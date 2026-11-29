@@ -120,7 +120,7 @@ pub struct Interp {
     pub async_resumes: u64,
     rng: u64,
     /// Dynamic `import()` requests for the host to resolve after a turn.
-    pending_imports: Vec<(String, Value, Value)>,
+    pending_imports: Vec<(String, String, Value, Value)>,
 }
 
 impl Interp {
@@ -314,6 +314,21 @@ impl Interp {
         imports: &HashMap<String, Value>,
         url: &str,
     ) -> Result<HashMap<String, Value>, JsError> {
+        self.eval_module_into(module, imports, url, None)
+    }
+
+    /// Module evaluation with a shared namespace object. Exported bindings are
+    /// written into `namespace` after every top-level statement, so a module
+    /// that imports itself (rspack bundles do: `import * as c from "./core.js"`
+    /// inside core.js) sees the exports defined so far instead of an empty
+    /// object. This is the live-binding behaviour real module graphs rely on.
+    pub fn eval_module_into(
+        &mut self,
+        module: &crate::ast::ModuleAst,
+        imports: &HashMap<String, Value>,
+        url: &str,
+        namespace: Option<&Value>,
+    ) -> Result<HashMap<String, Value>, JsError> {
         self.begin_turn();
         let env = Env::new(Some(self.global_env.clone()), Value::Object(self.global.clone()), true);
         env.borrow_mut().vars.insert(
@@ -327,8 +342,10 @@ impl Interp {
             );
         }
         self.hoist(&module.body, &env);
+        self.flush_module_exports(module, &env, namespace);
         for stmt in &module.body {
             let completion = self.exec_stmt(stmt, &env)?;
+            self.flush_module_exports(module, &env, namespace);
             if completion == Completion::Return {
                 break;
             }
@@ -342,7 +359,23 @@ impl Interp {
         Ok(out)
     }
 
-    pub fn take_pending_imports(&mut self) -> Vec<(String, Value, Value)> {
+    fn flush_module_exports(
+        &mut self,
+        module: &crate::ast::ModuleAst,
+        env: &EnvRef,
+        namespace: Option<&Value>,
+    ) {
+        let Some(ns) = namespace.and_then(|n| n.as_object()) else {
+            return;
+        };
+        for (export, local) in &module.exports {
+            if let Some(value) = lookup(env, local) {
+                define(&ns, export, value);
+            }
+        }
+    }
+
+    pub fn take_pending_imports(&mut self) -> Vec<(String, String, Value, Value)> {
         std::mem::take(&mut self.pending_imports)
     }
 
@@ -1764,7 +1797,26 @@ impl Interp {
                     }
                     self.hoist(std::slice::from_ref(body), env);
                 }
-                Stmt::ForIn { body, .. } | Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => {
+                Stmt::ForIn { left, body, .. } => {
+                    // `for (var x in ...)` declares `x` in the current function
+                    // scope. Without this the loop assigned to a same-named
+                    // binding further up (rspack's runtime declares `var d`
+                    // inside a loop of a helper named `d`, clobbering it).
+                    if let ForLeft::Var(VarKind::Var, pat) = left {
+                        let mut names = Vec::new();
+                        pattern_names(pat, &mut names);
+                        let mut var_stmt = Stmt::Var {
+                            kind: VarKind::Var,
+                            decls: names
+                                .iter()
+                                .map(|n| (Pattern::Ident(n.clone()), None))
+                                .collect(),
+                        };
+                        self.hoist(std::slice::from_ref(&mut var_stmt), env);
+                    }
+                    self.hoist(std::slice::from_ref(body), env)
+                }
+                Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => {
                     self.hoist(std::slice::from_ref(body), env)
                 }
                 Stmt::Try { body, catch, finally } => {
@@ -2492,7 +2544,13 @@ impl Interp {
                         Ok(Value::Undefined)
                     }
                 });
-                self.pending_imports.push((specifier, resolve, reject));
+                // `import()` resolves against the script that made the call,
+                // not the document (bundlers split chunks relative to the
+                // entry module).
+                let base = lookup(env, "__module_url__")
+                    .and_then(|v| v.as_str().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                self.pending_imports.push((specifier, base, resolve, reject));
                 Ok(promise)
             }
             Expr::Await(e) => {
@@ -3271,6 +3329,21 @@ impl Interp {
                 return Err(JsError::type_error("Do not know how to serialize a BigInt"));
             }
             Value::Object(o) => {
+                // `toJSON` wins over property enumeration (Date, URL, custom
+                // types); a method returning the same object is ignored to
+                // avoid recursing forever.
+                if let Ok(f) = self.get_member(value.clone(), "toJSON") {
+                    if f.is_callable() {
+                        let converted = self.call_value(&f, value.clone(), vec![])?;
+                        let same = match (&converted, value) {
+                            (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
+                            _ => false,
+                        };
+                        if !same {
+                            return self.json_serialize(&converted, out);
+                        }
+                    }
+                }
                 let kind_tag = {
                     let o = o.borrow();
                     match &o.kind {

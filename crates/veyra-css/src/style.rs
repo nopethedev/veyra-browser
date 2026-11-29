@@ -218,6 +218,9 @@ pub struct ComputedStyle {
     pub border_color: [Color; 4],
     pub border_radius: f32,
     pub box_sizing: BoxSizing,
+    /// `aspect-ratio: <width> / <height>` as a ratio, applied when one
+    /// dimension is auto.
+    pub aspect_ratio: Option<(f32, f32)>,
     pub top: Length,
     pub right: Length,
     pub bottom: Length,
@@ -233,6 +236,9 @@ pub struct ComputedStyle {
     pub align_items: Align,
     pub align_content: Align,
     pub align_self: Align,
+    /// `justify-items`/`justify-self` place grid items inside their tracks.
+    pub justify_items: Align,
+    pub justify_self: Align,
     pub flex_grow: f32,
     pub flex_shrink: f32,
     pub flex_basis: Length,
@@ -241,6 +247,13 @@ pub struct ComputedStyle {
     pub column_gap: Length,
     pub grid_columns: Vec<GridTrack>,
     pub grid_rows: Vec<GridTrack>,
+    /// Sizes for rows/columns created by auto-placement.
+    pub grid_auto_rows: Vec<GridTrack>,
+    pub grid_auto_columns: Vec<GridTrack>,
+    /// Names declared on each grid line (`[full-start] 1fr [full-end]`), one
+    /// entry per line, so `lines.len() == tracks.len() + 1`.
+    pub grid_column_lines: Vec<Vec<String>>,
+    pub grid_row_lines: Vec<Vec<String>>,
     pub grid_auto_flow: GridAutoFlow,
     pub grid_column_start: GridPlacement,
     pub grid_column_end: GridPlacement,
@@ -258,6 +271,15 @@ pub struct ComputedStyle {
     pub font_weight: u16,
     pub font_style: FontStyle,
     pub line_height: f32,
+    /// Unitless `line-height` is inherited as a number and resolved against
+    /// each element's own font size (CSS 2.1 §10.8.1). `None` means the
+    /// declared value was a length/percentage, which inherits computed.
+    pub line_height_factor: Option<f32>,
+    /// Whether `light-dark()` resolves to its dark argument. Set by
+    /// `color-scheme`, inherited like the spec requires.
+    pub dark_scheme: bool,
+    /// `scrollbar-gutter: stable` keeps the scrollbar strip reserved.
+    pub scrollbar_gutter_stable: bool,
     pub letter_spacing: f32,
     pub word_spacing: f32,
     pub text_align: TextAlign,
@@ -325,6 +347,7 @@ impl ComputedStyle {
             border_color: [Color::BLACK; 4],
             border_radius: 0.0,
             box_sizing: BoxSizing::ContentBox,
+            aspect_ratio: None,
             top: Length::Auto,
             right: Length::Auto,
             bottom: Length::Auto,
@@ -340,6 +363,8 @@ impl ComputedStyle {
             align_items: Align::Stretch,
             align_content: Align::Stretch,
             align_self: Align::Auto,
+            justify_items: Align::Stretch,
+            justify_self: Align::Auto,
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
@@ -348,6 +373,10 @@ impl ComputedStyle {
             column_gap: Length::ZERO,
             grid_columns: Vec::new(),
             grid_rows: Vec::new(),
+            grid_auto_rows: Vec::new(),
+            grid_auto_columns: Vec::new(),
+            grid_column_lines: Vec::new(),
+            grid_row_lines: Vec::new(),
             grid_auto_flow: GridAutoFlow::Row,
             grid_column_start: GridPlacement::Auto,
             grid_column_end: GridPlacement::Auto,
@@ -361,6 +390,9 @@ impl ComputedStyle {
             font_weight: 400,
             font_style: FontStyle::Normal,
             line_height: 19.2,
+            line_height_factor: Some(1.2),
+            dark_scheme: false,
+            scrollbar_gutter_stable: false,
             letter_spacing: 0.0,
             word_spacing: 0.0,
             text_align: TextAlign::Start,
@@ -406,6 +438,11 @@ impl ComputedStyle {
         s.font_weight = parent.font_weight;
         s.font_style = parent.font_style;
         s.line_height = parent.line_height;
+        s.line_height_factor = parent.line_height_factor;
+        s.dark_scheme = parent.dark_scheme;
+        if let Some(f) = s.line_height_factor {
+            s.line_height = (f * s.font_size).max(1.0);
+        }
         s.letter_spacing = parent.letter_spacing;
         s.word_spacing = parent.word_spacing;
         s.text_align = parent.text_align;
@@ -457,9 +494,20 @@ impl ComputedStyle {
             return true;
         }
         if let Some(custom) = name.strip_prefix("--") {
+            // Custom properties keep `light-dark()` unresolved: the scheme is
+            // decided by the element that actually uses the value.
             self.custom_properties.insert(format!("--{custom}"), v.to_string());
             return true;
         }
+        // `light-dark()` is resolved here, before any property parses its
+        // value, so colours, gradients, shadows and borders all see it.
+        let resolved;
+        let v = if v.contains("light-dark(") {
+            resolved = resolve_light_dark(v, self.dark_scheme);
+            resolved.as_str()
+        } else {
+            v
+        };
         let len = |text: &str| parse_length(text, self.font_size, ctx.root_font_size, ctx.viewport);
         let col = |text: &str| parse_color_value(text, self.color);
         let vp = ctx.viewport;
@@ -483,6 +531,15 @@ impl ComputedStyle {
                 if let Some(c) = Clear::parse(v) {
                     self.clear = c;
                 }
+            }
+            "aspect-ratio" => {
+                let mut parts = v.split('/');
+                let w = parts.next().unwrap_or("").trim().parse::<f32>().ok();
+                let h = parts.next().map(|p| p.trim().parse::<f32>().ok()).unwrap_or(Some(1.0));
+                self.aspect_ratio = match (w, h) {
+                    (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some((w, h)),
+                    _ => None,
+                };
             }
             "box-sizing" => match v {
                 "border-box" => self.box_sizing = BoxSizing::BorderBox,
@@ -796,6 +853,9 @@ impl ComputedStyle {
                 });
                 if let Some(s) = size {
                     self.font_size = s.clamp(1.0, 400.0);
+                    if let Some(f) = self.line_height_factor {
+                        self.line_height = (f * self.font_size).max(1.0);
+                    }
                 }
             }
             "font-family" => {
@@ -820,19 +880,26 @@ impl ComputedStyle {
                     _ => FontStyle::Normal,
                 };
             }
+            "color-scheme" => {
+                // `dark light` prefers dark; `light dark` follows the OS
+                // preference, which is light unless the media env says so.
+                self.dark_scheme = v.split_whitespace().next() == Some("dark");
+            }
+            "scrollbar-gutter" => {
+                self.scrollbar_gutter_stable = v.contains("stable");
+            }
             "line-height" => {
-                let lh = match v {
-                    "normal" => Some(self.font_size * 1.2),
-                    _ => {
-                        if let Ok(n) = v.parse::<f32>() {
-                            Some(n * self.font_size)
-                        } else {
-                            parse_length(v, self.font_size, ctx.root_font_size, vp)
-                                .and_then(|l| l.resolve(self.font_size))
-                        }
-                    }
-                };
-                if let Some(lh) = lh {
+                if v == "normal" {
+                    self.line_height_factor = Some(1.2);
+                    self.line_height = (self.font_size * 1.2).max(1.0);
+                } else if let Ok(n) = v.parse::<f32>() {
+                    // Unitless: keeps inheriting as a factor, not as pixels.
+                    self.line_height_factor = Some(n);
+                    self.line_height = (n * self.font_size).max(1.0);
+                } else if let Some(lh) = parse_length(v, self.font_size, ctx.root_font_size, vp)
+                    .and_then(|l| l.resolve(self.font_size))
+                {
+                    self.line_height_factor = None;
                     self.line_height = lh.max(1.0);
                 }
             }
@@ -1050,11 +1117,14 @@ impl ComputedStyle {
                 let rows = strip_quoted_strings(rows_part);
                 if !rows.trim().is_empty() && rows.trim() != "none" {
                     self.grid_rows = parse_grid_tracks(&rows, self.font_size, ctx.root_font_size, vp);
+                    self.grid_row_lines = parse_grid_line_names(&rows);
                 } else {
                     self.grid_rows = Vec::new();
+                    self.grid_row_lines = Vec::new();
                 }
                 if let Some(cols) = cols_part {
                     self.grid_columns = parse_grid_tracks(cols, self.font_size, ctx.root_font_size, vp);
+                    self.grid_column_lines = parse_grid_line_names(cols);
                 }
             }
             "grid-area" => {
@@ -1076,10 +1146,29 @@ impl ComputedStyle {
             }
             "grid-template-columns" | "grid-template-rows" => {
                 let tracks = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
+                let lines = parse_grid_line_names(v);
                 if name.ends_with("columns") {
                     self.grid_columns = tracks;
+                    self.grid_column_lines = lines;
                 } else {
                     self.grid_rows = tracks;
+                    self.grid_row_lines = lines;
+                }
+            }
+            "grid-auto-rows" => {
+                self.grid_auto_rows = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
+            }
+            "grid-auto-columns" => {
+                self.grid_auto_columns = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
+            }
+            "justify-items" => {
+                if let Some(a) = Align::parse(v) {
+                    self.justify_items = a;
+                }
+            }
+            "justify-self" => {
+                if let Some(a) = Align::parse(v) {
+                    self.justify_self = a;
                 }
             }
             "grid-auto-flow" => {
@@ -1110,7 +1199,9 @@ impl ComputedStyle {
                 if v == "none" || v == "normal" {
                     self.content = None;
                 } else {
-                    self.content = Some(strip_quotes(v.split_whitespace().next().unwrap_or(v)));
+                    self.content = Some(decode_css_escapes(&strip_quotes(
+                        v.split_whitespace().next().unwrap_or(v),
+                    )));
                 }
             }
             "transform" => {
@@ -1167,10 +1258,9 @@ impl ComputedStyle {
             | "padding-block-start" | "padding-block-end" | "border-inline" | "border-block"
             | "border-inline-start" | "border-inline-end" | "border-block-start" | "border-block-end"
             | "background-blend-mode" | "background-clip" | "background-origin" | "backface-visibility"
-            | "perspective" | "perspective-origin" | "transform-style" | "justify-items"
-            | "justify-self" | "grid-auto-columns" | "grid-auto-rows"
+            | "perspective" | "perspective-origin" | "transform-style"
             | "grid-gap" | "grid-row-gap" | "grid-column-gap" | "place-self"
-            | "scrollbar-width" | "scrollbar-color" | "accent-color" | "color-scheme" | "writing-mode"
+            | "scrollbar-width" | "scrollbar-color" | "accent-color" | "writing-mode"
             | "text-orientation" | "float-defer" | "shape-outside" | "shape-margin" | "contain-intrinsic-size"
             | "container-type" | "container-name" | "anchor-name" | "position-anchor" => {}
             _ => return false,
@@ -1209,6 +1299,7 @@ impl ComputedStyle {
             "border-collapse" => self.border_collapse = src.border_collapse,
             "border-spacing" => self.border_spacing = src.border_spacing,
             "box-sizing" => self.box_sizing = src.box_sizing,
+            "aspect-ratio" => self.aspect_ratio = src.aspect_ratio,
             "top" => self.top = src.top,
             "right" => self.right = src.right,
             "bottom" => self.bottom = src.bottom,
@@ -1231,7 +1322,12 @@ impl ComputedStyle {
             "font-size" => self.font_size = src.font_size,
             "font-weight" => self.font_weight = src.font_weight,
             "font-style" => self.font_style = src.font_style,
-            "line-height" => self.line_height = src.line_height,
+            "line-height" => {
+                self.line_height = src.line_height;
+                self.line_height_factor = src.line_height_factor;
+            }
+            "color-scheme" => self.dark_scheme = src.dark_scheme,
+            "scrollbar-gutter" => self.scrollbar_gutter_stable = src.scrollbar_gutter_stable,
             "letter-spacing" => self.letter_spacing = src.letter_spacing,
             "word-spacing" => self.word_spacing = src.word_spacing,
             "text-align" => self.text_align = src.text_align,
@@ -1251,6 +1347,8 @@ impl ComputedStyle {
             "justify-content" => self.justify_content = src.justify_content,
             "align-items" => self.align_items = src.align_items,
             "align-self" => self.align_self = src.align_self,
+            "justify-items" => self.justify_items = src.justify_items,
+            "justify-self" => self.justify_self = src.justify_self,
             "align-content" => self.align_content = src.align_content,
             "flex-grow" => self.flex_grow = src.flex_grow,
             "flex-shrink" => self.flex_shrink = src.flex_shrink,
@@ -1262,16 +1360,24 @@ impl ComputedStyle {
             }
             "row-gap" => self.row_gap = src.row_gap,
             "column-gap" => self.column_gap = src.column_gap,
-            "grid-template-columns" => self.grid_columns = src.grid_columns.clone(),
-            "grid-template-rows" => self.grid_rows = src.grid_rows.clone(),
+            "grid-template-columns" => {
+                self.grid_columns = src.grid_columns.clone();
+                self.grid_column_lines = src.grid_column_lines.clone();
+            }
+            "grid-template-rows" => {
+                self.grid_rows = src.grid_rows.clone();
+                self.grid_row_lines = src.grid_row_lines.clone();
+            }
+            "grid-auto-rows" => self.grid_auto_rows = src.grid_auto_rows.clone(),
+            "grid-auto-columns" => self.grid_auto_columns = src.grid_auto_columns.clone(),
             "grid-auto-flow" => self.grid_auto_flow = src.grid_auto_flow,
             "grid-column" => {
-                self.grid_column_start = src.grid_column_start;
-                self.grid_column_end = src.grid_column_end;
+                self.grid_column_start = src.grid_column_start.clone();
+                self.grid_column_end = src.grid_column_end.clone();
             }
             "grid-row" => {
-                self.grid_row_start = src.grid_row_start;
-                self.grid_row_end = src.grid_row_end;
+                self.grid_row_start = src.grid_row_start.clone();
+                self.grid_row_end = src.grid_row_end.clone();
             }
             "table-layout" => self.table_layout = src.table_layout,
             "cursor" => self.cursor = src.cursor,
@@ -1506,8 +1612,14 @@ fn parse_font_shorthand(style: &mut ComputedStyle, value: &str, ctx: &StyleCtx) 
         }
     }
     if let Some(lp) = line_part {
-        if let Ok(n) = lp.parse::<f32>() {
-            style.line_height = n * style.font_size;
+        if let Ok(n) = lp.trim().parse::<f32>() {
+            style.line_height_factor = Some(n);
+            style.line_height = (n * style.font_size).max(1.0);
+        } else if let Some(lh) = parse_length(lp.trim(), ctx.font_size, ctx.root_font_size, ctx.viewport)
+            .and_then(|l| l.resolve(ctx.font_size))
+        {
+            style.line_height_factor = None;
+            style.line_height = lh.max(1.0);
         }
     }
     idx += 1;
@@ -1515,6 +1627,82 @@ fn parse_font_shorthand(style: &mut ComputedStyle, value: &str, ctx: &StyleCtx) 
         let family: Vec<String> = tokens[idx..].iter().map(|f| strip_quotes(f)).collect();
         style.font_family = family.join(", ");
     }
+}
+
+/// Decodes CSS string escapes such as `\a` (newline), `\2014` (em dash) and
+/// `\\`, which appear in `content` values.
+fn decode_css_escapes(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let mut hex = String::new();
+        while hex.len() < 6 && chars.peek().is_some_and(|c| c.is_ascii_hexdigit()) {
+            hex.push(chars.next().unwrap());
+        }
+        if !hex.is_empty() {
+            let cp = u32::from_str_radix(&hex, 16).unwrap_or(0xFFFD);
+            if let Some(ch) = char::from_u32(cp) {
+                out.push(ch);
+            }
+            if chars.peek() == Some(&' ') {
+                chars.next();
+            }
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Replaces every `light-dark(a, b)` (including nested ones) with the arm for
+/// the active colour scheme, leaving the rest of the value untouched.
+fn resolve_light_dark(value: &str, dark: bool) -> String {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(pos) = rest.to_ascii_lowercase().find("light-dark(") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + "light-dark(".len()..];
+        let mut depth = 1i32;
+        let mut end = after.len();
+        for (i, ch) in after.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if depth != 0 {
+            out.push_str(rest);
+            return out;
+        }
+        let args = crate::values::split_commas(&after[..end]);
+        let pick = if dark {
+            args.get(1).or_else(|| args.first())
+        } else {
+            args.first()
+        };
+        if let Some(pick) = pick {
+            out.push_str(&resolve_light_dark(pick, dark));
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Parses `grid-template-areas` row strings into rows of cell names.
@@ -1583,12 +1771,25 @@ pub fn parse_grid_tracks(value: &str, font_size: f32, root_size: f32, viewport: 
             let mut parts = rest.splitn(2, ',');
             let count_str = parts.next().unwrap_or("1").trim();
             let track_str = parts.next().unwrap_or("1fr");
-            let count = if count_str == "auto-fill" || count_str == "auto-fit" {
-                1
-            } else {
-                count_str.parse::<usize>().unwrap_or(1).min(24)
-            };
             let inner = parse_grid_tracks(track_str, font_size, root_size, viewport);
+            if count_str == "auto-fill" || count_str == "auto-fit" {
+                // How many repetitions fit depends on the container width;
+                // layout expands this placeholder against the real content box
+                // (card grids are built exactly this way).
+                let min = inner
+                    .iter()
+                    .map(|t| match t {
+                        GridTrack::MinMax(min, _) => *min,
+                        GridTrack::Px(v) => *v,
+                        GridTrack::Percent(p) => viewport.w * p / 100.0,
+                        _ => 0.0,
+                    })
+                    .fold(0.0f32, f32::max);
+                out.push(GridTrack::AutoRepeat { min });
+                i += 1;
+                continue;
+            }
+            let count = count_str.parse::<usize>().unwrap_or(1).min(24);
             for _ in 0..count {
                 out.extend(inner.iter().copied());
             }
@@ -1629,6 +1830,7 @@ pub fn parse_grid_tracks(value: &str, font_size: f32, root_size: f32, viewport: 
                 GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent => {
                     GridTrack::MinMax(min_px, min_px)
                 }
+                GridTrack::AutoRepeat { min } => GridTrack::AutoRepeat { min },
                 GridTrack::MinMax(_, m) => GridTrack::MinMax(min_px, m.max(min_px)),
             });
         } else {
@@ -1636,6 +1838,117 @@ pub fn parse_grid_tracks(value: &str, font_size: f32, root_size: f32, viewport: 
         }
         i += 1;
     }
+    out
+}
+
+/// Expand `repeat(<n>, <tracks>)` so its contents can be inspected position by
+/// position. `auto-fill`/`auto-fit` become a single repetition, matching
+/// `parse_grid_tracks`.
+fn expand_repeat(value: &str) -> String {
+    let mut out = value.to_string();
+    for _ in 0..8 {
+        let Some(pos) = out.find("repeat(") else { break };
+        let chars: Vec<char> = out.chars().collect();
+        let start = out[..pos].chars().count();
+        let mut depth = 0i32;
+        let mut end = None;
+        for (idx, c) in chars.iter().enumerate().skip(start) {
+            if *c == '(' {
+                depth += 1;
+            } else if *c == ')' {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(idx);
+                    break;
+                }
+            }
+        }
+        let Some(end) = end else { break };
+        let inner_all: String = chars[start + "repeat(".len()..end].iter().collect();
+        let mut parts = inner_all.splitn(2, ',');
+        let count_str = parts.next().unwrap_or("1").trim();
+        let inner = parts.next().unwrap_or("1fr").trim();
+        let count = count_str.parse::<usize>().unwrap_or(1).clamp(1, 24);
+        let replacement = std::iter::repeat(inner).take(count).collect::<Vec<_>>().join(" ");
+        let prefix: String = chars[..start].iter().collect();
+        let suffix: String = chars[end + 1..].iter().collect();
+        out = format!("{prefix}{replacement}{suffix}");
+    }
+    out
+}
+
+/// Collect the names declared on each line of a `grid-template-*` value, so
+/// items placed on named lines (`grid-column: content / extended-full-end`)
+/// can be resolved. The result always has one entry per grid line.
+pub fn parse_grid_line_names(value: &str) -> Vec<Vec<String>> {
+    let tokens = split_tokens(&expand_repeat(value));
+    let mut lines: Vec<Vec<String>> = vec![Vec::new()];
+    let mut i = 0;
+    while i < tokens.len() {
+        let t = tokens[i].trim();
+        if t.is_empty() {
+            i += 1;
+            continue;
+        }
+        if t == "none" {
+            return vec![Vec::new()];
+        }
+        if t.starts_with('[') {
+            // `[full-start]` is usually one token, but `[a b]` can be split
+            // over several, so collect until the closing bracket.
+            let mut body = String::new();
+            loop {
+                let piece = tokens[i].trim();
+                let piece = if body.is_empty() { piece.trim_start_matches('[') } else { piece };
+                match piece.find(']') {
+                    Some(end) => {
+                        body.push(' ');
+                        body.push_str(&piece[..end]);
+                        break;
+                    }
+                    None => {
+                        body.push(' ');
+                        body.push_str(piece);
+                    }
+                }
+                i += 1;
+                if i >= tokens.len() {
+                    break;
+                }
+            }
+            for name in body.split_whitespace() {
+                if let Some(line) = lines.last_mut() {
+                    line.push(name.to_string());
+                }
+            }
+            i += 1;
+            continue;
+        }
+        // Every other token is a track, which introduces the next line.
+        lines.push(Vec::new());
+        i += 1;
+    }
+    lines
+}
+
+/// Split a math function's arguments on top-level commas.
+fn split_math_args(value: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, c) in value.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(value[start..i].trim());
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    out.push(value[start..].trim());
+    out.retain(|a| !a.is_empty());
     out
 }
 
@@ -1652,6 +1965,37 @@ fn parse_track(token: &str, font_size: f32, root_size: f32, viewport: Size) -> G
     }
     if let Some(fr) = t.strip_suffix("fr") {
         return GridTrack::Fr(fr.trim().parse::<f32>().unwrap_or(1.0).max(0.0));
+    }
+    // `max()`, `min()` and `clamp()` are common in fluid grid templates, e.g.
+    // MDN's `max(var(--a), calc(50vw - 720px + 1rem))` gutter. Their arguments
+    // are lengths, so evaluate them up front against this viewport.
+    for (name, close) in [("max(", ')'), ("min(", ')'), ("clamp(", ')')] {
+        if let Some(rest) = t.strip_prefix(name).and_then(|r| r.strip_suffix(close)) {
+            let args: Vec<f32> = split_math_args(rest)
+                .iter()
+                .map(|a| match parse_length(a, font_size, root_size, viewport) {
+                    Some(Length::Px(v)) => v,
+                    Some(Length::Percent(p)) => viewport.w * p / 100.0,
+                    Some(Length::Calc { px, pct }) => px + viewport.w * pct / 100.0,
+                    _ => 0.0,
+                })
+                .collect();
+            if args.is_empty() {
+                return GridTrack::Auto;
+            }
+            let v = match name {
+                "max(" => args.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+                "min(" => args.iter().cloned().fold(f32::INFINITY, f32::min),
+                _ => {
+                    // clamp(min, preferred, max)
+                    let lo = args[0];
+                    let preferred = args.get(1).copied().unwrap_or(lo);
+                    let hi = args.get(2).copied().unwrap_or(preferred);
+                    preferred.max(lo).min(hi)
+                }
+            };
+            return GridTrack::Px(v.max(0.0));
+        }
     }
     match parse_length(t, font_size, root_size, viewport) {
         Some(Length::Px(v)) => GridTrack::Px(v),
@@ -1692,6 +2036,7 @@ mod tests {
         assert!(s.apply("font-size", "20px", &c));
         assert!(s.apply("line-height", "1.5", &c));
         assert_eq!(s.line_height, 30.0);
+        assert_eq!(s.line_height_factor, Some(1.5));
         assert!(s.apply("color", "#ff0000", &c));
         assert_eq!(s.color, Color::rgb(255, 0, 0));
         assert!(s.apply("border", "2px solid blue", &c));
@@ -1700,6 +2045,46 @@ mod tests {
         assert_eq!(s.border_color[0], Color::rgb(0, 0, 255));
         assert!(s.apply("width", "50%", &c));
         assert_eq!(s.width, Length::Percent(50.0));
+    }
+
+    #[test]
+    fn content_escapes_decode() {
+        let c = ctx();
+        let mut s = ComputedStyle::initial();
+        s.apply("content", r#""\a""#, &c);
+        assert_eq!(s.content.as_deref(), Some("\n"));
+        s.apply("content", r#""\2014""#, &c);
+        assert_eq!(s.content.as_deref(), Some("\u{2014}"));
+    }
+
+    #[test]
+    fn light_dark_follows_color_scheme() {
+        let c = ctx();
+        let mut s = ComputedStyle::initial();
+        s.apply("color", "light-dark(#eee, #222)", &c);
+        assert_eq!(s.color, Color::rgb(238, 238, 238));
+        s.apply("color-scheme", "dark", &c);
+        s.apply("color", "light-dark(#eee, #222)", &c);
+        assert_eq!(s.color, Color::rgb(34, 34, 34));
+        s.apply("background", "light-dark(white, rgb(0, 0, 0))", &c);
+        assert_eq!(s.background_color, Color::rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn unitless_line_height_inherits_as_factor() {
+        let c = ctx();
+        let mut parent = ComputedStyle::initial();
+        parent.apply("line-height", "1.5", &c);
+        assert_eq!(parent.line_height, 24.0);
+        let mut child = ComputedStyle::inherit_base(&parent);
+        assert_eq!(child.line_height, 24.0);
+        child.apply("font-size", "10px", &c);
+        assert_eq!(child.line_height, 15.0);
+        // A length line-height inherits computed, not re-scaled.
+        parent.apply("line-height", "30px", &c);
+        let mut fixed = ComputedStyle::inherit_base(&parent);
+        fixed.apply("font-size", "10px", &c);
+        assert_eq!(fixed.line_height, 30.0);
     }
 
     #[test]

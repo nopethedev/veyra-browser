@@ -500,3 +500,29 @@ fn labeled_break_runs_finally_and_keeps_unlabeled_breaks_local() {
     "#);
     assert_eq!(out, "0,2,finally");
 }
+
+#[test]
+fn var_declared_in_for_in_belongs_to_its_function() {
+    let out = eval(r#"
+        function helper() {
+            var fn = function () { for (var fn in { a: 1, b: 2 }) {} return typeof fn; };
+            var first = fn();
+            return first + ':' + typeof fn;
+        }
+        result = helper();
+    "#);
+    assert_eq!(out, "string:function");
+}
+
+#[test]
+fn url_objects_stringify_to_their_href() {
+    let out = eval(r#"
+        const u = new URL('https://example.com/a?b=1');
+        const resolved = String(new URL('./c.js', u));
+        result = String(u) + '|' + resolved + '|' + JSON.stringify({ u });
+    "#);
+    assert_eq!(
+        out,
+        "https://example.com/a?b=1|https://example.com/c.js|{\"u\":\"https://example.com/a?b=1\"}"
+    );
+}

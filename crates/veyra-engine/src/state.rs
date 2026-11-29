@@ -58,6 +58,8 @@ pub struct DomState {
     pub next_observer: u64,
     pub dirty: bool,
     pub boxes: HashMap<NodeId, Rect>,
+    /// Scrollable size of the document (viewport or the overflow bounds).
+    pub content_size: Size,
     pub viewport: Size,
     pub scroll: Point,
     pub storage: HashMap<String, String>,
@@ -70,6 +72,9 @@ pub struct DomState {
     pub checked: HashMap<NodeId, bool>,
     pub media_dark: bool,
     pub current_script: Option<NodeId>,
+    /// URL of the classic script currently executing, used as the base for
+    /// `import()` inside it.
+    pub script_base: Option<String>,
     /// Cookies set through `document.cookie` (name, value).
     pub cookies: Vec<(String, String)>,
     /// Set when script assigns a new image `src`; the page fetches it at the
@@ -133,6 +138,7 @@ impl DomState {
             next_observer: 1,
             dirty: true,
             boxes: HashMap::new(),
+            content_size: Size::ZERO,
             viewport,
             scroll: Point::ZERO,
             storage: HashMap::new(),
@@ -145,6 +151,7 @@ impl DomState {
             checked: HashMap::new(),
             media_dark: false,
             current_script: None,
+            script_base: None,
             cookies: Vec::new(),
             images_dirty: false,
             custom_elements: HashMap::new(),

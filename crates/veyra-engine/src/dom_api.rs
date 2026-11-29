@@ -13,6 +13,31 @@ use crate::bindings::{arg, getset, getter, method, node_of, set_attribute, stric
 use crate::event_api::dispatch_event;
 use crate::state::{DomState, Listener, Mutation};
 
+/// Resolves an `insertAdjacent*` position to the parent and reference node.
+/// `Ok(None)` means the element has no parent, where the spec makes the call a
+/// no-op; an unknown position throws a `SyntaxError`.
+fn adjacent_target(
+    doc: &Document,
+    node: NodeId,
+    position: &str,
+) -> Result<Option<(NodeId, Option<NodeId>)>, JsError> {
+    Ok(match position {
+        "beforebegin" => doc.parent(node).map(|p| (p, Some(node))),
+        "afterbegin" => Some((node, doc.children(node).first().copied())),
+        "beforeend" => Some((node, None)),
+        "afterend" => doc.parent(node).and_then(|p| {
+            let kids = doc.children(p);
+            let idx = kids.iter().position(|c| *c == node)?;
+            Some((p, kids.get(idx + 1).copied()))
+        }),
+        _ => {
+            return Err(JsError::syntax_error(format!(
+                "The value provided ('{position}') is not one of 'beforeBegin', 'afterBegin', 'beforeEnd', or 'afterEnd'."
+            )))
+        }
+    })
+}
+
 pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomState>>, node: NodeId) {
     // ShadyDOM stores its per-node logical-tree data at `node.__shady` and
     // assumes every DOM wrapper already has an object there when its
@@ -124,6 +149,103 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     );
     getter(it, obj, "outerHTML", state, node, |_, st, n| {
         Ok(Value::string(st.borrow().doc.outer_html(n)))
+    });
+    // `insertAdjacentHTML`/`Element`/`Text` are also forwarded onto
+    // Element.prototype for polyfills. The implementations must live on the
+    // wrapper itself: the prototype stub resolves the member again and calls
+    // itself forever (example.com's own script hit that as a stack overflow).
+    method(it, obj, "insertAdjacentHTML", 2, state, node, |it, st, n, args| {
+        let position = it.to_string(&arg(&args, 0))?.to_ascii_lowercase();
+        let html = it.to_string(&arg(&args, 1))?;
+        let (nodes, connected) = {
+            let mut s = st.borrow_mut();
+            let target = {
+                let doc = &s.doc;
+                adjacent_target(doc, n, &position)?
+            };
+            let Some((parent, reference)) = target else {
+                return Ok(Value::Undefined);
+            };
+            let nodes = parse_fragment(&mut s.doc, n, &html);
+            for c in &nodes {
+                s.doc.insert_before(parent, *c, reference);
+            }
+            let connected = s.doc.is_in_document(parent);
+            s.note_mutation(Mutation {
+                kind: "childList",
+                target: parent,
+                added: nodes.clone(),
+                removed: vec![],
+                attribute: None,
+            });
+            (nodes, connected)
+        };
+        if connected {
+            for c in nodes {
+                crate::bindings::connect_subtree(it, st, c);
+            }
+        }
+        Ok(Value::Undefined)
+    });
+    method(it, obj, "insertAdjacentElement", 2, state, node, |it, st, n, args| {
+        let position = it.to_string(&arg(&args, 0))?.to_ascii_lowercase();
+        let child = node_of(it, &arg(&args, 1))?;
+        if !st.borrow().doc.node(child).map(|x| x.is_element()).unwrap_or(false) {
+            return Err(JsError::type_error(
+                "insertAdjacentElement: the second argument must be an Element",
+            ));
+        }
+        let connected = {
+            let mut s = st.borrow_mut();
+            let target = {
+                let doc = &s.doc;
+                adjacent_target(doc, n, &position)?
+            };
+            let Some((parent, reference)) = target else {
+                return Ok(Value::Null);
+            };
+            s.doc.insert_before(parent, child, reference);
+            let connected = s.doc.is_in_document(parent);
+            s.note_mutation(Mutation {
+                kind: "childList",
+                target: parent,
+                added: vec![child],
+                removed: vec![],
+                attribute: None,
+            });
+            connected
+        };
+        if connected {
+            crate::bindings::connect_subtree(it, st, child);
+        }
+        Ok(wrap(it, st, child))
+    });
+    method(it, obj, "insertAdjacentText", 2, state, node, |it, st, n, args| {
+        let position = it.to_string(&arg(&args, 0))?.to_ascii_lowercase();
+        let text = it.to_string(&arg(&args, 1))?;
+        let mut s = st.borrow_mut();
+        let target = {
+            let doc = &s.doc;
+            adjacent_target(doc, n, &position)?
+        };
+        let Some((parent, reference)) = target else {
+            return Ok(Value::Undefined);
+        };
+        let id = s.doc.create_text(&text);
+        s.doc.insert_before(parent, id, reference);
+        let connected = s.doc.is_in_document(parent);
+        s.note_mutation(Mutation {
+            kind: "childList",
+            target: parent,
+            added: vec![id],
+            removed: vec![],
+            attribute: None,
+        });
+        drop(s);
+        if connected {
+            crate::bindings::connect_subtree(it, st, id);
+        }
+        Ok(Value::Undefined)
     });
     getter(it, obj, "innerText", state, node, |_, st, n| {
         Ok(Value::string(st.borrow().doc.text_content(n)))
@@ -517,6 +639,15 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         }
         Ok(wrappers(it, st, nodes))
     });
+    // ShadowRoot is a DocumentFragment that also supports element lookups.
+    if state.borrow().doc.is_shadow_root(node) {
+        method(it, obj, "getElementById", 1, state, node, |it, st, r, args| {
+            let id = it.to_string(&arg(&args, 0))?;
+            let sel = format!("#{}", css_escape(&id));
+            let found = st.borrow().doc.query_selector(r, &sel);
+            Ok(found.map(|n| wrap(it, st, n)).unwrap_or(Value::Null))
+        });
+    }
     method(it, obj, "assignedElements", 1, state, node, |it, st, n, _| {
         let nodes: Vec<NodeId> = st
             .borrow()
@@ -641,9 +772,16 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         getter(it, obj, name, state, node, move |_, st, n| {
             let s = st.borrow();
             let rect = s.boxes.get(&n).copied().unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+            // The document's scroll size covers overflowing descendants, not
+            // just the root element's border box.
+            let is_root = s.doc.document_element() == Some(n);
+            let scroll_w = if is_root { rect.w.max(s.content_size.w) } else { rect.w };
+            let scroll_h = if is_root { rect.h.max(s.content_size.h) } else { rect.h };
             Ok(Value::Number(match field {
-                0 | 4 | 6 => rect.w as f64,
-                1 | 5 | 7 => rect.h as f64,
+                0 | 4 => rect.w as f64,
+                6 => scroll_w as f64,
+                1 | 5 => rect.h as f64,
+                7 => scroll_h as f64,
                 2 => rect.y as f64,
                 3 => rect.x as f64,
                 _ => 0.0,
@@ -810,12 +948,37 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         Ok(Value::Undefined)
     });
     method(it, obj, "prepend", 1, state, node, |it, st, n, args| {
-        let first = st.borrow().doc.children(n).first().copied();
-        for v in args {
-            let child = node_of(it, &v)?;
+        // The insertion point is the first child that is not itself being
+        // moved: `body.prepend(body.firstChild)` must be a no-op, not a move
+        // to the end (which is what inserting before the node itself did).
+        let mut ids: Vec<Option<NodeId>> = Vec::with_capacity(args.len());
+        for v in &args {
+            if matches!(v, Value::String(_)) {
+                ids.push(None);
+            } else {
+                ids.push(Some(node_of(it, v)?));
+            }
+        }
+        let moving: Vec<NodeId> = ids.iter().flatten().copied().collect();
+        let reference = st
+            .borrow()
+            .doc
+            .children(n)
+            .iter()
+            .copied()
+            .find(|c| !moving.contains(c));
+        for (i, v) in args.iter().enumerate() {
+            let child = match ids[i] {
+                Some(id) => id,
+                None => {
+                    let text = it.to_string(v)?;
+                    let mut s = st.borrow_mut();
+                    s.doc.alloc(NodeType::Text(text))
+                }
+            };
             {
                 let mut s = st.borrow_mut();
-                s.doc.insert_before(n, child, first);
+                s.doc.insert_before(n, child, reference);
                 s.note_mutation(Mutation { kind: "childList", target: n, added: vec![child], removed: vec![], attribute: None });
             }
             set_shady_parent(it, st, child, n);

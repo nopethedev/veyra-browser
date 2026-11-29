@@ -256,6 +256,7 @@ pub fn make_computed_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node:
         "padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "opacity",
         "visibility", "zIndex", "borderRadius", "overflow", "transform", "textDecoration",
         "textDecorationLine", "gridTemplateColumns", "gridTemplateRows", "rowGap", "columnGap",
+        "lineHeight", "fontFamily", "letterSpacing", "textAlign", "whiteSpace",
     ] {
         let kebab = camel_to_kebab(prop);
         getter(it, &o, prop, state, node, move |_, st, n| {
@@ -281,6 +282,27 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
         "background-color" => color_css(style.background_color),
         "font-size" => format!("{}px", style.font_size),
         "font-weight" => style.font_weight.to_string(),
+        "line-height" => format!("{}px", style.line_height),
+        "font-family" => style.font_family.clone(),
+        "letter-spacing" => format!("{}px", style.letter_spacing),
+        "text-align" => match style.text_align {
+            veyra_css::values::TextAlign::Start => "start",
+            veyra_css::values::TextAlign::End => "end",
+            veyra_css::values::TextAlign::Left => "left",
+            veyra_css::values::TextAlign::Right => "right",
+            veyra_css::values::TextAlign::Center => "center",
+            veyra_css::values::TextAlign::Justify => "justify",
+        }
+        .into(),
+        "white-space" => match style.white_space {
+            veyra_css::values::WhiteSpace::Normal => "normal",
+            veyra_css::values::WhiteSpace::Nowrap => "nowrap",
+            veyra_css::values::WhiteSpace::Pre => "pre",
+            veyra_css::values::WhiteSpace::PreWrap => "pre-wrap",
+            veyra_css::values::WhiteSpace::PreLine => "pre-line",
+            veyra_css::values::WhiteSpace::BreakSpaces => "break-spaces",
+        }
+        .into(),
         "width" | "height" => {
             let v = if name == "width" { style.width } else { style.height };
             length_css(v)
@@ -315,6 +337,9 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
                     veyra_css::values::GridTrack::Auto => "auto".into(),
                     veyra_css::values::GridTrack::MinContent => "min-content".into(),
                     veyra_css::values::GridTrack::MaxContent => "max-content".into(),
+                    veyra_css::values::GridTrack::AutoRepeat { min } => {
+                        format!("repeat(auto-fill, minmax({min}px, 1fr))")
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join(" ")
@@ -326,11 +351,15 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             .map(|row| format!("\"{}\"", row.join(" ")))
             .collect::<Vec<_>>()
             .join(" "),
-        "grid-column-start" => format_placement(style.grid_column_start),
-        "grid-column-end" => format_placement(style.grid_column_end),
-        "grid-row-start" => format_placement(style.grid_row_start),
-        "grid-row-end" => format_placement(style.grid_row_end),
-        "grid-column" => format!("{} / {}", format_placement(style.grid_column_start), format_placement(style.grid_column_end)),
+        "grid-column-start" => format_placement(&style.grid_column_start),
+        "grid-column-end" => format_placement(&style.grid_column_end),
+        "grid-row-start" => format_placement(&style.grid_row_start),
+        "grid-row-end" => format_placement(&style.grid_row_end),
+        "grid-column" => format!(
+            "{} / {}",
+            format_placement(&style.grid_column_start),
+            format_placement(&style.grid_column_end)
+        ),
         "justify-content" => format!("{:?}", style.justify_content).to_lowercase(),
         "row-gap" => format!("{}px", style.row_gap.resolve_or(0.0, 0.0)),
         "column-gap" => format!("{}px", style.column_gap.resolve_or(0.0, 0.0)),
@@ -389,11 +418,13 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
     }
 }
 
-fn format_placement(p: veyra_css::values::GridPlacement) -> String {
+fn format_placement(p: &veyra_css::values::GridPlacement) -> String {
     match p {
         veyra_css::values::GridPlacement::Auto => "auto".into(),
         veyra_css::values::GridPlacement::Line(n) => n.to_string(),
         veyra_css::values::GridPlacement::Span(n) => format!("span {n}"),
+        veyra_css::values::GridPlacement::Named(name, 1) => name.clone(),
+        veyra_css::values::GridPlacement::Named(name, n) => format!("{name} {n}"),
     }
 }
 

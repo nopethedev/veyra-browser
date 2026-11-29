@@ -1,0 +1,522 @@
+// CSS layout conformance: compare Veyra against Chromium on individual layout
+// rules (box model, margin collapsing, inline formatting, floats, flex, grid,
+// tables, positioning, viewport) rather than on live sites.
+//
+//   node scripts/layout_conformance.mjs                  # every case
+//   node scripts/layout_conformance.mjs margin flex      # groups or case names
+//
+// Every case is a self-contained document written to tests/conformance/. Each
+// element carrying `data-t` is sampled in both engines; a case passes when all
+// sampled rects agree within TOLERANCE px. Chromium's classic scrollbar and
+// font metrics are part of the reference.
+import { chromium } from 'playwright';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const TOLERANCE = 1.5;
+const WIDTH = 1280;
+const HEIGHT = 800;
+const DIR = 'tests/conformance';
+
+const page = (css, body) => `<!doctype html>
+<html><head><meta charset="utf-8"><style>
+html { font-family: 'DejaVu Sans'; font-size: 16px; }
+body { margin: 0; }
+${css}
+</style></head><body>${body}</body></html>`;
+
+const T = 'data-t'; // sugar: <div ${T}=a>
+
+// Each case: name, group, html, optional keys to compare (default: every data-t
+// element plus "doc" metrics).
+const CASES = [
+  // ---- box model -------------------------------------------------------
+  {
+    name: 'width-auto-padding-border', group: 'box',
+    html: page('', `<div data-t=outer style="width:400px">
+      <div data-t=inner style="padding:10px;border:5px solid">x</div></div>`),
+  },
+  {
+    name: 'border-box-size', group: 'box',
+    html: page('', `<div data-t=a style="box-sizing:border-box;width:300px;height:100px;padding:20px;border:10px solid"></div>`),
+  },
+  {
+    name: 'max-width-auto-margins', group: 'box',
+    html: page('', `<div data-t=outer style="width:500px">
+      <div data-t=inner style="max-width:200px;margin:0 auto;height:10px"></div></div>`),
+  },
+  {
+    name: 'percentage-padding', group: 'box',
+    html: page('', `<div data-t=outer style="width:400px">
+      <div data-t=inner style="width:50%;padding:10%;height:10px"></div></div>`),
+  },
+  {
+    name: 'min-max-height', group: 'box',
+    html: page('', `<div data-t=a style="min-height:100px;height:20px"></div>
+      <div data-t=b style="max-height:40px;height:100px"></div>`),
+  },
+  {
+    name: 'border-box-percentage', group: 'box',
+    html: page('', `<div data-t=a style="box-sizing:border-box;width:50%;padding:20px"></div>`),
+  },
+
+  // ---- margins ---------------------------------------------------------
+  {
+    name: 'sibling-margin-collapse', group: 'margin',
+    html: page('', `<div data-t=a style="height:20px;margin-bottom:20px"></div>
+      <div data-t=b style="height:20px;margin-top:30px"></div>`),
+  },
+  {
+    name: 'negative-margin-collapse', group: 'margin',
+    html: page('', `<div data-t=a style="height:20px;margin-bottom:20px"></div>
+      <div data-t=b style="height:20px;margin-top:-10px"></div>`),
+  },
+  {
+    name: 'negative-plus-positive', group: 'margin',
+    html: page('', `<div data-t=a style="height:20px;margin-bottom:-20px"></div>
+      <div data-t=b style="height:20px;margin-top:10px"></div>`),
+  },
+  {
+    name: 'parent-child-margin-collapse', group: 'margin',
+    html: page('', `<div data-t=p><div data-t=c style="margin-top:40px;height:20px"></div></div>`),
+  },
+  {
+    name: 'parent-border-stops-collapse', group: 'margin',
+    html: page('', `<div data-t=p style="border:1px solid"><div data-t=c style="margin-top:40px;height:20px"></div></div>`),
+  },
+  {
+    name: 'empty-block-collapse', group: 'margin',
+    html: page('', `<div data-t=a style="margin:20px 0"></div>
+      <div data-t=b style="height:20px;margin-top:30px"></div>`),
+  },
+  {
+    name: 'first-child-margin-through-body', group: 'margin',
+    html: page('body{margin:8px}', `<div data-t=a style="margin-top:20px;height:20px"></div>`),
+  },
+  {
+    name: 'nested-collapse-chain', group: 'margin',
+    html: page('', `<div data-t=o><div data-t=p><div data-t=c style="margin-top:30px;height:10px"></div></div></div>`),
+  },
+
+  // ---- inline formatting ----------------------------------------------
+  {
+    name: 'line-height-box', group: 'inline',
+    html: page('', `<div data-t=a style="width:400px;line-height:24px">hello</div>`),
+  },
+  {
+    name: 'inline-block-baseline', group: 'inline',
+    html: page('', `<div data-t=o style="line-height:20px">text <span data-t=s style="display:inline-block;width:20px;height:40px"></span></div>`),
+  },
+  {
+    name: 'vertical-align-middle', group: 'inline',
+    html: page('', `<div data-t=o style="line-height:40px"><span data-t=s style="display:inline-block;width:20px;height:20px;vertical-align:middle"></span></div>`),
+  },
+  {
+    name: 'vertical-align-top', group: 'inline',
+    html: page('', `<div data-t=o style="line-height:60px"><span data-t=s style="display:inline-block;width:20px;height:20px;vertical-align:top"></span></div>`),
+  },
+  {
+    name: 'text-indent', group: 'inline',
+    html: page('', `<div data-t=o style="text-indent:50px"><span data-t=s style="display:inline-block;width:10px;height:10px"></span></div>`),
+  },
+  {
+    name: 'whitespace-collapse', group: 'inline',
+    html: page('', `<div data-t=o style="width:300px;line-height:20px">a     b
+      c</div>`),
+  },
+  {
+    name: 'br-line-break', group: 'inline',
+    html: page('', `<div data-t=o style="line-height:20px">a<br>b</div>`),
+  },
+  {
+    name: 'text-align-center', group: 'inline',
+    html: page('', `<div data-t=o style="width:100px;text-align:center"><span data-t=s style="display:inline-block;width:20px;height:10px"></span></div>`),
+  },
+  {
+    name: 'text-align-right', group: 'inline',
+    html: page('', `<div data-t=o style="width:100px;text-align:right"><span data-t=s style="display:inline-block;width:20px;height:10px"></span></div>`),
+  },
+  {
+    name: 'inline-padding-shifts', group: 'inline',
+    html: page('', `<div data-t=o style="line-height:20px"><span style="padding-left:20px;padding-right:30px">abc</span><span data-t=s style="display:inline-block;width:10px;height:10px"></span></div>`),
+  },
+
+  // ---- floats ----------------------------------------------------------
+  {
+    name: 'float-left-pushes-line', group: 'float',
+    html: page('', `<div data-t=o style="width:300px;line-height:20px">
+      <div data-t=f style="float:left;width:100px;height:100px"></div>
+      <span data-t=s style="display:inline-block;width:10px;height:10px"></span></div>`),
+  },
+  {
+    name: 'float-clear', group: 'float',
+    html: page('', `<div data-t=f style="float:left;width:50px;height:50px"></div>
+      <div data-t=c style="clear:left;height:10px"></div>`),
+  },
+  {
+    name: 'float-parent-auto-height', group: 'float',
+    html: page('', `<div data-t=o><div data-t=f style="float:left;width:50px;height:30px"></div></div>`),
+  },
+  {
+    name: 'float-parent-bfc-height', group: 'float',
+    html: page('', `<div data-t=o style="overflow:hidden"><div data-t=f style="float:left;width:50px;height:30px"></div></div>`),
+  },
+  {
+    name: 'float-right-edge', group: 'float',
+    html: page('', `<div data-t=o style="width:300px"><div data-t=f style="float:right;width:60px;height:20px"></div></div>`),
+  },
+
+  // ---- flexbox ---------------------------------------------------------
+  {
+    name: 'flex-grow-ratios', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;width:400px">
+      <div data-t=a style="flex:1"></div><div data-t=b style="flex:2"></div><div data-t=c style="flex:1"></div></div>`),
+  },
+  {
+    name: 'flex-basis-and-grow', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;width:400px">
+      <div data-t=a style="flex:1 1 100px"></div><div data-t=b style="flex:1 1 100px"></div></div>`),
+  },
+  {
+    name: 'flex-shrink', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;width:300px">
+      <div data-t=a style="width:200px;flex-shrink:1"></div><div data-t=b style="width:200px;flex-shrink:1"></div></div>`),
+  },
+  {
+    name: 'flex-min-content-floor', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;width:100px">
+      <div data-t=a style="flex:1;min-width:40px"></div>
+      <div data-t=b style="flex:1"><span style="white-space:nowrap">unbreakableword</span></div></div>`),
+  },
+  {
+    name: 'flex-column', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;flex-direction:column;height:300px">
+      <div data-t=a style="flex:1"></div><div data-t=b style="flex:2"></div></div>`),
+  },
+  {
+    name: 'flex-wrap', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;flex-wrap:wrap;width:200px;line-height:20px">
+      <div data-t=a style="width:100px;height:20px"></div>
+      <div data-t=b style="width:100px;height:20px"></div>
+      <div data-t=c style="width:100px;height:20px"></div></div>`),
+  },
+  {
+    name: 'justify-space-between', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;justify-content:space-between;width:200px;height:20px">
+      <div data-t=a style="width:50px"></div><div data-t=b style="width:50px"></div></div>`),
+  },
+  {
+    name: 'align-items-center', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;align-items:center;height:100px">
+      <div data-t=a style="width:10px;height:20px"></div></div>`),
+  },
+  {
+    name: 'align-items-stretch', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;align-items:stretch;height:100px">
+      <div data-t=a style="width:10px"></div></div>`),
+  },
+  {
+    name: 'align-items-baseline', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;align-items:baseline">
+      <div data-t=a style="height:20px;font-size:16px"></div>
+      <div data-t=b style="height:40px;font-size:32px"></div></div>`),
+  },
+  {
+    name: 'flex-auto-margin', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;width:200px;height:20px">
+      <div data-t=a style="width:50px;margin-left:auto"></div></div>`),
+  },
+  {
+    name: 'flex-percentage-height', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;height:200px">
+      <div data-t=a style="width:10px;height:50%"></div></div>`),
+  },
+  {
+    name: 'flex-container-padding', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;width:300px;height:40px;padding:10px">
+      <div data-t=a style="flex:1"></div><div data-t=b style="flex:1"></div></div>`),
+  },
+  {
+    name: 'flex-reverse-row', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;flex-direction:row-reverse;width:200px;height:20px">
+      <div data-t=a style="width:50px"></div><div data-t=b style="width:50px"></div></div>`),
+  },
+
+  // ---- grid ------------------------------------------------------------
+  {
+    name: 'grid-fr-columns', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;grid-template-columns:1fr 2fr;gap:10px;width:310px">
+      <div data-t=a style="height:10px"></div><div data-t=b style="height:10px"></div></div>`),
+  },
+  {
+    name: 'grid-auto-rows', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:50px;width:200px">
+      <div data-t=a></div><div data-t=b></div><div data-t=c></div></div>`),
+  },
+  {
+    name: 'grid-template-rows-fr', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;grid-template-rows:30px 1fr;height:120px">
+      <div data-t=a></div><div data-t=b></div></div>`),
+  },
+  {
+    name: 'grid-column-span', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;grid-template-columns:repeat(3,1fr);width:300px;grid-auto-rows:20px">
+      <div data-t=a style="grid-column:span 2"></div><div data-t=b></div><div data-t=c></div></div>`),
+  },
+  {
+    name: 'grid-template-areas', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;width:300px;height:100px;
+        grid-template-areas:'side main' 'side main';grid-template-columns:100px 1fr;grid-template-rows:1fr 1fr">
+      <div data-t=a style="grid-area:side"></div><div data-t=b style="grid-area:main"></div></div>`),
+  },
+  {
+    name: 'grid-align-center', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;align-items:center;grid-template-rows:60px;width:100px">
+      <div data-t=a style="height:20px"></div></div>`),
+  },
+  {
+    name: 'grid-justify-end', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;justify-items:end;grid-template-columns:100px;width:100px">
+      <div data-t=a style="width:20px;height:10px"></div></div>`),
+  },
+  {
+    name: 'grid-minmax', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;grid-template-columns:minmax(100px,1fr) 1fr;width:400px">
+      <div data-t=a style="height:10px"></div><div data-t=b style="height:10px"></div></div>`),
+  },
+  {
+    name: 'grid-auto-flow-column', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;grid-auto-flow:column;grid-template-rows:20px 20px;grid-auto-columns:50px;width:300px">
+      <div data-t=a></div><div data-t=b></div><div data-t=c></div></div>`),
+  },
+  {
+    name: 'grid-implicit-row-height', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;grid-template-columns:1fr 1fr;width:200px">
+      <div data-t=a style="height:30px"></div><div data-t=b style="height:50px"></div>
+      <div data-t=c style="height:10px"></div></div>`),
+  },
+
+  // ---- tables ----------------------------------------------------------
+  {
+    name: 'table-auto-widths', group: 'table',
+    html: page('table{border-spacing:0}', `<table data-t=t>
+      <tr><td data-t=c1>aaa</td><td data-t=c2>a much longer cell</td></tr></table>`),
+  },
+  {
+    name: 'table-full-width', group: 'table',
+    html: page('table{border-spacing:0}', `<table data-t=t style="width:100%">
+      <tr><td data-t=c1>a</td><td data-t=c2>b</td></tr></table>`),
+  },
+  {
+    name: 'table-colspan', group: 'table',
+    html: page('table{border-spacing:0}', `<table data-t=t style="width:300px">
+      <tr><td data-t=a>a</td><td data-t=b>b</td></tr>
+      <tr><td data-t=c colspan=2>c</td></tr></table>`),
+  },
+  {
+    name: 'table-border-spacing', group: 'table',
+    html: page('table{border-spacing:5px}', `<table data-t=t style="width:200px">
+      <tr><td data-t=a>a</td><td data-t=b>b</td></tr></table>`),
+  },
+  {
+    name: 'table-cell-padding', group: 'table',
+    html: page('table{border-spacing:0}', `<table data-t=t>
+      <tr><td data-t=a style="padding:10px">a</td></tr></table>`),
+  },
+
+  // ---- positioning -----------------------------------------------------
+  {
+    name: 'absolute-offsets', group: 'position',
+    html: page('', `<div data-t=rel style="position:relative;height:200px">
+      <div data-t=abs style="position:absolute;top:10px;left:20px;width:50px;height:50px"></div></div>`),
+  },
+  {
+    name: 'absolute-static-position', group: 'position',
+    html: page('', `<div data-t=o style="height:100px">
+      <div style="height:30px"></div>
+      <div data-t=abs style="position:absolute;width:50px;height:20px"></div></div>`),
+  },
+  {
+    name: 'absolute-right-bottom', group: 'position',
+    html: page('', `<div data-t=rel style="position:relative;width:300px;height:200px">
+      <div data-t=abs style="position:absolute;right:10px;bottom:20px;width:50px;height:40px"></div></div>`),
+  },
+  {
+    name: 'fixed-position', group: 'position',
+    html: page('', `<div data-t=f style="position:fixed;top:10px;left:10px;width:30px;height:30px"></div>`),
+  },
+  {
+    name: 'relative-offset', group: 'position',
+    html: page('', `<div data-t=a style="position:relative;left:20px;top:10px;height:20px"></div>
+      <div data-t=b style="height:20px"></div>`),
+  },
+  {
+    name: 'absolute-percentage', group: 'position',
+    html: page('', `<div data-t=rel style="position:relative;width:400px;height:200px">
+      <div data-t=abs style="position:absolute;left:50%;width:50%;height:10%"></div></div>`),
+  },
+
+  // ---- viewport & misc -------------------------------------------------
+  {
+    name: 'scrollbar-reserves-width', group: 'viewport',
+    html: page('', `<div style="height:2000px">tall</div><div data-t=wide style="height:10px"></div>`),
+  },
+  {
+    name: 'vh-unit', group: 'viewport',
+    html: page('', `<div data-t=a style="height:50vh"></div>`),
+  },
+  {
+    name: 'body-percent-height', group: 'viewport',
+    html: page('html,body{height:100%}', `<div data-t=a style="height:50%"></div>`),
+  },
+  {
+    name: 'aspect-ratio', group: 'viewport',
+    html: page('', `<div data-t=a style="width:200px;aspect-ratio:16/9"></div>`),
+  },
+  {
+    name: 'margin-auto-horizontal', group: 'viewport',
+    html: page('', `<div data-t=p style="width:300px"><div data-t=a style="width:100px;margin:0 auto;height:10px"></div></div>`),
+  },
+
+  // ---- media queries (range syntax) ------------------------------------
+  {
+    name: 'media-range-gt', group: 'media',
+    html: page('@media (width > 1000px) { #a { width: 120px; height: 40px } }',
+      `<div data-t=a id=a></div>`),
+  },
+  {
+    name: 'media-range-lt', group: 'media',
+    html: page('@media (width < 1000px) { #a { width: 120px; height: 40px } }\n@media (width > 1200px) { #b { width: 90px; height: 30px } }',
+      `<div data-t=a id=a></div><div data-t=b id=b></div>`),
+  },
+  {
+    name: 'media-range-chained', group: 'media',
+    html: page('@media (1000px < width <= 1400px) { #a { width: 300px; height: 25px } }',
+      `<div data-t=a id=a></div>`),
+  },
+  {
+    name: 'media-range-em', group: 'media',
+    html: page('@media (width >= 40em) { #a { width: 77px; height: 15px } }',
+      `<div data-t=a id=a></div>`),
+  },
+  {
+    name: 'absolute-shrink-to-fit', group: 'position',
+    html: page('', `<div style="position:relative;height:120px">
+      <div data-t=a style="position:absolute;white-space:nowrap">Hello shrink to fit</div>
+      <div data-t=b style="position:absolute;left:20px;white-space:nowrap">Hello left</div></div>`),
+  },
+  {
+    name: 'media-range-height', group: 'media',
+    html: page('@media (height >= 500px) { #a { width: 60px; height: 12px } }',
+      `<div data-t=a id=a></div>`),
+  },
+];
+
+const wanted = process.argv.slice(2);
+const selected = wanted.length
+  ? CASES.filter((c) => wanted.includes(c.group) || wanted.includes(c.name))
+  : CASES;
+if (!selected.length) {
+  console.error('no cases matched', wanted.join(' '));
+  process.exit(2);
+}
+fs.mkdirSync(DIR, { recursive: true });
+fs.mkdirSync('artifacts', { recursive: true });
+
+const SAMPLE = `(function () {
+  const out = { nodes: {} };
+  for (const el of document.querySelectorAll('[data-t]')) {
+    const r = el.getBoundingClientRect();
+    out.nodes[el.getAttribute('data-t')] = {
+      x: r.x, y: r.y, w: r.width, h: r.height,
+      cw: el.clientWidth, ch: el.clientHeight,
+    };
+  }
+  const de = document.documentElement;
+  out.doc = { clientWidth: de.clientWidth, scrollWidth: de.scrollWidth, scrollHeight: de.scrollHeight };
+  return JSON.stringify(out);
+})()`;
+
+const browser = await chromium.launch({ args: ['--no-sandbox'] });
+const results = [];
+
+for (const c of selected) {
+  const file = path.join(DIR, `${c.group}--${c.name}.html`);
+  fs.writeFileSync(file, c.html);
+  const url = 'file://' + path.resolve(file);
+  const entry = { name: c.name, group: c.group, file, chrome: null, veyra: null, diffs: [], error: null };
+
+  try {
+    const p = await browser.newPage({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 1 });
+    await p.goto(url, { waitUntil: 'load' });
+    entry.chrome = JSON.parse(await p.evaluate(SAMPLE));
+    await p.close();
+  } catch (e) {
+    entry.error = 'chromium: ' + String(e).split('\n')[0];
+  }
+
+  try {
+    const out = execFileSync('./target/release/veyra', ['eval', url, SAMPLE, '--width', String(WIDTH), '--height', String(HEIGHT)], {
+      encoding: 'utf8', timeout: 60000,
+    });
+    const line = out.split('\n').reverse().find((l) => l.startsWith('{"nodes"'));
+    entry.veyra = line ? JSON.parse(line) : null;
+    if (!entry.veyra) entry.error = (entry.error ? entry.error + '; ' : '') + 'veyra: no JSON';
+  } catch (e) {
+    entry.error = (entry.error ? entry.error + '; ' : '') + 'veyra: ' + String(e).split('\n')[0];
+  }
+
+  if (entry.chrome && entry.veyra) {
+    for (const key of Object.keys(entry.chrome.nodes)) {
+      const a = entry.chrome.nodes[key];
+      const b = entry.veyra.nodes[key];
+      if (!b) {
+        entry.diffs.push({ key, kind: 'missing' });
+        continue;
+      }
+      for (const k of ['x', 'y', 'w', 'h']) {
+        const d = Math.abs(a[k] - b[k]);
+        if (d > TOLERANCE) {
+          entry.diffs.push({ key, kind: k, chrome: round(a[k]), veyra: round(b[k]), delta: round(d) });
+        }
+      }
+    }
+    for (const k of ['clientWidth', 'scrollWidth', 'scrollHeight']) {
+      const d = Math.abs(entry.chrome.doc[k] - entry.veyra.doc[k]);
+      if (d > TOLERANCE) {
+        entry.diffs.push({ key: 'document', kind: k, chrome: entry.chrome.doc[k], veyra: entry.veyra.doc[k] });
+      }
+    }
+  }
+  results.push(entry);
+}
+await browser.close();
+
+function round(n) { return Math.round(n * 100) / 100; }
+
+const report = {
+  generatedAt: new Date().toISOString(),
+  viewport: `${WIDTH}x${HEIGHT}`,
+  tolerance: TOLERANCE,
+  cases: results,
+};
+fs.writeFileSync('artifacts/layout-conformance.json', JSON.stringify(report, null, 2));
+
+let passed = 0;
+const byGroup = {};
+for (const r of results) {
+  const ok = !r.error && r.diffs.length === 0;
+  if (ok) passed++;
+  byGroup[r.group] ??= { total: 0, passed: 0 };
+  byGroup[r.group].total++;
+  if (ok) byGroup[r.group].passed++;
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${r.group}/${r.name}${r.error ? '  error=' + r.error : ''}`);
+  for (const d of r.diffs.slice(0, 6)) {
+    console.log(`       ${d.key}.${d.kind}: chrome=${d.chrome ?? '-'} veyra=${d.veyra ?? '-'}${d.delta ? ' delta=' + d.delta : ''}`);
+  }
+}
+console.log('');
+for (const [g, s] of Object.entries(byGroup)) console.log(`${g}: ${s.passed}/${s.total}`);
+console.log(`TOTAL ${passed}/${results.length} cases match Chromium (tolerance ${TOLERANCE}px)`);
+process.exitCode = passed === results.length ? 0 : 1;

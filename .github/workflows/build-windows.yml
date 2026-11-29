@@ -1,0 +1,43 @@
+name: Build Windows executable
+
+# Every push to every branch builds a fresh veyra.exe, so each commit has a
+# downloadable Windows binary under the run's Artifacts.
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release executable
+        run: cargo build --release --locked
+
+      - name: Check the binary
+        shell: pwsh
+        run: |
+          $exe = Get-Item target/release/veyra.exe
+          "{0}  {1:N0} bytes" -f $exe.FullName, $exe.Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veyra-windows-x86_64-${{ github.sha }}
+          path: target/release/veyra.exe
+          if-no-files-found: error
+          retention-days: 90

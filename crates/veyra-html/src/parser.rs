@@ -458,17 +458,11 @@ impl<'a> TreeBuilder<'a> {
         self.ensure_body();
         match name {
             "li" => {
-                if self.stack_has("li") {
-                    self.close_in_scope("li");
-                }
+                self.close_open_list_item(&["li"]);
                 self.close_in_scope("p");
             }
             "dt" | "dd" => {
-                for t in ["dt", "dd"] {
-                    if self.stack_has(t) {
-                        self.close_in_scope(t);
-                    }
-                }
+                self.close_open_list_item(&["dt", "dd"]);
                 self.close_in_scope("p");
             }
             "p" => self.close_in_scope("p"),
@@ -522,6 +516,43 @@ impl<'a> TreeBuilder<'a> {
         self.skip_newline = false;
         if !VOID.contains(&name) && !self_closing {
             self.open.push(node);
+        }
+    }
+
+    /// Close an open list item for a new `<li>`/`<dt>`/`<dd>`, following the
+    /// HTML tree-construction rule: the search stops at the nearest element in
+    /// the "special" category, except `address`, `div` and `p`. Popping
+    /// through those barriers instead (the previous `close_in_scope` call)
+    /// closed nested lists and hoisted the following items out of their
+    /// container — GitHub's header menu items ended up as body children.
+    fn close_open_list_item(&mut self, names: &[&str]) {
+        for i in (0..self.open.len()).rev() {
+            let tag = self.doc.tag_name(self.open[i]).to_string();
+            if names.contains(&tag.as_str()) {
+                self.open.truncate(i);
+                return;
+            }
+            if matches!(tag.as_str(), "address" | "div" | "p") {
+                continue;
+            }
+            if is_block_element(&tag)
+                || matches!(
+                    tag.as_str(),
+                    "caption"
+                        | "dd"
+                        | "dt"
+                        | "button"
+                        | "iframe"
+                        | "object"
+                        | "select"
+                        | "textarea"
+                        | "template"
+                        | "marquee"
+                        | "applet"
+                )
+            {
+                return;
+            }
         }
     }
 
@@ -665,6 +696,21 @@ mod tests {
     fn needs_doctype_for_standards_mode() {
         assert!(parse("<p>x").quirks_mode);
         assert!(!parse("<!DOCTYPE html><p>x").quirks_mode);
+    }
+
+    #[test]
+    fn keeps_nested_list_items_inside_their_list() {
+        // A `<li>` closes an open item only until it meets a "special"
+        // element; the divs and nested lists between them must stay open
+        // (GitHub's header menu relies on this).
+        let doc = parse(
+            "<nav><ul><li class=t><div><button>b</button><div><ul>\
+             <li class=g1>one<ul><li>a</li></ul></li><li class=g2>two</li>\
+             </ul></div></div></li></ul></nav>",
+        );
+        assert_eq!(doc.query_selector_all(doc.root, "ul ul > li").len(), 3);
+        assert_eq!(doc.query_selector_all(doc.root, "body > li").len(), 0);
+        assert_eq!(doc.query_selector_all(doc.root, "ul > li").len(), 4);
     }
 
     #[test]

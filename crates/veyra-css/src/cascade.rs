@@ -300,6 +300,15 @@ impl StyleEngine {
             self.stats.elements += 1;
             self.compute_pseudos(doc, child, &style);
             self.style_children(doc, child, &style);
+            // Shadow content inherits from its host and must be styled while
+            // the host is known. A separate pass over the shadow-root map
+            // visits nested roots in hash order, so a root whose host lives
+            // inside another shadow tree could be reached before that host had
+            // a style and then be skipped entirely (YouTube's Polymer element
+            // tree lost its scoped styles that way).
+            if let Some(root) = doc.shadow_root(child) {
+                self.style_children(doc, root, &style);
+            }
         }
     }
 
@@ -453,6 +462,14 @@ impl StyleEngine {
                 style.custom_properties.insert(d.name.clone(), d.value.clone());
             }
         }
+        // `color-scheme` decides which arm `light-dark()` uses, so it has to be
+        // known before any colour declaration is applied (rules often declare
+        // `color` before `color-scheme`).
+        if let Some((d, ..)) = matched.iter().rev().find(|(d, ..)| d.name == "color-scheme") {
+            let value = resolve_vars(&d.value, &style.custom_properties, 0);
+            let ctx = self.ctx(&style, doc);
+            apply_declaration(&mut style, parent, &d.name, &value, ctx);
+        }
         // Font size before everything else so relative units resolve. Only the
         // winning declaration applies, and em/percent resolve against the
         // parent: applying every matching rule in turn would compound sizes
@@ -465,7 +482,7 @@ impl StyleEngine {
             apply_declaration(&mut style, parent, &d.name, &value, ctx);
         }
         for (d, ..) in &matched {
-            if d.name == "font-size" {
+            if d.name == "font-size" || d.name == "color-scheme" {
                 continue;
             }
             let value = resolve_vars(&d.value, &style.custom_properties, 0);

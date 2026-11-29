@@ -26,7 +26,8 @@ The whole engine is about 28,000 lines of Rust across ten crates plus a CLI/wind
 | Linux build + tests | **Working** — `cargo test --workspace` green, release binary 9.4 MB |
 | Windows build | **Cross-compiled** — `dist/veyra-windows-x86_64.exe` (PE32+, 8.5 MB). Not executed on Windows in this environment. |
 | Real HTTPS pages | **Working** — rustls + webpki roots, redirects, gzip/deflate, chunked encoding, cookies, disk cache |
-| Modern CSS (compiled) | **Mostly working** — flexbox, grid, gradients, custom properties, `calc()`, shadows, transforms, `background-clip: text`, media queries |
+| Modern CSS (compiled) | **Mostly working** — flexbox, grid, gradients, custom properties, `calc()`, shadows, transforms, `background-clip: text`, media queries (including range syntax), `light-dark()`/`color-scheme`, `scrollbar-gutter: stable` |
+| Layout conformance | **74/75 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, tables, positioning, media-query ranges (`scripts/layout_conformance.mjs`) |
 | Tailwind (compiled stylesheet / CDN CSS) | **Working** — verified with Tailwind v2 CDN and Tailwind v4 precompiled output |
 | Tailwind Play CDN (runtime JIT compiler) | **Working** — the unpatched CDN compiles its stylesheet inside Veyra and the page renders styled, with no script errors |
 | JavaScript | **Substantial subset** — ES5.1 plus much of ES2015–ES2022 syntax and builtins. See limits below. |
@@ -97,7 +98,29 @@ and verified without a display.
   authors' hex fallbacks apply, instead of being mis-rendered
 
 ### Layout & paint (`veyra-layout`, `veyra-paint`)
-- Block, inline, inline-block, flex and grid formatting contexts
+- Block, inline, inline-block, flex, grid and table formatting contexts, with
+  independent formatting contexts (floats, `overflow`, inline-blocks, flex/grid
+  items) isolating their children's margins
+- CSS 2.1 margin collapsing between siblings, through empty blocks and between
+  a box and its first/last child, including negative margins and margins that
+  escape an auto-height box
+- Inline formatting: line boxes with a strut, per-box `line-height` and
+  leading, `vertical-align` (baseline/top/middle/bottom/text-*), inline padding
+  and borders, `text-indent`, `text-align` and justification
+- Floats: left/right placement, line narrowing, `clear`, and float containment
+  only in block formatting contexts
+- Flexbox: grow/shrink with min/max clamping, automatic minimum size
+  (`min-width: auto` = min-content), `flex-basis`, wrapping, gaps,
+  `justify-content`, auto margins, `align-items`/`align-self` including
+  baseline and stretch, `row-reverse`/`column-reverse`
+- Grid: explicit/implicit rows and columns (`grid-auto-rows`/`-columns`),
+  `repeat()`, `fr`/`minmax()` (including flexible maxima), named lines and
+  areas, row/column spans, row-major and column-major auto placement, and
+  `align-items`/`justify-items` inside tracks
+- Tables: CSS 2.1 auto table layout from column min/max-content widths,
+  percentage and fixed widths, `colspan`, border-spacing and captions
+- Sizing: `aspect-ratio`, percentage and min/max sizes, replaced elements,
+  and `scrollWidth`/`scrollHeight` that include overflowing descendants
 - Text measurement and line breaking with embedded DejaVu fonts (fontdue)
 - Intrinsic sizing for buttons/form controls including padding, border and text
 - Software RGBA rasterizer: anti-aliased glyphs, rounded rectangles, gradients,
@@ -126,17 +149,64 @@ A hand-written lexer, Pratt parser and tree-walking interpreter:
 
 | Target | Result | Evidence |
 | --- | --- | --- |
+| `https://example.com` | Close to Chromium: the page's own inline script runs (it appends six translated paragraphs with `insertAdjacentHTML`) and all locales render | `artifacts/chrome-example.png`, `artifacts/veyra-example.png` |
 | Tailwind v2 compiled CDN stylesheet | Styled: gradient hero, cards, grid, buttons | `artifacts/tailwind-css-cdn.png` |
 | Tailwind v4 precompiled CSS output | Styled; gradients require v4 class names (`bg-linear-to-r`) | `artifacts/tailwind4-css.png` |
 | Tailwind Play CDN (`cdn.tailwindcss.com`) | **Styled** — the unpatched CDN JIT compiles the page's utilities at runtime; gradient text, cards, grid and buttons all render | `tests/fixtures/tailwind-play-cdn.html`, `artifacts/tailwind-play-cdn.png` |
-| `https://www.google.com` (Chrome UA) | Google serves its modern page; scripts run and it renders, but the JS-driven layout is still incomplete (a few runtime errors remain, content positioning is wrong). The placeholder page was the old UA path. | `artifacts/google.png` |
+| `https://www.google.com` (Chrome UA) | Google serves its modern page; search form, buttons and footer match Chromium's layout within a few pixels | `artifacts/chrome-google.png`, `artifacts/veyra-google.png` |
 | `https://tailwindcss.com` | Visibly styled (hero, nav, image grid); some overflow and code-block glyph garbling | `artifacts/site-tailwindcss3.png` |
 | `https://threejs.org` static gallery | Renders well (images, gradients, layout) | `artifacts/threejs.png` |
 | Three.js WebGL demos | **Do not run** — no WebGL context | — |
 | `https://news.ycombinator.com` | Renders as styled table/list page | `artifacts/site-news_ycombinator_com.png` |
 | `https://en.wikipedia.org` | Renders article layout and images | `artifacts/wikipedia.png`, `artifacts/wikipedia2.png` |
-| MDN docs | Mostly blank: content is rendered by ES modules | `artifacts/site-developer_mozilla_org.png` |
+| MDN docs | Stylesheets apply and grid named lines resolve; the header/nav chrome still differs because site JavaScript never styles it | `artifacts/chrome-mdn.png`, `artifacts/veyra-mdn.png` |
 | Veyra start page | Renders (cards, gradients, layout) | `artifacts/newtab5.png` |
+
+### Comparing against Chromium
+
+Two harnesses measure compatibility, at different levels.
+
+`scripts/layout_conformance.mjs` compares individual layout rules against
+Chromium on 74 self-contained fixtures — box model, margin collapsing, inline
+formatting and `vertical-align`, floats, flexbox, grid, tables, positioning,
+`aspect-ratio`, scroll size. Every element marked `data-t` is sampled in both
+engines and a case passes only if every rect agrees within 1.5 px:
+
+```bash
+node scripts/layout_conformance.mjs                 # every case
+node scripts/layout_conformance.mjs margin flex     # one or more groups
+```
+
+Fixtures are written to `tests/conformance/` and results to
+`artifacts/layout-conformance.json`. The current result is **74/75 cases
+matching Chromium**.
+
+`scripts/compare_sites.mjs` renders eleven real sites in Playwright Chromium and in
+Veyra at 1280×800, writes both screenshots per site and reports rect/computed-style
+diffs for a set of landmark selectors:
+
+```bash
+cargo build --release
+node scripts/compare_sites.mjs            # all sites
+node scripts/compare_sites.mjs mdn github # selected sites
+```
+
+It needs Playwright plus its Chromium download (`npm install && npx playwright install
+chromium`). In a sandbox without the Chromium system libraries, point it at the
+rootlessly-extracted copies:
+
+```bash
+LD_LIBRARY_PATH=artifacts/sysroot/usr/lib/x86_64-linux-gnu \
+FONTCONFIG_FILE=artifacts/fonts.conf node scripts/compare_sites.mjs
+```
+
+Results land in `artifacts/site-compare-report.json`, `artifacts/chrome-<site>.png` and
+`artifacts/veyra-<site>.png`. Diffs are reported, not hidden: a handful of landmarks
+per site match today, and the report is the measure of what still differs. Two of the
+sites are not engine-comparable: Hacker News rate-limits the headless browser (Chromium
+gets its 503 "not able to serve your requests this quickly" page) and Stack Overflow
+answers with a Cloudflare challenge, so their rows measure different documents rather
+than layout differences.
 
 The fixtures live in `tests/fixtures/`:
 - `tailwind-compiled-cdn.html` — the supported Tailwind path (compiled CSS from the CDN)
@@ -146,9 +216,17 @@ The fixtures live in `tests/fixtures/`:
 
 - **WebGL / WebGPU**: not implemented. Three.js, Babylon.js, shader demos, WebGL maps
   and 3D product viewers cannot run. Veyra does not fake a WebGL context.
-- **ES modules**: `<script type="module">`, `import`/`export`, dynamic `import()` and
-  import maps are not executed. Sites whose content is entirely module-rendered (MDN,
-  many React/Vite apps) show little or nothing.
+- **ES modules**: `<script type="module">`, static `import`/`export`, dynamic `import()`
+  and import maps are fetched and evaluated, so module-driven pages render. Module
+  namespaces are live: a module that imports itself or sits in a cycle sees the exports
+  defined so far (rspack bundles are built that way). Bundler runtimes can still stop on
+  individual engine gaps — GitHub's rspack bootstrap currently ends in a DOM-less
+  conversion error (`veyra dump` reports each failing module) — which leaves
+  JS-hydrated component CSS unapplied on those sites.
+- **CSS grid**: explicit lines, `span`, negative lines, named lines (`grid-column:
+  content / extended-full-end`, including the `<name>` → `<name>-start` matching
+  Chromium does) and `repeat(auto-fill|auto-fit, minmax(…))` are resolved; `subgrid`
+  and masonry are not.
 - **WebAssembly**: not implemented.
 - **Tailwind Play CDN**: workable for the v3 Play CDN, which now compiles at runtime
   (`artifacts/tailwind-play-cdn.png`). The v4 browser build is not verified, and the
@@ -211,6 +289,11 @@ cargo build --release --target x86_64-pc-windows-gnu
 Option B was used to produce `dist/veyra-windows-x86_64.exe` (PE32+ x86-64, 8.5 MB).
 It is a cross-compiled artifact and **has not been launched on Windows** in this
 environment, so treat first-run behaviour there as unverified.
+
+Every push builds a fresh executable on a Windows runner:
+`.github/workflows/build-windows.yml` runs `cargo build --release --locked` and
+uploads `target/release/veyra.exe` as the run artifact
+`veyra-windows-x86_64-<commit sha>` (Actions → the run → Artifacts).
 
 ## Layout
 

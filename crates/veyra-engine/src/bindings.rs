@@ -856,6 +856,43 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         define(n, "onLine", Value::Bool(true));
         define(n, "cookieEnabled", Value::Bool(true));
         define(n, "hardwareConcurrency", Value::Number(8.0));
+        define(n, "maxTouchPoints", Value::Number(0.0));
+        define(n, "webdriver", Value::Bool(false));
+        // Bundles sniff `navigator.plugins.length` / `mimeTypes.length` for
+        // feature detection; without the properties the read throws on
+        // `undefined` and the whole module fails to evaluate.
+        for name in ["plugins", "mimeTypes"] {
+            let list = it.array_from(Vec::new());
+            if let Some(o) = list.as_object() {
+                define(o, "item", it.native("item", 1, |_, _, _| Ok(Value::Null)));
+                define(o, "namedItem", it.native("namedItem", 1, |_, _, _| Ok(Value::Null)));
+                define(o, "refresh", it.native("refresh", 0, |_, _, _| Ok(Value::Null)));
+            }
+            define(n, name, list);
+        }
+        let connection = it.object();
+        if let Some(c) = connection.as_object() {
+            define(c, "effectiveType", Value::string("4g"));
+            define(c, "type", Value::string("wifi"));
+            define(c, "saveData", Value::Bool(false));
+            define(c, "rtt", Value::Number(50.0));
+            define(c, "downlink", Value::Number(10.0));
+            define(c, "addEventListener", it.native("addEventListener", 1, |_, _, _| Ok(Value::Null)));
+            define(c, "removeEventListener", it.native("removeEventListener", 1, |_, _, _| Ok(Value::Null)));
+        }
+        define(n, "connection", connection);
+        let ua_data = it.object();
+        if let Some(u) = ua_data.as_object() {
+            define(u, "brands", it.array_from(vec![]));
+            define(u, "mobile", Value::Bool(false));
+            define(u, "platform", Value::string("Linux"));
+            define(u, "getHighEntropyValues", it.native("getHighEntropyValues", 1, |it, _, _| {
+                let (p, d) = it.new_promise();
+                it.resolve_promise(&d, it.object());
+                Ok(p)
+            }));
+        }
+        define(n, "userAgentData", ua_data);
     }
     it.set_global("navigator", nav);
 
@@ -1332,14 +1369,27 @@ fn install_dom_prototypes(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
     }
     let forward = |it: &mut Interp, name: &'static str, proto: Option<Value>| {
         if let Some(Value::Object(proto)) = proto {
+            // If the wrapper has no method of its own, member lookup finds this
+            // stub itself. Calling it then would recurse forever, so compare
+            // against the value being defined and fail as a missing method.
+            let slot: Rc<RefCell<Value>> = Rc::new(RefCell::new(Value::Undefined));
+            let self_slot = Rc::clone(&slot);
             let f = it.native(name, 0, move |it, this, args| {
                 let f = it.get_member(this.clone(), name)?;
+                let resolves_to_stub = match (&f, &*self_slot.borrow()) {
+                    (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
+                    _ => false,
+                };
+                if resolves_to_stub {
+                    return Err(JsError::type_error(format!("{name} is not implemented")));
+                }
                 if f.is_callable() {
                     it.call_value(&f, this, args)
                 } else {
                     Ok(Value::Undefined)
                 }
             });
+            *slot.borrow_mut() = f.clone();
             if let Some(obj) = f.as_object() {
                 define(obj, "__veyra_forward", Value::Bool(true));
             }

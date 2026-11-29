@@ -1,0 +1,4546 @@
+{
+  "generatedAt": "2026-11-29T16:53:02.326Z",
+  "viewport": "1280x800",
+  "tolerance": 1.5,
+  "cases": [
+    {
+      "name": "width-auto-padding-border",
+      "group": "box",
+      "file": "tests/conformance/box--width-auto-padding-border.html",
+      "chrome": {
+        "nodes": {
+          "outer": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 49,
+            "cw": 400,
+            "ch": 49
+          },
+          "inner": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 49,
+            "cw": 390,
+            "ch": 39
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "outer": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 49.20000076293945,
+            "cw": 400,
+            "ch": 49.20000076293945
+          },
+          "inner": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 49.20000076293945,
+            "cw": 400,
+            "ch": 49.20000076293945
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "border-box-size",
+      "group": "box",
+      "file": "tests/conformance/box--border-box-size.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 100,
+            "cw": 280,
+            "ch": 80
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 100,
+            "cw": 300,
+            "ch": 100
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "max-width-auto-margins",
+      "group": "box",
+      "file": "tests/conformance/box--max-width-auto-margins.html",
+      "chrome": {
+        "nodes": {
+          "outer": {
+            "x": 0,
+            "y": 0,
+            "w": 500,
+            "h": 10,
+            "cw": 500,
+            "ch": 10
+          },
+          "inner": {
+            "x": 150,
+            "y": 0,
+            "w": 200,
+            "h": 10,
+            "cw": 200,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "outer": {
+            "x": 0,
+            "y": 0,
+            "w": 500,
+            "h": 10,
+            "cw": 500,
+            "ch": 10
+          },
+          "inner": {
+            "x": 150,
+            "y": 0,
+            "w": 200,
+            "h": 10,
+            "cw": 200,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "percentage-padding",
+      "group": "box",
+      "file": "tests/conformance/box--percentage-padding.html",
+      "chrome": {
+        "nodes": {
+          "outer": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 90,
+            "cw": 400,
+            "ch": 90
+          },
+          "inner": {
+            "x": 0,
+            "y": 0,
+            "w": 280,
+            "h": 90,
+            "cw": 280,
+            "ch": 90
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "outer": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 90,
+            "cw": 400,
+            "ch": 90
+          },
+          "inner": {
+            "x": 0,
+            "y": 0,
+            "w": 280,
+            "h": 90,
+            "cw": 280,
+            "ch": 90
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "min-max-height",
+      "group": "box",
+      "file": "tests/conformance/box--min-max-height.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 100,
+            "cw": 1280,
+            "ch": 100
+          },
+          "b": {
+            "x": 0,
+            "y": 100,
+            "w": 1280,
+            "h": 40,
+            "cw": 1280,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 100,
+            "cw": 1280,
+            "ch": 100
+          },
+          "b": {
+            "x": 0,
+            "y": 100,
+            "w": 1280,
+            "h": 40,
+            "cw": 1280,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "border-box-percentage",
+      "group": "box",
+      "file": "tests/conformance/box--border-box-percentage.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 640,
+            "h": 40,
+            "cw": 640,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 640,
+            "h": 40,
+            "cw": 640,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "sibling-margin-collapse",
+      "group": "margin",
+      "file": "tests/conformance/margin--sibling-margin-collapse.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 50,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 50,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "negative-margin-collapse",
+      "group": "margin",
+      "file": "tests/conformance/margin--negative-margin-collapse.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "negative-plus-positive",
+      "group": "margin",
+      "file": "tests/conformance/margin--negative-plus-positive.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 10,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 10,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "parent-child-margin-collapse",
+      "group": "margin",
+      "file": "tests/conformance/margin--parent-child-margin-collapse.html",
+      "chrome": {
+        "nodes": {
+          "p": {
+            "x": 0,
+            "y": 40,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          },
+          "c": {
+            "x": 0,
+            "y": 40,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "p": {
+            "x": 0,
+            "y": 40,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          },
+          "c": {
+            "x": 0,
+            "y": 40,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "parent-border-stops-collapse",
+      "group": "margin",
+      "file": "tests/conformance/margin--parent-border-stops-collapse.html",
+      "chrome": {
+        "nodes": {
+          "p": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 62,
+            "cw": 1278,
+            "ch": 60
+          },
+          "c": {
+            "x": 1,
+            "y": 41,
+            "w": 1278,
+            "h": 20,
+            "cw": 1278,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "p": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 62,
+            "cw": 1280,
+            "ch": 62
+          },
+          "c": {
+            "x": 1,
+            "y": 41,
+            "w": 1278,
+            "h": 20,
+            "cw": 1278,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "empty-block-collapse",
+      "group": "margin",
+      "file": "tests/conformance/margin--empty-block-collapse.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 0,
+            "cw": 1280,
+            "ch": 0
+          },
+          "b": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 0,
+            "cw": 1280,
+            "ch": 0
+          },
+          "b": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "first-child-margin-through-body",
+      "group": "margin",
+      "file": "tests/conformance/margin--first-child-margin-through-body.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 8,
+            "y": 20,
+            "w": 1264,
+            "h": 20,
+            "cw": 1264,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 8,
+            "y": 20,
+            "w": 1264,
+            "h": 20,
+            "cw": 1264,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "nested-collapse-chain",
+      "group": "margin",
+      "file": "tests/conformance/margin--nested-collapse-chain.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 10,
+            "cw": 1280,
+            "ch": 10
+          },
+          "p": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 10,
+            "cw": 1280,
+            "ch": 10
+          },
+          "c": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 10,
+            "cw": 1280,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 10,
+            "cw": 1280,
+            "ch": 10
+          },
+          "p": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 10,
+            "cw": 1280,
+            "ch": 10
+          },
+          "c": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 10,
+            "cw": 1280,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "line-height-box",
+      "group": "inline",
+      "file": "tests/conformance/inline--line-height-box.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 24,
+            "cw": 400,
+            "ch": 24
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 24,
+            "cw": 400,
+            "ch": 24
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "inline-block-baseline",
+      "group": "inline",
+      "file": "tests/conformance/inline--inline-block-baseline.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 45,
+            "cw": 1280,
+            "ch": 45
+          },
+          "s": {
+            "x": 36,
+            "y": 0,
+            "w": 20,
+            "h": 40,
+            "cw": 20,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 44.4609375,
+            "cw": 1280,
+            "ch": 44.4609375
+          },
+          "s": {
+            "x": 36.9453125,
+            "y": 0,
+            "w": 20,
+            "h": 40,
+            "cw": 20,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "vertical-align-middle",
+      "group": "inline",
+      "file": "tests/conformance/inline--vertical-align-middle.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 40,
+            "cw": 1280,
+            "ch": 40
+          },
+          "s": {
+            "x": 0,
+            "y": 10.5,
+            "w": 20,
+            "h": 20,
+            "cw": 20,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 40,
+            "cw": 1280,
+            "ch": 40
+          },
+          "s": {
+            "x": 0,
+            "y": 11.5390625,
+            "w": 20,
+            "h": 20,
+            "cw": 20,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "vertical-align-top",
+      "group": "inline",
+      "file": "tests/conformance/inline--vertical-align-top.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 60,
+            "cw": 1280,
+            "ch": 60
+          },
+          "s": {
+            "x": 0,
+            "y": 0,
+            "w": 20,
+            "h": 20,
+            "cw": 20,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 60,
+            "cw": 1280,
+            "ch": 60
+          },
+          "s": {
+            "x": 0,
+            "y": 0,
+            "w": 20,
+            "h": 20,
+            "cw": 20,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "text-indent",
+      "group": "inline",
+      "file": "tests/conformance/inline--text-indent.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 19,
+            "cw": 1280,
+            "ch": 19
+          },
+          "s": {
+            "x": 50,
+            "y": 5,
+            "w": 10,
+            "h": 10,
+            "cw": 10,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 19.200000762939453,
+            "cw": 1280,
+            "ch": 19.200000762939453
+          },
+          "s": {
+            "x": 50,
+            "y": 5.139062881469727,
+            "w": 10,
+            "h": 10,
+            "cw": 10,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "whitespace-collapse",
+      "group": "inline",
+      "file": "tests/conformance/inline--whitespace-collapse.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 20,
+            "cw": 300,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 20,
+            "cw": 300,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "br-line-break",
+      "group": "inline",
+      "file": "tests/conformance/inline--br-line-break.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 40,
+            "cw": 1280,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 40,
+            "cw": 1280,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "text-align-center",
+      "group": "inline",
+      "file": "tests/conformance/inline--text-align-center.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 19,
+            "cw": 100,
+            "ch": 19
+          },
+          "s": {
+            "x": 40,
+            "y": 5,
+            "w": 20,
+            "h": 10,
+            "cw": 20,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 19.200000762939453,
+            "cw": 100,
+            "ch": 19.200000762939453
+          },
+          "s": {
+            "x": 40,
+            "y": 5.139062881469727,
+            "w": 20,
+            "h": 10,
+            "cw": 20,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "text-align-right",
+      "group": "inline",
+      "file": "tests/conformance/inline--text-align-right.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 19,
+            "cw": 100,
+            "ch": 19
+          },
+          "s": {
+            "x": 80,
+            "y": 5,
+            "w": 20,
+            "h": 10,
+            "cw": 20,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 19.200000762939453,
+            "cw": 100,
+            "ch": 19.200000762939453
+          },
+          "s": {
+            "x": 80,
+            "y": 5.139062881469727,
+            "w": 20,
+            "h": 10,
+            "cw": 20,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "inline-padding-shifts",
+      "group": "inline",
+      "file": "tests/conformance/inline--inline-padding-shifts.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          },
+          "s": {
+            "x": 79,
+            "y": 5,
+            "w": 10,
+            "h": 10,
+            "cw": 10,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          },
+          "s": {
+            "x": 78.7578125,
+            "y": 5.5390625,
+            "w": 10,
+            "h": 10,
+            "cw": 10,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "float-left-pushes-line",
+      "group": "float",
+      "file": "tests/conformance/float--float-left-pushes-line.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 20,
+            "cw": 300,
+            "ch": 20
+          },
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 100,
+            "cw": 100,
+            "ch": 100
+          },
+          "s": {
+            "x": 100,
+            "y": 5,
+            "w": 10,
+            "h": 10,
+            "cw": 10,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 20,
+            "cw": 300,
+            "ch": 20
+          },
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 100,
+            "cw": 100,
+            "ch": 100
+          },
+          "s": {
+            "x": 100,
+            "y": 5.5390625,
+            "w": 10,
+            "h": 10,
+            "cw": 10,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "float-clear",
+      "group": "float",
+      "file": "tests/conformance/float--float-clear.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 50,
+            "h": 50,
+            "cw": 50,
+            "ch": 50
+          },
+          "c": {
+            "x": 0,
+            "y": 50,
+            "w": 1280,
+            "h": 10,
+            "cw": 1280,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 50,
+            "h": 50,
+            "cw": 50,
+            "ch": 50
+          },
+          "c": {
+            "x": 0,
+            "y": 50,
+            "w": 1280,
+            "h": 10,
+            "cw": 1280,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "float-parent-auto-height",
+      "group": "float",
+      "file": "tests/conformance/float--float-parent-auto-height.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 0,
+            "cw": 1280,
+            "ch": 0
+          },
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 50,
+            "h": 30,
+            "cw": 50,
+            "ch": 30
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 0,
+            "cw": 1280,
+            "ch": 0
+          },
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 50,
+            "h": 30,
+            "cw": 50,
+            "ch": 30
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "float-parent-bfc-height",
+      "group": "float",
+      "file": "tests/conformance/float--float-parent-bfc-height.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 30,
+            "cw": 1280,
+            "ch": 30
+          },
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 50,
+            "h": 30,
+            "cw": 50,
+            "ch": 30
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 30,
+            "cw": 1280,
+            "ch": 30
+          },
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 50,
+            "h": 30,
+            "cw": 50,
+            "ch": 30
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "float-right-edge",
+      "group": "float",
+      "file": "tests/conformance/float--float-right-edge.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 0,
+            "cw": 300,
+            "ch": 0
+          },
+          "f": {
+            "x": 240,
+            "y": 0,
+            "w": 60,
+            "h": 20,
+            "cw": 60,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 0,
+            "cw": 300,
+            "ch": 0
+          },
+          "f": {
+            "x": 240,
+            "y": 0,
+            "w": 60,
+            "h": 20,
+            "cw": 60,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "flex-grow-ratios",
+      "group": "flex",
+      "file": "tests/conformance/flex--flex-grow-ratios.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 0,
+            "cw": 400,
+            "ch": 0
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 0,
+            "cw": 100,
+            "ch": 0
+          },
+          "b": {
+            "x": 100,
+            "y": 0,
+            "w": 200,
+            "h": 0,
+            "cw": 200,
+            "ch": 0
+          },
+          "c": {
+            "x": 300,
+            "y": 0,
+            "w": 100,
+            "h": 0,
+            "cw": 100,
+            "ch": 0
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 0,
+            "cw": 400,
+            "ch": 0
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 0,
+            "cw": 100,
+            "ch": 0
+          },
+          "b": {
+            "x": 100,
+            "y": 0,
+            "w": 200,
+            "h": 0,
+            "cw": 200,
+            "ch": 0
+          },
+          "c": {
+            "x": 300,
+            "y": 0,
+            "w": 100,
+            "h": 0,
+            "cw": 100,
+            "ch": 0
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "flex-basis-and-grow",
+      "group": "flex",
+      "file": "tests/conformance/flex--flex-basis-and-grow.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 0,
+            "cw": 400,
+            "ch": 0
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 0,
+            "cw": 200,
+            "ch": 0
+          },
+          "b": {
+            "x": 200,
+            "y": 0,
+            "w": 200,
+            "h": 0,
+            "cw": 200,
+            "ch": 0
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 0,
+            "cw": 400,
+            "ch": 0
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 0,
+            "cw": 200,
+            "ch": 0
+          },
+          "b": {
+            "x": 200,
+            "y": 0,
+            "w": 200,
+            "h": 0,
+            "cw": 200,
+            "ch": 0
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "flex-shrink",
+      "group": "flex",
+      "file": "tests/conformance/flex--flex-shrink.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 0,
+            "cw": 300,
+            "ch": 0
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 150,
+            "h": 0,
+            "cw": 150,
+            "ch": 0
+          },
+          "b": {
+            "x": 150,
+            "y": 0,
+            "w": 150,
+            "h": 0,
+            "cw": 150,
+            "ch": 0
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 0,
+            "cw": 300,
+            "ch": 0
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 150,
+            "h": 0,
+            "cw": 150,
+            "ch": 0
+          },
+          "b": {
+            "x": 150,
+            "y": 0,
+            "w": 150,
+            "h": 0,
+            "cw": 150,
+            "ch": 0
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "flex-min-content-floor",
+      "group": "flex",
+      "file": "tests/conformance/flex--flex-min-content-floor.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 19,
+            "cw": 100,
+            "ch": 19
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 40,
+            "h": 19,
+            "cw": 40,
+            "ch": 19
+          },
+          "b": {
+            "x": 40,
+            "y": 0,
+            "w": 140,
+            "h": 19,
+            "cw": 140,
+            "ch": 19
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 19.200000762939453,
+            "cw": 100,
+            "ch": 19.200000762939453
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 40,
+            "h": 19.200000762939453,
+            "cw": 40,
+            "ch": 19.200000762939453
+          },
+          "b": {
+            "x": 40,
+            "y": 0,
+            "w": 139.7890625,
+            "h": 19.200000762939453,
+            "cw": 139.7890625,
+            "ch": 19.200000762939453
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "flex-column",
+      "group": "flex",
+      "file": "tests/conformance/flex--flex-column.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 300,
+            "cw": 1280,
+            "ch": 300
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 100,
+            "cw": 1280,
+            "ch": 100
+          },
+          "b": {
+            "x": 0,
+            "y": 100,
+            "w": 1280,
+            "h": 200,
+            "cw": 1280,
+            "ch": 200
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 300,
+            "cw": 1280,
+            "ch": 300
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 100,
+            "cw": 1280,
+            "ch": 100
+          },
+          "b": {
+            "x": 0,
+            "y": 100,
+            "w": 1280,
+            "h": 200,
+            "cw": 1280,
+            "ch": 200
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "flex-wrap",
+      "group": "flex",
+      "file": "tests/conformance/flex--flex-wrap.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 40,
+            "cw": 200,
+            "ch": 40
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 20,
+            "cw": 100,
+            "ch": 20
+          },
+          "b": {
+            "x": 100,
+            "y": 0,
+            "w": 100,
+            "h": 20,
+            "cw": 100,
+            "ch": 20
+          },
+          "c": {
+            "x": 0,
+            "y": 20,
+            "w": 100,
+            "h": 20,
+            "cw": 100,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 40,
+            "cw": 200,
+            "ch": 40
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 20,
+            "cw": 100,
+            "ch": 20
+          },
+          "b": {
+            "x": 100,
+            "y": 0,
+            "w": 100,
+            "h": 20,
+            "cw": 100,
+            "ch": 20
+          },
+          "c": {
+            "x": 0,
+            "y": 20,
+            "w": 100,
+            "h": 20,
+            "cw": 100,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "justify-space-between",
+      "group": "flex",
+      "file": "tests/conformance/flex--justify-space-between.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 20,
+            "cw": 200,
+            "ch": 20
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          },
+          "b": {
+            "x": 150,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 20,
+            "cw": 200,
+            "ch": 20
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          },
+          "b": {
+            "x": 150,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "align-items-center",
+      "group": "flex",
+      "file": "tests/conformance/flex--align-items-center.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 100,
+            "cw": 1280,
+            "ch": 100
+          },
+          "a": {
+            "x": 0,
+            "y": 40,
+            "w": 10,
+            "h": 20,
+            "cw": 10,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 100,
+            "cw": 1280,
+            "ch": 100
+          },
+          "a": {
+            "x": 0,
+            "y": 40,
+            "w": 10,
+            "h": 20,
+            "cw": 10,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "align-items-stretch",
+      "group": "flex",
+      "file": "tests/conformance/flex--align-items-stretch.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 100,
+            "cw": 1280,
+            "ch": 100
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 10,
+            "h": 100,
+            "cw": 10,
+            "ch": 100
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 100,
+            "cw": 1280,
+            "ch": 100
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 10,
+            "h": 100,
+            "cw": 10,
+            "ch": 100
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "align-items-baseline",
+      "group": "flex",
+      "file": "tests/conformance/flex--align-items-baseline.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 40,
+            "cw": 1280,
+            "ch": 40
+          },
+          "a": {
+            "x": 0,
+            "y": 20,
+            "w": 0,
+            "h": 20,
+            "cw": 0,
+            "ch": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 40,
+            "cw": 0,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 40,
+            "cw": 1280,
+            "ch": 40
+          },
+          "a": {
+            "x": 0,
+            "y": 20,
+            "w": 0,
+            "h": 20,
+            "cw": 0,
+            "ch": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 40,
+            "cw": 0,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "flex-auto-margin",
+      "group": "flex",
+      "file": "tests/conformance/flex--flex-auto-margin.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 20,
+            "cw": 200,
+            "ch": 20
+          },
+          "a": {
+            "x": 150,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 20,
+            "cw": 200,
+            "ch": 20
+          },
+          "a": {
+            "x": 150,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "flex-percentage-height",
+      "group": "flex",
+      "file": "tests/conformance/flex--flex-percentage-height.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 200,
+            "cw": 1280,
+            "ch": 200
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 10,
+            "h": 100,
+            "cw": 10,
+            "ch": 100
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 200,
+            "cw": 1280,
+            "ch": 200
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 10,
+            "h": 100,
+            "cw": 10,
+            "ch": 100
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "flex-container-padding",
+      "group": "flex",
+      "file": "tests/conformance/flex--flex-container-padding.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 320,
+            "h": 60,
+            "cw": 320,
+            "ch": 60
+          },
+          "a": {
+            "x": 10,
+            "y": 10,
+            "w": 150,
+            "h": 40,
+            "cw": 150,
+            "ch": 40
+          },
+          "b": {
+            "x": 160,
+            "y": 10,
+            "w": 150,
+            "h": 40,
+            "cw": 150,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 320,
+            "h": 60,
+            "cw": 320,
+            "ch": 60
+          },
+          "a": {
+            "x": 10,
+            "y": 10,
+            "w": 150,
+            "h": 40,
+            "cw": 150,
+            "ch": 40
+          },
+          "b": {
+            "x": 160,
+            "y": 10,
+            "w": 150,
+            "h": 40,
+            "cw": 150,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "flex-reverse-row",
+      "group": "flex",
+      "file": "tests/conformance/flex--flex-reverse-row.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 20,
+            "cw": 200,
+            "ch": 20
+          },
+          "a": {
+            "x": 150,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          },
+          "b": {
+            "x": 100,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 20,
+            "cw": 200,
+            "ch": 20
+          },
+          "a": {
+            "x": 150,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          },
+          "b": {
+            "x": 100,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "grid-fr-columns",
+      "group": "grid",
+      "file": "tests/conformance/grid--grid-fr-columns.html",
+      "chrome": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 310,
+            "h": 10,
+            "cw": 310,
+            "ch": 10
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 10,
+            "cw": 100,
+            "ch": 10
+          },
+          "b": {
+            "x": 110,
+            "y": 0,
+            "w": 200,
+            "h": 10,
+            "cw": 200,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 310,
+            "h": 10,
+            "cw": 310,
+            "ch": 10
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 10,
+            "cw": 100,
+            "ch": 10
+          },
+          "b": {
+            "x": 110,
+            "y": 0,
+            "w": 200,
+            "h": 10,
+            "cw": 200,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "grid-auto-rows",
+      "group": "grid",
+      "file": "tests/conformance/grid--grid-auto-rows.html",
+      "chrome": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 100,
+            "cw": 200,
+            "ch": 100
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 50,
+            "cw": 100,
+            "ch": 50
+          },
+          "b": {
+            "x": 100,
+            "y": 0,
+            "w": 100,
+            "h": 50,
+            "cw": 100,
+            "ch": 50
+          },
+          "c": {
+            "x": 0,
+            "y": 50,
+            "w": 100,
+            "h": 50,
+            "cw": 100,
+            "ch": 50
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 100,
+            "cw": 200,
+            "ch": 100
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 50,
+            "cw": 100,
+            "ch": 50
+          },
+          "b": {
+            "x": 100,
+            "y": 0,
+            "w": 100,
+            "h": 50,
+            "cw": 100,
+            "ch": 50
+          },
+          "c": {
+            "x": 0,
+            "y": 50,
+            "w": 100,
+            "h": 50,
+            "cw": 100,
+            "ch": 50
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "grid-template-rows-fr",
+      "group": "grid",
+      "file": "tests/conformance/grid--grid-template-rows-fr.html",
+      "chrome": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 120,
+            "cw": 1280,
+            "ch": 120
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 30,
+            "cw": 1280,
+            "ch": 30
+          },
+          "b": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 90,
+            "cw": 1280,
+            "ch": 90
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 120,
+            "cw": 1280,
+            "ch": 120
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 30,
+            "cw": 1280,
+            "ch": 30
+          },
+          "b": {
+            "x": 0,
+            "y": 30,
+            "w": 1280,
+            "h": 90,
+            "cw": 1280,
+            "ch": 90
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "grid-column-span",
+      "group": "grid",
+      "file": "tests/conformance/grid--grid-column-span.html",
+      "chrome": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 40,
+            "cw": 300,
+            "ch": 40
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 20,
+            "cw": 200,
+            "ch": 20
+          },
+          "b": {
+            "x": 200,
+            "y": 0,
+            "w": 100,
+            "h": 20,
+            "cw": 100,
+            "ch": 20
+          },
+          "c": {
+            "x": 0,
+            "y": 20,
+            "w": 100,
+            "h": 20,
+            "cw": 100,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 40,
+            "cw": 300,
+            "ch": 40
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 20,
+            "cw": 200,
+            "ch": 20
+          },
+          "b": {
+            "x": 200,
+            "y": 0,
+            "w": 100,
+            "h": 20,
+            "cw": 100,
+            "ch": 20
+          },
+          "c": {
+            "x": 0,
+            "y": 20,
+            "w": 100,
+            "h": 20,
+            "cw": 100,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "grid-template-areas",
+      "group": "grid",
+      "file": "tests/conformance/grid--grid-template-areas.html",
+      "chrome": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 100,
+            "cw": 300,
+            "ch": 100
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 100,
+            "cw": 100,
+            "ch": 100
+          },
+          "b": {
+            "x": 100,
+            "y": 0,
+            "w": 200,
+            "h": 100,
+            "cw": 200,
+            "ch": 100
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 100,
+            "cw": 300,
+            "ch": 100
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 100,
+            "cw": 100,
+            "ch": 100
+          },
+          "b": {
+            "x": 100,
+            "y": 0,
+            "w": 200,
+            "h": 100,
+            "cw": 200,
+            "ch": 100
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "grid-align-center",
+      "group": "grid",
+      "file": "tests/conformance/grid--grid-align-center.html",
+      "chrome": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 60,
+            "cw": 100,
+            "ch": 60
+          },
+          "a": {
+            "x": 0,
+            "y": 20,
+            "w": 100,
+            "h": 20,
+            "cw": 100,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 60,
+            "cw": 100,
+            "ch": 60
+          },
+          "a": {
+            "x": 0,
+            "y": 20,
+            "w": 100,
+            "h": 20,
+            "cw": 100,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "grid-justify-end",
+      "group": "grid",
+      "file": "tests/conformance/grid--grid-justify-end.html",
+      "chrome": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 10,
+            "cw": 100,
+            "ch": 10
+          },
+          "a": {
+            "x": 80,
+            "y": 0,
+            "w": 20,
+            "h": 10,
+            "cw": 20,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 10,
+            "cw": 100,
+            "ch": 10
+          },
+          "a": {
+            "x": 80,
+            "y": 0,
+            "w": 20,
+            "h": 10,
+            "cw": 20,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "grid-minmax",
+      "group": "grid",
+      "file": "tests/conformance/grid--grid-minmax.html",
+      "chrome": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 10,
+            "cw": 400,
+            "ch": 10
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 10,
+            "cw": 200,
+            "ch": 10
+          },
+          "b": {
+            "x": 200,
+            "y": 0,
+            "w": 200,
+            "h": 10,
+            "cw": 200,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 10,
+            "cw": 400,
+            "ch": 10
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 10,
+            "cw": 200,
+            "ch": 10
+          },
+          "b": {
+            "x": 200,
+            "y": 0,
+            "w": 200,
+            "h": 10,
+            "cw": 200,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "grid-auto-flow-column",
+      "group": "grid",
+      "file": "tests/conformance/grid--grid-auto-flow-column.html",
+      "chrome": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 40,
+            "cw": 300,
+            "ch": 40
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 20,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          },
+          "c": {
+            "x": 50,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 40,
+            "cw": 300,
+            "ch": 40
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 20,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          },
+          "c": {
+            "x": 50,
+            "y": 0,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "grid-implicit-row-height",
+      "group": "grid",
+      "file": "tests/conformance/grid--grid-implicit-row-height.html",
+      "chrome": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 60,
+            "cw": 200,
+            "ch": 60
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 30,
+            "cw": 100,
+            "ch": 30
+          },
+          "b": {
+            "x": 100,
+            "y": 0,
+            "w": 100,
+            "h": 50,
+            "cw": 100,
+            "ch": 50
+          },
+          "c": {
+            "x": 0,
+            "y": 50,
+            "w": 100,
+            "h": 10,
+            "cw": 100,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "g": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 60,
+            "cw": 200,
+            "ch": 60
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 100,
+            "h": 30,
+            "cw": 100,
+            "ch": 30
+          },
+          "b": {
+            "x": 100,
+            "y": 0,
+            "w": 100,
+            "h": 50,
+            "cw": 100,
+            "ch": 50
+          },
+          "c": {
+            "x": 0,
+            "y": 50,
+            "w": 100,
+            "h": 10,
+            "cw": 100,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "table-auto-widths",
+      "group": "table",
+      "file": "tests/conformance/table--table-auto-widths.html",
+      "chrome": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 182,
+            "h": 21,
+            "cw": 182,
+            "ch": 21
+          },
+          "c1": {
+            "x": 0,
+            "y": 0,
+            "w": 32,
+            "h": 21,
+            "cw": 32,
+            "ch": 21
+          },
+          "c2": {
+            "x": 32,
+            "y": 0,
+            "w": 150,
+            "h": 21,
+            "cw": 150,
+            "ch": 21
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 181.625,
+            "h": 21.200000762939453,
+            "cw": 181.625,
+            "ch": 21.200000762939453
+          },
+          "c1": {
+            "x": 0,
+            "y": 0,
+            "w": 31.4140625,
+            "h": 21.200000762939453,
+            "cw": 31.4140625,
+            "ch": 21.200000762939453
+          },
+          "c2": {
+            "x": 31.4140625,
+            "y": 0,
+            "w": 150.2109375,
+            "h": 21.200000762939453,
+            "cw": 150.2109375,
+            "ch": 21.200000762939453
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "table-full-width",
+      "group": "table",
+      "file": "tests/conformance/table--table-full-width.html",
+      "chrome": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 21,
+            "cw": 1280,
+            "ch": 21
+          },
+          "c1": {
+            "x": 0,
+            "y": 0,
+            "w": 640,
+            "h": 21,
+            "cw": 640,
+            "ch": 21
+          },
+          "c2": {
+            "x": 640,
+            "y": 0,
+            "w": 640,
+            "h": 21,
+            "cw": 640,
+            "ch": 21
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 21.200000762939453,
+            "cw": 1280,
+            "ch": 21.200000762939453
+          },
+          "c1": {
+            "x": 0,
+            "y": 0,
+            "w": 639.82421875,
+            "h": 21.200000762939453,
+            "cw": 639.82421875,
+            "ch": 21.200000762939453
+          },
+          "c2": {
+            "x": 639.82421875,
+            "y": 0,
+            "w": 640.17578125,
+            "h": 21.200000762939453,
+            "cw": 640.17578125,
+            "ch": 21.200000762939453
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "table-colspan",
+      "group": "table",
+      "file": "tests/conformance/table--table-colspan.html",
+      "chrome": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 42,
+            "cw": 300,
+            "ch": 42
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 150,
+            "h": 21,
+            "cw": 150,
+            "ch": 21
+          },
+          "b": {
+            "x": 150,
+            "y": 0,
+            "w": 150,
+            "h": 21,
+            "cw": 150,
+            "ch": 21
+          },
+          "c": {
+            "x": 0,
+            "y": 21,
+            "w": 300,
+            "h": 21,
+            "cw": 300,
+            "ch": 21
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 42.400001525878906,
+            "cw": 300,
+            "ch": 42.400001525878906
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 149.82421875,
+            "h": 21.200000762939453,
+            "cw": 149.82421875,
+            "ch": 21.200000762939453
+          },
+          "b": {
+            "x": 149.82421875,
+            "y": 0,
+            "w": 150.17578125,
+            "h": 21.200000762939453,
+            "cw": 150.17578125,
+            "ch": 21.200000762939453
+          },
+          "c": {
+            "x": 0,
+            "y": 21.200000762939453,
+            "w": 300,
+            "h": 21.200000762939453,
+            "cw": 300,
+            "ch": 21.200000762939453
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "table-border-spacing",
+      "group": "table",
+      "file": "tests/conformance/table--table-border-spacing.html",
+      "chrome": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 31,
+            "cw": 200,
+            "ch": 31
+          },
+          "a": {
+            "x": 5,
+            "y": 5,
+            "w": 92.5,
+            "h": 21,
+            "cw": 93,
+            "ch": 21
+          },
+          "b": {
+            "x": 102.5,
+            "y": 5,
+            "w": 92.5,
+            "h": 21,
+            "cw": 93,
+            "ch": 21
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 31.200000762939453,
+            "cw": 200,
+            "ch": 31.200000762939453
+          },
+          "a": {
+            "x": 5,
+            "y": 5,
+            "w": 92.32421875,
+            "h": 21.200000762939453,
+            "cw": 92.32421875,
+            "ch": 21.200000762939453
+          },
+          "b": {
+            "x": 102.32421875,
+            "y": 5,
+            "w": 92.67578125,
+            "h": 21.200000762939453,
+            "cw": 92.67578125,
+            "ch": 21.200000762939453
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "table-cell-padding",
+      "group": "table",
+      "file": "tests/conformance/table--table-cell-padding.html",
+      "chrome": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 30,
+            "h": 39,
+            "cw": 30,
+            "ch": 39
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 30,
+            "h": 39,
+            "cw": 30,
+            "ch": 39
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 29.8046875,
+            "h": 39.20000076293945,
+            "cw": 29.8046875,
+            "ch": 39.20000076293945
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 29.8046875,
+            "h": 39.20000076293945,
+            "cw": 29.8046875,
+            "ch": 39.20000076293945
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "absolute-offsets",
+      "group": "position",
+      "file": "tests/conformance/position--absolute-offsets.html",
+      "chrome": {
+        "nodes": {
+          "rel": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 200,
+            "cw": 1280,
+            "ch": 200
+          },
+          "abs": {
+            "x": 20,
+            "y": 10,
+            "w": 50,
+            "h": 50,
+            "cw": 50,
+            "ch": 50
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "rel": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 200,
+            "cw": 1280,
+            "ch": 200
+          },
+          "abs": {
+            "x": 20,
+            "y": 10,
+            "w": 50,
+            "h": 50,
+            "cw": 50,
+            "ch": 50
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "absolute-static-position",
+      "group": "position",
+      "file": "tests/conformance/position--absolute-static-position.html",
+      "chrome": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 100,
+            "cw": 1280,
+            "ch": 100
+          },
+          "abs": {
+            "x": 0,
+            "y": 30,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "o": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 100,
+            "cw": 1280,
+            "ch": 100
+          },
+          "abs": {
+            "x": 0,
+            "y": 30,
+            "w": 50,
+            "h": 20,
+            "cw": 50,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "absolute-right-bottom",
+      "group": "position",
+      "file": "tests/conformance/position--absolute-right-bottom.html",
+      "chrome": {
+        "nodes": {
+          "rel": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 200,
+            "cw": 300,
+            "ch": 200
+          },
+          "abs": {
+            "x": 240,
+            "y": 140,
+            "w": 50,
+            "h": 40,
+            "cw": 50,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "rel": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 200,
+            "cw": 300,
+            "ch": 200
+          },
+          "abs": {
+            "x": 240,
+            "y": 140,
+            "w": 50,
+            "h": 40,
+            "cw": 50,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "fixed-position",
+      "group": "position",
+      "file": "tests/conformance/position--fixed-position.html",
+      "chrome": {
+        "nodes": {
+          "f": {
+            "x": 10,
+            "y": 10,
+            "w": 30,
+            "h": 30,
+            "cw": 30,
+            "ch": 30
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "f": {
+            "x": 10,
+            "y": 10,
+            "w": 30,
+            "h": 30,
+            "cw": 30,
+            "ch": 30
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "relative-offset",
+      "group": "position",
+      "file": "tests/conformance/position--relative-offset.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 20,
+            "y": 10,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 20,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1300,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 20,
+            "y": 10,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 20,
+            "w": 1280,
+            "h": 20,
+            "cw": 1280,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1300,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "absolute-percentage",
+      "group": "position",
+      "file": "tests/conformance/position--absolute-percentage.html",
+      "chrome": {
+        "nodes": {
+          "rel": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 200,
+            "cw": 400,
+            "ch": 200
+          },
+          "abs": {
+            "x": 200,
+            "y": 0,
+            "w": 200,
+            "h": 20,
+            "cw": 200,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "rel": {
+            "x": 0,
+            "y": 0,
+            "w": 400,
+            "h": 200,
+            "cw": 400,
+            "ch": 200
+          },
+          "abs": {
+            "x": 200,
+            "y": 0,
+            "w": 200,
+            "h": 20,
+            "cw": 200,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "scrollbar-reserves-width",
+      "group": "viewport",
+      "file": "tests/conformance/viewport--scrollbar-reserves-width.html",
+      "chrome": {
+        "nodes": {
+          "wide": {
+            "x": 0,
+            "y": 2000,
+            "w": 1280,
+            "h": 10,
+            "cw": 1280,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 2010
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "wide": {
+            "x": 0,
+            "y": 2000,
+            "w": 1280,
+            "h": 10,
+            "cw": 1280,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 2010
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "vh-unit",
+      "group": "viewport",
+      "file": "tests/conformance/viewport--vh-unit.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 400,
+            "cw": 1280,
+            "ch": 400
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 400,
+            "cw": 1280,
+            "ch": 400
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "body-percent-height",
+      "group": "viewport",
+      "file": "tests/conformance/viewport--body-percent-height.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 400,
+            "cw": 1280,
+            "ch": 400
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 400,
+            "cw": 1280,
+            "ch": 400
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "aspect-ratio",
+      "group": "viewport",
+      "file": "tests/conformance/viewport--aspect-ratio.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 112.5,
+            "cw": 200,
+            "ch": 113
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 200,
+            "h": 112.5,
+            "cw": 200,
+            "ch": 112.5
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "margin-auto-horizontal",
+      "group": "viewport",
+      "file": "tests/conformance/viewport--margin-auto-horizontal.html",
+      "chrome": {
+        "nodes": {
+          "p": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 10,
+            "cw": 300,
+            "ch": 10
+          },
+          "a": {
+            "x": 100,
+            "y": 0,
+            "w": 100,
+            "h": 10,
+            "cw": 100,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "p": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 10,
+            "cw": 300,
+            "ch": 10
+          },
+          "a": {
+            "x": 100,
+            "y": 0,
+            "w": 100,
+            "h": 10,
+            "cw": 100,
+            "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "media-range-gt",
+      "group": "media",
+      "file": "tests/conformance/media--media-range-gt.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 120,
+            "h": 40,
+            "cw": 120,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 120,
+            "h": 40,
+            "cw": 120,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "media-range-lt",
+      "group": "media",
+      "file": "tests/conformance/media--media-range-lt.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 0,
+            "cw": 1280,
+            "ch": 0
+          },
+          "b": {
+            "x": 0,
+            "y": 0,
+            "w": 90,
+            "h": 30,
+            "cw": 90,
+            "ch": 30
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 1280,
+            "h": 0,
+            "cw": 1280,
+            "ch": 0
+          },
+          "b": {
+            "x": 0,
+            "y": 0,
+            "w": 90,
+            "h": 30,
+            "cw": 90,
+            "ch": 30
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "media-range-chained",
+      "group": "media",
+      "file": "tests/conformance/media--media-range-chained.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 25,
+            "cw": 300,
+            "ch": 25
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 300,
+            "h": 25,
+            "cw": 300,
+            "ch": 25
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "media-range-em",
+      "group": "media",
+      "file": "tests/conformance/media--media-range-em.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 77,
+            "h": 15,
+            "cw": 77,
+            "ch": 15
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 77,
+            "h": 15,
+            "cw": 77,
+            "ch": 15
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "absolute-shrink-to-fit",
+      "group": "position",
+      "file": "tests/conformance/position--absolute-shrink-to-fit.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 135,
+            "h": 19,
+            "cw": 135,
+            "ch": 19
+          },
+          "b": {
+            "x": 20,
+            "y": 0,
+            "w": 71,
+            "h": 19,
+            "cw": 71,
+            "ch": 19
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 137.1328125,
+            "h": 19.200000762939453,
+            "cw": 137.1328125,
+            "ch": 19.200000762939453
+          },
+          "b": {
+            "x": 20,
+            "y": 0,
+            "w": 71.8359375,
+            "h": 19.200000762939453,
+            "cw": 71.8359375,
+            "ch": 19.200000762939453
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [
+        {
+          "key": "a",
+          "kind": "w",
+          "chrome": 135,
+          "veyra": 137.13,
+          "delta": 2.13
+        }
+      ],
+      "error": null
+    },
+    {
+      "name": "media-range-height",
+      "group": "media",
+      "file": "tests/conformance/media--media-range-height.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 60,
+            "h": 12,
+            "cw": 60,
+            "ch": 12
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 60,
+            "h": 12,
+            "cw": 60,
+            "ch": 12
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    }
+  ]
+}

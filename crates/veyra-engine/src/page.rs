@@ -122,11 +122,23 @@ pub struct Page {
     pub load_ms: u64,
     pub started: Instant,
     css_seen: HashSet<String>,
+    /// Number of `<link rel=stylesheet>` elements seen by the last collection
+    /// pass. Pages that build their UI from JavaScript (GitHub's marketing
+    /// header, CSS modules) add links after load; the count tells `pump` when
+    /// a new pass is needed.
+    css_link_count: usize,
     script_texts: Vec<String>,
     scripts_enabled: bool,
     max_script_bytes: usize,
     /// Already-evaluated ES modules, keyed by absolute URL.
     module_cache: HashMap<String, HashMap<String, veyra_js::Value>>,
+    /// Live namespace object for every module that has started evaluating.
+    /// Registered before its body runs so circular imports (rspack's
+    /// `import * as c from "./core.js"` in core.js) observe later exports.
+    module_namespaces: HashMap<String, veyra_js::Value>,
+    /// `(importer, specifier) -> live namespace` for the modules this import
+    /// edge resolved to, so a cycle binds the same object the module updates.
+    edge_namespaces: HashMap<(String, String), veyra_js::Value>,
     import_map: HashMap<String, String>,
     /// The last painted page bitmap. Repainting a full page at 60 fps is the
     /// single biggest source of UI lag on complex sites, so the shell reuses
@@ -234,10 +246,13 @@ impl Page {
             load_ms: 0,
             started,
             css_seen: HashSet::new(),
+            css_link_count: 0,
             script_texts: Vec::new(),
             scripts_enabled: opts.scripts,
             max_script_bytes: opts.max_script_bytes,
             module_cache: HashMap::new(),
+            module_namespaces: HashMap::new(),
+            edge_namespaces: HashMap::new(),
             import_map: HashMap::new(),
             paint_cache: None,
             paint_scroll: Point::new(-1.0, -1.0),
@@ -369,6 +384,18 @@ impl Page {
                     s.styles.add_stylesheet_scoped(css, &base, *root);
                 }
             }
+            if std::env::var_os("VEYRA_DEBUG_CSS").is_some() {
+                for (i, sheet) in s.styles.author.iter().enumerate() {
+                    eprintln!(
+                        "SHEET {i} bytes={} rules={} errors={} first={:?} scope={:?}",
+                        sheet.bytes,
+                        sheet.rules.len(),
+                        sheet.errors.len(),
+                        sheet.errors.first(),
+                        s.styles.author_scopes.get(i)
+                    );
+                }
+            }
             s.doc.distribute_slots();
             let doc = s.doc.clone();
             s.styles.set_viewport(self.viewport.w, self.viewport.h);
@@ -394,6 +421,7 @@ impl Page {
         {
             let mut s = self.state.borrow_mut();
             s.boxes = tree.boxes.clone();
+            s.content_size = tree.content_size;
             let max = Point::new(
                 (tree.content_size.w - self.viewport.w).max(0.0),
                 (tree.content_size.h - self.viewport.h).max(0.0),
@@ -572,6 +600,25 @@ impl Page {
                 break;
             }
         }
+        // Stylesheet links inserted during the JS turn: fetch them and let the
+        // new rules reach the next layout pass.
+        let link_count = {
+            let s = self.state.borrow();
+            s.doc
+                .elements_in_document_order()
+                .into_iter()
+                .filter(|n| {
+                    s.doc.tag_name(*n) == "link"
+                        && s.doc
+                            .attr(*n, "rel")
+                            .map(|r| r.to_ascii_lowercase().split_whitespace().any(|x| x == "stylesheet"))
+                            .unwrap_or(false)
+                })
+                .count()
+        };
+        if link_count != self.css_link_count {
+            self.collect_stylesheets();
+        }
         // Images created or src-swapped by script (lazy loaders use
         // IntersectionObserver) are fetched after the JS turn settles.
         if self.state.borrow().images_dirty {
@@ -642,9 +689,13 @@ impl Page {
                     let href = s.doc.attr(n, "href")?;
                     Some((s.base.resolve(href), s.doc.attr(n, "media").unwrap_or("").to_string()))
                 })
-                .take(24)
+                // A page may ship any number of stylesheet links (GitHub's
+                // marketing home sends 37, with the component CSS last). The
+                // URL set is already de-duplicated by `css_seen`, so fetch
+                // every one instead of silently dropping the tail.
                 .collect()
         };
+        self.css_link_count = links.len();
         for (url, media) in links {
             if !media.is_empty() && !crate::style_api::media_matches(&media, self.viewport, false) {
                 continue;
@@ -687,6 +738,17 @@ impl Page {
             if self.state.borrow().images.failed(&key) {
                 continue;
             }
+            // Inline `data:` images are already in memory; sending them to the
+            // network client fails with "unsupported URL scheme" and leaves
+            // every inlined icon/spacer unpainted.
+            if url.scheme == "data" {
+                let decoded = veyra_common::util::parse_data_url(&key).map(|d| d.bytes);
+                match decoded {
+                    Some(bytes) if self.state.borrow_mut().images.insert_bytes(&key, bytes.as_slice()) => {}
+                    _ => self.state.borrow_mut().images.mark_failed(&key),
+                }
+                continue;
+            }
             match self.client.fetch(Request::get(key.clone()).kind(ResourceType::Image)) {
                 Ok(resp) if resp.status < 400 => {
                     if !self.state.borrow_mut().images.insert_bytes(&key, &resp.body) {
@@ -712,6 +774,7 @@ impl Page {
                 if resp.body.len() <= 5_000_000 {
                     let css = String::from_utf8_lossy(&resp.body).to_string();
                     self.state.borrow_mut().net_css.push(css);
+                    self.state.borrow_mut().mark_dirty();
                 }
             }
             Err(e) => self.errors.push(format!("stylesheet {url}: {e}")),
@@ -812,9 +875,15 @@ impl Page {
             if pending.is_empty() {
                 return;
             }
-            let base = self.url.to_string();
+            let document_base = self.url.to_string();
+            let script_base = self.state.borrow().script_base.clone();
             let mut count = 0usize;
-            for (specifier, resolve, reject) in pending {
+            for (specifier, import_base, resolve, reject) in pending {
+                let base = if import_base.is_empty() {
+                    script_base.clone().unwrap_or_else(|| document_base.clone())
+                } else {
+                    import_base
+                };
                 let outcome = self
                     .resolve_specifier(&specifier, &base)
                     .and_then(|resolved| {
@@ -895,6 +964,11 @@ impl Page {
         };
         let module = veyra_js::parser::parse_module(&source)
             .map_err(|e| format!("module {key}: line {}: {}", e.line, e.message))?;
+        // Publish the namespace before dependencies resolve so a cycle binds
+        // this object rather than an empty snapshot.
+        let live_namespace = self.js.object();
+        self.module_namespaces
+            .insert(key.to_string(), live_namespace.clone());
         if debug_modules {
             eprintln!("MODULE {} bytes={} parse_ms={}", key, source.len(), module_start.elapsed().as_millis());
         }
@@ -918,6 +992,16 @@ impl Page {
         for spec in specs {
             let resolved = self.resolve_specifier(&spec, key)?;
             let child = self.load_module(&resolved, None, stack, count)?;
+            if let Some(live) = self.module_namespaces.get(&resolved).cloned() {
+                self.edge_namespaces
+                    .insert((key.to_string(), spec.clone()), live);
+            }
+            if std::env::var_os("VEYRA_DEBUG_MODULES").is_some() {
+                eprintln!(
+                    "EDGE {key} +{spec} -> {resolved} live={}",
+                    self.module_namespaces.contains_key(&resolved)
+                );
+            }
             deps.insert(spec, child);
         }
 
@@ -928,7 +1012,18 @@ impl Page {
                 imports.insert(name.clone(), ns.get("default").cloned().unwrap_or(Value::Undefined));
             }
             if let Some(name) = &binding.namespace {
-                imports.insert(name.clone(), self.namespace_object(&ns));
+                // Prefer the live namespace object (kept up to date while the
+                // module evaluates); fall back to a snapshot for modules that
+                // were fully loaded earlier.
+                let live = self
+                    .edge_namespaces
+                    .get(&(key.to_string(), binding.source.clone()))
+                    .cloned();
+                let value = match live {
+                    Some(obj) => obj,
+                    None => self.namespace_object(&ns),
+                };
+                imports.insert(name.clone(), value);
             }
             for (imported, local) in &binding.named {
                 imports.insert(local.clone(), ns.get(imported).cloned().unwrap_or(Value::Undefined));
@@ -937,7 +1032,7 @@ impl Page {
 
         let exports = self
             .js
-            .eval_module(&module, &imports, key)
+            .eval_module_into(&module, &imports, key, Some(&live_namespace))
             .map_err(|e| format!("module {key}: {e} [{}]", e.stack.join("; ")))?;
         let mut namespace = exports;
         for (source, imported, exported) in &module.reexports {
@@ -958,6 +1053,12 @@ impl Page {
                 }
             }
         }
+        if let Some(o) = live_namespace.as_object() {
+            for (name, value) in &namespace {
+                define(&o, name, value.clone());
+            }
+            define(&o, "__esModule", Value::Bool(true));
+        }
         self.module_cache.insert(key.to_string(), namespace.clone());
         if debug_modules {
             eprintln!("MODULE {} total_ms={} exports={}", key, module_start.elapsed().as_millis(), namespace.len());
@@ -966,8 +1067,9 @@ impl Page {
 
         // Dynamic imports requested while the module ran.
         let pending = self.js.take_pending_imports();
-        for (specifier, resolve, reject) in pending {
-            match self.resolve_specifier(&specifier, key) {
+        for (specifier, import_base, resolve, reject) in pending {
+            let base = if import_base.is_empty() { key.to_string() } else { import_base };
+            match self.resolve_specifier(&specifier, &base) {
                 Ok(resolved) => match self.load_module(&resolved, None, stack, count) {
                     Ok(ns) => {
                         let obj = self.namespace_object(&ns);
@@ -1098,6 +1200,7 @@ impl Page {
                     continue;
                 }
                 self.state.borrow_mut().current_script = Some(node);
+                self.state.borrow_mut().script_base = src.as_ref().map(|u| u.to_string());
                 let result = self.js.eval_script(&source);
                 self.state.borrow_mut().current_script = None;
                 match result {
@@ -1167,6 +1270,7 @@ impl Page {
                 self.script_texts.push(source.clone());
             }
             self.state.borrow_mut().current_script = Some(script_node);
+            self.state.borrow_mut().script_base = src.as_ref().map(|u| u.to_string());
             self.scripts_run += 1;
             let source_name = src
                 .as_ref()

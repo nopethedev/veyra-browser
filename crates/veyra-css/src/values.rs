@@ -597,27 +597,73 @@ pub enum GridTrack {
     Auto,
     MinContent,
     MaxContent,
+    /// `repeat(auto-fill|auto-fit, minmax(min, 1fr))` — the repetition count
+    /// depends on the container width, so it is expanded during layout.
+    AutoRepeat { min: f32 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GridPlacement {
     Auto,
     Line(i32),
     Span(u16),
+    /// A named grid line, with the 1-based occurrence for names that appear
+    /// more than once (`grid-column: content / full`).
+    Named(String, u16),
 }
 
 impl GridPlacement {
     pub fn parse(s: &str) -> Option<GridPlacement> {
         let s = s.trim();
-        if s == "auto" {
+        if s.is_empty() || s == "auto" {
             return Some(GridPlacement::Auto);
         }
         if let Some(rest) = s.strip_prefix("span") {
+            // `span <name>` names the line to span until; without a name the
+            // numeric span is all we can do.
             let n = rest.trim().parse::<u16>().unwrap_or(1);
             return Some(GridPlacement::Span(n.max(1)));
         }
-        s.parse::<i32>().ok().map(GridPlacement::Line)
+        if let Ok(n) = s.parse::<i32>() {
+            return Some(GridPlacement::Line(n));
+        }
+        let mut words = s.split_whitespace();
+        let name = words.next()?;
+        if !is_custom_ident(name) {
+            return None;
+        }
+        let occurrence = words.next().and_then(|w| w.parse::<u16>().ok()).unwrap_or(1).max(1);
+        Some(GridPlacement::Named(name.to_string(), occurrence))
     }
+}
+
+/// Whether `name` can be a named grid line (`<custom-ident>`).
+fn is_custom_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else { return false };
+    if first.is_ascii_digit() || first == '-' && name.len() == 1 {
+        return false;
+    }
+    if !(first.is_ascii_alphabetic() || first == '_' || first == '-') {
+        return false;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return false;
+    }
+    !matches!(
+        name,
+        "auto"
+            | "none"
+            | "inherit"
+            | "initial"
+            | "unset"
+            | "revert"
+            | "revert-layer"
+            | "span"
+            | "min-content"
+            | "max-content"
+            | "default"
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

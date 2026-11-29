@@ -1272,6 +1272,17 @@ pub fn install(it: &mut Interp) {
                 Ok(it.array_from(vals))
             }));
             define(o, "BYTES_PER_ELEMENT", Value::Number(1.0));
+            // Feature detection in real pages reads
+            // `Uint8Array.prototype.copyWithin` (YouTube's player loader does
+            // exactly that). Without a prototype object the read throws on
+            // `undefined`, so give every typed-array constructor one that
+            // inherits the array methods these values are backed by.
+            let proto = it.object();
+            if let Some(p) = proto.as_object() {
+                p.borrow_mut().proto = Some(array_proto.clone());
+                define(p, "constructor", ctor.clone());
+            }
+            define(o, "prototype", proto);
         }
         it.set_global(name, ctor);
     }
@@ -1863,6 +1874,89 @@ pub fn install(it: &mut Interp) {
             Ok(Value::Number(v))
         });
         define(&date_proto, name, f);
+    }
+    // Date mutators. Veyra runs in UTC (getTimezoneOffset is 0), so the local
+    // and UTC forms compute the same value. Out-of-range components normalise
+    // the way the spec requires (`setDate(0)` is the last day of the previous
+    // month), which calendar code relies on.
+    define(&date_proto, "setTime", it.native("setTime", 1, |it, this, args| {
+        require_date(&this)?;
+        let ms = it.to_number_value(&arg(&args, 0))?;
+        if let Value::Object(o) = &this {
+            o.borrow_mut().kind = ObjKind::Date(ms);
+        }
+        Ok(Value::Number(ms))
+    }));
+    let setters: [(&str, usize); 15] = [
+        ("setMilliseconds", 1),
+        ("setUTCMilliseconds", 1),
+        ("setSeconds", 2),
+        ("setUTCSeconds", 2),
+        ("setMinutes", 3),
+        ("setUTCMinutes", 3),
+        ("setHours", 4),
+        ("setUTCHours", 4),
+        ("setDate", 1),
+        ("setUTCDate", 1),
+        ("setMonth", 2),
+        ("setUTCMonth", 2),
+        ("setFullYear", 3),
+        ("setUTCFullYear", 3),
+        ("setYear", 1),
+    ];
+    for (name, arity) in setters {
+        define(&date_proto, name, it.native(name, arity, move |it, this, args| {
+            let (y0, mo0, d0, hh0, mi0, ss0, milli0) = current_date_parts(&this)?;
+            let mut num = |i: usize| -> Result<Option<i64>, JsError> {
+                match args.get(i) {
+                    None | Some(Value::Undefined) => Ok(None),
+                    Some(v) => Ok(Some(it.to_number_value(v)? as i64)),
+                }
+            };
+            let (mut y, mut mo, mut d) = (y0, mo0, d0);
+            let (mut hh, mut mi, mut ss, mut milli) = (hh0, mi0, ss0, milli0);
+            match name {
+                "setMilliseconds" | "setUTCMilliseconds" => {
+                    milli = num(0)?.unwrap_or(milli);
+                }
+                "setSeconds" | "setUTCSeconds" => {
+                    ss = num(0)?.unwrap_or(ss);
+                    if let Some(v) = num(1)? { milli = v; }
+                }
+                "setMinutes" | "setUTCMinutes" => {
+                    mi = num(0)?.unwrap_or(mi);
+                    if let Some(v) = num(1)? { ss = v; }
+                    if let Some(v) = num(2)? { milli = v; }
+                }
+                "setHours" | "setUTCHours" => {
+                    hh = num(0)?.unwrap_or(hh);
+                    if let Some(v) = num(1)? { mi = v; }
+                    if let Some(v) = num(2)? { ss = v; }
+                    if let Some(v) = num(3)? { milli = v; }
+                }
+                "setDate" | "setUTCDate" => {
+                    d = num(0)?.unwrap_or(d);
+                }
+                "setMonth" | "setUTCMonth" => {
+                    mo = num(0)?.unwrap_or(mo);
+                    if let Some(v) = num(1)? { d = v; }
+                }
+                "setFullYear" | "setUTCFullYear" => {
+                    y = num(0)?.unwrap_or(y);
+                    if let Some(v) = num(1)? { mo = v; }
+                    if let Some(v) = num(2)? { d = v; }
+                }
+                _ => {
+                    // Legacy `setYear`: two-digit years mean 19xx.
+                    let mut v = num(0)?.unwrap_or(y);
+                    if (0..=99).contains(&v) {
+                        v += 1900;
+                    }
+                    y = v;
+                }
+            }
+            set_date_parts(&this, (y, mo, d, hh, mi, ss, milli))
+        }));
     }
     define(&date_proto, "getTimezoneOffset", it.native("getTimezoneOffset", 0, |_, _, _| Ok(Value::Number(0.0))));
     define(&date_proto, "constructor", date_ctor.clone());
@@ -2741,6 +2835,14 @@ pub fn install(it: &mut Interp) {
     }));
     it.set_global("structuredClone", it.native("structuredClone", 1, |it, _, args| {
         clone_structured(it, &arg(&args, 0), 0)
+    }));
+    // `reportError()` reports an exception to the console without throwing
+    // it, which is how bundlers surface errors from async callbacks.
+    it.set_global("reportError", it.native("reportError", 1, |it, _, args| {
+        let value = arg(&args, 0);
+        let message = it.to_string(&value).unwrap_or_else(|_| "Uncaught error".into());
+        it.host.log("error", &format!("Uncaught {message}"));
+        Ok(Value::Undefined)
     }));
     it.set_global("queueMicrotask", it.native("queueMicrotask", 1, |it, _, args| {
         let cb = arg(&args, 0);
@@ -3842,6 +3944,35 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y, m as u32, d as u32)
 }
 
+/// Current local (UTC) date parts, widened for arithmetic in the setters.
+fn current_date_parts(this: &Value) -> Result<(i64, i64, i64, i64, i64, i64, i64), JsError> {
+    let ms = require_date(this)?;
+    let p = date_parts(ms);
+    Ok((p.0, p.1 as i64, p.2 as i64, p.3, p.4, p.5, p.6))
+}
+
+/// Writes a date assembled from parts back into the receiver, normalising
+/// out-of-range months, days and time components, and returns the new time.
+fn set_date_parts(
+    this: &Value,
+    parts: (i64, i64, i64, i64, i64, i64, i64),
+) -> Result<Value, JsError> {
+    let ms = require_date(this)?;
+    if !ms.is_finite() {
+        return Ok(Value::Number(f64::NAN));
+    }
+    let (y, mo, d, hh, mi, ss, milli) = parts;
+    let months = y * 12 + mo;
+    let year = months.div_euclid(12);
+    let month = months.rem_euclid(12) as u32;
+    let days = days_from_civil(year, month + 1, 1) + (d - 1);
+    let value = (days * 86_400_000 + hh * 3_600_000 + mi * 60_000 + ss * 1000 + milli) as f64;
+    if let Value::Object(o) = this {
+        o.borrow_mut().kind = ObjKind::Date(value);
+    }
+    Ok(Value::Number(value))
+}
+
 fn date_parts(ms: f64) -> (i64, u32, u32, i64, i64, i64, i64) {
     if !ms.is_finite() {
         return (1970, 0, 1, 0, 0, 0, 0);
@@ -3981,9 +4112,27 @@ fn populate_url(it: &mut Interp, obj: &Value, url: &veyra_common::Url) {
         set_params_entries(it, &params, &entries);
     }
     define(&o, "searchParams", params);
-    if let Some(ctor) = it.get_member(Value::Object(o.clone()), "constructor").ok() {
-        let _ = ctor;
-    }
+    // `String(url)` and template literals stringify through toString; without
+    // these a URL turned into "[object Object]" and `new URL(x, someUrl)` — the
+    // pattern bundlers use for chunk URLs — failed with "Invalid URL".
+    let href = Value::string(url.to_string());
+    define(
+        &o,
+        "toString",
+        it.native("toString", 0, move |_, _, _| Ok(href.clone())),
+    );
+    let href_json = Value::string(url.to_string());
+    define(
+        &o,
+        "toJSON",
+        it.native("toJSON", 0, move |_, _, _| Ok(href_json.clone())),
+    );
+    let href_prim = Value::string(url.to_string());
+    define(
+        &o,
+        "toPrimitive",
+        it.native("toPrimitive", 0, move |_, _, _| Ok(href_prim.clone())),
+    );
 }
 
 fn params_entries(it: &mut Interp, value: &Value) -> Vec<(String, String)> {

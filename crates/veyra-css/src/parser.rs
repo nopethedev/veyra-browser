@@ -540,7 +540,7 @@ fn supports_condition(text: &str) -> bool {
         return false;
     }
     for unsupported in [
-        "lab(", "lch(", "oklab(", "oklch(", "color-mix(", "light-dark(", "color(",
+        "lab(", "lch(", "oklab(", "oklch(", "color-mix(", "color(",
         "rgb(from ", "hsl(from ", "anchor(", "calc-size(", "linear-gradient(in ",
         "radial-gradient(in ", "conic-gradient(in ", "interpolate-size",
     ] {
@@ -679,7 +679,7 @@ pub fn parse_media_list(text: &str) -> Vec<MediaQuery> {
                     None => break,
                 };
                 let cond = &rest[idx + 1..close];
-                conditions.push(parse_media_condition(cond));
+                conditions.extend(parse_media_conditions(cond));
                 idx = close + 1;
             } else {
                 idx += 1;
@@ -690,19 +690,97 @@ pub fn parse_media_list(text: &str) -> Vec<MediaQuery> {
     out
 }
 
+/// Parses one parenthesised media condition. Range syntax (`width > 1044px`,
+/// `400px <= width <= 800px`) expands to the equivalent min/max conditions.
+fn parse_media_conditions(cond: &str) -> Vec<MediaCondition> {
+    if let Some(range) = parse_media_range(cond) {
+        return range;
+    }
+    vec![parse_media_condition(cond)]
+}
+
+fn parse_media_range(cond: &str) -> Option<Vec<MediaCondition>> {
+    let tokens: Vec<&str> = cond.split_whitespace().collect();
+    if tokens.len() < 3 || !tokens.iter().any(|t| is_comparison(t)) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 2 < tokens.len() {
+        let (left, op, right) = (tokens[i], tokens[i + 1], tokens[i + 2]);
+        if !is_comparison(op) {
+            return None;
+        }
+        let (dim, op, value) = if is_dimension(left) && !is_dimension(right) {
+            (left, op, right)
+        } else if is_dimension(right) && !is_dimension(left) {
+            // `1044px >= width` reads the same as `width <= 1044px`.
+            (right, flip_comparison(op), left)
+        } else {
+            return None;
+        };
+        let px = media_px(value)?;
+        let horizontal = dim == "width" || dim == "inline-size";
+        // Strict comparisons are approximated by half a pixel so that the
+        // boundary itself goes to the exclusive side.
+        match op {
+            "<" | "<=" => {
+                let limit = if op == "<" { px - 0.5 } else { px };
+                out.push(if horizontal { MediaCondition::MaxWidth(limit) } else { MediaCondition::MaxHeight(limit) });
+            }
+            ">" | ">=" => {
+                let limit = if op == ">" { px + 0.5 } else { px };
+                out.push(if horizontal { MediaCondition::MinWidth(limit) } else { MediaCondition::MinHeight(limit) });
+            }
+            _ => return None,
+        }
+        i += 2;
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
+fn is_comparison(t: &str) -> bool {
+    matches!(t, "<" | "<=" | ">" | ">=" | "=" )
+}
+
+fn flip_comparison(t: &str) -> &str {
+    match t {
+        "<" => ">",
+        "<=" => ">=",
+        ">" => "<",
+        ">=" => "<=",
+        _ => "=",
+    }
+}
+
+fn is_dimension(t: &str) -> bool {
+    matches!(t, "width" | "height" | "inline-size" | "block-size")
+}
+
+fn media_px(value: &str) -> Option<f32> {
+    let v = value.trim();
+    let number = v.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = &v[number.len()..];
+    let n = number.parse::<f32>().ok()?;
+    Some(match unit {
+        "px" | "" => n,
+        "em" | "rem" => n * 16.0,
+        "cm" => n * 37.795_276,
+        "mm" => n * 3.779_527_6,
+        "in" => n * 96.0,
+        "pt" => n * 96.0 / 72.0,
+        "pc" => n * 16.0,
+        _ => return None,
+    })
+}
+
 fn parse_media_condition(cond: &str) -> MediaCondition {
     let c = cond.trim();
     let (name, value) = match c.split_once(':') {
         Some((n, v)) => (n.trim(), v.trim()),
         None => (c, ""),
     };
-    let px = |v: &str| -> f32 {
-        v.trim()
-            .trim_end_matches("px")
-            .trim()
-            .parse::<f32>()
-            .unwrap_or(0.0)
-    };
+    let px = |v: &str| -> f32 { media_px(v).unwrap_or(0.0) };
     match name {
         "min-width" => MediaCondition::MinWidth(px(value)),
         "max-width" => MediaCondition::MaxWidth(px(value)),
@@ -798,6 +876,23 @@ mod tests {
 
     fn base() -> Url {
         Url::parse("https://example.com/css/site.css").unwrap()
+    }
+
+    #[test]
+    fn parses_media_range_syntax() {
+        let q = parse_media_list("(width > 1044px)");
+        assert_eq!(q[0].conditions, vec![MediaCondition::MinWidth(1044.5)]);
+        let q = parse_media_list("(width <= 1044px)");
+        assert_eq!(q[0].conditions, vec![MediaCondition::MaxWidth(1044.0)]);
+        let q = parse_media_list("(1000px < width <= 1400px)");
+        assert_eq!(
+            q[0].conditions,
+            vec![MediaCondition::MinWidth(1000.5), MediaCondition::MaxWidth(1400.0)]
+        );
+        let q = parse_media_list("(40em >= width)");
+        assert_eq!(q[0].conditions, vec![MediaCondition::MaxWidth(640.0)]);
+        let q = parse_media_list("(height >= 500px)");
+        assert_eq!(q[0].conditions, vec![MediaCondition::MinHeight(500.0)]);
     }
 
     #[test]

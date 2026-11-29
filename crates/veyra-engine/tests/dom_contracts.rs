@@ -380,3 +380,81 @@ fn scoped_queries_never_return_the_scope_element() {
         r#"{"all":["b","c"],"selfById":true,"selfList":0,"bodyAll":["a","b","c"],"docHasHtml":["html"],"docAllCount":10}"#
     );
 }
+
+#[test]
+fn insert_adjacent_html_element_and_text_place_nodes_in_order() {
+    let mut page = load_page();
+    let result = page
+        .js
+        .eval_script(
+            r#"
+            (function () {
+                const root = document.createElement('div');
+                root.innerHTML = '<b id="mid">mid</b>';
+                document.body.appendChild(root);
+                const mid = root.firstChild;
+                mid.insertAdjacentHTML('afterend', '<i id="a">a</i><i id="b">b</i>');
+                mid.insertAdjacentHTML('beforebegin', '<u id="before">x</u>');
+                mid.insertAdjacentHTML('afterbegin', '<em id="inner">in</em>');
+                mid.insertAdjacentHTML('beforeend', '<em id="inner2">in2</em>');
+                mid.insertAdjacentElement('afterend', document.createElement('s')).id = 'elem';
+                mid.insertAdjacentText('beforeend', 'tail');
+                const order = [];
+                for (const n of root.childNodes) order.push(n.id || n.nodeName.toLowerCase());
+                const inner = [];
+                for (const n of mid.childNodes) inner.push(n.id || n.textContent);
+                let bad = '';
+                try { mid.insertAdjacentHTML('sideways', '<p></p>'); } catch (e) { bad = e.name; }
+                mid.insertAdjacentHTML('beforebegin', '<p id="orphan">o</p>');
+                const orphan = document.createElement('p');
+                orphan.insertAdjacentHTML('afterend', '<p>ignored</p>');
+                return JSON.stringify({
+                    order: order,
+                    inner: inner,
+                    bad: bad,
+                    orphanEmpty: orphan.childNodes.length === 0,
+                    nested: root.querySelector('#elem').textContent
+                });
+            })();
+            "#,
+        )
+        .expect("insertAdjacent harness failed");
+    let text = page.js.to_string(&result).expect("result is a string");
+    assert_eq!(
+        text,
+        r#"{"order":["before","mid","elem","a","b"],"inner":["inner","mid","inner2","tail"],"bad":"SyntaxError","orphanEmpty":true,"nested":""}"#
+    );
+}
+
+#[test]
+fn prepend_keeps_order_and_is_a_no_op_for_the_first_child() {
+    let mut page = load_page();
+    let result = page
+        .js
+        .eval_script(
+            r#"
+            (function () {
+                document.body.innerHTML = '<p id="a">a</p><p id="b">b</p><p id="c">c</p>';
+                const order = () => [...document.body.children].map((e) => e.id);
+                // Prepending the element that is already first must not move it.
+                const before = order();
+                document.body.prepend(document.body.firstChild);
+                const unchanged = order();
+                const moved = document.createElement('i');
+                moved.id = 'z';
+                document.body.prepend(moved, 'text');
+                const withText = order();
+                document.body.prepend(document.body.lastChild);
+                // The text node sits between the prepended element and the rest.
+                const nodes = [...document.body.childNodes].map((n) => n.id || n.nodeName.toLowerCase());
+                return JSON.stringify({ before, unchanged, withText, nodes });
+            })();
+            "#,
+        )
+        .expect("prepend harness failed");
+    let text = page.js.to_string(&result).expect("result is a string");
+    assert_eq!(
+        text,
+        r##"{"before":["a","b","c"],"unchanged":["a","b","c"],"withText":["z","a","b","c"],"nodes":["c","z","#text","a","b"]}"##
+    );
+}
