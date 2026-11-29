@@ -296,6 +296,10 @@ pub struct ComputedStyle {
     // Backgrounds.
     pub background_color: Color,
     pub background_image: Option<Url>,
+    /// `mask-image`/`-webkit-mask-image`. The engine cannot rasterise masks
+    /// yet, so paint code uses this only to stay quiet: an unmasked
+    /// `background-color: currentcolor` icon would paint as a solid block.
+    pub mask_image: Option<Url>,
     pub background_gradient: Option<(f32, Vec<GradientStop>)>,
     pub background_repeat: BackgroundRepeat,
     pub background_clip: BackgroundClip,
@@ -407,6 +411,7 @@ impl ComputedStyle {
             vertical_align: VerticalAlign::Baseline,
             background_color: Color::TRANSPARENT,
             background_image: None,
+            mask_image: None,
             background_gradient: None,
             background_repeat: BackgroundRepeat::Repeat,
             background_clip: BackgroundClip::BorderBox,
@@ -739,6 +744,13 @@ impl ComputedStyle {
                 if let Some(c) = col(v) {
                     self.background_color = c;
                 }
+            }
+            "mask-image" | "-webkit-mask-image" => {
+                self.mask_image = if v == "none" {
+                    None
+                } else {
+                    crate::parser::parse_url_value(v, &ctx.base_url)
+                };
             }
             "background-image" => {
                 self.background_image = None;
@@ -1238,6 +1250,107 @@ impl ComputedStyle {
                 self.box_shadows = parse_shadows(v);
             }
             "font" => parse_font_shorthand(self, v, ctx),
+            // Logical properties, mapped to their physical equivalents for the
+            // horizontal-tb LTR writing mode this engine supports. Without
+            // them whole layout rules vanish: MDN's desktop nav keeps all of
+            // its padding in `padding-block`/`padding-inline`, so the header
+            // had no padding at all and its grid landed 16px off.
+            "inline-size" => {
+                if let Some(l) = len(v) {
+                    self.width = l;
+                }
+            }
+            "block-size" => {
+                if let Some(l) = len(v) {
+                    self.height = l;
+                }
+            }
+            "min-inline-size" => {
+                if let Some(l) = len(v) {
+                    self.min_width = l;
+                }
+            }
+            "min-block-size" => {
+                if let Some(l) = len(v) {
+                    self.min_height = l;
+                }
+            }
+            "max-inline-size" => {
+                if v == "none" {
+                    self.max_width = Length::Auto;
+                } else if let Some(l) = len(v) {
+                    self.max_width = l;
+                }
+            }
+            "max-block-size" => {
+                if v == "none" {
+                    self.max_height = Length::Auto;
+                } else if let Some(l) = len(v) {
+                    self.max_height = l;
+                }
+            }
+            "margin-inline" | "margin-block" | "padding-inline" | "padding-block"
+            | "inset-inline" | "inset-block" => {
+                if let Some(e) = parse_four_lengths(v, self.font_size, ctx.root_font_size, vp) {
+                    let inline = name.ends_with("inline");
+                    match name {
+                        n if n.starts_with("margin") => {
+                            if inline {
+                                self.margin.left = e.left;
+                                self.margin.right = e.right;
+                            } else {
+                                self.margin.top = e.top;
+                                self.margin.bottom = e.bottom;
+                            }
+                        }
+                        n if n.starts_with("padding") => {
+                            if inline {
+                                self.padding.left = e.left;
+                                self.padding.right = e.right;
+                            } else {
+                                self.padding.top = e.top;
+                                self.padding.bottom = e.bottom;
+                            }
+                        }
+                        _ => {
+                            if inline {
+                                self.left = e.left;
+                                self.right = e.right;
+                            } else {
+                                self.top = e.top;
+                                self.bottom = e.bottom;
+                            }
+                        }
+                    }
+                }
+            }
+            "margin-inline-start" | "margin-inline-end" | "margin-block-start" | "margin-block-end"
+            | "padding-inline-start" | "padding-inline-end" | "padding-block-start"
+            | "padding-block-end" | "inset-inline-start" | "inset-inline-end"
+            | "inset-block-start" | "inset-block-end" => {
+                if let Some(l) = len(v) {
+                    match name {
+                        n if n.starts_with("margin") => match n {
+                            "margin-inline-start" => self.margin.left = l,
+                            "margin-inline-end" => self.margin.right = l,
+                            "margin-block-start" => self.margin.top = l,
+                            _ => self.margin.bottom = l,
+                        },
+                        n if n.starts_with("padding") => match n {
+                            "padding-inline-start" => self.padding.left = l,
+                            "padding-inline-end" => self.padding.right = l,
+                            "padding-block-start" => self.padding.top = l,
+                            _ => self.padding.bottom = l,
+                        },
+                        n => match n {
+                            "inset-inline-start" => self.left = l,
+                            "inset-inline-end" => self.right = l,
+                            "inset-block-start" => self.top = l,
+                            _ => self.bottom = l,
+                        },
+                    }
+                }
+            }
             // Properties we knowingly ignore but do not treat as errors.
             "transition" | "transition-property" | "transition-duration" | "transition-timing-function"
             | "animation" | "animation-name" | "animation-duration" | "transform" | "transform-origin"
@@ -1251,11 +1364,7 @@ impl ComputedStyle {
             | "line-clamp" | "-webkit-line-clamp" | "unicode-bidi" | "tab-size" | "hyphens"
             | "font-variant" | "font-feature-settings" | "font-stretch" | "text-rendering"
             | "-webkit-font-smoothing" | "zoom" | "translate" | "rotate" | "scale" | "offset"
-            | "inset-inline" | "inset-block" | "inset-inline-start" | "inset-inline-end"
-            | "inset-block-start" | "inset-block-end" | "margin-inline" | "margin-block"
-            | "margin-inline-start" | "margin-inline-end" | "margin-block-start" | "margin-block-end"
-            | "padding-inline" | "padding-block" | "padding-inline-start" | "padding-inline-end"
-            | "padding-block-start" | "padding-block-end" | "border-inline" | "border-block"
+            | "border-inline" | "border-block"
             | "border-inline-start" | "border-inline-end" | "border-block-start" | "border-block-end"
             | "background-blend-mode" | "background-clip" | "background-origin" | "backface-visibility"
             | "perspective" | "perspective-origin" | "transform-style"
@@ -1314,9 +1423,22 @@ impl ComputedStyle {
             "visibility" => self.visibility = src.visibility,
             "color" => self.color = src.color,
             "background-color" => self.background_color = src.background_color,
+            "mask-image" | "-webkit-mask-image" => self.mask_image = src.mask_image.clone(),
             "background-image" => {
                 self.background_image = src.background_image.clone();
                 self.background_gradient = src.background_gradient.clone();
+            }
+            // `font: inherit` is the standard control reset (`font: inherit` on
+            // buttons, inputs, selects). Without the shorthand arm the copy did
+            // nothing and controls kept the UA `13.33px Arial` font, so every
+            // button label measured narrower than Chromium's.
+            "font" => {
+                self.font_family = src.font_family.clone();
+                self.font_size = src.font_size;
+                self.font_weight = src.font_weight;
+                self.font_style = src.font_style;
+                self.line_height = src.line_height;
+                self.line_height_factor = src.line_height_factor;
             }
             "font-family" => self.font_family = src.font_family.clone(),
             "font-size" => self.font_size = src.font_size,

@@ -391,13 +391,22 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         Ok(wrap(it, st, frag))
     });
     getter(it, obj, "shadowRoot", state, node, |it, st, n| {
-        let found = st.borrow().doc.shadow_root(n);
-        match found {
-            Some(root) if st.borrow().shadow_modes.get(&root).map(|m| m == "open").unwrap_or(true) => {
-                Ok(wrap(it, st, root))
-            }
-            _ => Ok(Value::Null),
-        }
+        // Read everything under one scoped borrow: a matching guard holds its
+        // temporary `Ref` until the arm ends, and `wrap` needs the state
+        // mutably, so wrapping from a guard panicked with "RefCell already
+        // borrowed" as soon as declarative shadow roots existed.
+        let found = {
+            let s = st.borrow();
+            s.doc.shadow_root(n).and_then(|root| {
+                let open = s.shadow_modes.get(&root).map(|m| m == "open").unwrap_or(true);
+                if open {
+                    Some(root)
+                } else {
+                    None
+                }
+            })
+        };
+        Ok(found.map(|root| wrap(it, st, root)).unwrap_or(Value::Null))
     });
     getset(
         it,
@@ -482,12 +491,19 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         });
     }
     getter(it, obj, "shadowRoot", state, node, |it, st, n| {
-        let s = st.borrow();
-        let root = s.doc.shadow_roots.get(&n).copied();
-        let closed = root
-            .and_then(|r| s.shadow_modes.get(&r))
-            .map(|m| m == "closed")
-            .unwrap_or(false);
+        // Everything is read inside this block: a `Ref` bound with `let` lives
+        // until the end of the closure, so wrapping while it was alive panicked
+        // with "RefCell already borrowed" as soon as declarative shadow roots
+        // gave pages a `shadowRoot` to read.
+        let (root, closed) = {
+            let s = st.borrow();
+            let root = s.doc.shadow_roots.get(&n).copied();
+            let closed = root
+                .and_then(|r| s.shadow_modes.get(&r))
+                .map(|m| m == "closed")
+                .unwrap_or(false);
+            (root, closed)
+        };
         Ok(if closed {
             Value::Null
         } else {
@@ -1424,7 +1440,11 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         Ok(make_tree_walker(it, st, start, what, filter))
     });
     method(it, obj, "open", 0, state, root, |it, st, _, _| {
-        Ok(wrap(it, st, st.borrow().doc.root))
+        // Read the root out of its borrow first: `wrap` borrows the state
+        // mutably, and a temporary `Ref` in the call's arguments stays alive
+        // for the whole call.
+        let r = st.borrow().doc.root;
+        Ok(wrap(it, st, r))
     });
     method(it, obj, "close", 0, state, root, |_, _, _, _| Ok(Value::Undefined));
     method(it, obj, "write", 1, state, root, |it, st, _, args| {
@@ -1863,7 +1883,10 @@ fn make_tree_walker(it: &mut Interp, state: &Rc<RefCell<DomState>>, root: NodeId
     define_accessor(
         &o,
         "currentNode",
-        Some(it.native("get currentNode", 0, move |it, _, _| Ok(wrap(it, &st_get, *cur_get.borrow())))),
+        Some(it.native("get currentNode", 0, move |it, _, _| {
+            let n = *cur_get.borrow();
+            Ok(wrap(it, &st_get, n))
+        })),
         Some(it.native("set currentNode", 1, move |it, _, args| {
             if let Ok(n) = node_of(it, &arg(&args, 0)) {
                 *current.borrow_mut() = n;

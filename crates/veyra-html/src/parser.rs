@@ -44,12 +44,38 @@ const BLOCK_ELEMENTS: &[&str] = &[
     "header", "hgroup", "hr", "main", "menu", "nav", "ol", "p", "pre", "section", "summary", "ul",
 ];
 
+/// `<template shadowrootmode="open">` declares a shadow root for its parent.
+/// Browsers attach the root while parsing; without this the template stays
+/// inert and the custom element renders nothing (MDN's search button and
+/// user menu are both declarative shadow DOM).
+fn attach_declarative_shadow_roots(doc: &mut Document) {
+    let hosts = doc.elements_in_document_order();
+    for host in hosts {
+        if doc.shadow_root(host).is_some() {
+            continue;
+        }
+        let template = doc.children(host).iter().copied().find(|c| {
+            doc.tag_name(*c) == "template"
+                && (doc.attr(*c, "shadowrootmode").is_some() || doc.attr(*c, "shadowroot").is_some())
+        });
+        let Some(template) = template else { continue };
+        let root = doc.attach_shadow(host);
+        let kids: Vec<_> = doc.children(template).to_vec();
+        for kid in kids {
+            doc.detach(kid);
+            doc.append(root, kid);
+        }
+        doc.detach(template);
+    }
+}
+
 pub fn parse_document(html: &str, base_url: Url) -> (Document, ParserStats) {
     let started = Instant::now();
     let mut doc = Document::new(base_url.clone());
     let mut builder = TreeBuilder::new(&mut doc, base_url, false);
     builder.run(html);
     let mut stats = builder.stats;
+    attach_declarative_shadow_roots(&mut doc);
     stats.bytes = html.len();
     stats.parse_ms = started.elapsed().as_millis() as u64;
     doc.base_url = doc.effective_base();

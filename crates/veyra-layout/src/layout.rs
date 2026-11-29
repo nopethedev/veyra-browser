@@ -274,6 +274,12 @@ pub fn layout_document(
 }
 
 fn collect_boxes(b: &LayoutBox, out: &mut HashMap<NodeId, Rect>) {
+    // A generated box carries its host's node id but has no DOM node of its
+    // own; folding it into the host's rect made `getBoundingClientRect()`
+    // include the icon.
+    if b.pseudo.is_some() {
+        return;
+    }
     if let Some(node) = b.node {
         if b.kind != LayoutKind::Text {
             out.entry(node)
@@ -331,18 +337,27 @@ fn is_form_control(tag: &str) -> bool {
     matches!(tag, "input" | "button" | "select" | "textarea")
 }
 
+/// Elements whose intrinsic size comes from their attributes or content
+/// rather than their children (`svg` included: an icon's box is its viewport).
+fn is_replaced_tag(tag: &str) -> bool {
+    matches!(tag, "img" | "svg" | "video" | "canvas" | "iframe" | "object")
+}
+
 /// A flex container's children include anonymous items for bare text runs,
 /// so `<div class="flex">1</div>` still renders its text.
 #[derive(Clone, Copy)]
 enum FlexItem {
     Node(NodeId),
     Text(NodeId),
+    /// A generated `::before`/`::after` box. It has no DOM node of its own, so
+    /// it carries its originating element and which pseudo it is.
+    Pseudo(NodeId, PseudoElement),
 }
 
 impl FlexItem {
     fn node(self) -> NodeId {
         match self {
-            FlexItem::Node(n) | FlexItem::Text(n) => n,
+            FlexItem::Node(n) | FlexItem::Text(n) | FlexItem::Pseudo(n, _) => n,
         }
     }
 }
@@ -542,7 +557,10 @@ impl<'a> Engine<'a> {
                     content_h = self.control_height(f, &style, content_w);
                 }
             }
-        } else if style.display.generates_box() {
+        } else if style.display.generates_box() && pseudo.is_none() {
+            // A generated `::before`/`::after` box has no children of its own:
+            // laying out the originating element's content here duplicated every
+            // label (MDN's menu tabs painted twice, once per generated icon).
             let content_rect = Rect::new(content_x, content_y, content_w, content_h.max(0.0));
             // A positioned element establishes the containing block (its
             // padding box) for absolutely positioned descendants.
@@ -771,6 +789,25 @@ impl<'a> Engine<'a> {
             None
         };
         let (iw, ih) = intrinsic.map(|s| (s.w, s.h)).unwrap_or((300.0, 150.0));
+        // An inline `<svg>` has no intrinsic size of its own; its `viewBox`
+        // supplies the aspect ratio, so a CSS height alone decides the width
+        // (MDN's mandala is 412px wide for a 560px height, not the 300px
+        // default, which sized its whole grid column wrongly).
+        let view_box = if tag == "svg" {
+            self.doc.attr(node, "viewBox").and_then(|v| {
+                let n: Vec<f32> = v
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter_map(|t| t.trim().parse::<f32>().ok())
+                    .collect();
+                if n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 {
+                    Some((n[2], n[3]))
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
         if w.is_none() {
             w = Some(attr_w.unwrap_or(iw));
         }
@@ -779,6 +816,15 @@ impl<'a> Engine<'a> {
         }
         let mut fw = w.unwrap_or(iw).max(0.0);
         let mut fh = h.unwrap_or(ih).max(0.0);
+        if let Some((vw, vh)) = view_box {
+            let width_auto = style.width.resolve(content_w).is_none() && attr_w.is_none();
+            let height_auto = style.height.resolve(content_w).is_none() && attr_h.is_none();
+            if width_auto && !height_auto {
+                fw = (fh * vw / vh).max(0.0);
+            } else if height_auto && !width_auto {
+                fh = (fw * vh / vw).max(0.0);
+            }
+        }
         if attr_w.is_some() && style.height.resolve(content_w).is_none() && attr_h.is_none() && ih > 0.0 {
             fh = fw * ih / iw.max(1.0);
         }
@@ -884,7 +930,12 @@ impl<'a> Engine<'a> {
         // stay active for nested content until this flow finishes.
         let saved_floats = self.active_floats.clone();
 
-        let kids: Vec<NodeId> = self.doc.rendered_children(node);
+        // `display: contents` boxes generate no box of their own: their
+        // children take their place in this formatting context. Without this
+        // they got an empty box and their contents collapsed to zero (MDN's
+        // `mdn-dropdown` menu buttons never rendered).
+        let mut kids: Vec<NodeId> = Vec::new();
+        self.flatten_contents(node, &mut kids, 0);
         for child in kids {
             match self.doc.node(child).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(_)) => inline_items.push(child),
@@ -1174,20 +1225,34 @@ impl<'a> Engine<'a> {
         let height = style.height.resolve(cb.h);
         // An absolutely positioned box with `width: auto` is shrink-to-fit,
         // not stretch-to-fill (CSS 2.1 §10.3.7).
-        let auto_w = if width.is_none() { Some(self.shrink_to_fit(node, style, cb.w)) } else { None };
+        let natural_w = self.shrink_to_fit(node, style, cb.w);
+        // Sizes computed here are border-box widths, but `layout_element`
+        // reads a content width unless the box is `border-box`; without this
+        // the padding was added twice (a 49px skip link measured 66px).
+        let pad_h = style.padding.to_edges(cb.w).horizontal()
+            + style.border_edges_width().horizontal();
+        let to_forced = |border_w: f32| {
+            if style.box_sizing == BoxSizing::BorderBox {
+                border_w
+            } else {
+                (border_w - pad_h).max(0.0)
+            }
+        };
+        let auto_w = if width.is_none() { Some(natural_w) } else { None };
+        let auto_forced = auto_w.map(to_forced);
 
         let (mx, forced_w) = match (left, right, width) {
             (Some(l), Some(r), None) => {
-                (cb.x + l, Some((cb.w - l - r).max(0.0)))
+                (cb.x + l, Some(to_forced((cb.w - l - r).max(0.0))))
             }
             (Some(l), _, Some(w)) => (cb.x + l, Some(w)),
             (None, Some(r), Some(w)) => (cb.right() - r - w - m.left - m.right, Some(w)),
             (None, Some(r), None) => {
-                let w = auto_w.unwrap_or_else(|| self.shrink_to_fit(node, style, cb.w));
-                (cb.right() - r - w - m.left - m.right, Some(w))
+                let w = auto_w.unwrap_or(natural_w);
+                (cb.right() - r - w - m.left - m.right, auto_forced)
             }
-            (Some(l), None, None) => (cb.x + l, auto_w),
-            _ => (cb.x + content.x.max(0.0), auto_w),
+            (Some(l), None, None) => (cb.x + l, auto_forced),
+            _ => (cb.x + content.x.max(0.0), auto_forced),
         };
         let (my, forced_h) = match (top, bottom, height) {
             (Some(t), Some(b), None) => (cb.y + t, Some((cb.h - t - b).max(0.0))),
@@ -1296,15 +1361,23 @@ impl<'a> Engine<'a> {
                         _ => unreachable!(),
                     };
                     let space = pending_space.take().unwrap_or(0.0);
+                    // `white-space: nowrap`/`pre` never break at soft
+                    // opportunities, the line just overflows. MDN's "Web APIs"
+                    // tab label wrapped into three lines inside a 20px-taller
+                    // button without this guard.
+                    let no_wrap = matches!(
+                        token.style.white_space,
+                        WhiteSpace::Nowrap | WhiteSpace::Pre
+                    );
                     let mut avail = (max_w - cur_inset.0 - cur_inset.1).max(0.0);
-                    if x + space + tw > avail && !current.is_empty() {
+                    if !no_wrap && x + space + tw > avail && !current.is_empty() {
                         flush(&mut current, &mut lines, &mut x);
                         line_top += line_height;
                         cur_inset = float_insets(&self.active_floats, line_top, line_height, content);
                         avail = (max_w - cur_inset.0 - cur_inset.1).max(0.0);
                     }
                     let mut extra_space = space;
-                    if x + space + tw > avail && current.is_empty() && tw > avail {
+                    if !no_wrap && x + space + tw > avail && current.is_empty() && tw > avail {
                         // Break very long words into chunks when allowed.
                         let breakable = token.style.overflow_wrap != OverflowWrap::Normal
                             || token.style.word_break == WordBreak::BreakAll
@@ -1472,6 +1545,19 @@ impl<'a> Engine<'a> {
                         let ay = aligned_top(&placed.token, baseline, y, line_h);
                         let start_texts = self.texts.len();
                         let start_images = self.images_out.len();
+                        // `placed.w` is a border-box width (it came back from
+                        // `measure_atomic`), but `layout_element` takes a
+                        // content width unless the box is `border-box`. Passing
+                        // the border width re-added padding, so every padded
+                        // inline-block came out too wide (an empty 12px-padded
+                        // link measured 72px instead of 24px).
+                        let pad_h = st.padding.to_edges(max_w).horizontal()
+                            + st.border_edges_width().horizontal();
+                        let forced_w = if st.box_sizing == BoxSizing::BorderBox {
+                            placed.w
+                        } else {
+                            (placed.w - pad_h).max(0.0)
+                        };
                         let mut b = self.layout_element(
                             node,
                             None,
@@ -1479,7 +1565,7 @@ impl<'a> Engine<'a> {
                             ay,
                             max_w,
                             None,
-                            Some(placed.w),
+                            Some(forced_w),
                             None,
                             kind_for(&st, self.doc.tag_name(node)),
                             depth + 1,
@@ -1773,7 +1859,7 @@ impl<'a> Engine<'a> {
 
     fn measure_atomic(&mut self, node: NodeId, style: &ComputedStyle) -> (f32, f32) {
         let tag = self.doc.tag_name(node).to_string();
-        if tag == "img" || tag == "video" || tag == "canvas" || tag == "iframe" {
+        if is_replaced_tag(&tag) {
             let w = self.viewport.w;
             let (iw, ih) = self.replaced_size(node, style, &tag, w);
             return (iw, ih);
@@ -1797,10 +1883,21 @@ impl<'a> Engine<'a> {
             return (width, height);
         }
         // inline-block: measure by laying out with suppressed side effects.
+        // `avail` is a border-box width (shrink-to-fit already includes this
+        // box's padding), while `layout_element` falls back to a content width
+        // for `box-sizing: content-box`; handing it the border width added the
+        // padding twice.
         let avail = style
             .width
             .resolve(self.containing_block().w)
             .unwrap_or_else(|| self.shrink_to_fit(node, style, self.containing_block().w));
+        let pad_h = style.padding.to_edges(0.0).horizontal()
+            + style.border_edges_width().horizontal();
+        let forced_w = if style.box_sizing == BoxSizing::BorderBox {
+            avail
+        } else {
+            (avail - pad_h).max(0.0)
+        };
         self.measuring += 1;
         let b = self.layout_element(
             node,
@@ -1809,7 +1906,7 @@ impl<'a> Engine<'a> {
             0.0,
             self.containing_block().w,
             None,
-            Some(avail),
+            Some(forced_w),
             None,
             kind_for(style, &tag),
             0,
@@ -1867,9 +1964,77 @@ impl<'a> Engine<'a> {
             }
         }
         let tag = self.doc.tag_name(node);
-        if tag == "img" {
+        if is_replaced_tag(tag) {
             let (w, _) = self.replaced_size(node, style, tag, 1000.0);
             return w + extra;
+        }
+        // A flex container's max-content width is the sum of its items along
+        // the main axis, not the widest child. Taking the maximum collapsed
+        // the whole box to its widest tab (MediaWiki's `#left-navigation ul`
+        // measured 72px instead of 132px, overlapping the tabs).
+        if matches!(style.display, Display::Flex | Display::InlineFlex) {
+            let row = style.flex_direction.is_row();
+            let mut total = 0.0f32;
+            let mut widest = 0.0f32;
+            let mut count = 0usize;
+            for child in self.doc.rendered_children(node) {
+                if !self.doc.is_element(child) {
+                    continue;
+                }
+                let cs = self.style_of(child);
+                if cs.display == Display::None || cs.position.is_out_of_flow() {
+                    continue;
+                }
+                let m = self.resolve_margins(&cs, 0.0);
+                // A definite flex-basis wins over the item's content width.
+                let w = match cs.flex_basis.resolve(0.0) {
+                    Some(basis) => {
+                        basis
+                            + if cs.box_sizing == BoxSizing::BorderBox {
+                                0.0
+                            } else {
+                                cs.padding.to_edges(0.0).horizontal()
+                                    + cs.border_edges_width().horizontal()
+                            }
+                    }
+                    None => self.max_content_width(child, &cs, depth + 1),
+                };
+                if row {
+                    total += w + m.horizontal();
+                } else {
+                    widest = widest.max(w + m.horizontal());
+                }
+                count += 1;
+            }
+            // Generated `::before`/`::after` boxes are flex items too.
+            for p in [PseudoElement::Before, PseudoElement::After] {
+                if !self.pseudo_generates_box(node, p) {
+                    continue;
+                }
+                let Some(ps) = self.styles.pseudo_style_rc(node, p) else {
+                    continue;
+                };
+                let m = self.resolve_margins(&ps, 0.0);
+                let w = self.pseudo_outer_width(&ps, 0.0) + m.horizontal();
+                if row {
+                    total += w;
+                } else {
+                    widest = widest.max(w);
+                }
+                count += 1;
+            }
+            let gap = if row {
+                style.column_gap.resolve(0.0)
+            } else {
+                style.row_gap.resolve(0.0)
+            }
+            .unwrap_or(0.0);
+            let inner = if row {
+                total + gap * count.saturating_sub(1) as f32
+            } else {
+                widest
+            };
+            return inner + extra;
         }
         if is_form_control(tag) {
             let (w, _) = self.measure_atomic(node, style);
@@ -1889,6 +2054,13 @@ impl<'a> Engine<'a> {
                 Some(NodeType::Element(_)) => {
                     let cs = self.style_of(child);
                     if cs.display == Display::None || cs.position.is_out_of_flow() {
+                        continue;
+                    }
+                    // A `<br>` ends the line, so max-content is the widest
+                    // segment, not the sum of both (MDN's hero heading).
+                    if self.doc.tag_name(child) == "br" {
+                        max = max.max(total);
+                        total = 0.0;
                         continue;
                     }
                     let w = self.max_content_width(child, &cs, depth + 1);
@@ -1960,7 +2132,7 @@ impl<'a> Engine<'a> {
             return w + if style.box_sizing == BoxSizing::BorderBox { 0.0 } else { extra };
         }
         let tag = self.doc.tag_name(node);
-        if tag == "img" {
+        if is_replaced_tag(tag) {
             let (w, _) = self.replaced_size(node, style, tag, 1000.0);
             return w + extra;
         }
@@ -1981,6 +2153,14 @@ impl<'a> Engine<'a> {
                     widest = widest.max(self.min_content_width(child, &cs, depth + 1));
                 }
                 _ => {}
+            }
+        }
+        for p in [PseudoElement::Before, PseudoElement::After] {
+            if !self.pseudo_generates_box(node, p) {
+                continue;
+            }
+            if let Some(ps) = self.styles.pseudo_style_rc(node, p) {
+                widest = widest.max(self.pseudo_outer_width(&ps, 0.0));
             }
         }
         widest + extra
@@ -2052,15 +2232,48 @@ impl<'a> Engine<'a> {
     /// Collects children that participate in a flex/grid formatting context,
     /// descending through `display: contents` wrappers so their children are
     /// placed as if they were direct children.
-    fn collect_flow_items(&mut self, node: NodeId, out: &mut Vec<FlexItem>, depth: u32) {
+    /// Children of `node` with `display: contents` wrappers replaced by their
+    /// own children, so they share the parent's formatting context.
+    fn flatten_contents(&self, node: NodeId, out: &mut Vec<NodeId>, depth: u32) {
         if depth > 16 {
             return;
         }
         for child in self.doc.rendered_children(node) {
+            if self.doc.is_element(child) && self.style_of(child).display == Display::Contents {
+                self.flatten_contents(child, out, depth + 1);
+            } else {
+                out.push(child);
+            }
+        }
+    }
+
+    /// Whether `::before`/`::after` of `node` generates a box at all. An empty
+    /// `content:""` still generates one: that is how icon chevrons and
+    /// underlines are built, and dropping them made every MDN dropdown tab
+    /// 20px narrower than Chromium's.
+    fn pseudo_generates_box(&self, node: NodeId, p: PseudoElement) -> bool {
+        match self.styles.pseudo_style_rc(node, p) {
+            Some(ps) => ps.content.is_some() && ps.display != Display::None,
+            None => false,
+        }
+    }
+
+    fn collect_flow_items(
+        &mut self,
+        node: NodeId,
+        out: &mut Vec<FlexItem>,
+        depth: u32,
+        pseudos: bool,
+    ) {
+        if depth > 16 {
+            return;
+        }
+        let mut items: Vec<FlexItem> = Vec::new();
+        for child in self.doc.rendered_children(node) {
             match self.doc.node(child).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(t)) => {
                     if !t.trim().is_empty() {
-                        out.push(FlexItem::Text(child));
+                        items.push(FlexItem::Text(child));
                     }
                 }
                 Some(NodeType::Element(_)) => {
@@ -2069,14 +2282,71 @@ impl<'a> Engine<'a> {
                         continue;
                     }
                     if cs.display == Display::Contents {
-                        self.collect_flow_items(child, out, depth + 1);
+                        self.collect_flow_items(child, &mut items, depth + 1, pseudos);
                     } else {
-                        out.push(FlexItem::Node(child));
+                        items.push(FlexItem::Node(child));
                     }
                 }
                 _ => {}
             }
         }
+        if pseudos {
+            if self.pseudo_generates_box(node, PseudoElement::Before) {
+                items.insert(0, FlexItem::Pseudo(node, PseudoElement::Before));
+            }
+            if self.pseudo_generates_box(node, PseudoElement::After) {
+                items.push(FlexItem::Pseudo(node, PseudoElement::After));
+            }
+        }
+        out.extend(items);
+    }
+
+    /// Style of a flex item, including generated pseudo boxes.
+    fn flex_item_style(&self, item: FlexItem, fallback: &ComputedStyle) -> Rc<ComputedStyle> {
+        match item {
+            FlexItem::Node(n) => self.style_of(n),
+            FlexItem::Pseudo(h, p) => self
+                .styles
+                .pseudo_style_rc(h, p)
+                .unwrap_or_else(|| self.style_of(h)),
+            FlexItem::Text(_) => self.style_rc_from(fallback),
+        }
+    }
+
+    /// Content-box size of a generated pseudo box.
+    fn pseudo_intrinsic_size(&mut self, ps: &ComputedStyle, cb_w: f32, cb_h: Option<f32>) -> (f32, f32) {
+        let text = ps.content.clone().unwrap_or_default();
+        let measured_w = if text.is_empty() {
+            0.0
+        } else {
+            let font = FontSpec::from_style(ps);
+            self.fonts.measure(&text, &font)
+        };
+        let extra_w = ps.padding.to_edges(cb_w).horizontal() + ps.border_edges_width().horizontal();
+        let extra_h = ps.padding.to_edges(cb_w).vertical() + ps.border_edges_width().vertical();
+        let to_content = |v: f32, extra: f32| {
+            if ps.box_sizing == BoxSizing::BorderBox {
+                (v - extra).max(0.0)
+            } else {
+                v.max(0.0)
+            }
+        };
+        let w = match ps.width.resolve(cb_w) {
+            Some(v) => to_content(v, extra_w),
+            None => measured_w,
+        };
+        let h = match ps.height.resolve(cb_h.unwrap_or(0.0)) {
+            Some(v) => to_content(v, extra_h),
+            None if text.is_empty() => 0.0,
+            None => ps.line_height,
+        };
+        (w, h)
+    }
+
+    /// Border-box width of a generated pseudo box, margins excluded.
+    fn pseudo_outer_width(&mut self, ps: &ComputedStyle, cb_w: f32) -> f32 {
+        let (w, _) = self.pseudo_intrinsic_size(ps, cb_w, None);
+        w + ps.padding.to_edges(cb_w).horizontal() + ps.border_edges_width().horizontal()
     }
 
     fn layout_flex(
@@ -2090,9 +2360,14 @@ impl<'a> Engine<'a> {
         let row = style.flex_direction.is_row();
         let reversed = style.flex_direction.reversed();
         let mut items: Vec<FlexItem> = Vec::new();
-        self.collect_flow_items(node, &mut items, 0);
+        self.collect_flow_items(node, &mut items, 0, true);
         items.sort_by_key(|item| match item {
             FlexItem::Node(n) => self.style_of(*n).order,
+            FlexItem::Pseudo(h, p) => self
+                .styles
+                .pseudo_style_rc(*h, *p)
+                .map(|s| s.order)
+                .unwrap_or(0),
             FlexItem::Text(_) => 0,
         });
         if items.is_empty() {
@@ -2122,6 +2397,21 @@ impl<'a> Engine<'a> {
                 base.push(if row { tw } else { style.line_height });
                 continue;
             }
+            if let FlexItem::Pseudo(_, _) = item {
+                let ps = self.flex_item_style(*item, style);
+                let m = self.resolve_margins(&ps, content.w);
+                let extra = if row {
+                    ps.padding.to_edges(content.w).horizontal()
+                        + ps.border_edges_width().horizontal()
+                } else {
+                    ps.padding.to_edges(content.w).vertical()
+                        + ps.border_edges_width().vertical()
+                };
+                let (w, h) = self.pseudo_intrinsic_size(&ps, content.w, cb_height);
+                let margins = if row { m.horizontal() } else { m.vertical() };
+                base.push((if row { w } else { h }).max(0.0) + extra + margins);
+                continue;
+            }
             let cs = self.style_of(item.node());
             let m = self.resolve_margins(&cs, content.w);
             let extra = if row {
@@ -2142,7 +2432,13 @@ impl<'a> Engine<'a> {
                 Some(v) => v,
                 None => {
                     if row {
-                        self.max_content_width(item.node(), &cs, 0).min(content.w)
+                        // `max_content_width` is a border-box width, but the
+                        // `extra` padding is added below, so hand back the
+                        // content width or every item with padding was padded
+                        // twice.
+                        (self.max_content_width(item.node(), &cs, 0) - extra)
+                            .max(0.0)
+                            .min(content.w)
                     } else {
                         let measured = self.measure_atomic(item.node(), &cs);
                         measured.1
@@ -2191,6 +2487,11 @@ impl<'a> Engine<'a> {
                     .iter()
                     .map(|i| match items[*i] {
                         FlexItem::Node(n) => self.style_of(n).flex_grow,
+                        FlexItem::Pseudo(h, p) => self
+                            .styles
+                            .pseudo_style_rc(h, p)
+                            .map(|s| s.flex_grow)
+                            .unwrap_or(0.0),
                         FlexItem::Text(_) => 0.0,
                     })
                     .collect();
@@ -2205,6 +2506,12 @@ impl<'a> Engine<'a> {
                     .iter()
                     .map(|i| match items[*i] {
                         FlexItem::Node(n) => self.style_of(n).flex_shrink * base[*i],
+                        FlexItem::Pseudo(h, p) => self
+                            .styles
+                            .pseudo_style_rc(h, p)
+                            .map(|s| s.flex_shrink)
+                            .unwrap_or(1.0)
+                            * base[*i],
                         FlexItem::Text(_) => base[*i],
                     })
                     .collect();
@@ -2228,6 +2535,9 @@ impl<'a> Engine<'a> {
                     let m = self.resolve_margins(&cs, content.w);
                     let mut floor = match cs.min_width.resolve(content.w) {
                         Some(v) => v + pad_h,
+                        // `min-width: auto` is zero for an item that clips its
+                        // own overflow.
+                        None if cs.clips_children() => pad_h,
                         None => self.intrinsic_min_width(item.node(), &cs, depth + 1),
                     };
                     if let Some(w) = cs.width.resolve(content.w) {
@@ -2267,10 +2577,7 @@ impl<'a> Engine<'a> {
             // `justify-content` gets any.
             let mut auto_main: Vec<(bool, bool)> = Vec::with_capacity(n);
             for idx in line {
-                let cs = match items[*idx] {
-                    FlexItem::Node(node) => self.style_of(node),
-                    FlexItem::Text(_) => self.style_rc_from(style),
-                };
+                let cs = self.flex_item_style(items[*idx], style);
                 auto_main.push(if row {
                     (matches!(cs.margin.left, Length::Auto), matches!(cs.margin.right, Length::Auto))
                 } else {
@@ -2309,10 +2616,7 @@ impl<'a> Engine<'a> {
             let mut items_line: Vec<(FlexItem, LayoutBox, f32, f32)> = Vec::new();
             for (k, idx) in line.iter().enumerate() {
                 let item = items[*idx];
-                let cs = match item {
-                    FlexItem::Node(n) => self.style_of(n),
-                    FlexItem::Text(_) => self.style_rc_from(style),
-                };
+                let cs = self.flex_item_style(item, style);
                 let m = self.resolve_margins(&cs, content.w);
                 let pad_h = cs.padding.to_edges(content.w).horizontal() + cs.border_edges_width().horizontal();
                 let pad_v = cs.padding.to_edges(content.w).vertical() + cs.border_edges_width().vertical();
@@ -2369,12 +2673,13 @@ impl<'a> Engine<'a> {
                                     (border - pad_h).max(0.0)
                                 })
                             }
-                            FlexItem::Text(_) => None,
+                            FlexItem::Text(_) | FlexItem::Pseudo(_, _) => None,
                         }
                     };
                     (content.x, item_main, cross_forced, Some(main_forced))
                 };
-                self.suppress_auto_margins = matches!(item, FlexItem::Node(_));
+                self.suppress_auto_margins =
+                    matches!(item, FlexItem::Node(_) | FlexItem::Pseudo(_, _));
                 let mut b = match item {
                     FlexItem::Node(n) => self.layout_element(
                         n,
@@ -2386,6 +2691,18 @@ impl<'a> Engine<'a> {
                         forced_w,
                         forced_h,
                         kind_for(&cs, self.doc.tag_name(n)),
+                        depth + 1,
+                    ),
+                    FlexItem::Pseudo(h, p) => self.layout_element(
+                        h,
+                        Some(p),
+                        x,
+                        y,
+                        content.w,
+                        cb_height,
+                        forced_w,
+                        forced_h,
+                        kind_for(&cs, ""),
                         depth + 1,
                     ),
                     FlexItem::Text(t) => {
@@ -2425,10 +2742,7 @@ impl<'a> Engine<'a> {
             let baselines: Vec<f32> = items_line.iter().map(|(_, b, _, _)| self.box_baseline(b)).collect();
             let max_baseline = baselines.iter().copied().fold(0.0f32, f32::max);
             for (k, (item, mut b, cross, main_border)) in items_line.into_iter().enumerate() {
-                let cs = match item {
-                    FlexItem::Node(n) => self.style_of(n),
-                    FlexItem::Text(_) => self.style_rc_from(style),
-                };
+                let cs = self.flex_item_style(item, style);
                 let m = self.resolve_margins(&cs, content.w);
                 let pad_h = cs.padding.to_edges(content.w).horizontal() + cs.border_edges_width().horizontal();
                 let pad_v = cs.padding.to_edges(content.w).vertical() + cs.border_edges_width().vertical();
@@ -2460,9 +2774,13 @@ impl<'a> Engine<'a> {
                             } else {
                                 cs.width.resolve(0.0).is_none()
                             };
-                            if auto_cross && matches!(item, FlexItem::Node(_)) {
+                            if auto_cross && matches!(item, FlexItem::Node(_) | FlexItem::Pseudo(_, _)) {
                                 let text_start = self.texts.len();
                                 let image_start = self.images_out.len();
+                                let (rl_node, rl_pseudo) = match item {
+                                    FlexItem::Pseudo(h, p) => (h, Some(p)),
+                                    other => (other.node(), None),
+                                };
                                 // Keep the main-axis size the flex algorithm chose and
                                 // only grow the cross axis; using `width:auto` here would
                                 // re-expand the item to the container's full width.
@@ -2479,15 +2797,15 @@ impl<'a> Engine<'a> {
                                 };
                                 self.suppress_auto_margins = true;
                                 let new_b = self.layout_element(
-                                    item.node(),
-                                    None,
+                                    rl_node,
+                                    rl_pseudo,
                                     b.rect.x - b.margin.left,
                                     b.rect.y - b.margin.top,
                                     content.w,
                                     cb_height,
                                     fw,
                                     fh,
-                                    kind_for(&cs, self.doc.tag_name(item.node())),
+                                    kind_for(&cs, self.doc.tag_name(rl_node)),
                                     depth + 1,
                                 );
                                 self.discard_since(text_start, image_start);
@@ -2519,6 +2837,25 @@ impl<'a> Engine<'a> {
             } else {
                 style.column_gap.resolve_or(content.w, 0.0)
             };
+        }
+        // Absolutely positioned children take no part in flex layout, but they
+        // still generate a box positioned against the container. They were
+        // dropped entirely here, so `getBoundingClientRect()` stayed at zero
+        // (Discord's skip link, MDN's floating menus).
+        let mut flow_kids: Vec<NodeId> = Vec::new();
+        self.flatten_contents(node, &mut flow_kids, 0);
+        for child in flow_kids {
+            if !self.doc.is_element(child) {
+                continue;
+            }
+            let cs = self.style_of(child);
+            if cs.display == Display::None || !cs.position.is_out_of_flow() {
+                continue;
+            }
+            let cb = self.containing_block();
+            let mut static_y = content.y;
+            let b = self.layout_absolute(child, &cs, cb, &mut static_y, content, depth);
+            children.push(b);
         }
         // No gap follows the final line/item, so remove the trailing gap the
         // loop added after it.
@@ -2581,12 +2918,12 @@ impl<'a> Engine<'a> {
         let pass_text_start = self.texts.len();
         let pass_image_start = self.images_out.len();
         let mut flow: Vec<FlexItem> = Vec::new();
-        self.collect_flow_items(node, &mut flow, 0);
+        self.collect_flow_items(node, &mut flow, 0, false);
         let mut items: Vec<NodeId> = flow
             .into_iter()
             .filter_map(|item| match item {
                 FlexItem::Node(n) => Some(n),
-                FlexItem::Text(_) => None,
+                FlexItem::Text(_) | FlexItem::Pseudo(_, _) => None,
             })
             .collect();
         if items.is_empty() {
@@ -2610,8 +2947,14 @@ impl<'a> Engine<'a> {
         let base_tracks = if style.grid_columns.is_empty() {
             if column_flow {
                 Vec::new()
+            } else if area_cols > 0 {
+                // Columns implied by `grid-template-areas` are implicit `auto`
+                // tracks, not equal `1fr` tracks: each is sized from its
+                // items and leftover space is shared between them (MDN's
+                // `"copy mandala"` header grid splits 589/412, not 500/500).
+                vec![GridTrack::Auto; area_cols]
             } else {
-                vec![GridTrack::Fr(1.0); area_cols.max(1)]
+                vec![GridTrack::Fr(1.0)]
             }
         } else {
             style.grid_columns.clone()
@@ -2821,6 +3164,10 @@ impl<'a> Engine<'a> {
         // the sum exceeds the container (MediaWiki's article + appearance
         // columns rely on this).
         let mut auto_min = vec![0.0f32; ncols];
+        // An `auto` track stops growing at the max-content size of its items,
+        // which is what keeps a text column from being padded out to half the
+        // grid (MDN's hero column is 589px wide, but 470px of text).
+        let mut auto_max = vec![0.0f32; ncols];
         for cell in &cells {
             if matches!(
                 tracks[cell.col],
@@ -2828,8 +3175,17 @@ impl<'a> Engine<'a> {
             ) && cell.span == 1
             {
                 let cs = self.style_of(cell.item);
-                let intrinsic = self.min_content_width(cell.item, &cs, depth + 1);
+                // A grid item that clips its overflow has an automatic minimum
+                // size of zero, so it can be squeezed below its content
+                // (MDN's mandala column, `overflow: hidden`).
+                let intrinsic = if cs.clips_children() {
+                    0.0
+                } else {
+                    self.min_content_width(cell.item, &cs, depth + 1)
+                };
                 auto_min[cell.col] = auto_min[cell.col].max(intrinsic);
+                let preferred = self.max_content_width(cell.item, &cs, depth + 1).max(intrinsic);
+                auto_max[cell.col] = auto_max[cell.col].max(preferred);
             }
         }
         let gaps = gap_x * (ncols.saturating_sub(1)) as f32;
@@ -2866,7 +3222,8 @@ impl<'a> Engine<'a> {
                             0.0
                         }
                     }
-                    GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent => auto_min[i],
+                    GridTrack::Auto | GridTrack::MaxContent => auto_max[i],
+                    GridTrack::MinContent => auto_min[i],
                     _ => 0.0,
                 })
                 .sum();
@@ -2882,7 +3239,8 @@ impl<'a> Engine<'a> {
                             (rem / fr_total).max(*min)
                         }
                     }
-                    GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent => auto_min[i],
+                    GridTrack::Auto | GridTrack::MaxContent => auto_max[i],
+                    GridTrack::MinContent => auto_min[i],
                     GridTrack::Fr(f) => rem * f / fr_total,
                     GridTrack::AutoRepeat { .. } => 0.0,
                 };
@@ -2935,21 +3293,45 @@ impl<'a> Engine<'a> {
                 }
                 spare = 0.0;
             }
-            let auto_count = tracks
-                .iter()
-                .filter(|t| {
-                    matches!(
-                        t,
-                        GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent
-                    )
-                })
-                .count();
+            let is_auto = |t: &GridTrack| {
+                matches!(
+                    t,
+                    GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent
+                )
+            };
+            // Grow `auto` tracks towards their max-content size before any
+            // spare space is shared out equally; only `Auto` and `max-content`
+            // can grow past their minimum.
+            while spare > 0.5 {
+                let growable: Vec<usize> = tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, t)| {
+                        is_auto(t)
+                            && !matches!(**t, GridTrack::MinContent)
+                            && auto_max[*i] - widths[*i] > 0.5
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if growable.is_empty() {
+                    break;
+                }
+                let share = spare / growable.len() as f32;
+                let mut added = 0.0f32;
+                for i in growable {
+                    let add = (auto_max[i] - widths[i]).min(share);
+                    widths[i] += add;
+                    added += add;
+                }
+                if added <= 0.01 {
+                    break;
+                }
+                spare -= added;
+            }
+            let auto_count = tracks.iter().filter(|t| is_auto(t)).count();
             if auto_count > 0 && spare > 0.5 {
                 for (i, t) in tracks.iter().enumerate() {
-                    if matches!(
-                        t,
-                        GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent
-                    ) {
+                    if is_auto(t) {
                         widths[i] += spare / auto_count as f32;
                     }
                 }
@@ -3441,6 +3823,12 @@ struct PlacedToken {
 }
 
 fn collect_box_nodes(b: &LayoutBox, out: &mut Vec<NodeId>) {
+    // Generated boxes are not owned by their host: listing the host here made
+    // `shift_box` move the host's text fragments along with the icon, so every
+    // label was painted twice at two different offsets.
+    if b.pseudo.is_some() {
+        return;
+    }
     if let Some(n) = b.node {
         out.push(n);
     }

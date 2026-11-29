@@ -51,10 +51,19 @@ pub struct MediaQuery {
     pub negated: bool,
     pub kind: MediaKind,
     pub conditions: Vec<MediaCondition>,
+    /// Queries of `@media` blocks nested inside this one. Nested media is an
+    /// AND: `@media (width > 1044px) { @media (width <= 1104px) { ... } }`
+    /// must only match in the 1045–1104px window. Flattening the two lists into
+    /// one OR'd list (what the parser used to do) made MDN's icon buttons render
+    /// their narrow-screen labels at 1280px.
+    pub nested: Vec<MediaQuery>,
 }
 
 impl MediaQuery {
     pub fn matches(&self, env: &MediaEnv) -> bool {
+        if !media_matches(&self.nested, env) {
+            return false;
+        }
         let kind_ok = match self.kind {
             MediaKind::All => true,
             MediaKind::Screen => !env.print,
@@ -480,8 +489,19 @@ impl<'a> Scanner<'a> {
                 let block = self.read_block();
                 match name.as_str() {
                     "media" => {
-                        let mut combined = media.to_vec();
-                        combined.extend(parse_media_list(&prelude));
+                        let own = parse_media_list(&prelude);
+                        let combined = if media.is_empty() {
+                            own
+                        } else {
+                            // Nesting is an AND, so each outer query carries the
+                            // inner list instead of being merged into one OR'd
+                            // list.
+                            let mut outer = media.to_vec();
+                            for q in &mut outer {
+                                q.nested.extend(own.iter().cloned());
+                            }
+                            outer
+                        };
                         let mut inner = Scanner::new(&block);
                         inner.order = self.order;
                         inner.parse_rules(&combined, depth + 1, sheet);
@@ -666,7 +686,12 @@ pub fn parse_media_list(text: &str) -> Vec<MediaQuery> {
         } else if rest.starts_with("all") {
             kind = MediaKind::All;
         } else if !rest.starts_with('(') && !rest.is_empty() {
-            out.push(MediaQuery { negated, kind: MediaKind::All, conditions: vec![MediaCondition::Unknown] });
+            out.push(MediaQuery {
+                negated,
+                kind: MediaKind::All,
+                conditions: vec![MediaCondition::Unknown],
+                nested: Vec::new(),
+            });
             continue;
         }
         let mut conditions = Vec::new();
@@ -685,7 +710,7 @@ pub fn parse_media_list(text: &str) -> Vec<MediaQuery> {
                 idx += 1;
             }
         }
-        out.push(MediaQuery { negated, kind, conditions });
+        out.push(MediaQuery { negated, kind, conditions, nested: Vec::new() });
     }
     out
 }

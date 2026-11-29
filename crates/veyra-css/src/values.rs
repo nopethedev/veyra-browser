@@ -160,6 +160,19 @@ impl Display {
             _ => Display::parse(words[0]),
         }
     }
+    /// Blockification: the display a box takes when it becomes a flex or grid
+    /// item. Chromium reports `flex` (not `inline-flex`) for such an item.
+    pub fn blockified(self) -> Display {
+        match self {
+            Display::Inline => Display::Block,
+            Display::InlineBlock => Display::Block,
+            Display::InlineFlex => Display::Flex,
+            Display::InlineGrid => Display::Grid,
+            Display::InlineTable => Display::Table,
+            other => other,
+        }
+    }
+
     pub fn is_block_level(&self) -> bool {
         matches!(
             self,
@@ -705,7 +718,39 @@ pub fn parse_length(text: &str, font_size: f32, root_size: f32, viewport: Size) 
     if lower.starts_with("calc(") && lower.ends_with(')') {
         return parse_calc(&lower[5..lower.len() - 1], font_size, root_size, viewport);
     }
+    // `min()`, `max()` and `clamp()` are everywhere in modern CSS (MDN's side
+    // padding is `max(1rem, calc(50vw - 720px + 1rem))`). They are evaluated at
+    // parse time when every argument is absolute, so `Length` stays a number.
+    for name in ["max(", "min(", "clamp("] {
+        if lower.starts_with(name) && lower.ends_with(')') {
+            return eval_length_function(&lower, font_size, root_size, viewport);
+        }
+    }
     parse_single_length(&lower, font_size, root_size, viewport)
+}
+
+fn eval_length_function(
+    s: &str,
+    font_size: f32,
+    root_size: f32,
+    viewport: Size,
+) -> Option<Length> {
+    let (name, body) = s.split_once('(')?;
+    let body = body.strip_suffix(')')?;
+    let mut vals: Vec<f32> = Vec::new();
+    for arg in split_commas(body) {
+        match parse_length(&arg, font_size, root_size, viewport)? {
+            Length::Px(v) => vals.push(v),
+            _ => return None,
+        }
+    }
+    let value = match name.trim() {
+        "max" => vals.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+        "min" => vals.iter().copied().fold(f32::INFINITY, f32::min),
+        "clamp" if vals.len() == 3 => vals[1].max(vals[0]).min(vals[2]),
+        _ => return None,
+    };
+    Some(Length::px(value))
 }
 
 fn parse_single_length(s: &str, font_size: f32, root_size: f32, viewport: Size) -> Option<Length> {

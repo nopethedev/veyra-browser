@@ -269,6 +269,12 @@ impl<'a> Painter<'a> {
         let rect = self.map(b.rect);
         let radius = b.style.border_radius * self.scale;
         let clip = self.clip_rect();
+        // A masked element paints nothing here: its background is only a source
+        // for the mask. Without a rasteriser the icon tiles (`mask-image`
+        // chevrons and glyphs) would paint as solid `currentcolor` blocks.
+        if b.style.mask_image.is_some() {
+            return;
+        }
         if b.style.background_color.a > 0 {
             self.canvas
                 .fill_round_rect(rect, radius, b.style.background_color, clip);

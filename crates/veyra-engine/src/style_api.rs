@@ -256,7 +256,11 @@ pub fn make_computed_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node:
         "padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "opacity",
         "visibility", "zIndex", "borderRadius", "overflow", "transform", "textDecoration",
         "textDecorationLine", "gridTemplateColumns", "gridTemplateRows", "rowGap", "columnGap",
-        "lineHeight", "fontFamily", "letterSpacing", "textAlign", "whiteSpace",
+        "lineHeight", "fontFamily", "letterSpacing", "textAlign", "whiteSpace", "gap",
+        "justifyItems", "justifySelf", "alignItems", "alignSelf", "justifyContent",
+        "alignContent", "gridTemplateAreas", "gridAutoColumns", "gridAutoRows", "flexDirection",
+        "flexGrow", "flexShrink", "flexBasis", "minWidth", "maxWidth", "minHeight", "maxHeight",
+        "boxSizing", "objectFit", "cursor", "borderWidth", "borderStyle", "borderColor",
     ] {
         let kebab = camel_to_kebab(prop);
         getter(it, &o, prop, state, node, move |_, st, n| {
@@ -344,6 +348,12 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
                 .collect::<Vec<_>>()
                 .join(" ")
         }
+        "justify-items" => align_name(style.justify_items).into(),
+        "justify-self" => align_name(style.justify_self).into(),
+        "align-items" => align_name(style.align_items).into(),
+        "align-self" => align_name(style.align_self).into(),
+        "justify-content" => align_name(style.justify_content).into(),
+        "align-content" => align_name(style.align_content).into(),
         "grid-area" => style.grid_area.clone().unwrap_or_else(|| "auto".into()),
         "grid-template-areas" => style
             .grid_areas
@@ -450,6 +460,21 @@ fn display_name(d: Display) -> &'static str {
         Display::TableColumnGroup => "table-column-group",
         Display::TableCaption => "table-caption",
         Display::Contents => "contents",
+    }
+}
+
+fn align_name(a: veyra_css::values::Align) -> &'static str {
+    use veyra_css::values::Align;
+    match a {
+        Align::Auto => "auto",
+        Align::Start => "start",
+        Align::End => "end",
+        Align::Center => "center",
+        Align::Stretch => "stretch",
+        Align::Baseline => "baseline",
+        Align::SpaceBetween => "space-between",
+        Align::SpaceAround => "space-around",
+        Align::SpaceEvenly => "space-evenly",
     }
 }
 

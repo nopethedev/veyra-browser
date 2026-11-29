@@ -311,9 +311,22 @@ impl<'a> SelectorParser<'a> {
                         }
                     } else {
                         let name = self.ident()?.to_ascii_lowercase();
-                        let (pseudo, spec) = self.pseudo(&name)?;
-                        specificity = specificity.add(spec);
-                        simples.push(SimpleSelector::PseudoClass(Box::new(pseudo)));
+                        // CSS 2.1 legacy single-colon pseudo-elements. They are
+                        // pseudo-elements, not classes: MDN writes
+                        // `.menu__tab-button:after`, and reading it as an
+                        // unknown class dropped every generated icon on the
+                        // page.
+                        if matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter")
+                        {
+                            specificity.c += 1;
+                            simples.push(SimpleSelector::PseudoClass(Box::new(
+                                PseudoClass::Any(vec![name]),
+                            )));
+                        } else {
+                            let (pseudo, spec) = self.pseudo(&name)?;
+                            specificity = specificity.add(spec);
+                            simples.push(SimpleSelector::PseudoClass(Box::new(pseudo)));
+                        }
                     }
                 }
                 b if is_ident_start(b) || b == b'\\' => {

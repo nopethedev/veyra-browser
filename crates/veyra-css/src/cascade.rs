@@ -498,6 +498,18 @@ impl StyleEngine {
                 }
             }
         }
+        // Flex and grid items are blockified. Report `flex` instead of
+        // `inline-flex` and lay the item out as a block-level box, the way a
+        // real browser does; keeping the inline display made padded icon
+        // anchors shrink to inline content and report inline-flex.
+        if pseudo.is_none()
+            && matches!(
+                parent.display,
+                Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+            )
+        {
+            style.display = style.display.blockified();
+        }
         if style.display == Display::None {
             style.opacity = 1.0;
         }
