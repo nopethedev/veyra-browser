@@ -281,21 +281,34 @@ pub fn install(it: &mut Interp) {
     });
     object_static!("getOwnPropertyDescriptors", 1, |it, _, args| {
         let out = it.object();
-        if let Some(o) = out.as_object() {
-            if let Some(obj) = arg(&args, 0).as_object() {
-                for k in own_keys(obj) {
-                    if let Some(p) = own_prop(obj, &k) {
-                        let desc = it.object();
-                        if let Some(d) = desc.as_object() {
-                            define(d, "value", p.value);
-                            define(d, "writable", Value::Bool(p.writable));
-                            define(d, "enumerable", Value::Bool(p.enumerable));
-                            define(d, "configurable", Value::Bool(p.configurable));
-                        }
-                        define(o, &k, desc);
-                    }
+        let Some(o) = out.as_object().cloned() else { return Ok(out) };
+        let Some(obj) = arg(&args, 0).as_object().cloned() else { return Ok(out) };
+        // Every own string key, including non-enumerable ones. Class methods
+        // are non-enumerable, and libraries copy methods through this table.
+        let keys: Vec<String> = {
+            let mut keys = own_keys(&obj);
+            for (k, _) in obj.borrow().props.iter() {
+                if !keys.contains(k) {
+                    keys.push(k.clone());
                 }
             }
+            keys
+        };
+        for k in keys {
+            let Some(p) = own_prop(&obj, &k) else { continue };
+            let desc = it.object();
+            if let Some(d) = desc.as_object() {
+                if p.get.is_some() || p.set.is_some() {
+                    define(d, "get", p.get.clone().unwrap_or(Value::Undefined));
+                    define(d, "set", p.set.clone().unwrap_or(Value::Undefined));
+                } else {
+                    define(d, "value", p.value);
+                    define(d, "writable", Value::Bool(p.writable));
+                }
+                define(d, "enumerable", Value::Bool(p.enumerable));
+                define(d, "configurable", Value::Bool(p.configurable));
+            }
+            define(&o, &k, desc);
         }
         Ok(out)
     });
@@ -523,6 +536,35 @@ pub fn install(it: &mut Interp) {
             Vec::new()
         };
         Ok(it.array_from(out))
+    });
+    method!(array_proto, "copyWithin", 2, |_, this, args| {
+        let mut values = array_like_values(&this)
+            .or_else(|| this.is_object().then(Vec::new))
+            .ok_or_else(|| JsError::type_error("Array.prototype.copyWithin called on non-object"))?;
+        let len = values.len() as i64;
+        let target = normalize_index(arg(&args, 0).to_number(), len);
+        let start = normalize_index(arg(&args, 1).to_number(), len);
+        let end = if args.len() > 2 {
+            normalize_index(arg(&args, 2).to_number(), len)
+        } else {
+            len
+        };
+        let count = (end - start).min(len - target).max(0);
+        if count > 0 {
+            // Copy backwards when the destination overlaps the source from
+            // the front, so elements are not clobbered before being read.
+            if target > start && target < start + count {
+                for i in (0..count).rev() {
+                    values[(target + i) as usize] = values[(start + i) as usize].clone();
+                }
+            } else {
+                for i in 0..count {
+                    values[(target + i) as usize] = values[(start + i) as usize].clone();
+                }
+            }
+        }
+        store_array_values(&this, &values);
+        Ok(this)
     });
     method!(array_proto, "splice", 2, |it, this, args| {
         let mut values = array_like_values(&this).unwrap_or_default();

@@ -237,7 +237,6 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         },
         |_, st, n, v| { set_attribute(st, n, "src", &v.to_string_primitive()); Ok(()) },
     );
-
     getter(it, obj, "children", state, node, |it, st, n| {
         let children = st.borrow().element_children(n);
         Ok(wrappers(it, st, children))
@@ -301,6 +300,78 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             Ok(())
         },
     );
+    // HTMLHyperlinkElementUtils: anchors and areas reflect the components of
+    // their resolved `href` (HTML spec §4.6.7, §4.8.13). Code that builds
+    // navigation targets reads these directly, so an absent property is not
+    // interchangeable with an empty one. These are installed after the
+    // element/shadow-root `host` plumbing so the URL meaning wins.
+    let is_hyperlink = {
+        let s = state.borrow();
+        matches!(s.doc.tag_name(node), "a" | "area")
+    };
+    if is_hyperlink {
+        for name in [
+            "protocol", "host", "hostname", "port", "pathname", "search", "hash", "origin",
+            "username", "password",
+        ] {
+            getter(it, obj, name, state, node, move |_, st, n| {
+                let s = st.borrow();
+                let Some(raw) = s.doc.attr(n, "href") else {
+                    return Ok(Value::string(""));
+                };
+                let url = s.resolve(raw);
+                let value = match name {
+                    "protocol" => format!("{}:", url.scheme),
+                    "host" => match url.port {
+                        Some(p) => format!("{}:{p}", url.host),
+                        None => url.host.clone(),
+                    },
+                    "hostname" => url.host.clone(),
+                    "port" => url.port.map(|p| p.to_string()).unwrap_or_default(),
+                    "pathname" => url.path.clone(),
+                    "search" => url.query.as_ref().map(|q| format!("?{q}")).unwrap_or_default(),
+                    "hash" => url.fragment.as_ref().map(|f| format!("#{f}")).unwrap_or_default(),
+                    "origin" => match url.origin() {
+                        Some(o) => {
+                            let default_port = (o.scheme == "http" && o.port == 80)
+                                || (o.scheme == "https" && o.port == 443)
+                                || (o.scheme == "ws" && o.port == 80)
+                                || (o.scheme == "wss" && o.port == 443);
+                            if default_port {
+                                format!("{}://{}", o.scheme, o.host)
+                            } else {
+                                format!("{}://{}:{}", o.scheme, o.host, o.port)
+                            }
+                        }
+                        None => "null".into(),
+                    },
+                    "username" => url.username.clone(),
+                    "password" => url.password.clone(),
+                    _ => String::new(),
+                };
+                Ok(Value::string(value))
+            });
+        }
+        method(it, obj, "toString", 0, state, node, |_, st, n, _args| {
+            let s = st.borrow();
+            Ok(Value::string(
+                s.doc.attr(n, "href").map(|v| s.resolve(v).to_string()).unwrap_or_default(),
+            ))
+        });
+    }
+    getter(it, obj, "shadowRoot", state, node, |it, st, n| {
+        let s = st.borrow();
+        let root = s.doc.shadow_roots.get(&n).copied();
+        let closed = root
+            .and_then(|r| s.shadow_modes.get(&r))
+            .map(|m| m == "closed")
+            .unwrap_or(false);
+        Ok(if closed {
+            Value::Null
+        } else {
+            root.map(|r| wrap(it, st, r)).unwrap_or(Value::Null)
+        })
+    });
     getter(it, obj, "mode", state, node, |_, st, n| {
         let mode = st.borrow().shadow_modes.get(&n).cloned().unwrap_or_else(|| "open".into());
         Ok(Value::string(mode))
@@ -312,11 +383,122 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             .ok()
             .and_then(|v| v.as_str().map(|s| s.to_string()))
             .unwrap_or_else(|| "open".into());
+        if st.borrow().doc.shadow_roots.contains_key(&n) {
+            let err = it.object();
+            if let Some(o) = err.as_object().cloned() {
+                define(&o, "name", Value::string("NotSupportedError"));
+                define(
+                    &o,
+                    "message",
+                    Value::string("Shadow root cannot be created on a host which already hosts a shadow tree."),
+                );
+            }
+            return Err(JsError::throw(err));
+        }
         let root = st.borrow_mut().doc.attach_shadow(n);
         st.borrow_mut().shadow_modes.insert(root, mode);
         st.borrow_mut().doc.distribute_slots();
         st.borrow_mut().mark_dirty();
-        Ok(wrap(it, st, root))
+        let wrapper = wrap(it, st, root);
+        if let Some(o) = wrapper.as_object().cloned() {
+            let scope = n;
+            let st_get = st.clone();
+            let get = it.native("get adoptedStyleSheets", 0, move |it, _, _| {
+                let entries: Vec<(usize, String)> = st_get
+                    .borrow()
+                    .adopted_sheets
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.0 == Some(scope))
+                    .map(|(i, e)| (i, e.1.clone()))
+                    .collect();
+                let mut sheets = Vec::new();
+                for (idx, _) in entries {
+                    let sheet = it.object();
+                    if let Some(so) = sheet.as_object().cloned() {
+                        for name in ["replace", "replaceSync"] {
+                            let st2 = st_get.clone();
+                            define(
+                                &so,
+                                name,
+                                it.native(name, 1, move |it, _, args| {
+                                    let css = args
+                                        .first()
+                                        .map(|v| it.to_string(v))
+                                        .transpose()?
+                                        .unwrap_or_default();
+                                    let mut s = st2.borrow_mut();
+                                    if let Some(e) = s.adopted_sheets.get_mut(idx) {
+                                        e.1 = css;
+                                    }
+                                    s.mark_dirty();
+                                    Ok(Value::Undefined)
+                                }),
+                            );
+                        }
+                        let st3 = st_get.clone();
+                        define_accessor(
+                            &so,
+                            "text",
+                            Some(it.native("get text", 0, move |_, _, _| {
+                                Ok(Value::string(
+                                    st3.borrow()
+                                        .adopted_sheets
+                                        .get(idx)
+                                        .map(|e| e.1.clone())
+                                        .unwrap_or_default(),
+                                ))
+                            })),
+                            None,
+                            false,
+                        );
+                    }
+                    sheets.push(sheet);
+                }
+                Ok(it.array_from(sheets))
+            });
+            let st_set = st.clone();
+            let set = it.native("set adoptedStyleSheets", 1, move |it, _, args| {
+                let v = args.first().cloned().unwrap_or(Value::Undefined);
+                let lenv = it.get_member(v.clone(), "length")?;
+                let len = it.to_string(&lenv)?.parse::<f64>().unwrap_or(0.0) as usize;
+                let mut items: Vec<(Value, String)> = Vec::new();
+                for i in 0..len {
+                    let el = it.get_member(v.clone(), &i.to_string())?;
+                    if el.is_undefined() {
+                        continue;
+                    }
+                    let tv = it.get_member(el.clone(), "text")?;
+                    items.push((el, it.to_string(&tv)?));
+                }
+                let base;
+                {
+                    let mut s = st_set.borrow_mut();
+                    s.adopted_sheets.retain(|e| e.0 != Some(scope));
+                    base = s.adopted_sheets.len();
+                    for (_, text) in &items {
+                        s.adopted_sheets.push((Some(scope), text.clone()));
+                    }
+                    s.mark_dirty();
+                }
+                for (i, (el, _)) in items.iter().enumerate() {
+                    if let Ok(f) = it.get_member(el.clone(), "__veyraReset") {
+                        if f.is_callable() {
+                            let _ = it.call_value(&f, el.clone(), vec![]);
+                        }
+                    }
+                    if let Ok(f) = it.get_member(el.clone(), "__veyraAdopt") {
+                        if f.is_callable() {
+                            let _ =
+                                it.call_value(&f, el.clone(), vec![Value::Number((base + i) as f64)]);
+                        }
+                    }
+                }
+                Ok(Value::Undefined)
+            });
+            define_accessor(&o, "adoptedStyleSheets", Some(get), Some(set), false);
+        }
+        Ok(wrapper)
     });
     method(it, obj, "assignedNodes", 1, state, node, |it, st, n, args| {
         let flatten = args.first().map(|v| v.truthy()).unwrap_or(false);
@@ -1197,6 +1379,103 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         }
         Ok(it.array_from(sheets))
     });
+    getset(
+        it,
+        obj,
+        "adoptedStyleSheets",
+        state,
+        root,
+        |it, st, _| {
+            let entries: Vec<(usize, String)> = st
+                .borrow()
+                .adopted_sheets
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.0.is_none())
+                .map(|(i, e)| (i, e.1.clone()))
+                .collect();
+            let mut sheets = Vec::new();
+            for (idx, _) in entries {
+                let sheet = it.object();
+                if let Some(o) = sheet.as_object().cloned() {
+                    for name in ["replace", "replaceSync"] {
+                        let st2 = st.clone();
+                        define(
+                            &o,
+                            name,
+                            it.native(name, 1, move |it, _, args| {
+                                let css = args
+                                    .first()
+                                    .map(|v| it.to_string(v))
+                                    .transpose()?
+                                    .unwrap_or_default();
+                                let mut s = st2.borrow_mut();
+                                if let Some(entry) = s.adopted_sheets.get_mut(idx) {
+                                    entry.1 = css;
+                                }
+                                s.mark_dirty();
+                                Ok(Value::Undefined)
+                            }),
+                        );
+                    }
+                    let st3 = st.clone();
+                    define_accessor(
+                        &o,
+                        "text",
+                        Some(it.native("get text", 0, move |_, _, _| {
+                            let text = st3
+                                .borrow()
+                                .adopted_sheets
+                                .get(idx)
+                                .map(|e| e.1.clone())
+                                .unwrap_or_default();
+                            Ok(Value::string(text))
+                        })),
+                        None,
+                        false,
+                    );
+                }
+                sheets.push(sheet);
+            }
+            Ok(it.array_from(sheets))
+        },
+        |it, st, _, v| {
+            let len = it.get_member(v.clone(), "length")?;
+            let len = it.to_string(&len)?.parse::<f64>().unwrap_or(0.0) as usize;
+            let mut items: Vec<(Value, String)> = Vec::new();
+            for i in 0..len {
+                let el = it.get_member(v.clone(), &i.to_string())?;
+                if el.is_undefined() {
+                    continue;
+                }
+                let text = it.get_member(el.clone(), "text")?;
+                items.push((el, it.to_string(&text)?));
+            }
+            let base;
+            {
+                let mut s = st.borrow_mut();
+                s.adopted_sheets.retain(|e| e.0.is_some());
+                base = s.adopted_sheets.len();
+                for (_, text) in &items {
+                    s.adopted_sheets.push((None, text.clone()));
+                }
+                s.mark_dirty();
+            }
+            for (i, (el, _)) in items.iter().enumerate() {
+                if let Ok(f) = it.get_member(el.clone(), "__veyraReset") {
+                    if f.is_callable() {
+                        let _ = it.call_value(&f, el.clone(), vec![]);
+                    }
+                }
+                if let Ok(f) = it.get_member(el.clone(), "__veyraAdopt") {
+                    if f.is_callable() {
+                        let _ = it.call_value(&f, el.clone(), vec![Value::Number((base + i) as f64)]);
+                    }
+                }
+            }
+            Ok(())
+        },
+    );
     method(it, obj, "write", 1, state, root, |it, st, _, args| {
         let html = it.to_string(&arg(&args, 0))?;
         let body = st.borrow().doc.body();

@@ -1,0 +1,11 @@
+import { chromium } from 'playwright';
+const b = await chromium.launch({ args: ['--no-sandbox','--disable-dev-shm-usage'] });
+b.on('disconnected', () => console.log('DISCONNECTED'));
+const p = await b.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+p.on('crash', () => console.log('PAGE CRASH'));
+console.log('goto...');
+await p.goto('https://example.com', { waitUntil: 'domcontentloaded', timeout: 60000 });
+console.log('title', await p.title());
+await p.waitForTimeout(5000);
+console.log('after wait', await p.title(), await p.evaluate(() => document.title));
+await b.close();

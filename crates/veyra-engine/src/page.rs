@@ -333,6 +333,26 @@ impl Page {
                 }
             }
             sources.extend(s.extra_css.iter().cloned());
+            // Constructed sheets adopted on the document take part in the
+            // author cascade after page styles, like a trailing <style>.
+            for (scope, css) in &s.adopted_sheets {
+                if scope.is_none() && !css.trim().is_empty() {
+                    sources.push(css.clone());
+                }
+            }
+            // Shadow-root adopted sheets apply only to that host's shadow
+            // tree; resolve the recorded host to its root and use the same
+            // scoped-sheet path as <style> inside a shadow root.
+            for (scope, css) in &s.adopted_sheets {
+                if let Some(host) = scope {
+                    if css.trim().is_empty() {
+                        continue;
+                    }
+                    if let Some((_, root)) = s.doc.shadow_roots.iter().find(|(h, _)| *h == host) {
+                        shadow_sources.push((css.clone(), *root));
+                    }
+                }
+            }
         }
         let t_parse = std::time::Instant::now();
         {
@@ -537,6 +557,7 @@ impl Page {
         let _ = self.js.run_microtasks();
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         for _ in 0..4 {
+            self.flush_pending_imports();
             let scripts_ran = self.run_pending_scripts();
             let ran = self.js.run_due_timers(now).unwrap_or(0);
             let _ = self.js.run_microtasks();
@@ -779,6 +800,42 @@ impl Page {
             return Ok(base.resolve(&joined).to_string());
         }
         Err(format!("unresolved bare module specifier `{specifier}`"))
+    }
+
+    /// Settles `import()` calls made by classic scripts. Module evaluation
+    /// drains its own dynamic imports on the way out, but a classic script has
+    /// no module frame to return to, so without this the promise would stay
+    /// pending forever (bundlers split their bootstrap into dynamic chunks).
+    fn flush_pending_imports(&mut self) {
+        for _ in 0..32 {
+            let pending = self.js.take_pending_imports();
+            if pending.is_empty() {
+                return;
+            }
+            let base = self.url.to_string();
+            let mut count = 0usize;
+            for (specifier, resolve, reject) in pending {
+                let outcome = self
+                    .resolve_specifier(&specifier, &base)
+                    .and_then(|resolved| {
+                        let mut stack = Vec::new();
+                        self.load_module(&resolved, None, &mut stack, &mut count)
+                            .map(|ns| (resolved, ns))
+                    });
+                match outcome {
+                    Ok((_, ns)) => {
+                        let obj = self.namespace_object(&ns);
+                        let _ = self.js.call_value(&resolve, Value::Undefined, vec![obj]);
+                    }
+                    Err(e) => {
+                        let err = self.js.make_error("TypeError", &e);
+                        self.errors.push(format!("dynamic import {specifier}: {e}"));
+                        let _ = self.js.call_value(&reject, Value::Undefined, vec![err]);
+                    }
+                }
+            }
+            let _ = self.js.run_microtasks();
+        }
     }
 
     fn namespace_object(&mut self, ns: &HashMap<String, Value>) -> Value {
@@ -1248,6 +1305,41 @@ impl Page {
     pub fn run_timers_once(&mut self) {
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         let _ = self.js.run_due_timers(now);
+        self.pump();
+    }
+
+    /// Drives the event loop for a span of wall-clock time. Browsers keep
+    /// running timers, animation frames, microtasks and observers while a page
+    /// is open; sleeping would freeze every scheduled turn and stall any
+    /// bootstrap that needs more than one of them.
+    pub fn run_event_loop_for(&mut self, duration_ms: u64) {
+        let deadline = std::time::Instant::now() + Duration::from_millis(duration_ms);
+        loop {
+            self.run_timers_once();
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                if std::env::var_os("VEYRA_DEBUG_LOOP").is_some() {
+                    let now_ms = self.js.now_ms();
+                    let due = self
+                        .js
+                        .timers
+                        .iter()
+                        .map(|t| (t.due - now_ms).round() as i64)
+                        .min();
+                    eprintln!(
+                        "[veyra] loop end pending_timers={} next_due_ms={:?} microtasks={} suspends={} resumes={}",
+                        self.js.timers.len(),
+                        due,
+                        self.js.microtasks.len(),
+                        self.js.async_suspends,
+                        self.js.async_resumes
+                    );
+                }
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            std::thread::sleep(remaining.min(Duration::from_millis(2)));
+        }
         self.pump();
     }
 

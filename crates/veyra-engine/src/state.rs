@@ -1,11 +1,14 @@
 //! Shared mutable state between the page controller and the JavaScript DOM
 //! bindings. Everything here is single-threaded, like a browser's main thread.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use veyra_common::{Point, Rect, Size, Url};
 use veyra_css::StyleEngine;
 use veyra_dom::{Document, NodeId};
+use veyra_js::value::PromiseData;
 use veyra_js::Value;
 use veyra_paint::ImageCache;
 
@@ -46,6 +49,8 @@ pub struct DomState {
     /// Author stylesheets fetched from `<link rel=stylesheet>`.
     pub net_css: Vec<String>,
     pub extra_css: Vec<String>,
+    /// Constructed sheets adopted on the document (`None`) or a shadow root.
+    pub adopted_sheets: Vec<(Option<NodeId>, String)>,
     pub wrappers: HashMap<NodeId, Value>,
     pub listeners: Vec<Listener>,
     pub observers: Vec<Observer>,
@@ -72,6 +77,8 @@ pub struct DomState {
     pub images_dirty: bool,
     /// Registered custom element constructors (tag name -> constructor).
     pub custom_elements: HashMap<String, Value>,
+    /// Pending `customElements.whenDefined()` calls, resolved by `define`.
+    pub custom_element_waiters: HashMap<String, Vec<Rc<RefCell<PromiseData>>>>,
     /// Elements whose constructor has already run.
     pub upgraded_elements: HashSet<NodeId>,
     /// Elements whose `connectedCallback` is currently active.
@@ -118,6 +125,7 @@ impl DomState {
             base,
             net_css: Vec::new(),
             extra_css: Vec::new(),
+            adopted_sheets: Vec::new(),
             wrappers: HashMap::new(),
             listeners: Vec::new(),
             observers: Vec::new(),
@@ -140,6 +148,7 @@ impl DomState {
             cookies: Vec::new(),
             images_dirty: false,
             custom_elements: HashMap::new(),
+            custom_element_waiters: HashMap::new(),
             upgraded_elements: HashSet::new(),
             connected_elements: HashSet::new(),
             observed_attributes: HashMap::new(),

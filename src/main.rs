@@ -64,10 +64,11 @@ fn print_help() {
          veyra [url]                     Open the browser window (optionally at a URL)\n\
          veyra ui [url]                  Same as above\n\
          veyra shot <url> <out.png>      Render a page headlessly to a PNG\n\
-             --width N --height N --wait MS --scroll Y\n\
+             --width N --height N --wait MS --scroll Y --script JS\n\
                   veyra dump <url>                Print document/render/JS diagnostics\n\
          --width N --height N --wait MS\n\
          veyra eval <url> <js>           Evaluate JavaScript after the page loads\n\
+             --console --after MS         Print console output, keep the loop running\n\
          veyra boxes <url>               Print the layout box tree\n\
          veyra fetch <url>               Fetch a URL and print its body\n\
          veyra version | help\n"
@@ -80,6 +81,9 @@ struct Flags {
     height: Option<f32>,
     wait: u64,
     scroll: f32,
+    console: bool,
+    script: Option<String>,
+    after: u64,
     positional: Vec<String>,
 }
 
@@ -102,6 +106,18 @@ fn parse_flags(args: &[String]) -> Flags {
             }
             "--scroll" => {
                 flags.scroll = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                i += 2;
+            }
+            "--console" => {
+                flags.console = true;
+                i += 1;
+            }
+            "--after" => {
+                flags.after = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0);
+                i += 2;
+            }
+            "--script" => {
+                flags.script = args.get(i + 1).cloned();
                 i += 2;
             }
             other => {
@@ -129,13 +145,9 @@ fn load_page(url: &str, flags: &Flags) -> Page {
     page.pump();
     if trace { eprintln!("CLI pump ms={}", t_pump.elapsed().as_millis()); }
     if flags.wait > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(flags.wait));
         let t_wait_pump = std::time::Instant::now();
-        page.pump();
-        if trace { eprintln!("CLI wait pump ms={}", t_wait_pump.elapsed().as_millis()); }
-        let t_timers = std::time::Instant::now();
-        page.run_timers_once();
-        if trace { eprintln!("CLI timers ms={}", t_timers.elapsed().as_millis()); }
+        page.run_event_loop_for(flags.wait);
+        if trace { eprintln!("CLI event loop ms={}", t_wait_pump.elapsed().as_millis()); }
     }
     if flags.scroll > 0.0 {
         page.set_scroll(veyra_common::Point::new(0.0, flags.scroll));
@@ -152,6 +164,11 @@ fn shot(args: &[String]) -> ExitCode {
     let url = &flags.positional[0];
     let out = &flags.positional[1];
     let mut page = load_page(url, &flags);
+    if let Some(js) = &flags.script {
+        if let Err(e) = page.run_js(js) {
+            eprintln!("script error: {e}");
+        }
+    }
     let png = page.screenshot_png();
     if let Err(e) = std::fs::write(out, &png) {
         eprintln!("veyra: cannot write {out}: {e}");
@@ -201,8 +218,17 @@ fn eval(args: &[String]) -> ExitCode {
     match page.run_js(&flags.positional[1]) {
         Ok(v) => {
             println!("{v}");
+            if flags.after > 0 {
+                page.run_event_loop_for(flags.after);
+            }
             for e in &page.errors {
                 eprintln!("error: {e}");
+            }
+            if flags.console {
+                let lines = page.console.borrow();
+                for line in lines.iter() {
+                    eprintln!("console: {line}");
+                }
             }
             ExitCode::SUCCESS
         }

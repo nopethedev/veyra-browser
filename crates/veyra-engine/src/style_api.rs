@@ -348,16 +348,39 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             TextDecoration::None => "none",
         }
         .into(),
-        "z-index" => style.z_index.to_string(),
-        "border-radius" => format!("{}px", style.border_radius),
-        "overflow" => match style.overflow_x {
-            Overflow::Visible => "visible",
-            Overflow::Hidden => "hidden",
-            Overflow::Scroll => "scroll",
-            Overflow::Auto => "auto",
-            Overflow::Clip => "clip",
+        "z-index" => {
+            if style.z_index_auto {
+                "auto".into()
+            } else {
+                style.z_index.to_string()
+            }
         }
-        .into(),
+        "border-radius" => format!("{}px", style.border_radius),
+        "overflow" => {
+            let name = |o: Overflow| match o {
+                Overflow::Visible => "visible",
+                Overflow::Hidden => "hidden",
+                Overflow::Scroll => "scroll",
+                Overflow::Auto => "auto",
+                Overflow::Clip => "clip",
+            };
+            // CSS Overflow: a visible axis computes to auto when the other
+            // axis is not visible (Chromium reports auto scroll, not
+            // visible scroll).
+            let mut x = style.overflow_x;
+            let mut y = style.overflow_y;
+            if x == Overflow::Visible && y != Overflow::Visible {
+                x = Overflow::Auto;
+            }
+            if y == Overflow::Visible && x != Overflow::Visible {
+                y = Overflow::Auto;
+            }
+            if x == y {
+                name(x).into()
+            } else {
+                format!("{} {}", name(x), name(y))
+            }
+        }
         "transform" => style
             .transform
             .map(|t| format!("matrix({},{},{},{},{},{})", t.a, t.b, t.c, t.d, t.e, t.f))
@@ -403,7 +426,16 @@ fn color_css(c: Color) -> String {
     if c.a == 255 {
         format!("rgb({}, {}, {})", c.r, c.g, c.b)
     } else {
-        format!("rgba({}, {}, {}, {:.3})", c.r, c.g, c.b, c.a as f32 / 255.0)
+        // Chromium prints the shortest alpha form (0, 0.5, 0.502), not a
+        // fixed three-decimal expansion like 0.000.
+        let mut alpha = format!("{:.2}", c.a as f32 / 255.0);
+        while alpha.ends_with('0') {
+            alpha.pop();
+        }
+        if alpha.ends_with('.') {
+            alpha.pop();
+        }
+        format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, alpha)
     }
 }
 

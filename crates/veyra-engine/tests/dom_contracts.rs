@@ -82,6 +82,44 @@ fn replace_child_and_legitimate_move_do_not_self_append() {
 }
 
 #[test]
+fn anchor_reflects_url_components() {
+    let mut page = load_page();
+    let result = page
+        .js
+        .eval_script(
+            r#"
+            (function () {
+                const a = document.createElement('a');
+                const empty = [a.pathname, a.protocol, a.host, a.port, a.search, a.hash, a.origin];
+                a.href = 'https://example.com:8443/a/b?x=1#f';
+                const absolute = {
+                    pathname: a.pathname,
+                    protocol: a.protocol,
+                    host: a.host,
+                    hostname: a.hostname,
+                    port: a.port,
+                    search: a.search,
+                    hash: a.hash,
+                    origin: a.origin,
+                    username: a.username,
+                    password: a.password,
+                    string: String(a) === a.href
+                };
+                a.href = 'https://example.com/a';
+                const defaultPort = { port: a.port, host: a.host, origin: a.origin };
+                return JSON.stringify({ empty: empty, absolute: absolute, defaultPort: defaultPort });
+            })();
+            "#,
+        )
+        .expect("anchor URL harness failed");
+    let text = page.js.to_string(&result).expect("result is a string");
+    assert_eq!(
+        text,
+        r##"{"empty":["","","","","","",""],"absolute":{"pathname":"/a/b","protocol":"https:","host":"example.com:8443","hostname":"example.com","port":"8443","search":"?x=1","hash":"#f","origin":"https://example.com:8443","username":"","password":"","string":true},"defaultPort":{"port":"","host":"example.com","origin":"https://example.com"}}"##
+    );
+}
+
+#[test]
 fn mutation_observer_receives_child_list_records() {
     let mut page = load_page();
     page.js
@@ -221,5 +259,124 @@ fn shadow_root_inner_html_can_be_replaced_by_a_sink_mount() {
     assert_eq!(
         text,
         r#"{"shadowMode":"open","mounted":"mounted","serverGone":true,"content":"rendered","selfChild":false,"stillConnected":true}"#
+    );
+}
+
+#[test]
+fn window_post_message_is_delivered_asynchronously() {
+    let mut page = load_page();
+    page.js
+        .eval_script(
+            r#"
+            window.got = [];
+            window.addEventListener('message', function (e) {
+                window.got.push(e.data && e.data.n);
+                window.sawOrigin = e.origin;
+                window.sawSource = e.source === window;
+            });
+            window.postMessage({ n: 7 }, '*');
+            window.atCallTime = window.got.length;
+            "#,
+        )
+        .expect("postMessage harness failed");
+    page.js.run_microtasks().expect("microtasks failed");
+    let sync = page.js.eval_script("String(window.atCallTime)").unwrap();
+    assert_eq!(
+        page.js.to_string(&sync).unwrap(),
+        "0",
+        "postMessage must not deliver the message synchronously"
+    );
+    page.pump();
+    let got = page
+        .js
+        .eval_script("String(window.got.length) + ':' + window.got[0] + ':' + window.sawSource")
+        .unwrap();
+    assert_eq!(page.js.to_string(&got).unwrap(), "1:7:true");
+}
+
+#[test]
+fn when_defined_waits_for_definition_and_resolves_with_the_constructor() {
+    let mut page = load_page();
+    page.js
+        .eval_script(
+            r#"
+            window.seen = [];
+            customElements.whenDefined('x-later').then(function (ctor) {
+                window.seen.push(typeof ctor);
+                window.ctorIsClass = ctor === window.LaterCtor;
+            });
+            "#,
+        )
+        .expect("whenDefined harness failed");
+    page.js.run_microtasks().expect("microtasks failed");
+    let early = page.js.eval_script("String(window.seen.length)").unwrap();
+    assert_eq!(page.js.to_string(&early).unwrap(), "0", "whenDefined settled before define");
+
+    page.js
+        .eval_script(
+            r#"
+            window.LaterCtor = class extends HTMLElement {};
+            customElements.define('x-later', window.LaterCtor);
+            "#,
+        )
+        .expect("define failed");
+    page.js.run_microtasks().expect("microtasks failed");
+    let late = page.js.eval_script("window.seen.join(',') + ':' + window.ctorIsClass").unwrap();
+    assert_eq!(page.js.to_string(&late).unwrap(), "function:true");
+}
+
+#[test]
+fn dynamic_import_from_a_classic_script_settles() {
+    let mut page = load_page();
+    let path = std::env::temp_dir().join(format!("veyra-import-{}.mjs", std::process::id()));
+    std::fs::write(&path, "export const v = 7;").expect("write fixture");
+    let url = format!("file://{}", path.display());
+    page.js
+        .eval_script(&format!(
+            "window.out = 'pending'; import({url:?}).then(function (m) {{ window.out = 'ok:' + m.v; }}, function () {{ window.out = 'err'; }});"
+        ))
+        .expect("import harness failed");
+    page.pump();
+    let ok = page.js.eval_script("String(window.out)").unwrap();
+    assert_eq!(page.js.to_string(&ok).unwrap(), "ok:7");
+    let _ = std::fs::remove_file(&path);
+
+    page.js
+        .eval_script(
+            "window.bad = 'pending'; import('file:///definitely/missing-veyra-module.js').then(function () { window.bad = 'resolved'; }, function () { window.bad = 'rejected'; });",
+        )
+        .expect("reject harness failed");
+    page.pump();
+    let bad = page.js.eval_script("String(window.bad)").unwrap();
+    assert_eq!(page.js.to_string(&bad).unwrap(), "rejected");
+}
+
+#[test]
+fn scoped_queries_never_return_the_scope_element() {
+    let mut page = load_page();
+    let result = page
+        .js
+        .eval_script(
+            r#"
+            (function () {
+                document.body.innerHTML = '<div id="a"><div id="b"><span id="c"></span></div></div>';
+                const a = document.getElementById('a');
+                const ids = (list) => Array.prototype.map.call(list, (e) => e.id || e.localName);
+                return JSON.stringify({
+                    all: ids(a.querySelectorAll('*')),
+                    selfById: a.querySelector('#a') === null,
+                    selfList: a.querySelectorAll('#a').length,
+                    bodyAll: ids(document.body.querySelectorAll('*')),
+                    docHasHtml: ids(document.querySelectorAll('html')),
+                    docAllCount: document.querySelectorAll('*').length
+                });
+            })();
+            "#,
+        )
+        .expect("scoped query harness failed");
+    let text = page.js.to_string(&result).expect("result is a string");
+    assert_eq!(
+        text,
+        r#"{"all":["b","c"],"selfById":true,"selfList":0,"bodyAll":["a","b","c"],"docHasHtml":["html"],"docAllCount":10}"#
     );
 }

@@ -129,6 +129,41 @@ fn await_adopts_thenables() {
 }
 
 #[test]
+fn own_property_descriptors_include_non_enumerable_and_accessors() {
+    let out = eval(r#"
+        class K { constructor() {} m() {} get g() { return 7; } }
+        const d = Object.getOwnPropertyDescriptors(K.prototype);
+        const names = Object.getOwnPropertyNames(K.prototype).sort().join(',');
+        const keys = Object.keys(d).sort().join(',');
+        result = [
+            keys === names,
+            typeof d.m.value,
+            d.m.writable + ':' + d.m.enumerable + ':' + d.m.configurable,
+            typeof d.g.get,
+            typeof d.g.value,
+            d.constructor.value === K
+        ].join('|');
+    "#);
+    assert_eq!(out, "true|function|true:false:true|function|undefined|true");
+}
+
+#[test]
+fn async_throw_rejects_with_the_error_object() {
+    let out = eval(r#"
+        var seen = 'pending';
+        (async function () {
+            try {
+                await (async function () { throw new TypeError('boom'); })();
+            } catch (e) {
+                seen = e.name + ':' + e.message;
+            }
+        })();
+        result = seen;
+    "#);
+    assert_eq!(out, "TypeError:boom");
+}
+
+#[test]
 fn structured_clone_deep_copies_and_rejects_functions() {
     let out = eval(r#"
         const src = { list: [1, { n: 2 }], when: new Date(1234) };
@@ -141,6 +176,56 @@ fn structured_clone_deep_copies_and_rejects_functions() {
                  copy.when.getTime() + ':' + err;
     "#);
     assert_eq!(out, "2:99:2:1234:TypeError");
+}
+
+#[test]
+fn new_target_tracks_the_active_construction() {
+    let out = eval(r#"
+        function Plain() { return new.target; }
+        function Klass(arg) { this.target = new.target; this.argTarget = arg; }
+        function Arguments() { return new.target; }
+
+        class Base {
+            constructor() {
+                this.fromBase = new.target;
+                this.nested = (function inner() { return new.target; })();
+            }
+        }
+        class Derived extends Base {
+            constructor() {
+                super();
+                this.fromArrow = (() => new.target)();
+            }
+        }
+
+        const plainCall = Plain();
+        const fromNew = new Plain();
+        const k = new Klass(Arguments());
+        const d = new Derived();
+        const other = function Other() {};
+        const borrowed = Reflect.construct(Base, [], other);
+        const afterConstruction = Plain();
+
+        result = [
+            plainCall,
+            fromNew === Plain,
+            k instanceof Klass,
+            k.target === Klass,
+            k.argTarget === undefined,
+            d.fromBase === Derived,
+            d.fromArrow === Derived,
+            d.nested,
+            d instanceof Base && d instanceof Derived,
+            borrowed.fromBase === other,
+            borrowed instanceof other,
+            borrowed instanceof Base,
+            afterConstruction
+        ].join(',');
+    "#);
+    assert_eq!(
+        out,
+        ",true,true,true,true,true,true,,true,true,true,false,"
+    );
 }
 
 #[test]
@@ -174,4 +259,244 @@ fn accessors_keep_receiver_on_every_path() {
         result = seen.join(',');
     "#);
     assert_eq!(out, "42,7,9,11");
+}
+
+fn eval_with_timers(src: &str) -> String {
+    let mut it = Interp::new(Box::new(NullHost::default()));
+    it.eval_script(src)
+        .unwrap_or_else(|e| panic!("eval failed: {e}\nstack: {:?}", e.stack));
+    it.run_microtasks().unwrap();
+    it.run_due_timers(10_000.0).unwrap();
+    it.run_microtasks().unwrap();
+    it.get_global("result")
+        .map(|v| it.to_string(&v).unwrap())
+        .unwrap_or_default()
+}
+
+#[test]
+fn await_on_a_thenable_uses_its_value_and_runs_the_prefix_once() {
+    let out = eval_with_timers(
+        r#"
+        var started = 0;
+        var trace = [];
+        var task = { then: function (resolve) { setTimeout(function () { resolve(41); }, 20); } };
+        (async function () {
+            started++;
+            var v = await task;
+            trace.push('v:' + (v + 1));
+        })();
+        result = started + ':' + trace.join(',');
+    "#,
+    );
+    assert_eq!(out, "1:v:42");
+}
+
+#[test]
+fn pending_thenable_suspends_and_resumes_with_its_value() {
+    let out = eval_with_timers(
+        r#"
+        var started = 0;
+        var trace = [];
+        var release = null;
+        var slow = { then: function (resolve) { release = resolve; } };
+        (async function () {
+            started++;
+            var v = await slow;
+            trace.push('got:' + v);
+        })();
+        setTimeout(function () { release('late'); }, 1000);
+        // `result` is read after the pending thenable resumes; reading it
+        // synchronously would snapshot the trace before the timer fires.
+        setTimeout(function () { result = started + ':' + trace.join(','); }, 2000);
+    "#,
+    );
+    assert_eq!(out, "1:got:late");
+}
+
+#[test]
+fn await_on_a_timer_runs_the_prefix_exactly_once() {
+    let out = eval_with_timers(
+        r#"
+        var started = 0;
+        var trace = [];
+        (async function () {
+            started++;
+            trace.push('start');
+            var v = await new Promise(function (r) { setTimeout(function () { r('t'); }, 20); });
+            trace.push('resumed:' + v);
+        })();
+        result = started + ':' + trace.join(',');
+    "#,
+    );
+    assert_eq!(out, "1:start,resumed:t");
+}
+
+#[test]
+fn locals_are_intact_after_a_timer_await() {
+    let out = eval_with_timers(
+        r#"
+        var out = 'pending';
+        (async function () {
+            var a = 41;
+            var box = { v: 'kept' };
+            await new Promise(function (r) { setTimeout(r, 5); });
+            out = String(a + 1) + ':' + box.v;
+        })();
+        result = out;
+    "#,
+    );
+    assert_eq!(out, "42:kept");
+}
+
+#[test]
+fn await_in_a_loop_iterates_the_whole_sequence_in_order() {
+    let out = eval_with_timers(
+        r#"
+        var seq = [];
+        (async function () {
+            for (var i = 0; i < 3; i++) {
+                await new Promise(function (r) { setTimeout(r, 1); });
+                seq.push(i);
+            }
+            for (const item of ['a', 'b']) {
+                await new Promise(function (r) { setTimeout(r, 1); });
+                seq.push(item);
+            }
+        })();
+        result = seq.join(',') + ':' + seq.length;
+    "#,
+    );
+    assert_eq!(out, "0,1,2,a,b:5");
+}
+
+#[test]
+fn await_inside_try_runs_finally_exactly_once() {
+    let out = eval_with_timers(
+        r#"
+        var fin = 0;
+        var after = '';
+        (async function () {
+            try {
+                await new Promise(function (r) { setTimeout(r, 1); });
+                after = 'body';
+            } finally {
+                fin++;
+            }
+            after += ':finally';
+        })();
+        (async function () {
+            try {
+                await new Promise(function (r, j) { setTimeout(function () { r(); }, 1); });
+                throw new Error('boom');
+            } catch (e) {
+                after += ':caught:' + e.message;
+            } finally {
+                fin++;
+            }
+        })();
+        result = after + ':' + fin;
+    "#,
+    );
+    assert_eq!(out, "body:finally:caught:boom:2");
+}
+
+#[test]
+fn await_in_a_class_method_and_callback_keeps_state() {
+    let out = eval_with_timers(
+        r#"
+        var log = [];
+        class Loader {
+            constructor() { this.n = 0; }
+            async step() { this.n++; await new Promise(r => setTimeout(r, 1)); this.n++; return this.n; }
+        }
+        (async function () {
+            const l = new Loader();
+            log.push(await l.step());
+            await new Promise(function (r) { setTimeout(function () {
+                (async function () { log.push('cb'); await Promise.resolve(); log.push('cb2'); })();
+                r();
+            }, 2); });
+            log.push(await l.step());
+        })();
+        result = log.join(',') + ':' + JSON.stringify(log.length === 4);
+    "#,
+    );
+    assert_eq!(out, "2,cb,cb2,4:true");
+}
+
+#[test]
+fn labeled_break_exits_the_labeled_block() {
+    let out = eval(r#"
+        let value = null;
+        outer: {
+            for (let q = 3; q >= 0; q--) {
+                for (let k = 0; k < 1; k++) {
+                    if (q === 2) {
+                        value = "HIT";
+                        break outer;
+                    }
+                }
+            }
+            value = "MISS";
+        }
+        result = value;
+    "#);
+    assert_eq!(out, "HIT");
+}
+
+#[test]
+fn labeled_continue_targets_the_outer_loop() {
+    let out = eval(r#"
+        const log = [];
+        outer: for (let i = 0; i < 3; i++) {
+            for (let j = 0; j < 3; j++) {
+                if (j === 1) continue outer;
+                log.push(i + ":" + j);
+            }
+        }
+        result = log.join(",");
+    "#);
+    assert_eq!(out, "0:0,1:0,2:0");
+}
+
+#[test]
+fn labeled_break_unwinds_out_of_a_switch() {
+    let out = eval(r#"
+        const log = [];
+        outer: {
+            switch (1) {
+                case 1:
+                    log.push("a");
+                    break outer;
+            }
+            log.push("b");
+        }
+        log.push("c");
+        result = log.join(",");
+    "#);
+    assert_eq!(out, "a,c");
+}
+
+#[test]
+fn labeled_break_runs_finally_and_keeps_unlabeled_breaks_local() {
+    let out = eval(r#"
+        const log = [];
+        outer: {
+            try {
+                for (let i = 0; i < 3; i++) {
+                    switch (i) {
+                        case 1:
+                            break;
+                        default:
+                            log.push(i);
+                    }
+                    if (i === 2) break outer;
+                }
+            } finally {
+                log.push("finally");
+            }
+        }
+        result = log.join(",");
+    "#);
+    assert_eq!(out, "0,2,finally");
 }

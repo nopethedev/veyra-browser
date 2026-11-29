@@ -1,0 +1,511 @@
+warn: removing stray hash file in order to continue: /workspace/homes/7f0f1c28c430686ba12046a6/.rustup/update-hashes/stable-x86_64-unknown-linux-gnu
+info: syncing channel updates for stable-x86_64-unknown-linux-gnu
+info: latest update on 2026-11-27 for version 1.100.1 (20ddd0171 2026-11-25)
+info: downloading 3 components
+warn: the missing active toolchain `stable-x86_64-unknown-linux-gnu` has been auto-installed
+warn: this might cause rustup commands to take longer time to finish than expected
+info: you may opt out with `RUSTUP_AUTO_INSTALL=0` or `rustup set auto-install disable`
+warning: unused field `authors` in `workspace.package`
+  --> Cargo.toml:20:1
+   |
+20 | authors = ["Veyra contributors"]
+   | ^^^^^^^
+   |
+   = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.authors`
+warning: workspace (manifest) generated 1 warning
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded flate2 v1.1.11
+  Downloaded quick-error v2.0.1
+  Downloaded find-msvc-tools v0.1.15
+  Downloaded adler2 v2.0.1
+  Downloaded bitflags v2.13.2
+  Downloaded cc v1.11.3
+  Downloaded autocfg v1.5.1
+  Downloaded getrandom v0.4.3
+  Downloaded cfg-if v1.0.5
+  Downloaded color_quant v1.1.0
+  Downloaded byteorder-lite v0.1.0
+  Downloaded bytemuck v1.25.2
+  Downloaded lazy_static v1.5.1
+  Downloaded core_maths v0.1.1
+  Downloaded foldhash v0.1.5
+  Downloaded bitflags v1.3.2
+  Downloaded image v0.25.10
+  Downloaded dlib v0.5.3
+  Downloaded fdeflate v0.3.7
+  Downloaded libloading v0.8.9
+  Downloaded getrandom v0.2.17
+  Downloaded wayland-sys v0.31.11
+  Downloaded zune-core v0.5.3
+  Downloaded gif v0.14.2
+  Downloaded allocator-api2 v0.2.21
+  Downloaded equivalent v1.0.3
+  Downloaded scoped-tls v1.0.1
+  Downloaded untrusted v0.9.0
+  Downloaded log v0.4.35
+  Downloaded wayland-cursor v0.31.14
+  Downloaded xcursor v0.3.11
+  Downloaded subtle v2.6.1
+  Downloaded web-time v1.1.0
+  Downloaded errno v0.3.15
+  Downloaded downcast-rs v1.2.1
+  Downloaded webpki-roots v0.26.11
+  Downloaded shlex v2.0.1
+  Downloaded tempfile v3.27.0
+  Downloaded simd-adler32 v0.3.10
+  Downloaded quote v1.0.47
+  Downloaded zeroize v1.9.2
+  Downloaded unicode-ident v1.0.27
+  Downloaded pkg-config v0.3.34
+  Downloaded once_cell v1.21.4
+  Downloaded weezl v0.1.12
+  Downloaded raw-window-handle v0.6.2
+  Downloaded rustls-pki-types v1.16.0
+  Downloaded smallvec v1.16.6
+  Downloaded fastrand v2.5.0
+  Downloaded miniz_oxide v0.8.9
+  Downloaded indexmap v2.14.2
+  Downloaded num-traits v0.2.19
+  Downloaded wayland-scanner v0.31.11
+  Downloaded image-webp v0.2.4
+  Downloaded proc-macro2 v1.0.107
+  Downloaded wayland-backend v0.3.17
+  Downloaded crc32fast v1.5.5
+  Downloaded hashbrown v0.15.5
+  Downloaded miniz_oxide v0.9.1
+  Downloaded wayland-client v0.31.15
+  Downloaded x11-dl v2.21.0
+  Downloaded zune-jpeg v0.5.15
+  Downloaded rustls-webpki v0.103.17
+  Downloaded fontdue v0.9.5
+  Downloaded memchr v2.8.3
+  Downloaded webpki-roots v1.0.12
+  Downloaded png v0.17.16
+  Downloaded png v0.18.1
+  Downloaded hashbrown v0.17.2
+  Downloaded minifb v0.29.0
+  Downloaded zlib-rs v0.6.8
+  Downloaded libm v0.2.16
+  Downloaded moxcms v0.8.1
+  Downloaded wayland-protocols v0.32.13
+  Downloaded quick-xml v0.41.0
+  Downloaded ttf-parser v0.25.1
+  Downloaded regress v0.12.0
+  Downloaded rustls v0.23.46
+  Downloaded rustix v1.1.6
+  Downloaded pxfm v0.1.30
+  Downloaded libc v0.2.191
+  Downloaded ring v0.17.14
+  Downloaded linux-raw-sys v0.12.1
+   Compiling cfg-if v1.0.5
+   Compiling find-msvc-tools v0.1.15
+   Compiling shlex v2.0.1
+   Compiling cc v1.11.3
+   Compiling libc v0.2.191
+   Compiling bitflags v2.13.2
+   Compiling pkg-config v0.3.34
+   Compiling once_cell v1.21.4
+   Compiling simd-adler32 v0.3.10
+   Compiling log v0.4.35
+   Compiling adler2 v2.0.1
+   Compiling crc32fast v1.5.5
+   Compiling proc-macro2 v1.0.107
+   Compiling rustix v1.1.6
+   Compiling veyra-common v0.1.0 (/workspace/chats/7f0f1c28c430686ba12046a6/crates/veyra-common)
+   Compiling miniz_oxide v0.9.1
+   Compiling ring v0.17.14
+   Compiling wayland-sys v0.31.11
+   Compiling libloading v0.8.9
+   Compiling quote v1.0.47
+   Compiling libm v0.2.16
+   Compiling autocfg v1.5.1
+   Compiling zeroize v1.9.2
+   Compiling linux-raw-sys v0.12.1
+   Compiling unicode-ident v1.0.27
+   Compiling num-traits v0.2.19
+   Compiling rustls-pki-types v1.16.0
+   Compiling dlib v0.5.3
+   Compiling flate2 v1.1.11
+   Compiling wayland-backend v0.3.17
+   Compiling memchr v2.8.3
+   Compiling equivalent v1.0.3
+   Compiling quick-xml v0.41.0
+   Compiling veyra-dom v0.1.0 (/workspace/chats/7f0f1c28c430686ba12046a6/crates/veyra-dom)
+   Compiling getrandom v0.2.17
+   Compiling miniz_oxide v0.8.9
+   Compiling fdeflate v0.3.7
+   Compiling downcast-rs v1.2.1
+   Compiling untrusted v0.9.0
+   Compiling smallvec v1.16.6
+   Compiling wayland-client v0.31.15
+   Compiling scoped-tls v1.0.1
+   Compiling core_maths v0.1.1
+   Compiling wayland-scanner v0.31.11
+   Compiling getrandom v0.4.3
+   Compiling byteorder-lite v0.1.0
+   Compiling quick-error v2.0.1
+   Compiling allocator-api2 v0.2.21
+   Compiling zune-core v0.5.3
+   Compiling rustls v0.23.46
+   Compiling weezl v0.1.12
+   Compiling color_quant v1.1.0
+   Compiling foldhash v0.1.5
+   Compiling pxfm v0.1.30
+   Compiling hashbrown v0.15.5
+   Compiling gif v0.14.2
+   Compiling moxcms v0.8.1
+   Compiling zune-jpeg v0.5.15
+   Compiling image-webp v0.2.4
+   Compiling ttf-parser v0.25.1
+   Compiling rustls-webpki v0.103.17
+   Compiling png v0.18.1
+   Compiling veyra-css v0.1.0 (/workspace/chats/7f0f1c28c430686ba12046a6/crates/veyra-css)
+warning: unreachable pattern
+    --> crates/veyra-css/src/style.rs:1149:71
+     |
+1113 |             "transform" => {
+     |             ----------- matches all the relevant values
+...
+1149 |             | "animation" | "animation-name" | "animation-duration" | "transform" | "transform-origin"
+     |                                                                       ^^^^^^^^^^^ no value can reach this
+     |
+     = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: unreachable pattern
+    --> crates/veyra-css/src/style.rs:1149:85
+     |
+1116 |             "transform-origin" => {
+     |             ------------------ matches all the relevant values
+...
+1149 |             | "animation" | "animation-name" | "animation-duration" | "transform" | "transform-origin"
+     |                                                                                     ^^^^^^^^^^^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+    --> crates/veyra-css/src/style.rs:1150:15
+     |
+1143 |             "box-shadow" => {
+     |             ------------ matches all the relevant values
+...
+1150 |             | "box-shadow" | "text-shadow" | "filter" | "backdrop-filter" | "will-change"
+     |               ^^^^^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+    --> crates/veyra-css/src/style.rs:1166:41
+     |
+ 702 |             "background-clip" => {
+     |             ----------------- matches all the relevant values
+...
+1166 |             | "background-blend-mode" | "background-clip" | "background-origin" | "backface-visibility"
+     |                                         ^^^^^^^^^^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+    --> crates/veyra-css/src/style.rs:1203:30
+     |
+1202 |             "border-width" | "border" => self.border_width = src.border_width,
+     |                              -------- matches all the relevant values
+1203 |             "border-style" | "border" => self.border_style = src.border_style,
+     |                              ^^^^^^^^ no value can reach this
+
+warning: unreachable pattern
+    --> crates/veyra-css/src/style.rs:1204:30
+     |
+1202 |             "border-width" | "border" => self.border_width = src.border_width,
+     |                              -------- matches all the relevant values
+1203 |             "border-style" | "border" => self.border_style = src.border_style,
+1204 |             "border-color" | "border" => self.border_color = src.border_color,
+     |                              ^^^^^^^^ no value can reach this
+
+warning: `veyra-css` (lib) generated 6 warnings
+   Compiling webpki-roots v1.0.12
+   Compiling x11-dl v2.21.0
+   Compiling bytemuck v1.25.2
+   Compiling bitflags v1.3.2
+   Compiling subtle v2.6.1
+   Compiling hashbrown v0.17.2
+   Compiling regress v0.12.0
+   Compiling indexmap v2.14.2
+   Compiling png v0.17.16
+   Compiling image v0.25.10
+   Compiling webpki-roots v0.26.11
+   Compiling veyra-layout v0.1.0 (/workspace/chats/7f0f1c28c430686ba12046a6/crates/veyra-layout)
+warning: value assigned to `px` is never read
+    --> crates/veyra-layout/src/layout.rs:1285:17
+     |
+1285 |                 px = content.x;
+     |                 ^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates/veyra-layout/src/layout.rs:1432:13
+     |
+1432 |         let mut push_text = |s: &str, out: &mut Vec<InlineToken>| {
+     |             ----^^^^^^^^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates/veyra-layout/src/layout.rs:2043:21
+     |
+2043 |                 let mut b = match item {
+     |                     ----^
+     |                     |
+     |                     help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates/veyra-layout/src/layout.rs:2218:13
+     |
+2218 |         let mut items: Vec<NodeId> = flow
+     |             ----^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: `veyra-layout` (lib) generated 4 warnings (run `cargo fix --lib -p veyra-layout` to apply 3 suggestions)
+   Compiling fontdue v0.9.5
+   Compiling minifb v0.29.0
+   Compiling fastrand v2.5.0
+   Compiling xcursor v0.3.11
+   Compiling wayland-cursor v0.31.14
+   Compiling tempfile v3.27.0
+   Compiling veyra-paint v0.1.0 (/workspace/chats/7f0f1c28c430686ba12046a6/crates/veyra-paint)
+warning: variable does not need to be mutable
+   --> crates/veyra-paint/src/painter.rs:728:21
+    |
+728 |                 let mut y = content.y + pad;
+    |                     ----^
+    |                     |
+    |                     help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `veyra-paint` (lib) generated 1 warning (run `cargo fix --lib -p veyra-paint` to apply 1 suggestion)
+   Compiling veyra-net v0.1.0 (/workspace/chats/7f0f1c28c430686ba12046a6/crates/veyra-net)
+warning: value assigned to `total_cache_hit` is never read
+   --> crates/veyra-net/src/client.rs:446:25
+    |
+446 |                         total_cache_hit = true;
+    |                         ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `total_cache_hit` is never read
+   --> crates/veyra-net/src/client.rs:610:21
+    |
+610 |                     total_cache_hit = true;
+    |                     ^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: maybe it is overwritten before being read?
+
+warning: variable does not need to be mutable
+   --> crates/veyra-net/src/download.rs:133:17
+    |
+133 |             let mut finish = |status: DownloadStatus, err: Option<String>, bytes: u64| {
+    |                 ----^^^^^^
+    |                 |
+    |                 help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `veyra-net` (lib) generated 3 warnings (run `cargo fix --lib -p veyra-net` to apply 1 suggestion)
+   Compiling veyra-js v0.1.0 (/workspace/chats/7f0f1c28c430686ba12046a6/crates/veyra-js)
+warning: unnecessary parentheses around `if` condition
+   --> crates/veyra-js/src/parser.rs:293:32
+    |
+293 |                 let alias = if (self.eat_kw("as") || self.eat_ident("as")) {
+    |                                ^                                         ^
+    |
+    = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+help: remove these parentheses
+    |
+293 -                 let alias = if (self.eat_kw("as") || self.eat_ident("as")) {
+293 +                 let alias = if self.eat_kw("as") || self.eat_ident("as") {
+    |
+
+warning: unnecessary parentheses around `if` condition
+   --> crates/veyra-js/src/parser.rs:377:28
+    |
+377 |             let local = if (self.eat_kw("as") || self.eat_ident("as")) {
+    |                            ^                                         ^
+    |
+help: remove these parentheses
+    |
+377 -             let local = if (self.eat_kw("as") || self.eat_ident("as")) {
+377 +             let local = if self.eat_kw("as") || self.eat_ident("as") {
+    |
+
+warning: unnecessary parentheses around `if` condition
+   --> crates/veyra-js/src/parser.rs:396:31
+    |
+396 |             let exported = if (self.eat_kw("as") || self.eat_ident("as")) {
+    |                               ^                                         ^
+    |
+help: remove these parentheses
+    |
+396 -             let exported = if (self.eat_kw("as") || self.eat_ident("as")) {
+396 +             let exported = if self.eat_kw("as") || self.eat_ident("as") {
+    |
+
+warning: unnecessary parentheses around `if` condition
+   --> crates/veyra-js/src/parser.rs:407:23
+    |
+407 |         let from = if (self.eat_kw("from") || self.eat_ident("from")) {
+    |                       ^                                             ^
+    |
+help: remove these parentheses
+    |
+407 -         let from = if (self.eat_kw("from") || self.eat_ident("from")) {
+407 +         let from = if self.eat_kw("from") || self.eat_ident("from") {
+    |
+
+warning: use of deprecated method `indexmap::IndexMap::<K, V, S>::remove`: `remove` disrupts the map order -- use `swap_remove` or `shift_remove` for explicit behavior.
+   --> crates/veyra-js/src/value.rs:580:13
+    |
+580 |     o.props.remove(key).is_some()
+    |             ^^^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: unused variable: `it`
+    --> crates/veyra-js/src/builtins.rs:1392:45
+     |
+1392 |     let proxy_ctor = it.native("Proxy", 2, |it, _, args| {
+     |                                             ^^ help: if this is intentional, prefix it with an underscore: `_it`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `targets` is never used
+  --> crates/veyra-js/src/runtime.rs:60:8
+   |
+57 | impl Completion {
+   | --------------- method in this implementation
+...
+60 |     fn targets(&self, label: Option<&str>) -> bool {
+   |        ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `promise_data_of` is never used
+    --> crates/veyra-js/src/runtime.rs:3398:4
+     |
+3398 | fn promise_data_of(obj: &ObjRef) -> Option<Rc<RefCell<PromiseData>>> {
+     |    ^^^^^^^^^^^^^^^
+
+   Compiling wayland-protocols v0.32.13
+   Compiling veyra-html v0.1.0 (/workspace/chats/7f0f1c28c430686ba12046a6/crates/veyra-html)
+warning: variable does not need to be mutable
+   --> crates/veyra-html/src/parser.rs:332:41
+    |
+332 |     fn start_tag(&mut self, name: &str, mut attrs: Vec<(String, String)>, self_closing: bool) {
+    |                                         ----^^^^^
+    |                                         |
+    |                                         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `base_url` is never read
+  --> crates/veyra-html/src/parser.rs:77:5
+   |
+75 | struct TreeBuilder<'a> {
+   |        ----------- field in this struct
+76 |     doc: &'a mut Document,
+77 |     base_url: Url,
+   |     ^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `veyra-html` (lib) generated 2 warnings (run `cargo fix --lib -p veyra-html` to apply 1 suggestion)
+   Compiling raw-window-handle v0.6.2
+   Compiling web-time v1.1.0
+   Compiling lazy_static v1.5.1
+warning: `veyra-js` (lib) generated 8 warnings (run `cargo fix --lib -p veyra-js` to apply 5 suggestions)
+   Compiling veyra-engine v0.1.0 (/workspace/chats/7f0f1c28c430686ba12046a6/crates/veyra-engine)
+warning: unused import: `Size`
+ --> crates/veyra-engine/src/bindings.rs:6:27
+  |
+6 | use veyra_common::{Point, Size};
+  |                           ^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `define_accessor`
+ --> crates/veyra-engine/src/event_api.rs:8:31
+  |
+8 | use veyra_js::value::{define, define_accessor, own_prop};
+  |                               ^^^^^^^^^^^^^^^
+
+warning: unused imports: `Func` and `ObjKind`
+  --> crates/veyra-engine/src/page.rs:14:23
+   |
+14 | use veyra_js::value::{Func, ObjKind};
+   |                       ^^^^  ^^^^^^^
+
+warning: unused import: `ObjRef`
+  --> crates/veyra-engine/src/style_api.rs:11:24
+   |
+11 | use veyra_js::{Interp, ObjRef, Value};
+   |                        ^^^^^^
+
+warning: unused variable: `it`
+    --> crates/veyra-engine/src/bindings.rs:1029:62
+     |
+1029 |         define(&ce, "getName", it.native("getName", 1, move |it, _, args| {
+     |                                                              ^^ help: if this is intentional, prefix it with an underscore: `_it`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `it`
+   --> crates/veyra-engine/src/bindings.rs:412:74
+    |
+412 |             define(&o, "throwIfAborted", it.native("throwIfAborted", 0, |it, _, _| {
+    |                                                                          ^^ help: if this is intentional, prefix it with an underscore: `_it`
+
+warning: unused variable: `it`
+    --> crates/veyra-engine/src/bindings.rs:1113:49
+     |
+1113 |     define(&o, "key", it.native("key", 1, move |it, _, args| {
+     |                                                 ^^ help: if this is intentional, prefix it with an underscore: `_it`
+
+warning: value assigned to `cur` is never read
+    --> crates/veyra-engine/src/dom_api.rs:1388:21
+     |
+1388 |                     cur = candidate;
+     |                     ^^^^^^^^^^^^^^^ this value is reassigned later and never used
+1389 |                     if let Some(next) = next_after(&doc, candidate, root) {
+1390 |                         cur = next;
+     |                         ---------- `cur` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `body`
+    --> crates/veyra-engine/src/page.rs:1456:39
+     |
+1456 | fn guess_mime(path: &std::path::Path, body: &[u8]) -> String {
+     |                                       ^^^^ help: if this is intentional, prefix it with an underscore: `_body`
+
+warning: unused variable: `it`
+  --> crates/veyra-engine/src/style_api.rs:96:43
+   |
+96 |     method(it, &o, "item", 1, &st, node, |it, st, n, args| {
+   |                                           ^^ help: if this is intentional, prefix it with an underscore: `_it`
+
+warning: field `scripts_enabled` is never read
+   --> crates/veyra-engine/src/page.rs:126:5
+    |
+109 | pub struct Page {
+    |            ---- field in this struct
+...
+126 |     scripts_enabled: bool,
+    |     ^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling veyra-shell v0.1.0 (/workspace/chats/7f0f1c28c430686ba12046a6/crates/veyra-shell)
+warning: `veyra-engine` (lib) generated 11 warnings (run `cargo fix --lib -p veyra-engine` to apply 9 suggestions)
+   Compiling veyra v0.1.0 (/workspace/chats/7f0f1c28c430686ba12046a6)
+    Finished `release` profile [optimized] target(s) in 1m 11s

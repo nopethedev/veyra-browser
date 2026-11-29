@@ -1,0 +1,9 @@
+error: script error [https://example.com/s.js:?] RangeError: maximum call stack size exceeded [stack: ] [source: var B=document.body,P,p;B.children[0].insertAdjacentHTML("afterend","<]
+error: script error [https://www.youtube.com/s/player/b485e332/player_es6.vflset/en_US/base.js] TypeError: cannot read properties of undefined (reading 'copyWithin') [stack: at anonymous:1[]]
+example: sampled=1 matched=0 diffs=1
+  body rect.height: pw=820.21875 vy=366.3999938964844 delta=453.8187561035156
+youtube: sampled=4 matched=2 diffs=3
+  h1 count: pw=4 vy=3
+  #page-manager rect.y: pw=56 vy=112 delta=56
+  #page-manager rect.height: pw=176 vy=64 delta=112
+TOTAL sampled=5 matched=2

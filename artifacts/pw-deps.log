@@ -1,0 +1,8 @@
+Installing dependencies...
+Switching to root user to install dependencies...
+sudo: The "no new privileges" flag is set, which prevents sudo from running as root.
+sudo: If sudo is running in a container, you may need to adjust the container configuration to disable the flag.
+Failed to install browser dependencies
+Error: Installation process exited with code: 1
+sudo: The "no new privileges" flag is set, which prevents sudo from running as root.
+sudo: If sudo is running in a container, you may need to adjust the container configuration to disable the flag.

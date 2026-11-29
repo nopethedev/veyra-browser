@@ -1,0 +1,386 @@
+{
+  "capturedAt": "2026-11-29T11:55:32.613Z",
+  "playwright": {
+    "screenshot": "artifacts/yt-playwright-1280x800.png",
+    "binary": "playwright chromium-1255 chrome-headless-shell (default headless)",
+    "env": "LD_LIBRARY_PATH=artifacts/sysroot/usr/lib/x86_64-linux-gnu, FONTCONFIG_FILE=artifacts/fonts.conf, PLAYWRIGHT_BROWSERS_PATH=.pw-browsers",
+    "viewport": [
+      1280,
+      800
+    ],
+    "dpr": 1,
+    "scrollY": 0,
+    "nodes": {
+      "ytd-app": {
+        "count": 1,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "styles": {
+          "display": "block",
+          "position": "absolute",
+          "width": "1280px",
+          "height": "800px",
+          "minHeight": "100%",
+          "padding": "0px",
+          "margin": "0px",
+          "flexDirection": "row",
+          "flex": "0 1 auto",
+          "gridTemplateColumns": "none"
+        },
+        "varsCount": 1270
+      },
+      "#page-manager": {
+        "count": 1,
+        "rect": {
+          "x": 72,
+          "y": 56,
+          "width": 1208,
+          "height": 176
+        },
+        "styles": {
+          "display": "flex",
+          "position": "static",
+          "width": "1208px",
+          "height": "176px",
+          "minHeight": "0px",
+          "padding": "0px",
+          "margin": "56px 0px 0px 72px",
+          "flexDirection": "row",
+          "flex": "1 1 1e-09px",
+          "gridTemplateColumns": "none"
+        },
+        "varsCount": 1271
+      },
+      "ytd-rich-item-renderer": {
+        "count": 0,
+        "rect": null,
+        "styles": null,
+        "varsCount": 0
+      }
+    }
+  },
+  "veyra": {
+    "screenshot": "artifacts/yt-veyra-1280x800.png",
+    "invocation": "veyra shot https://www.youtube.com artifacts/yt-veyra-1280x800.png --wait 8000 --width 1280 --height 800",
+    "viewport": [
+      1280,
+      800
+    ],
+    "dpr": 1,
+    "scrollY": 0,
+    "nodes": {
+      "ytd-app": {
+        "count": 1,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "styles": {
+          "display": "block",
+          "position": "absolute",
+          "width": "auto",
+          "height": "auto",
+          "padding": "0px 0px 0px 0px",
+          "margin": "0px 0px 0px 0px",
+          "gridTemplateColumns": ""
+        },
+        "varsCount": 0
+      },
+      "#page-manager": {
+        "count": 1,
+        "rect": {
+          "x": 72,
+          "y": 112,
+          "width": 1208,
+          "height": 64
+        },
+        "styles": {
+          "display": "flex",
+          "position": "static",
+          "width": "auto",
+          "height": "auto",
+          "padding": "0px 0px 0px 0px",
+          "margin": "56px 0px 0px 72px",
+          "gridTemplateColumns": ""
+        },
+        "varsCount": 0
+      },
+      "ytd-rich-item-renderer": {
+        "count": 0,
+        "rect": null,
+        "styles": null,
+        "varsCount": 0
+      }
+    }
+  },
+  "deltas": {
+    "ytd-app": {
+      "playwright": {
+        "count": 1,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "styles": {
+          "display": "block",
+          "position": "absolute",
+          "width": "1280px",
+          "height": "800px",
+          "minHeight": "100%",
+          "padding": "0px",
+          "margin": "0px",
+          "flexDirection": "row",
+          "flex": "0 1 auto",
+          "gridTemplateColumns": "none"
+        },
+        "varsCount": 1270
+      },
+      "veyra": {
+        "count": 1,
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 1280,
+          "height": 800
+        },
+        "styles": {
+          "display": "block",
+          "position": "absolute",
+          "width": "auto",
+          "height": "auto",
+          "padding": "0px 0px 0px 0px",
+          "margin": "0px 0px 0px 0px",
+          "gridTemplateColumns": ""
+        },
+        "varsCount": 0
+      },
+      "fields": {
+        "display": {
+          "playwright": "block",
+          "veyra": "block",
+          "delta": 0
+        },
+        "position": {
+          "playwright": "absolute",
+          "veyra": "absolute",
+          "delta": 0
+        },
+        "width": {
+          "playwright": "1280px",
+          "veyra": "auto",
+          "delta": "differs"
+        },
+        "height": {
+          "playwright": "800px",
+          "veyra": "auto",
+          "delta": "differs"
+        },
+        "minHeight": {
+          "playwright": "100%",
+          "veyra": null,
+          "delta": "differs"
+        },
+        "padding": {
+          "playwright": "0px",
+          "veyra": "0px 0px 0px 0px",
+          "delta": "differs"
+        },
+        "margin": {
+          "playwright": "0px",
+          "veyra": "0px 0px 0px 0px",
+          "delta": "differs"
+        },
+        "flexDirection": {
+          "playwright": "row",
+          "veyra": null,
+          "delta": "differs"
+        },
+        "flex": {
+          "playwright": "0 1 auto",
+          "veyra": null,
+          "delta": "differs"
+        },
+        "gridTemplateColumns": {
+          "playwright": "none",
+          "veyra": "",
+          "delta": "differs"
+        }
+      }
+    },
+    "#page-manager": {
+      "playwright": {
+        "count": 1,
+        "rect": {
+          "x": 72,
+          "y": 56,
+          "width": 1208,
+          "height": 176
+        },
+        "styles": {
+          "display": "flex",
+          "position": "static",
+          "width": "1208px",
+          "height": "176px",
+          "minHeight": "0px",
+          "padding": "0px",
+          "margin": "56px 0px 0px 72px",
+          "flexDirection": "row",
+          "flex": "1 1 1e-09px",
+          "gridTemplateColumns": "none"
+        },
+        "varsCount": 1271
+      },
+      "veyra": {
+        "count": 1,
+        "rect": {
+          "x": 72,
+          "y": 112,
+          "width": 1208,
+          "height": 64
+        },
+        "styles": {
+          "display": "flex",
+          "position": "static",
+          "width": "auto",
+          "height": "auto",
+          "padding": "0px 0px 0px 0px",
+          "margin": "56px 0px 0px 72px",
+          "gridTemplateColumns": ""
+        },
+        "varsCount": 0
+      },
+      "fields": {
+        "display": {
+          "playwright": "flex",
+          "veyra": "flex",
+          "delta": 0
+        },
+        "position": {
+          "playwright": "static",
+          "veyra": "static",
+          "delta": 0
+        },
+        "width": {
+          "playwright": "1208px",
+          "veyra": "auto",
+          "delta": "differs"
+        },
+        "height": {
+          "playwright": "176px",
+          "veyra": "auto",
+          "delta": "differs"
+        },
+        "minHeight": {
+          "playwright": "0px",
+          "veyra": null,
+          "delta": "differs"
+        },
+        "padding": {
+          "playwright": "0px",
+          "veyra": "0px 0px 0px 0px",
+          "delta": "differs"
+        },
+        "margin": {
+          "playwright": "56px 0px 0px 72px",
+          "veyra": "56px 0px 0px 72px",
+          "delta": 0
+        },
+        "flexDirection": {
+          "playwright": "row",
+          "veyra": null,
+          "delta": "differs"
+        },
+        "flex": {
+          "playwright": "1 1 1e-09px",
+          "veyra": null,
+          "delta": "differs"
+        },
+        "gridTemplateColumns": {
+          "playwright": "none",
+          "veyra": "",
+          "delta": "differs"
+        }
+      }
+    },
+    "ytd-rich-item-renderer": {
+      "playwright": {
+        "count": 0,
+        "rect": null,
+        "styles": null,
+        "varsCount": 0
+      },
+      "veyra": {
+        "count": 0,
+        "rect": null,
+        "styles": null,
+        "varsCount": 0
+      },
+      "fields": {
+        "display": {
+          "playwright": null,
+          "veyra": null,
+          "delta": 0
+        },
+        "position": {
+          "playwright": null,
+          "veyra": null,
+          "delta": 0
+        },
+        "width": {
+          "playwright": null,
+          "veyra": null,
+          "delta": 0
+        },
+        "height": {
+          "playwright": null,
+          "veyra": null,
+          "delta": 0
+        },
+        "minHeight": {
+          "playwright": null,
+          "veyra": null,
+          "delta": 0
+        },
+        "padding": {
+          "playwright": null,
+          "veyra": null,
+          "delta": 0
+        },
+        "margin": {
+          "playwright": null,
+          "veyra": null,
+          "delta": 0
+        },
+        "flexDirection": {
+          "playwright": null,
+          "veyra": null,
+          "delta": 0
+        },
+        "flex": {
+          "playwright": null,
+          "veyra": null,
+          "delta": 0
+        },
+        "gridTemplateColumns": {
+          "playwright": null,
+          "veyra": null,
+          "delta": 0
+        }
+      }
+    }
+  },
+  "headline": {
+    "playwrightRichItemCount": 0,
+    "veyraRichItemCount": 0,
+    "playwrightPageManagerHeight": 176,
+    "veyraPageManagerHeight": 64
+  }
+}

@@ -747,8 +747,10 @@ impl Document {
     pub fn query_selector(&self, scope: NodeId, selector: &str) -> Option<NodeId> {
         let list = Selector::parse_list(selector)?;
         let ctx = MatchContext { scope: Some(scope), ..Default::default() };
+        // `querySelector` only inspects descendants; the scope node itself is
+        // never a candidate even when it matches the selector (CSSOM).
         self.walk_including::<NodeId, _>(scope, &mut |doc, n| {
-            if doc.is_element(n) && crate::selector::matches_selector_list(doc, n, &list, &ctx) {
+            if n != scope && doc.is_element(n) && crate::selector::matches_selector_list(doc, n, &list, &ctx) {
                 Some(n)
             } else {
                 None
@@ -760,8 +762,11 @@ impl Document {
         let mut out = Vec::new();
         if let Some(list) = Selector::parse_list(selector) {
             let ctx = MatchContext { scope: Some(scope), ..Default::default() };
+            // Descendants only: an element never matches its own scoped query.
+            // ShadyCSS walks `el.querySelectorAll('*')` recursively, so
+            // including the scope turns that walk into an infinite loop.
             self.walk_including::<NodeId, _>(scope, &mut |doc, n| {
-                if doc.is_element(n) && crate::selector::matches_selector_list(doc, n, &list, &ctx) {
+                if n != scope && doc.is_element(n) && crate::selector::matches_selector_list(doc, n, &list, &ctx) {
                     out.push(n);
                 }
                 None

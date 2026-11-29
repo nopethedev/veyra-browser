@@ -18,6 +18,76 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     let document = wrap(it, &state, root);
     it.set_global("document", document.clone());
 
+    // Constructable stylesheets: the text lives in a shared cell so repeated
+    // `replace`/`replaceSync` calls overwrite the previous value in place.
+    let st_sheet = state.clone();
+    it.set_global(
+        "CSSStyleSheet",
+        it.native("CSSStyleSheet", 0, move |it, _, _| {
+            let sheet = it.object();
+            if let Some(obj) = sheet.as_object().cloned() {
+                let text = Rc::new(RefCell::new(String::new()));
+                let slots: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+                for name in ["replace", "replaceSync"] {
+                    let cell = text.clone();
+                    let slots = slots.clone();
+                    let st = st_sheet.clone();
+                    define(
+                        &obj,
+                        name,
+                        it.native(name, 1, move |it, _, args| {
+                            let css = args
+                                .first()
+                                .map(|v| it.to_string(v))
+                                .transpose()?
+                                .unwrap_or_default();
+                            *cell.borrow_mut() = css.clone();
+                            let mut s = st.borrow_mut();
+                            for idx in slots.borrow().iter() {
+                                if let Some(entry) = s.adopted_sheets.get_mut(*idx) {
+                                    entry.1 = css.clone();
+                                }
+                            }
+                            s.mark_dirty();
+                            Ok(Value::Undefined)
+                        }),
+                    );
+                }
+                let cell = text.clone();
+                define_accessor(
+                    &obj,
+                    "text",
+                    Some(it.native("get text", 0, move |_, _, _| {
+                        Ok(Value::string(cell.borrow().clone()))
+                    })),
+                    None,
+                    false,
+                );
+                let clear = slots.clone();
+                define(
+                    &obj,
+                    "__veyraReset",
+                    it.native("__veyraReset", 0, move |_, _, _| {
+                        clear.borrow_mut().clear();
+                        Ok(Value::Undefined)
+                    }),
+                );
+                let add = slots.clone();
+                define(
+                    &obj,
+                    "__veyraAdopt",
+                    it.native("__veyraAdopt", 1, move |_, _, args| {
+                        if let Some(Value::Number(n)) = args.first() {
+                            add.borrow_mut().push(*n as usize);
+                        }
+                        Ok(Value::Undefined)
+                    }),
+                );
+            }
+            Ok(sheet)
+        }),
+    );
+
     // `new Image()` is how scripts preload images and beacons.
     let st = state.clone();
     // Blob is used for feature detection and for measuring serialised bodies;
@@ -550,10 +620,64 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         Ok(Value::Bool(!prevented))
     });
     define(&g, "dispatchEvent", dispatch.clone());
+    // window.postMessage: the message event is queued as a task and must not
+    // reach listeners during the call itself.
+    let st = state.clone();
+    let win = window.clone();
+    let post = it.native("postMessage", 2, move |it, _, args| {
+        let data = arg(&args, 0);
+        let origin = {
+            let s = st.borrow();
+            match s.doc.url.origin() {
+                Some(o) => {
+                    let default_port = (o.scheme == "http" && o.port == 80)
+                        || (o.scheme == "https" && o.port == 443);
+                    if default_port {
+                        format!("{}://{}", o.scheme, o.host)
+                    } else {
+                        format!("{}://{}:{}", o.scheme, o.host, o.port)
+                    }
+                }
+                None => "null".to_string(),
+            }
+        };
+        let ev = it.object();
+        if let Some(o) = ev.as_object() {
+            let proto = st
+                .borrow()
+                .interface_protos
+                .get("MessageEvent")
+                .and_then(|v| v.as_object().cloned());
+            if let Some(proto) = proto {
+                o.borrow_mut().proto = Some(proto);
+            }
+            define(o, "type", Value::string("message"));
+            define(o, "data", data);
+            define(o, "origin", Value::string(origin));
+            define(o, "source", win.clone());
+            define(o, "lastEventId", Value::string(""));
+            define(o, "bubbles", Value::Bool(false));
+            define(o, "cancelable", Value::Bool(false));
+        }
+        let st2 = st.clone();
+        let ev2 = ev.clone();
+        it.add_timer(
+            it.native("__postMessage", 0, move |it, _, _| {
+                let _ = event_api::dispatch_event_object(it, &st2, root, "message", Some(ev2.clone()));
+                Ok(Value::Undefined)
+            }),
+            0.0,
+            false,
+            vec![],
+        );
+        Ok(Value::Undefined)
+    });
+    define(&g, "postMessage", post.clone());
     if let Some(wp) = window_proto.clone() {
         define(&wp, "addEventListener", add);
         define(&wp, "removeEventListener", remove);
         define(&wp, "dispatchEvent", dispatch);
+        define(&wp, "postMessage", post);
         // The global object is an instance of Window: its prototype chain
         // must expose Window.prototype, as it does in V8.
         it.global.borrow_mut().proto = Some(wp);
@@ -928,6 +1052,12 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
                 return Err(JsError::throw(it.make_error("NotSupportedError", &msg)));
             }
             st.borrow_mut().custom_elements.insert(name.clone(), ctor.clone());
+            // `whenDefined` promises created before this call settle now, with
+            // the constructor as their value (spec: resolve, never early).
+            let waiters = st.borrow_mut().custom_element_waiters.remove(&name).unwrap_or_default();
+            for waiter in waiters {
+                it.resolve_promise(&waiter, ctor.clone());
+            }
             // Upgrade elements already in the tree, including shadow trees.
             let nodes = collect_elements(&st.borrow().doc);
             for n in nodes {
@@ -946,9 +1076,15 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         define(&ce, "whenDefined", it.native("whenDefined", 1, move |it, _, args| {
             let name = it.to_string(&arg(&args, 0))?.to_ascii_lowercase();
             let (p, d) = it.new_promise();
-            match st.borrow().custom_elements.get(&name).cloned() {
+            let existing = st.borrow().custom_elements.get(&name).cloned();
+            match existing {
                 Some(ctor) => it.resolve_promise(&d, ctor),
-                None => it.resolve_promise(&d, Value::Undefined),
+                None => st
+                    .borrow_mut()
+                    .custom_element_waiters
+                    .entry(name)
+                    .or_default()
+                    .push(d),
             }
             Ok(p)
         }));
@@ -1380,16 +1516,38 @@ fn copy_shady_props(it: &mut Interp, obj: &ObjRef) {
     }
     if own_prop(obj, "__shady_native_attachShadow").is_some() {
         let bridge = it.native("__shady_attachShadow", 1, move |it, this, args| {
-            let native = it.get_member(this.clone(), "__shady_native_attachShadow")?;
-            let root = it.call_value(&native, this.clone(), args.clone())?;
             let init = args.first().cloned().unwrap_or(Value::Undefined);
-            let fragment = it.get_member(init, "shadyUpgradeFragment").ok();
-            if let (Some(root_obj), Some(Value::Object(_))) = (root.as_object(), fragment.as_ref()) {
-                let append = it.get_member(root.clone(), "__shady_native_appendChild")?;
-                if append.is_callable() {
-                    let _ = it.call_value(&append, root.clone(), vec![fragment.unwrap()]);
+            // ShadyDOM's logical tree is the element's own light tree: stamped
+            // nodes live under the host, `root.childNodes` *is* the host's
+            // child list, and there is no native shadow root (Chrome behaves
+            // this way). Return a root object backed by the host so all DOM
+            // operations on it land in the host's children, then move the
+            // upgrade fragment's nodes there.
+            let root = it.object();
+            if let Some(root_obj) = root.as_object().cloned() {
+                if let Some(host_obj) = this.as_object() {
+                    root_obj.borrow_mut().proto = Some(host_obj.clone());
                 }
-                let _ = root_obj;
+                define(&root_obj, "host", this.clone());
+                define(&root_obj, "nodeType", Value::Number(11.0));
+                define(&root_obj, "nodeName", Value::string("#document-fragment"));
+                define(&root_obj, "localName", Value::string("#document-fragment"));
+                define(&root_obj, "mode", Value::string("open"));
+                define(&root_obj, "parentNode", Value::Null);
+                let self_root = root.clone();
+                define(
+                    &root_obj,
+                    "getRootNode",
+                    it.native("getRootNode", 0, move |_, _, _| Ok(self_root.clone())),
+                );
+            }
+            let fragment = it.get_member(init, "shadyUpgradeFragment").ok();
+            if let Some(Value::Object(_)) = fragment.as_ref() {
+                let append = it.get_member(this.clone(), "__shady_native_appendChild")?;
+                if append.is_callable() {
+                    let host = this.clone();
+                    let _ = it.call_value(&append, host, vec![fragment.unwrap()]);
+                }
             }
             if let Some(host) = this.as_object() {
                 if let Some(shady) = host

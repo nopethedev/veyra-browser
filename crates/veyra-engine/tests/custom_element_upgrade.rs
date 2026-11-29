@@ -81,3 +81,46 @@ fn markup_upgrade_reports_constructor_exception() {
         "constructor error was not reported; console was:\n{logs}"
     );
 }
+
+#[test]
+fn connect_creates_controller_before_connected_notification() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let result = page
+        .js
+        .eval_script(
+            r#"
+            (function () {
+                const log = [];
+                let setterCalls = 0;
+                class OrderProbe extends HTMLElement {
+                    constructor() {
+                        super();
+                        log.push('constructor');
+                        this.connectedCount = 0;
+                    }
+                    set data(value) { setterCalls++; }
+                    connectedCallback() {
+                        log.push('connected');
+                        this.connectedCount++;
+                    }
+                }
+                customElements.define('order-probe', OrderProbe);
+                const el = document.createElement('order-probe');
+                el.id = 'probe';
+                document.body.appendChild(el);
+                return JSON.stringify({
+                    log: log,
+                    count: el.connectedCount,
+                    setterCalls: setterCalls
+                });
+            })();
+            "#,
+        )
+        .expect("connect ordering harness failed");
+    let text = page.js.to_string(&result).expect("result is a string");
+    assert_eq!(
+        text,
+        r#"{"log":["constructor","connected"],"count":1,"setterCalls":0}"#,
+        "controller construction must precede the single connected notification with no engine property write in between"
+    );
+}

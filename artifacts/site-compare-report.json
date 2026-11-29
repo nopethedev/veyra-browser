@@ -1,0 +1,316 @@
+{
+  "generatedAt": "2026-11-29T12:43:57.989Z",
+  "sites": [
+    {
+      "name": "example",
+      "url": "https://example.com/",
+      "playwright": {
+        "url": "https://example.com/",
+        "viewport": [
+          1280,
+          800
+        ],
+        "nodes": {
+          "body": {
+            "count": 1,
+            "tag": "body",
+            "rect": {
+              "x": 400,
+              "y": 0,
+              "width": 480,
+              "height": 820.21875
+            },
+            "styles": {
+              "display": "block",
+              "position": "static",
+              "color": "rgb(0, 0, 0)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "16px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
+          },
+          "h1": {
+            "count": 0
+          },
+          "main": {
+            "count": 0
+          },
+          "ytd-app": {
+            "count": 0
+          },
+          "#page-manager": {
+            "count": 0
+          },
+          "ytd-rich-item-renderer": {
+            "count": 0
+          }
+        }
+      },
+      "veyra": {
+        "url": "https://example.com/",
+        "viewport": [
+          1280,
+          800
+        ],
+        "nodes": {
+          "body": {
+            "count": 1,
+            "tag": "body",
+            "rect": {
+              "x": 400,
+              "y": 0,
+              "width": 480,
+              "height": 366.3999938964844
+            },
+            "styles": {
+              "display": "block",
+              "position": "static",
+              "color": "rgb(0, 0, 0)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "16px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
+          },
+          "h1": {
+            "count": 0
+          },
+          "main": {
+            "count": 0
+          },
+          "ytd-app": {
+            "count": 0
+          },
+          "#page-manager": {
+            "count": 0
+          },
+          "ytd-rich-item-renderer": {
+            "count": 0
+          }
+        }
+      },
+      "diffs": [
+        {
+          "selector": "body",
+          "kind": "rect.height",
+          "playwright": 820.21875,
+          "veyra": 366.3999938964844,
+          "delta": 453.8187561035156
+        }
+      ],
+      "error": null,
+      "veyraErrors": []
+    },
+    {
+      "name": "youtube",
+      "url": "https://www.youtube.com/",
+      "playwright": {
+        "url": "https://www.youtube.com/",
+        "viewport": [
+          1280,
+          800
+        ],
+        "nodes": {
+          "body": {
+            "count": 1,
+            "tag": "body",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 0
+            },
+            "styles": {
+              "display": "block",
+              "position": "static",
+              "color": "rgb(0, 0, 0)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "10px",
+              "zIndex": "auto",
+              "overflow": "auto scroll"
+            }
+          },
+          "h1": {
+            "count": 4,
+            "tag": "h1",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            },
+            "styles": {
+              "display": "block",
+              "position": "static",
+              "color": "rgb(15, 15, 15)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "14px",
+              "zIndex": "auto",
+              "overflow": "hidden"
+            }
+          },
+          "main": {
+            "count": 0
+          },
+          "ytd-app": {
+            "count": 1,
+            "tag": "ytd-app",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 800
+            },
+            "styles": {
+              "display": "block",
+              "position": "absolute",
+              "color": "rgb(0, 0, 0)",
+              "backgroundColor": "rgb(255, 255, 255)",
+              "fontSize": "10px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
+          },
+          "#page-manager": {
+            "count": 1,
+            "tag": "ytd-page-manager",
+            "rect": {
+              "x": 72,
+              "y": 56,
+              "width": 1208,
+              "height": 176
+            },
+            "styles": {
+              "display": "flex",
+              "position": "static",
+              "color": "rgb(0, 0, 0)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "10px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
+          },
+          "ytd-rich-item-renderer": {
+            "count": 0
+          }
+        }
+      },
+      "veyra": {
+        "url": "https://www.youtube.com/",
+        "viewport": [
+          1280,
+          800
+        ],
+        "nodes": {
+          "body": {
+            "count": 1,
+            "tag": "body",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 0
+            },
+            "styles": {
+              "display": "block",
+              "position": "static",
+              "color": "rgb(0, 0, 0)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "10px",
+              "zIndex": "auto",
+              "overflow": "auto scroll"
+            }
+          },
+          "h1": {
+            "count": 3,
+            "tag": "h1",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            },
+            "styles": {
+              "display": "block",
+              "position": "static",
+              "color": "rgb(15, 15, 15)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "14px",
+              "zIndex": "auto",
+              "overflow": "hidden"
+            }
+          },
+          "main": {
+            "count": 0
+          },
+          "ytd-app": {
+            "count": 1,
+            "tag": "ytd-app",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 800
+            },
+            "styles": {
+              "display": "block",
+              "position": "absolute",
+              "color": "rgb(0, 0, 0)",
+              "backgroundColor": "rgb(255, 255, 255)",
+              "fontSize": "10px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
+          },
+          "#page-manager": {
+            "count": 1,
+            "tag": "ytd-page-manager",
+            "rect": {
+              "x": 72,
+              "y": 112,
+              "width": 1208,
+              "height": 64
+            },
+            "styles": {
+              "display": "flex",
+              "position": "static",
+              "color": "rgb(0, 0, 0)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "10px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
+          },
+          "ytd-rich-item-renderer": {
+            "count": 0
+          }
+        }
+      },
+      "diffs": [
+        {
+          "selector": "h1",
+          "kind": "count",
+          "playwright": 4,
+          "veyra": 3
+        },
+        {
+          "selector": "#page-manager",
+          "kind": "rect.y",
+          "playwright": 56,
+          "veyra": 112,
+          "delta": 56
+        },
+        {
+          "selector": "#page-manager",
+          "kind": "rect.height",
+          "playwright": 176,
+          "veyra": 64,
+          "delta": 112
+        }
+      ],
+      "error": null,
+      "veyraErrors": []
+    }
+  ]
+}

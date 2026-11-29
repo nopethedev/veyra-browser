@@ -1,0 +1,13 @@
+url: https://www.youtube.com/
+status: 200
+title: YouTube
+viewport: 1280x800
+elements: 1495
+layout boxes: 120
+scripts: 39 run, 0 modules skipped
+stylesheets: 7 network, 0 inserted
+images: 0 cached
+errors: 1
+
+error: script error [https://www.youtube.com/s/player/b485e332/player_es6.vflset/en_US/base.js] TypeError: cannot read properties of undefined (reading 'copyWithin') [stack: at anonymous:1[]]
+saved artifacts/yt-veyra-1280x800.png (22817 bytes)

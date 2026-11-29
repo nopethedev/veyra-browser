@@ -223,6 +223,7 @@ pub struct ComputedStyle {
     pub bottom: Length,
     pub left: Length,
     pub z_index: i32,
+    pub z_index_auto: bool,
     pub opacity: f32,
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
@@ -329,6 +330,7 @@ impl ComputedStyle {
             bottom: Length::Auto,
             left: Length::Auto,
             z_index: 0,
+            z_index_auto: true,
             opacity: 1.0,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
@@ -641,7 +643,8 @@ impl ComputedStyle {
                 }
             }
             "z-index" => {
-                self.z_index = if v == "auto" {
+                self.z_index_auto = v == "auto";
+                self.z_index = if self.z_index_auto {
                     0
                 } else {
                     v.parse::<i32>().unwrap_or(0)
@@ -1210,7 +1213,10 @@ impl ComputedStyle {
             "right" => self.right = src.right,
             "bottom" => self.bottom = src.bottom,
             "left" => self.left = src.left,
-            "z-index" => self.z_index = src.z_index,
+            "z-index" => {
+                self.z_index = src.z_index;
+                self.z_index_auto = src.z_index_auto;
+            }
             "opacity" => self.opacity = src.opacity,
             "overflow" | "overflow-x" => self.overflow_x = src.overflow_x,
             "overflow-y" => self.overflow_y = src.overflow_y,

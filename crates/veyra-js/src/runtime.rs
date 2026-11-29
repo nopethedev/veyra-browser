@@ -46,12 +46,25 @@ enum Ref {
     Member(Value, String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Completion {
     Normal,
     Return,
-    Break,
-    Continue,
+    Break(Option<String>),
+    Continue(Option<String>),
+}
+
+impl Completion {
+    /// A `break`/`continue` targets this loop when it carries no label or the
+    /// label of the loop itself. Anything else must keep unwinding outward.
+    fn targets(&self, label: Option<&str>) -> bool {
+        match self {
+            Completion::Break(l) | Completion::Continue(l) => {
+                l.is_none() || l.as_deref() == label
+            }
+            _ => false,
+        }
+    }
 }
 
 pub struct Interp {
@@ -73,12 +86,14 @@ pub struct Interp {
     pub current_line: u32,
     pub step_limit: u64,
     pub step_log: bool,
+    /// Label of the loop statement currently being entered, set by a labeled
+    /// statement so `break`/`continue` can tell whether they target it.
+    loop_label: Option<String>,
     pub started: std::time::Instant,
     turn_started: std::time::Instant,
     turn_limit_ms: u64,
     pub regex_cache: HashMap<String, regress::Regex>,
     pub stack: Vec<String>,
-    user_stack: Vec<Rc<UserFunction>>,
     /// `new.target` for each active non-arrow function frame. Arrow frames
     /// inherit the value from their enclosing function.
     new_targets: Vec<Option<Value>>,
@@ -92,6 +107,17 @@ pub struct Interp {
     yield_stack: Vec<Vec<Value>>,
     /// The promise an async body suspended on at its last pending `await`.
     async_suspend: Option<Value>,
+    /// Frame captured when an async body suspends: the live environment and
+    /// the index of the statement containing the pending `await`. Resuming
+    /// from here avoids re-running statements before the await.
+    async_frame: Option<(EnvRef, usize)>,
+    /// Settled value (or rejection) delivered to the first `await` executed
+    /// after a continuation resume.
+    async_override: Option<Result<Value, Value>>,
+    /// How many `await`s suspended and how many times a suspended async body
+    /// was replayed. Exposed for `VEYRA_DEBUG_ASYNC` diagnostics.
+    pub async_suspends: u64,
+    pub async_resumes: u64,
     rng: u64,
     /// Dynamic `import()` requests for the host to resolve after a turn.
     pending_imports: Vec<(String, Value, Value)>,
@@ -170,6 +196,7 @@ impl Interp {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(50_000_000),
             step_log: std::env::var("VEYRA_STEP_LOG").is_ok(),
+            loop_label: None,
             started: std::time::Instant::now(),
             turn_started: std::time::Instant::now(),
             turn_limit_ms: std::env::var("VEYRA_JS_TIME_LIMIT_MS")
@@ -178,7 +205,6 @@ impl Interp {
                 .unwrap_or(5000),
             regex_cache: HashMap::new(),
             stack: Vec::new(),
-            user_stack: Vec::new(),
             new_targets: Vec::new(),
             pending_new_target: None,
             current_source: None,
@@ -187,6 +213,10 @@ impl Interp {
             symbol_registry: HashMap::new(),
             yield_stack: Vec::new(),
             async_suspend: None,
+            async_frame: None,
+            async_override: None,
+            async_suspends: 0,
+            async_resumes: 0,
             rng: 0x2545_f491_4f6c_dd1d,
             pending_imports: Vec::new(),
         };
@@ -215,6 +245,10 @@ impl Interp {
 
     pub fn eval_script(&mut self, src: &str) -> Result<Value, JsError> {
         self.begin_turn();
+        // The step budget guards one script, not the lifetime of the page; a
+        // long-lived document would otherwise run out of budget before any
+        // later script starts.
+        self.steps = 0;
         let parse_start = std::time::Instant::now();
         let stmts = crate::parser::parse_program(src).map_err(|e| {
             let mut err = JsError::syntax_error(e.message);
@@ -411,20 +445,72 @@ impl Interp {
         Ok(())
     }
 
+    /// Drives the timer queue until the awaited promise settles, so an async
+    /// function resumes at its `await` on the frame that suspended instead of
+    /// replaying its body (which would re-run every statement before it).
+    /// Bounded by virtual time and callback count; an await that depends on a
+    /// later top-level turn still suspends and is resumed by the event loop.
     fn pump_until_settled(&mut self, data: &Rc<RefCell<PromiseData>>) -> Result<(), JsError> {
-        for step in 0..8 {
-            self.run_microtasks()?;
-            if data.borrow().state != PromiseState::Pending {
-                return Ok(());
-            }
-            let next = self.now + (step as f64) + 1.0;
-            self.run_due_timers(next)?;
-            self.run_microtasks()?;
-            if data.borrow().state != PromiseState::Pending {
-                return Ok(());
-            }
+        // Driving the timer queue inside an await advances the virtual clock.
+        // Timers the page schedules afterwards must still be measured against
+        // real time, otherwise every inline settle pushes idle and animation
+        // work further into the future.
+        let wall = self.host.now_ms();
+        let result = self.pump_until_settled_inner(data);
+        self.now = wall;
+        result
+    }
+
+    fn pump_until_settled_inner(&mut self, data: &Rc<RefCell<PromiseData>>) -> Result<(), JsError> {
+        self.run_microtasks()?;
+        if data.borrow().state != PromiseState::Pending {
+            return Ok(());
         }
-        Ok(())
+        let base = self.now_ms();
+        if self.now <= 0.0 {
+            self.now = base;
+        }
+        let horizon = base + 5_000.0;
+        let mut fired = 0usize;
+        loop {
+            if data.borrow().state != PromiseState::Pending {
+                return Ok(());
+            }
+            let now = self.now.max(base);
+            // A timer callback that throws must not reject the awaiting
+            // function; report it and keep driving the queue.
+            let ran = match self.run_due_timers(now) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.host.log("error", &e.to_string());
+                    1
+                }
+            };
+            if let Err(e) = self.run_microtasks() {
+                if e.kind != "__Suspend" {
+                    self.host.log("error", &e.to_string());
+                }
+            }
+            if data.borrow().state != PromiseState::Pending {
+                return Ok(());
+            }
+            if ran > 0 {
+                fired += ran;
+                if fired > 2_000 {
+                    return Ok(());
+                }
+                continue;
+            }
+            let next = self
+                .timers
+                .iter()
+                .map(|t| t.due)
+                .fold(f64::INFINITY, f64::min);
+            if !next.is_finite() || next > horizon {
+                return Ok(());
+            }
+            self.now = next;
+        }
     }
 
     pub fn pending_tasks(&self) -> usize {
@@ -542,6 +628,10 @@ impl Interp {
             return Err(JsError::range_error("script exceeded its step limit"));
         }
         if self.depth > 500 {
+            if self.depth == 501 && std::env::var("VEYRA_DEBUG_DEPTH").is_ok() {
+                let tail: Vec<&str> = self.stack.iter().rev().take(14).map(|s| s.as_str()).collect();
+                eprintln!("[veyra] depth limit stack={:?} tail={:?}", self.stack.len(), tail);
+            }
             return Err(JsError::range_error("maximum call stack size exceeded"));
         }
         if let Func::User(u) = &func {
@@ -569,7 +659,6 @@ impl Interp {
                     None => format!("{name}@{}", u.node.line),
                 };
                 self.stack.push(where_.clone());
-                self.user_stack.push(u.clone());
                 let new_target = if u.node.is_arrow {
                     self.new_targets.last().cloned().flatten()
                 } else {
@@ -578,7 +667,6 @@ impl Interp {
                 self.new_targets.push(new_target);
                 let mut result = self.call_user(&u, this, args, f.clone());
                 self.new_targets.pop();
-                self.user_stack.pop();
                 self.stack.pop();
                 self.depth -= 1;
                 if let Err(e) = &mut result {
@@ -609,7 +697,7 @@ impl Interp {
             return self.run_user_body(f, this_arg, args, self_value);
         }
         let (promise, data) = self.new_promise();
-        self.resume_async(f.clone(), this_arg, args, self_value, data);
+        self.resume_async(f.clone(), this_arg, args, self_value, data, false, None, None);
         Ok(promise)
     }
 
@@ -620,19 +708,53 @@ impl Interp {
         args: Vec<Value>,
         self_value: Value,
         data: Rc<RefCell<PromiseData>>,
+        replay: bool,
+        resume: Option<(EnvRef, usize)>,
+        settled: Option<Result<Value, Value>>,
     ) {
+        if replay {
+            self.async_resumes += 1;
+            if std::env::var_os("VEYRA_DEBUG_ASYNC").is_some() {
+                let name = f.node.name.clone().unwrap_or_else(|| "<anonymous>".into());
+                let kind = if resume.is_some() { "resume" } else { "replay" };
+                eprintln!("[veyra] async {kind} #{} {name}@{} args={}", self.async_resumes, f.node.line, args.len());
+            }
+        }
         self.async_suspend = None;
-        match self.run_user_body(&f, this_arg.clone(), args.clone(), self_value.clone()) {
+        self.async_override = settled;
+        self.async_frame = None;
+        let result = match &resume {
+            Some((env, start)) if matches!(&f.node.body, FnBody::Block(_)) => {
+                self.resume_user_body(&f, env.clone(), *start)
+            }
+            _ => self.run_user_body(&f, this_arg.clone(), args.clone(), self_value.clone()),
+        };
+        match result {
             Ok(v) => {
                 self.async_suspend = None;
+                self.async_override = None;
                 self.resolve_promise(&data, v);
             }
             Err(e) => {
                 let awaited = self.async_suspend.take();
-                let Some(awaited) = awaited else {
-                    self.reject_promise(&data, e.value.unwrap_or(Value::Undefined));
+                                    let Some(awaited) = awaited else {
+                    // A thrown error rejects the async function's promise with
+                    // the error object itself, as in JavaScript. Runtime errors
+                    // carry no value until materialized, so build one here
+                    // instead of rejecting with `undefined`.
+                    let value = match &e.value {
+                        Some(v) => v.clone(),
+                        None if e.kind == "__Suspend" => Value::Undefined,
+                        None => self.error_value(&e),
+                    };
+                    self.reject_promise(&data, value);
                     return;
                 };
+                self.async_suspends += 1;
+                if std::env::var_os("VEYRA_DEBUG_ASYNC").is_some() {
+                    let name = f.node.name.clone().unwrap_or_else(|| "<anonymous>".into());
+                    eprintln!("[veyra] async suspend #{} {name}@{} args={}", self.async_suspends, f.node.line, args.len());
+                }
                 let Some(pd) = awaited.as_object().and_then(|o| match &o.borrow().kind {
                     ObjKind::Promise(p) => Some(p.clone()),
                     _ => None,
@@ -640,14 +762,17 @@ impl Interp {
                     self.reject_promise(&data, Value::Undefined);
                     return;
                 };
+                let frame = self.async_frame.take();
                 let cb = self.native("asyncResume", 0, {
                     let f = f.clone();
                     let this_arg = this_arg.clone();
                     let args = args.clone();
                     let self_value = self_value.clone();
                     let data = data.clone();
-                    move |it: &mut Interp, _this, _args| {
-                        it.resume_async(f.clone(), this_arg.clone(), args.clone(), self_value.clone(), data.clone());
+                    let frame = frame.clone();
+                    move |it: &mut Interp, _this, cb_args| {
+                        let value = cb_args.first().cloned().unwrap_or(Value::Undefined);
+                        it.resume_async(f.clone(), this_arg.clone(), args.clone(), self_value.clone(), data.clone(), true, frame.clone(), Some(Ok(value)));
                         Ok(Value::Undefined)
                     }
                 });
@@ -657,14 +782,57 @@ impl Interp {
                     let args = args.clone();
                     let self_value = self_value.clone();
                     let data = data.clone();
-                    move |it: &mut Interp, _this, _args| {
-                        it.resume_async(f.clone(), this_arg.clone(), args.clone(), self_value.clone(), data.clone());
+                    let frame = frame.clone();
+                    move |it: &mut Interp, _this, cb_args| {
+                        let value = cb_args.first().cloned().unwrap_or(Value::Undefined);
+                        it.resume_async(f.clone(), this_arg.clone(), args.clone(), self_value.clone(), data.clone(), true, frame.clone(), Some(Err(value)));
                         Ok(Value::Undefined)
                     }
                 });
                 self.promise_then(&pd, cb, reject_cb);
             }
         }
+    }
+
+    /// Continues a suspended async body at the statement that contained its
+    /// pending `await`, reusing the live environment so locals and closures
+    /// from before the await stay intact.
+    fn resume_user_body(
+        &mut self,
+        f: &Rc<UserFunction>,
+        env: EnvRef,
+        start: usize,
+    ) -> Result<Value, JsError> {
+        let FnBody::Block(body) = &f.node.body else {
+            return Ok(Value::Undefined);
+        };
+        let body = body.clone();
+        let mut returned = None;
+        for (i, stmt) in body.iter().enumerate() {
+            if i < start {
+                continue;
+            }
+            match self.exec_stmt(stmt, &env) {
+                Ok(Completion::Normal) => {}
+                Ok(Completion::Return) => {
+                    returned = Some(lookup(&env, "__return__").unwrap_or(Value::Undefined));
+                    break;
+                }
+                Ok(Completion::Break(_)) | Ok(Completion::Continue(_)) => {}
+                Err(e) => {
+                    if e.kind == "__Suspend" {
+                        self.async_frame = Some((env.clone(), i));
+                    }
+                    return Err(e);
+                }
+            }
+            if i == start {
+                // The resumed await has been satisfied; any later await in this
+                // frame must suspend normally again.
+                self.async_override = None;
+            }
+        }
+        Ok(returned.unwrap_or(Value::Undefined))
     }
 
     fn run_user_body(
@@ -753,14 +921,22 @@ impl Interp {
         if let FnBody::Block(body) = &f.node.body {
             let body = body.clone();
             self.hoist(&body, &env);
-            for stmt in &body {
-                match self.exec_stmt(stmt, &env)? {
-                    Completion::Normal => {}
-                    Completion::Return => {
+            for (i, stmt) in body.iter().enumerate() {
+                match self.exec_stmt(stmt, &env) {
+                    Ok(Completion::Normal) => {}
+                    Ok(Completion::Return) => {
                         returned = Some(lookup(&env, "__return__").unwrap_or(Value::Undefined));
                         break;
                     }
-                    Completion::Break | Completion::Continue => {}
+                    Ok(Completion::Break(_)) | Ok(Completion::Continue(_)) => {}
+                    Err(e) => {
+                        // Remember exactly where the body stopped so a resume
+                        // can continue at this statement instead of replaying.
+                        if e.kind == "__Suspend" {
+                            self.async_frame = Some((env.clone(), i));
+                        }
+                        return Err(e);
+                    }
                 }
             }
         } else if let FnBody::Expr(e) = &f.node.body {
@@ -855,12 +1031,6 @@ impl Interp {
     pub fn get_member(&mut self, base: Value, key: &str) -> Result<Value, JsError> {
         match &base {
             Value::Undefined | Value::Null => {
-                if std::env::var_os("VEYRA_TRACE_UNDEF").is_some() {
-                    let frame = self.user_stack.last().map(|u| {
-                        format!("name={:?} line={} source={:?} body={:?}", u.node.name, u.node.line, u.source, u.node.body)
-                    });
-                    eprintln!("UNDEF key={key} jsstack={:?} frame={}", self.stack, frame.unwrap_or_else(|| "<none>".into()));
-                }
                 Err(JsError::type_error(format!(
                     "cannot read properties of {} (reading '{key}')",
                     if base.is_null() { "null" } else { "undefined" }
@@ -1325,8 +1495,26 @@ impl Interp {
             let mut d = data.borrow_mut();
             std::mem::take(&mut d.reactions)
         };
+        let unhandled = state == PromiseState::Rejected && reactions.is_empty();
         for r in reactions {
             self.schedule_reaction(state, value.clone(), r);
+        }
+        if unhandled && std::env::var_os("VEYRA_DEBUG_REJECTIONS").is_some() {
+            // A rejection with no handlers is invisible to page code; browsers
+            // report it as an unhandled rejection. Only printed when requested
+            // so ordinary runs keep the console clean.
+            let mut text = self
+                .to_string(&value)
+                .unwrap_or_else(|_| "[unstringifiable rejection]".to_string());
+            if let Ok(stack) = self.get_member(value.clone(), "stack") {
+                if let Ok(stack) = self.to_string(&stack) {
+                    if !stack.is_empty() && stack != "undefined" && stack != "null" {
+                        text.push_str("\n");
+                        text.push_str(&stack);
+                    }
+                }
+            }
+            self.host.log("error", &format!("Uncaught (in promise) {text}"));
         }
     }
 
@@ -1691,6 +1879,7 @@ impl Interp {
                 }
             }
             Stmt::For { init, test, update, body } => {
+                let label = self.loop_label.take();
                 let loop_env = Env::new_block(env.clone());
                 let scoped = matches!(init.as_deref(), Some(Stmt::Var { kind: VarKind::Let | VarKind::Const, .. }));
                 let mut use_env = if scoped { loop_env.clone() } else { env.clone() };
@@ -1704,9 +1893,10 @@ impl Interp {
                         }
                     }
                     match self.exec_stmt(body, &use_env)? {
-                        Completion::Break => break,
-                        Completion::Return => return Ok(Completion::Return),
-                        _ => {}
+                        Completion::Normal => {}
+                        Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => break,
+                        Completion::Continue(l) if l.is_none() || l.as_deref() == label.as_deref() => {}
+                        other => return Ok(other),
                     }
                     if let Some(u) = update {
                         if scoped {
@@ -1723,6 +1913,7 @@ impl Interp {
                 Ok(Completion::Normal)
             }
             Stmt::ForIn { left, right, body, of } => {
+                let label = self.loop_label.take();
                 let subject = self.eval_expr(right, env)?;
                 let items: Vec<Value> = if *of {
                     self.iterate(&subject)?
@@ -1743,20 +1934,23 @@ impl Interp {
                         ForLeft::Pat(pat) => self.bind_pattern(pat, item, &iter_env, false)?,
                     }
                     match self.exec_stmt(body, &iter_env)? {
-                        Completion::Break => break,
-                        Completion::Return => return Ok(Completion::Return),
-                        _ => {}
+                        Completion::Normal => {}
+                        Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => break,
+                        Completion::Continue(l) if l.is_none() || l.as_deref() == label.as_deref() => {}
+                        other => return Ok(other),
                     }
                 }
                 Ok(Completion::Normal)
             }
             Stmt::While { test, body } => {
+                let label = self.loop_label.take();
                 let mut guard = 0u64;
                 while self.eval_expr(test, env)?.truthy() {
                     match self.exec_stmt(body, env)? {
-                        Completion::Break => break,
-                        Completion::Return => return Ok(Completion::Return),
-                        _ => {}
+                        Completion::Normal => {}
+                        Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => break,
+                        Completion::Continue(l) if l.is_none() || l.as_deref() == label.as_deref() => {}
+                        other => return Ok(other),
                     }
                     guard += 1;
                     if guard > 100_000_000 {
@@ -1766,11 +1960,13 @@ impl Interp {
                 Ok(Completion::Normal)
             }
             Stmt::DoWhile { body, test } => {
+                let label = self.loop_label.take();
                 loop {
                     match self.exec_stmt(body, env)? {
-                        Completion::Break => break,
-                        Completion::Return => return Ok(Completion::Return),
-                        _ => {}
+                        Completion::Normal => {}
+                        Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => break,
+                        Completion::Continue(l) if l.is_none() || l.as_deref() == label.as_deref() => {}
+                        other => return Ok(other),
                     }
                     if !self.eval_expr(test, env)?.truthy() {
                         break;
@@ -1831,7 +2027,7 @@ impl Interp {
                 };
                 if let Some(f) = finally {
                     if let Ok(c) = &completion {
-                        if *c == Completion::Normal {
+                        if c == &Completion::Normal {
                             if let Err(e) = self.exec_stmt(f, env) {
                                 completion = Err(e);
                             }
@@ -1845,6 +2041,7 @@ impl Interp {
                 completion
             }
             Stmt::Switch { disc, cases } => {
+                let label = self.loop_label.take();
                 let d = self.eval_expr(disc, env)?;
                 let mut start = None;
                 for (i, (test, _)) in cases.iter().enumerate() {
@@ -1864,24 +2061,44 @@ impl Interp {
                     for (_, stmts) in &cases[s..] {
                         for st in stmts {
                             match self.exec_stmt(st, &switch_env)? {
-                                Completion::Break => return Ok(Completion::Normal),
-                                Completion::Return => return Ok(Completion::Return),
-                                _ => {}
+                                Completion::Normal => {}
+                                Completion::Break(l)
+                                    if l.is_none() || l.as_deref() == label.as_deref() =>
+                                {
+                                    return Ok(Completion::Normal)
+                                }
+                                other => return Ok(other),
                             }
                         }
                     }
                 }
                 Ok(Completion::Normal)
             }
-            Stmt::Break(_) => Ok(Completion::Break),
-            Stmt::Continue(_) => Ok(Completion::Continue),
-            Stmt::Labeled { label, body } => match self.exec_stmt(body, env)? {
-                Completion::Break => Ok(Completion::Normal),
-                other => {
-                    let _ = label;
-                    Ok(other)
+            Stmt::Break(label) => Ok(Completion::Break(label.clone())),
+            Stmt::Continue(label) => Ok(Completion::Continue(label.clone())),
+            Stmt::Labeled { label, body } => {
+                let is_loop = matches!(
+                    body.as_ref(),
+                    Stmt::For { .. }
+                        | Stmt::ForIn { .. }
+                        | Stmt::While { .. }
+                        | Stmt::DoWhile { .. }
+                        | Stmt::Switch { .. }
+                );
+                if is_loop {
+                    let previous = self.loop_label.replace(label.clone());
+                    let result = self.exec_stmt(body, env);
+                    self.loop_label = previous;
+                    result
+                } else {
+                    match self.exec_stmt(body, env)? {
+                        Completion::Break(l) if l.as_deref() == Some(label.as_str()) => {
+                            Ok(Completion::Normal)
+                        }
+                        other => Ok(other),
+                    }
                 }
-            },
+            }
         }
     }
 
@@ -2279,7 +2496,24 @@ impl Interp {
                 Ok(promise)
             }
             Expr::Await(e) => {
+                // A continuation resume delivers the settled value to the await
+                // that suspended, so the awaited expression is not re-evaluated.
+                if let Some(settled) = self.async_override.take() {
+                    return match settled {
+                        Ok(value) => Ok(value),
+                        Err(value) => Err(JsError::throw(value)),
+                    };
+                }
                 let v = self.eval_expr(e, env)?;
+                let trace_await = |it: &Interp, value: &Value| {
+                    if std::env::var_os("VEYRA_DEBUG_AWAIT").is_some() && value.is_undefined() {
+                        eprintln!(
+                            "[veyra] await => undefined line={} stack={}",
+                            it.current_line,
+                            it.stack.join("<")
+                        );
+                    }
+                };
                 if let Some(obj) = v.as_object() {
                     let promise = match &obj.borrow().kind {
                         ObjKind::Promise(p) => Some(p.clone()),
@@ -2291,7 +2525,10 @@ impl Interp {
                             (d.state, d.value.clone())
                         };
                         return match state {
-                            PromiseState::Fulfilled => Ok(value),
+                            PromiseState::Fulfilled => {
+                                trace_await(self, &value);
+                                Ok(value)
+                            }
                             PromiseState::Rejected => Err(JsError::throw(value)),
                             PromiseState::Pending => {
                                 // The interpreter is synchronous. Drain the microtask
@@ -2320,7 +2557,7 @@ impl Interp {
                 if let Some(obj) = v.as_object() {
                     let then = self.get_from_object(&obj, "then", &v)?;
                     if then.is_callable() {
-                        let (_p, data) = self.new_promise();
+                        let (adapted, data) = self.new_promise();
                         let resolve = self.native("", 1, {
                             let data = data.clone();
                             move |it, _, args| {
@@ -2348,9 +2585,26 @@ impl Interp {
                             (d.state, d.value.clone())
                         };
                         return match state {
-                            PromiseState::Fulfilled => Ok(value),
+                            PromiseState::Fulfilled => {
+                                trace_await(self, &value);
+                                Ok(value)
+                            }
                             PromiseState::Rejected => Err(JsError::throw(value)),
-                            PromiseState::Pending => Ok(Value::Undefined),
+                            // A thenable that has not settled yet still suspends
+                            // the body. Returning `undefined` here would resume the
+                            // async function with a wrong value the moment it
+                            // awaited anything asynchronous (YouTube's task
+                            // wrappers are thenables, not native promises).
+                            PromiseState::Pending => {
+                                self.async_suspend = Some(adapted);
+                                Err(JsError {
+                                    kind: "__Suspend",
+                                    message: "await".into(),
+                                    value: None,
+                                    stack: Vec::new(),
+                                    line: 0,
+                                })
+                            }
                         };
                     }
                 }
@@ -3107,10 +3361,14 @@ impl Interp {
     }
 
     pub fn now_ms(&mut self) -> f64 {
-        if self.now > 0.0 {
+        // Wall time keeps moving during a long synchronous turn, exactly as it
+        // does in a browser. Time-budgeted loops (YouTube's scheduler drains
+        // work against Date.now()) would otherwise never see the budget expire.
+        let wall = self.host.now_ms();
+        if self.now > wall {
             self.now
         } else {
-            self.host.now_ms()
+            wall
         }
     }
 
@@ -3118,7 +3376,10 @@ impl Interp {
         let id = self.next_timer;
         self.next_timer += 1.0;
         let delay = if delay.is_finite() && delay > 0.0 { delay } else { 0.0 };
-        let now = self.now_ms();
+        // Deadlines are anchored to the real clock, not to the virtual time an
+        // inline await may have advanced to, so scheduled work stays reachable
+        // by the event loop.
+        let now = self.host.now_ms();
         self.timers.push(Timer {
             id,
             due: now + delay,
