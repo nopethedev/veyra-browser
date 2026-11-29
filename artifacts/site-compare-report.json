@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-29T20:04:31.509Z",
+  "generatedAt": "2026-11-29T20:59:51.670Z",
   "viewport": "1280x800",
   "sites": [
     {
@@ -348,7 +348,7 @@
               "x": 20,
               "y": 326,
               "width": 1240,
-              "height": 125
+              "height": 141
             },
             "styles": {
               "display": "block",
@@ -366,7 +366,7 @@
             "rect": {
               "x": 345,
               "y": 327,
-              "width": 473.69921875,
+              "width": 465.69921875,
               "height": 51
             },
             "styles": {
@@ -383,7 +383,23 @@
             "count": 0
           },
           "center": {
-            "count": 0
+            "count": 2,
+            "tag": "center",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            },
+            "styles": {
+              "display": "block",
+              "position": "static",
+              "color": "rgb(22, 23, 26)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "14px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
           },
           "div#search": {
             "count": 0
@@ -499,13 +515,6 @@
       },
       "diffs": [
         {
-          "selector": "form",
-          "kind": "rect.height",
-          "playwright": 140,
-          "veyra": 125,
-          "delta": 15
-        },
-        {
           "selector": "textarea",
           "kind": "rect.x",
           "playwright": 396,
@@ -516,20 +525,8 @@
           "selector": "textarea",
           "kind": "rect.width",
           "playwright": 447,
-          "veyra": 473.69921875,
-          "delta": 26.7
-        },
-        {
-          "selector": "center",
-          "kind": "count",
-          "playwright": 2,
-          "veyra": 0
-        },
-        {
-          "selector": "center",
-          "kind": "presence",
-          "playwright": true,
-          "veyra": false
+          "veyra": 465.69921875,
+          "delta": 18.7
         }
       ],
       "error": null,
@@ -679,17 +676,17 @@
             "count": 1,
             "tag": "textarea",
             "rect": {
-              "x": 288.6400146484375,
+              "x": 298.6400146484375,
               "y": 174,
               "width": 200,
               "height": 22
             },
             "styles": {
-              "display": "inline-block",
+              "display": "block",
               "position": "static",
               "color": "rgb(0, 0, 0)",
               "backgroundColor": "rgba(0, 0, 0, 0)",
-              "fontSize": "18px",
+              "fontSize": "16px",
               "zIndex": "auto",
               "overflow": "hidden"
             }
@@ -731,11 +728,11 @@
             "rect": {
               "x": 24,
               "y": 10,
-              "width": 18.55500030517578,
+              "width": 24,
               "height": 24
             },
             "styles": {
-              "display": "inline-block",
+              "display": "block",
               "position": "static",
               "color": "rgb(0, 0, 0)",
               "backgroundColor": "rgba(0, 0, 0, 0)",
@@ -797,13 +794,13 @@
             "count": 1,
             "tag": "nav",
             "rect": {
-              "x": 114.55500030517578,
+              "x": 120,
               "y": 10,
-              "width": 154.8004608154297,
-              "height": 66.921875
+              "width": 221.35546875,
+              "height": 67.96044921875
             },
             "styles": {
-              "display": "inline-block",
+              "display": "block",
               "position": "static",
               "color": "rgb(0, 0, 0)",
               "backgroundColor": "rgba(0, 0, 0, 0)",
@@ -859,7 +856,7 @@
             "count": 46,
             "tag": "a",
             "rect": {
-              "x": 114.55500030517578,
+              "x": 120,
               "y": 40.2109375,
               "width": 47.48681640625,
               "height": 39
@@ -902,24 +899,11 @@
           "kind": "style.display",
           "playwright": "inline-flex",
           "veyra": "grid"
-        },
-        {
-          "selector": "h1",
-          "kind": "rect.width",
-          "playwright": 24,
-          "veyra": 18.55500030517578,
-          "delta": 5.44
-        },
-        {
-          "selector": "h1",
-          "kind": "style.display",
-          "playwright": "block",
-          "veyra": "inline-block"
         }
       ],
       "error": null,
       "veyraErrors": [],
-      "veyraShot": 40144
+      "veyraShot": 38964
     },
     {
       "name": "github",
@@ -1064,7 +1048,7 @@
               "x": 0,
               "y": 0,
               "width": 1280,
-              "height": 15213.228515625
+              "height": 9112.015625
             },
             "styles": {
               "display": "block",
@@ -1081,7 +1065,7 @@
             "tag": "p",
             "rect": {
               "x": 340,
-              "y": 1040.6533203125,
+              "y": 415.2158203125,
               "width": 600,
               "height": 54
             },
@@ -1099,10 +1083,10 @@
             "count": 2,
             "tag": "form",
             "rect": {
-              "x": 430,
-              "y": 260.0533142089844,
-              "width": 420,
-              "height": 106
+              "x": 60,
+              "y": 407.2158203125,
+              "width": 534.018310546875,
+              "height": 84
             },
             "styles": {
               "display": "flex",
@@ -1133,7 +1117,7 @@
               "x": 0,
               "y": 0,
               "width": 1280,
-              "height": 24
+              "height": 68
             },
             "styles": {
               "display": "block",
@@ -1150,9 +1134,9 @@
             "tag": "main",
             "rect": {
               "x": 0,
-              "y": 24,
+              "y": 68,
               "width": 1280,
-              "height": 13411.984375
+              "height": 7956.5693359375
             },
             "styles": {
               "display": "block",
@@ -1168,17 +1152,17 @@
             "count": 1,
             "tag": "h1",
             "rect": {
-              "x": 388.7734375,
-              "y": 157.6533203125,
-              "width": 502.453125,
-              "height": 86.4000015258789
+              "x": 416,
+              "y": 195.6533203125,
+              "width": 448,
+              "height": 195.5625
             },
             "styles": {
               "display": "block",
               "position": "static",
               "color": "rgb(0, 0, 0)",
               "backgroundColor": "rgba(0, 0, 0, 0)",
-              "fontSize": "36px",
+              "fontSize": "56px",
               "zIndex": "auto",
               "overflow": "visible"
             }
@@ -1188,9 +1172,9 @@
             "tag": "footer",
             "rect": {
               "x": 0,
-              "y": 13435.984375,
+              "y": 8024.5693359375,
               "width": 1280,
-              "height": 1777.244140625
+              "height": 1087.4462890625
             },
             "styles": {
               "display": "block",
@@ -1207,9 +1191,9 @@
             "tag": "div",
             "rect": {
               "x": 0,
-              "y": 24,
+              "y": 68,
               "width": 1280,
-              "height": 13411.984375
+              "height": 7956.5693359375
             },
             "styles": {
               "display": "block",
@@ -1252,10 +1236,10 @@
             "count": 7,
             "tag": "nav",
             "rect": {
-              "x": 0,
-              "y": 80,
-              "width": 1280,
-              "height": 164
+              "x": 64,
+              "y": 16,
+              "width": 160,
+              "height": 68
             },
             "styles": {
               "display": "block",
@@ -1296,7 +1280,7 @@
             "tag": "h2",
             "rect": {
               "x": 0,
-              "y": 12,
+              "y": 0,
               "width": 1,
               "height": 1
             },
@@ -1336,96 +1320,69 @@
           "selector": "body",
           "kind": "rect.height",
           "playwright": 8502.296875,
-          "veyra": 15213.228515625,
-          "delta": 6710.93
-        },
-        {
-          "selector": "header",
-          "kind": "rect.height",
-          "playwright": 68,
-          "veyra": 24,
-          "delta": 44
-        },
-        {
-          "selector": "main",
-          "kind": "rect.y",
-          "playwright": 68,
-          "veyra": 24,
-          "delta": 44
+          "veyra": 9112.015625,
+          "delta": 609.72
         },
         {
           "selector": "main",
           "kind": "rect.height",
           "playwright": 7403.078125,
-          "veyra": 13411.984375,
-          "delta": 6008.91
+          "veyra": 7956.5693359375,
+          "delta": 553.49
         },
         {
           "selector": "h1",
           "kind": "rect.x",
           "playwright": 376,
-          "veyra": 388.7734375,
-          "delta": 12.77
+          "veyra": 416,
+          "delta": 40
         },
         {
           "selector": "h1",
           "kind": "rect.y",
           "playwright": 190,
-          "veyra": 157.6533203125,
-          "delta": 32.35
+          "veyra": 195.6533203125,
+          "delta": 5.65
         },
         {
           "selector": "h1",
           "kind": "rect.width",
           "playwright": 528,
-          "veyra": 502.453125,
-          "delta": 25.55
+          "veyra": 448,
+          "delta": 80
         },
         {
           "selector": "h1",
           "kind": "rect.height",
           "playwright": 123.1875,
-          "veyra": 86.4000015258789,
-          "delta": 36.79
-        },
-        {
-          "selector": "h1",
-          "kind": "style.fontSize",
-          "playwright": "56px",
-          "veyra": "36px"
+          "veyra": 195.5625,
+          "delta": 72.38
         },
         {
           "selector": "footer",
           "kind": "rect.y",
           "playwright": 7471.078125,
-          "veyra": 13435.984375,
-          "delta": 5964.91
+          "veyra": 8024.5693359375,
+          "delta": 553.49
         },
         {
           "selector": "footer",
           "kind": "rect.height",
           "playwright": 1031.21875,
-          "veyra": 1777.244140625,
-          "delta": 746.03
-        },
-        {
-          "selector": ".application-main",
-          "kind": "rect.y",
-          "playwright": 68,
-          "veyra": 24,
-          "delta": 44
+          "veyra": 1087.4462890625,
+          "delta": 56.23
         },
         {
           "selector": ".application-main",
           "kind": "rect.height",
           "playwright": 7403.078125,
-          "veyra": 13411.984375,
-          "delta": 6008.91
+          "veyra": 7956.5693359375,
+          "delta": 553.49
         }
       ],
       "error": null,
       "veyraErrors": [],
-      "veyraShot": 36685
+      "veyraShot": 53855
     },
     {
       "name": "hackernews",
@@ -1516,7 +1473,7 @@
               "x": 8,
               "y": 8,
               "width": 1264,
-              "height": 2436.38330078125
+              "height": 2452.38330078125
             },
             "styles": {
               "display": "block",
@@ -1536,7 +1493,7 @@
             "tag": "form",
             "rect": {
               "x": 8,
-              "y": 2419.999267578125,
+              "y": 2435.999267578125,
               "width": 1264,
               "height": 24.384033203125
             },
@@ -1558,7 +1515,7 @@
             "tag": "input",
             "rect": {
               "x": 582.4154052734375,
-              "y": 2419.999267578125,
+              "y": 2435.999267578125,
               "width": 170,
               "height": 21
             },
@@ -1579,7 +1536,7 @@
               "x": 8,
               "y": 8,
               "width": 1264,
-              "height": 2436.38330078125
+              "height": 2452.38330078125
             },
             "styles": {
               "display": "block",
@@ -1635,9 +1592,9 @@
             "count": 30,
             "tag": "span",
             "rect": {
-              "x": 299.2669677734375,
+              "x": 489.0123596191406,
               "y": 94,
-              "width": 681.466064453125,
+              "width": 301.9752502441406,
               "height": 16
             },
             "styles": {
@@ -1740,8 +1697,8 @@
           "selector": "body",
           "kind": "rect.height",
           "playwright": 784,
-          "veyra": 2436.38330078125,
-          "delta": 1652.38
+          "veyra": 2452.38330078125,
+          "delta": 1668.38
         },
         {
           "selector": "body",
@@ -1759,8 +1716,8 @@
           "selector": "center",
           "kind": "rect.height",
           "playwright": 104,
-          "veyra": 2436.38330078125,
-          "delta": 2332.38
+          "veyra": 2452.38330078125,
+          "delta": 2348.38
         },
         {
           "selector": "center",
@@ -1821,7 +1778,7 @@
       ],
       "error": null,
       "veyraErrors": [],
-      "veyraShot": 223146
+      "veyraShot": 218774
     },
     {
       "name": "wikipedia",
@@ -1857,7 +1814,7 @@
             "tag": "div",
             "rect": {
               "x": 44,
-              "y": 3877.59375,
+              "y": 3929.59375,
               "width": 1192,
               "height": 0
             },
@@ -1878,7 +1835,7 @@
               "x": 44,
               "y": 90.046875,
               "width": 1192,
-              "height": 3741.75
+              "height": 3793.75
             },
             "styles": {
               "display": "grid",
@@ -1980,7 +1937,7 @@
             "tag": "p",
             "rect": {
               "x": 53,
-              "y": 280.7873229980469,
+              "y": 292.7873229980469,
               "width": 428.65673828125,
               "height": 728
             },
@@ -2051,7 +2008,7 @@
               "x": 44,
               "y": 66.05000305175781,
               "width": 1192,
-              "height": 3423.200439453125
+              "height": 3495.200927734375
             },
             "styles": {
               "display": "grid",
@@ -2087,9 +2044,9 @@
             "tag": "footer",
             "rect": {
               "x": 44,
-              "y": 3585.050537109375,
+              "y": 3657.051025390625,
               "width": 1192,
-              "height": 70.60009765625
+              "height": 120.260986328125
             },
             "styles": {
               "display": "block",
@@ -2112,7 +2069,7 @@
             "tag": "table",
             "rect": {
               "x": 56,
-              "y": 2173.027099609375,
+              "y": 2237.027099609375,
               "width": 954,
               "height": 422
             },
@@ -2137,7 +2094,7 @@
             "tag": "div",
             "rect": {
               "x": 44,
-              "y": 3535.050537109375,
+              "y": 3607.051025390625,
               "width": 1192,
               "height": 0
             },
@@ -2158,7 +2115,7 @@
               "x": 44,
               "y": 66.05000305175781,
               "width": 1192,
-              "height": 3423.200439453125
+              "height": 3495.200927734375
             },
             "styles": {
               "display": "grid",
@@ -2275,7 +2232,7 @@
             "tag": "h2",
             "rect": {
               "x": 53,
-              "y": 235.10733032226562,
+              "y": 239.10733032226562,
               "width": 428.65673828125,
               "height": 36.079994201660156
             },
@@ -2290,7 +2247,7 @@
             }
           },
           "a": {
-            "count": 674,
+            "count": 675,
             "tag": "a",
             "rect": {
               "x": -1,
@@ -2314,9 +2271,9 @@
         {
           "selector": "#mw-navigation",
           "kind": "rect.y",
-          "playwright": 3877.59375,
-          "veyra": 3535.050537109375,
-          "delta": 342.54
+          "playwright": 3929.59375,
+          "veyra": 3607.051025390625,
+          "delta": 322.54
         },
         {
           "selector": "#content",
@@ -2328,9 +2285,9 @@
         {
           "selector": "#content",
           "kind": "rect.height",
-          "playwright": 3741.75,
-          "veyra": 3423.200439453125,
-          "delta": 318.55
+          "playwright": 3793.75,
+          "veyra": 3495.200927734375,
+          "delta": 298.55
         },
         {
           "selector": "#p-navigation",
@@ -2363,7 +2320,7 @@
       ],
       "error": null,
       "veyraErrors": [],
-      "veyraShot": 588876
+      "veyraShot": 582303
     },
     {
       "name": "mdn",
@@ -2798,7 +2755,7 @@
               "x": 0,
               "y": 0,
               "width": 1280,
-              "height": 2988.09375
+              "height": 2940.09375
             },
             "styles": {
               "display": "flex",
@@ -2817,7 +2774,7 @@
               "x": 8,
               "y": 56,
               "width": 1264,
-              "height": 2491.34375
+              "height": 2443.34375
             },
             "styles": {
               "display": "flex",
@@ -2836,7 +2793,7 @@
               "x": 172,
               "y": 56,
               "width": 1100,
-              "height": 2491.34375
+              "height": 2443.34375
             },
             "styles": {
               "display": "block",
@@ -3032,9 +2989,9 @@
         {
           "selector": "body",
           "kind": "rect.height",
-          "playwright": 2988.09375,
+          "playwright": 2940.09375,
           "veyra": 800,
-          "delta": 2188.09
+          "delta": 2140.09
         },
         {
           "selector": "body",
@@ -3285,13 +3242,13 @@
             "count": 2,
             "tag": "a",
             "rect": {
-              "x": 501.328125,
+              "x": 602,
               "y": 516,
-              "width": 108.53125,
+              "width": 30,
               "height": 40
             },
             "styles": {
-              "display": "inline-flex",
+              "display": "flex",
               "position": "static",
               "color": "rgb(255, 255, 255)",
               "backgroundColor": "rgb(0, 69, 172)",
@@ -3313,7 +3270,7 @@
       ],
       "error": null,
       "veyraErrors": [],
-      "veyraShot": 134535
+      "veyraShot": 131917
     },
     {
       "name": "youtube",
@@ -3442,7 +3399,7 @@
             "count": 1,
             "tag": "form",
             "rect": {
-              "x": 319,
+              "x": 339,
               "y": 50.76904296875,
               "width": 529,
               "height": 21
@@ -3609,7 +3566,7 @@
             "count": 18,
             "tag": "a",
             "rect": {
-              "x": 56,
+              "x": 56.000003814697266,
               "y": 32,
               "width": 300,
               "height": 58.5380859375

@@ -724,15 +724,50 @@ fn parse_media_conditions(cond: &str) -> Vec<MediaCondition> {
     vec![parse_media_condition(cond)]
 }
 
+/// Splits a media condition into tokens around comparison operators.
+/// CSS does not require spaces: `(width>=1012px)` is the same condition as
+/// `(width >= 1012px)`, and GitHub and MDN both write it without spaces. A
+/// plain `split_whitespace()` produced one token and the query silently
+/// matched nothing, so 1280px missed every desktop rule (`--brand-text-size-900`
+/// stayed at 2.25rem and the hero heading rendered 20px small).
+fn range_tokens(cond: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut chars = cond.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '<' | '>' => {
+                let t = cur.trim();
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                }
+                cur.clear();
+                if chars.peek() == Some(&'=') {
+                    chars.next();
+                    out.push(format!("{c}="));
+                } else {
+                    out.push(c.to_string());
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    let t = cur.trim();
+    if !t.is_empty() {
+        out.push(t.to_string());
+    }
+    out
+}
+
 fn parse_media_range(cond: &str) -> Option<Vec<MediaCondition>> {
-    let tokens: Vec<&str> = cond.split_whitespace().collect();
+    let tokens: Vec<String> = range_tokens(cond);
     if tokens.len() < 3 || !tokens.iter().any(|t| is_comparison(t)) {
         return None;
     }
     let mut out = Vec::new();
     let mut i = 0;
     while i + 2 < tokens.len() {
-        let (left, op, right) = (tokens[i], tokens[i + 1], tokens[i + 2]);
+        let (left, op, right) = (tokens[i].as_str(), tokens[i + 1].as_str(), tokens[i + 2].as_str());
         if !is_comparison(op) {
             return None;
         }

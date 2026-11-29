@@ -51,6 +51,7 @@ pub struct Token {
 pub struct LexError {
     pub message: String,
     pub line: u32,
+    pub offset: usize,
 }
 
 impl fmt::Display for LexError {
@@ -144,7 +145,7 @@ impl<'a> Lexer<'a> {
         Some((char::REPLACEMENT_CHARACTER, 1))
     }
     fn err<T>(&self, msg: impl Into<String>) -> Result<T, LexError> {
-        Err(LexError { message: msg.into(), line: self.line })
+        Err(LexError { message: msg.into(), line: self.line, offset: self.pos })
     }
 
     fn run(&mut self) -> Result<(), LexError> {
@@ -162,6 +163,26 @@ impl<'a> Lexer<'a> {
             }
             if c.is_ascii_whitespace() {
                 self.bump();
+                continue;
+            }
+            // Annex B HTML-like comments: `<!--` starts a line comment and a
+            // leading `-->` does too. Analytics snippets (Google Tag Manager's
+            // dataLayer bootstrap) still ship `<!--` inside inline scripts, and
+            // without this the whole script failed with "unexpected <".
+            if c == b'<' && self.peek_at(1) == b'!' && self.peek_at(2) == b'-' && self.peek_at(3) == b'-' {
+                while self.peek() != 0 && self.peek() != b'\n' {
+                    self.bump();
+                }
+                continue;
+            }
+            if c == b'-'
+                && self.peek_at(1) == b'-'
+                && self.peek_at(2) == b'>'
+                && (newline || self.tokens.is_empty())
+            {
+                while self.peek() != 0 && self.peek() != b'\n' {
+                    self.bump();
+                }
                 continue;
             }
             if c == b'/' && self.peek_at(1) == b'/' {
@@ -337,6 +358,7 @@ impl<'a> Lexer<'a> {
                     u32::from_str_radix(hex, 16).map_err(|_| LexError {
                         message: "invalid unicode escape".into(),
                         line: self.line,
+                        offset: self.pos,
                     })?
                 } else {
                     self.read_hex(4)?
@@ -371,7 +393,13 @@ impl<'a> Lexer<'a> {
             self.bump();
             self.bump();
             let digits_start = self.pos;
-            while self.peek().is_ascii_alphanumeric() || self.peek() == b'_' {
+            // `n` terminates a BigInt literal, it is not a digit; eating it here
+            // turned `0xFFFFFFFFFFFFFFFFn` into an invalid number.
+            while (self.peek().is_ascii_alphanumeric()
+                && self.peek() != b'n'
+                && self.peek() != b'N')
+                || self.peek() == b'_'
+            {
                 self.bump();
             }
             let digits: String = std::str::from_utf8(&self.src[digits_start..self.pos])
@@ -385,9 +413,17 @@ impl<'a> Lexer<'a> {
                     .map(Tok::BigInt)
                     .or_else(|_| self.err("invalid BigInt literal"));
             }
-            return i64::from_str_radix(&digits, radix)
-                .map(|v| Tok::Num(v as f64))
-                .or_else(|_| self.err("invalid numeric literal"));
+            // Radix numbers are doubles in JavaScript, so they round instead of
+            // overflowing: `i64::from_str_radix` rejected every 16-digit hex
+            // value a challenge or hash script contains.
+            let mut acc = 0.0f64;
+            for ch in digits.chars() {
+                match ch.to_digit(radix) {
+                    Some(d) => acc = acc * radix as f64 + d as f64,
+                    None => return self.err("invalid numeric literal"),
+                }
+            }
+            return Ok(Tok::Num(acc));
         }
         while self.peek().is_ascii_digit() || self.peek() == b'_' {
             self.bump();
@@ -549,29 +585,36 @@ impl<'a> Lexer<'a> {
                 continue;
             }
             if c == b'`' {
-                // Skip a nested template, including its expressions.
+                // A nested template must be parsed with the same machinery,
+                // not scanned by hand: its quasi text is arbitrary characters
+                // (CSS-in-JS writes `#outer {` there) and its own `${}` blocks
+                // contain code. Counting braces across the quasi text closed
+                // the outer expression early, so every styled-components chunk
+                // failed with "unterminated template expression".
+                self.read_template()?;
+                continue;
+            }
+            if c == b'/' {
+                // A regex literal can contain `//` (the escaped slash in
+                // `/^\//`), so try a regex before reading a comment.
+                if self.regex_can_start_here() && self.skip_regex_literal()? {
+                    continue;
+                }
+            }
+            if c == b'/' && self.peek_at(1) == b'/' {
+                while self.peek() != 0 && self.peek() != b'\n' {
+                    self.bump();
+                }
+                continue;
+            }
+            if c == b'/' && self.peek_at(1) == b'*' {
                 self.bump();
-                let mut nested = 0;
-                while self.peek() != 0 {
-                    let d = self.peek();
-                    if d == b'\\' {
-                        self.bump();
-                        self.bump();
-                        continue;
-                    }
-                    if d == b'`' && nested == 0 {
-                        self.bump();
-                        break;
-                    }
-                    if d == b'$' && self.peek_at(1) == b'{' {
-                        nested += 1;
-                        self.bump();
-                        self.bump();
-                        continue;
-                    }
-                    if d == b'}' && nested > 0 {
-                        nested -= 1;
-                    }
+                self.bump();
+                while self.peek() != 0 && !(self.peek() == b'*' && self.peek_at(1) == b'/') {
+                    self.bump();
+                }
+                if self.peek() != 0 {
+                    self.bump();
                     self.bump();
                 }
                 continue;
@@ -594,6 +637,64 @@ impl<'a> Lexer<'a> {
             self.bump();
         }
         self.err("unterminated template expression")
+    }
+
+    /// Previous non-whitespace byte before `pos`, if any.
+    fn prev_nonspace_byte(&self, pos: usize) -> Option<u8> {
+        let mut i = pos;
+        while i > 0 {
+            i -= 1;
+            let b = self.src[i];
+            if !b.is_ascii_whitespace() {
+                return Some(b);
+            }
+        }
+        None
+    }
+
+    /// Cheap heuristic used only while scanning a `${}` expression by hand: a
+    /// `/` after an operator or an opening bracket starts a regex, not division.
+    fn regex_can_start_here(&self) -> bool {
+        match self.prev_nonspace_byte(self.pos) {
+            None => true,
+            Some(b) => matches!(
+                b,
+                b'(' | b'=' | b',' | b':' | b'[' | b'!' | b'&' | b'|' | b'?' | b'{' | b';' | b'+'
+                    | b'-' | b'*' | b'%' | b'<' | b'>' | b'^' | b'~'
+            ),
+        }
+    }
+
+    /// Skips a regex literal, leaving `pos` where it was if there is none.
+    fn skip_regex_literal(&mut self) -> Result<bool, LexError> {
+        let start = self.pos;
+        self.bump();
+        let mut in_class = false;
+        while self.peek() != 0 {
+            let c = self.peek();
+            if c == b'\\' {
+                self.bump();
+                self.bump();
+                continue;
+            }
+            if c == b'\n' {
+                break;
+            }
+            if c == b'[' {
+                in_class = true;
+            } else if c == b']' {
+                in_class = false;
+            } else if c == b'/' && !in_class {
+                self.bump();
+                while self.peek().is_ascii_alphabetic() {
+                    self.bump();
+                }
+                return Ok(true);
+            }
+            self.bump();
+        }
+        self.pos = start;
+        Ok(false)
     }
 
     fn read_regex(&mut self) -> Result<Tok, LexError> {

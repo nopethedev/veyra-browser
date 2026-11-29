@@ -233,7 +233,10 @@ pub fn number_to_string(n: f64) -> String {
         return "0".into();
     }
     if n.fract() == 0.0 && n.abs() < 1e21 {
-        return format!("{}", n as i64);
+        // `as i64` saturates, so 0x8000000000000000 printed as
+        // 9223372036854775807. JavaScript prints every integer below 1e21 in
+        // full digits.
+        return format!("{n:.0}");
     }
     let mut s = format!("{n}");
     if let Some(pos) = s.find('e') {
@@ -251,13 +254,13 @@ pub fn string_to_number(s: &str) -> f64 {
         return 0.0;
     }
     if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        return i64::from_str_radix(hex, 16).map(|v| v as f64).unwrap_or(f64::NAN);
+        return u128::from_str_radix(hex, 16).map(|v| v as f64).unwrap_or(f64::NAN);
     }
     if let Some(bin) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
-        return i64::from_str_radix(bin, 2).map(|v| v as f64).unwrap_or(f64::NAN);
+        return u128::from_str_radix(bin, 2).map(|v| v as f64).unwrap_or(f64::NAN);
     }
     if let Some(oct) = t.strip_prefix("0o").or_else(|| t.strip_prefix("0O")) {
-        return i64::from_str_radix(oct, 8).map(|v| v as f64).unwrap_or(f64::NAN);
+        return u128::from_str_radix(oct, 8).map(|v| v as f64).unwrap_or(f64::NAN);
     }
     match t {
         "Infinity" | "+Infinity" => f64::INFINITY,

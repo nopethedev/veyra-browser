@@ -739,7 +739,12 @@ fn eval_length_function(
     let body = body.strip_suffix(')')?;
     let mut vals: Vec<f32> = Vec::new();
     for arg in split_commas(body) {
-        match parse_length(&arg, font_size, root_size, viewport)? {
+        // CSS allows bare math inside `min()`/`max()`/`clamp()`:
+        // `clamp(2.25rem, 1.5rem + 3.75vw, 3.5rem)` is valid and is how most
+        // fluid type is written (GitHub's hero heading).
+        let parsed = parse_length(&arg, font_size, root_size, viewport)
+            .or_else(|| parse_calc(&arg, font_size, root_size, viewport))?;
+        match parsed {
             Length::Px(v) => vals.push(v),
             _ => return None,
         }

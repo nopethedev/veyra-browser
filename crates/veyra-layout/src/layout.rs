@@ -962,6 +962,7 @@ impl<'a> Engine<'a> {
                             &mut strut,
                             &mut last_was_inline,
                             &mut deferred,
+                            &mut first_block,
                             depth,
                         );
                         let cb = self.containing_block();
@@ -992,6 +993,7 @@ impl<'a> Engine<'a> {
                         &mut strut,
                         &mut last_was_inline,
                         &mut deferred,
+                        &mut first_block,
                         depth,
                     );
                     let m = self.resolve_margins(&cs, content.w);
@@ -1145,6 +1147,7 @@ impl<'a> Engine<'a> {
         strut: &mut MarginStrut,
         last_was_inline: &mut bool,
         deferred: &mut Vec<usize>,
+        first_block: &mut bool,
         depth: u32,
     ) {
         if items.is_empty() {
@@ -1161,6 +1164,11 @@ impl<'a> Engine<'a> {
         *y = cursor;
         *strut = MarginStrut::zero();
         *last_was_inline = true;
+        // A line box has already been laid out, so the next block is no longer
+        // the first in-flow child: letting it escape its top margin put every
+        // block that follows bare inline content (an image, a text run) at the
+        // parent's top edge instead of below that line.
+        *first_block = false;
     }
 
     fn place_deferred(&mut self, children: &mut [LayoutBox], deferred: &mut Vec<usize>, at: f32) {

@@ -669,6 +669,8 @@ impl Parser {
             }
             if is_static && self.peek().is_punct("{") {
                 let line = self.line();
+                // parse_block_body assumes the opening brace is already eaten.
+                self.expect_punct("{")?;
                 let body = self.parse_block_body()?;
                 let value = Expr::Function(Rc::new(FnNode {
                     name: None,
