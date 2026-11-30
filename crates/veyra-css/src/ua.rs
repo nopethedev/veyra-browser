@@ -59,7 +59,7 @@ hr {
   height: 0px;
 }
 img { display: inline; }
-center { text-align: center; }
+center { text-align: -webkit-center; }
 table {
   display: table;
   border-collapse: separate;

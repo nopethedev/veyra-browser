@@ -1070,10 +1070,23 @@ impl<'a> Engine<'a> {
                         y + lead.value()
                     };
                     let dy = top - b.rect.y;
-                    if dy.abs() > 0.01 {
+                    // `<center>` resolves to `text-align: -webkit-center`, which
+                    // centres block-level children as well as inline content.
+                    // Auto margins were already resolved inside `layout_element`,
+                    // so only the space they left over is split here.
+                    let mut dx = 0.0;
+                    if style.text_align.resolve(style.direction == Direction::Rtl)
+                        == TextAlign::WebkitCenter
+                    {
+                        let free = content.w - b.margin.left - b.rect.w - b.margin.right;
+                        if free > 0.01 {
+                            dx = free / 2.0;
+                        }
+                    }
+                    if dx.abs() > 0.01 || dy.abs() > 0.01 {
                         let text_start = self.texts.len();
                         let image_start = self.images_out.len();
-                        self.translate_subtree(&mut b, 0.0, dy, text_start, image_start);
+                        self.translate_subtree(&mut b, dx, dy, text_start, image_start);
                     }
                     let self_collapsing = b.rect.h <= 0.5
                         && b.padding.vertical() <= 0.0
@@ -1520,7 +1533,7 @@ impl<'a> Engine<'a> {
             let align = parent_style.text_align.resolve(parent_style.direction == Direction::Rtl);
             let is_last = std::ptr::eq(line, lines.last().unwrap());
             let mut shift = match align {
-                TextAlign::Center => free / 2.0,
+                TextAlign::Center | TextAlign::WebkitCenter => free / 2.0,
                 TextAlign::Right => free,
                 _ => 0.0,
             };
@@ -3629,11 +3642,17 @@ impl<'a> Engine<'a> {
         if avail <= sum_min {
             col_w.clone_from(&min_w);
         } else if avail >= sum_max {
-            // Chromium's auto table layout shares surplus width equally, so
-            // two columns of equal content end up exactly the same size.
-            let extra = (avail - sum_max) / ncols as f32;
+            // Surplus width is shared in proportion to each column's preferred
+            // width (CSS 2.1 17.5.2.2), so a narrow rank column stays narrow
+            // instead of growing to a third of Hacker News' page.
+            let extra = avail - sum_max;
             for (i, w) in col_w.iter_mut().enumerate() {
-                *w = max_w[i] + extra;
+                let share = if sum_max > 0.0 {
+                    extra * max_w[i] / sum_max
+                } else {
+                    extra / ncols as f32
+                };
+                *w = max_w[i] + share;
             }
         } else {
             let need = sum_max - avail;

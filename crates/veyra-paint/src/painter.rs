@@ -1025,7 +1025,7 @@ pub fn clips_content(style: &veyra_css::ComputedStyle) -> bool {
 /// Convenience for text alignment, used by the shell when drawing selection.
 pub fn alignment_offset(align: TextAlign, line_width: f32, available: f32) -> f32 {
     match align {
-        TextAlign::Center => ((available - line_width) / 2.0).max(0.0),
+        TextAlign::Center | TextAlign::WebkitCenter => ((available - line_width) / 2.0).max(0.0),
         TextAlign::Right | TextAlign::End => (available - line_width).max(0.0),
         _ => 0.0,
     }

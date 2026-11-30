@@ -67,6 +67,8 @@ impl Completion {
     }
 }
 
+static LAST_SAMPLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub struct Interp {
     pub global: ObjRef,
     pub global_env: EnvRef,
@@ -249,6 +251,22 @@ impl Interp {
     }
 
     fn check_turn(&self) -> Result<(), JsError> {
+        if std::env::var_os("VEYRA_DEBUG_SAMPLE").is_some() {
+            let ms = self.started.elapsed().as_millis() as u64;
+            if self.turn_started.elapsed().as_millis() > 1500
+                && ms > LAST_SAMPLE.load(std::sync::atomic::Ordering::Relaxed) + 1000
+            {
+                LAST_SAMPLE.store(ms, std::sync::atomic::Ordering::Relaxed);
+                let frames: Vec<&str> =
+                    self.stack.iter().rev().take(6).map(|s| s.as_str()).collect();
+                eprintln!(
+                    "[sample] turn={ms}ms steps={} depth={} offset={} frames={frames:?}",
+                    self.steps,
+                    self.stack.len(),
+                    self.member_offset
+                );
+            }
+        }
         if self.turn_limit_ms > 0
             && self.turn_started.elapsed().as_millis() as u64 > self.turn_limit_ms
         {

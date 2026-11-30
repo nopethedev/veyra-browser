@@ -5,7 +5,7 @@ use std::time::Instant;
 use veyra_common::Url;
 use veyra_dom::Selector;
 
-use crate::values::MediaEnv;
+use crate::values::{strip_quotes, MediaEnv};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Origin {
@@ -111,10 +111,21 @@ pub struct ImportRule {
     pub media: Vec<MediaQuery>,
 }
 
+/// One `@font-face` rule. The engine fetches `urls` in order and registers the
+/// first one it can decode under `family`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontFaceRule {
+    pub family: String,
+    pub urls: Vec<String>,
+    pub weight: Option<u16>,
+    pub italic: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
     pub imports: Vec<ImportRule>,
+    pub font_faces: Vec<FontFaceRule>,
     pub origin: Origin,
     pub base_url: Url,
     pub errors: Vec<String>,
@@ -127,6 +138,7 @@ impl Stylesheet {
         Stylesheet {
             rules: Vec::new(),
             imports: Vec::new(),
+            font_faces: Vec::new(),
             origin,
             base_url: Url::parse("about:blank").unwrap(),
             errors: Vec::new(),
@@ -141,6 +153,7 @@ pub fn parse_stylesheet(text: &str, base_url: &Url, origin: Origin) -> Styleshee
     let mut sheet = Stylesheet {
         rules: Vec::new(),
         imports: Vec::new(),
+        font_faces: Vec::new(),
         origin,
         base_url: base_url.clone(),
         errors: Vec::new(),
@@ -521,9 +534,14 @@ impl<'a> Scanner<'a> {
                         inner.parse_rules(media, depth + 1, sheet);
                         self.order = inner.order;
                     }
-                    // @font-face, @keyframes, @page, @property, @container and
-                    // other at-rules are recorded as unsupported.
-                    "font-face" | "keyframes" | "-webkit-keyframes" | "page" | "property" | "container" | "counter-style" => {
+                    "font-face" => {
+                        if let Some(face) = parse_font_face(&block, &sheet.base_url) {
+                            sheet.font_faces.push(face);
+                        }
+                    }
+                    // @keyframes, @page, @property, @container and other
+                    // at-rules are recorded as unsupported.
+                    "keyframes" | "-webkit-keyframes" | "page" | "property" | "container" | "counter-style" => {
                         sheet.errors.push(format!("unsupported at-rule: @{}", name));
                     }
                     _ => {}
@@ -532,6 +550,110 @@ impl<'a> Scanner<'a> {
             }
             _ => return,
         }
+    }
+}
+
+/// Finds every `@font-face` rule in a stylesheet so the engine can fetch the
+/// fonts it needs. `base` must be the stylesheet's own URL: `src` values are
+/// relative to it, not to the document.
+pub fn parse_font_faces(text: &str, base: &Url) -> Vec<FontFaceRule> {
+    let mut out = Vec::new();
+    let lower = text.to_ascii_lowercase();
+    let mut pos = 0usize;
+    while let Some(found) = lower[pos..].find("@font-face") {
+        let after = pos + found + "@font-face".len();
+        let Some(open) = text[after..].find('{') else { break };
+        let start = after + open + 1;
+        let Some(end) = block_end(text, start) else { break };
+        if let Some(face) = parse_font_face(&text[start..end], base) {
+            out.push(face);
+        }
+        pos = end + 1;
+    }
+    out
+}
+
+/// Index of the `}` that closes the block whose body starts at `start`.
+fn block_end(text: &str, start: usize) -> Option<usize> {
+    let mut depth = 1i32;
+    let mut quote: Option<char> = None;
+    for (i, ch) in text[start..].char_indices() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                }
+            }
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(start + i);
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+    None
+}
+
+/// Reads a `@font-face` declaration block into a rule the engine can load.
+fn parse_font_face(block: &str, base: &Url) -> Option<FontFaceRule> {
+    let mut family = None;
+    let mut urls = Vec::new();
+    let mut weight = None;
+    let mut italic = false;
+    for decl in parse_declarations(block) {
+        match decl.name.as_str() {
+            "font-family" => {
+                let name = strip_quotes(&decl.value).trim().to_string();
+                if !name.is_empty() {
+                    family = Some(name);
+                }
+            }
+            "src" => urls = font_urls(&decl.value, base),
+            "font-weight" => weight = parse_font_weight(&decl.value),
+            "font-style" => {
+                let v = decl.value.to_ascii_lowercase();
+                italic = v.contains("italic") || v.contains("oblique");
+            }
+            _ => {}
+        }
+    }
+    let family = family?;
+    if urls.is_empty() {
+        return None;
+    }
+    Some(FontFaceRule { family, urls, weight, italic })
+}
+
+/// Every `url(...)` of a `src` list, in source order (`local()` entries are
+/// skipped, as they only name fonts already installed).
+fn font_urls(value: &str, base: &Url) -> Vec<String> {
+    let lower = value.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(found) = lower[pos..].find("url(") {
+        let start = pos + found;
+        let Some(close) = value[start..].find(')') else { break };
+        let end = start + close;
+        if let Some(url) = parse_url_value(&value[start..=end], base) {
+            out.push(url.to_string());
+        }
+        pos = end + 1;
+    }
+    out
+}
+
+fn parse_font_weight(value: &str) -> Option<u16> {
+    let first = value.split_whitespace().next()?;
+    match first.to_ascii_lowercase().as_str() {
+        "normal" => Some(400),
+        "bold" => Some(700),
+        other => other.parse::<u16>().ok().map(|w| w.clamp(1, 1000)),
     }
 }
 
@@ -1025,6 +1147,34 @@ mod tests {
         assert_eq!(sheet.rules.len(), 1);
         assert_eq!(sheet.rules[0].declarations[0].name, "color");
         assert_eq!(sheet.rules[0].declarations[0].value, "green");
+    }
+
+    #[test]
+    fn parses_font_faces() {
+        let css = r#"
+            @font-face {
+              font-family: "Mona Sans";
+              font-style: normal;
+              font-weight: 100 900;
+              src: local("Mona Sans"), url(../fonts/mona.woff2) format("woff2"),
+                   url(../fonts/mona.woff) format("woff");
+            }
+            body { font-family: "Mona Sans", sans-serif }
+        "#;
+        let sheet = parse_stylesheet(css, &base(), Origin::Author);
+        assert_eq!(sheet.font_faces.len(), 1);
+        let face = &sheet.font_faces[0];
+        assert_eq!(face.family, "Mona Sans");
+        assert_eq!(
+            face.urls,
+            vec!["https://example.com/fonts/mona.woff2", "https://example.com/fonts/mona.woff"]
+        );
+        assert_eq!(face.weight, Some(100));
+        assert!(!face.italic);
+        assert_eq!(sheet.rules.len(), 1);
+        let scanned = parse_font_faces(css, &base());
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].urls, face.urls);
     }
 
     #[test]

@@ -277,6 +277,9 @@ pub enum TextAlign {
     Left,
     Right,
     Center,
+    /// `-webkit-center`: centres inline content like `center` and also centres
+    /// block-level children. This is what the `<center>` element resolves to.
+    WebkitCenter,
     Justify,
     Start,
     End,
@@ -287,7 +290,8 @@ impl TextAlign {
         Some(match s {
             "left" | "-webkit-left" => TextAlign::Left,
             "right" | "-webkit-right" => TextAlign::Right,
-            "center" | "-webkit-center" => TextAlign::Center,
+            "center" => TextAlign::Center,
+            "-webkit-center" | "-moz-center" => TextAlign::WebkitCenter,
             "justify" => TextAlign::Justify,
             "start" => TextAlign::Start,
             "end" => TextAlign::End,

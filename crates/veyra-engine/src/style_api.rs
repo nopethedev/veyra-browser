@@ -310,6 +310,7 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             veyra_css::values::TextAlign::Left => "left",
             veyra_css::values::TextAlign::Right => "right",
             veyra_css::values::TextAlign::Center => "center",
+            veyra_css::values::TextAlign::WebkitCenter => "-webkit-center",
             veyra_css::values::TextAlign::Justify => "justify",
         }
         .into(),
@@ -326,6 +327,11 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             let v = if name == "width" { style.width } else { style.height };
             length_css(v)
         }
+        "min-width" => length_css(style.min_width),
+        "min-height" => length_css(style.min_height),
+        // `max-*` starts at `none`, not `auto`.
+        "max-width" => length_css_max(style.max_width),
+        "max-height" => length_css_max(style.max_height),
         "margin" => format!(
             "{} {} {} {}",
             length_css(style.margin.top), length_css(style.margin.right),
@@ -535,6 +541,13 @@ pub fn css_num(v: f32) -> String {
         format!("-{s}")
     } else {
         s
+    }
+}
+
+fn length_css_max(l: Length) -> String {
+    match l {
+        Length::Auto => "none".into(),
+        other => length_css(other),
     }
 }
 

@@ -4,7 +4,7 @@
 //! what the operating system provides.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use fontdue::{Font, FontSettings};
 use veyra_layout::{FontMetrics, FontSpec, TextMeasure};
@@ -25,9 +25,22 @@ pub struct Glyph {
     pub bitmap: Vec<u8>,
 }
 
+/// A font downloaded from a page's `@font-face` rule.
+pub struct WebFace {
+    pub family: String,
+    pub weight: u16,
+    pub italic: bool,
+    font: Font,
+}
+
 pub struct FontSystem {
     fonts: Vec<Font>,
-    cache: Mutex<HashMap<(u8, u32, u32), Arc<Glyph>>>,
+    /// Faces registered from `@font-face` rules, in load order.
+    web: RwLock<Vec<WebFace>>,
+    /// Resolved face per (family list, weight, italic), so layout does not
+    /// re-walk the family list for every measured word.
+    resolved: Mutex<HashMap<(String, u16, bool), usize>>,
+    cache: Mutex<HashMap<(u32, u32, u32), Arc<Glyph>>>,
 }
 
 impl FontSystem {
@@ -37,11 +50,55 @@ impl FontSystem {
         };
         FontSystem {
             fonts: vec![load(REGULAR), load(BOLD), load(OBLIQUE), load(SERIF), load(MONO)],
+            web: RwLock::new(Vec::new()),
+            resolved: Mutex::new(HashMap::new()),
             cache: Mutex::new(HashMap::new()),
         }
     }
 
-    pub fn font_index(&self, spec: &FontSpec) -> usize {
+    /// Registers a downloadable font. Accepts WOFF2, WOFF and raw TrueType or
+    /// OpenType, which is what `@font-face` sources look like on real sites.
+    /// Returns whether the bytes produced a usable face.
+    pub fn add_web_font(&self, family: &str, weight: u16, italic: bool, data: &[u8]) -> bool {
+        let sfnt = if data.starts_with(b"wOF2") {
+            match wuff::decompress_woff2(data) {
+                Ok(v) => v,
+                Err(_) => return false,
+            }
+        } else if data.starts_with(b"wOFF") {
+            match wuff::decompress_woff1(data) {
+                Ok(v) => v,
+                Err(_) => return false,
+            }
+        } else {
+            data.to_vec()
+        };
+        let Ok(font) = Font::from_bytes(sfnt, FontSettings::default()) else {
+            return false;
+        };
+        let family = normalize_family(family);
+        if family.is_empty() {
+            return false;
+        }
+        {
+            let mut web = self.web.write().unwrap();
+            match web.iter_mut().find(|f| {
+                f.family == family && f.weight == weight && f.italic == italic
+            }) {
+                Some(existing) => existing.font = font,
+                None => web.push(WebFace { family: family.clone(), weight, italic, font }),
+            }
+        }
+        self.resolved.lock().unwrap().clear();
+        true
+    }
+
+    /// Number of downloaded faces currently registered.
+    pub fn web_font_count(&self) -> usize {
+        self.web.read().unwrap().len()
+    }
+
+    fn base_index(&self, spec: &FontSpec) -> usize {
         let family = spec.family.to_ascii_lowercase();
         let mono = family.contains("mono") || family.contains("courier") || family.contains("consolas") || family.contains("menlo");
         if mono {
@@ -64,14 +121,83 @@ impl FontSystem {
         0
     }
 
+    /// First downloaded face that matches one of the requested families, best
+    /// weight/italic variant first. `ch` is checked so a subset (a Latin-only
+    /// WOFF2, or a symbol font) falls back to the embedded fonts for glyphs it
+    /// does not cover instead of painting a missing-glyph box.
+    fn web_face(&self, web: &[WebFace], spec: &FontSpec, ch: Option<char>) -> Option<usize> {
+        for family in spec.family.split(',') {
+            let family = normalize_family(family);
+            if family.is_empty() {
+                continue;
+            }
+            let mut best: Option<(usize, i32)> = None;
+            for (i, face) in web.iter().enumerate() {
+                if face.family != family {
+                    continue;
+                }
+                let mut score = (face.weight as i32 - spec.weight as i32).abs();
+                if face.italic != spec.italic {
+                    score += 1000;
+                }
+                if best.map(|(_, s)| score < s).unwrap_or(true) {
+                    best = Some((i, score));
+                }
+            }
+            if let Some((i, _)) = best {
+                if let Some(c) = ch {
+                    if web[i].font.lookup_glyph_index(c) == 0 {
+                        // The family matched but this face does not cover the
+                        // character; the embedded fallback handles it.
+                        return None;
+                    }
+                }
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    pub fn font_index(&self, spec: &FontSpec) -> usize {
+        let key = (spec.family.clone(), spec.weight, spec.italic);
+        if let Some(idx) = self.resolved.lock().unwrap().get(&key) {
+            return *idx;
+        }
+        let idx = {
+            let web = self.web.read().unwrap();
+            match self.web_face(&web, spec, None) {
+                Some(i) => self.fonts.len() + i,
+                None => self.base_index(spec),
+            }
+        };
+        self.resolved.lock().unwrap().insert(key, idx);
+        idx
+    }
+
+    /// The face that covers `ch`, as an index into the combined face list.
+    fn face_for(&self, web: &[WebFace], spec: &FontSpec, ch: char) -> usize {
+        if web.is_empty() {
+            return self.font_index(spec);
+        }
+        match self.web_face(web, spec, Some(ch)) {
+            Some(i) => self.fonts.len() + i,
+            None => self.base_index(spec),
+        }
+    }
+
     pub fn glyph(&self, spec: &FontSpec, ch: char) -> Arc<Glyph> {
-        let idx = self.font_index(spec) as u8;
         let size_q = ((spec.size.max(1.0)) * 2.0).round().clamp(2.0, 800.0) as u32;
+        let web = self.web.read().unwrap();
+        let idx = self.face_for(&web, spec, ch) as u32;
         let key = (idx, ch as u32, size_q);
         if let Some(g) = self.cache.lock().unwrap().get(&key) {
             return g.clone();
         }
-        let font = &self.fonts[idx as usize];
+        let font = if (idx as usize) < self.fonts.len() {
+            &self.fonts[idx as usize]
+        } else {
+            &web[idx as usize - self.fonts.len()].font
+        };
         let px = size_q as f32 / 2.0;
         let (metrics, bitmap) = font.rasterize(ch, px);
         let glyph = Arc::new(Glyph {
@@ -82,6 +208,7 @@ impl FontSystem {
             advance: metrics.advance_width,
             bitmap,
         });
+        drop(web);
         self.cache.lock().unwrap().insert(key, glyph.clone());
         glyph
     }
@@ -92,12 +219,26 @@ impl FontSystem {
 
     pub fn ascent_descent(&self, spec: &FontSpec) -> (f32, f32) {
         let idx = self.font_index(spec);
-        let lm = self.fonts[idx].horizontal_line_metrics(spec.size.max(1.0));
-        match lm {
+        let web = self.web.read().unwrap();
+        let font = if idx < self.fonts.len() {
+            &self.fonts[idx]
+        } else {
+            &web[idx - self.fonts.len()].font
+        };
+        match font.horizontal_line_metrics(spec.size.max(1.0)) {
             Some(m) => (m.ascent, -m.descent),
             None => (spec.size * 0.8, spec.size * 0.2),
         }
     }
+}
+
+fn normalize_family(family: &str) -> String {
+    family
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim()
+        .to_ascii_lowercase()
 }
 
 impl Default for FontSystem {
@@ -108,11 +249,26 @@ impl Default for FontSystem {
 
 impl TextMeasure for FontSystem {
     fn measure(&self, text: &str, spec: &FontSpec) -> f32 {
-        let idx = self.font_index(spec);
-        let font = &self.fonts[idx];
+        // Resolve the face once and only pay for per-character coverage when
+        // the page supplied its own font (a subset may lack some glyphs).
+        let primary = self.font_index(spec);
         let size = spec.size.max(0.1);
+        let web = self.web.read().unwrap();
+        let base = self.fonts.len();
+        let primary_font = if primary < base { Some(&self.fonts[primary]) } else { None };
         let mut width = 0.0;
         for ch in text.chars() {
+            let font = match primary_font {
+                Some(f) => f,
+                None => {
+                    let face = &web[primary - base];
+                    if face.font.lookup_glyph_index(ch) != 0 {
+                        &face.font
+                    } else {
+                        &self.fonts[self.base_index(spec)]
+                    }
+                }
+            };
             let m = font.metrics(ch, size);
             width += m.advance_width + spec.letter_spacing;
         }
@@ -121,7 +277,13 @@ impl TextMeasure for FontSystem {
 
     fn metrics(&self, spec: &FontSpec) -> FontMetrics {
         let idx = self.font_index(spec);
-        match self.fonts[idx].horizontal_line_metrics(spec.size.max(0.1)) {
+        let web = self.web.read().unwrap();
+        let font = if idx < self.fonts.len() {
+            &self.fonts[idx]
+        } else {
+            &web[idx - self.fonts.len()].font
+        };
+        match font.horizontal_line_metrics(spec.size.max(0.1)) {
             Some(m) => FontMetrics {
                 ascent: m.ascent,
                 descent: -m.descent,

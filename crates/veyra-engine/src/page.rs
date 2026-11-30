@@ -138,6 +138,10 @@ pub struct Page {
     pub load_ms: u64,
     pub started: Instant,
     css_seen: HashSet<String>,
+    /// Font files already requested, and how many faces finished loading, so a
+    /// rebuild never refetches an `@font-face` source.
+    font_seen: HashSet<String>,
+    fonts_loaded: usize,
     /// Number of `<link rel=stylesheet>` elements seen by the last collection
     /// pass. Pages that build their UI from JavaScript (GitHub's marketing
     /// header, CSS modules) add links after load; the count tells `pump` when
@@ -268,6 +272,8 @@ impl Page {
             load_ms: 0,
             started,
             css_seen: HashSet::new(),
+            font_seen: HashSet::new(),
+            fonts_loaded: 0,
             css_link_count: 0,
             script_texts: Vec::new(),
             scripts_enabled: opts.scripts,
@@ -350,13 +356,16 @@ impl Page {
         let trace = std::env::var_os("VEYRA_DEBUG_LOAD").is_some();
         let t0 = std::time::Instant::now();
         let mut sources = Vec::new();
+        let mut inline_styles: Vec<String> = Vec::new();
         let mut shadow_sources: Vec<(String, veyra_dom::NodeId)> = Vec::new();
         {
             let s = self.state.borrow();
             sources.extend(s.net_css.iter().cloned());
             for n in s.doc.elements_in_document_order() {
                 if s.doc.tag_name(n) == "style" {
-                    sources.push(s.doc.text_content(n));
+                    let css = s.doc.text_content(n);
+                    inline_styles.push(css.clone());
+                    sources.push(css);
                 }
             }
             // Styles inside a shadow tree stay scoped to that tree.
@@ -429,6 +438,12 @@ impl Page {
             s.dirty = false;
         }
         if trace { eprintln!("REBUILD styles ms={} sheets={}", t0.elapsed().as_millis(), sources.len()); }
+        // Fonts must be in place before layout measures text, so a page's own
+        // faces wrap lines the way Chrome does instead of falling back.
+        let doc_base = self.state.borrow().base.clone();
+        for css in &inline_styles {
+            self.load_font_faces(css, &doc_base);
+        }
         let t1 = std::time::Instant::now();
         let tree = {
             let s = self.state.borrow();
@@ -799,6 +814,54 @@ impl Page {
         }
     }
 
+    /// Downloads the fonts that `@font-face` rules in `css` point at. `base`
+    /// is the URL of the stylesheet that contains them (or the document for an
+    /// inline `<style>`), which is what relative `src` values resolve against.
+    fn load_font_faces(&mut self, css: &str, base: &Url) {
+        const MAX_FONTS: usize = 32;
+        if self.fonts_loaded >= MAX_FONTS {
+            return;
+        }
+        let faces = veyra_css::parser::parse_font_faces(css, base);
+        if std::env::var_os("VEYRA_DEBUG_FONTS").is_some() {
+            for f in &faces {
+                eprintln!("FONTFACE {} weight={:?} italic={} urls={:?}", f.family, f.weight, f.italic, f.urls);
+            }
+        }
+        for face in faces {
+            if self.fonts_loaded >= MAX_FONTS {
+                break;
+            }
+            for src in &face.urls {
+                let url = base.resolve(src);
+                if url.scheme != "http" && url.scheme != "https" {
+                    continue;
+                }
+                let key = url.to_string();
+                if !self.font_seen.insert(key.clone()) {
+                    continue;
+                }
+                let weight = face.weight.unwrap_or(400);
+                match self.client.fetch(Request::get(key.clone()).kind(ResourceType::Font)) {
+                    Ok(resp) if resp.status < 400 && !resp.body.is_empty() => {
+                        let ok = self.fonts.add_web_font(&face.family, weight, face.italic, &resp.body);
+                        if std::env::var_os("VEYRA_DEBUG_FONTS").is_some() {
+                            eprintln!("FONT {} {} bytes={} ok={ok}", face.family, key, resp.body.len());
+                        }
+                        if ok {
+                            self.fonts_loaded += 1;
+                            break;
+                        }
+                    }
+                    Ok(_) => {}
+                    // A font that fails to download is not a page error: the
+                    // embedded fallback stack still renders the text.
+                    Err(_) => {}
+                }
+            }
+        }
+    }
+
     fn fetch_css(&mut self, url: Url) {
         let key = url.to_string();
         if !self.css_seen.insert(key.clone()) {
@@ -808,6 +871,9 @@ impl Page {
             Ok(resp) => {
                 if resp.body.len() <= 5_000_000 {
                     let css = String::from_utf8_lossy(&resp.body).to_string();
+                    // Relative `src` URLs belong to this sheet, so its fonts
+                    // are resolved and fetched now, while its URL is known.
+                    self.load_font_faces(&css, &resp.url);
                     self.state.borrow_mut().net_css.push(css);
                     self.state.borrow_mut().mark_dirty();
                 }

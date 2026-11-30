@@ -8,6 +8,8 @@ pub mod ua;
 pub mod values;
 
 pub use cascade::{PseudoElement, StyleEngine, StyleStats};
-pub use parser::{parse_declarations, parse_stylesheet, Declaration, Origin, StyleRule, Stylesheet};
+pub use parser::{
+    parse_declarations, parse_stylesheet, Declaration, FontFaceRule, Origin, StyleRule, Stylesheet,
+};
 pub use style::{ComputedStyle, Cursor, StyleCtx};
 pub use values::*;
