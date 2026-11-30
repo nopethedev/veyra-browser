@@ -80,6 +80,10 @@ pub enum PseudoClass {
     Not(Vec<Selector>),
     Is(Vec<Selector>),
     Where(Vec<Selector>),
+    /// `:has(…)`: the element has a relative match among its children or
+    /// siblings. Modern sites use it for conditional layout (`card:has(img)`),
+    /// and treating it as a never-matching pseudo-class dropped those rules.
+    Has(Vec<HasEntry>),
     Link,
     Visited,
     Checked,
@@ -95,6 +99,21 @@ pub enum PseudoClass {
     Lang(String),
     PlaceholderShown,
     Any(Vec<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelativeCombinator {
+    Descendant,
+    Child,
+    NextSibling,
+    SubsequentSibling,
+}
+
+/// One relative selector of a `:has()` argument, with its leading combinator.
+#[derive(Debug, Clone)]
+pub struct HasEntry {
+    pub combinator: RelativeCombinator,
+    pub selector: Selector,
 }
 
 #[derive(Debug, Clone)]
@@ -507,6 +526,11 @@ impl<'a> SelectorParser<'a> {
                 spec = Specificity::default();
                 PseudoClass::Where(list)
             }
+            "has" => {
+                let entries = parse_relative_list(arg.as_deref()?)?;
+                spec = entries.iter().map(|e| e.selector.specificity).max().unwrap_or_default();
+                PseudoClass::Has(entries)
+            }
             "link" | "any-link" => PseudoClass::Link,
             "visited" => PseudoClass::Visited,
             "checked" => PseudoClass::Checked,
@@ -713,6 +737,87 @@ fn matches_simple(doc: &Document, node: NodeId, simple: &SimpleSelector, ctx: &M
     }
 }
 
+/// Parses a `:has()` argument: a comma-separated list of relative selectors,
+/// each optionally led by `>`, `+` or `~`.
+fn parse_relative_list(text: &str) -> Option<Vec<HasEntry>> {
+    let mut out = Vec::new();
+    for part in split_top_level_list(text) {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (combinator, rest) = if let Some(r) = part.strip_prefix('>') {
+            (RelativeCombinator::Child, r)
+        } else if let Some(r) = part.strip_prefix('+') {
+            (RelativeCombinator::NextSibling, r)
+        } else if let Some(r) = part.strip_prefix('~') {
+            (RelativeCombinator::SubsequentSibling, r)
+        } else {
+            (RelativeCombinator::Descendant, part)
+        };
+        out.push(HasEntry { combinator, selector: Selector::parse(rest.trim())? });
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// Splits on commas that are not inside parentheses, brackets or strings.
+fn split_top_level_list(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    let mut quote: Option<char> = None;
+    for (i, ch) in text.char_indices() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                }
+            }
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                ',' if depth == 0 => {
+                    out.push(&text[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            },
+        }
+    }
+    out.push(&text[start..]);
+    out
+}
+
+thread_local! {
+    /// `:has()` answers for the current style pass, keyed by the argument's
+    /// address and the element. Without it every ancestor of a large subtree
+    /// re-walks its descendants for the same selector.
+    static HAS_CACHE: std::cell::RefCell<std::collections::HashMap<(usize, NodeId), bool>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Drops cached `:has()` results. Call before a style pass: the DOM cannot
+/// change between the queries of one pass, but it can between passes.
+pub fn clear_has_cache() {
+    HAS_CACHE.with(|c| c.borrow_mut().clear());
+}
+
+fn has_descendant(doc: &Document, node: NodeId, sel: &Selector, ctx: &MatchContext) -> bool {
+    let mut stack: Vec<NodeId> = doc.children(node).to_vec();
+    while let Some(n) = stack.pop() {
+        if doc.node(n).map(|e| e.is_element()).unwrap_or(false) && matcher(doc, n, sel, ctx) {
+            return true;
+        }
+        stack.extend(doc.children(n).iter().copied());
+    }
+    false
+}
+
 fn matches_pseudo(doc: &Document, node: NodeId, pseudo: &PseudoClass, ctx: &MatchContext) -> bool {
     match pseudo {
         PseudoClass::FirstChild => doc.prev_element_sibling(node).is_none(),
@@ -746,6 +851,35 @@ fn matches_pseudo(doc: &Document, node: NodeId, pseudo: &PseudoClass, ctx: &Matc
             }),
         PseudoClass::Not(list) => !list.iter().any(|s| matcher(doc, node, s, ctx)),
         PseudoClass::Is(list) | PseudoClass::Where(list) => list.iter().any(|s| matcher(doc, node, s, ctx)),
+        PseudoClass::Has(entries) => {
+            let key = (pseudo as *const PseudoClass as usize, node);
+            if let Some(hit) = HAS_CACHE.with(|c| c.borrow().get(&key).copied()) {
+                return hit;
+            }
+            let matched = entries.iter().any(|entry| match entry.combinator {
+                RelativeCombinator::Descendant => has_descendant(doc, node, &entry.selector, ctx),
+                RelativeCombinator::Child => doc
+                    .element_children(node)
+                    .iter()
+                    .any(|c| matcher(doc, *c, &entry.selector, ctx)),
+                RelativeCombinator::NextSibling => doc
+                    .next_element_sibling(node)
+                    .map(|s| matcher(doc, s, &entry.selector, ctx))
+                    .unwrap_or(false),
+                RelativeCombinator::SubsequentSibling => {
+                    let mut cur = doc.next_element_sibling(node);
+                    while let Some(s) = cur {
+                        if matcher(doc, s, &entry.selector, ctx) {
+                            return true;
+                        }
+                        cur = doc.next_element_sibling(s);
+                    }
+                    false
+                }
+            });
+            HAS_CACHE.with(|c| c.borrow_mut().insert(key, matched));
+            matched
+        }
         PseudoClass::Link => {
             matches!(doc.tag_name(node), "a" | "area" | "link")
                 && doc.attr(node, "href").is_some()
@@ -830,6 +964,22 @@ mod tests {
                 Combinator::SubsequentSibling
             ]
         );
+    }
+
+    #[test]
+    fn parses_has_relative_selectors() {
+        let s = Selector::parse("article:has(> img, + .note)").unwrap();
+        match &s.compounds[0].simples[1] {
+            SimpleSelector::PseudoClass(p) => match &**p {
+                PseudoClass::Has(entries) => {
+                    assert_eq!(entries.len(), 2);
+                    assert_eq!(entries[0].combinator, RelativeCombinator::Child);
+                    assert_eq!(entries[1].combinator, RelativeCombinator::NextSibling);
+                }
+                other => panic!("expected :has, got {other:?}"),
+            },
+            other => panic!("expected a pseudo-class, got {other:?}"),
+        }
     }
 
     #[test]

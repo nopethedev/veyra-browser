@@ -142,6 +142,12 @@ pub struct Page {
     /// rebuild never refetches an `@font-face` source.
     font_seen: HashSet<String>,
     fonts_loaded: usize,
+    /// Milliseconds spent downloading fonts for this page.
+    fonts_ms: u128,
+    /// `@font-face` rules waiting for a style pass that shows which families
+    /// the page actually uses.
+    pending_fonts: Vec<(veyra_css::FontFaceRule, Url)>,
+    faces_seen: HashSet<String>,
     /// Number of `<link rel=stylesheet>` elements seen by the last collection
     /// pass. Pages that build their UI from JavaScript (GitHub's marketing
     /// header, CSS modules) add links after load; the count tells `pump` when
@@ -274,6 +280,9 @@ impl Page {
             css_seen: HashSet::new(),
             font_seen: HashSet::new(),
             fonts_loaded: 0,
+            fonts_ms: 0,
+            pending_fonts: Vec::new(),
+            faces_seen: HashSet::new(),
             css_link_count: 0,
             script_texts: Vec::new(),
             scripts_enabled: opts.scripts,
@@ -439,11 +448,36 @@ impl Page {
         }
         if trace { eprintln!("REBUILD styles ms={} sheets={}", t0.elapsed().as_millis(), sources.len()); }
         // Fonts must be in place before layout measures text, so a page's own
-        // faces wrap lines the way Chrome does instead of falling back.
+        // faces wrap lines the way Chrome does instead of falling back. The
+        // style pass has just run, so only families the page uses are fetched.
         let doc_base = self.state.borrow().base.clone();
         for css in &inline_styles {
-            self.load_font_faces(css, &doc_base);
+            self.queue_font_faces(css, &doc_base);
         }
+        let used_families: HashSet<String> = {
+            let s = self.state.borrow();
+            let mut used = HashSet::new();
+            for style in s
+                .styles
+                .styles
+                .values()
+                .chain(s.styles.pseudo.values())
+            {
+                for family in style.font_family.split(',') {
+                    let name = family
+                        .trim()
+                        .trim_matches('"')
+                        .trim_matches('\'')
+                        .trim()
+                        .to_ascii_lowercase();
+                    if !name.is_empty() {
+                        used.insert(name);
+                    }
+                }
+            }
+            used
+        };
+        self.load_pending_fonts(&used_families);
         let t1 = std::time::Instant::now();
         let tree = {
             let s = self.state.borrow();
@@ -814,24 +848,55 @@ impl Page {
         }
     }
 
-    /// Downloads the fonts that `@font-face` rules in `css` point at. `base`
-    /// is the URL of the stylesheet that contains them (or the document for an
-    /// inline `<style>`), which is what relative `src` values resolve against.
-    fn load_font_faces(&mut self, css: &str, base: &Url) {
-        const MAX_FONTS: usize = 32;
-        if self.fonts_loaded >= MAX_FONTS {
+    /// Records the `@font-face` rules of a stylesheet. `base` is the URL of the
+    /// sheet (or the document for an inline `<style>`), which is what relative
+    /// `src` values resolve against.
+    fn queue_font_faces(&mut self, css: &str, base: &Url) {
+        for face in veyra_css::parser::parse_font_faces(css, base) {
+            let key = format!("{}|{}", face.family, face.urls.join(","));
+            if self.faces_seen.insert(key) {
+                self.pending_fonts.push((face, base.clone()));
+            }
+        }
+    }
+
+    /// Downloads the queued fonts of families the page uses. Waiting for the
+    /// first style pass keeps a page that declares dozens of unicode-range
+    /// subsets (MDN ships ~30) from spending its whole load budget on fonts
+    /// it never draws.
+    fn load_pending_fonts(&mut self, used: &HashSet<String>) {
+        const MAX_FONTS: usize = 24;
+        const MAX_PER_FAMILY: usize = 3;
+        const BUDGET_MS: u128 = 4000;
+        if self.fonts_loaded >= MAX_FONTS || self.fonts_ms >= BUDGET_MS {
             return;
         }
-        let faces = veyra_css::parser::parse_font_faces(css, base);
-        if std::env::var_os("VEYRA_DEBUG_FONTS").is_some() {
-            for f in &faces {
-                eprintln!("FONTFACE {} weight={:?} italic={} urls={:?}", f.family, f.weight, f.italic, f.urls);
-            }
-        }
-        for face in faces {
-            if self.fonts_loaded >= MAX_FONTS {
+        let debug = std::env::var_os("VEYRA_DEBUG_FONTS").is_some();
+        let mut per_family: HashMap<String, usize> = HashMap::new();
+        let mut i = 0usize;
+        while i < self.pending_fonts.len() {
+            if self.fonts_loaded >= MAX_FONTS || self.fonts_ms >= BUDGET_MS {
                 break;
             }
+            let (face, base) = self.pending_fonts[i].clone();
+            let family = face
+                .family
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim()
+                .to_ascii_lowercase();
+            if !used.is_empty() && !used.contains(&family) {
+                i += 1;
+                continue;
+            }
+            let count = per_family.entry(family.clone()).or_insert(0);
+            if *count >= MAX_PER_FAMILY {
+                self.pending_fonts.remove(i);
+                continue;
+            }
+            let started = std::time::Instant::now();
+            let mut loaded = false;
             for src in &face.urls {
                 let url = base.resolve(src);
                 if url.scheme != "http" && url.scheme != "https" {
@@ -845,11 +910,12 @@ impl Page {
                 match self.client.fetch(Request::get(key.clone()).kind(ResourceType::Font)) {
                     Ok(resp) if resp.status < 400 && !resp.body.is_empty() => {
                         let ok = self.fonts.add_web_font(&face.family, weight, face.italic, &resp.body);
-                        if std::env::var_os("VEYRA_DEBUG_FONTS").is_some() {
+                        if debug {
                             eprintln!("FONT {} {} bytes={} ok={ok}", face.family, key, resp.body.len());
                         }
                         if ok {
                             self.fonts_loaded += 1;
+                            loaded = true;
                             break;
                         }
                     }
@@ -859,6 +925,11 @@ impl Page {
                     Err(_) => {}
                 }
             }
+            self.fonts_ms += started.elapsed().as_millis();
+            if loaded {
+                *per_family.entry(family).or_insert(0) += 1;
+            }
+            self.pending_fonts.remove(i);
         }
     }
 
@@ -871,9 +942,9 @@ impl Page {
             Ok(resp) => {
                 if resp.body.len() <= 5_000_000 {
                     let css = String::from_utf8_lossy(&resp.body).to_string();
-                    // Relative `src` URLs belong to this sheet, so its fonts
-                    // are resolved and fetched now, while its URL is known.
-                    self.load_font_faces(&css, &resp.url);
+                    // Relative `src` URLs belong to this sheet, so its font
+                    // rules are resolved now, while its URL is known.
+                    self.queue_font_faces(&css, &resp.url);
                     self.state.borrow_mut().net_css.push(css);
                     self.state.borrow_mut().mark_dirty();
                 }

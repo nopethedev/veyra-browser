@@ -242,6 +242,9 @@ impl StyleEngine {
 
     pub fn compute(&mut self, doc: &Document) {
         let started = Instant::now();
+        // A style pass is a stable snapshot of the DOM, so `:has()` answers
+        // can be reused within it and must not survive into the next one.
+        veyra_dom::selector::clear_has_cache();
         self.rule_index = self.build_rule_index();
         self.styles.clear();
         self.pseudo.clear();
@@ -825,6 +828,18 @@ mod tests {
         engine.add_stylesheet(css, &doc.base_url);
         engine.compute(&doc);
         (doc, engine)
+    }
+
+    #[test]
+    fn has_selector_matches_children() {
+        let (doc, engine) = styled(
+            "<div id=a><span class=child>hi</span></div><div id=b>hi</div>",
+            ".child { color: blue } div:has(> .child) { color: red }",
+        );
+        let a = doc.query_selector(doc.root, "#a").unwrap();
+        assert_eq!(engine.style(a).color, Color::rgb(255, 0, 0));
+        let b = doc.query_selector(doc.root, "#b").unwrap();
+        assert_ne!(engine.style(b).color, Color::rgb(255, 0, 0));
     }
 
     #[test]

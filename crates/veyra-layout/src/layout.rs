@@ -2087,7 +2087,7 @@ impl<'a> Engine<'a> {
             } else {
                 widest
             };
-            return inner + extra;
+            return self.clamp_intrinsic(style, inner + extra);
         }
         if is_form_control(tag) {
             let (w, _) = self.measure_atomic(node, style);
@@ -2135,7 +2135,24 @@ impl<'a> Engine<'a> {
         } else {
             max
         };
-        inner + extra
+        self.clamp_intrinsic(style, inner + extra)
+    }
+
+    /// Applies the box's own definite `min-width`/`max-width` to an intrinsic
+    /// width. Without this a sidebar with `min-width: 200px` collapsed to its
+    /// longest word inside a `min-content` grid track (Wikipedia's Vector 2022
+    /// main menu measured 81px instead of 196px).
+    fn clamp_intrinsic(&self, style: &ComputedStyle, width: f32) -> f32 {
+        let mut w = width;
+        if let Length::Px(min) = style.min_width {
+            w = w.max(min);
+        }
+        match style.max_width {
+            Length::Px(max) => w = w.min(max),
+            Length::Calc { px, pct } if pct == 0.0 => w = w.min(px),
+            _ => {}
+        }
+        w
     }
 
     /// Widest rendered replaced element inside `node` (0 when none).
@@ -2216,7 +2233,7 @@ impl<'a> Engine<'a> {
                 widest = widest.max(self.pseudo_outer_width(&ps, 0.0));
             }
         }
-        widest + extra
+        self.clamp_intrinsic(style, widest + extra)
     }
 
     // ---- flexbox ---------------------------------------------------------
