@@ -206,6 +206,25 @@ impl<'a> TreeBuilder<'a> {
         }
     }
 
+    /// Table-structure tags must only see rows and cells of the table that is
+    /// currently open. A nested `<table>` starts a new scope; without this,
+    /// `<tr>` inside it popped the *outer* row (and with it the enclosing
+    /// cells and tables), which tore tables apart on pages like Hacker News.
+    fn table_scope(&self) -> usize {
+        self.open
+            .iter()
+            .rposition(|n| self.doc.tag_name(*n) == "table")
+            .map(|i| i + 1)
+            .unwrap_or(0)
+    }
+
+    fn stack_has_scoped(&self, tag: &str) -> bool {
+        let start = self.table_scope();
+        self.open[start..]
+            .iter()
+            .any(|n| self.doc.tag_name(*n) == tag)
+    }
+
     fn pop_until(&mut self, tag: &str) {
         for i in (0..self.open.len()).rev() {
             if self.doc.tag_name(self.open[i]) == tag {
@@ -433,7 +452,7 @@ impl<'a> TreeBuilder<'a> {
             }
             "tr" => {
                 self.ensure_body();
-                if self.stack_has("tr") {
+                if self.stack_has_scoped("tr") {
                     self.pop_until("tr");
                 }
                 self.ensure_row_group();
@@ -443,7 +462,7 @@ impl<'a> TreeBuilder<'a> {
             }
             "td" | "th" => {
                 self.ensure_body();
-                if !self.stack_has("tr") {
+                if !self.stack_has_scoped("tr") {
                     self.ensure_row_group();
                     let tr = self.insert_element("tr", Vec::new());
                     self.open.push(tr);
@@ -669,7 +688,20 @@ impl<'a> TreeBuilder<'a> {
             }
             _ => {}
         }
-        if !self.stack_has(name) {
+        let table_tag = matches!(
+            name,
+            "table" | "caption" | "colgroup" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th"
+        );
+        let present = if name == "table" {
+            // The table element itself is just outside the scope that its own
+            // rows and cells live in.
+            self.stack_has(name)
+        } else if table_tag {
+            self.stack_has_scoped(name)
+        } else {
+            self.stack_has(name)
+        };
+        if !present {
             return;
         }
         // Pop back to (but not including) the html element.

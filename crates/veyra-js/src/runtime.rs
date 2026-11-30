@@ -3158,9 +3158,13 @@ impl Interp {
             let ctor = right
                 .as_object()
                 .ok_or_else(|| JsError::type_error("right-hand side of 'instanceof' is not callable"))?;
-            let proto = data_prop(ctor, "prototype")
-                .and_then(|v| v.as_object().cloned())
-                .ok_or_else(|| JsError::type_error("function has non-object prototype"))?;
+            // `OrdinaryHasInstance` requires an object `prototype`; a
+            // constructor without one makes the expression false rather than
+            // failing the whole script, so a missing prototype on a host
+            // constructor cannot take a page's feature detection down.
+            let Some(proto) = data_prop(ctor, "prototype").and_then(|v| v.as_object().cloned()) else {
+                return Ok(Value::Bool(false));
+            };
             let mut cur = left.as_object().and_then(|o| o.borrow().proto.clone());
             let mut depth = 0;
             while let Some(o) = cur {

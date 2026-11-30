@@ -1660,15 +1660,23 @@ pub fn install(it: &mut Interp) {
         math1!("sqrt", f64::sqrt);
         math1!("cbrt", f64::cbrt);
         math1!("exp", f64::exp);
-        math1!("ln", f64::ln);
+        math1!("expm1", f64::exp_m1);
+        math1!("log", f64::ln);
+        math1!("log1p", f64::ln_1p);
         math1!("log2", f64::log2);
         math1!("log10", f64::log10);
         math1!("sin", f64::sin);
         math1!("cos", f64::cos);
         math1!("tan", f64::tan);
+        math1!("sinh", f64::sinh);
+        math1!("cosh", f64::cosh);
+        math1!("tanh", f64::tanh);
         math1!("asin", f64::asin);
         math1!("acos", f64::acos);
         math1!("atan", f64::atan);
+        math1!("asinh", f64::asinh);
+        math1!("acosh", f64::acosh);
+        math1!("atanh", f64::atanh);
         math1!("sign", f64::signum);
         math1!("fround", |x: f64| x as f32 as f64);
         define(m, "pow", it.native("pow", 2, |it, _, args| {
