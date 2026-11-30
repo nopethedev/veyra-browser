@@ -72,6 +72,17 @@ fn adjacent_target(
     })
 }
 
+/// Debug hook: names the JS caller when a Symbol's string form is about to be
+/// put into the DOM as text. `VEYRA_DEBUG_THROWS` gates it.
+fn debug_symbol_text(it: &Interp, api: &str, text: &str) {
+    if text.starts_with("@@symbol:") && std::env::var_os("VEYRA_DEBUG_THROWS").is_some() {
+        eprintln!(
+            "[symtext] {api} {text:?} stack={:?}",
+            it.stack.iter().rev().take(6).collect::<Vec<_>>()
+        );
+    }
+}
+
 pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomState>>, node: NodeId) {
     // ShadyDOM stores its per-node logical-tree data at `node.__shady` and
     // assumes every DOM wrapper already has an object there when its
@@ -171,6 +182,61 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             Ok(())
         },
     );
+    // IDL properties that reflect a content attribute. Pages read these
+    // unconditionally and call string methods on the result (`meta.name`
+    // feeds `r.replace(...)` while the app bootstrap reads site metadata), so
+    // a missing property must not be `undefined`. Only spec reflections are
+    // listed here; `href`, `src` and `content` are handled above.
+    let tag = state.borrow().doc.tag_name(node).to_string();
+    let mut reflected: Vec<&'static str> = Vec::new();
+    match tag.as_str() {
+        "meta" => reflected.extend(["httpEquiv", "media", "scheme"]),
+        "link" => reflected.extend(["rel", "as", "media", "type", "hreflang"]),
+        "a" | "area" => reflected.extend(["target", "rel", "download"]),
+        "img" => reflected.extend(["alt", "srcset", "sizes", "loading", "decoding"]),
+        _ => {}
+    }
+    if matches!(
+        tag.as_str(),
+        "input"
+            | "button"
+            | "select"
+            | "textarea"
+            | "form"
+            | "object"
+            | "param"
+            | "map"
+            | "slot"
+            | "iframe"
+            | "a"
+            | "area"
+            | "img"
+            | "meta"
+    ) {
+        reflected.push("name");
+    }
+    for name in reflected {
+        if obj.borrow().props.contains_key(name) {
+            continue;
+        }
+        let attr = if name == "httpEquiv" { "http-equiv" } else { name };
+        getset(
+            it,
+            obj,
+            name,
+            state,
+            node,
+            move |_, st, n| {
+                Ok(Value::string(
+                    st.borrow().doc.attr(n, attr).unwrap_or("").to_string(),
+                ))
+            },
+            move |_, st, n, v| {
+                set_attribute(st, n, attr, &v.to_string_primitive());
+                Ok(())
+            },
+        );
+    }
     getset(
         it,
         obj,
@@ -195,6 +261,14 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         |_, st, n| Ok(Value::string(st.borrow().doc.inner_html(n))),
         |it, st, n, v| {
             let html = v.to_string_primitive();
+            if html.contains("@@symbol:") && std::env::var_os("VEYRA_DEBUG_THROWS").is_some() {
+                let start = html.find("@@symbol:").unwrap_or(0).saturating_sub(60);
+                eprintln!(
+                    "[symhtml] {:?} stack={:?}",
+                    &html[start..(start + 160).min(html.len())],
+                    it.stack.iter().rev().take(8).collect::<Vec<_>>()
+                );
+            }
             let (nodes, connected) = {
                 let mut s = st.borrow_mut();
                 for c in s.doc.children(n).to_vec() {
@@ -442,7 +516,14 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         // A template's content is a real DocumentFragment holding inert
         // children. Returning the template itself makes Polymer's template
         // parsing recurse forever and breaks importNode/stamping.
-        if st.borrow().doc.tag_name(n) != "template" {
+        let tag = st.borrow().doc.tag_name(n).to_string();
+        if tag != "template" {
+            // `HTMLMetaElement.content` reflects its content attribute; every
+            // other element has no `content` IDL property.
+            if tag == "meta" {
+                let text = st.borrow().doc.attr(n, "content").unwrap_or("").to_string();
+                return Ok(Value::string(text));
+            }
             return Ok(Value::Undefined);
         }
         let frag = {
@@ -1355,6 +1436,42 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     method(it, obj, "getAnimations", 0, state, node, |it, _, _, _| Ok(it.array_from(vec![])));
 
     let tag = state.borrow().doc.tag_name(node).to_string();
+    // `HTMLMediaElement` surface: pages drive autoplaying hero videos through
+    // it, and a missing `play()` aborts the whole script that calls it. Media
+    // decoding is not implemented, so playback is a no-op that reports the
+    // element as playing (the same shape Chromium exposes before metadata).
+    if tag == "video" || tag == "audio" {
+        for (name, value) in [
+            ("currentTime", Value::Number(0.0)),
+            ("duration", Value::Number(f64::NAN)),
+            ("paused", Value::Bool(true)),
+            ("ended", Value::Bool(false)),
+            ("seeking", Value::Bool(false)),
+            ("muted", Value::Bool(false)),
+            ("volume", Value::Number(1.0)),
+            ("playbackRate", Value::Number(1.0)),
+            ("defaultPlaybackRate", Value::Number(1.0)),
+            ("readyState", Value::Number(0.0)),
+            ("networkState", Value::Number(0.0)),
+            ("currentSrc", Value::string("")),
+            ("error", Value::Null),
+        ] {
+            define(obj, name, value);
+        }
+        for name in ["play", "pause", "load"] {
+            method(it, obj, name, 0, state, node, |it, _, _, _| {
+                let (p, d) = it.new_promise();
+                it.resolve_promise(&d, Value::Undefined);
+                Ok(p)
+            });
+        }
+        method(it, obj, "canPlayType", 1, state, node, |_, _, _, _| {
+            Ok(Value::string("maybe"))
+        });
+        method(it, obj, "addTextTrack", 1, state, node, |it, _, _, _| {
+            Ok(it.object())
+        });
+    }
     if tag == "canvas" {
         method(it, obj, "getContext", 1, state, node, |it, _, _, _| Ok(make_canvas_context(it)));
         method(it, obj, "toDataURL", 0, state, node, |_, _, _, _| {
@@ -1521,6 +1638,7 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
     });
     method(it, obj, "createComment", 1, state, root, |it, st, _, args| {
         let text = it.to_string(&arg(&args, 0))?;
+        debug_symbol_text(it, "createComment", &text);
         let id = st.borrow_mut().doc.alloc(NodeType::Comment(text));
         Ok(wrap(it, st, id))
     });
@@ -1543,6 +1661,7 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
     getter(it, obj, "hidden", state, root, |_, _, _| Ok(Value::Bool(false)));
     method(it, obj, "createTextNode", 1, state, root, |it, st, _, args| {
         let text = it.to_string(&arg(&args, 0))?;
+        debug_symbol_text(it, "createTextNode", &text);
         let id = st.borrow_mut().doc.alloc(NodeType::Text(text));
         Ok(wrap(it, st, id))
     });

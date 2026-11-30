@@ -161,6 +161,31 @@ pub fn dispatch_event_object(
             it.output.push(format!("event handler error: {e}"));
         }
     }
+    // Property handlers (`script.onload = …`, `img.onerror = …`) are part of
+    // the event path as well. Bundler chunk loading resolves its promise in a
+    // script's `onload`, so skipping these stalls every dynamic import and, in
+    // turn, hydration.
+    if !stopped.get() {
+        let key = format!("on{event_type}");
+        for node in walk_chain.clone() {
+            if stopped.get() {
+                break;
+            }
+            let target = wrap(it, state, node);
+            let handler = it
+                .get_member(target.clone(), &key)
+                .unwrap_or(Value::Undefined);
+            if handler.is_callable() {
+                if let Some(e) = event.as_object() {
+                    define(e, "currentTarget", target.clone());
+                }
+                let result = it.call_value(&handler, target, vec![event.clone()]);
+                if let Err(e) = result {
+                    it.output.push(format!("event handler error: {e}"));
+                }
+            }
+        }
+    }
     if let Some(e) = event.as_object() {
         define(e, "defaultPrevented", Value::Bool(prevented.get()));
     }

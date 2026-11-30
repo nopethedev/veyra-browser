@@ -122,6 +122,15 @@ pub struct Interp {
     /// Dynamic `import()` requests for the host to resolve after a turn.
     pending_imports: Vec<(String, String, Value, Value)>,
     throw_traces: usize,
+    /// Byte offset (within `current_source`) of the member access currently
+    /// being evaluated, so runtime errors can name their call site.
+    member_offset: u32,
+    /// Ring buffer of the most recent member accesses (offset, key), kept for
+    /// diagnosing a failure that happens inside a native caller.
+    member_log: std::collections::VecDeque<(u32, String)>,
+    /// Under `VEYRA_DEBUG_THROWS`, script texts keyed by source name, so a
+    /// failed member access can print the code around its offset.
+    debug_sources: std::collections::HashMap<String, String>,
 }
 
 impl Interp {
@@ -221,6 +230,9 @@ impl Interp {
             rng: 0x2545_f491_4f6c_dd1d,
             pending_imports: Vec::new(),
             throw_traces: 0,
+            member_offset: 0,
+            member_log: std::collections::VecDeque::new(),
+            debug_sources: std::collections::HashMap::new(),
         };
         builtins::install(&mut interp);
         interp
@@ -355,12 +367,13 @@ impl Interp {
                 Binding { value: value.clone(), mutable: false },
             );
         }
-        self.hoist(&module.body, &env);
-        self.flush_module_exports(module, &env, namespace);
         // Functions and classes created by module code record their module URL
         // as their source, so a thrown error's stack names the file it came
-        // from instead of an empty `[]`.
+        // from instead of an empty `[]`. Hoisting creates function objects, so
+        // the source must be in place before it runs.
         let prev_source = std::mem::replace(&mut self.current_source, Some(url.to_string()));
+        self.hoist(&module.body, &env);
+        self.flush_module_exports(module, &env, namespace);
         let mut failure = None;
         for stmt in &module.body {
             match self.exec_stmt(stmt, &env) {
@@ -742,12 +755,15 @@ impl Interp {
                             if self.throw_traces < limit {
                                 self.throw_traces += 1;
                                 eprintln!(
-                                    "[throw] #{} {}: {} at {name}:{}[{}]",
+                                    "[throw] #{} {}: {} at {name}:{}[{}] member_offset={} source={} frames={:?}",
                                     self.throw_traces,
                                     e.kind,
                                     e.message,
                                     u.node.line,
-                                    u.source.clone().unwrap_or_default()
+                                    u.source.clone().unwrap_or_default(),
+                                    self.member_offset,
+                                    self.current_source.clone().unwrap_or_default(),
+                                    self.stack.iter().rev().take(5).collect::<Vec<_>>()
                                 );
                             }
                         }
@@ -995,7 +1011,13 @@ impl Interp {
                         Some(e) => self.eval_expr(e, &env)?,
                         None => Value::Undefined,
                     };
-                    define(obj, name, value);
+                    // Private fields are engine-internal storage: they must not
+                    // show up in `Object.keys`, `for…in` or JSON output.
+                    if name.starts_with('#') {
+                        define_with(obj, name, value, true, false, false);
+                    } else {
+                        define(obj, name, value);
+                    }
                 }
             }
         }
@@ -1114,12 +1136,89 @@ impl Interp {
     // Property access
     // ------------------------------------------------------------------
 
+    /// Records a script's text so debug trace output can quote the failing
+    /// line. Does nothing unless `VEYRA_DEBUG_THROWS` is set.
+    pub fn note_source(&mut self, name: &str, text: &str) {
+        if std::env::var_os("VEYRA_DEBUG_THROWS").is_some() {
+            self.debug_sources.insert(name.to_string(), text.to_string());
+        }
+    }
+
+    fn debug_snippet(&self, offset: u32) -> String {
+        let Some(name) = self.current_source.as_ref() else {
+            return String::new();
+        };
+        let Some(text) = self.debug_sources.get(name) else {
+            return String::new();
+        };
+        let o = (offset as usize).min(text.len());
+        let mut start = o.saturating_sub(90);
+        let mut end = (o + 60).min(text.len());
+        while start < text.len() && !text.is_char_boundary(start) {
+            start += 1;
+        }
+        while end < text.len() && !text.is_char_boundary(end) {
+            end += 1;
+        }
+        format!("\n    {}", &text[start..end].replace('\n', " "))
+    }
+
+    /// Debug aid: prints every recorded script that has `key` at the current
+    /// member offset, which locates a failing call when the stack's own source
+    /// name is wrong or missing.
+    fn debug_locate(&self, key: &str) {
+        if std::env::var_os("VEYRA_DEBUG_THROWS").is_none() {
+            return;
+        }
+        let o = self.member_offset as usize;
+        for (name, text) in &self.debug_sources {
+            if text.get(o..).map_or(false, |t| t.starts_with(key)) {
+                let start = o.saturating_sub(140);
+                eprintln!("[locate] {name} @{o}: {}", &text[start..(o + key.len() + 30).min(text.len())]);
+            }
+        }
+    }
+
     pub fn get_member(&mut self, base: Value, key: &str) -> Result<Value, JsError> {
+        if std::env::var_os("VEYRA_DEBUG_THROWS").is_some() {
+            if self.member_log.len() >= 8 {
+                self.member_log.pop_front();
+            }
+            self.member_log.push_back((self.member_offset, key.to_string()));
+        }
         match &base {
             Value::Undefined | Value::Null => {
+                if std::env::var_os("VEYRA_DEBUG_THROWS").is_some() {
+                    let recent: Vec<String> = self
+                        .member_log
+                        .iter()
+                        .map(|(o, k)| format!("{k}@{o}"))
+                        .collect();
+                    if key == "replace" {
+                        for (name, text) in &self.debug_sources {
+                            if text.get(self.member_offset as usize..).map_or(false, |t| t.starts_with("replace")) {
+                                let o = self.member_offset as usize;
+                                let st = o.saturating_sub(120);
+                                eprintln!("[match] {name} @{o}: {}", &text[st..(o + 40).min(text.len())]);
+                            }
+                        }
+                    }
+                    eprintln!(
+                        "[nullish] key={key} offset={} recent={:?} frames={:?}{}",
+                        self.member_offset,
+                        recent,
+                        self.stack.iter().rev().take(6).collect::<Vec<_>>(),
+                        self.debug_snippet(self.member_offset)
+                    );
+                }
                 Err(JsError::type_error(format!(
-                    "cannot read properties of {} (reading '{key}')",
-                    if base.is_null() { "null" } else { "undefined" }
+                    "cannot read properties of {} (reading '{key}'){}",
+                    if base.is_null() { "null" } else { "undefined" },
+                    if self.member_offset > 0 {
+                        format!(" at offset {}", self.member_offset)
+                    } else {
+                        String::new()
+                    }
                 )))
             }
             Value::Object(o) => self.get_from_object(o, key, &base),
@@ -1635,10 +1734,10 @@ impl Interp {
         for r in reactions {
             self.schedule_reaction(state, value.clone(), r);
         }
-        if unhandled && std::env::var_os("VEYRA_DEBUG_REJECTIONS").is_some() {
-            // A rejection with no handlers is invisible to page code; browsers
-            // report it as an unhandled rejection. Only printed when requested
-            // so ordinary runs keep the console clean.
+        if unhandled {
+            // A rejection with no handlers is invisible to page code, so an
+            // async chain can silently stop halfway. Browsers report it as an
+            // unhandled rejection; do the same instead of swallowing it.
             let mut text = self
                 .to_string(&value)
                 .unwrap_or_else(|_| "[unstringifiable rejection]".to_string());
@@ -2528,7 +2627,7 @@ impl Interp {
                 self.ref_set(&r, new.clone())?;
                 Ok(new)
             }
-            Expr::Member { object, property, computed, optional } => {
+            Expr::Member { object, property, computed, optional, offset } => {
                 let base = self.eval_expr(object, env)?;
                 if *optional && base.is_nullish() {
                     return Ok(Value::Undefined);
@@ -2555,6 +2654,7 @@ impl Interp {
                         return self.get_from_object(&obj, &key, &receiver);
                     }
                 }
+                self.member_offset = *offset;
                 self.get_member(base, &key)
             }
             Expr::Chain { base, ops } => {
@@ -2566,7 +2666,7 @@ impl Interp {
                 };
                 for op in ops {
                     match op {
-                        ChainOp::Member { property, computed, optional } => {
+                        ChainOp::Member { property, computed, optional, offset } => {
                             if *optional && current.is_nullish() {
                                 return Ok(Value::Undefined);
                             }
@@ -2586,6 +2686,7 @@ impl Interp {
                                 }
                             };
                             this = current.clone();
+                            self.member_offset = *offset;
                             current = self.get_member(current, &key)?;
                         }
                         ChainOp::Call { args, optional } => {
@@ -2608,6 +2709,11 @@ impl Interp {
                 }
                 let values = self.eval_args(args, env)?;
                 if !f.is_callable() {
+                    if let Expr::Member { property, .. } = callee.as_ref() {
+                        if let Expr::String(name) = property.as_ref() {
+                            self.debug_locate(name);
+                        }
+                    }
                     return Err(JsError::type_error(format!(
                         "value is not a function: {}",
                         callee_label(callee)
@@ -2885,7 +2991,7 @@ impl Interp {
 
     fn eval_callee(&mut self, callee: &Expr, env: &EnvRef) -> Result<(Value, Value), JsError> {
         match callee {
-            Expr::Member { object, property, computed, optional } => {
+            Expr::Member { object, property, computed, optional, offset } => {
                 let base = self.eval_expr(object, env)?;
                 if *optional && base.is_nullish() {
                     return Ok((Value::Undefined, Value::Undefined));
@@ -2900,6 +3006,7 @@ impl Interp {
                         _ => String::new(),
                     }
                 };
+                self.member_offset = *offset;
                 let f = self.get_member(base.clone(), &key)?;
                 let this = if matches!(object.as_ref(), Expr::Super) {
                     env_this(env)
@@ -2937,6 +3044,9 @@ impl Interp {
                     }
                 }
                 let v = self.eval_expr(inner, env)?;
+                if v.is_symbol() {
+                    return Ok(Value::string("symbol"));
+                }
                 Ok(Value::string(v.type_of()))
             }
             UnOp::Delete => match inner {
@@ -3195,7 +3305,7 @@ impl Interp {
     fn eval_ref(&mut self, expr: &Expr, env: &EnvRef) -> Result<Ref, JsError> {
         match expr {
             Expr::Ident(name) => Ok(Ref::Env(env.clone(), name.clone())),
-            Expr::Member { object, property, computed, .. } => {
+            Expr::Member { object, property, computed, offset, .. } => {
                 let base = self.eval_expr(object, env)?;
                 let key = if *computed {
                     let k = self.eval_expr(property, env)?;
@@ -3207,6 +3317,7 @@ impl Interp {
                         _ => String::new(),
                     }
                 };
+                self.member_offset = *offset;
                 Ok(Ref::Member(base, key))
             }
             _ => {

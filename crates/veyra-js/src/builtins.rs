@@ -2658,6 +2658,31 @@ pub fn install(it: &mut Interp) {
             }
             Ok(result)
         }));
+        // ES2024 `Promise.withResolvers`: the standard way to hand a
+        // promise's resolve/reject pair to code that settles it later (used by
+        // app registries that resolve once a lazily loaded chunk arrives).
+        define(o, "withResolvers", it.native("withResolvers", 0, |it, _, _| {
+            let (promise, data) = it.new_promise();
+            let resolve = it.native("", 1, {
+                let d = data.clone();
+                move |it, _, args| {
+                    it.resolve_promise(&d, args.first().cloned().unwrap_or(Value::Undefined));
+                    Ok(Value::Undefined)
+                }
+            });
+            let reject = it.native("", 1, {
+                let d = data.clone();
+                move |it, _, args| {
+                    it.reject_promise(&d, args.first().cloned().unwrap_or(Value::Undefined));
+                    Ok(Value::Undefined)
+                }
+            });
+            let out = new_object(None);
+            define(&out, "promise", promise);
+            define(&out, "resolve", resolve);
+            define(&out, "reject", reject);
+            Ok(Value::Object(out))
+        }));
     }
     it.set_global("Promise", promise_ctor);
 
@@ -2858,6 +2883,107 @@ pub fn install(it: &mut Interp) {
     it.set_global("structuredClone", it.native("structuredClone", 1, |it, _, args| {
         clone_structured(it, &arg(&args, 0), 0)
     }));
+    // `DOMException` (Web IDL): platform APIs and libraries throw it, and
+    // React's DOM client constructs one while setting up a root.
+    {
+        let proto = new_object(Some(it.intrinsics.error_proto.clone()));
+        define(&proto, "name", Value::string("Error"));
+        define(&proto, "message", Value::string(""));
+        let legacy: [(&str, f64); 24] = [
+            ("INDEX_SIZE_ERR", 1.0),
+            ("DOMSTRING_SIZE_ERR", 2.0),
+            ("HIERARCHY_REQUEST_ERR", 3.0),
+            ("WRONG_DOCUMENT_ERR", 4.0),
+            ("INVALID_CHARACTER_ERR", 5.0),
+            ("NO_DATA_ALLOWED_ERR", 6.0),
+            ("NO_MODIFICATION_ALLOWED_ERR", 7.0),
+            ("NOT_FOUND_ERR", 8.0),
+            ("NOT_SUPPORTED_ERR", 9.0),
+            ("INUSE_ATTRIBUTE_ERR", 10.0),
+            ("INVALID_STATE_ERR", 11.0),
+            ("SYNTAX_ERR", 12.0),
+            ("INVALID_MODIFICATION_ERR", 13.0),
+            ("NAMESPACE_ERR", 14.0),
+            ("INVALID_ACCESS_ERR", 15.0),
+            ("VALIDATION_ERR", 16.0),
+            ("TYPE_MISMATCH_ERR", 17.0),
+            ("SECURITY_ERR", 18.0),
+            ("NETWORK_ERR", 19.0),
+            ("ABORT_ERR", 20.0),
+            ("URL_MISMATCH_ERR", 21.0),
+            ("QUOTA_EXCEEDED_ERR", 22.0),
+            ("TIMEOUT_ERR", 23.0),
+            ("DATA_CLONE_ERR", 25.0),
+        ];
+        // Legacy `code` values, which are stable per name in the spec.
+        let code_for = |name: &str| -> f64 {
+            match name {
+                "IndexSizeError" => 1.0,
+                "HierarchyRequestError" => 3.0,
+                "WrongDocumentError" => 4.0,
+                "InvalidCharacterError" => 5.0,
+                "NoModificationAllowedError" => 7.0,
+                "NotFoundError" => 8.0,
+                "NotSupportedError" => 9.0,
+                "InvalidStateError" => 11.0,
+                "SyntaxError" => 12.0,
+                "InvalidModificationError" => 13.0,
+                "NamespaceError" => 14.0,
+                "InvalidAccessError" => 15.0,
+                "TypeMismatchError" => 17.0,
+                "SecurityError" => 18.0,
+                "NetworkError" => 19.0,
+                "AbortError" => 20.0,
+                "URLMismatchError" => 21.0,
+                "QuotaExceededError" => 22.0,
+                "TimeoutError" => 23.0,
+                "InvalidNodeTypeError" => 24.0,
+                "DataCloneError" => 25.0,
+                _ => 0.0,
+            }
+        };
+        for (name, value) in legacy {
+            define(&proto, name, Value::Number(value));
+        }
+        define(&proto, "toString", it.native("toString", 0, |it, this, _| {
+            let name = it.get_member(this.clone(), "name")?;
+            let name = it.to_string(&name)?;
+            let message = it.get_member(this, "message")?;
+            let message = it.to_string(&message)?;
+            if message.is_empty() {
+                Ok(Value::string(name))
+            } else {
+                Ok(Value::string(format!("{name}: {message}")))
+            }
+        }));
+        let exception_proto = proto.clone();
+        let ctor = it.native("DOMException", 2, move |it, _, args| {
+            let message = match args.first() {
+                Some(v) if !matches!(v, Value::Undefined) => it.to_string(v)?,
+                _ => String::new(),
+            };
+            let name = match args.get(1) {
+                Some(v) if !matches!(v, Value::Undefined) && !matches!(v, Value::Null) => it.to_string(v)?,
+                _ => "Error".to_string(),
+            };
+            let obj = new_object(Some(exception_proto.clone()));
+            define(&obj, "name", Value::string(name.clone()));
+            define(&obj, "message", Value::string(message.clone()));
+            define(&obj, "code", Value::Number(code_for(&name)));
+            if !message.is_empty() {
+                define(&obj, "stack", Value::string(format!("{name}: {message}")));
+            }
+            Ok(Value::Object(obj))
+        });
+        if let Some(o) = ctor.as_object() {
+            define(o, "prototype", Value::Object(proto.clone()));
+            for (name, value) in legacy {
+                define(o, name, Value::Number(value));
+            }
+        }
+        define(&proto, "constructor", ctor.clone());
+        it.set_global("DOMException", ctor);
+    }
     // `reportError()` reports an exception to the console without throwing
     // it, which is how bundlers surface errors from async callbacks.
     it.set_global("reportError", it.native("reportError", 1, |it, _, args| {
@@ -4737,6 +4863,12 @@ fn define_params_api(it: &mut Interp, o: &ObjRef) {
         Ok(it.array_from(entries.into_iter().map(|(_, v)| Value::string(v)).collect()))
     }));
     define(o, "entries", it.native("entries", 0, |it, this, _| {
+        let entries = params_entries(it, &this);
+        Ok(it.array_from(entries.into_iter().map(|(k, v)| it.array_from(vec![Value::string(k), Value::string(v)])).collect()))
+    }));
+    // `URLSearchParams` is iterable (react-router builds query objects with
+    // `Object.fromEntries(new URLSearchParams(search))`).
+    define(o, "@@symbol:Symbol.iterator", it.native("[Symbol.iterator]", 0, |it, this, _| {
         let entries = params_entries(it, &this);
         Ok(it.array_from(entries.into_iter().map(|(k, v)| it.array_from(vec![Value::string(k), Value::string(v)])).collect()))
     }));

@@ -99,6 +99,11 @@ impl Parser {
     fn line(&self) -> u32 {
         self.toks.get(self.pos).map(|t| t.line).unwrap_or(1)
     }
+    /// Byte offset of the current token in the script source. Recorded on
+    /// member accesses so a failed property read can report its call site.
+    fn offset(&self) -> u32 {
+        self.toks.get(self.pos).map(|t| t.offset as u32).unwrap_or(0)
+    }
     fn newline_before(&self) -> bool {
         self.toks.get(self.pos).map(|t| t.newline_before).unwrap_or(false)
     }
@@ -1192,12 +1197,14 @@ impl Parser {
         let mut optional = false;
         loop {
             if self.eat_punct(".") {
+                let offset = self.offset();
                 let name = self.parse_member_name()?;
                 if optional {
                     ops.push(ChainOp::Member {
                         property: Box::new(Expr::String(name)),
                         computed: false,
                         optional: false,
+                        offset,
                     });
                 } else {
                     expr = Expr::Member {
@@ -1205,9 +1212,11 @@ impl Parser {
                         property: Box::new(Expr::String(name)),
                         computed: false,
                         optional: false,
+                        offset,
                     };
                 }
             } else if self.eat_punct("?.") {
+                let offset = self.offset();
                 optional = true;
                 if self.peek().is_punct("(") {
                     let args = self.parse_args()?;
@@ -1219,6 +1228,7 @@ impl Parser {
                         property: Box::new(prop),
                         computed: true,
                         optional: true,
+                        offset,
                     });
                 } else {
                     let name = self.parse_member_name()?;
@@ -1226,15 +1236,17 @@ impl Parser {
                         property: Box::new(Expr::String(name)),
                         computed: false,
                         optional: true,
+                        offset,
                     });
                 }
             } else if self.eat_punct("[") {
+                let offset = self.offset();
                 let prop = self.parse_expr()?;
                 self.expect_punct("]")?;
                 if optional {
-                    ops.push(ChainOp::Member { property: Box::new(prop), computed: true, optional: false });
+                    ops.push(ChainOp::Member { property: Box::new(prop), computed: true, optional: false, offset });
                 } else {
-                    expr = Expr::Member { object: Box::new(expr), property: Box::new(prop), computed: true, optional: false };
+                    expr = Expr::Member { object: Box::new(expr), property: Box::new(prop), computed: true, optional: false, offset };
                 }
             } else if let Tok::Template { raw, exprs } = self.peek().clone() {
                 if optional {
@@ -1295,14 +1307,17 @@ impl Parser {
             };
             loop {
                 if self.eat_punct(".") {
+                    let offset = self.offset();
                     let name = self.parse_member_name()?;
                     callee = Expr::Member {
                         object: Box::new(callee),
                         property: Box::new(Expr::String(name)),
                         computed: false,
                         optional: false,
+                        offset,
                     };
                 } else if self.eat_punct("[") {
+                    let offset = self.offset();
                     let prop = self.parse_expr()?;
                     self.expect_punct("]")?;
                     callee = Expr::Member {
@@ -1310,6 +1325,7 @@ impl Parser {
                         property: Box::new(prop),
                         computed: true,
                         optional: false,
+                        offset,
                     };
                 } else {
                     break;
@@ -1338,15 +1354,15 @@ impl Parser {
         Ok(args)
     }
 
-    fn parse_template_exprs(&mut self, exprs: Vec<String>) -> Result<Vec<Expr>, ParseError> {
+    fn parse_template_exprs(&mut self, exprs: Vec<(usize, String)>) -> Result<Vec<Expr>, ParseError> {
         let mut parsed = Vec::new();
-        for e in exprs {
-            let mut sub = Parser {
-                toks: tokenize(&e)
-                    .map_err(|err| ParseError { message: err.message, line: err.line, offset: 0 })?,
-                pos: 0,
-                no_in: false,
-            };
+        for (base, e) in exprs {
+            let mut toks = tokenize(&e)
+                .map_err(|err| ParseError { message: err.message, line: err.line, offset: 0 })?;
+            for t in toks.iter_mut() {
+                t.offset += base;
+            }
+            let mut sub = Parser { toks, pos: 0, no_in: false };
             let expr = sub.parse_expr()?;
             if !sub.at_eof() {
                 return sub.err("unexpected token in template expression");

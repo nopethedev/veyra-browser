@@ -10,7 +10,7 @@ pub enum Tok {
     Num(f64),
     BigInt(i128),
     Str(String),
-    Template { raw: Vec<String>, exprs: Vec<String> },
+    Template { raw: Vec<String>, exprs: Vec<(usize, String)> },
     Regex { source: String, flags: String },
     Punct(String),
     Keyword(String),
@@ -545,8 +545,9 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 self.bump();
                 raw.push(std::mem::take(&mut current));
+                let base = self.pos;
                 let expr = self.read_template_expr()?;
-                exprs.push(expr);
+                exprs.push((base, expr));
                 continue;
             }
             if c < 0x80 {
@@ -798,7 +799,7 @@ mod tests {
             Tok::Template { raw, exprs } => {
                 assert_eq!(raw.len(), 3);
                 assert_eq!(exprs.len(), 2);
-                assert_eq!(exprs[0], "x + 1");
+                assert_eq!(exprs[0].1, "x + 1");
             }
             other => panic!("{other:?}"),
         }

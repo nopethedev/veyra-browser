@@ -388,7 +388,17 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         "Selection",
     ] {
         let proto = it.object();
-        let ctor = it.native(name, 0, |it, _, _| Ok(it.object()));
+        // A base constructor initializes the receiver that `new`/`super()`
+        // allocated; returning a fresh object here would drop `new.target`'s
+        // prototype, so `class X extends EventTarget {}` produced instances
+        // without X.prototype and without its methods.
+        let ctor = it.native(name, 0, |it, this, _| {
+            if this.as_object().is_some() {
+                Ok(this)
+            } else {
+                Ok(it.object())
+            }
+        });
         if let Some(o) = ctor.as_object() {
             define(o, "prototype", proto.clone());
         }
@@ -1254,6 +1264,9 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         define(&ce, "define", it.native("define", 2, move |it, _, args| {
             let name = it.to_string(&arg(&args, 0))?.to_ascii_lowercase();
             let ctor = arg(&args, 1);
+            if std::env::var_os("VEYRA_DEBUG_THROWS").is_some() {
+                eprintln!("[cede] {name} callable={} stack={:?}", ctor.is_callable(), it.stack.iter().rev().take(3).collect::<Vec<_>>());
+            }
             if !ctor.is_callable() {
                 return Err(JsError::type_error("custom element constructor is not a constructor"));
             }
@@ -1488,6 +1501,27 @@ fn install_blob(it: &mut Interp) {
 
 /// Links the interface prototype objects into the inheritance chain browsers
 /// expose: HTML*Element -> HTMLElement -> Element -> Node -> EventTarget.
+/// Listener store for `EventTarget`s that are not DOM nodes. The map lives in
+/// a hidden own property so subclass instances keep their own prototype chain.
+fn et_listeners(it: &mut Interp, target: &Value) -> Option<ObjRef> {
+    let obj = target.as_object()?.clone();
+    if let Some(Prop { value: Value::Object(store), .. }) =
+        obj.borrow().props.get("__veyra_listeners").cloned()
+    {
+        return Some(store);
+    }
+    let store = it.object().as_object()?.clone();
+    veyra_js::value::define_with(
+        &obj,
+        "__veyra_listeners",
+        Value::Object(store.clone()),
+        true,
+        false,
+        true,
+    );
+    Some(store)
+}
+
 fn install_dom_prototypes(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
     if let Some(ctor) = it.get_global("Node") {
         if let Ok(proto) = it.get_member(ctor, "prototype") {
@@ -1578,8 +1612,84 @@ fn install_dom_prototypes(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
     drop(s);
     forward(it, "attachShadow", element.clone());
     forward(it, "getRootNode", node.clone());
-    for name in ["addEventListener", "removeEventListener", "dispatchEvent"] {
-        forward(it, name, event_target.clone());
+    // `EventTarget` subclasses that are not DOM nodes (GitHub's router store:
+    // `class o extends EventTarget`) need working listener methods; the
+    // forwarding stubs only look for an own method on a node wrapper.
+    if let Some(Value::Object(proto)) = event_target.clone() {
+        let add = it.native("addEventListener", 2, |it, this, args| {
+            let key = it.to_string(&arg(&args, 0))?.to_string();
+            let cb = arg(&args, 1);
+            if !cb.is_callable() {
+                return Ok(Value::Undefined);
+            }
+            let Some(store) = et_listeners(it, &this) else {
+                return Ok(Value::Undefined);
+            };
+            let mut list = it.get_member(Value::Object(store.clone()), &key)?;
+            if !list.is_object() {
+                list = it.array_from(Vec::new());
+                it.set_member(Value::Object(store), &key, list.clone())?;
+            }
+            let push = it.get_member(list.clone(), "push")?;
+            it.call_value(&push, list, vec![cb])?;
+            Ok(Value::Undefined)
+        });
+        let remove = it.native("removeEventListener", 2, |it, this, args| {
+            let key = it.to_string(&arg(&args, 0))?.to_string();
+            let cb = arg(&args, 1);
+            let Some(store) = et_listeners(it, &this) else {
+                return Ok(Value::Undefined);
+            };
+            let list = it.get_member(Value::Object(store), &key)?;
+            if !list.is_object() {
+                return Ok(Value::Undefined);
+            }
+            let len = it.get_member(list.clone(), "length")?.to_number() as usize;
+            for i in 0..len {
+                let item = it.get_member(list.clone(), &i.to_string())?;
+                if item.same_value_zero(&cb) {
+                    let splice = it.get_member(list.clone(), "splice")?;
+                    it.call_value(&splice, list, vec![Value::Number(i as f64), Value::Number(1.0)])?;
+                    break;
+                }
+            }
+            Ok(Value::Undefined)
+        });
+        let dispatch = it.native("dispatchEvent", 1, |it, this, args| {
+            let event = arg(&args, 0);
+            let Some(store) = et_listeners(it, &this) else {
+                return Ok(Value::Bool(true));
+            };
+            let key = it
+                .get_member(event.clone(), "type")
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.to_string()))
+                .unwrap_or_default();
+            let _ = it.set_member(event.clone(), "target", this.clone());
+            let _ = it.set_member(event.clone(), "currentTarget", this.clone());
+            let list = it.get_member(Value::Object(store), &key)?;
+            if list.is_object() {
+                let len = it.get_member(list.clone(), "length")?.to_number() as usize;
+                for i in 0..len {
+                    let cb = it.get_member(list.clone(), &i.to_string())?;
+                    if cb.is_callable() {
+                        it.call_value(&cb, this.clone(), vec![event.clone()])?;
+                    }
+                }
+            }
+            let prevented = it
+                .get_member(event, "defaultPrevented")
+                .map(|v| v.truthy())
+                .unwrap_or(false);
+            Ok(Value::Bool(!prevented))
+        });
+        let _ = proto;
+        let target_proto = event_target.clone();
+        if let Some(Value::Object(p)) = target_proto {
+            define(&p, "addEventListener", add);
+            define(&p, "removeEventListener", remove);
+            define(&p, "dispatchEvent", dispatch);
+        }
     }
     // Standard Node/Element methods belong on their interfaces, not only on
     // individual wrapper objects. Polyfills (notably ShadyDOM's noPatch mode)
@@ -2053,7 +2163,22 @@ pub(crate) fn upgrade_element(it: &mut Interp, state: &Rc<RefCell<DomState>>, no
         }
     }
     if state.borrow().doc.is_in_document(node) {
-        let _ = call_lifecycle(it, &wrapper, "connectedCallback", Vec::new());
+        // The HTML standard reports a lifecycle exception to the error channel
+        // instead of failing the upgrade; swallowing it entirely hides app
+        // bugs, so surface it like the constructor path does.
+        if let Err(err) = call_lifecycle(it, &wrapper, "connectedCallback", Vec::new()) {
+            it.host.log(
+                "error",
+                &format!(
+                    "custom element <{}> connectedCallback failed: {}: {} [line {}] [stack: {}]",
+                    tag,
+                    err.kind,
+                    err.message,
+                    err.line,
+                    err.stack.join("; ")
+                ),
+            );
+        }
         state.borrow_mut().connected_elements.insert(node);
     }
 }

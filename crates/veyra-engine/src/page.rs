@@ -38,11 +38,23 @@ impl Default for LoadOptions {
     }
 }
 
+/// Resolves a possibly relative request URL against the document base URL.
+fn resolve_against(base: &str, url: &str) -> String {
+    let trimmed = url.trim();
+    match Url::parse(base) {
+        Some(b) => b.resolve(trimmed).to_string(),
+        None => trimmed.to_string(),
+    }
+}
+
 struct PageHost {
     client: Rc<Client>,
     logs: Rc<RefCell<Vec<String>>>,
     start: Instant,
     seed: u64,
+    /// Document base URL: relative request URLs are resolved against it, like
+    /// the Fetch standard does before handing a request to the network layer.
+    base: String,
 }
 
 impl Host for PageHost {
@@ -64,6 +76,7 @@ impl Host for PageHost {
         headers: &[(String, String)],
         body: Option<&str>,
     ) -> Result<FetchResponse, String> {
+        let url = &resolve_against(&self.base, url);
         let mut req = if method.eq_ignore_ascii_case("POST") {
             Request::post(url, body.unwrap_or("").as_bytes().to_vec())
         } else {
@@ -228,7 +241,13 @@ impl Page {
             state.borrow_mut().dirty = true;
         }
         let logs = Rc::new(RefCell::new(Vec::new()));
-        let host = PageHost { client: client.clone(), logs: logs.clone(), start: started, seed: 0x9e3779b97f4a7c15 };
+        let host = PageHost {
+            client: client.clone(),
+            logs: logs.clone(),
+            start: started,
+            seed: 0x9e3779b97f4a7c15,
+            base: url.to_string(),
+        };
         let mut js = Interp::new(Box::new(host));
         js.set_now(0.0);
         bindings::install(&mut js, state.clone());
@@ -977,6 +996,7 @@ impl Page {
                 }
             }
         };
+        self.js.note_source(key, &source);
         let module = veyra_js::parser::parse_module(&source)
             .map_err(|e| format!("module {key}: line {}: {}", e.line, e.message))?;
         // Publish the namespace before dependencies resolve so a cycle binds
@@ -1045,10 +1065,15 @@ impl Page {
             }
         }
 
-        let exports = self
-            .js
-            .eval_module_into(&module, &imports, key, Some(&live_namespace))
-            .map_err(|e| format!("module {key}: {e} [{}]", e.stack.join("; ")))?;
+        let exports = match self.js.eval_module_into(&module, &imports, key, Some(&live_namespace)) {
+            Ok(v) => v,
+            Err(e) => {
+                if std::env::var_os("VEYRA_DEBUG_THROWS").is_some() {
+                    eprintln!("[module-error] {key}: {} [{}]", e, e.stack.join("; "));
+                }
+                return Err(format!("module {key}: {e} [{}]", e.stack.join("; ")));
+            }
+        };
         let mut namespace = exports;
         for (source, imported, exported) in &module.reexports {
             let ns = deps.get(source).cloned().unwrap_or_default();
@@ -1219,7 +1244,17 @@ impl Page {
                 }
                 self.state.borrow_mut().current_script = Some(node);
                 self.state.borrow_mut().script_base = src.as_ref().map(|u| u.to_string());
+                // Name the script while its functions are created: without a
+                // source every frame in a stack trace reads `[]`.
+                let source_name = src
+                    .as_ref()
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|| format!("inline-script-{}", self.scripts_run));
+                self.scripts_run += 1;
+                self.js.note_source(&source_name, &source);
+                let prev_source = self.js.current_source.replace(source_name);
                 let result = self.js.eval_script(&source);
+                self.js.current_source = prev_source;
                 self.state.borrow_mut().current_script = None;
                 match result {
                     Ok(_) => {
@@ -1294,6 +1329,7 @@ impl Page {
                 .as_ref()
                 .map(|u| u.to_string())
                 .unwrap_or_else(|| format!("inline-script-{}", self.scripts_run));
+            self.js.note_source(&source_name, &source);
             self.js.current_source = Some(source_name);
             let debug_scripts = std::env::var("VEYRA_DEBUG_SCRIPTS").is_ok();
             if debug_scripts {

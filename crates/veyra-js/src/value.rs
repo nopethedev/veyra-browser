@@ -145,6 +145,14 @@ impl Value {
             n as usize
         }
     }
+    /// Symbols are represented as tagged strings (`@@symbol:…`) so that
+    /// property keys, `Symbol.for` identity and well-known symbols work with
+    /// the engine's string-keyed property tables. `typeof` must still report
+    /// `"symbol"`: React keys its Fragment/Portal handling off that.
+    pub fn is_symbol(&self) -> bool {
+        matches!(self, Value::String(s) if s.starts_with("@@symbol:"))
+    }
+
     pub fn same_value_zero(&self, other: &Value) -> bool {
         match (self, other) {
             (Value::BigInt(a), Value::BigInt(b)) => a == b,

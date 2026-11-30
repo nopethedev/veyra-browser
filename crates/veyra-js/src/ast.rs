@@ -155,7 +155,7 @@ pub enum Pattern {
 
 #[derive(Clone, Debug)]
 pub enum ChainOp {
-    Member { property: Box<Expr>, computed: bool, optional: bool },
+    Member { property: Box<Expr>, computed: bool, optional: bool, offset: u32 },
     Call { args: Vec<Expr>, optional: bool },
 }
 
@@ -183,7 +183,7 @@ pub enum Expr {
     Logical(LogOp, Box<Expr>, Box<Expr>),
     Conditional(Box<Expr>, Box<Expr>, Box<Expr>),
     Assign(AssignOp, Box<Expr>, Box<Expr>),
-    Member { object: Box<Expr>, property: Box<Expr>, computed: bool, optional: bool },
+    Member { object: Box<Expr>, property: Box<Expr>, computed: bool, optional: bool, offset: u32 },
     Chain { base: Box<Expr>, ops: Vec<ChainOp> },
     Call { callee: Box<Expr>, args: Vec<Expr>, optional: bool },
     New { callee: Box<Expr>, args: Vec<Expr> },
