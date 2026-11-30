@@ -57,6 +57,19 @@ pub struct DomState {
     pub mutations: Vec<Mutation>,
     pub next_observer: u64,
     pub dirty: bool,
+    /// Bumped by every DOM/CSSOM mutation, and the sequence number of the DOM
+    /// state the cached computed styles were built from. `getComputedStyle`
+    /// restyles when they differ, so a style written during the same script
+    /// turn is visible immediately (as browsers guarantee).
+    pub mutation_seq: u64,
+    pub styles_seq: u64,
+    /// Last author style sources the cascade was built from.
+    pub style_sources_cache: Option<(Vec<String>, Vec<(String, NodeId)>)>,
+    /// Nodes whose style is stale after a DOM change, and whether the change
+    /// affects the whole document (sheet or media changes). Lets a mid-turn
+    /// `getComputedStyle` restyle just what changed instead of the document.
+    pub dirty_nodes: std::collections::HashSet<NodeId>,
+    pub full_restyle: bool,
     pub boxes: HashMap<NodeId, Rect>,
     /// Scrollable size of the document (viewport or the overflow bounds).
     pub content_size: Size,
@@ -142,6 +155,11 @@ impl DomState {
             mutations: Vec::new(),
             next_observer: 1,
             dirty: true,
+            mutation_seq: 1,
+            styles_seq: 0,
+            style_sources_cache: None,
+            dirty_nodes: std::collections::HashSet::new(),
+            full_restyle: true,
             boxes: HashMap::new(),
             content_size: Size::ZERO,
             viewport,
@@ -178,10 +196,124 @@ impl DomState {
 
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
+        self.full_restyle = true;
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
+    }
+
+    /// Signature of the author style sources currently in the document, so a
+    /// restyle can skip re-parsing CSS when only attributes or nodes changed.
+    fn style_sources(&self) -> (Vec<String>, Vec<(String, NodeId)>) {
+        let mut sources: Vec<String> = Vec::new();
+        let mut shadow_sources: Vec<(String, NodeId)> = Vec::new();
+        let doc = &self.doc;
+        sources.extend(self.net_css.iter().cloned());
+        for n in doc.elements_in_document_order() {
+            if doc.tag_name(n) == "style" {
+                sources.push(doc.text_content(n));
+            }
+        }
+        for (_host, root) in doc.shadow_roots.clone() {
+            let mut stack = vec![root];
+            while let Some(n) = stack.pop() {
+                if doc.tag_name(n) == "style" {
+                    shadow_sources.push((doc.text_content(n), root));
+                }
+                stack.extend(doc.children(n).iter().copied());
+            }
+        }
+        sources.extend(self.extra_css.iter().cloned());
+        for (scope, css) in &self.adopted_sheets {
+            if scope.is_none() && !css.trim().is_empty() {
+                sources.push(css.clone());
+            }
+        }
+        for (scope, css) in &self.adopted_sheets {
+            if let Some(host) = scope {
+                if css.trim().is_empty() {
+                    continue;
+                }
+                if let Some((_, root)) = doc.shadow_roots.iter().find(|(h, _)| h == &host) {
+                    shadow_sources.push((css.clone(), *root));
+                }
+            }
+        }
+        (sources, shadow_sources)
+    }
+
+    /// Brings computed styles up to date after DOM changes: a targeted restyle
+    /// when only nodes changed, the full cascade when sheets changed.
+    pub fn restyle_dirty(&mut self) {
+        if self.styles_seq == self.mutation_seq {
+            return;
+        }
+        if self.full_restyle || self.dirty_nodes.len() > 64 {
+            self.refresh_styles();
+            self.dirty_nodes.clear();
+            self.full_restyle = false;
+            return;
+        }
+        let nodes: Vec<NodeId> = self.dirty_nodes.drain().collect();
+        let seq = self.mutation_seq;
+        for node in nodes {
+            let DomState { styles, doc, .. } = self;
+            styles.restyle_subtree(doc, node);
+        }
+        self.styles_seq = seq;
+    }
+
+    /// Rebuilds the computed style cache from the current DOM. Safe to call
+    /// mid-turn: callers that query computed style use it to invalidate.
+    /// Author sheets are re-parsed only when the style sources changed, so
+    /// pages that dynamically insert or edit `<style>` still see the new rules
+    /// without paying for a re-parse on every restyle.
+    pub fn refresh_styles(&mut self) {
+        let seq = self.mutation_seq;
+        let (sources, shadow_sources) = self.style_sources();
+        if self.style_sources_cache.as_ref().map(|(a, b)| a != &sources || b != &shadow_sources).unwrap_or(true) {
+            let base = self.base.clone();
+            self.styles.clear_author_sheets();
+            for css in &sources {
+                if !css.trim().is_empty() {
+                    self.styles.add_stylesheet(css, &base);
+                }
+            }
+            for (css, root) in &shadow_sources {
+                if !css.trim().is_empty() {
+                    self.styles.add_stylesheet_scoped(css, &base, *root);
+                }
+            }
+            self.style_sources_cache = Some((sources, shadow_sources));
+        }
+        {
+            let DomState { styles, doc, .. } = self;
+            styles.compute(doc);
+        }
+        self.styles_seq = seq;
     }
 
     pub fn note_mutation(&mut self, m: Mutation) {
         self.dirty = true;
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
+        // A change to a `<style>` element (or to a node that added/removed
+        // one) alters the author cascade: every element may be affected.
+        let mut affects_sheets = self.doc.tag_name(m.target) == "style";
+        if !affects_sheets {
+            affects_sheets = m
+                .added
+                .iter()
+                .chain(m.removed.iter())
+                .any(|n| self.doc.tag_name(*n) == "style");
+        }
+        if affects_sheets {
+            self.full_restyle = true;
+        } else if self.dirty_nodes.len() < 256 {
+            self.dirty_nodes.insert(m.target);
+            for n in m.added.iter().chain(m.removed.iter()) {
+                self.dirty_nodes.insert(*n);
+            }
+        } else {
+            self.full_restyle = true;
+        }
         if self.mutations.len() < 2000 {
             self.mutations.push(m);
         }

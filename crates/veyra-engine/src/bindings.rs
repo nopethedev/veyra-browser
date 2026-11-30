@@ -1036,11 +1036,105 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     if let Some(p) = perf.as_object() {
         define(p, "now", it.native("now", 0, |it, _, _| Ok(Value::Number(it.now_ms()))));
         define(p, "timeOrigin", Value::Number(0.0));
-        for name in ["mark", "measure", "clearMarks", "clearMeasures"] {
-            define(p, name, it.native(name, 1, |_, _, _| Ok(Value::Undefined)));
+        // User Timing: pages time their own code with marks and measures, and
+        // read them back through `getEntries*` (GitHub's React root does).
+        #[derive(Clone)]
+        struct Entry {
+            entry_type: &'static str,
+            name: String,
+            start: f64,
+            duration: f64,
         }
-        for name in ["getEntries", "getEntriesByType", "getEntriesByName"] {
-            define(p, name, it.native(name, 1, |it, _, _| Ok(it.array_from(vec![]))));
+        let entries: Rc<RefCell<Vec<Entry>>> = Rc::new(RefCell::new(Vec::new()));
+        let make_entry = |it: &mut Interp, e: &Entry| {
+            let obj = it.object();
+            if let Some(o) = obj.as_object() {
+                define(o, "name", Value::string(e.name.clone()));
+                define(o, "entryType", Value::string(e.entry_type));
+                define(o, "startTime", Value::Number(e.start));
+                define(o, "duration", Value::Number(e.duration));
+            }
+            obj
+        };
+        {
+            let store = entries.clone();
+            define(p, "mark", it.native("mark", 1, move |it, _, args| {
+                let name = it.to_string(&arg(&args, 0)).unwrap_or_default();
+                let start = it.now_ms();
+                let mut list = store.borrow_mut();
+                // A repeated mark name replaces the previous one, like browsers.
+                list.retain(|e| !(e.entry_type == "mark" && e.name == name));
+                list.push(Entry { entry_type: "mark", name, start, duration: 0.0 });
+                Ok(Value::Undefined)
+            }));
+        }
+        {
+            let store = entries.clone();
+            define(p, "measure", it.native("measure", 1, move |it, _, _| {
+                let mut list = store.borrow_mut();
+                let now = it.now_ms();
+                let start = list
+                    .last()
+                    .filter(|e| e.entry_type == "mark")
+                    .map(|e| e.start)
+                    .unwrap_or(0.0);
+                list.push(Entry {
+                    entry_type: "measure",
+                    name: String::new(),
+                    start,
+                    duration: (now - start).max(0.0),
+                });
+                Ok(Value::Undefined)
+            }));
+        }
+        for name in ["clearMarks", "clearMeasures"] {
+            let store = entries.clone();
+            let is_mark = name == "clearMarks";
+            define(p, name, it.native(name, 1, move |_, _, _| {
+                store
+                    .borrow_mut()
+                    .retain(|e| (e.entry_type == "mark") != is_mark);
+                Ok(Value::Undefined)
+            }));
+        }
+        {
+            let store = entries.clone();
+            let mk = make_entry.clone();
+            define(p, "getEntries", it.native("getEntries", 0, move |it, _, _| {
+                let list: Vec<Entry> = store.borrow().clone();
+                let values: Vec<Value> = list.iter().map(|e| mk(it, e)).collect();
+                Ok(it.array_from(values))
+            }));
+        }
+        {
+            let store = entries.clone();
+            let mk = make_entry.clone();
+            define(p, "getEntriesByType", it.native("getEntriesByType", 1, move |it, _, args| {
+                let want = it.to_string(&arg(&args, 0)).unwrap_or_default();
+                let list: Vec<Entry> = store
+                    .borrow()
+                    .iter()
+                    .filter(|e| e.entry_type == want)
+                    .cloned()
+                    .collect();
+                let values: Vec<Value> = list.iter().map(|e| mk(it, e)).collect();
+                Ok(it.array_from(values))
+            }));
+        }
+        {
+            let store = entries.clone();
+            let mk = make_entry;
+            define(p, "getEntriesByName", it.native("getEntriesByName", 1, move |it, _, args| {
+                let want = it.to_string(&arg(&args, 0)).unwrap_or_default();
+                let list: Vec<Entry> = store
+                    .borrow()
+                    .iter()
+                    .filter(|e| e.name == want)
+                    .cloned()
+                    .collect();
+                let values: Vec<Value> = list.iter().map(|e| mk(it, e)).collect();
+                Ok(it.array_from(values))
+            }));
         }
         let timing = it.object();
         if let Some(t) = timing.as_object() {

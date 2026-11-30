@@ -424,6 +424,7 @@ impl Page {
             if trace { eprintln!("REBUILD parse ms={} sheets={} bytes={}", t_parse.elapsed().as_millis(), sources.len(), sources.iter().map(|s| s.len()).sum::<usize>()); }
             let t_compute = std::time::Instant::now();
             s.styles.compute(&doc);
+            s.styles_seq = s.mutation_seq;
             if trace { eprintln!("REBUILD compute ms={} elements={} matched={} candidates={}", t_compute.elapsed().as_millis(), s.styles.stats.elements, s.styles.stats.matched_rules, s.styles.stats.candidates); }
             s.dirty = false;
         }

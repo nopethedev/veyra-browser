@@ -1693,6 +1693,41 @@ impl Interp {
                 return;
             }
         }
+        // Adopt any other thenable (Promise Resolve Functions step 9-12): a
+        // promise resolved with a duck-typed `{ then }` object takes on its
+        // eventual state, which is what `Promise.resolve(thenable)` and async
+        // functions returning thenables rely on.
+        if value.as_object().is_some() {
+            let then = self
+                .get_member(value.clone(), "then")
+                .unwrap_or(Value::Undefined);
+            if then.is_callable() {
+                let resolve = self.native("", 1, {
+                    let d = data.clone();
+                    move |it, _, args| {
+                        it.resolve_promise(&d, args.first().cloned().unwrap_or(Value::Undefined));
+                        Ok(Value::Undefined)
+                    }
+                });
+                let reject = self.native("", 1, {
+                    let d = data.clone();
+                    move |it, _, args| {
+                        it.reject_promise(&d, args.first().cloned().unwrap_or(Value::Undefined));
+                        Ok(Value::Undefined)
+                    }
+                });
+                let target = value.clone();
+                let reject_data = data.clone();
+                self.microtasks.push_back(Box::new(move |interp: &mut Interp| {
+                    if let Err(e) = interp.call_value(&then, target.clone(), vec![resolve, reject]) {
+                        let err = interp.error_value(&e);
+                        interp.reject_promise(&reject_data, err);
+                    }
+                    Ok(())
+                }));
+                return;
+            }
+        }
         self.settle_promise(data, PromiseState::Fulfilled, value);
     }
 

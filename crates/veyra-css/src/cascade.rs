@@ -268,6 +268,52 @@ impl StyleEngine {
         let _ = Length::Auto;
     }
 
+    /// Restyles a single node and its subtree from the current cascade,
+    /// reusing the computed styles of its ancestors. Used for on-demand style
+    /// recalculation after a DOM change, which keeps `getComputedStyle` cheap
+    /// on documents with thousands of elements.
+    pub fn restyle_subtree(&mut self, doc: &Document, node: NodeId) {
+        if !doc.is_element(node) {
+            return;
+        }
+        // Style any ancestor that has no computed style yet (freshly inserted
+        // subtrees), top-down, so inheritance is correct.
+        let mut missing: Vec<NodeId> = Vec::new();
+        let mut cur = node;
+        while let Some(parent) = doc.parent(cur) {
+            if self.styles.contains_key(&parent) {
+                break;
+            }
+            missing.push(parent);
+            cur = parent;
+        }
+        for n in missing.into_iter().rev() {
+            let parent_style = doc
+                .parent(n)
+                .and_then(|p| self.styles.get(&p).cloned())
+                .unwrap_or_else(|| Rc::new(self.fallback.clone()));
+            let (style, matched, decls, candidates) = self.compute_style(doc, n, &parent_style, None);
+            self.stats.matched_rules += matched;
+            self.stats.candidates += candidates;
+            self.stats.declarations += decls;
+            let style = Rc::new(style);
+            self.styles.insert(n, style.clone());
+            self.compute_pseudos(doc, n, &style);
+        }
+        let parent_style = doc
+            .parent(node)
+            .and_then(|p| self.styles.get(&p).cloned())
+            .unwrap_or_else(|| Rc::new(self.fallback.clone()));
+        let (style, matched, decls, candidates) = self.compute_style(doc, node, &parent_style, None);
+        self.stats.matched_rules += matched;
+        self.stats.candidates += candidates;
+        self.stats.declarations += decls;
+        let style = Rc::new(style);
+        self.styles.insert(node, style.clone());
+        self.compute_pseudos(doc, node, &style);
+        self.style_children(doc, node, &style);
+    }
+
     fn build_rule_index(&self) -> RuleIndex {
         let mut index = RuleIndex::default();
         for (si, sheet) in std::iter::once(&self.ua).chain(self.author.iter()).enumerate() {

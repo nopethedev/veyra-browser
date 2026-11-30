@@ -240,12 +240,26 @@ pub fn make_dataset(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId
     obj
 }
 
+/// Browsers recalculate style on demand: a style written earlier in the same
+/// script turn is already visible to `getComputedStyle`. The style cache is
+/// only rebuilt between turns, so refresh it when the DOM moved on.
+fn ensure_styles(st: &Rc<RefCell<DomState>>) {
+    let stale = {
+        let s = st.borrow();
+        s.styles_seq != s.mutation_seq
+    };
+    if stale {
+        st.borrow_mut().restyle_dirty();
+    }
+}
+
 pub fn make_computed_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) -> Value {
     let obj = it.object();
     let o = obj.as_object().unwrap().clone();
     let st = state.clone();
     method(it, &o, "getPropertyValue", 1, &st, node, |it, st, n, args| {
         let name = it.to_string(&arg(&args, 0))?;
+        ensure_styles(st);
         let s = st.borrow();
         let style = s.styles.style(n);
         Ok(Value::string(computed_value(style, &name)))
@@ -264,6 +278,7 @@ pub fn make_computed_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node:
     ] {
         let kebab = camel_to_kebab(prop);
         getter(it, &o, prop, state, node, move |_, st, n| {
+            ensure_styles(st);
             let s = st.borrow();
             Ok(Value::string(computed_value(s.styles.style(n), &kebab)))
         });
@@ -284,11 +299,11 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
         .into(),
         "color" => color_css(style.color),
         "background-color" => color_css(style.background_color),
-        "font-size" => format!("{}px", style.font_size),
+        "font-size" => format!("{}px", css_num(style.font_size)),
         "font-weight" => style.font_weight.to_string(),
-        "line-height" => format!("{}px", style.line_height),
+        "line-height" => format!("{}px", css_num(style.line_height)),
         "font-family" => style.font_family.clone(),
-        "letter-spacing" => format!("{}px", style.letter_spacing),
+        "letter-spacing" => format!("{}px", css_num(style.letter_spacing)),
         "text-align" => match style.text_align {
             veyra_css::values::TextAlign::Start => "start",
             veyra_css::values::TextAlign::End => "end",
@@ -334,7 +349,7 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             tracks
                 .iter()
                 .map(|t| match t {
-                    veyra_css::values::GridTrack::Px(v) => format!("{v}px"),
+                    veyra_css::values::GridTrack::Px(v) => format!("{}px", css_num(*v)),
                     veyra_css::values::GridTrack::Percent(p) => format!("{p}%"),
                     veyra_css::values::GridTrack::Fr(f) => format!("{f}fr"),
                     veyra_css::values::GridTrack::MinMax(min, max) => format!("minmax({min}px, {max}px)"),
@@ -371,9 +386,9 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             format_placement(&style.grid_column_end)
         ),
         "justify-content" => format!("{:?}", style.justify_content).to_lowercase(),
-        "row-gap" => format!("{}px", style.row_gap.resolve_or(0.0, 0.0)),
-        "column-gap" => format!("{}px", style.column_gap.resolve_or(0.0, 0.0)),
-        "opacity" => format!("{}", style.opacity),
+        "row-gap" => format!("{}px", css_num(style.row_gap.resolve_or(0.0, 0.0))),
+        "column-gap" => format!("{}px", css_num(style.column_gap.resolve_or(0.0, 0.0))),
+        "opacity" => css_num(style.opacity),
         "visibility" => match style.visibility {
             Visibility::Visible => "visible",
             Visibility::Hidden => "hidden",
@@ -394,7 +409,7 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
                 style.z_index.to_string()
             }
         }
-        "border-radius" => format!("{}px", style.border_radius),
+        "border-radius" => format!("{}px", css_num(style.border_radius)),
         "overflow" => {
             let name = |o: Overflow| match o {
                 Overflow::Visible => "visible",
@@ -495,12 +510,40 @@ fn color_css(c: Color) -> String {
     }
 }
 
+/// Serializes a CSS number the way browsers do: at most six significant
+/// digits, trailing zeros dropped (`13.333333px` prints as `13.3333px`).
+pub fn css_num(v: f32) -> String {
+    if !v.is_finite() {
+        return if v.is_nan() { "0".into() } else { v.to_string() };
+    }
+    if v == 0.0 {
+        return "0".into();
+    }
+    let a = v.abs() as f64;
+    let exp = a.log10().floor() as i32;
+    let decimals = (5 - exp).max(0) as usize;
+    let mut s = format!("{:.*}", decimals, a);
+    if s.contains('.') {
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+    }
+    if v < 0.0 {
+        format!("-{s}")
+    } else {
+        s
+    }
+}
+
 fn length_css(l: Length) -> String {
     match l {
         Length::Auto => "auto".into(),
-        Length::Px(px) => format!("{px}px"),
-        Length::Percent(p) => format!("{p}%"),
-        Length::Calc { px, pct } => format!("calc({px}px + {pct}%)"),
+        Length::Px(px) => format!("{}px", css_num(px)),
+        Length::Percent(p) => format!("{}%", css_num(p)),
+        Length::Calc { px, pct } => format!("calc({}px + {}%)", css_num(px), css_num(pct)),
     }
 }
 
