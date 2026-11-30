@@ -86,6 +86,10 @@ pub struct DomState {
     pub custom_element_waiters: HashMap<String, Vec<Rc<RefCell<PromiseData>>>>,
     /// Elements whose constructor has already run.
     pub upgraded_elements: HashSet<NodeId>,
+    /// Wrapper of the element whose custom-element constructor is running.
+    /// `super()` must resolve to that wrapper even when the page's polyfills
+    /// sit between the element class and `HTMLElement`.
+    pub constructing_element: Option<Value>,
     /// Elements whose `connectedCallback` is currently active.
     pub connected_elements: HashSet<NodeId>,
     /// Observed attributes per upgraded element.
@@ -132,6 +136,7 @@ impl DomState {
             extra_css: Vec::new(),
             adopted_sheets: Vec::new(),
             wrappers: HashMap::new(),
+            constructing_element: None,
             listeners: Vec::new(),
             observers: Vec::new(),
             mutations: Vec::new(),

@@ -539,17 +539,41 @@ pub fn define_with(
     configurable: bool,
 ) {
     let mut o = obj.borrow_mut();
-    if let ObjKind::Array(values) = &mut o.kind {
+    let Object { kind, array_holes, .. } = &mut *o;
+    if let ObjKind::Array(values) = kind {
         if key == "length" {
             let n = value.to_index();
-            values.truncate(n);
+            if n < values.len() {
+                values.truncate(n);
+                if let Some(h) = array_holes {
+                    h.truncate(n);
+                }
+            } else {
+                while values.len() < n {
+                    values.push(Value::Undefined);
+                    if let Some(h) = array_holes {
+                        h.push(true);
+                    }
+                }
+            }
             return;
         }
         if let Some(i) = parse_index(key) {
             while values.len() <= i {
                 values.push(Value::Undefined);
+                if let Some(h) = array_holes {
+                    h.push(true);
+                }
             }
             values[i] = value;
+            if let Some(h) = array_holes {
+                // Writing an index fills the hole: `Array(n)[0] = x` must be
+                // visited by filter/map/forEach, which skip holes.
+                while h.len() < values.len() {
+                    h.push(true);
+                }
+                h[i] = false;
+            }
             return;
         }
     }
@@ -572,10 +596,18 @@ pub fn define_accessor(obj: &ObjRef, key: &str, get: Option<Value>, set: Option<
 
 pub fn delete_prop(obj: &ObjRef, key: &str) -> bool {
     let mut o = obj.borrow_mut();
-    if let ObjKind::Array(values) = &mut o.kind {
+    let Object { kind, array_holes, .. } = &mut *o;
+    if let ObjKind::Array(values) = kind {
         if let Some(i) = parse_index(key) {
+            // `delete a[1]` leaves a hole: the length and every other index
+            // stay put, unlike `splice`.
             if i < values.len() {
-                values.remove(i);
+                values[i] = Value::Undefined;
+                let holes = array_holes.get_or_insert_with(|| vec![false; values.len()]);
+                while holes.len() < values.len() {
+                    holes.push(false);
+                }
+                holes[i] = true;
             }
             return true;
         }
@@ -596,11 +628,23 @@ pub fn own_keys(obj: &ObjRef) -> Vec<String> {
             keys.push(i.to_string());
         }
     }
+    // Ordinary objects list array-index keys first, in ascending numeric
+    // order, then the remaining string keys in insertion order. Schemas and
+    // validators built from object literals rely on this ordering.
+    let mut indices: Vec<(usize, String)> = Vec::new();
+    let mut others: Vec<String> = Vec::new();
     for (k, p) in &o.props {
-        if p.enumerable && !keys.contains(k) {
-            keys.push(k.clone());
+        if !p.enumerable || keys.contains(k) {
+            continue;
+        }
+        match parse_index(k) {
+            Some(i) => indices.push((i, k.clone())),
+            None => others.push(k.clone()),
         }
     }
+    indices.sort_by_key(|(i, _)| *i);
+    keys.extend(indices.into_iter().map(|(_, k)| k));
+    keys.extend(others);
     keys
 }
 
@@ -776,9 +820,14 @@ impl JsError {
     }
     pub fn display(&self) -> String {
         if self.kind == "throw" {
-            match &self.value {
+            let base = match &self.value {
                 Some(v) => format!("Uncaught {}", thrown_to_string(v)),
                 None => "Uncaught exception".into(),
+            };
+            if self.line > 0 {
+                format!("{base} [line {}]", self.line)
+            } else {
+                base
             }
         } else if self.message.is_empty() {
             self.kind.to_string()

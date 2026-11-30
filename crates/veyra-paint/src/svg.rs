@@ -1,0 +1,1371 @@
+//! A compact SVG rasteriser: shapes, paths, transforms, groups and `<use>`.
+//!
+//! Veyra renders SVG the way Chromium does for icons and logos: the document's
+//! `viewBox` is mapped into the element's box, geometry is flattened to
+//! polygons and filled with antialiased scanline coverage. Text, filters and
+//! masking are not part of the drawing model yet; those elements are skipped so
+//! the rest of the artwork still renders.
+
+use std::collections::HashMap;
+
+use veyra_common::Color;
+use veyra_css::values::parse_color_value;
+
+use crate::images::Image;
+
+// ---------------------------------------------------------------------------
+// Document model
+// ---------------------------------------------------------------------------
+
+struct XmlNode {
+    tag: String,
+    attrs: HashMap<String, String>,
+    children: Vec<usize>,
+}
+
+struct XmlDoc {
+    nodes: Vec<XmlNode>,
+    ids: HashMap<String, usize>,
+    root: usize,
+}
+
+fn decode_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let bytes: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == '&' {
+            let mut j = i + 1;
+            while j < bytes.len() && j - i < 12 && bytes[j] != ';' {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == ';' {
+                let name: String = bytes[i + 1..j].iter().collect();
+                let rep = match name.as_str() {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    "nbsp" => Some('\u{a0}'),
+                    _ => {
+                        if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+                            u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+                        } else if let Some(dec) = name.strip_prefix('#') {
+                            dec.parse::<u32>().ok().and_then(char::from_u32)
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some(c) = rep {
+                    out.push(c);
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+impl XmlDoc {
+    fn parse(src: &str) -> Option<XmlDoc> {
+        let mut nodes: Vec<XmlNode> = Vec::new();
+        let mut ids = HashMap::new();
+        let mut stack: Vec<usize> = Vec::new();
+        let bytes = src.as_bytes();
+        let mut i = 0;
+        let mut root = None;
+        while i < bytes.len() {
+            if bytes[i] != b'<' {
+                i += 1;
+                continue;
+            }
+            // Comments, CDATA, doctype and processing instructions carry no
+            // geometry.
+            if src[i..].starts_with("<!--") {
+                match src[i + 4..].find("-->") {
+                    Some(k) => i += 4 + k + 3,
+                    None => break,
+                }
+                continue;
+            }
+            if src[i..].starts_with("<![CDATA[") {
+                match src[i + 9..].find("]]>") {
+                    Some(k) => i += 9 + k + 3,
+                    None => break,
+                }
+                continue;
+            }
+            if src[i..].starts_with("<?") || src[i..].starts_with("<!") {
+                match src[i..].find('>') {
+                    Some(k) => i += k + 1,
+                    None => break,
+                }
+                continue;
+            }
+            if src[i..].starts_with("</") {
+                if let Some(k) = src[i..].find('>') {
+                    let name: String = src[i + 2..i + k].trim().to_lowercase();
+                    while let Some(top) = stack.pop() {
+                        let tag = nodes[top].tag.clone();
+                        if tag == name {
+                            break;
+                        }
+                    }
+                    i += k + 1;
+                } else {
+                    break;
+                }
+                continue;
+            }
+            // Start tag.
+            let mut j = i + 1;
+            let mut name = String::new();
+            while j < bytes.len() && !bytes[j].is_ascii_whitespace() && bytes[j] != b'>' && bytes[j] != b'/' {
+                name.push(bytes[j] as char);
+                j += 1;
+            }
+            let mut attrs = HashMap::new();
+            let mut self_closing = false;
+            loop {
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j >= bytes.len() {
+                    break;
+                }
+                if bytes[j] == b'>' {
+                    j += 1;
+                    break;
+                }
+                if bytes[j] == b'/' {
+                    self_closing = true;
+                    j += 1;
+                    continue;
+                }
+                let mut key = String::new();
+                while j < bytes.len()
+                    && !bytes[j].is_ascii_whitespace()
+                    && bytes[j] != b'='
+                    && bytes[j] != b'>'
+                    && bytes[j] != b'/'
+                {
+                    key.push(bytes[j] as char);
+                    j += 1;
+                }
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let mut value = String::new();
+                if j < bytes.len() && bytes[j] == b'=' {
+                    j += 1;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                        let quote = bytes[j];
+                        j += 1;
+                        let start = j;
+                        while j < bytes.len() && bytes[j] != quote {
+                            j += 1;
+                        }
+                        value = decode_entities(&src[start..j]);
+                        j += 1;
+                    } else {
+                        let start = j;
+                        while j < bytes.len() && !bytes[j].is_ascii_whitespace() && bytes[j] != b'>' {
+                            j += 1;
+                        }
+                        value = decode_entities(&src[start..j]);
+                    }
+                }
+                if !key.is_empty() {
+                    attrs.insert(key.to_lowercase(), value);
+                }
+            }
+            if !name.is_empty() {
+                let tag = name.to_lowercase();
+                let idx = nodes.len();
+                if let Some(id) = attrs.get("id") {
+                    if !id.is_empty() {
+                        ids.insert(id.clone(), idx);
+                    }
+                }
+                nodes.push(XmlNode { tag, attrs, children: Vec::new() });
+                if let Some(&parent) = stack.last() {
+                    nodes[parent].children.push(idx);
+                } else if root.is_none() {
+                    root = Some(idx);
+                }
+                if !self_closing {
+                    stack.push(idx);
+                }
+            }
+            i = j;
+        }
+        let root = root?;
+        Some(XmlDoc { nodes, ids, root })
+    }
+
+    fn attr(&self, node: usize, name: &str) -> Option<&str> {
+        self.nodes[node].attrs.get(name).map(|s| s.as_str())
+    }
+
+    fn number(&self, node: usize, name: &str) -> Option<f32> {
+        self.attr(node, name).and_then(parse_number)
+    }
+}
+
+/// Parses a leading number, ignoring a trailing unit (`24px`, `100%`).
+fn parse_number(text: &str) -> Option<f32> {
+    let t = text.trim();
+    let end = t
+        .char_indices()
+        .find(|(i, c)| {
+            !(*c).is_ascii_digit()
+                && *c != '.'
+                && *c != '-'
+                && *c != '+'
+                && !((*c == 'e' || *c == 'E') && *i > 0)
+        })
+        .map(|(i, _)| i)
+        .unwrap_or(t.len());
+    t[..end].parse::<f32>().ok()
+}
+
+// ---------------------------------------------------------------------------
+// Transforms
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+struct Affine([f32; 6]);
+
+impl Affine {
+    fn identity() -> Affine {
+        Affine([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    }
+
+    fn multiply(&self, o: &Affine) -> Affine {
+        let [a, b, c, d, e, f] = self.0;
+        let [a2, b2, c2, d2, e2, f2] = o.0;
+        Affine([
+            a * a2 + c * b2,
+            b * a2 + d * b2,
+            a * c2 + c * d2,
+            b * c2 + d * d2,
+            a * e2 + c * f2 + e,
+            b * e2 + d * f2 + f,
+        ])
+    }
+
+    fn apply(&self, x: f32, y: f32) -> (f32, f32) {
+        let [a, b, c, d, e, f] = self.0;
+        (a * x + c * y + e, b * x + d * y + f)
+    }
+
+    fn translate(x: f32, y: f32) -> Affine {
+        Affine([1.0, 0.0, 0.0, 1.0, x, y])
+    }
+
+    fn scale(x: f32, y: f32) -> Affine {
+        Affine([x, 0.0, 0.0, y, 0.0, 0.0])
+    }
+
+    fn rotate(deg: f32, cx: f32, cy: f32) -> Affine {
+        let r = deg.to_radians();
+        let (s, c) = (r.sin(), r.cos());
+        Affine::translate(cx, cy)
+            .multiply(&Affine([c, s, -s, c, 0.0, 0.0]))
+            .multiply(&Affine::translate(-cx, -cy))
+    }
+
+    /// Scale that maps a viewBox into a viewport, honouring `meet` centring.
+    fn view_box(vb: (f32, f32, f32, f32), vw: f32, vh: f32, stretch: bool) -> Affine {
+        let (x, y, w, h) = vb;
+        if w <= 0.0 || h <= 0.0 {
+            return Affine::identity();
+        }
+        let (sx, sy) = (vw / w, vh / h);
+        let (sx, sy) = if stretch { (sx, sy) } else { let s = sx.min(sy); (s, s) };
+        let tx = -x * sx + (vw - w * sx) / 2.0;
+        let ty = -y * sy + (vh - h * sy) / 2.0;
+        Affine([sx, 0.0, 0.0, sy, tx, ty])
+    }
+}
+
+fn parse_transform(text: &str) -> Affine {
+    let mut out = Affine::identity();
+    let bytes: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_whitespace() || bytes[i] == ',') {
+            i += 1;
+        }
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_alphabetic()) {
+            i += 1;
+        }
+        if start == i {
+            i += 1;
+            continue;
+        }
+        let name: String = bytes[start..i].iter().collect::<String>().to_lowercase();
+        while i < bytes.len() && bytes[i] != '(' {
+            i += 1;
+        }
+        i += 1;
+        let arg_start = i;
+        while i < bytes.len() && bytes[i] != ')' {
+            i += 1;
+        }
+        let args: Vec<f32> = bytes[arg_start..i.min(bytes.len())]
+            .iter()
+            .collect::<String>()
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .filter_map(parse_number)
+            .collect();
+        i += 1;
+        let t = match name.as_str() {
+            "matrix" if args.len() >= 6 => Affine([args[0], args[1], args[2], args[3], args[4], args[5]]),
+            "translate" if !args.is_empty() => Affine::translate(args[0], *args.get(1).unwrap_or(&0.0)),
+            "scale" if !args.is_empty() => Affine::scale(args[0], *args.get(1).unwrap_or(&args[0])),
+            "rotate" if !args.is_empty() => {
+                Affine::rotate(args[0], *args.get(1).unwrap_or(&0.0), *args.get(2).unwrap_or(&0.0))
+            }
+            "skewx" if !args.is_empty() => Affine([1.0, 0.0, args[0].to_radians().tan(), 1.0, 0.0, 0.0]),
+            "skewy" if !args.is_empty() => Affine([1.0, args[0].to_radians().tan(), 0.0, 1.0, 0.0, 0.0]),
+            _ => Affine::identity(),
+        };
+        out = out.multiply(&t);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Paths
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+enum Cmd {
+    Move(f32, f32),
+    Line(f32, f32),
+    Cubic(f32, f32, f32, f32, f32, f32),
+    Quad(f32, f32, f32, f32),
+    Close,
+}
+
+struct PathScanner<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl<'a> PathScanner<'a> {
+    fn new(s: &'a str) -> Self {
+        PathScanner { s: s.as_bytes(), i: 0 }
+    }
+
+    fn skip_sep(&mut self) {
+        while self.i < self.s.len() {
+            let c = self.s[self.i];
+            if c.is_ascii_whitespace() || c == b',' {
+                self.i += 1;
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn peek(&mut self) -> Option<u8> {
+        self.skip_sep();
+        self.s.get(self.i).copied()
+    }
+
+    fn number(&mut self) -> Option<f32> {
+        self.skip_sep();
+        let start = self.i;
+        if self.i < self.s.len() && (self.s[self.i] == b'-' || self.s[self.i] == b'+') {
+            self.i += 1;
+        }
+        let mut seen_dot = false;
+        while self.i < self.s.len() {
+            let c = self.s[self.i];
+            if c.is_ascii_digit() {
+                self.i += 1;
+            } else if c == b'.' && !seen_dot {
+                seen_dot = true;
+                self.i += 1;
+            } else if c == b'e' || c == b'E' {
+                self.i += 1;
+                if self.i < self.s.len() && (self.s[self.i] == b'-' || self.s[self.i] == b'+') {
+                    self.i += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        if start == self.i {
+            return None;
+        }
+        std::str::from_utf8(&self.s[start..self.i]).ok()?.parse::<f32>().ok()
+    }
+}
+
+fn flatten_cubic(p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), out: &mut Vec<(f32, f32)>) {
+    let approx = (p0.0 - p1.0).hypot(p0.1 - p1.1)
+        + (p1.0 - p2.0).hypot(p1.1 - p2.1)
+        + (p2.0 - p3.0).hypot(p2.1 - p3.1);
+    let steps = ((approx / 3.0).ceil() as usize).clamp(4, 48);
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let mt = 1.0 - t;
+        let x = mt * mt * mt * p0.0 + 3.0 * mt * mt * t * p1.0 + 3.0 * mt * t * t * p2.0 + t * t * t * p3.0;
+        let y = mt * mt * mt * p0.1 + 3.0 * mt * mt * t * p1.1 + 3.0 * mt * t * t * p2.1 + t * t * t * p3.1;
+        out.push((x, y));
+    }
+}
+
+fn flatten_quad(p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), out: &mut Vec<(f32, f32)>) {
+    let approx = (p0.0 - p1.0).hypot(p0.1 - p1.1) + (p1.0 - p2.0).hypot(p1.1 - p2.1);
+    let steps = ((approx / 3.0).ceil() as usize).clamp(4, 40);
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let mt = 1.0 - t;
+        let x = mt * mt * p0.0 + 2.0 * mt * t * p1.0 + t * t * p2.0;
+        let y = mt * mt * p0.1 + 2.0 * mt * t * p1.1 + t * t * p2.1;
+        out.push((x, y));
+    }
+}
+
+/// Endpoint-parameterisation elliptical arc, flattened (SVG 1.1 F.6).
+#[allow(clippy::too_many_arguments)]
+fn flatten_arc(
+    from: (f32, f32),
+    to: (f32, f32),
+    rx: f32,
+    ry: f32,
+    rotation: f32,
+    large_arc: bool,
+    sweep: bool,
+    out: &mut Vec<(f32, f32)>,
+) {
+    let (mut rx, mut ry) = (rx.abs(), ry.abs());
+    if rx == 0.0 || ry == 0.0 || (from.0 == to.0 && from.1 == to.1) {
+        out.push(to);
+        return;
+    }
+    let phi = rotation.to_radians();
+    let (sin_phi, cos_phi) = phi.sin_cos();
+    let dx2 = (from.0 - to.0) / 2.0;
+    let dy2 = (from.1 - to.1) / 2.0;
+    let x1p = cos_phi * dx2 + sin_phi * dy2;
+    let y1p = -sin_phi * dx2 + cos_phi * dy2;
+    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+    let num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
+    let den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+    let mut coef = if den > 0.0 { (num.max(0.0) / den).sqrt() } else { 0.0 };
+    if large_arc == sweep {
+        coef = -coef;
+    }
+    let cxp = coef * rx * y1p / ry;
+    let cyp = -coef * ry * x1p / rx;
+    let cx = cos_phi * cxp - sin_phi * cyp + (from.0 + to.0) / 2.0;
+    let cy = sin_phi * cxp + cos_phi * cyp + (from.1 + to.1) / 2.0;
+    let angle = |ux: f32, uy: f32, vx: f32, vy: f32| -> f32 {
+        let dot = ux * vx + uy * vy;
+        let len = (ux.hypot(uy) * vx.hypot(vy)).max(1e-6);
+        let mut a = (dot / len).clamp(-1.0, 1.0).acos();
+        if ux * vy - uy * vx < 0.0 {
+            a = -a;
+        }
+        a
+    };
+    let theta1 = angle(1.0, 0.0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+    let mut dtheta = angle((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
+    if !sweep && dtheta > 0.0 {
+        dtheta -= std::f32::consts::TAU;
+    } else if sweep && dtheta < 0.0 {
+        dtheta += std::f32::consts::TAU;
+    }
+    let steps = ((dtheta.abs() / (std::f32::consts::PI / 24.0)).ceil() as usize).clamp(2, 64);
+    for i in 1..=steps {
+        let t = theta1 + dtheta * (i as f32 / steps as f32);
+        let (sin_t, cos_t) = t.sin_cos();
+        let x = cx + rx * cos_t * cos_phi - ry * sin_t * sin_phi;
+        let y = cy + rx * cos_t * sin_phi + ry * sin_t * cos_phi;
+        out.push((x, y));
+    }
+}
+
+/// Flattens a `d` attribute into polylines in user space.
+fn flatten_path(d: &str) -> Vec<Vec<(f32, f32)>> {
+    let cmds = parse_path(d);
+    let mut out: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut cur = (0.0f32, 0.0f32);
+    let mut start = (0.0f32, 0.0f32);
+    let mut last_ctrl: Option<(f32, f32)> = None;
+    for cmd in cmds {
+        match cmd {
+            Cmd::Move(x, y) => {
+                out.push(vec![(x, y)]);
+                cur = (x, y);
+                start = cur;
+                last_ctrl = None;
+            }
+            Cmd::Line(x, y) => {
+                if out.is_empty() {
+                    out.push(vec![cur]);
+                }
+                out.last_mut().unwrap().push((x, y));
+                cur = (x, y);
+                last_ctrl = None;
+            }
+            Cmd::Cubic(x1, y1, x2, y2, x, y) => {
+                if out.is_empty() {
+                    out.push(vec![cur]);
+                }
+                let mut pts = Vec::new();
+                flatten_cubic(cur, (x1, y1), (x2, y2), (x, y), &mut pts);
+                out.last_mut().unwrap().extend(pts);
+                last_ctrl = Some((x2, y2));
+                cur = (x, y);
+            }
+            Cmd::Quad(x1, y1, x, y) => {
+                if out.is_empty() {
+                    out.push(vec![cur]);
+                }
+                let mut pts = Vec::new();
+                flatten_quad(cur, (x1, y1), (x, y), &mut pts);
+                out.last_mut().unwrap().extend(pts);
+                last_ctrl = Some((x1, y1));
+                cur = (x, y);
+            }
+            Cmd::Close => {
+                if let Some(first) = out.last().and_then(|p| p.first().copied()) {
+                    if out.last().map(|p| p.len() > 1).unwrap_or(false) {
+                        out.last_mut().unwrap().push(first);
+                    }
+                    cur = start;
+                }
+                last_ctrl = None;
+            }
+        }
+    }
+    let _ = last_ctrl;
+    out
+}
+
+fn parse_path(d: &str) -> Vec<Cmd> {
+    let mut s = PathScanner::new(d);
+    let mut out = Vec::new();
+    let mut cur = (0.0f32, 0.0f32);
+    let mut start = (0.0f32, 0.0f32);
+    let mut prev_ctrl: Option<(f32, f32)> = None;
+    let mut last_cmd = b'M';
+    loop {
+        let Some(mut c) = s.peek() else { break };
+        if c.is_ascii_alphabetic() {
+            s.i += 1;
+        } else {
+            c = match last_cmd {
+                b'M' => b'L',
+                b'm' => b'l',
+                other => other,
+            };
+        }
+        last_cmd = c;
+        let rel = c.is_ascii_lowercase();
+        let cmd = c.to_ascii_uppercase();
+        macro_rules! num {
+            () => {
+                match s.number() {
+                    Some(v) => v,
+                    None => break,
+                }
+            };
+        }
+        match cmd {
+            b'M' => {
+                let x = num!();
+                let y = num!();
+                let (x, y) = if rel { (cur.0 + x, cur.1 + y) } else { (x, y) };
+                cur = (x, y);
+                start = cur;
+                out.push(Cmd::Move(x, y));
+                prev_ctrl = None;
+            }
+            b'L' => {
+                let x = num!();
+                let y = num!();
+                let (x, y) = if rel { (cur.0 + x, cur.1 + y) } else { (x, y) };
+                cur = (x, y);
+                out.push(Cmd::Line(x, y));
+                prev_ctrl = None;
+            }
+            b'H' => {
+                let x = num!();
+                let x = if rel { cur.0 + x } else { x };
+                cur = (x, cur.1);
+                out.push(Cmd::Line(x, cur.1));
+                prev_ctrl = None;
+            }
+            b'V' => {
+                let y = num!();
+                let y = if rel { cur.1 + y } else { y };
+                cur = (cur.0, y);
+                out.push(Cmd::Line(cur.0, y));
+                prev_ctrl = None;
+            }
+            b'C' => {
+                let x1 = num!();
+                let y1 = num!();
+                let x2 = num!();
+                let y2 = num!();
+                let x = num!();
+                let y = num!();
+                let (x1, y1, x2, y2, x, y) = if rel {
+                    (cur.0 + x1, cur.1 + y1, cur.0 + x2, cur.1 + y2, cur.0 + x, cur.1 + y)
+                } else {
+                    (x1, y1, x2, y2, x, y)
+                };
+                out.push(Cmd::Cubic(x1, y1, x2, y2, x, y));
+                prev_ctrl = Some((x2, y2));
+                cur = (x, y);
+            }
+            b'S' => {
+                let x2 = num!();
+                let y2 = num!();
+                let x = num!();
+                let y = num!();
+                let (x2, y2, x, y) = if rel {
+                    (cur.0 + x2, cur.1 + y2, cur.0 + x, cur.1 + y)
+                } else {
+                    (x2, y2, x, y)
+                };
+                let (x1, y1) = match prev_ctrl {
+                    Some((px, py)) => (2.0 * cur.0 - px, 2.0 * cur.1 - py),
+                    None => cur,
+                };
+                out.push(Cmd::Cubic(x1, y1, x2, y2, x, y));
+                prev_ctrl = Some((x2, y2));
+                cur = (x, y);
+            }
+            b'Q' => {
+                let x1 = num!();
+                let y1 = num!();
+                let x = num!();
+                let y = num!();
+                let (x1, y1, x, y) = if rel {
+                    (cur.0 + x1, cur.1 + y1, cur.0 + x, cur.1 + y)
+                } else {
+                    (x1, y1, x, y)
+                };
+                out.push(Cmd::Quad(x1, y1, x, y));
+                prev_ctrl = Some((x1, y1));
+                cur = (x, y);
+            }
+            b'T' => {
+                let x = num!();
+                let y = num!();
+                let (x, y) = if rel { (cur.0 + x, cur.1 + y) } else { (x, y) };
+                let (x1, y1) = match prev_ctrl {
+                    Some((px, py)) => (2.0 * cur.0 - px, 2.0 * cur.1 - py),
+                    None => cur,
+                };
+                out.push(Cmd::Quad(x1, y1, x, y));
+                prev_ctrl = Some((x1, y1));
+                cur = (x, y);
+            }
+            b'A' => {
+                let rx = num!();
+                let ry = num!();
+                let rot = num!();
+                let large = num!() != 0.0;
+                let sweep = num!() != 0.0;
+                let x = num!();
+                let y = num!();
+                let (x, y) = if rel { (cur.0 + x, cur.1 + y) } else { (x, y) };
+                let from = cur;
+                let mut pts = Vec::new();
+                flatten_arc(from, (x, y), rx, ry, rot, large, sweep, &mut pts);
+                for p in pts {
+                    out.push(Cmd::Line(p.0, p.1));
+                }
+                cur = (x, y);
+                prev_ctrl = None;
+            }
+            b'Z' => {
+                out.push(Cmd::Close);
+                cur = start;
+                prev_ctrl = None;
+            }
+            _ => break,
+        }
+        // A command letter is optional between coordinate sets; `peek` handles
+        // that by reusing the last command.
+        if s.peek() == Some(b'Z') || s.peek() == Some(b'z') {
+            s.i += 1;
+            out.push(Cmd::Close);
+            cur = start;
+            prev_ctrl = None;
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Style
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum LineCap {
+    Butt,
+    Round,
+    Square,
+}
+
+#[derive(Clone)]
+struct Style {
+    fill: Option<Color>,
+    fill_opacity: f32,
+    stroke: Option<Color>,
+    stroke_opacity: f32,
+    stroke_width: f32,
+    even_odd: bool,
+    opacity: f32,
+    cap: LineCap,
+}
+
+impl Style {
+    fn initial() -> Style {
+        Style {
+            fill: Some(Color::BLACK),
+            fill_opacity: 1.0,
+            stroke: None,
+            stroke_opacity: 1.0,
+            stroke_width: 1.0,
+            even_odd: false,
+            opacity: 1.0,
+            cap: LineCap::Butt,
+        }
+    }
+
+    /// Applies the presentation attributes and inline `style` of one element.
+    fn apply(&mut self, doc: &XmlDoc, node: usize, current: Color) {
+        let mut set = |name: &str, value: &str| match name {
+            "fill" => {
+                self.fill = if value.trim() == "none" {
+                    None
+                } else {
+                    parse_color_value(value, current)
+                }
+            }
+            "stroke" => {
+                self.stroke = if value.trim() == "none" {
+                    None
+                } else {
+                    parse_color_value(value, current)
+                }
+            }
+            "stroke-width" => {
+                if let Some(v) = parse_number(value) {
+                    self.stroke_width = v;
+                }
+            }
+            "fill-opacity" => {
+                if let Some(v) = parse_number(value) {
+                    self.fill_opacity = v.clamp(0.0, 1.0);
+                }
+            }
+            "stroke-opacity" => {
+                if let Some(v) = parse_number(value) {
+                    self.stroke_opacity = v.clamp(0.0, 1.0);
+                }
+            }
+            "opacity" => {
+                if let Some(v) = parse_number(value) {
+                    self.opacity = v.clamp(0.0, 1.0);
+                }
+            }
+            "fill-rule" => self.even_odd = value.trim() == "evenodd",
+            "stroke-linecap" => {
+                self.cap = match value.trim() {
+                    "round" => LineCap::Round,
+                    "square" => LineCap::Square,
+                    _ => LineCap::Butt,
+                }
+            }
+            _ => {}
+        };
+        for name in [
+            "fill",
+            "fill-opacity",
+            "stroke",
+            "stroke-width",
+            "stroke-opacity",
+            "opacity",
+            "fill-rule",
+            "stroke-linecap",
+        ] {
+            if let Some(v) = doc.attr(node, name) {
+                set(name, v);
+            }
+        }
+        if let Some(style) = doc.attr(node, "style") {
+            for decl in style.split(';') {
+                let mut parts = decl.splitn(2, ':');
+                let key = parts.next().unwrap_or("").trim();
+                let value = parts.next().unwrap_or("").trim();
+                if !key.is_empty() && !value.is_empty() {
+                    set(key, value);
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rasteriser
+// ---------------------------------------------------------------------------
+
+struct Raster {
+    width: usize,
+    height: usize,
+    pixels: Vec<f32>,
+    cov: Vec<f32>,
+}
+
+impl Raster {
+    fn new(width: usize, height: usize) -> Raster {
+        Raster {
+            width,
+            height,
+            pixels: vec![0.0; width * height * 4],
+            cov: vec![0.0; width * height],
+        }
+    }
+
+    fn blend_pixel(&mut self, x: usize, y: usize, color: Color, alpha: f32) {
+        if alpha <= 0.0 || x >= self.width || y >= self.height {
+            return;
+        }
+        let a = (alpha * color.a as f32 / 255.0).clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        let i = (y * self.width + x) * 4;
+        let dst_a = self.pixels[i + 3];
+        let out_a = a + dst_a * (1.0 - a);
+        if out_a <= 0.0 {
+            return;
+        }
+        for c in 0..3 {
+            let src = match c {
+                0 => color.r,
+                1 => color.g,
+                _ => color.b,
+            } as f32
+                / 255.0;
+            let dst = self.pixels[i + c];
+            self.pixels[i + c] = (src * a + dst * dst_a * (1.0 - a)) / out_a;
+        }
+        self.pixels[i + 3] = out_a;
+    }
+
+    /// Adds horizontal span coverage `[x0, x1)` to one sub-scanline row.
+    fn add_span(&mut self, y: i32, x0: f32, x1: f32, weight: f32) {
+        if y < 0 || y as usize >= self.height {
+            return;
+        }
+        let x0 = x0.max(0.0);
+        let x1 = x1.min(self.width as f32);
+        if x1 <= x0 {
+            return;
+        }
+        let row = y as usize * self.width;
+        let start = x0.floor() as usize;
+        let end = (x1.ceil() as usize).min(self.width);
+        for px in start..end {
+            let l = (px as f32).max(x0);
+            let r = ((px + 1) as f32).min(x1);
+            if r > l {
+                self.cov[row + px] += (r - l) * weight;
+            }
+        }
+    }
+
+    fn fill_polys(&mut self, polys: &[Vec<(f32, f32)>], color: Color, even_odd: bool, alpha: f32) {
+        self.cov.iter_mut().for_each(|c| *c = 0.0);
+        let mut edges: Vec<(f32, f32, f32, f32, i32)> = Vec::new();
+        for poly in polys {
+            if poly.len() < 2 {
+                continue;
+            }
+            for i in 0..poly.len() {
+                let a = poly[i];
+                let b = poly[(i + 1) % poly.len()];
+                if (a.1 - b.1).abs() < 1e-6 {
+                    continue;
+                }
+                let dir = if b.1 > a.1 { 1 } else { -1 };
+                edges.push((a.0, a.1, b.0, b.1, dir));
+            }
+        }
+        if edges.is_empty() {
+            return;
+        }
+        let min_y = edges.iter().map(|e| e.1.min(e.3)).fold(f32::MAX, f32::min).max(0.0);
+        let max_y = edges
+            .iter()
+            .map(|e| e.1.max(e.3))
+            .fold(f32::MIN, f32::max)
+            .min(self.height as f32);
+        if max_y <= min_y {
+            return;
+        }
+        const SUB: i32 = 4;
+        let weight = 1.0 / SUB as f32;
+        let mut xs: Vec<(f32, i32)> = Vec::new();
+        let mut y = min_y.floor() as i32;
+        while (y as f32) < max_y {
+            for k in 0..SUB {
+                let sy = y as f32 + (k as f32 + 0.5) / SUB as f32;
+                xs.clear();
+                for e in &edges {
+                    let (x0, y0, x1, y1, dir) = *e;
+                    if (y0 <= sy) != (y1 <= sy) {
+                        let t = (sy - y0) / (y1 - y0);
+                        xs.push((x0 + t * (x1 - x0), dir));
+                    }
+                }
+                if xs.len() < 2 {
+                    continue;
+                }
+                xs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                let mut winding = 0;
+                let mut span_start = 0.0f32;
+                for (x, dir) in &xs {
+                    let was_inside = if even_odd { winding % 2 != 0 } else { winding != 0 };
+                    winding += dir;
+                    let inside = if even_odd { winding % 2 != 0 } else { winding != 0 };
+                    if !was_inside && inside {
+                        span_start = *x;
+                    } else if was_inside && !inside {
+                        self.add_span(y, span_start, *x, weight);
+                    }
+                }
+            }
+            y += 1;
+        }
+        for py in 0..self.height {
+            for px in 0..self.width {
+                let c = self.cov[py * self.width + px];
+                if c > 0.002 {
+                    self.blend_pixel(px, py, color, c.min(1.0) * alpha);
+                }
+            }
+        }
+    }
+
+    fn stroke_polys(&mut self, polys: &[Vec<(f32, f32)>], width: f32, cap: LineCap, color: Color, alpha: f32) {
+        let hw = (width / 2.0).max(0.35);
+        for poly in polys {
+            for i in 0..poly.len().saturating_sub(1) {
+                let a = poly[i];
+                let b = poly[i + 1];
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let len = dx.hypot(dy);
+                if len < 1e-5 {
+                    continue;
+                }
+                let (nx, ny) = (-dy / len * hw, dx / len * hw);
+                let quad = vec![
+                    (a.0 + nx, a.1 + ny),
+                    (b.0 + nx, b.1 + ny),
+                    (b.0 - nx, b.1 - ny),
+                    (a.0 - nx, a.1 - ny),
+                ];
+                self.fill_polys(&[quad], color, false, alpha);
+                if matches!(cap, LineCap::Round) {
+                    self.fill_polys(&[circle_poly(b.0, b.1, hw)], color, false, alpha);
+                }
+            }
+            if matches!(cap, LineCap::Round) {
+                for p in poly {
+                    self.fill_polys(&[circle_poly(p.0, p.1, hw)], color, false, alpha);
+                }
+            }
+        }
+    }
+}
+
+fn circle_poly(cx: f32, cy: f32, r: f32) -> Vec<(f32, f32)> {
+    let steps = if r < 3.0 { 10 } else { 24 };
+    (0..steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32 * std::f32::consts::TAU;
+            (cx + r * t.cos(), cy + r * t.sin())
+        })
+        .collect()
+}
+
+fn rect_poly(x: f32, y: f32, w: f32, h: f32, rx: f32, ry: f32) -> Vec<(f32, f32)> {
+    let rx = rx.min(w / 2.0).max(0.0);
+    let ry = ry.min(h / 2.0).max(0.0);
+    if rx <= 0.0 || ry <= 0.0 {
+        return vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)];
+    }
+    let mut out = Vec::new();
+    let corners = [
+        (x + w - rx, y + ry, -std::f32::consts::FRAC_PI_2),
+        (x + w - rx, y + h - ry, 0.0),
+        (x + rx, y + h - ry, std::f32::consts::FRAC_PI_2),
+        (x + rx, y + ry, std::f32::consts::PI),
+    ];
+    for (cx, cy, start) in corners {
+        for i in 0..=6 {
+            let t = start + (i as f32 / 6.0) * std::f32::consts::FRAC_PI_2;
+            out.push((cx + rx * t.cos(), cy + ry * t.sin()));
+        }
+    }
+    out
+}
+
+fn ellipse_poly(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<(f32, f32)> {
+    let steps = 32;
+    (0..steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32 * std::f32::consts::TAU;
+            (cx + rx * t.cos(), cy + ry * t.sin())
+        })
+        .collect()
+}
+
+fn number_list(text: &str) -> Vec<f32> {
+    text.split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .filter_map(parse_number)
+        .collect()
+}
+
+fn view_box_of(doc: &XmlDoc, node: usize) -> Option<(f32, f32, f32, f32)> {
+    let n = number_list(doc.attr(node, "viewbox")?);
+    if n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 {
+        Some((n[0], n[1], n[2], n[3]))
+    } else {
+        None
+    }
+}
+
+const SKIP: &[&str] = &[
+    "defs",
+    "symbol",
+    "clippath",
+    "mask",
+    "lineargradient",
+    "radialgradient",
+    "pattern",
+    "filter",
+    "style",
+    "script",
+    "title",
+    "desc",
+    "metadata",
+    "marker",
+];
+
+struct Renderer<'a> {
+    doc: &'a XmlDoc,
+    raster: Raster,
+    current: Color,
+    depth: u32,
+}
+
+impl<'a> Renderer<'a> {
+    fn render_nodes(&mut self, node: usize, style: &Style, ctm: Affine) {
+        for child in self.doc.nodes[node].children.clone() {
+            self.render_node(child, style, ctm);
+        }
+    }
+
+    fn render_node(&mut self, node: usize, parent: &Style, ctm: Affine) {
+        if self.depth > 48 {
+            return;
+        }
+        let tag = self.doc.nodes[node].tag.clone();
+        if SKIP.contains(&tag.as_str()) {
+            return;
+        }
+        let mut style = parent.clone();
+        style.apply(self.doc, node, self.current);
+        if self.doc.attr(node, "display").map(|v| v.trim() == "none").unwrap_or(false)
+            || self
+                .doc
+                .attr(node, "visibility")
+                .map(|v| matches!(v.trim(), "hidden" | "collapse"))
+                .unwrap_or(false)
+        {
+            return;
+        }
+        let mut ctm = ctm;
+        if let Some(t) = self.doc.attr(node, "transform") {
+            ctm = ctm.multiply(&parse_transform(t));
+        }
+        match tag.as_str() {
+            "g" | "a" | "svg" | "switch" => {
+                if tag == "svg" {
+                    let x = self.doc.number(node, "x").unwrap_or(0.0);
+                    let y = self.doc.number(node, "y").unwrap_or(0.0);
+                    ctm = ctm.multiply(&Affine::translate(x, y));
+                }
+                self.depth += 1;
+                self.render_nodes(node, &style, ctm);
+                self.depth -= 1;
+            }
+            "use" => self.render_use(node, &style, ctm),
+            _ => self.render_shape(node, &tag, &style, ctm),
+        }
+    }
+
+    fn render_use(&mut self, node: usize, style: &Style, ctm: Affine) {
+        let href = self
+            .doc
+            .attr(node, "href")
+            .or_else(|| self.doc.attr(node, "xlink:href"))
+            .unwrap_or("");
+        let Some(id) = href.split('#').nth(1) else { return };
+        let Some(&target) = self.doc.ids.get(id) else { return };
+        let x = self.doc.number(node, "x").unwrap_or(0.0);
+        let y = self.doc.number(node, "y").unwrap_or(0.0);
+        let mut ctm = ctm.multiply(&Affine::translate(x, y));
+        let mut style = style.clone();
+        style.apply(self.doc, node, self.current);
+        let w = self.doc.number(node, "width");
+        let h = self.doc.number(node, "height");
+        if let (Some(vb), Some(w), Some(h)) = (view_box_of(self.doc, target), w, h) {
+            if w > 0.0 && h > 0.0 {
+                ctm = ctm.multiply(&Affine::view_box(vb, w, h, false));
+            }
+        } else if let (Some(vb), Some(w)) = (view_box_of(self.doc, target), w) {
+            ctm = ctm.multiply(&Affine::view_box(vb, w, w * vb.3 / vb.2, false));
+        } else if let (Some(vb), Some(h)) = (view_box_of(self.doc, target), h) {
+            ctm = ctm.multiply(&Affine::view_box(vb, h * vb.2 / vb.3, h, false));
+        }
+        self.depth += 1;
+        self.render_node(target, &style, ctm);
+        self.depth -= 1;
+    }
+
+    fn render_shape(&mut self, node: usize, tag: &str, style: &Style, ctm: Affine) {
+        let mut polys: Vec<Vec<(f32, f32)>> = Vec::new();
+        let num = |name: &str, default: f32| self.doc.number(node, name).unwrap_or(default);
+        match tag {
+            "path" => {
+                if let Some(d) = self.doc.attr(node, "d") {
+                    polys = flatten_path(d);
+                }
+            }
+            "rect" => {
+                let x = num("x", 0.0);
+                let y = num("y", 0.0);
+                let w = num("width", 0.0);
+                let h = num("height", 0.0);
+                if w > 0.0 && h > 0.0 {
+                    let rx = self.doc.number(node, "rx").unwrap_or(0.0);
+                    let ry = self.doc.number(node, "ry").unwrap_or(rx);
+                    polys.push(rect_poly(x, y, w, h, rx, ry));
+                }
+            }
+            "circle" => {
+                let r = num("r", 0.0);
+                if r > 0.0 {
+                    polys.push(ellipse_poly(num("cx", 0.0), num("cy", 0.0), r, r));
+                }
+            }
+            "ellipse" => {
+                let rx = num("rx", 0.0);
+                let ry = num("ry", 0.0);
+                if rx > 0.0 && ry > 0.0 {
+                    polys.push(ellipse_poly(num("cx", 0.0), num("cy", 0.0), rx, ry));
+                }
+            }
+            "line" => {
+                polys.push(vec![
+                    (num("x1", 0.0), num("y1", 0.0)),
+                    (num("x2", 0.0), num("y2", 0.0)),
+                ]);
+            }
+            "polyline" | "polygon" => {
+                if let Some(pts) = self.doc.attr(node, "points") {
+                    let n = number_list(pts);
+                    let mut poly = Vec::with_capacity(n.len() / 2);
+                    let mut i = 0;
+                    while i + 1 < n.len() {
+                        poly.push((n[i], n[i + 1]));
+                        i += 2;
+                    }
+                    if tag == "polygon" && poly.len() > 2 {
+                        poly.push(poly[0]);
+                    }
+                    polys.push(poly);
+                }
+            }
+            _ => return,
+        }
+        if polys.is_empty() {
+            return;
+        }
+        // Map every point into device space once.
+        let mut mapped: Vec<Vec<(f32, f32)>> = Vec::with_capacity(polys.len());
+        for poly in polys {
+            mapped.push(poly.into_iter().map(|(x, y)| ctm.apply(x, y)).collect());
+        }
+        let alpha = style.opacity;
+        if let Some(fill) = style.fill {
+            if tag != "line" && tag != "polyline" {
+                if (style.fill_opacity - 1.0).abs() > 0.001 {
+                    let c = fill;
+                    let f = style.fill_opacity;
+                    let faded = Color::rgba(c.r, c.g, c.b, (c.a as f32 * f) as u8);
+                    self.raster.fill_polys(&mapped, faded, style.even_odd, alpha);
+                } else {
+                    self.raster.fill_polys(&mapped, fill, style.even_odd, alpha);
+                }
+            }
+        }
+        if let Some(stroke) = style.stroke {
+            if style.stroke_width > 0.0 {
+                let scale = ctm.0[0].abs().max(ctm.0[3].abs()).max(0.01);
+                let c = stroke;
+                let a = style.stroke_opacity;
+                let col = Color::rgba(c.r, c.g, c.b, (c.a as f32 * a) as u8);
+                self.raster
+                    .stroke_polys(&mapped, style.stroke_width * scale, style.cap, col, alpha);
+            }
+        }
+    }
+}
+
+/// Renders SVG markup into an RGBA image of the given pixel size.
+pub fn render(markup: &str, width: usize, height: usize, current: Color) -> Option<Image> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let doc = XmlDoc::parse(markup)?;
+    let root = doc.root;
+    let vb = view_box_of(&doc, root).or_else(|| {
+        let w = doc.number(root, "width")?;
+        let h = doc.number(root, "height")?;
+        if w > 0.0 && h > 0.0 {
+            Some((0.0, 0.0, w, h))
+        } else {
+            None
+        }
+    })?;
+    let stretch = doc
+        .attr(root, "preserveaspectratio")
+        .map(|v| v.trim().starts_with("none"))
+        .unwrap_or(false);
+    let mut raster = Raster::new(width, height);
+    let mut root_style = Style::initial();
+    root_style.apply(&doc, root, current);
+    let ctm = Affine::view_box(vb, width as f32, height as f32, stretch);
+    let mut renderer = Renderer { doc: &doc, raster, current, depth: 0 };
+    renderer.render_nodes(root, &root_style, ctm);
+    let mut raster = renderer.raster;
+    let mut pixels = vec![0u8; width * height * 4];
+    for i in 0..width * height {
+        let a = raster.pixels[i * 4 + 3].clamp(0.0, 1.0);
+        if a <= 0.0 {
+            continue;
+        }
+        pixels[i * 4] = (raster.pixels[i * 4].clamp(0.0, 1.0) * 255.0).round() as u8;
+        pixels[i * 4 + 1] = (raster.pixels[i * 4 + 1].clamp(0.0, 1.0) * 255.0).round() as u8;
+        pixels[i * 4 + 2] = (raster.pixels[i * 4 + 2].clamp(0.0, 1.0) * 255.0).round() as u8;
+        pixels[i * 4 + 3] = (a * 255.0).round() as u8;
+    }
+    raster.pixels = Vec::new();
+    Some(Image::from_rgba(width, height, pixels))
+}
+
+/// Intrinsic size of an SVG image, from its `viewBox` or width/height.
+pub fn intrinsic_size(markup: &str) -> Option<(f32, f32)> {
+    let doc = XmlDoc::parse(markup)?;
+    let root = doc.root;
+    if let Some((_, _, w, h)) = view_box_of(&doc, root) {
+        return Some((w, h));
+    }
+    let w = doc.number(root, "width")?;
+    let h = doc.number(root, "height")?;
+    if w > 0.0 && h > 0.0 {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+
+/// Sniffs whether a resource is an SVG document.
+pub fn looks_like_svg(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(1024)];
+    head.windows(5).any(|w| w.eq_ignore_ascii_case(b"<svg ")) || head.windows(4).any(|w| w.eq_ignore_ascii_case(b"<svg"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ink(img: &Image) -> usize {
+        img.pixels.chunks_exact(4).filter(|p| p[3] > 0).count()
+    }
+
+    #[test]
+    fn fills_a_rect_and_a_path() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+            <rect x="1" y="1" width="4" height="4" fill="#f00"/>
+            <path d="M5 5 L9 5 L9 9 Z" fill="rgb(0,0,255)"/>
+        </svg>"##;
+        let img = render(svg, 20, 20, Color::BLACK).expect("render");
+        assert!(ink(&img) > 40, "ink {}", ink(&img));
+        assert_eq!(img.sample(4, 4), Color::rgb(255, 0, 0));
+        let blue = img.sample(17, 17);
+        assert!(blue.b > 180 && blue.r < 60, "blue pixel {blue:?}");
+    }
+
+    #[test]
+    fn honours_viewbox_scaling_and_current_colour() {
+        let svg = r##"<svg viewBox="0 0 24 24"><path d="M2 2h20v20H2z" fill="currentColor"/></svg>"##;
+        let img = render(svg, 48, 48, Color::rgb(10, 120, 200)).expect("render");
+        let c = img.sample(24, 24);
+        assert!(c.b > 150 && c.r < 60, "currentColor {c:?}");
+        assert_eq!(intrinsic_size(svg), Some((24.0, 24.0)));
+    }
+
+    #[test]
+    fn resolves_use_references() {
+        let svg = r##"<svg viewBox="0 0 10 10">
+            <defs><path id="tri" d="M0 0 L10 0 L5 10 Z" fill="#0f0"/></defs>
+            <use href="#tri"/>
+        </svg>"##;
+        let img = render(svg, 20, 20, Color::BLACK).expect("render");
+        assert!(ink(&img) > 30, "use should paint: {}", ink(&img));
+    }
+
+    #[test]
+    fn strokes_lines() {
+        let svg = r##"<svg viewBox="0 0 10 10"><line x1="1" y1="5" x2="9" y2="5" stroke="#000" stroke-width="2"/></svg>"##;
+        let img = render(svg, 20, 20, Color::BLACK).expect("render");
+        assert!(img.sample(10, 10).a > 200, "stroke pixel {:?}", img.sample(10, 10));
+    }
+}

@@ -31,7 +31,15 @@ pub fn parse_module(src: &str) -> Result<ModuleAst, ParseError> {
     let mut p = Parser { toks: tokens, pos: 0, no_in: false };
     let mut module = ModuleAst::default();
     while !p.at_eof() {
+        // Module-level statements carry their line too, so a runtime error in a
+        // bundle's top-level code reports where it happened instead of `line 0`.
+        let line = p.line();
+        let before = module.body.len();
         p.parse_module_item(&mut module)?;
+        for stmt in module.body[before..].iter_mut() {
+            let taken = std::mem::replace(stmt, Stmt::Expr(Expr::Undefined));
+            *stmt = Stmt::Located { line, stmt: Box::new(taken) };
+        }
     }
     Ok(module)
 }
@@ -1704,11 +1712,19 @@ fn number_key(n: f64) -> String {
 mod tests {
     use super::*;
 
+    /// Module-level statements carry their source line, like block bodies do.
+    fn bare(s: &Stmt) -> &Stmt {
+        match s {
+            Stmt::Located { stmt, .. } => stmt.as_ref(),
+            other => other,
+        }
+    }
+
     #[test]
     fn parses_variables_and_functions() {
         let stmts = parse_program("let x = 1; const f = (a, b = 2) => a + b; function g() { return f(x); }").unwrap();
         assert_eq!(stmts.len(), 3);
-        assert!(matches!(stmts[0], Stmt::Var { kind: VarKind::Let, .. }));
+        assert!(matches!(bare(&stmts[0]), Stmt::Var { kind: VarKind::Let, .. }));
     }
 
     #[test]
@@ -1724,7 +1740,7 @@ mod tests {
             for (const k of [1,2,3]) { console.log(k); }
         "#;
         let stmts = parse_program(src).unwrap();
-        assert!(stmts.iter().any(|s| matches!(s, Stmt::ClassDecl(_))));
+        assert!(stmts.iter().any(|s| matches!(bare(s), Stmt::ClassDecl(_))));
     }
 
     #[test]
@@ -1773,10 +1789,7 @@ mod tests {
         assert!(module.exports.iter().any(|(e, l)| e == "bee" && l == "b"));
         assert!(module.exports.iter().any(|(e, _)| e == "default"));
         assert_eq!(module.export_all, vec!["./all.js".to_string()]);
-        assert!(matches!(
-            module.body.iter().find(|s| matches!(s, Stmt::FuncDecl(_))),
-            Some(Stmt::FuncDecl(_))
-        ));
+        assert!(module.body.iter().any(|s| matches!(bare(s), Stmt::FuncDecl(_))));
     }
 
     #[test]

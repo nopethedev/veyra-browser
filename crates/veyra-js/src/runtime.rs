@@ -121,6 +121,7 @@ pub struct Interp {
     rng: u64,
     /// Dynamic `import()` requests for the host to resolve after a turn.
     pending_imports: Vec<(String, String, Value, Value)>,
+    throw_traces: usize,
 }
 
 impl Interp {
@@ -219,6 +220,7 @@ impl Interp {
             async_resumes: 0,
             rng: 0x2545_f491_4f6c_dd1d,
             pending_imports: Vec::new(),
+            throw_traces: 0,
         };
         builtins::install(&mut interp);
         interp
@@ -268,7 +270,13 @@ impl Interp {
         self.hoist(&stmts, &env);
         let mut last = Value::Undefined;
         for stmt in &stmts {
-            if let Stmt::Expr(e) = stmt {
+            // A statement wrapped with its line number still has to produce a
+            // completion value for `eval`.
+            let inner = match stmt {
+                Stmt::Located { stmt, .. } => stmt.as_ref(),
+                other => other,
+            };
+            if let Stmt::Expr(e) = inner {
                 last = self.eval_expr(e, &env)?;
             } else {
                 let c = self.exec_stmt(stmt, &env)?;
@@ -294,7 +302,13 @@ impl Interp {
         self.hoist(&stmts, &env);
         let mut last = Value::Undefined;
         for stmt in &stmts {
-            if let Stmt::Expr(e) = stmt {
+            // A statement wrapped with its line number still has to produce a
+            // completion value for `eval`.
+            let inner = match stmt {
+                Stmt::Located { stmt, .. } => stmt.as_ref(),
+                other => other,
+            };
+            if let Stmt::Expr(e) = inner {
                 last = self.eval_expr(e, &env)?;
             } else {
                 let c = self.exec_stmt(stmt, &env)?;
@@ -343,12 +357,28 @@ impl Interp {
         }
         self.hoist(&module.body, &env);
         self.flush_module_exports(module, &env, namespace);
+        // Functions and classes created by module code record their module URL
+        // as their source, so a thrown error's stack names the file it came
+        // from instead of an empty `[]`.
+        let prev_source = std::mem::replace(&mut self.current_source, Some(url.to_string()));
+        let mut failure = None;
         for stmt in &module.body {
-            let completion = self.exec_stmt(stmt, &env)?;
-            self.flush_module_exports(module, &env, namespace);
-            if completion == Completion::Return {
-                break;
+            match self.exec_stmt(stmt, &env) {
+                Ok(completion) => {
+                    self.flush_module_exports(module, &env, namespace);
+                    if completion == Completion::Return {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
             }
+        }
+        self.current_source = prev_source;
+        if let Some(e) = failure {
+            return Err(e);
         }
         let mut out = HashMap::new();
         for (export, local) in &module.exports {
@@ -703,6 +733,25 @@ impl Interp {
                 self.stack.pop();
                 self.depth -= 1;
                 if let Err(e) = &mut result {
+                    if e.stack.is_empty() {
+                        // Debug hook: report where an error was first raised. A
+                        // page that swallows an exception (React's error
+                        // boundary, a try/catch) otherwise leaves no trace of
+                        // what actually failed.
+                        if let Some(limit) = std::env::var("VEYRA_DEBUG_THROWS").ok().and_then(|v| v.parse::<usize>().ok()) {
+                            if self.throw_traces < limit {
+                                self.throw_traces += 1;
+                                eprintln!(
+                                    "[throw] #{} {}: {} at {name}:{}[{}]",
+                                    self.throw_traces,
+                                    e.kind,
+                                    e.message,
+                                    u.node.line,
+                                    u.source.clone().unwrap_or_default()
+                                );
+                            }
+                        }
+                    }
                     if e.stack.len() < 32 {
                         e.stack.push(format!("at {name}:{}[{}]", u.node.line, u.source.clone().unwrap_or_default()));
                     }
@@ -924,7 +973,11 @@ impl Interp {
 
         // Class fields and implicit parent construction.
         if f.is_class_ctor {
-            if f.derived && f.fields.is_empty() {
+            // A derived class without an explicit constructor always forwards
+            // to its parent, whether or not it declares fields of its own. The
+            // parent must run first so its fields exist before the child's
+            // initializers (a subclass field initializer may read them).
+            if f.derived {
                 if let Some(parent) = &f.parent_ctor {
                     let implicit = matches!(&f.node.body, FnBody::Block(b) if b.is_empty());
                     if implicit {
@@ -1091,6 +1144,39 @@ impl Interp {
                 self.get_from_object(&self.intrinsics.object_proto.clone(), key, &base)
             }
         }
+    }
+
+    /// Element access with a known integer index. This is the hottest member
+    /// access in real code (`a[i]`, `a.length`, tuple pairs), and going through
+    /// `to_property_key` would allocate a `String` and then parse it straight
+    /// back to a `usize`. Array reads also skip the prototype walk, which they
+    /// can never reach for an in-bounds index.
+    pub fn get_member_index(&mut self, base: &Value, index: usize) -> Result<Value, JsError> {
+        if let Value::Object(o) = base {
+            let o = o.clone();
+            let borrowed = o.borrow();
+            if borrowed.proxy.is_none() {
+                if let ObjKind::Array(values) = &borrowed.kind {
+                    if let Some(v) = values.get(index) {
+                        return Ok(v.clone());
+                    }
+                }
+            }
+            drop(borrowed);
+        }
+        let key = index.to_string();
+        self.get_member(base.clone(), &key)
+    }
+
+    /// `true` when a computed key is a plain array index, so the caller can use
+    /// `get_member_index` instead of formatting the key.
+    fn as_index_key(value: &Value) -> Option<usize> {
+        if let Value::Number(n) = value {
+            if *n >= 0.0 && n.fract() == 0.0 && *n <= u32::MAX as f64 {
+                return Some(*n as usize);
+            }
+        }
+        None
     }
 
     pub fn get_from_object(&mut self, obj: &ObjRef, key: &str, receiver: &Value) -> Result<Value, JsError> {
@@ -1529,6 +1615,23 @@ impl Interp {
             std::mem::take(&mut d.reactions)
         };
         let unhandled = state == PromiseState::Rejected && reactions.is_empty();
+        if state == PromiseState::Rejected && std::env::var_os("VEYRA_DEBUG_PROMISES").is_some() {
+            // Even a handled rejection can hide a bootstrap failure: apps catch
+            // and then bail out of an async chain, leaving the page stalled.
+            let mut text = self
+                .to_string(&value)
+                .unwrap_or_else(|_| "[unstringifiable rejection]".to_string());
+            if let Ok(stack) = self.get_member(value.clone(), "stack") {
+                if let Ok(stack) = self.to_string(&stack) {
+                    if !stack.is_empty() && stack != "undefined" && stack != "null" {
+                        text.push('\n');
+                        text.push_str(&stack);
+                    }
+                }
+            }
+            self.host
+                .log("error", &format!("promise rejected (handlers={}): {text}", !unhandled));
+        }
         for r in reactions {
             self.schedule_reaction(state, value.clone(), r);
         }
@@ -1640,10 +1743,17 @@ impl Interp {
                 }
             }
         }
+        // A named class expression binds its own name inside the class body
+        // (`let C = class Inner { static make() { return new Inner() } }`).
+        // Without that inner scope the name leaks out to whatever same-named
+        // binding the surrounding code has — in a minified bundle that is the
+        // module object, so GSAP's `SplitText.create` constructed `{}` instead
+        // of a splitter.
+        let class_env = Env::new_block(env.clone());
         let uf = Rc::new(UserFunction {
             node: ctor_node,
             source: self.current_source.clone(),
-            closure: env.clone(),
+            closure: class_env.clone(),
             home: Some(proto.clone()),
             parent_ctor: parent.clone(),
             super_proto: parent_proto,
@@ -1652,6 +1762,12 @@ impl Interp {
             derived: parent.is_some(),
         });
         let value = self.function_object(Func::User(uf));
+        if let Some(name) = node.name.as_ref().filter(|n| !n.is_empty()) {
+            class_env.borrow_mut().vars.insert(
+                name.clone(),
+                Binding { value: value.clone(), mutable: false },
+            );
+        }
         if let Some(obj) = value.as_object() {
             define(obj, "prototype", Value::Object(proto.clone()));
             if let Some(p) = &parent {
@@ -1664,7 +1780,7 @@ impl Interp {
             }
         }
         define_with(&proto, "constructor", value.clone(), true, false, true);
-        self.install_members(node, env, &proto, &value)?;
+        self.install_members(node, &class_env, &proto, &value)?;
         Ok(value)
     }
 
@@ -2226,7 +2342,10 @@ impl Interp {
                         if let Some(e) = &p.value {
                             let v = self.eval_expr(e, env)?;
                             if let Some(src) = v.as_object() {
-                                for (k, val) in own_key_values(src) {
+                                // CopyDataProperties reads each own enumerable
+                                // property through [[Get]], so accessors must run
+                                // and contribute their value (`{...schema}`).
+                                for (k, val) in self.spread_values(src)? {
                                     define(&obj, &k, val);
                                 }
                             }
@@ -2416,6 +2535,11 @@ impl Interp {
                 }
                 let key = if *computed {
                     let k = self.eval_expr(property, env)?;
+                    if let Some(index) = Self::as_index_key(&k) {
+                        if !matches!(object.as_ref(), Expr::Super) {
+                            return self.get_member_index(&base, index);
+                        }
+                    }
                     self.to_property_key(&k)?
                 } else {
                     match property.as_ref() {
@@ -2448,6 +2572,11 @@ impl Interp {
                             }
                             let key = if *computed {
                                 let k = self.eval_expr(property, env)?;
+                                if let Some(index) = Self::as_index_key(&k) {
+                                    this = current.clone();
+                                    current = self.get_member_index(&current.clone(), index)?;
+                                    continue;
+                                }
                                 self.to_property_key(&k)?
                             } else {
                                 match property.as_ref() {
@@ -2489,7 +2618,47 @@ impl Interp {
             Expr::New { callee, args } => {
                 let f = self.eval_expr(callee, env)?;
                 let values = self.eval_args(args, env)?;
-                self.construct(&f, values)
+                match self.construct(&f, values) {
+                    Ok(v) => Ok(v),
+                    Err(mut e) if e.message.contains("not a constructor") => {
+                        // Naming the callee turns an anonymous "not a
+                        // constructor" into something a page author can act on
+                        // (`Option`, `a.Foo`, ...), matching V8's message.
+                        let label = describe_expr(callee);
+                        let kind = match &f {
+                            Value::Undefined => "undefined".to_string(),
+                            Value::Null => "null".to_string(),
+                            Value::Number(_) => "number".to_string(),
+                            Value::String(_) => "string".to_string(),
+                            Value::Bool(_) => "boolean".to_string(),
+                            Value::BigInt(_) => "bigint".to_string(),
+                            Value::Object(o) => {
+                                // Naming the shape (an ES module namespace versus
+                                // a plain object) is what makes the difference
+                                // actionable for minified bundles.
+                                let keys: Vec<String> = o
+                                    .borrow()
+                                    .props
+                                    .keys()
+                                    .take(6)
+                                    .cloned()
+                                    .collect();
+                                format!("object({})", keys.join(","))
+                            }
+                        };
+                        e.message = format!("{}: `{}` is {}", e.message, label, kind);
+                        if e.line == 0 {
+                            e.line = self.current_line;
+                        }
+                        Err(e)
+                    }
+                    Err(mut e) => {
+                        if e.line == 0 {
+                            e.line = self.current_line;
+                        }
+                        Err(e)
+                    }
+                }
             }
             Expr::Seq(items) => {
                 let mut last = Value::Undefined;
@@ -3268,7 +3437,7 @@ impl Interp {
                     if p.kind == PropKind::Spread {
                         let obj = new_object(Some(self.intrinsics.object_proto.clone()));
                         if let Some(src) = value.as_object() {
-                            for (k, v) in own_key_values(src) {
+                            for (k, v) in self.spread_values(src)? {
                                 if !used.contains(&k) {
                                     define(&obj, &k, v);
                                 }
@@ -3396,6 +3565,52 @@ impl Interp {
     pub fn json_parse(&mut self, text: &str) -> Result<Value, JsError> {
         let parsed = json::parse(text).map_err(|e| JsError::syntax_error(format!("invalid JSON: {e}")))?;
         Ok(json_to_value(&parsed, &self.intrinsics))
+    }
+
+    /// Applies a `JSON.parse` reviver bottom-up over the parsed value
+    /// (spec: InternalizeJSONProperty). The reviver receives the holder as
+    /// `this` and `(key, value)`, and a returned `undefined` deletes the key.
+    /// Apps use this to revive dates, ids and resolved references.
+    pub fn json_revive(&mut self, holder: &ObjRef, key: &str, reviver: &Value) -> Result<Value, JsError> {
+        let value = own_prop(holder, key).map(|p| p.value).unwrap_or(Value::Undefined);
+        if let Some(obj) = value.as_object() {
+            let is_plain = matches!(obj.borrow().kind, ObjKind::Ordinary | ObjKind::Array(_));
+            if is_plain {
+                let keys: Vec<String> = match &obj.borrow().kind {
+                    ObjKind::Array(values) => (0..values.len()).map(|i| i.to_string()).collect(),
+                    _ => own_keys(obj),
+                };
+                for k in keys {
+                    let child = self.json_revive(obj, &k, reviver)?;
+                    if child.is_undefined() {
+                        delete_prop(obj, &k);
+                    } else {
+                        define_with(obj, &k, child, true, true, true);
+                    }
+                }
+            }
+        }
+        self.call_value(reviver, Value::Object(holder.clone()), vec![Value::string(key), value])
+    }
+
+    /// Own enumerable values with accessors evaluated, matching
+    /// CopyDataProperties (`Object.assign`, object spread).
+    pub fn spread_values(&mut self, obj: &ObjRef) -> Result<Vec<(String, Value)>, JsError> {
+        let keys = own_keys(obj);
+        let mut out = Vec::with_capacity(keys.len());
+        for key in keys {
+            let value = match own_prop(obj, &key) {
+                Some(p) => match p.get.clone() {
+                    Some(getter) => {
+                        self.call_value(&getter, Value::Object(obj.clone()), Vec::new())?
+                    }
+                    None => p.value.clone(),
+                },
+                None => Value::Undefined,
+            };
+            out.push((key, value));
+        }
+        Ok(out)
     }
 
     pub fn regex_for(&mut self, source: &str, flags: &str) -> Result<regress::Regex, JsError> {
@@ -3617,4 +3832,36 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     (y, m as u32, d as u32)
+}
+
+/// A short source-like description of an expression, used to make runtime
+/// errors in minified bundles actionable (`a.b`, `f().c`, `(0, t.default)`).
+fn describe_expr(e: &Expr) -> String {
+    fn walk(e: &Expr, depth: u8) -> String {
+        if depth > 6 {
+            return "…".into();
+        }
+        match e {
+            Expr::Ident(name) => name.clone(),
+            Expr::This => "this".into(),
+            Expr::Member { object, property, computed, .. } => {
+                let obj = walk(object, depth + 1);
+                if *computed {
+                    format!("{obj}[{}]", walk(property, depth + 1))
+                } else {
+                    format!("{obj}.{}", walk(property, depth + 1))
+                }
+            }
+            Expr::Call { callee, .. } => format!("{}()", walk(callee, depth + 1)),
+            Expr::Seq(items) => {
+                let parts: Vec<String> = items.iter().map(|i| walk(i, depth + 1)).collect();
+                format!("({})", parts.join(","))
+            }
+            Expr::Logical(_, a, b) => format!("({}||{})", walk(a, depth + 1), walk(b, depth + 1)),
+            Expr::Conditional(a, _, _) => walk(a, depth + 1),
+            Expr::New { callee, .. } => format!("new {}", walk(callee, depth + 1)),
+            _ => "…".into(),
+        }
+    }
+    walk(e, 0)
 }

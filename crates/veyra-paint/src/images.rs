@@ -11,19 +11,26 @@ pub struct Image {
     pub height: usize,
     /// RGBA8, straight alpha.
     pub pixels: Vec<u8>,
+    /// CSS size the resource declares for itself. An SVG is rasterised larger
+    /// than its declared size so it stays crisp when scaled, so layout must
+    /// read these instead of the bitmap dimensions.
+    pub intrinsic: Option<(f32, f32)>,
 }
 
 impl Image {
     pub fn from_rgba(width: usize, height: usize, pixels: Vec<u8>) -> Image {
-        Image { width, height, pixels }
+        Image { width, height, pixels, intrinsic: None }
+    }
+
+    /// Size used for layout: the declared intrinsic size when the source has
+    /// one, otherwise the bitmap's pixel dimensions.
+    pub fn layout_size(&self) -> (f32, f32) {
+        self.intrinsic.unwrap_or((self.width as f32, self.height as f32))
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Image> {
-        // SVG needs a vector renderer; Veyra currently skips it instead of
-        // displaying broken raster data.
-        let head = &bytes[..bytes.len().min(256)];
-        if head.windows(4).any(|w| w == b"<svg") {
-            return None;
+        if crate::svg::looks_like_svg(bytes) {
+            return decode_svg(bytes);
         }
         let img = image::load_from_memory(bytes).ok()?;
         let (w, h) = (img.width() as usize, img.height() as usize);
@@ -72,6 +79,28 @@ impl Image {
     pub fn byte_len(&self) -> usize {
         self.pixels.len()
     }
+}
+
+/// Rasterises an SVG resource. The bitmap is rendered a few times the
+/// declared size (bounded) so icons stay sharp when CSS scales them up; the
+/// declared size is kept for layout.
+fn decode_svg(bytes: &[u8]) -> Option<Image> {
+    let mut text = std::str::from_utf8(bytes).ok()?;
+    text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let (iw, ih) = crate::svg::intrinsic_size(text).unwrap_or((300.0, 150.0));
+    if iw <= 0.0 || ih <= 0.0 {
+        return None;
+    }
+    let side = iw.max(ih);
+    let scale = (256.0 / side).clamp(1.0, 8.0);
+    let width = ((iw * scale).round() as usize).clamp(1, 2048);
+    let height = ((ih * scale).round() as usize).clamp(1, 2048);
+    if width.saturating_mul(height) > 8_000_000 {
+        return None;
+    }
+    let mut img = crate::svg::render(text, width, height, Color::BLACK)?;
+    img.intrinsic = Some((iw, ih));
+    Some(img)
 }
 
 #[derive(Default)]
@@ -162,7 +191,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_svg_without_panicking() {
-        assert!(Image::decode(b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").is_none());
+    fn decodes_svg_into_a_bitmap() {
+        let img = Image::decode(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" fill="#0a0"/></svg>"##,
+        )
+        .expect("svg decodes");
+        assert_eq!(img.intrinsic, Some((24.0, 24.0)));
+        assert!(img.width > 96, "rasterised for crispness: {}", img.width);
+        assert!(img.sample(img.width / 2, img.height / 2).g > 100);
     }
 }

@@ -5,6 +5,7 @@ pub mod canvas;
 pub mod fonts;
 pub mod images;
 pub mod painter;
+pub mod svg;
 
 pub use canvas::Canvas;
 pub use fonts::{FontSystem, Glyph};

@@ -60,6 +60,14 @@ pub struct FormInfo {
     pub options: Vec<String>,
 }
 
+/// Inline `<svg>` subtree carried to paint so it can be rasterised at the
+/// element's real content size and in the element's `currentColor`.
+#[derive(Debug, Clone)]
+pub struct InlineSvg {
+    pub markup: Rc<str>,
+    pub view_box: Option<(f32, f32)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LayoutBox {
     pub node: Option<NodeId>,
@@ -76,6 +84,7 @@ pub struct LayoutBox {
     pub clip: bool,
     pub form: Option<FormInfo>,
     pub image: Option<Url>,
+    pub svg: Option<InlineSvg>,
     pub scroll_size: Size,
     /// Collapsed margin of in-flow children that escapes this box's top edge
     /// (CSS 2.1 8.3.1). The parent flow folds it into its own margin strut.
@@ -525,6 +534,7 @@ impl<'a> Engine<'a> {
         let mut content_h = explicit_h.unwrap_or(0.0);
         let mut form = None;
         let mut image = None;
+        let mut svg = None;
         let mut scroll_size = Size::ZERO;
         let mut collapsed_top = 0.0f32;
         let mut collapsed_bottom = 0.0f32;
@@ -549,6 +559,26 @@ impl<'a> Engine<'a> {
                         });
                     }
                 }
+            }
+            if tag == "svg" {
+                // Inline SVG is a replaced box: its artwork lives in the
+                // subtree but is drawn by paint, not laid out as children.
+                let vb = self
+                    .doc
+                    .attr(node, "viewBox")
+                    .or_else(|| self.doc.attr(node, "viewbox"))
+                    .and_then(|v| {
+                        let n: Vec<f32> = v
+                            .split(|c: char| c == ',' || c.is_whitespace())
+                            .filter_map(|t| t.trim().parse::<f32>().ok())
+                            .collect();
+                        if n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 {
+                            Some((n[2], n[3]))
+                        } else {
+                            None
+                        }
+                    });
+                svg = Some(InlineSvg { markup: Rc::from(self.doc.outer_html(node)), view_box: vb });
             }
         } else if matches!(kind, LayoutKind::Form) {
             form = Some(self.form_info(node, &style, &tag));
@@ -645,6 +675,7 @@ impl<'a> Engine<'a> {
             clip,
             form,
             image,
+            svg,
             scroll_size,
             collapsed_top,
             collapsed_bottom,
@@ -1619,6 +1650,7 @@ impl<'a> Engine<'a> {
                 clip: false,
                 form: None,
                 image: None,
+                svg: None,
                 scroll_size: rect.size(),
                 collapsed_top: 0.0,
                 collapsed_bottom: 0.0,
@@ -2231,6 +2263,7 @@ impl<'a> Engine<'a> {
             clip: false,
             form: None,
             image: None,
+            svg: None,
             scroll_size: rect.size(),
             collapsed_top: 0.0,
             collapsed_bottom: 0.0,
@@ -3681,6 +3714,7 @@ impl<'a> Engine<'a> {
                 clip: false,
                 form: None,
                 image: None,
+                svg: None,
                 scroll_size: Size::ZERO,
                 collapsed_top: 0.0,
                 collapsed_bottom: 0.0,

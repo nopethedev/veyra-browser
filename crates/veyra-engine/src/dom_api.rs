@@ -13,6 +13,40 @@ use crate::bindings::{arg, getset, getter, method, node_of, set_attribute, stric
 use crate::event_api::dispatch_event;
 use crate::state::{DomState, Listener, Mutation};
 
+/// `Node.normalize()`: put this node and its descendants into normal form by
+/// merging adjacent text nodes and removing empty ones. Page code uses it to
+/// collapse text that rendering (or a template) split across nodes.
+fn normalize_subtree(doc: &mut Document, node: NodeId, removed: &mut Vec<NodeId>) {
+    let kids = doc.children(node).to_vec();
+    let mut prev_text: Option<NodeId> = None;
+    for k in kids {
+        let is_text = doc.node(k).map(|x| x.is_text()).unwrap_or(false);
+        if !is_text {
+            prev_text = None;
+            let is_element = doc.node(k).map(|x| x.is_element()).unwrap_or(false);
+            if is_element {
+                normalize_subtree(doc, k, removed);
+            }
+            continue;
+        }
+        let text = doc.node(k).and_then(|x| x.node_value()).unwrap_or("").to_string();
+        if text.is_empty() {
+            doc.remove(k);
+            removed.push(k);
+            continue;
+        }
+        if let Some(prev) = prev_text {
+            let before = doc.node(prev).and_then(|x| x.node_value()).unwrap_or("").to_string();
+            let merged = format!("{before}{text}");
+            doc.set_text_content(prev, &merged);
+            doc.remove(k);
+            removed.push(k);
+            continue;
+        }
+        prev_text = Some(k);
+    }
+}
+
 /// Resolves an `insertAdjacent*` position to the parent and reference node.
 /// `Ok(None)` means the element has no parent, where the spec makes the call a
 /// no-op; an unknown position throws a `SyntaxError`.
@@ -99,6 +133,43 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         node,
         |_, st, n| Ok(Value::string(st.borrow().doc.attr(n, "class").unwrap_or("").to_string())),
         |_, st, n, v| { set_attribute(st, n, "class", &v.to_string_primitive()); Ok(()) },
+    );
+    // Reflected string attributes. They default to "" rather than undefined,
+    // because pages read them and call string methods on the result
+    // (`document.documentElement.lang.replace(...)`).
+    for name in ["lang", "dir", "title"] {
+        getset(
+            it,
+            obj,
+            name,
+            state,
+            node,
+            move |_, st, n| {
+                Ok(Value::string(
+                    st.borrow().doc.attr(n, name).unwrap_or("").to_string(),
+                ))
+            },
+            move |_, st, n, v| {
+                set_attribute(st, n, name, &v.to_string_primitive());
+                Ok(())
+            },
+        );
+    }
+    getset(
+        it,
+        obj,
+        "hidden",
+        state,
+        node,
+        |_, st, n| Ok(Value::Bool(st.borrow().doc.attr(n, "hidden").is_some())),
+        |_, st, n, v| {
+            if v.truthy() {
+                set_attribute(st, n, "hidden", "");
+            } else {
+                st.borrow_mut().doc.remove_attr(n, "hidden");
+            }
+            Ok(())
+        },
     );
     getset(
         it,
@@ -810,6 +881,33 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         let v = st.borrow().doc.attr(n, &name).map(|v| v.to_string());
         Ok(v.map(Value::string).unwrap_or(Value::Null))
     });
+    // Namespaced attribute methods. Tree walkers and templating helpers call
+    // these unconditionally, so they must exist even though Veyra stores
+    // attributes without namespaces.
+    method(it, obj, "getAttributeNS", 2, state, node, |it, st, n, args| {
+        let name = it.to_string(&arg(&args, 1))?;
+        let local = name.rsplit(':').next().unwrap_or(&name).to_string();
+        let v = st.borrow().doc.attr(n, &local).map(|v| v.to_string());
+        Ok(v.map(Value::string).unwrap_or(Value::Null))
+    });
+    method(it, obj, "setAttributeNS", 3, state, node, |it, st, n, args| {
+        let name = it.to_string(&arg(&args, 1))?;
+        let local = name.rsplit(':').next().unwrap_or(&name).to_string();
+        let value = it.to_string(&arg(&args, 2))?;
+        set_attribute(st, n, &local, &value);
+        Ok(Value::Undefined)
+    });
+    method(it, obj, "removeAttributeNS", 2, state, node, |it, st, n, args| {
+        let name = it.to_string(&arg(&args, 1))?;
+        let local = name.rsplit(':').next().unwrap_or(&name).to_string();
+        st.borrow_mut().doc.remove_attr(n, &local);
+        Ok(Value::Undefined)
+    });
+    method(it, obj, "hasAttributeNS", 2, state, node, |it, st, n, args| {
+        let name = it.to_string(&arg(&args, 1))?;
+        let local = name.rsplit(':').next().unwrap_or(&name).to_string();
+        Ok(Value::Bool(st.borrow().doc.attr(n, &local).is_some()))
+    });
     method(it, obj, "getAttributeNames", 0, state, node, |it, st, n, _| {
         let names: Vec<Value> = st
             .borrow()
@@ -949,6 +1047,21 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         clear_shady_parent(it, st, old);
         Ok(arg(&args, 1))
     });
+    method(it, obj, "normalize", 0, state, node, |_it, st, n, _args| {
+        let mut s = st.borrow_mut();
+        let mut removed = Vec::new();
+        normalize_subtree(&mut s.doc, n, &mut removed);
+        if !removed.is_empty() {
+            s.note_mutation(Mutation {
+                kind: "childList",
+                target: n,
+                added: vec![],
+                removed,
+                attribute: None,
+            });
+        }
+        Ok(Value::Undefined)
+    });
     method(it, obj, "append", 1, state, node, |it, st, n, args| {
         for v in args {
             if let Value::String(text) = &v {
@@ -998,6 +1111,34 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                 s.note_mutation(Mutation { kind: "childList", target: n, added: vec![child], removed: vec![], attribute: None });
             }
             set_shady_parent(it, st, child, n);
+        }
+        Ok(Value::Undefined)
+    });
+    // `replaceChildren()` is the standard way to swap a container's contents;
+    // React's hydration and web-component upgrades call it for every render.
+    method(it, obj, "replaceChildren", 0, state, node, |it, st, n, args| {
+        let old: Vec<NodeId> = st.borrow().doc.children(n).to_vec();
+        if !old.is_empty() {
+            let mut s = st.borrow_mut();
+            for child in &old {
+                s.doc.remove(*child);
+            }
+            s.note_mutation(Mutation { kind: "childList", target: n, added: vec![], removed: old.clone(), attribute: None });
+        }
+        for child in &old {
+            clear_shady_parent(it, st, *child);
+            crate::bindings::disconnect_subtree(it, st, *child);
+        }
+        for v in args {
+            if let Value::String(text) = &v {
+                let mut s = st.borrow_mut();
+                let t = s.doc.alloc(NodeType::Text(text.to_string()));
+                s.doc.append(n, t);
+                s.note_mutation(Mutation { kind: "childList", target: n, added: vec![t], removed: vec![], attribute: None });
+            } else {
+                let child = node_of(it, &v)?;
+                append_child(it, st, n, child)?;
+            }
         }
         Ok(Value::Undefined)
     });
@@ -1189,6 +1330,11 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         Ok(Value::Undefined)
     });
     method(it, obj, "scrollIntoView", 0, state, node, |_, _, _, _| Ok(Value::Undefined));
+    // Element scrolling APIs. Veyra paints a whole document, so these are
+    // accepted no-ops rather than missing methods that abort page code.
+    for name in ["scrollTo", "scrollBy", "scroll"] {
+        method(it, obj, name, 2, state, node, |_, _, _, _| Ok(Value::Undefined));
+    }
     method(it, obj, "animate", 1, state, node, |it, _, _, _| {
         let animation = it.object();
         if let Some(o) = animation.as_object() {
@@ -1315,6 +1461,12 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         define(&f, "add", it.native("add", 1, |_, _, _| Ok(Value::Undefined)));
         define(&f, "delete", it.native("delete", 1, |_, _, _| Ok(Value::Bool(false))));
         define(&f, "forEach", it.native("forEach", 1, |_, _, _| Ok(Value::Undefined)));
+        // FontFaceSet is an EventTarget: font-loading code subscribes to
+        // `loading`/`loadingdone` before awaiting `ready`.
+        for name in ["addEventListener", "removeEventListener"] {
+            define(&f, name, it.native(name, 2, |_, _, _| Ok(Value::Undefined)));
+        }
+        define(&f, "dispatchEvent", it.native("dispatchEvent", 1, |_, _, _| Ok(Value::Bool(true))));
         let (p, d) = it.new_promise();
         it.resolve_promise(&d, fonts.clone());
         define(&f, "ready", p);
@@ -1336,6 +1488,20 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         let class = it.to_string(&arg(&args, 0))?;
         let sel = format!(".{}", class.split_whitespace().next().unwrap_or(""));
         let nodes = st.borrow().doc.query_selector_all(st.borrow().doc.root, &sel);
+        Ok(wrappers(it, st, nodes))
+    });
+    // `document.getElementsByName` matches any element carrying that `name`
+    // attribute, in document order. Attribute comparison is done directly so
+    // names with quotes or brackets need no selector escaping.
+    method(it, obj, "getElementsByName", 1, state, root, |it, st, _, args| {
+        let name = it.to_string(&arg(&args, 0))?;
+        let nodes: Vec<NodeId> = {
+            let s = st.borrow();
+            let all = crate::bindings::collect_elements(&s.doc);
+            all.into_iter()
+                .filter(|n| s.doc.attr(*n, "name").map(|v| v == name).unwrap_or(false))
+                .collect()
+        };
         Ok(wrappers(it, st, nodes))
     });
     method(it, obj, "createElement", 1, state, root, |it, st, _, args| {
@@ -1528,6 +1694,28 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         Ok(Value::string(st.borrow().doc.ready_state.clone()))
     });
     getter(it, obj, "URL", state, root, |_, st, _| Ok(Value::string(st.borrow().base.to_string())));
+    // String-valued document metadata that pages read unconditionally and then
+    // call string methods on (`document.referrer.indexOf(...)`); leaving them
+    // undefined turns that into a TypeError.
+    getter(it, obj, "referrer", state, root, |_, _, _| Ok(Value::string("")));
+    getter(it, obj, "characterSet", state, root, |_, _, _| Ok(Value::string("UTF-8")));
+    getter(it, obj, "charset", state, root, |_, _, _| Ok(Value::string("UTF-8")));
+    getter(it, obj, "inputEncoding", state, root, |_, _, _| Ok(Value::string("UTF-8")));
+    getter(it, obj, "contentType", state, root, |_, _, _| Ok(Value::string("text/html")));
+    getter(it, obj, "compatMode", state, root, |_, _, _| Ok(Value::string("CSS1Compat")));
+    getter(it, obj, "dir", state, root, |_, _, _| Ok(Value::string("")));
+    // `document.domain` is the page's host. Feature-detection code and older
+    // analytics helpers read it unconditionally and abort their module when it
+    // is missing, so an `about:` document reports an empty domain like Chrome's
+    // opaque origins do while http(s) pages report their host.
+    getter(it, obj, "domain", state, root, |_, st, _| {
+        let s = st.borrow();
+        if s.base.scheme == "http" || s.base.scheme == "https" {
+            Ok(Value::string(s.base.host.clone()))
+        } else {
+            Ok(Value::string(""))
+        }
+    });
     getter(it, obj, "location", state, root, |it, _, _| {
         Ok(it.get_global("location").unwrap_or(Value::Null))
     });

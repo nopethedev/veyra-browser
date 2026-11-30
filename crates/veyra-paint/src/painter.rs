@@ -3,6 +3,8 @@
 //! 2D transforms.
 
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use veyra_common::{Color, Point, Rect, Size};
 use veyra_css::style::{BackgroundClip, BackgroundRepeat, BackgroundSize, Transform2D};
@@ -85,6 +87,7 @@ pub fn paint_page(cfg: &PaintConfig) -> Canvas {
         texts,
         all_texts: &cfg.tree.texts,
         layer_budget: 6,
+        svg_cache: HashMap::new(),
     };
     if let Some(root) = &cfg.tree.root {
         painter.paint_box(root, false);
@@ -103,6 +106,9 @@ struct Painter<'a> {
     texts: HashMap<Option<NodeId>, Vec<&'a TextFragment>>,
     all_texts: &'a [TextFragment],
     layer_budget: u32,
+    /// Rasterised inline SVG artwork keyed by source identity, pixel size and
+    /// colour, so a repeated icon is only drawn once.
+    svg_cache: HashMap<(usize, u32, u32, u32), Arc<Image>>,
 }
 
 impl<'a> Painter<'a> {
@@ -128,7 +134,12 @@ impl<'a> Painter<'a> {
             .node
             .and_then(|n| self.texts.get(&Some(n)))
             .is_some_and(|v| !v.is_empty());
-        if !mapped.intersects(&clip) && b.children.is_empty() && b.image.is_none() && !own_texts {
+        if !mapped.intersects(&clip)
+            && b.children.is_empty()
+            && b.image.is_none()
+            && b.svg.is_none()
+            && !own_texts
+        {
             return;
         }
 
@@ -173,6 +184,19 @@ impl<'a> Painter<'a> {
             }
         }
 
+        if let Some(svg) = &b.svg {
+            let dst = self.map(b.content);
+            if dst.w >= 1.0 && dst.h >= 1.0 {
+                let img = self.inline_svg_image(&svg.markup, dst.w, dst.h, b.style.color);
+                if let Some(img) = img {
+                    let clip = self.clip_rect();
+                    let radius = b.style.border_radius * self.scale;
+                    self.canvas
+                        .draw_image(&img, dst, clip, radius, b.style.opacity, true);
+                }
+            }
+        }
+
         self.paint_children(b);
 
         if let Some(node) = b.node {
@@ -192,6 +216,34 @@ impl<'a> Painter<'a> {
         if let Some(s) = saved_scroll {
             self.scroll = s;
         }
+    }
+
+    /// Rasterises (and caches) an inline `<svg>` subtree at its painted size.
+    /// Oversized artwork is rendered at a bounded resolution and scaled by the
+    /// draw call so a full-bleed illustration cannot blow up memory.
+    fn inline_svg_image(&mut self, markup: &Rc<str>, w: f32, h: f32, color: Color) -> Option<Arc<Image>> {
+        let key = (
+            Rc::as_ptr(markup) as *const u8 as usize,
+            w.round().max(1.0) as u32,
+            h.round().max(1.0) as u32,
+            ((color.r as u32) << 24) | ((color.g as u32) << 16) | ((color.b as u32) << 8) | color.a as u32,
+        );
+        if let Some(img) = self.svg_cache.get(&key) {
+            return Some(img.clone());
+        }
+        let (mut rw, mut rh) = (w.round().max(1.0) as usize, h.round().max(1.0) as usize);
+        let max_pixels = 4_000_000usize;
+        if rw.saturating_mul(rh) > max_pixels {
+            let factor = (max_pixels as f32 / (rw * rh) as f32).sqrt();
+            rw = ((rw as f32 * factor).round() as usize).max(1);
+            rh = ((rh as f32 * factor).round() as usize).max(1);
+        }
+        let img = Arc::new(crate::svg::render(markup, rw, rh, color)?);
+        if self.svg_cache.len() > 512 {
+            self.svg_cache.clear();
+        }
+        self.svg_cache.insert(key, img.clone());
+        Some(img)
     }
 
     fn paint_children(&mut self, b: &LayoutBox) {

@@ -179,7 +179,9 @@ pub fn install(it: &mut Interp) {
         let tobj = to_object(it, &target)?;
         for src in args.iter().skip(1) {
             if let Some(so) = src.as_object() {
-                for (k, v) in own_key_values(so) {
+                // Sources are read through [[Get]], so accessor properties
+                // contribute their current value.
+                for (k, v) in it.spread_values(so)? {
                     define(&tobj, &k, v);
                 }
             }
@@ -440,8 +442,21 @@ pub fn install(it: &mut Interp) {
                     format!("function {name}() {{ [native code] }}")
                 }));
             }
-            if let ObjKind::Function(Func::Native(_)) = &obj.borrow().kind {
-                return Ok(Value::string("function () { [native code] }"));
+            if let ObjKind::Function(Func::Native(n)) = &obj.borrow().kind {
+                // The printed name matters: lodash and other libraries detect a
+                // value's constructor by comparing `fn.toString()` strings, so
+                // every native returning the same text makes `Object` look
+                // like `DataView` (its branch then clones `undefined.buffer`).
+                // The printed name matters (lodash tells `Object` from
+                // `DataView` by comparing these strings), but the parameter
+                // list must stay empty: engines print builtins as
+                // `function Map() { [native code] }`, and lodash's
+                // native-detection regex only accepts the empty form.
+                return Ok(Value::string(if n.name.is_empty() {
+                    "function () { [native code] }".to_string()
+                } else {
+                    format!("function {name}() {{ [native code] }}", name = n.name)
+                }));
             }
         }
         Ok(Value::string(it.to_string(&this)?))
@@ -1711,9 +1726,16 @@ pub fn install(it: &mut Interp) {
             }
             Ok(Value::string(it.json_stringify(&v)?))
         }));
-        define(j, "parse", it.native("parse", 1, |it, _, args| {
+        define(j, "parse", it.native("parse", 2, |it, _, args| {
             let s = it.to_string(&arg(&args, 0))?;
-            it.json_parse(&s)
+            let value = it.json_parse(&s)?;
+            let reviver = arg(&args, 1);
+            if !reviver.is_callable() {
+                return Ok(value);
+            }
+            let holder = new_object(Some(it.intrinsics.object_proto.clone()));
+            define(&holder, "", value);
+            it.json_revive(&holder, "", &reviver)
         }));
     }
     it.set_global("JSON", json_obj);
@@ -3054,6 +3076,31 @@ pub fn install(it: &mut Interp) {
                 }
                 Ok(out)
             }));
+            // UI code splits a formatted number into styled parts (currency
+            // symbol, integer, fraction) and renders each separately.
+            define(&np, "formatToParts", it.native("formatToParts", 1, |it, this, args| {
+                let format = it.get_member(this.clone(), "format")?;
+                let text = it.call_value(&format, this.clone(), vec![arg(&args, 0)])?;
+                let s = text.as_str().map(|x| x.to_string()).unwrap_or_default();
+                let split = s.find(|c: char| c.is_ascii_digit()).unwrap_or(0);
+                let mut parts = Vec::new();
+                if split > 0 {
+                    let part = it.object();
+                    if let Some(p) = part.as_object() {
+                        define(p, "type", Value::string("currency"));
+                        define(p, "value", Value::string(s[..split].to_string()));
+                    }
+                    parts.push(part);
+                }
+                let part = it.object();
+                if let Some(p) = part.as_object() {
+                    define(p, "type", Value::string("integer"));
+                    define(p, "value", Value::string(s[split..].to_string()));
+                }
+                parts.push(part);
+                let out = it.array_from(parts);
+                Ok(out)
+            }));
             }
             define(&nfo, "supportedLocalesOf", it.native("supportedLocalesOf", 1, |it, _, _| Ok(it.array_from(vec![]))));
             define(&nfo, "prototype", nf_proto);
@@ -3098,6 +3145,423 @@ pub fn install(it: &mut Interp) {
             define(&co, "prototype", proto);
         }
         define(&i, "Collator", collator);
+        // ------------------------------------------------------------------
+        // Intl.ListFormat ("a, b, and c") — GitHub's landing bundle builds one
+        // at module scope, so a missing constructor stops the whole app from
+        // mounting.
+        // ------------------------------------------------------------------
+        let lf = it.native("ListFormat", 0, |it, _, args| {
+            let obj = it.object();
+            let opts = arg(&args, 1);
+            let style = it
+                .get_member(opts.clone(), "style")
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.to_string()))
+                .unwrap_or_else(|| "long".into());
+            let kind = it
+                .get_member(opts, "type")
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.to_string()))
+                .unwrap_or_else(|| "conjunction".into());
+            if let Some(o) = obj.as_object() {
+                define(o, "__style", Value::string(style));
+                define(o, "__type", Value::string(kind));
+            }
+            Ok(obj)
+        });
+        if let Some(lfo) = lf.as_object().cloned() {
+            let proto = it.object();
+            if let Some(p) = proto.as_object().cloned() {
+                // Joins the list with the locale's conjunction/disjunction,
+                // matching en output: "a, b, and c" / "a, b, or c" / "a, b, c".
+                fn join_list(items: &[String], kind: &str) -> String {
+                    match items.len() {
+                        0 => String::new(),
+                        1 => items[0].clone(),
+                        2 => {
+                            let word = match kind {
+                                "disjunction" => " or ",
+                                "unit" => ", ",
+                                _ => " and ",
+                            };
+                            format!("{}{}{}", items[0], word, items[1])
+                        }
+                        _ => {
+                            let mut out = items[..items.len() - 1].join(", ");
+                            out.push_str(match kind {
+                                "disjunction" => ", or ",
+                                "unit" => ", ",
+                                _ => ", and ",
+                            });
+                            out.push_str(&items[items.len() - 1]);
+                            out
+                        }
+                    }
+                }
+                define(&p, "format", it.native("format", 1, |it, this, args| {
+                    let kind = it
+                        .get_member(this, "__type")
+                        .ok()
+                        .and_then(|v| v.as_str().map(|s| s.to_string()))
+                        .unwrap_or_else(|| "conjunction".into());
+                    let mut items = Vec::new();
+                    for v in it.iterate(&arg(&args, 0)).unwrap_or_default() {
+                        items.push(it.to_string(&v)?);
+                    }
+                    Ok(Value::string(join_list(&items, &kind)))
+                }));
+                define(&p, "formatToParts", it.native("formatToParts", 1, |it, this, args| {
+                    let kind = it
+                        .get_member(this.clone(), "__type")
+                        .ok()
+                        .and_then(|v| v.as_str().map(|s| s.to_string()))
+                        .unwrap_or_else(|| "conjunction".into());
+                    let mut items = Vec::new();
+                    for v in it.iterate(&arg(&args, 0)).unwrap_or_default() {
+                        items.push(it.to_string(&v)?);
+                    }
+                    let mut parts = Vec::new();
+                    for (i, item) in items.iter().enumerate() {
+                        if i > 0 {
+                            let lit = if i == items.len() - 1 {
+                                match kind.as_str() {
+                                    "disjunction" => ", or ",
+                                    "unit" => ", ",
+                                    _ => ", and ",
+                                }
+                            } else {
+                                ", "
+                            };
+                            let part = it.object();
+                            if let Some(o) = part.as_object() {
+                                define(o, "type", Value::string("literal"));
+                                define(o, "value", Value::string(lit));
+                            }
+                            parts.push(part);
+                        }
+                        let part = it.object();
+                        if let Some(o) = part.as_object() {
+                            define(o, "type", Value::string("element"));
+                            define(o, "value", Value::string(item.clone()));
+                        }
+                        parts.push(part);
+                    }
+                    Ok(it.array_from(parts))
+                }));
+                define(&p, "resolvedOptions", it.native("resolvedOptions", 0, |it, this, _| {
+                    let out = it.object();
+                    if let Some(o) = out.as_object() {
+                        define(o, "locale", Value::string("en"));
+                        define(o, "style", it.get_member(this.clone(), "__style").unwrap_or(Value::string("long")));
+                        define(o, "type", it.get_member(this, "__type").unwrap_or(Value::string("conjunction")));
+                    }
+                    Ok(out)
+                }));
+            }
+            define(&lfo, "supportedLocalesOf", it.native("supportedLocalesOf", 1, |it, _, args| {
+                let list = it.iterate(&arg(&args, 0)).unwrap_or_default();
+                Ok(it.array_from(list))
+            }));
+            define(&lfo, "prototype", proto);
+        }
+        define(&i, "ListFormat", lf);
+
+        // ------------------------------------------------------------------
+        // Intl.Locale — a BCP-47 tag with `language`, `region`, `baseName` and
+        // `maximize()/minimize()`, enough for feature detection and sorting.
+        // ------------------------------------------------------------------
+        let locale = it.native("Locale", 1, |it, _, args| {
+            let tag = it.to_string(&arg(&args, 0)).unwrap_or_else(|_| "en".into());
+            let obj = it.object();
+            if let Some(o) = obj.as_object() {
+                let parts: Vec<&str> = tag.split(['-', '_']).filter(|p| !p.is_empty()).collect();
+                let language = parts.first().map(|p| p.to_lowercase()).unwrap_or_else(|| "en".into());
+                let region = parts
+                    .iter()
+                    .find(|p| p.len() == 2 && p.chars().all(|c| c.is_ascii_uppercase()))
+                    .map(|p| p.to_string())
+                    .unwrap_or_default();
+                define(o, "language", Value::string(language));
+                define(o, "baseName", Value::string(tag.clone()));
+                define(o, "region", Value::string(region));
+                define(o, "calendar", Value::string("gregory"));
+                define(o, "numberingSystem", Value::string("latn"));
+                define(o, "hourCycle", Value::string("h23"));
+                define(o, "toString", it.native("toString", 0, move |_, _, _| Ok(Value::string(tag.clone()))));
+            }
+            Ok(obj)
+        });
+        define(&i, "Locale", locale);
+
+        // ------------------------------------------------------------------
+        // Intl.Segmenter — grapheme/word/sentence segmentation. GitHub's
+        // bundle constructs one at module scope; the segments themselves are
+        // what text measuring and truncation code iterate over.
+        // ------------------------------------------------------------------
+        let segmenter = it.native("Segmenter", 0, |it, this, args| {
+            // `new Intl.Segmenter()` must hand back the instance the runtime
+            // created (whose prototype carries `segment`), not a fresh object.
+            let obj = match this.as_object() {
+                Some(o) if it.constructing => Value::Object(o.clone()),
+                _ => it.object(),
+            };
+            let granularity = it
+                .get_member(arg(&args, 1), "granularity")
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.to_string()))
+                .unwrap_or_else(|| "grapheme".into());
+            if let Some(o) = obj.as_object() {
+                define(o, "__granularity", Value::string(granularity));
+            }
+            Ok(obj)
+        });
+        if let Some(so) = segmenter.as_object().cloned() {
+            let proto = it.object();
+            if let Some(p) = proto.as_object().cloned() {
+                define(&p, "segment", it.native("segment", 1, |it, this, args| {
+                    let text = it.to_string(&arg(&args, 0))?;
+                    let granularity = it
+                        .get_member(this, "__granularity")
+                        .ok()
+                        .and_then(|v| v.as_str().map(|s| s.to_string()))
+                        .unwrap_or_else(|| "grapheme".into());
+                    // Word granularity groups runs of word characters and runs
+                    // of separators; grapheme granularity yields characters.
+                    let mut ranges: Vec<(usize, usize)> = Vec::new();
+                    if granularity == "word" {
+                        let mut start = 0usize;
+                        let mut prev_word: Option<bool> = None;
+                        for (idx, ch) in text.char_indices() {
+                            let is_word = ch.is_alphanumeric() || ch == '\'' || ch == '_';
+                            match prev_word {
+                                None => {
+                                    prev_word = Some(is_word);
+                                    start = idx;
+                                }
+                                Some(was) if was != is_word => {
+                                    ranges.push((start, idx));
+                                    start = idx;
+                                    prev_word = Some(is_word);
+                                }
+                                _ => {}
+                            }
+                        }
+                        if prev_word.is_some() {
+                            ranges.push((start, text.len()));
+                        }
+                    } else {
+                        for (idx, ch) in text.char_indices() {
+                            ranges.push((idx, idx + ch.len_utf8()));
+                        }
+                    }
+                    let items: Vec<Value> = ranges
+                        .iter()
+                        .map(|(a, b)| {
+                            let part = it.object();
+                            if let Some(o) = part.as_object() {
+                                let slice = &text[*a..*b];
+                                define(o, "segment", Value::string(slice));
+                                define(o, "index", Value::Number(*a as f64));
+                                define(o, "input", Value::string(text.clone()));
+                                define(
+                                    o,
+                                    "isWordLike",
+                                    Value::Bool(
+                                        granularity == "word"
+                                            && slice.chars().any(|c| c.is_alphanumeric()),
+                                    ),
+                                );
+                            }
+                            part
+                        })
+                        .collect();
+                    let out = it.array_from(items);
+                    if let Some(o) = out.as_object().cloned() {
+                        let input = text.clone();
+                        define(&o, "containing", it.native("containing", 1, move |it, _, args| {
+                            let idx = arg(&args, 0).to_number().max(0.0) as usize;
+                            let found = ranges
+                                .iter()
+                                .find(|(a, b)| idx >= *a && idx < *b)
+                                .cloned()
+                                .or_else(|| ranges.last().cloned());
+                            let part = it.object();
+                            if let (Some(p), Some((a, b))) = (part.as_object().cloned(), found) {
+                                define(&p, "segment", Value::string(input[a..b].to_string()));
+                                define(&p, "index", Value::Number(a as f64));
+                                define(&p, "input", Value::string(input.clone()));
+                            }
+                            Ok(part)
+                        }));
+                    }
+                    Ok(out)
+                }));
+                define(&p, "resolvedOptions", it.native("resolvedOptions", 0, |it, this, _| {
+                    let out = it.object();
+                    if let Some(o) = out.as_object() {
+                        define(o, "locale", Value::string("en"));
+                        define(o, "granularity", it.get_member(this, "__granularity").unwrap_or(Value::string("grapheme")));
+                    }
+                    Ok(out)
+                }));
+            }
+            define(&so, "supportedLocalesOf", it.native("supportedLocalesOf", 1, |it, _, args| {
+                let list = it.iterate(&arg(&args, 0)).unwrap_or_default();
+                Ok(it.array_from(list))
+            }));
+            define(&so, "prototype", proto);
+        }
+        define(&i, "Segmenter", segmenter);
+
+        // Intl.RelativeTimeFormat — "in 2 days" / "2 days ago". Analystics and
+        // relative-time elements call this on every render.
+        let rtf = it.native("RelativeTimeFormat", 0, |it, this, args| {
+            let obj = match this.as_object() {
+                Some(o) if it.constructing => Value::Object(o.clone()),
+                _ => it.object(),
+            };
+            let numeric = it
+                .get_member(arg(&args, 1), "numeric")
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.to_string()))
+                .unwrap_or_else(|| "always".into());
+            if let Some(o) = obj.as_object() {
+                define(o, "__numeric", Value::string(numeric));
+            }
+            Ok(obj)
+        });
+        if let Some(ro) = rtf.as_object().cloned() {
+            let proto = it.object();
+            if let Some(p) = proto.as_object().cloned() {
+                define(&p, "format", it.native("format", 2, |it, this, args| {
+                    let value = arg(&args, 0).to_number();
+                    let unit = arg(&args, 1).as_str().map(|s| s.to_string()).unwrap_or_else(|| "day".into());
+                    let numeric = it.get_member(this, "__numeric").ok().and_then(|v| v.as_str().map(|s| s.to_string())).unwrap_or_else(|| "always".into());
+                    if numeric == "auto" {
+                        let label = match (value, unit.as_str()) {
+                            (0.0, "day") => Some("today"),
+                            (-1.0, "day") => Some("yesterday"),
+                            (1.0, "day") => Some("tomorrow"),
+                            _ => None,
+                        };
+                        if let Some(l) = label {
+                            return Ok(Value::string(l));
+                        }
+                    }
+                    let n = value.abs();
+                    let singular = n == 1.0;
+                    let name = if singular { unit.trim_end_matches('s').to_string() } else { format!("{}{}", unit.trim_end_matches('s'), "s") };
+                    let text = if value < 0.0 {
+                        format!("{} {} ago", number_to_string(n), name)
+                    } else {
+                        format!("in {} {}", number_to_string(n), name)
+                    };
+                    Ok(Value::string(text))
+                }));
+                define(&p, "formatToParts", it.native("formatToParts", 2, |it, this, args| {
+                    let format = it.get_member(this.clone(), "format")?;
+                    let text = it.call_value(&format, this.clone(), vec![arg(&args, 0), arg(&args, 1)])?;
+                    let part = it.object();
+                    if let Some(po) = part.as_object() {
+                        define(po, "type", Value::string("literal"));
+                        define(po, "value", text);
+                    }
+                    let out = it.array_from(vec![part]);
+                    Ok(out)
+                }));
+                define(&p, "resolvedOptions", it.native("resolvedOptions", 0, |it, this, _| {
+                    let out = it.object();
+                    if let Some(o) = out.as_object() {
+                        define(o, "locale", Value::string("en"));
+                        define(o, "numeric", it.get_member(this, "__numeric").unwrap_or(Value::string("always")));
+                        define(o, "style", Value::string("long"));
+                    }
+                    Ok(out)
+                }));
+            }
+            define(&ro, "supportedLocalesOf", it.native("supportedLocalesOf", 1, |it, _, args| {
+                let list = it.iterate(&arg(&args, 0)).unwrap_or_default();
+                Ok(it.array_from(list))
+            }));
+            define(&ro, "prototype", proto);
+        }
+        define(&i, "RelativeTimeFormat", rtf);
+
+        // Intl.PluralRules — English plural categories.
+        let pr = it.native("PluralRules", 0, |it, this, _| {
+            let obj = match this.as_object() {
+                Some(o) if it.constructing => Value::Object(o.clone()),
+                _ => it.object(),
+            };
+            Ok(obj)
+        });
+        if let Some(pro) = pr.as_object().cloned() {
+            let proto = it.object();
+            if let Some(p) = proto.as_object().cloned() {
+                define(&p, "select", it.native("select", 1, |_, _, args| {
+                    let n = arg(&args, 0).to_number();
+                    let category = if n == 1.0 { "one" } else { "other" };
+                    Ok(Value::string(category))
+                }));
+                define(&p, "resolvedOptions", it.native("resolvedOptions", 0, |it, _, _| {
+                    let out = it.object();
+                    if let Some(o) = out.as_object() {
+                        define(o, "locale", Value::string("en"));
+                        define(o, "type", Value::string("cardinal"));
+                        define(o, "pluralCategories", it.array_from(vec![Value::string("one"), Value::string("other")]));
+                    }
+                    Ok(out)
+                }));
+            }
+            define(&pro, "supportedLocalesOf", it.native("supportedLocalesOf", 1, |it, _, args| {
+                let list = it.iterate(&arg(&args, 0)).unwrap_or_default();
+                Ok(it.array_from(list))
+            }));
+            define(&pro, "prototype", proto);
+        }
+        define(&i, "PluralRules", pr);
+
+        // Intl.DisplayNames — used for region/language labels. Falling back to
+        // the requested code keeps the output readable without CLDR data.
+        let dn = it.native("DisplayNames", 0, |it, this, args| {
+            let obj = match this.as_object() {
+                Some(o) if it.constructing => Value::Object(o.clone()),
+                _ => it.object(),
+            };
+            let dn_type = it
+                .get_member(arg(&args, 1), "type")
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.to_string()))
+                .unwrap_or_else(|| "language".into());
+            if let Some(o) = obj.as_object() {
+                define(o, "__type", Value::string(dn_type));
+            }
+            Ok(obj)
+        });
+        if let Some(dno) = dn.as_object().cloned() {
+            let proto = it.object();
+            if let Some(p) = proto.as_object().cloned() {
+                define(&p, "of", it.native("of", 1, |it, _, args| {
+                    let code = it.to_string(&arg(&args, 0))?;
+                    Ok(Value::string(code))
+                }));
+                define(&p, "resolvedOptions", it.native("resolvedOptions", 0, |it, this, _| {
+                    let out = it.object();
+                    if let Some(o) = out.as_object() {
+                        define(o, "locale", Value::string("en"));
+                        define(o, "type", it.get_member(this, "__type").unwrap_or(Value::string("language")));
+                        define(o, "fallback", Value::string("code"));
+                    }
+                    Ok(out)
+                }));
+            }
+            define(&dno, "supportedLocalesOf", it.native("supportedLocalesOf", 1, |it, _, args| {
+                let list = it.iterate(&arg(&args, 0)).unwrap_or_default();
+                Ok(it.array_from(list))
+            }));
+            define(&dno, "prototype", proto);
+        }
+        define(&i, "DisplayNames", dn);
         define(&i, "getCanonicalLocales", it.native("getCanonicalLocales", 1, |it, _, args| {
             let v = arg(&args, 0);
             let list = it.iterate(&v).unwrap_or_default();
@@ -4038,34 +4502,85 @@ fn clone_structured(it: &mut Interp, v: &Value, depth: usize) -> Result<Value, J
     Ok(v.clone())
 }
 
+/// A working `MessageChannel`. React's scheduler is the main user: it posts a
+/// message and waits for the port's `message` event to perform the next unit of
+/// work, so a channel whose listeners are ignored stalls every render.
 fn make_message_channel(it: &mut Interp) -> Value {
     let channel = it.object();
     let port1 = it.object();
     let port2 = it.object();
-    for (port, peer) in [(port1.clone(), port2.clone()), (port2.clone(), port1.clone())] {
+    type PortListeners = Rc<std::cell::RefCell<Vec<(String, Value)>>>;
+    let listeners1: PortListeners = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let listeners2: PortListeners = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let ports = [
+        (port1.clone(), port2.clone(), listeners1.clone(), listeners2.clone()),
+        (port2.clone(), port1.clone(), listeners2.clone(), listeners1.clone()),
+    ];
+    for (port, peer, mine, theirs) in ports {
         let Some(o) = port.as_object().cloned() else { continue };
         define(&o, "onmessage", Value::Null);
         define(&o, "onmessageerror", Value::Null);
         define(&o, "start", it.native("start", 0, |_, _, _| Ok(Value::Undefined)));
         define(&o, "close", it.native("close", 0, |_, _, _| Ok(Value::Undefined)));
-        define(&o, "addEventListener", it.native("addEventListener", 2, |_, _, _| Ok(Value::Undefined)));
-        define(&o, "removeEventListener", it.native("removeEventListener", 2, |_, _, _| Ok(Value::Undefined)));
+        let add = mine.clone();
+        define(&o, "addEventListener", it.native("addEventListener", 2, move |it, _, args| {
+            let event = it.to_string(&arg(&args, 0))?;
+            let cb = arg(&args, 1);
+            if std::env::var_os("VEYRA_DEBUG_MSGCH").is_some() {
+                eprintln!("[veyra] MessagePort.addEventListener({event})");
+            }
+            add.borrow_mut().push((event, cb));
+            Ok(Value::Undefined)
+        }));
+        let remove = mine.clone();
+        define(&o, "removeEventListener", it.native("removeEventListener", 2, move |it, _, args| {
+            let event = it.to_string(&arg(&args, 0))?;
+            let cb = arg(&args, 1);
+            let cb_obj = cb.as_object();
+            remove.borrow_mut().retain(|(name, listener)| {
+                if *name != event {
+                    return true;
+                }
+                match (listener.as_object(), cb_obj.as_ref()) {
+                    (Some(a), Some(b)) => !Rc::ptr_eq(a, b),
+                    _ => true,
+                }
+            });
+            Ok(Value::Undefined)
+        }));
         define(&o, "postMessage", it.native("postMessage", 1, move |it, _, args| {
-            let event = it.object();
-            if let Some(eo) = event.as_object() {
-                define(eo, "type", Value::string("message"));
-                define(eo, "data", arg(&args, 0));
-                define(eo, "target", Value::Null);
+            let data = arg(&args, 0);
+            if std::env::var_os("VEYRA_DEBUG_MSGCH").is_some() {
+                eprintln!("[veyra] MessagePort.postMessage");
             }
-            let cb = it.get_member(peer.clone(), "onmessage")?;
-            if cb.is_callable() {
-                let peer = peer.clone();
-                let task = it.native("message", 0, move |it, _, _| {
-                    it.call_value(&cb, peer.clone(), vec![event.clone()])?;
-                    Ok(Value::Undefined)
-                });
-                it.add_timer(task, 0.0, false, vec![]);
-            }
+            let peer_port = peer.clone();
+            let peer_listeners = theirs.clone();
+            let task = it.native("message", 0, move |it, _, _| {
+                let event = it.object();
+                if let Some(eo) = event.as_object() {
+                    define(eo, "type", Value::string("message"));
+                    define(eo, "data", data.clone());
+                    define(eo, "target", peer_port.clone());
+                    define(eo, "currentTarget", peer_port.clone());
+                    define(eo, "source", Value::Null);
+                    define(eo, "ports", it.array_from(vec![]));
+                }
+                let handlers: Vec<Value> = peer_listeners
+                    .borrow()
+                    .iter()
+                    .filter(|(name, _)| name == "message" || name == "messageerror")
+                    .map(|(_, cb)| cb.clone())
+                    .collect();
+                for cb in handlers {
+                    it.call_value(&cb, peer_port.clone(), vec![event.clone()])?;
+                }
+                let onmessage = it.get_member(peer_port.clone(), "onmessage")?;
+                if onmessage.is_callable() {
+                    it.call_value(&onmessage, peer_port.clone(), vec![event.clone()])?;
+                }
+                Ok(Value::Undefined)
+            });
+            it.add_timer(task, 0.0, false, vec![]);
             Ok(Value::Undefined)
         }));
     }

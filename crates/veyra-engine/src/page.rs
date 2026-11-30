@@ -102,7 +102,10 @@ struct EngineImages<'a>(&'a ImageCache);
 
 impl ImageInfo for EngineImages<'_> {
     fn image_size(&self, url: &Url) -> Option<Size> {
-        self.0.get(url).map(|i| Size::new(i.width as f32, i.height as f32))
+        self.0.get(url).map(|i| {
+            let (w, h) = i.layout_size();
+            Size::new(w, h)
+        })
     }
 }
 
@@ -582,13 +585,25 @@ impl Page {
     }
 
     pub fn pump(&mut self) {
-        let _ = self.js.run_microtasks();
+        // Errors raised from promises, timers and observers used to vanish
+        // here, which hid real bootstrap failures behind a silent page.
+        if let Err(e) = self.js.run_microtasks() {
+            self.errors.push(format!("uncaught: {e} [stack: {}]", e.stack.join("; ")));
+        }
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         for _ in 0..4 {
             self.flush_pending_imports();
             let scripts_ran = self.run_pending_scripts();
-            let ran = self.js.run_due_timers(now).unwrap_or(0);
-            let _ = self.js.run_microtasks();
+            let ran = match self.js.run_due_timers(now) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.errors.push(format!("uncaught timer: {e} [stack: {}]", e.stack.join("; ")));
+                    0
+                }
+            };
+            if let Err(e) = self.js.run_microtasks() {
+                self.errors.push(format!("uncaught: {e} [stack: {}]", e.stack.join("; ")));
+            }
             // Template stamping can attach a shadow tree after its host was
             // already connected; settle any custom elements that appeared in
             // a tree without a connected insertion path.
@@ -1126,6 +1141,9 @@ impl Page {
             let inline_source = if src.is_some() { None } else { Some(inline.as_str()) };
             let result = self.load_module(&key, inline_source, &mut stack, &mut count);
             self.state.borrow_mut().current_script = None;
+            if std::env::var_os("VEYRA_DEBUG_MODULES").is_some() {
+                eprintln!("[veyra] module {key} -> {}", if result.is_ok() { "ok" } else { "error" });
+            }
             match result {
                 Ok(_) => {
                     let _ = self.js.run_microtasks();

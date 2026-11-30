@@ -72,6 +72,86 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
                         Ok(Value::Undefined)
                     }),
                 );
+                // CSSOM rule editing. React's style injection (`<style>` with a
+                // constructable sheet) calls `insertRule` before the first
+                // render commits, so a missing method stops hydration with
+                // "t.insertRule is not a function".
+                for (name, return_index) in [("insertRule", true), ("addRule", false)] {
+                    let cell = text.clone();
+                    let slots = slots.clone();
+                    let st = st_sheet.clone();
+                    define(
+                        &obj,
+                        name,
+                        it.native(name, 2, move |it, _, args| {
+                            let rule = args
+                                .first()
+                                .map(|v| it.to_string(v))
+                                .transpose()?
+                                .unwrap_or_default();
+                            let mut rules = split_css_rules(&cell.borrow());
+                            let index = match args.get(1).map(|v| v.to_number()) {
+                                Some(n) if n >= 0.0 && (n as usize) <= rules.len() => n as usize,
+                                _ => rules.len(),
+                            };
+                            rules.insert(index, rule.trim().to_string());
+                            let css = rules.join("\n");
+                            *cell.borrow_mut() = css.clone();
+                            let mut s = st.borrow_mut();
+                            for idx in slots.borrow().iter() {
+                                if let Some(entry) = s.adopted_sheets.get_mut(*idx) {
+                                    entry.1 = css.clone();
+                                }
+                            }
+                            s.mark_dirty();
+                            Ok(Value::Number(if return_index { index as f64 } else { 0.0 }))
+                        }),
+                    );
+                }
+                let cell = text.clone();
+                let delete_slots = slots.clone();
+                let st = st_sheet.clone();
+                define(
+                    &obj,
+                    "deleteRule",
+                    it.native("deleteRule", 1, move |it, _, args| {
+                        let mut rules = split_css_rules(&cell.borrow());
+                        let index = arg(&args, 0).to_number() as usize;
+                        if index < rules.len() {
+                            rules.remove(index);
+                        }
+                        let css = rules.join("\n");
+                        *cell.borrow_mut() = css.clone();
+                        let mut s = st.borrow_mut();
+                        for idx in delete_slots.borrow().iter() {
+                            if let Some(entry) = s.adopted_sheets.get_mut(*idx) {
+                                entry.1 = css.clone();
+                            }
+                        }
+                        s.mark_dirty();
+                        Ok(Value::Undefined)
+                    }),
+                );
+                let cell = text.clone();
+                define_accessor(
+                    &obj,
+                    "cssRules",
+                    Some(it.native("get cssRules", 0, move |it, _, _| {
+                        let rules: Vec<Value> = split_css_rules(&cell.borrow())
+                            .into_iter()
+                            .map(|css_text| {
+                                let rule = it.object();
+                                if let Some(o) = rule.as_object() {
+                                    define(o, "cssText", Value::string(css_text));
+                                }
+                                rule
+                            })
+                            .collect();
+                        Ok(it.array_from(rules))
+                    })),
+                    None,
+                    false,
+                );
                 let add = slots.clone();
                 define(
                     &obj,
@@ -166,6 +246,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         ("HTMLDivElement", "div"),
         ("HTMLSpanElement", "span"),
         ("HTMLParagraphElement", "p"),
+        ("HTMLHeadingElement", "h1"),
         ("HTMLAnchorElement", "a"),
         ("HTMLImageElement", "img"),
         ("HTMLInputElement", "input"),
@@ -227,6 +308,9 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         ("HTMLTimeElement", "time"),
         ("HTMLDataElement", "data"),
         ("HTMLFrameSetElement", "frameset"),
+        ("HTMLFrameElement", "frame"),
+        ("HTMLDirectoryElement", "dir"),
+        ("HTMLFontElement", "font"),
         ("HTMLMarqueeElement", "marquee"),
         ("SVGElement", "svg"),
         ("HTMLUnknownElement", "div"),
@@ -236,7 +320,13 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         let ctor = it.native(name, 0, move |it, this, _| {
             // `super()` in a custom element constructor must initialize the
             // element that is already being upgraded, not manufacture a second
-            // detached element. Only allocate when there is no DOM receiver.
+            // detached element. Polyfills sometimes insert their own
+            // `HTMLElement` subclass in the chain, so the receiver the engine
+            // sees here may be a wrapper the polyfill rebuilt rather than the
+            // element itself; the in-progress upgrade is the authority.
+            if let Some(constructing) = st.borrow().constructing_element.clone() {
+                return Ok(constructing);
+            }
             if let Some(obj) = this.as_object() {
                 if obj.borrow().props.contains_key("__node") {
                     return Ok(this);
@@ -258,6 +348,29 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             }
         }
         it.set_global(name, ctor);
+    }
+    // Several tags share one interface; each tag still needs that interface's
+    // prototype so `instanceof` and prototype patches apply to every variant.
+    for (tag, interface) in [
+        ("h2", "HTMLHeadingElement"),
+        ("h3", "HTMLHeadingElement"),
+        ("h4", "HTMLHeadingElement"),
+        ("h5", "HTMLHeadingElement"),
+        ("h6", "HTMLHeadingElement"),
+        ("thead", "HTMLTableSectionElement"),
+        ("tfoot", "HTMLTableSectionElement"),
+        ("colgroup", "HTMLTableColElement"),
+        ("del", "HTMLModElement"),
+        ("q", "HTMLQuoteElement"),
+    ] {
+        let proto = state.borrow().interface_protos.get(interface).cloned();
+        if let Some(proto) = proto {
+            state
+                .borrow_mut()
+                .element_protos
+                .entry(tag.to_string())
+                .or_insert(proto);
+        }
     }
     // Interface constructors that feature-detection code reads from before
     // any instance exists. They need a prototype object just like V8's DOM
@@ -616,7 +729,12 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             .ok()
             .and_then(|v| v.as_str().map(|s| s.to_string()))
             .unwrap_or_else(|| "event".to_string());
-        let prevented = event_api::dispatch_event(it, &st, st.borrow().doc.root, &event_type)?;
+        // Bind the root first: a temporary borrow in the call arguments would
+        // stay alive for the whole dispatch, and a listener that registers
+        // another listener would then panic with "already borrowed" (GitHub's
+        // turbo:load handlers do exactly that).
+        let root = st.borrow().doc.root;
+        let prevented = event_api::dispatch_event(it, &st, root, &event_type)?;
         Ok(Value::Bool(!prevented))
     });
     define(&g, "dispatchEvent", dispatch.clone());
@@ -739,6 +857,9 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     let st = state.clone();
     define(&g, "outerHeight", it.native("outerHeight", 0, move |_, _, _| Ok(Value::Number(st.borrow().viewport.h as f64))));
     define(&g, "devicePixelRatio", Value::Number(1.0));
+    // `window.name` is the empty string in a fresh browsing context, not
+    // undefined: pages read it and call string methods on it.
+    define(&g, "name", Value::string(""));
     let st = state.clone();
     let sx = it.native("scrollX", 0, move |_, _, _| Ok(Value::Number(st.borrow().scroll.x as f64)));
     let st = state.clone();
@@ -943,6 +1064,36 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         define(p, "navigation", navigation);
     }
     it.set_global("performance", perf);
+    // PerformanceObserver is used by monitoring code that runs at module scope.
+    // It never receives entries here, but the constructor and its methods must
+    // exist so that initialisation does not abort half way.
+    let observer = it.native("PerformanceObserver", 0, |it, this, _args| {
+        let obj = match this.as_object() {
+            Some(o) if it.constructing => Value::Object(o.clone()),
+            _ => it.object(),
+        };
+        if let Some(o) = obj.as_object().cloned() {
+            define(&o, "observe", it.native("observe", 1, |_, _, _| Ok(Value::Undefined)));
+            define(&o, "disconnect", it.native("disconnect", 0, |_, _, _| Ok(Value::Undefined)));
+            define(&o, "takeRecords", it.native("takeRecords", 0, |it, _, _| {
+                let empty = it.array_from(vec![]);
+                Ok(empty)
+            }));
+        }
+        Ok(obj)
+    });
+    if let Some(observer_obj) = observer.as_object().cloned() {
+        let types = it.array_from(vec![
+            Value::string("navigation"),
+            Value::string("resource"),
+            Value::string("mark"),
+            Value::string("measure"),
+            Value::string("element"),
+            Value::string("event"),
+        ]);
+        define(&observer_obj, "supportedEntryTypes", types);
+    }
+    define(&g, "PerformanceObserver", observer);
     define(&g, "isSecureContext", Value::Bool(true));
     define(&g, "crossOriginIsolated", Value::Bool(false));
     define(&g, "getSelection", it.native("getSelection", 0, |it, _, _| Ok(make_selection(it))));
@@ -1074,6 +1225,28 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         Ok(obj)
     });
     it.set_global("IntersectionObserver", io);
+    // WebGL contexts are not implemented, but the constructors must exist: UI
+    // code feature-detects them (`typeof WebGLRenderingContext !== "undefined"`)
+    // and throws a ReferenceError otherwise.
+    for name in ["WebGLRenderingContext", "WebGL2RenderingContext", "OffscreenCanvas"] {
+        let ctor = it.native(name, 0, |it, this, _| {
+            Ok(match this.as_object() {
+                Some(o) if it.constructing => Value::Object(o.clone()),
+                _ => it.object(),
+            })
+        });
+        // Every function has a `prototype` object in JavaScript; feature
+        // detection does `x instanceof WebGLRenderingContext`.
+        if let Some(c) = ctor.as_object().cloned() {
+            let proto = it.object();
+            if let Some(p) = proto.as_object().cloned() {
+                define(&p, "constructor", ctor.clone());
+            }
+            define(&c, "prototype", proto);
+        }
+        it.set_global(name, ctor);
+    }
+
 
     let custom_elements = it.object();
     if let Some(ce) = custom_elements.as_object().cloned() {
@@ -1716,10 +1889,60 @@ pub(crate) fn collect_elements(doc: &Document) -> Vec<NodeId> {
     out
 }
 
+/// Lifecycle callbacks may be `async`. Their rejections never reach the DOM
+/// turn that invoked them, so a failing `connectedCallback` used to stall a
+/// page silently. Browsers report these as unhandled rejections; do the same
+/// so the failure lands in the console instead of vanishing.
+fn report_async_failure(it: &mut Interp, value: Value) {
+    let is_thenable = it
+        .get_member(value.clone(), "then")
+        .map(|f| f.is_callable())
+        .unwrap_or(false);
+    if !is_thenable {
+        return;
+    }
+    let Ok(catch) = it.get_member(value.clone(), "catch") else { return };
+    if !catch.is_callable() {
+        return;
+    }
+    let log = it.native("", 1, |it, _, args| {
+        let error = args.first().cloned().unwrap_or(Value::Undefined);
+        let mut text = it
+            .to_string(&error)
+            .unwrap_or_else(|_| "uncaught rejection".into());
+        if let Ok(stack) = it.get_member(error, "stack") {
+            if let Ok(stack) = it.to_string(&stack) {
+                if !stack.is_empty() && stack != "undefined" && stack != "null" {
+                    text.push('\n');
+                    text.push_str(&stack);
+                }
+            }
+        }
+        it.host.log("error", &format!("Uncaught (in promise) {text}"));
+        Ok(Value::Undefined)
+    });
+    let _ = it.call_value(&catch, value, vec![log]);
+}
+
 fn call_lifecycle(it: &mut Interp, target: &Value, name: &str, args: Vec<Value>) -> Result<(), JsError> {
+    if std::env::var_os("VEYRA_DEBUG_LIFECYCLE").is_some() {
+        let tag = it
+            .get_member(target.clone(), "tagName")
+            .ok()
+            .and_then(|v| v.as_str().map(|s| s.to_string()))
+            .unwrap_or_default();
+        eprintln!("[veyra] lifecycle {name} <{tag}>", tag = tag.to_ascii_lowercase());
+    }
     let f = it.get_member(target.clone(), name)?;
     if f.is_callable() {
-        let _ = it.call_value(&f, target.clone(), args);
+        match it.call_value(&f, target.clone(), args) {
+            Ok(value) => report_async_failure(it, value),
+            Err(e) => {
+                if std::env::var_os("VEYRA_DEBUG_LIFECYCLE").is_some() {
+                    eprintln!("[veyra] lifecycle {name} failed: {e}");
+                }
+            }
+        }
         return Ok(());
     }
     // PolySi's sink elements register a mount wrapper without the standard
@@ -1795,9 +2018,11 @@ pub(crate) fn upgrade_element(it: &mut Interp, state: &Rc<RefCell<DomState>>, no
     // Calling a class constructor as a function is exactly what an upgrade
     // needs: `this` is already the wrapped element, so `super()` and all DOM
     // methods operate on the real node.
+    let saved_constructing = state.borrow_mut().constructing_element.replace(wrapper.clone());
     it.allow_class_call = true;
     let construct_result = it.call_value(&ctor, wrapper.clone(), Vec::new());
     it.allow_class_call = false;
+    state.borrow_mut().constructing_element = saved_constructing;
     if let Err(err) = construct_result {
         // A constructor exception during upgrade is reported to the page's
         // error channel (as the HTML standard requires) rather than swallowed.
@@ -2212,4 +2437,71 @@ fn make_location(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> Value {
         }));
     }
     obj
+}
+
+/// Splits a stylesheet into its top-level rules so CSSOM edits can insert and
+/// delete them by index instead of only replacing the whole sheet.
+fn split_css_rules(css: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0usize;
+    let mut in_string: Option<char> = None;
+    let mut in_comment = false;
+    let mut chars = css.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_comment {
+            if c == '*' && chars.peek() == Some(&'/') {
+                cur.push(c);
+                cur.push('/');
+                chars.next();
+                in_comment = false;
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        if let Some(q) = in_string {
+            cur.push(c);
+            if c == q {
+                in_string = None;
+            }
+            continue;
+        }
+        match c {
+            '/' if chars.peek() == Some(&'*') => {
+                cur.push(c);
+                cur.push('*');
+                chars.next();
+                in_comment = true;
+            }
+            '"' | '\'' => {
+                in_string = Some(c);
+                cur.push(c);
+            }
+            '{' => {
+                depth += 1;
+                cur.push(c);
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                cur.push(c);
+                if depth == 0 && !cur.trim().is_empty() {
+                    out.push(cur.trim().to_string());
+                    cur.clear();
+                }
+            }
+            ';' if depth == 0 => {
+                cur.push(c);
+                if !cur.trim().is_empty() {
+                    out.push(cur.trim().to_string());
+                }
+                cur.clear();
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
 }
