@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01T20:15:44.318Z",
+  "generatedAt": "2026-12-01T20:53:51.266Z",
   "viewport": "1280x800",
   "sites": [
     {
@@ -1808,7 +1808,7 @@
             "tag": "div",
             "rect": {
               "x": 44,
-              "y": 4560.40625,
+              "y": 4002.40625,
               "width": 1192,
               "height": 0
             },
@@ -1827,7 +1827,7 @@
             "tag": "main",
             "rect": {
               "x": 44,
-              "y": 648.046875,
+              "y": 90.046875,
               "width": 1192,
               "height": 3866.5625
             },
@@ -2144,7 +2144,7 @@
             "count": 1,
             "tag": "div",
             "rect": {
-              "x": 59,
+              "x": 53,
               "y": 109.27616882324219,
               "width": 82,
               "height": 230.19998168945312
@@ -2265,16 +2265,16 @@
         {
           "selector": "#mw-navigation",
           "kind": "rect.y",
-          "playwright": 4560.40625,
+          "playwright": 4002.40625,
           "veyra": 3617.311767578125,
-          "delta": 943.09
+          "delta": 385.09
         },
         {
           "selector": "#content",
           "kind": "rect.y",
-          "playwright": 648.046875,
+          "playwright": 90.046875,
           "veyra": 66.05000305175781,
-          "delta": 582
+          "delta": 24
         },
         {
           "selector": "#content",
@@ -2282,13 +2282,6 @@
           "playwright": 3866.5625,
           "veyra": 3505.461669921875,
           "delta": 361.1
-        },
-        {
-          "selector": "#p-navigation",
-          "kind": "rect.x",
-          "playwright": 53,
-          "veyra": 59,
-          "delta": 6
         },
         {
           "selector": "#p-navigation",
