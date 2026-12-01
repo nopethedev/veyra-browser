@@ -104,6 +104,17 @@ impl Host for PageHost {
                 resp.status,
                 resp.body.len()
             );
+            if let Some(b) = body {
+                let shown: String = b.chars().take(400).collect();
+                eprintln!("  req body: {shown}");
+            }
+            if !(200..300).contains(&resp.status) {
+                let shown: String = String::from_utf8_lossy(&resp.body)
+                    .chars()
+                    .take(400)
+                    .collect();
+                eprintln!("  resp body: {shown}");
+            }
         }
         Ok(FetchResponse {
             status: resp.status,
@@ -259,6 +270,7 @@ impl Page {
         let html = String::from_utf8_lossy(&response.body).to_string();
         let (doc, _stats) = parse_document(&html, url.clone());
         let state = Rc::new(RefCell::new(DomState::new(doc, opts.viewport)));
+        state.borrow_mut().client = Some(client.clone());
         if response.status >= 400 {
             state.borrow_mut().dirty = true;
         }

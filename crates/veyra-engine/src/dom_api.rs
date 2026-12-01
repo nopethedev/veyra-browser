@@ -1770,6 +1770,12 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         root,
         |_, st, _| {
             let s = st.borrow();
+            if let Some(client) = s.client.clone() {
+                if let Ok(mut jar) = client.cookies.lock() {
+                    // HttpOnly cookies are filtered inside the jar.
+                    return Ok(Value::string(jar.document_cookie(&s.base)));
+                }
+            }
             let value = s
                 .cookies
                 .iter()
@@ -1780,11 +1786,17 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         },
         |it, st, _, v| {
             let raw = it.to_string(&v)?;
+            let mut s = st.borrow_mut();
+            if let Some(client) = s.client.clone() {
+                if let Ok(mut jar) = client.cookies.lock() {
+                    jar.set_document_cookie(&s.base, &raw);
+                    return Ok(());
+                }
+            }
             let pair = raw.split(';').next().unwrap_or("").trim();
             if let Some((name, value)) = pair.split_once('=') {
                 let name = name.trim().to_string();
                 let value = value.trim().to_string();
-                let mut s = st.borrow_mut();
                 if let Some(entry) = s.cookies.iter_mut().find(|(k, _)| *k == name) {
                     entry.1 = value;
                 } else {

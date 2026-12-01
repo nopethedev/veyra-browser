@@ -88,8 +88,13 @@ pub struct DomState {
     /// URL of the classic script currently executing, used as the base for
     /// `import()` inside it.
     pub script_base: Option<String>,
-    /// Cookies set through `document.cookie` (name, value).
+    /// Cookies set through `document.cookie` (name, value). Only used when the
+    /// page has no network client; otherwise the jar below is the authority.
     pub cookies: Vec<(String, String)>,
+    /// Network cookie jar, so `document.cookie` exposes the cookies the server
+    /// set and cookies a page writes travel with its requests (a session id, a
+    /// visitor id) instead of living only inside the page.
+    pub client: Option<Rc<veyra_net::Client>>,
     /// Set when script assigns a new image `src`; the page fetches it at the
     /// next pump.
     pub images_dirty: bool,
@@ -176,6 +181,7 @@ impl DomState {
             current_script: None,
             script_base: None,
             cookies: Vec::new(),
+            client: None,
             images_dirty: false,
             custom_elements: HashMap::new(),
             custom_element_waiters: HashMap::new(),

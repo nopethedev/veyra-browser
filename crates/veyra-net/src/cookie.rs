@@ -211,6 +211,35 @@ impl CookieJar {
         )
     }
 
+    /// The `document.cookie` view of the jar: every cookie that matches the
+    /// document URL except HttpOnly ones, which page scripts must not see.
+    pub fn document_cookie(&mut self, url: &Url) -> String {
+        let now = now_unix();
+        self.cookies.retain(|_, c| !c.is_expired(now));
+        let mut matching: Vec<&Cookie> = self
+            .cookies
+            .values()
+            .filter(|c| {
+                !c.http_only
+                    && c.domain_matches(&url.host)
+                    && c.path_matches(&url.path)
+                    && !(c.secure && url.scheme != "https")
+            })
+            .collect();
+        matching.sort_by(|a, b| b.path.len().cmp(&a.path.len()).then(a.created.cmp(&b.created)));
+        matching
+            .iter()
+            .map(|c| format!("{}={}", c.name, c.value))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    /// `document.cookie = "name=value; path=/; max-age=…"` — the same parse,
+    /// scope checks and rejection rules as a same-origin Set-Cookie header.
+    pub fn set_document_cookie(&mut self, url: &Url, header: &str) {
+        self.set_cookie_header(url, header, true);
+    }
+
     pub fn all(&self) -> Vec<&Cookie> {
         self.cookies.values().collect()
     }
