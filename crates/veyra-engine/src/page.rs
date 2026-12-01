@@ -96,6 +96,15 @@ impl Host for PageHost {
             .client
             .fetch(req)
             .map_err(|e| format!("{} {url}: {e}", method.to_uppercase()))?;
+        if std::env::var_os("VEYRA_DEBUG_FETCH").is_some() {
+            let kind = if resp.body.starts_with(b"<") { "html" } else { "data" };
+            eprintln!(
+                "FETCH {} {url} -> {} {kind} {}b",
+                method.to_uppercase(),
+                resp.status,
+                resp.body.len()
+            );
+        }
         Ok(FetchResponse {
             status: resp.status,
             url: resp.url.to_string(),

@@ -1074,6 +1074,13 @@ impl Interp {
         if f.node.is_generator {
             let values = self.yield_stack.pop().unwrap_or_default();
             let array = self.array_from(values);
+            // `yield*` evaluates to the delegate's return value. Generator
+            // bodies run eagerly here, so the return value has to travel beside
+            // the yielded values; keep it out of enumeration and JSON.
+            if let Some(o) = array.as_object() {
+                let hidden = returned.unwrap_or(Value::Undefined);
+                define_with(o, "__generator_return", hidden, true, false, false);
+            }
             return Ok(array);
         }
         let value = match returned {
@@ -2837,10 +2844,14 @@ impl Interp {
                 };
                 if *delegate {
                     let items = self.iterate(&v)?;
+                    let returned = v
+                        .as_object()
+                        .and_then(|o| data_prop(&o, "__generator_return"))
+                        .unwrap_or(Value::Undefined);
                     if let Some(out) = self.yield_stack.last_mut() {
                         out.extend(items);
                     }
-                    return Ok(Value::Undefined);
+                    return Ok(returned);
                 }
                 if let Some(out) = self.yield_stack.last_mut() {
                     out.push(v.clone());
@@ -4056,5 +4067,22 @@ mod tests {
             .unwrap_or_else(|e| panic!("turn failed after budget was spent: {e}"));
         let value = it.get_global("result").and_then(|v| it.to_string(&v).ok());
         assert_eq!(value.as_deref(), Some("2"));
+    }
+
+    /// `x = yield* inner()` must receive `inner`'s return value. Bundled page
+    /// code assigns the result of a delegated generator and immediately reads
+    /// a method off it, so losing the value fails the whole pipeline.
+    #[test]
+    fn yield_star_keeps_the_delegate_return_value() {
+        let mut it = Interp::new(Box::new(NullHost::default()));
+        it.eval_script(
+            "function* inner(){ yield 7; return 42; }\n\
+             function* outer(){ var r = yield* inner(); return r; }\n\
+             var values = outer();\n\
+             result = values.join(',') + '|' + values.__generator_return;",
+        )
+        .expect("generator delegation failed");
+        let value = it.get_global("result").and_then(|v| it.to_string(&v).ok());
+        assert_eq!(value.as_deref(), Some("7|42"));
     }
 }

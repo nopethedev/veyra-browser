@@ -3009,10 +3009,37 @@ pub fn install(it: &mut Interp) {
         Ok(Value::Undefined)
     }));
     it.set_global("fetch", it.native("fetch", 1, |it, _, args| {
-        let url = it.to_string(&arg(&args, 0))?;
+        let input = arg(&args, 0);
+        // `fetch(input, init)` also accepts a Request; stringifying one yields
+        // "[object Object]" and the request goes to a nonsense URL.
+        let request_like = input.as_object().is_some();
+        let url = if request_like {
+            match it.get_member(input.clone(), "url") {
+                Ok(v) if v.as_str().is_some() => it.to_string(&v)?,
+                _ => it.to_string(&input)?,
+            }
+        } else {
+            it.to_string(&input)?
+        };
         let mut method = "GET".to_string();
         let mut headers = Vec::new();
         let mut body = None;
+        if request_like {
+            if let Ok(m) = it.get_member(input.clone(), "method") {
+                if let Some(m) = m.as_str() {
+                    if !m.is_empty() {
+                        method = m.to_uppercase();
+                    }
+                }
+            }
+            if let Ok(b) = it.get_member(input, "__body") {
+                if let Some(b) = b.as_str() {
+                    if !b.is_empty() {
+                        body = Some(b.to_string());
+                    }
+                }
+            }
+        }
         if let Some(opts) = args.get(1).and_then(|v| v.as_object()) {
             let opts_value = Value::Object(opts.clone());
             if let Ok(m) = it.get_member(opts_value.clone(), "method") {
