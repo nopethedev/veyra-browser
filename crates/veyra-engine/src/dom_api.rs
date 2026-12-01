@@ -13,6 +13,33 @@ use crate::bindings::{arg, getset, getter, method, node_of, set_attribute, stric
 use crate::event_api::dispatch_event;
 use crate::state::{DomState, Listener, Mutation};
 
+/// Writes character data in place and reports it as a mutation, so style and
+/// layout see the new text on the next read (pages edit `<style>` rules by
+/// assigning `firstChild.data`).
+fn set_character_data(
+    state: &Rc<RefCell<DomState>>,
+    node: NodeId,
+    text: &str,
+) -> Result<(), JsError> {
+    let mut s = state.borrow_mut();
+    let character_data = matches!(
+        s.doc.node(node).map(|n| n.node_type.clone()),
+        Some(NodeType::Text(_)) | Some(NodeType::Comment(_))
+    );
+    if !character_data {
+        return Ok(());
+    }
+    s.doc.set_text_content(node, text);
+    s.note_mutation(Mutation {
+        kind: "characterData",
+        target: node,
+        added: vec![],
+        removed: vec![],
+        attribute: None,
+    });
+    Ok(())
+}
+
 /// `Node.normalize()`: put this node and its descendants into normal form by
 /// merging adjacent text nodes and removing empty ones. Page code uses it to
 /// collapse text that rendering (or a template) split across nodes.
@@ -117,16 +144,53 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     method(it, obj, "hasAttributes", 0, state, node, |_, st, n, _args| {
         Ok(Value::Bool(!st.borrow().doc.attrs(n).is_empty()))
     });
-    getter(it, obj, "nodeValue", state, node, |_, st, n| {
-        let s = st.borrow();
-        Ok(s.doc
-            .node(n)
-            .map(|x| match &x.node_type {
-                NodeType::Text(t) | NodeType::Comment(t) => Value::string(t.clone()),
-                _ => Value::Null,
-            })
-            .unwrap_or(Value::Null))
-    });
+    // `nodeValue` and `data` read and write character data. Pages edit a style
+    // rule through its text node this way, so the write has to exist and has to
+    // invalidate the cascade like any other mutation. `data` belongs to
+    // CharacterData only: defining it on elements would shadow a page's own
+    // `get data()` on a custom element.
+    getset(
+        it,
+        obj,
+        "nodeValue",
+        state,
+        node,
+        |_, st, n| {
+            let s = st.borrow();
+            Ok(s.doc
+                .node(n)
+                .map(|x| match &x.node_type {
+                    NodeType::Text(t) | NodeType::Comment(t) => Value::string(t.clone()),
+                    _ => Value::Null,
+                })
+                .unwrap_or(Value::Null))
+        },
+        |_, st, n, v| set_character_data(st, n, &v.to_string_primitive()),
+    );
+    let character_data = matches!(
+        state.borrow().doc.node(node).map(|n| n.node_type.clone()),
+        Some(NodeType::Text(_)) | Some(NodeType::Comment(_))
+    );
+    if character_data {
+        getset(
+            it,
+            obj,
+            "data",
+            state,
+            node,
+            |_, st, n| {
+                let s = st.borrow();
+                Ok(s.doc
+                    .node(n)
+                    .map(|x| match &x.node_type {
+                        NodeType::Text(t) | NodeType::Comment(t) => Value::string(t.clone()),
+                        _ => Value::Null,
+                    })
+                    .unwrap_or(Value::Null))
+            },
+            |_, st, n, v| set_character_data(st, n, &v.to_string_primitive()),
+        );
+    }
     getset(
         it,
         obj,

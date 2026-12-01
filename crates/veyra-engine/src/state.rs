@@ -309,8 +309,17 @@ impl DomState {
         self.dirty = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
         // A change to a `<style>` element (or to a node that added/removed
-        // one) alters the author cascade: every element may be affected.
+        // one) alters the author cascade: every element may be affected. So
+        // does editing the text inside one, which arrives as a mutation on the
+        // text node rather than the element.
         let mut affects_sheets = self.doc.tag_name(m.target) == "style";
+        if !affects_sheets {
+            affects_sheets = self
+                .doc
+                .parent(m.target)
+                .map(|parent| self.doc.tag_name(parent) == "style")
+                .unwrap_or(false);
+        }
         if !affects_sheets {
             affects_sheets = m
                 .added

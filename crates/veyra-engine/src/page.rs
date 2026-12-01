@@ -564,14 +564,14 @@ impl Page {
         };
         // Styles before layout: a node added since the last full pass has no
         // computed style yet, and an unstyled node is dropped from layout, so
-        // it would still measure as a zero-sized box.
+        // it would still measure as a zero-sized box. The same path a paint-time
+        // restyle uses, so a `<style>` the script just inserted (or edited) is
+        // part of the cascade by the time the geometry read happens.
         {
             let mut s = state.borrow_mut();
             if s.styles_seq != s.mutation_seq {
-                let doc = s.doc.clone();
                 s.styles.set_viewport(viewport.w, viewport.h);
-                s.styles.compute(&doc);
-                s.styles_seq = s.mutation_seq;
+                s.restyle_dirty();
             }
         }
         let tree = {
