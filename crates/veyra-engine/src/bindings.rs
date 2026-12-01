@@ -842,6 +842,29 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         it.clear_timer(arg(&args, 0).to_number());
         Ok(Value::Undefined)
     }));
+    // `requestIdleCallback` hands the callback an IdleDeadline. Wikipedia's
+    // reader scripts read `deadline.timeRemaining()` and threw on every idle
+    // callback when the argument was missing.
+    define(&g, "requestIdleCallback", it.native("requestIdleCallback", 1, |it, _, args| {
+        let cb = arg(&args, 0);
+        let started = it.now_ms();
+        let deadline = it.object();
+        if let Some(o) = deadline.as_object() {
+            define(o, "didTimeout", Value::Bool(false));
+            define(
+                o,
+                "timeRemaining",
+                it.native("timeRemaining", 0, move |it, _, _| {
+                    Ok(Value::Number((50.0 - (it.now_ms() - started)).max(0.0)))
+                }),
+            );
+        }
+        Ok(Value::Number(it.add_timer(cb, 1.0, false, vec![deadline])))
+    }));
+    define(&g, "cancelIdleCallback", it.native("cancelIdleCallback", 1, |it, _, args| {
+        it.clear_timer(arg(&args, 0).to_number());
+        Ok(Value::Undefined)
+    }));
     define(&g, "setInterval", it.native("setInterval", 2, |it, _, args| {
         let cb = arg(&args, 0);
         let delay = arg(&args, 1).to_number();
