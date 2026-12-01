@@ -1454,6 +1454,28 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         }
         Ok(obj)
     });
+    // Chromium's DOMRect exposes toJSON(); libraries snapshot geometry with it
+    // (and `JSON.stringify(rect)` relies on it). Without it they throw.
+    method(it, obj, "toJSON", 0, state, node, |it, st, n, _| {
+        crate::page::Page::flush_layout(st);
+        let rect = st.borrow().boxes.get(&n).copied().unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+        let obj = it.object();
+        if let Some(o) = obj.as_object() {
+            for (k, v) in [
+                ("x", rect.x),
+                ("y", rect.y),
+                ("left", rect.x),
+                ("top", rect.y),
+                ("right", rect.right()),
+                ("bottom", rect.bottom()),
+                ("width", rect.w),
+                ("height", rect.h),
+            ] {
+                veyra_js::value::define(o, k, Value::Number(v as f64));
+            }
+        }
+        Ok(obj)
+    });
     method(it, obj, "getElementsByTagName", 1, state, node, |it, st, n, args| {
         let tag = it.to_string(&arg(&args, 0))?.to_lowercase();
         let tags = st.borrow().doc.query_selector_all(n, &tag);

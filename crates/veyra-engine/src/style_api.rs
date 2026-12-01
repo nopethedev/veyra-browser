@@ -509,6 +509,15 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             format_placement(&style.grid_column_end)
         ),
         "justify-content" => format!("{:?}", style.justify_content).to_lowercase(),
+        "gap" => {
+            let row = css_num(style.row_gap.resolve_or(0.0, 0.0));
+            let column = css_num(style.column_gap.resolve_or(0.0, 0.0));
+            if row == column {
+                format!("{row}px")
+            } else {
+                format!("{row}px {column}px")
+            }
+        }
         "row-gap" => format!("{}px", css_num(style.row_gap.resolve_or(0.0, 0.0))),
         "column-gap" => format!("{}px", css_num(style.column_gap.resolve_or(0.0, 0.0))),
         "opacity" => css_num(style.opacity),

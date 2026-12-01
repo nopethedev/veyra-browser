@@ -514,6 +514,29 @@ impl Page {
             used
         };
         self.load_pending_fonts(&used_families);
+        // `ch`/`ex` are font metrics, and the page's own faces are in the
+        // FontSystem only now. Refresh the ratios; when they moved, restyle so
+        // lengths such as `inline-size: 16ch` resolve against the real font.
+        let (ch_ratio, ex_ratio) = {
+            let s = self.state.borrow();
+            let node = s.doc.body().unwrap_or(s.doc.root);
+            let mut spec = veyra_layout::FontSpec::from_style(&s.styles.style(node));
+            spec.size = 16.0;
+            spec.letter_spacing = 0.0;
+            let zero = veyra_layout::TextMeasure::measure(&*self.fonts, "0", &spec);
+            let x = veyra_layout::TextMeasure::measure(&*self.fonts, "x", &spec);
+            (
+                if zero > 0.0 { zero / 16.0 } else { 0.5 },
+                if x > 0.0 { x / 16.0 } else { 0.5 },
+            )
+        };
+        if veyra_css::values::set_font_ratios(ch_ratio, ex_ratio) {
+            let mut s = self.state.borrow_mut();
+            let doc = s.doc.clone();
+            s.styles.set_viewport(self.viewport.w, self.viewport.h);
+            s.styles.compute(&doc);
+            s.styles_seq = s.mutation_seq;
+        }
         let t1 = std::time::Instant::now();
         let tree = {
             let s = self.state.borrow();

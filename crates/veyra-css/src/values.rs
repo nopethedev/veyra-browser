@@ -723,6 +723,36 @@ impl Default for MediaEnv {
     }
 }
 
+// `ch`/`ex` are font metrics, not fixed fractions of the em: the width of "0"
+// is 0.636em in DejaVu Sans and 0.589em in Mona Sans, and a heading sized with
+// `inline-size: 16ch` wraps differently for each. The engine refreshes these
+// once the page's own faces are loaded.
+thread_local! {
+    static CH_RATIO: std::cell::Cell<f32> = const { std::cell::Cell::new(0.5) };
+    static EX_RATIO: std::cell::Cell<f32> = const { std::cell::Cell::new(0.5) };
+}
+
+/// Sets the em-relative advance of "0" and the x-height ratio. Returns whether
+/// either value changed, so the caller can restyle when lengths depend on them.
+pub fn set_font_ratios(ch: f32, ex: f32) -> bool {
+    let old_ch = CH_RATIO.with(|c| c.get());
+    let old_ex = EX_RATIO.with(|c| c.get());
+    if (old_ch - ch).abs() < 0.0005 && (old_ex - ex).abs() < 0.0005 {
+        return false;
+    }
+    CH_RATIO.with(|c| c.set(ch));
+    EX_RATIO.with(|c| c.set(ex));
+    true
+}
+
+fn ch_ratio() -> f32 {
+    CH_RATIO.with(|c| c.get())
+}
+
+fn ex_ratio() -> f32 {
+    EX_RATIO.with(|c| c.get())
+}
+
 /// Extracts a numeric prefix (px value) from simple math expressions.
 pub fn parse_length(text: &str, font_size: f32, root_size: f32, viewport: Size) -> Option<Length> {
     let s = text.trim();
@@ -905,10 +935,10 @@ fn parse_single_length(s: &str, font_size: f32, root_size: f32, viewport: Size) 
         return v.trim().parse::<f32>().ok().map(|n| Length::px(n * font_size));
     }
     if let Some(v) = s.strip_suffix("ex") {
-        return v.trim().parse::<f32>().ok().map(|n| Length::px(n * font_size * 0.5));
+        return v.trim().parse::<f32>().ok().map(|n| Length::px(n * font_size * ex_ratio()));
     }
     if let Some(v) = s.strip_suffix("ch") {
-        return v.trim().parse::<f32>().ok().map(|n| Length::px(n * font_size * 0.5));
+        return v.trim().parse::<f32>().ok().map(|n| Length::px(n * font_size * ch_ratio()));
     }
     if let Some(v) = s.strip_suffix("vw") {
         return v.trim().parse::<f32>().ok().map(|n| Length::px(n * viewport.w / 100.0));
