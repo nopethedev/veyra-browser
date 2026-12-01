@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01T20:57:36.222Z",
+  "generatedAt": "2026-12-01T20:58:35.043Z",
   "viewport": "1280x800",
   "sites": [
     {
@@ -2729,7 +2729,130 @@
     {
       "name": "stackoverflow",
       "url": "https://stackoverflow.com/",
-      "playwright": null,
+      "scroll": 0,
+      "playwright": {
+        "url": "https://stackoverflow.com/questions",
+        "viewport": [
+          1280,
+          800
+        ],
+        "nodes": {
+          "body": {
+            "count": 1,
+            "tag": "body",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 2901
+            },
+            "styles": {
+              "display": "flex",
+              "position": "static",
+              "color": "rgb(12, 13, 14)",
+              "backgroundColor": "rgb(255, 255, 255)",
+              "fontSize": "13px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
+          },
+          ".container": {
+            "count": 1,
+            "tag": "div",
+            "rect": {
+              "x": 8,
+              "y": 56,
+              "width": 1264,
+              "height": 2404.25
+            },
+            "styles": {
+              "display": "flex",
+              "position": "relative",
+              "color": "rgb(12, 13, 14)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "13px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
+          },
+          "#content": {
+            "count": 1,
+            "tag": "div",
+            "rect": {
+              "x": 172,
+              "y": 56,
+              "width": 1100,
+              "height": 2404.25
+            },
+            "styles": {
+              "display": "block",
+              "position": "static",
+              "color": "rgb(12, 13, 14)",
+              "backgroundColor": "rgb(255, 255, 255)",
+              "fontSize": "13px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
+          },
+          "h1": {
+            "count": 7,
+            "tag": "h1",
+            "rect": {
+              "x": 511.1937561035156,
+              "y": 423.9921875,
+              "width": 238.39688110351562,
+              "height": 28.79998779296875
+            },
+            "styles": {
+              "display": "block",
+              "position": "static",
+              "color": "rgb(12, 13, 14)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "27px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
+          },
+          ".s-btn": {
+            "count": 26,
+            "tag": "button",
+            "rect": {
+              "x": 515.9937744140625,
+              "y": 498.0171813964844,
+              "width": 247.996826171875,
+              "height": 24.468780517578125
+            },
+            "styles": {
+              "display": "block",
+              "position": "relative",
+              "color": "rgb(59, 64, 69)",
+              "backgroundColor": "rgb(255, 255, 255)",
+              "fontSize": "13px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
+          },
+          "header": {
+            "count": 1,
+            "tag": "header",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 56
+            },
+            "styles": {
+              "display": "flex",
+              "position": "fixed",
+              "color": "rgb(12, 13, 14)",
+              "backgroundColor": "rgb(255, 255, 255)",
+              "fontSize": "13px",
+              "zIndex": "5050",
+              "overflow": "visible"
+            }
+          }
+        }
+      },
       "veyra": {
         "url": "https://stackoverflow.com/questions",
         "viewport": [
@@ -2851,15 +2974,144 @@
           }
         }
       },
-      "diffs": [],
-      "error": "playwright: Error: page.waitForTimeout: Target page, context or browser has been closed",
+      "diffs": [
+        {
+          "selector": "body",
+          "kind": "rect.height",
+          "playwright": 2901,
+          "veyra": 800,
+          "delta": 2101
+        },
+        {
+          "selector": "body",
+          "kind": "style.color",
+          "playwright": "rgb(12, 13, 14)",
+          "veyra": "rgb(49, 49, 49)"
+        },
+        {
+          "selector": "body",
+          "kind": "style.backgroundColor",
+          "playwright": "rgb(255, 255, 255)",
+          "veyra": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "selector": "body",
+          "kind": "style.fontSize",
+          "playwright": "13px",
+          "veyra": "16px"
+        },
+        {
+          "selector": ".container",
+          "kind": "count",
+          "playwright": 1,
+          "veyra": 0
+        },
+        {
+          "selector": ".container",
+          "kind": "presence",
+          "playwright": true,
+          "veyra": false
+        },
+        {
+          "selector": "#content",
+          "kind": "count",
+          "playwright": 1,
+          "veyra": 0
+        },
+        {
+          "selector": "#content",
+          "kind": "presence",
+          "playwright": true,
+          "veyra": false
+        },
+        {
+          "selector": "h1",
+          "kind": "count",
+          "playwright": 7,
+          "veyra": 0
+        },
+        {
+          "selector": "h1",
+          "kind": "presence",
+          "playwright": true,
+          "veyra": false
+        },
+        {
+          "selector": ".s-btn",
+          "kind": "count",
+          "playwright": 26,
+          "veyra": 0
+        },
+        {
+          "selector": ".s-btn",
+          "kind": "presence",
+          "playwright": true,
+          "veyra": false
+        },
+        {
+          "selector": "header",
+          "kind": "count",
+          "playwright": 1,
+          "veyra": 0
+        },
+        {
+          "selector": "header",
+          "kind": "presence",
+          "playwright": true,
+          "veyra": false
+        }
+      ],
+      "error": null,
       "veyraErrors": [],
       "veyraShot": 22817
     },
     {
       "name": "reddit",
       "url": "https://www.reddit.com/",
-      "playwright": null,
+      "scroll": 0,
+      "playwright": {
+        "url": "https://www.reddit.com/",
+        "viewport": [
+          1280,
+          800
+        ],
+        "nodes": {
+          "body": {
+            "count": 1,
+            "tag": "body",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 800
+            },
+            "styles": {
+              "display": "block",
+              "position": "static",
+              "color": "rgb(26, 26, 27)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "14px",
+              "zIndex": "auto",
+              "overflow": "hidden auto"
+            }
+          },
+          "header": {
+            "count": 0
+          },
+          "main": {
+            "count": 0
+          },
+          "h1": {
+            "count": 0
+          },
+          "shreddit-app": {
+            "count": 0
+          },
+          "#main-content": {
+            "count": 0
+          }
+        }
+      },
       "veyra": {
         "url": "https://www.reddit.com/",
         "viewport": [
@@ -2997,10 +3249,18 @@
           }
         }
       },
-      "diffs": [],
-      "error": "playwright: Error: browser.newPage: Target page, context or browser has been closed",
+      "diffs": [
+        {
+          "selector": "body",
+          "kind": "rect.height",
+          "playwright": 800,
+          "veyra": 540,
+          "delta": 260
+        }
+      ],
+      "error": null,
       "veyraErrors": [],
-      "veyraShot": 131875
+      "veyraShot": 131546
     },
     {
       "name": "youtube",
