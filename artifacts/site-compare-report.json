@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01T20:54:50.476Z",
+  "generatedAt": "2026-12-01T20:57:07.513Z",
   "viewport": "1280x800",
   "sites": [
     {
@@ -1399,6 +1399,7 @@
     {
       "name": "hackernews",
       "url": "https://news.ycombinator.com/",
+      "scroll": 0,
       "playwright": {
         "url": "https://news.ycombinator.com/",
         "viewport": [
@@ -1625,7 +1626,7 @@
             "rect": {
               "x": 132.79998779296875,
               "y": 48,
-              "width": 681,
+              "width": 653,
               "height": 11.200000762939453
             },
             "styles": {
@@ -1771,7 +1772,7 @@
       ],
       "error": null,
       "veyraErrors": [],
-      "veyraShot": 570328
+      "veyraShot": 556554
     },
     {
       "name": "wikipedia",
