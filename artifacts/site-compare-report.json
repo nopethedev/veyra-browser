@@ -1,10 +1,11 @@
 {
-  "generatedAt": "2026-12-01T20:58:35.043Z",
+  "generatedAt": "2026-12-01T20:59:19.573Z",
   "viewport": "1280x800",
   "sites": [
     {
       "name": "example",
       "url": "https://example.com/",
+      "scroll": 0,
       "playwright": {
         "url": "https://example.com/",
         "viewport": [
@@ -3491,7 +3492,130 @@
     {
       "name": "discord",
       "url": "https://discord.com/",
-      "playwright": null,
+      "scroll": 0,
+      "playwright": {
+        "url": "https://discord.com/",
+        "viewport": [
+          1280,
+          800
+        ],
+        "nodes": {
+          "body": {
+            "count": 1,
+            "tag": "body",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 7872.90625
+            },
+            "styles": {
+              "display": "block",
+              "position": "static",
+              "color": "rgb(0, 0, 0)",
+              "backgroundColor": "rgb(26, 32, 129)",
+              "fontSize": "16px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
+          },
+          "main": {
+            "count": 1,
+            "tag": "main",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 7872.90625
+            },
+            "styles": {
+              "display": "block",
+              "position": "static",
+              "color": "rgb(0, 0, 0)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "16px",
+              "zIndex": "auto",
+              "overflow": "hidden"
+            }
+          },
+          "h1": {
+            "count": 1,
+            "tag": "h1",
+            "rect": {
+              "x": 100,
+              "y": 192,
+              "width": 416,
+              "height": 113.109375
+            },
+            "styles": {
+              "display": "block",
+              "position": "relative",
+              "color": "rgb(255, 255, 255)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "44px",
+              "zIndex": "4",
+              "overflow": "visible"
+            }
+          },
+          "h2": {
+            "count": 8,
+            "tag": "h2",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            },
+            "styles": {
+              "display": "block",
+              "position": "relative",
+              "color": "rgb(255, 255, 255)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "22px",
+              "zIndex": "4",
+              "overflow": "visible"
+            }
+          },
+          "header": {
+            "count": 1,
+            "tag": "header",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 1280,
+              "height": 80
+            },
+            "styles": {
+              "display": "block",
+              "position": "absolute",
+              "color": "rgb(0, 0, 0)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "16px",
+              "zIndex": "99",
+              "overflow": "visible"
+            }
+          },
+          "a": {
+            "count": 135,
+            "tag": "a",
+            "rect": {
+              "x": 12,
+              "y": -8,
+              "width": 205,
+              "height": 48
+            },
+            "styles": {
+              "display": "block",
+              "position": "absolute",
+              "color": "rgb(0, 0, 0)",
+              "backgroundColor": "rgb(53, 237, 126)",
+              "fontSize": "16px",
+              "zIndex": "100",
+              "overflow": "visible"
+            }
+          }
+        }
+      },
       "veyra": {
         "url": "https://discord.com/",
         "viewport": [
@@ -3506,7 +3630,7 @@
               "x": 0,
               "y": 0,
               "width": 1280,
-              "height": 6941.224609375
+              "height": 6899.45166015625
             },
             "styles": {
               "display": "block",
@@ -3523,7 +3647,7 @@
             "tag": "p",
             "rect": {
               "x": 100,
-              "y": 338,
+              "y": 421,
               "width": 448,
               "height": 104
             },
@@ -3578,7 +3702,7 @@
               "x": 0,
               "y": 0,
               "width": 1280,
-              "height": 6941.224609375
+              "height": 6899.45166015625
             },
             "styles": {
               "display": "block",
@@ -3595,7 +3719,7 @@
             "tag": "h1",
             "rect": {
               "x": 100,
-              "y": 192,
+              "y": 275,
               "width": 416,
               "height": 132
             },
@@ -3614,7 +3738,7 @@
             "tag": "footer",
             "rect": {
               "x": 296,
-              "y": 5604.7998046875,
+              "y": 5630.7998046875,
               "width": 0,
               "height": 0
             },
@@ -3741,10 +3865,52 @@
           }
         }
       },
-      "diffs": [],
-      "error": "playwright: Error: browser.newPage: Target page, context or browser has been closed",
+      "diffs": [
+        {
+          "selector": "body",
+          "kind": "rect.height",
+          "playwright": 7872.90625,
+          "veyra": 6899.45166015625,
+          "delta": 973.45
+        },
+        {
+          "selector": "main",
+          "kind": "rect.height",
+          "playwright": 7872.90625,
+          "veyra": 6899.45166015625,
+          "delta": 973.45
+        },
+        {
+          "selector": "h1",
+          "kind": "rect.y",
+          "playwright": 192,
+          "veyra": 275,
+          "delta": 83
+        },
+        {
+          "selector": "h1",
+          "kind": "rect.height",
+          "playwright": 113.109375,
+          "veyra": 132,
+          "delta": 18.89
+        },
+        {
+          "selector": "a",
+          "kind": "count",
+          "playwright": 135,
+          "veyra": 137
+        },
+        {
+          "selector": "a",
+          "kind": "rect.y",
+          "playwright": -8,
+          "veyra": 0,
+          "delta": 8
+        }
+      ],
+      "error": null,
       "veyraErrors": [],
-      "veyraShot": 457022
+      "veyraShot": 453089
     }
   ]
 }
