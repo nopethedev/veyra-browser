@@ -65,6 +65,7 @@ table {
   border-collapse: separate;
   border-spacing: 2px;
   border-color: #808080;
+  text-align: start;
 }
 thead { display: table-header-group; }
 tbody { display: table-row-group; }

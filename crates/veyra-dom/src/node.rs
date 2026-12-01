@@ -487,6 +487,34 @@ impl Document {
         self.node(node).map(|n| n.attrs.as_slice()).unwrap_or(&[])
     }
 
+    /// The resource an `<img>`/`<source>` should load: `src` when it is a real
+    /// URL, otherwise the widest `srcset` candidate. Chromium chooses between
+    /// candidates by `sizes` and pixel density; at desktop width the widest
+    /// one is what the page ends up showing, so taking it keeps both the
+    /// detail and the intrinsic aspect ratio.
+    pub fn image_source(&self, node: NodeId) -> Option<String> {
+        if let Some(src) = self.attr(node, "src") {
+            let src = src.trim();
+            if !src.is_empty() {
+                return Some(src.to_string());
+            }
+        }
+        let srcset = self.attr(node, "srcset")?;
+        let mut best: Option<(f32, String)> = None;
+        for part in srcset.split(',') {
+            let mut words = part.split_whitespace();
+            let Some(url) = words.next() else { continue };
+            if url.is_empty() {
+                continue;
+            }
+            let weight = words.next().and_then(parse_srcset_descriptor).unwrap_or(1.0);
+            if best.as_ref().map(|(w, _)| weight > *w).unwrap_or(true) {
+                best = Some((weight, url.to_string()));
+            }
+        }
+        best.map(|(_, url)| url)
+    }
+
     pub fn set_attr(&mut self, node: NodeId, name: &str, value: &str) {
         if let Some(n) = self.node_mut(node) {
             let lower = name.to_ascii_lowercase();
@@ -930,4 +958,18 @@ mod tests {
         d.append(b, a);
         assert_eq!(d.parent(a), Some(d.root));
     }
+}
+
+/// Turns a `srcset` descriptor (`640w`, `2x`, or absent) into a comparable
+/// weight. Widths are scaled so a `w` candidate outranks the same number of
+/// `x` descriptors, which is what a desktop viewport resolves to.
+fn parse_srcset_descriptor(text: &str) -> Option<f32> {
+    let t = text.trim();
+    if let Some(w) = t.strip_suffix('w') {
+        return w.trim().parse::<f32>().ok();
+    }
+    if let Some(x) = t.strip_suffix('x') {
+        return x.trim().parse::<f32>().ok().map(|d| d * 1000.0);
+    }
+    None
 }

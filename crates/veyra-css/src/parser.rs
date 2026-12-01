@@ -170,8 +170,49 @@ pub fn parse_stylesheet(text: &str, base_url: &Url, origin: Origin) -> Styleshee
     sheet
 }
 
+/// Removes `/* ... */` comments while leaving quoted strings untouched, so a
+/// comment sitting between two declarations cannot swallow the second one.
+fn strip_comments(text: &str) -> String {
+    if !text.contains("/*") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut quote: Option<char> = None;
+    let mut i = 0usize;
+    while i < text.len() {
+        if quote.is_none() && text[i..].starts_with("/*") {
+            match text[i + 2..].find("*/") {
+                Some(end) => {
+                    i = i + 2 + end + 2;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        if let Some(q) = quote {
+            if ch == '\\' {
+                let pair: String = text[i..].chars().take(2).collect();
+                i += pair.len();
+                out.push_str(&pair);
+                continue;
+            }
+            if ch == q {
+                quote = None;
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        }
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// Parses a `style="..."` attribute.
 pub fn parse_declarations(text: &str) -> Vec<Declaration> {
+    let stripped = strip_comments(text);
+    let text = stripped.as_str();
     let mut out = Vec::new();
     let mut start = 0usize;
     let bytes = text.as_bytes();

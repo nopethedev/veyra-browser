@@ -517,6 +517,12 @@ impl Page {
             || self.paint_viewport != self.viewport;
         if needs_paint {
             self.ensure_layout();
+            // Paint is the last chance to load an image the page needs: CSS
+            // `background-image` sources and images script inserted after the
+            // last DOM scan never reach the earlier load pass.
+            if self.ensure_layout_images() {
+                self.paint_cache = None;
+            }
             let layout = self.layout.as_ref().expect("layout");
             let canvas = {
                 let state = self.state.borrow();
@@ -789,33 +795,62 @@ impl Page {
     }
 
     fn load_images(&mut self) {
-        let budget_ms = std::env::var("VEYRA_IMAGE_BUDGET_MS")
-            .ok()
-            .and_then(|v| v.parse::<u128>().ok())
-            .unwrap_or(1200);
-        let started = Instant::now();
         let urls: Vec<Url> = {
             let s = self.state.borrow();
             s.doc
                 .elements_in_document_order()
                 .into_iter()
-                .filter(|n| matches!(s.doc.tag_name(*n), "img" | "source"))
-                .filter_map(|n| {
-                    if let Some(src) = s.doc.attr(n, "src") {
-                        return Some(s.base.resolve(src));
+                .filter(|n| {
+                    let tag = s.doc.tag_name(*n);
+                    match &*tag {
+                        "img" => true,
+                        // `<source>` names an image only inside <picture>; under
+                        // <video>/<audio> it points at a movie, and decoding
+                        // those as bitmaps only burns the fetch budget.
+                        "source" => s
+                            .doc
+                            .parent(*n)
+                            .map(|p| s.doc.tag_name(p) == "picture")
+                            .unwrap_or(false),
+                        _ => false,
                     }
-                    let srcset = s.doc.attr(n, "srcset")?;
-                    let first = srcset.split(',').next()?.split_whitespace().next()?;
-                    Some(s.base.resolve(first))
                 })
-                .take(80)
+                .filter_map(|n| s.doc.image_source(n))
+                .map(|src| s.base.resolve(&src))
+                .take(250)
                 .collect()
         };
+        self.fetch_images(urls, image_budget_ms());
+    }
+
+    /// Fetches what the layout tree paints but the cache lacks. Layout knows
+    /// about images a DOM scan misses (an `<img>` script inserted after the
+    /// last turn, a `srcset`-only candidate) and about CSS `background-image`
+    /// sources, which no `<img>` element mentions at all.
+    fn ensure_layout_images(&mut self) -> bool {
+        let mut urls: Vec<Url> = Vec::new();
+        if let Some(layout) = &self.layout {
+            urls.extend(layout.images.iter().map(|p| p.url.clone()));
+            if let Some(root) = &layout.root {
+                collect_background_urls(root, &mut urls);
+            }
+        }
+        self.fetch_images(urls, image_budget_ms()) > 0
+    }
+
+    /// Decodes every uncached image of `urls`; returns how many were added.
+    fn fetch_images(&mut self, urls: Vec<Url>, budget_ms: u128) -> usize {
+        let started = Instant::now();
+        let debug_images = std::env::var_os("VEYRA_DEBUG_IMAGES").is_some();
+        let mut added = 0usize;
         for url in urls {
             if started.elapsed().as_millis() >= budget_ms {
                 break;
             }
             let key = url.to_string();
+            if debug_images {
+                eprintln!("IMG want {key}");
+            }
             if self.state.borrow().images.get_str(&key).is_some() {
                 continue;
             }
@@ -837,15 +872,29 @@ impl Page {
                 Ok(resp) if resp.status < 400 => {
                     if !self.state.borrow_mut().images.insert_bytes(&key, &resp.body) {
                         self.state.borrow_mut().images.mark_failed(&key);
+                        if debug_images {
+                            eprintln!("IMG decode-fail {key} ({} bytes)", resp.body.len());
+                        }
+                    } else {
+                        added += 1;
+                        if debug_images {
+                            eprintln!("IMG ok {key} ({} bytes)", resp.body.len());
+                        }
                     }
                 }
-                Ok(_) => self.state.borrow_mut().images.mark_failed(&key),
+                Ok(resp) => {
+                    if debug_images {
+                        eprintln!("IMG http-{} {key}", resp.status);
+                    }
+                    self.state.borrow_mut().images.mark_failed(&key)
+                }
                 Err(e) => {
                     self.errors.push(format!("image {url}: {e}"));
                     self.state.borrow_mut().images.mark_failed(&key);
                 }
             }
         }
+        added
     }
 
     /// Records the `@font-face` rules of a stylesheet. `base` is the URL of the
@@ -1829,3 +1878,21 @@ fn error_page(url: &Url, message: &str) -> String {
     )
 }
 
+/// Wall-clock budget for one image-loading pass.
+fn image_budget_ms() -> u128 {
+    std::env::var("VEYRA_IMAGE_BUDGET_MS")
+        .ok()
+        .and_then(|v| v.parse::<u128>().ok())
+        .unwrap_or(1200)
+}
+
+/// Collects the `background-image` URL of every box in the tree. These are
+/// painted from computed style, so nothing else ever requests them.
+fn collect_background_urls(b: &veyra_layout::LayoutBox, out: &mut Vec<Url>) {
+    if let Some(url) = &b.style.background_image {
+        out.push(url.clone());
+    }
+    for child in &b.children {
+        collect_background_urls(child, out);
+    }
+}

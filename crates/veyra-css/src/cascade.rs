@@ -795,6 +795,36 @@ fn presentation_hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
             out.push(hint("width", parse_html_dimension(width)));
         }
     }
+    if tag == "table" {
+        // `cellspacing` is what `border-spacing` replaced; the default 2px of
+        // the UA sheet is otherwise kept and every row drifts apart.
+        if let Some(spacing) = doc.attr(node, "cellspacing") {
+            if let Ok(n) = spacing.trim().parse::<f32>() {
+                out.push(hint("border-spacing", format!("{}px", n.max(0.0))));
+            }
+        }
+    }
+    if matches!(tag, "td" | "th") {
+        // `cellpadding` is inherited from the enclosing table and becomes the
+        // cell's own padding, replacing the 1px default.
+        let mut cur = doc.parent(node);
+        while let Some(p) = cur {
+            if doc.tag_name(p) == "table" {
+                if let Some(pad) = doc.attr(p, "cellpadding") {
+                    if let Ok(n) = pad.trim().parse::<f32>() {
+                        out.push(hint("padding", format!("{}px", n.max(0.0))));
+                    }
+                }
+                break;
+            }
+            cur = doc.parent(p);
+        }
+        if let Some(valign) = doc.attr(node, "valign") {
+            if matches!(valign.to_ascii_lowercase().as_str(), "top" | "middle" | "bottom" | "baseline") {
+                out.push(hint("vertical-align", valign.to_ascii_lowercase()));
+            }
+        }
+    }
     if let Some(height) = doc.attr(node, "height") {
         if matches!(tag, "table" | "td" | "th" | "tr") {
             out.push(hint("height", parse_html_dimension(height)));

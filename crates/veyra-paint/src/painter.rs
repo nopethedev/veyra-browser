@@ -128,6 +128,11 @@ impl<'a> Painter<'a> {
     }
 
     fn paint_box(&mut self, b: &LayoutBox, skip_layer: bool) {
+        // `clip: rect(0,0,0,0)` takes the box and its subtree out of painting
+        // while leaving it in the DOM (and readable to assistive tech).
+        if b.style.clip_hidden {
+            return;
+        }
         let clip = self.clip_rect();
         let mapped = self.map(b.rect);
         let own_texts = b

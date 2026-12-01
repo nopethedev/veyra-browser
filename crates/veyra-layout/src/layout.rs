@@ -415,7 +415,12 @@ impl<'a> Engine<'a> {
     }
 
     fn clamp_height(&self, style: &ComputedStyle, h: f32, cb: Option<f32>) -> f32 {
-        let base = cb.unwrap_or(0.0);
+        // A percentage min/max-height against an indefinite containing block
+        // behaves as `none`, not as zero: resolving it against 0 collapsed
+        // every `<picture><img style="max-height:100%">` to nothing.
+        let Some(base) = cb else {
+            return h.max(0.0);
+        };
         let min = style.min_height.resolve(base).unwrap_or(0.0);
         let max = style.max_height.resolve(base).unwrap_or(f32::INFINITY);
         h.max(min).min(max).max(0.0)
@@ -546,8 +551,8 @@ impl<'a> Engine<'a> {
             if forced_w.is_none() && style.width.resolve(cb_width).is_none() {
                 content_w = self.clamp_width(&style, iw, cb_width);
             }
-            if let Some(src) = self.doc.attr(node, "src") {
-                let url = self.doc.effective_base().resolve(src);
+            if let Some(src) = self.doc.image_source(node) {
+                let url = self.doc.effective_base().resolve(&src);
                 if url.is_http() || url.scheme == "data" || url.scheme == "file" {
                     image = Some(url.clone());
                     if self.measuring == 0 {
@@ -807,8 +812,8 @@ impl<'a> Engine<'a> {
         let attr_h = self.doc.attr(node, "height").and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
         let intrinsic = if tag == "img" {
             self.doc
-                .attr(node, "src")
-                .map(|src| self.images.image_size(&self.doc.effective_base().resolve(src)))
+                .image_source(node)
+                .map(|src| self.images.image_size(&self.doc.effective_base().resolve(&src)))
                 .flatten()
         } else if tag == "iframe" {
             Some(Size::new(300.0, 150.0))

@@ -230,6 +230,9 @@ pub struct ComputedStyle {
     pub opacity: f32,
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    /// `clip: rect(...)` with an empty rectangle, the `.sr-only` idiom: the box
+    /// stays in the DOM and in layout but paints nothing at all.
+    pub clip_hidden: bool,
     pub flex_direction: FlexDirection,
     pub flex_wrap: FlexWrap,
     pub justify_content: Align,
@@ -361,6 +364,7 @@ impl ComputedStyle {
             opacity: 1.0,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            clip_hidden: false,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
             justify_content: Align::Start,
@@ -715,6 +719,7 @@ impl ComputedStyle {
             "opacity" => {
                 self.opacity = v.parse::<f32>().map(|n| n.clamp(0.0, 1.0)).unwrap_or(1.0);
             }
+            "clip" => self.clip_hidden = clip_rect_is_empty(v),
             "overflow" | "overflow-x" | "overflow-y" => {
                 let parts: Vec<&str> = v.split_whitespace().collect();
                 let x = parts.first().and_then(|p| Overflow::parse(p));
@@ -1420,6 +1425,7 @@ impl ComputedStyle {
             "opacity" => self.opacity = src.opacity,
             "overflow" | "overflow-x" => self.overflow_x = src.overflow_x,
             "overflow-y" => self.overflow_y = src.overflow_y,
+            "clip" => self.clip_hidden = src.clip_hidden,
             "visibility" => self.visibility = src.visibility,
             "color" => self.color = src.color,
             "background-color" => self.background_color = src.background_color,
@@ -2236,4 +2242,24 @@ mod tests {
         assert_eq!(child.font_size, 24.0);
         assert_eq!(child.display, Display::Inline);
     }
+}
+
+/// True for `clip: rect(...)` rectangles with no visible area, which is how
+/// `.sr-only`/`.visually-hidden` classes take a label out of painting.
+fn clip_rect_is_empty(value: &str) -> bool {
+    let v = value.trim();
+    let Some(inner) = v.strip_prefix("rect(").and_then(|r| r.strip_suffix(')')) else {
+        return false;
+    };
+    let nums: Vec<f32> = inner
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|t| !t.is_empty())
+        .filter_map(|t| t.trim().trim_end_matches("px").parse::<f32>().ok())
+        .collect();
+    if nums.len() != 4 {
+        return false;
+    }
+    // rect(top, right, bottom, left): empty when the edges cross.
+    let (top, right, bottom, left) = (nums[0], nums[1], nums[2], nums[3]);
+    right <= left || bottom <= top
 }
