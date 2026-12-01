@@ -92,7 +92,10 @@ impl Host for PageHost {
             }
             req = req.header(k, v);
         }
-        let resp = self.client.fetch(req).map_err(|e| e.to_string())?;
+        let resp = self
+            .client
+            .fetch(req)
+            .map_err(|e| format!("{} {url}: {e}", method.to_uppercase()))?;
         Ok(FetchResponse {
             status: resp.status,
             url: resp.url.to_string(),

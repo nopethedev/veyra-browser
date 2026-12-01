@@ -2121,6 +2121,12 @@ pub(crate) fn collect_elements(doc: &Document) -> Vec<NodeId> {
 /// page silently. Browsers report these as unhandled rejections; do the same
 /// so the failure lands in the console instead of vanishing.
 fn report_async_failure(it: &mut Interp, value: Value) {
+    // A synchronous lifecycle callback returns `undefined`; only a returned
+    // object can be a thenable, and probing a primitive here used to raise a
+    // TypeError that made ordinary elements look broken under debug logging.
+    if !value.is_object() {
+        return;
+    }
     let is_thenable = it
         .get_member(value.clone(), "then")
         .map(|f| f.is_callable())

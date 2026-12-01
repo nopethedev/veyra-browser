@@ -5069,6 +5069,10 @@ fn utc_date_string(ms: f64) -> String {
 
 fn make_response(it: &mut Interp, resp: crate::host::FetchResponse) -> Value {
     let obj = it.object();
+    // Captured before the fields are moved into the response object below.
+    let clone_status = resp.status;
+    let clone_url = resp.url.to_string();
+    let clone_headers = resp.headers.clone();
     if let Some(o) = obj.as_object() {
         define(o, "status", Value::Number(resp.status as f64));
         define(o, "ok", Value::Bool(resp.status >= 200 && resp.status < 300));
@@ -5109,6 +5113,21 @@ fn make_response(it: &mut Interp, resp: crate::host::FetchResponse) -> Value {
                 }
                 Ok(p)
             }
+        }));
+        // `clone()` hands back an independent Response over the same body, so
+        // one consumer can read text while another parses JSON (icon managers
+        // fetch an SVG once and clone it per request, for example).
+        let clone_body = body.clone();
+        define(o, "clone", it.native("clone", 0, move |it, _, _| {
+            Ok(make_response(
+                it,
+                crate::host::FetchResponse {
+                    status: clone_status,
+                    url: clone_url.clone(),
+                    headers: clone_headers.clone(),
+                    body: clone_body.clone(),
+                },
+            ))
         }));
     }
     obj
