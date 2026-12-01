@@ -161,7 +161,7 @@ pub struct Page {
     pub viewport: Size,
     pub state: Rc<RefCell<DomState>>,
     pub js: Interp,
-    pub fonts: FontSystem,
+    pub fonts: Rc<FontSystem>,
     pub layout: Option<LayoutTree>,
     pub client: Rc<Client>,
     pub errors: Vec<String>,
@@ -281,6 +281,8 @@ impl Page {
         let (doc, _stats) = parse_document(&html, url.clone());
         let state = Rc::new(RefCell::new(DomState::new(doc, opts.viewport)));
         state.borrow_mut().client = Some(client.clone());
+        let fonts = Rc::new(FontSystem::new());
+        state.borrow_mut().fonts = Some(fonts.clone());
         if response.status >= 400 {
             state.borrow_mut().dirty = true;
         }
@@ -302,7 +304,7 @@ impl Page {
             viewport: opts.viewport,
             state,
             js,
-            fonts: FontSystem::new(),
+            fonts,
             layout: None,
             client,
             errors: Vec::new(),
@@ -518,7 +520,7 @@ impl Page {
             layout_document(
                 &s.doc,
                 &s.styles,
-                &self.fonts,
+                &*self.fonts,
                 &EngineImages(&s.images),
                 self.viewport,
             )
@@ -528,6 +530,7 @@ impl Page {
             let mut s = self.state.borrow_mut();
             s.boxes = tree.boxes.clone();
             s.content_size = tree.content_size;
+            s.layout_key = Some((s.mutation_seq, s.styles_seq));
             let max = Point::new(
                 (tree.content_size.w - self.viewport.w).max(0.0),
                 (tree.content_size.h - self.viewport.h).max(0.0),
@@ -541,6 +544,38 @@ impl Page {
         if self.layout.is_none() || self.state.borrow().dirty {
             self.rebuild();
         }
+    }
+
+    /// Re-runs layout when the document or its styles changed, so script that
+    /// reads geometry sees the current tree instead of the boxes from the last
+    /// paint pass. A browser flushes layout on these reads; pages rely on it to
+    /// size themselves (they measure a node right after inserting it).
+    pub fn flush_layout(state: &Rc<RefCell<DomState>>) {
+        let (fonts, viewport) = {
+            let s = state.borrow();
+            let key = (s.mutation_seq, s.styles_seq);
+            if s.layout_key == Some(key) {
+                return;
+            }
+            match &s.fonts {
+                Some(f) => (f.clone(), s.viewport),
+                None => return,
+            }
+        };
+        let tree = {
+            let s = state.borrow();
+            layout_document(
+                &s.doc,
+                &s.styles,
+                &*fonts,
+                &EngineImages(&s.images),
+                viewport,
+            )
+        };
+        let mut s = state.borrow_mut();
+        s.boxes = tree.boxes.clone();
+        s.content_size = tree.content_size;
+        s.layout_key = Some((s.mutation_seq, s.styles_seq));
     }
 
     pub fn paint(&mut self) -> &Canvas {

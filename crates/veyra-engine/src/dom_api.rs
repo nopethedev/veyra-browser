@@ -938,6 +938,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         ("scrollLeft", 9),
     ] {
         getter(it, obj, name, state, node, move |_, st, n| {
+            crate::page::Page::flush_layout(st);
             let s = st.borrow();
             let rect = s.boxes.get(&n).copied().unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
             // The document's scroll size covers overflowing descendants, not
@@ -1370,6 +1371,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         Ok(wrap(it, st, cur))
     });
     method(it, obj, "getBoundingClientRect", 0, state, node, |it, st, n, _| {
+        crate::page::Page::flush_layout(st);
         let rect = st.borrow().boxes.get(&n).copied().unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
         let obj = it.object();
         if let Some(o) = obj.as_object() {

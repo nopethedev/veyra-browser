@@ -71,6 +71,12 @@ pub struct DomState {
     pub dirty_nodes: std::collections::HashSet<NodeId>,
     pub full_restyle: bool,
     pub boxes: HashMap<NodeId, Rect>,
+    /// Font system for text measurement, shared with `Page` so a script that
+    /// reads geometry can force a reflow the way a real browser does.
+    pub fonts: Option<Rc<veyra_paint::FontSystem>>,
+    /// `(mutation_seq, styles_seq)` the boxes were computed for; a mismatch
+    /// means geometry reads must lay out again first.
+    pub layout_key: Option<(u64, u64)>,
     /// Scrollable size of the document (viewport or the overflow bounds).
     pub content_size: Size,
     pub viewport: Size,
@@ -166,6 +172,8 @@ impl DomState {
             dirty_nodes: std::collections::HashSet::new(),
             full_restyle: true,
             boxes: HashMap::new(),
+            fonts: None,
+            layout_key: None,
             content_size: Size::ZERO,
             viewport,
             scroll: Point::ZERO,
