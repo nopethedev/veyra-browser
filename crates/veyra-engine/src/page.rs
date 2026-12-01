@@ -562,6 +562,18 @@ impl Page {
                 None => return,
             }
         };
+        // Styles before layout: a node added since the last full pass has no
+        // computed style yet, and an unstyled node is dropped from layout, so
+        // it would still measure as a zero-sized box.
+        {
+            let mut s = state.borrow_mut();
+            if s.styles_seq != s.mutation_seq {
+                let doc = s.doc.clone();
+                s.styles.set_viewport(viewport.w, viewport.h);
+                s.styles.compute(&doc);
+                s.styles_seq = s.mutation_seq;
+            }
+        }
         let tree = {
             let s = state.borrow();
             layout_document(
