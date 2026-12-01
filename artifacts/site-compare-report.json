@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01T20:57:07.513Z",
+  "generatedAt": "2026-12-01T20:57:36.222Z",
   "viewport": "1280x800",
   "sites": [
     {
@@ -213,6 +213,7 @@
     {
       "name": "google",
       "url": "https://www.google.com/",
+      "scroll": 0,
       "playwright": {
         "url": "https://www.google.com/",
         "viewport": [
@@ -340,7 +341,7 @@
               "x": 20,
               "y": 326,
               "width": 1240,
-              "height": 172.52801513671875
+              "height": 141
             },
             "styles": {
               "display": "block",
@@ -375,7 +376,23 @@
             "count": 0
           },
           "center": {
-            "count": 0
+            "count": 2,
+            "tag": "center",
+            "rect": {
+              "x": 0,
+              "y": 0,
+              "width": 0,
+              "height": 0
+            },
+            "styles": {
+              "display": "block",
+              "position": "static",
+              "color": "rgb(22, 23, 26)",
+              "backgroundColor": "rgba(0, 0, 0, 0)",
+              "fontSize": "14px",
+              "zIndex": "auto",
+              "overflow": "visible"
+            }
           },
           "div#search": {
             "count": 0
@@ -407,7 +424,7 @@
             "tag": "h1",
             "rect": {
               "x": 272,
-              "y": 4.74668025970459,
+              "y": 4.746687889099121,
               "width": 736,
               "height": 36
             },
@@ -485,7 +502,7 @@
             "count": 0
           },
           "a": {
-            "count": 26,
+            "count": 29,
             "tag": "a",
             "rect": {
               "x": 21,
@@ -507,13 +524,6 @@
       },
       "diffs": [
         {
-          "selector": "form",
-          "kind": "rect.height",
-          "playwright": 140,
-          "veyra": 172.52801513671875,
-          "delta": 32.53
-        },
-        {
           "selector": "textarea",
           "kind": "rect.x",
           "playwright": 396,
@@ -526,27 +536,16 @@
           "playwright": 447,
           "veyra": 471,
           "delta": 24
-        },
-        {
-          "selector": "center",
-          "kind": "count",
-          "playwright": 2,
-          "veyra": 0
-        },
-        {
-          "selector": "center",
-          "kind": "presence",
-          "playwright": true,
-          "veyra": false
         }
       ],
       "error": null,
       "veyraErrors": [],
-      "veyraShot": 299914
+      "veyraShot": 299915
     },
     {
       "name": "bing",
       "url": "https://www.bing.com/",
+      "scroll": 0,
       "playwright": {
         "url": "https://www.bing.com/",
         "viewport": [
@@ -690,7 +689,7 @@
               "x": 298.6400146484375,
               "y": 174,
               "width": 200,
-              "height": 51
+              "height": 22
             },
             "styles": {
               "display": "block",
@@ -914,7 +913,7 @@
       ],
       "error": null,
       "veyraErrors": [],
-      "veyraShot": 40363
+      "veyraShot": 40362
     },
     {
       "name": "github",
