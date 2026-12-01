@@ -6,7 +6,17 @@
 // For each site it writes:
 //   artifacts/chrome-<name>.png        Chromium screenshot (1280x800, dsf 1)
 //   artifacts/veyra-<name>.png         Veyra screenshot (same viewport)
+//   artifacts/zoom-<name>-1..4.png     the viewport split into four quadrants,
+//                                      each shown at 2x with Chromium left and
+//                                      Veyra right (top-left, top-right,
+//                                      bottom-left, bottom-right)
 //   artifacts/site-compare-report.json rect/computed-style diffs per selector
+//
+// Pass `--scroll=N` to compare a later scroll position; the screenshots and
+// zooms get an `-sN` suffix and the selector rects still describe the top of
+// the document (they are sampled before scrolling).
+//
+//   node scripts/compare_sites.mjs github --scroll=1600
 //
 // In a sandbox without the Chromium system libraries, run it with
 //   LD_LIBRARY_PATH=artifacts/sysroot/usr/lib/x86_64-linux-gnu \
@@ -89,16 +99,40 @@ const SAMPLE = `(function(){
   return JSON.stringify(out);
 })()`;
 
-const wanted = process.argv.slice(2);
+const args = process.argv.slice(2);
+const scrollArg = args.find((a) => a.startsWith('--scroll='));
+const SCROLL = scrollArg ? Math.max(0, parseInt(scrollArg.split('=')[1] || '0', 10) || 0) : 0;
+const suffix = SCROLL > 0 ? `-s${SCROLL}` : '';
+const wanted = args.filter((a) => !a.startsWith('--'));
 const sites = wanted.length ? SITES.filter((s) => wanted.includes(s.name)) : SITES;
 fs.mkdirSync('artifacts', { recursive: true });
 
 const pw = await chromium.launch({ args: ['--no-sandbox'] });
+
+// Splits the two screenshots into four 2x-zoomed quadrant comparisons so a
+// difference is large enough to read: each output is 2560x800 with Chromium on
+// the left half and Veyra on the right, both showing the same quadrant.
+async function writeZoomComparisons(name, chromePng, veyraPng) {
+  const chrome = fs.readFileSync(chromePng).toString('base64');
+  const veyra = fs.readFileSync(veyraPng).toString('base64');
+  const page = await pw.newPage({ viewport: { width: 2560, height: 800 }, deviceScaleFactor: 1 });
+  for (let q = 0; q < 4; q++) {
+    const qx = q % 2;
+    const qy = q >> 1;
+    const img = `position:absolute;left:${-qx * 1280}px;top:${-qy * 800}px;width:2560px;height:1600px;image-rendering:pixelated`;
+    await page.setContent(`<!doctype html><body style="margin:0;background:#222;display:flex;width:2560px;height:800px;overflow:hidden">
+      <div style="width:1280px;height:800px;overflow:hidden;position:relative;flex:none;outline:2px solid #222"><img src="data:image/png;base64,${chrome}" style="${img}"></div>
+      <div style="width:1280px;height:800px;overflow:hidden;position:relative;flex:none;outline:2px solid #222"><img src="data:image/png;base64,${veyra}" style="${img}"></div>
+    </body>`);
+    await page.screenshot({ path: `artifacts/zoom-${name}-${q + 1}.png` });
+  }
+  await page.close();
+}
 const report = { generatedAt: new Date().toISOString(), viewport: '1280x800', sites: [] };
 
 for (const site of sites) {
-  const entry = { name: site.name, url: site.url, playwright: null, veyra: null, diffs: [], error: null };
-  const shotPath = (who) => `artifacts/${who}-${site.name}.png`;
+  const entry = { name: site.name, url: site.url, scroll: SCROLL, playwright: null, veyra: null, diffs: [], error: null };
+  const shotPath = (who) => `artifacts/${who}-${site.name}${suffix}.png`;
 
   try {
     const page = await pw.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
@@ -125,6 +159,10 @@ for (const site of sites) {
       return JSON.stringify(out);
     })()`;
     entry.playwright = JSON.parse(await page.evaluate(sample));
+    if (SCROLL > 0) {
+      await page.evaluate((y) => window.scrollTo(0, y), SCROLL);
+      await page.waitForTimeout(600);
+    }
     await page.screenshot({ path: shotPath('chrome') });
     await page.close();
   } catch (e) {
@@ -134,7 +172,7 @@ for (const site of sites) {
   try {
     const out = execFileSync(
       './target/release/veyra',
-      ['shot', site.url, shotPath('veyra'), '--width', '1280', '--height', '800', '--wait', '6000'],
+      ['shot', site.url, shotPath('veyra'), '--width', '1280', '--height', '800', '--wait', '6000', '--scroll', String(SCROLL)],
       { encoding: 'utf8', timeout: 150000 },
     );
     entry.veyraErrors = out.split('\n').filter((l) => l.startsWith('error:')).slice(0, 10);
@@ -154,6 +192,14 @@ for (const site of sites) {
     if (!entry.veyra) entry.error = (entry.error ? entry.error + '; ' : '') + 'veyra: no JSON result';
   } catch (e) {
     entry.error = (entry.error ? entry.error + '; ' : '') + 'veyra eval: ' + String(e).split('\n')[0];
+  }
+
+  try {
+    if (fs.existsSync(shotPath('chrome')) && fs.existsSync(shotPath('veyra'))) {
+      await writeZoomComparisons(site.name + suffix, shotPath('chrome'), shotPath('veyra'));
+    }
+  } catch (e) {
+    entry.error = (entry.error ? entry.error + '; ' : '') + 'zoom: ' + String(e).split('\n')[0];
   }
 
   if (entry.playwright && entry.veyra) {
