@@ -625,10 +625,15 @@ impl<'a> Painter<'a> {
             return;
         }
         let mut pen = x;
+        let mut prev: Option<char> = None;
         for ch in t.text.chars() {
             if ch == '\n' {
                 continue;
             }
+            if let Some(p) = prev {
+                pen += self.fonts.kern(&spec, p, ch).round();
+            }
+            prev = Some(ch);
             let g = self.fonts.glyph(&spec, ch);
             let gx = (pen + g.xmin as f32).round() as i32;
             let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
@@ -642,7 +647,8 @@ impl<'a> Painter<'a> {
                 clip,
                 t.opacity,
             );
-            pen += g.advance + spec.letter_spacing;
+            // Advances are hinted to whole pixels, matching `measure`.
+            pen += g.advance.round() + spec.letter_spacing;
         }
         let width = ((pen - x) / self.scale).max(t.rect.w);
         let color = t.decoration_color.unwrap_or(t.color);
@@ -854,16 +860,21 @@ impl<'a> Painter<'a> {
         clip: Rect,
     ) {
         let mut pen = x;
+        let mut prev: Option<char> = None;
         for ch in text.chars() {
             if ch == '\n' || ch == '\r' {
                 continue;
             }
+            if let Some(p) = prev {
+                pen += self.fonts.kern(spec, p, ch).round();
+            }
+            prev = Some(ch);
             let g = self.fonts.glyph(spec, ch);
             let gx = (pen + g.xmin as f32).round() as i32;
             let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
             self.canvas
                 .blit_glyph(&g.bitmap, g.width, g.height, gx, gy, color, clip, opacity);
-            pen += g.advance + spec.letter_spacing;
+            pen += g.advance.round() + spec.letter_spacing;
         }
     }
 

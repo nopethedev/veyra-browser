@@ -217,6 +217,25 @@ impl FontSystem {
         self.cache.lock().unwrap().len()
     }
 
+    /// Kerning between two adjacent characters, as a browser applies it for
+    /// `font-kerning: auto`. Both characters must resolve to the same face;
+    /// a face boundary has no pair to look up.
+    pub fn kern(&self, spec: &FontSpec, left: char, right: char) -> f32 {
+        let web = self.web.read().unwrap();
+        let a = self.face_for(&web, spec, left);
+        let b = self.face_for(&web, spec, right);
+        if a != b {
+            return 0.0;
+        }
+        let base = self.fonts.len();
+        let font = if a < base {
+            &self.fonts[a]
+        } else {
+            &web[a - base].font
+        };
+        kern(font, left, right, spec.size.max(0.1))
+    }
+
     pub fn ascent_descent(&self, spec: &FontSpec) -> (f32, f32) {
         let idx = self.font_index(spec);
         let web = self.web.read().unwrap();
@@ -230,6 +249,11 @@ impl FontSystem {
             None => (spec.size * 0.8, spec.size * 0.2),
         }
     }
+}
+
+/// Kerning adjustment for a pair in `font`, in pixels.
+fn kern(font: &Font, left: char, right: char, px: f32) -> f32 {
+    font.horizontal_kern(left, right, px).unwrap_or(0.0)
 }
 
 fn normalize_family(family: &str) -> String {
@@ -257,6 +281,7 @@ impl TextMeasure for FontSystem {
         let base = self.fonts.len();
         let primary_font = if primary < base { Some(&self.fonts[primary]) } else { None };
         let mut width = 0.0;
+        let mut prev: Option<char> = None;
         for ch in text.chars() {
             let font = match primary_font {
                 Some(f) => f,
@@ -270,7 +295,18 @@ impl TextMeasure for FontSystem {
                 }
             };
             let m = font.metrics(ch, size);
-            width += m.advance_width + spec.letter_spacing;
+            if let Some(p) = prev {
+                // Kerning is hinted to whole pixels too: a browser renders
+                // `TT` as two 10px advances, not 9.73px ones.
+                width += kern(font, p, ch, size).round();
+            }
+            // Browsers hint every glyph advance onto the pixel grid, so a run
+            // of text is the sum of whole-pixel advances (DejaVu's `a` is
+            // 9.80px unhinted but 10px as a browser measures it). Measuring
+            // with fractional advances made every line ~1% too wide and broke
+            // wrapping against the reference on every site.
+            width += m.advance_width.round() + spec.letter_spacing;
+            prev = Some(ch);
         }
         width
     }
