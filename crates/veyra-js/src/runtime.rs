@@ -245,9 +245,14 @@ impl Interp {
     // ------------------------------------------------------------------
 
     /// Starts a new event-loop turn. Each turn gets a wall-clock budget so a
-    /// runaway script or handler cannot freeze the browser indefinitely.
+    /// runaway script or handler cannot freeze the browser indefinitely, and
+    /// the interpreter step budget is restored: a page that keeps running
+    /// callbacks, timers and frames would otherwise spend one shared allowance
+    /// over its lifetime and then fail a perfectly ordinary turn with a
+    /// spurious "script exceeded its step limit".
     pub fn begin_turn(&mut self) {
         self.turn_started = std::time::Instant::now();
+        self.steps = 0;
     }
 
     fn check_turn(&self) -> Result<(), JsError> {
@@ -276,11 +281,9 @@ impl Interp {
     }
 
     pub fn eval_script(&mut self, src: &str) -> Result<Value, JsError> {
+        // Every script is its own turn, so `begin_turn` hands it a fresh step
+        // budget as well as a fresh wall-clock budget.
         self.begin_turn();
-        // The step budget guards one script, not the lifetime of the page; a
-        // long-lived document would otherwise run out of budget before any
-        // later script starts.
-        self.steps = 0;
         let parse_start = std::time::Instant::now();
         let stmts = crate::parser::parse_program(src).map_err(|e| {
             let mut err = JsError::syntax_error(e.message);
@@ -4032,4 +4035,26 @@ fn describe_expr(e: &Expr) -> String {
         }
     }
     walk(e, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::NullHost;
+
+    /// The step budget belongs to one turn, not to the page: a document that
+    /// has already run millions of steps in earlier callbacks must still get
+    /// its full allowance for the next one.
+    #[test]
+    fn begin_turn_restores_the_step_budget() {
+        let mut it = Interp::new(Box::new(NullHost::default()));
+        it.eval_script("result = 1").unwrap();
+        it.steps = it.step_limit + 1;
+        it.begin_turn();
+        assert_eq!(it.steps, 0);
+        it.eval_source("result = 2")
+            .unwrap_or_else(|e| panic!("turn failed after budget was spent: {e}"));
+        let value = it.get_global("result").and_then(|v| it.to_string(&v).ok());
+        assert_eq!(value.as_deref(), Some("2"));
+    }
 }
