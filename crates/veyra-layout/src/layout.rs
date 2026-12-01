@@ -420,12 +420,16 @@ impl<'a> Engine<'a> {
     fn clamp_height(&self, style: &ComputedStyle, h: f32, cb: Option<f32>) -> f32 {
         // A percentage min/max-height against an indefinite containing block
         // behaves as `none`, not as zero: resolving it against 0 collapsed
-        // every `<picture><img style="max-height:100%">` to nothing.
-        let Some(base) = cb else {
-            return h.max(0.0);
+        // every `<picture><img style="max-height:100%">` to nothing. Absolute
+        // lengths do not depend on the basis, so `min-height:100px` still
+        // applies when the parent's height is auto (CSS 2.1 §10.7).
+        let resolve = |len: Length| match len {
+            Length::Px(_) => len.resolve(0.0),
+            Length::Calc { pct: 0.0, .. } => len.resolve(0.0),
+            _ => cb.and_then(|base| len.resolve(base)),
         };
-        let min = style.min_height.resolve(base).unwrap_or(0.0);
-        let max = style.max_height.resolve(base).unwrap_or(f32::INFINITY);
+        let min = resolve(style.min_height).unwrap_or(0.0);
+        let max = resolve(style.max_height).unwrap_or(f32::INFINITY);
         h.max(min).min(max).max(0.0)
     }
 
@@ -4346,6 +4350,21 @@ mod tests {
         assert!(max_right <= 101.0, "text overflowed: {max_right}");
         let ys: std::collections::HashSet<i32> = tree.texts.iter().map(|t| t.rect.y as i32).collect();
         assert!(ys.len() > 1, "expected multiple lines");
+    }
+
+    #[test]
+    fn min_max_height_applies_when_parent_height_is_auto() {
+        let (doc, tree) = build(
+            "<div id=a style='min-height:100px;height:20px'></div>\
+             <div id=b style='max-height:40px;height:100px'></div>",
+            "body{margin:0}",
+            500.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        assert_eq!(a.h, 100.0, "min-height ignored: {}", a.h);
+        assert_eq!(b.y, 100.0, "clamped sibling should start at 100: {}", b.y);
+        assert_eq!(b.h, 40.0, "max-height ignored: {}", b.h);
     }
 
     #[test]
