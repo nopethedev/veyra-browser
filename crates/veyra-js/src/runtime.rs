@@ -1469,6 +1469,35 @@ impl Interp {
             .cloned()
     }
 
+    /// The bytes a `fetch`/`XMLHttpRequest` body must send. Typed arrays and
+    /// buffers in Veyra are ordinary arrays of byte values, so they are packed
+    /// into real bytes instead of being stringified as "31,139,8,…".
+    pub fn request_body_bytes(&mut self, value: &Value) -> Result<Vec<u8>, JsError> {
+        if let Some(s) = value.as_str() {
+            return Ok(s.as_bytes().to_vec());
+        }
+        if let Some(o) = value.as_object() {
+            let is_array = matches!(&o.borrow().kind, ObjKind::Array(_));
+            if is_array {
+                let items = array_values(value).unwrap_or_default();
+                let all_bytes = !items.is_empty()
+                    && items.iter().all(|v| {
+                        matches!(v, Value::Number(n) if *n >= 0.0 && *n <= 255.0 && n.fract() == 0.0)
+                    });
+                if all_bytes {
+                    return Ok(items.iter().map(|v| v.to_index() as u8).collect());
+                }
+            }
+        }
+        if let Ok(bytes) = self.get_member(value.clone(), "__bytes") {
+            if !bytes.is_undefined() {
+                let items = array_values(&bytes).unwrap_or_default();
+                return Ok(items.iter().map(|v| v.to_index() as u8).collect());
+            }
+        }
+        Ok(self.to_string(value)?.into_bytes())
+    }
+
     pub fn iterator_result(&mut self, value: Value, done: bool) -> Value {
         let obj = self.object();
         if let Some(o) = obj.as_object() {

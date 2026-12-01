@@ -2543,11 +2543,19 @@ fn make_xhr(it: &mut Interp) -> Value {
             }
         }
         let body = match args.first().filter(|v| !v.is_nullish()) {
-            Some(v) => Some(it.to_string(v)?),
+            Some(v) => Some(it.request_body_bytes(v)?),
             None => None,
         };
         match it.host.fetch(&method, &url, &headers, body.as_deref()) {
             Ok(resp) => {
+                if std::env::var_os("VEYRA_DEBUG_FETCH").is_some() {
+                    eprintln!(
+                        "  xhr {method} {} -> {} head={:?}",
+                        &url.chars().take(70).collect::<String>(),
+                        resp.status,
+                        resp.body.chars().take(28).collect::<String>()
+                    );
+                }
                 let text = resp.body;
                 let mut header_text = String::new();
                 for (k, v) in &resp.headers {

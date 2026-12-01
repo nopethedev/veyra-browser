@@ -74,11 +74,11 @@ impl Host for PageHost {
         method: &str,
         url: &str,
         headers: &[(String, String)],
-        body: Option<&str>,
+        body: Option<&[u8]>,
     ) -> Result<FetchResponse, String> {
         let url = &resolve_against(&self.base, url);
         let mut req = if method.eq_ignore_ascii_case("POST") {
-            Request::post(url, body.unwrap_or("").as_bytes().to_vec())
+            Request::post(url, body.unwrap_or(&[]).to_vec())
         } else {
             Request::get(url)
         };
@@ -104,9 +104,19 @@ impl Host for PageHost {
                 resp.status,
                 resp.body.len()
             );
+            if !headers.is_empty() {
+                let list: Vec<String> = headers
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {}", v.chars().take(80).collect::<String>()))
+                    .collect();
+                eprintln!("  req headers: {}", list.join(" | "));
+            }
             if let Some(b) = body {
-                let shown: String = b.chars().take(400).collect();
-                eprintln!("  req body: {shown}");
+                let shown = match std::str::from_utf8(b) {
+                    Ok(text) => text.chars().take(400).collect::<String>(),
+                    Err(_) => format!("<binary> {:02x?}", &b[..b.len().min(24)]),
+                };
+                eprintln!("  req body len={} :: {shown}", b.len());
             }
             if !(200..300).contains(&resp.status) {
                 let shown: String = String::from_utf8_lossy(&resp.body)

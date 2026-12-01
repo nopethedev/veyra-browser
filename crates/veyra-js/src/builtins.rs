@@ -3022,8 +3022,8 @@ pub fn install(it: &mut Interp) {
             it.to_string(&input)?
         };
         let mut method = "GET".to_string();
-        let mut headers = Vec::new();
-        let mut body = None;
+        let mut headers: Vec<(String, String)> = Vec::new();
+        let mut body: Option<Vec<u8>> = None;
         if request_like {
             if let Ok(m) = it.get_member(input.clone(), "method") {
                 if let Some(m) = m.as_str() {
@@ -3032,10 +3032,24 @@ pub fn install(it: &mut Interp) {
                     }
                 }
             }
-            if let Ok(b) = it.get_member(input, "__body") {
-                if let Some(b) = b.as_str() {
-                    if !b.is_empty() {
-                        body = Some(b.to_string());
+            // A Request carries its own headers; dropping them loses the
+            // content type and client identity servers check before answering.
+            if let Ok(h) = it.get_member(input.clone(), "headers") {
+                if !h.is_nullish() {
+                    headers = header_init_pairs(it, Some(h))?;
+                }
+            }
+            if let Ok(b) = it.get_member(input.clone(), "__body_bytes") {
+                if let Some(items) = array_values(&b) {
+                    body = Some(items.iter().map(|v| v.to_index() as u8).collect());
+                }
+            }
+            if body.is_none() {
+                if let Ok(b) = it.get_member(input.clone(), "__body") {
+                    if let Some(b) = b.as_str() {
+                        if !b.is_empty() {
+                            body = Some(b.as_bytes().to_vec());
+                        }
                     }
                 }
             }
@@ -3049,16 +3063,23 @@ pub fn install(it: &mut Interp) {
             }
             if let Ok(b) = it.get_member(opts_value.clone(), "body") {
                 if !b.is_undefined() {
-                    body = Some(it.to_string(&b)?);
+                    body = Some(it.request_body_bytes(&b)?);
                 }
             }
             if let Ok(h) = it.get_member(opts_value, "headers") {
-                if let Some(ho) = h.as_object() {
-                    for (k, v) in own_key_values(ho) {
-                        headers.push((k, it.to_string(&v)?));
-                    }
+                if !h.is_nullish() {
+                    headers = header_init_pairs(it, Some(h))?;
                 }
             }
+        }
+        if std::env::var_os("VEYRA_DEBUG_FETCH").is_some() {
+            eprintln!(
+                "  fetch-builtin {method} {} headers={} request_like={} body={}",
+                &url.chars().take(70).collect::<String>(),
+                headers.len(),
+                request_like,
+                body.as_ref().map(|b| b.len()).unwrap_or(0)
+            );
         }
         match it.host.fetch(&method, &url, &headers, body.as_deref()) {
             Ok(resp) => {
@@ -3853,6 +3874,7 @@ pub fn install(it: &mut Interp) {
         let mut method = "GET".to_string();
         let mut headers = make_headers(it, None);
         let mut body = String::new();
+        let mut body_bytes: Option<Vec<u8>> = None;
         if let Some(init) = args.get(1).and_then(|v| v.as_object()) {
             let iv = Value::Object(init.clone());
             if let Ok(v) = it.get_member(iv.clone(), "method") {
@@ -3862,7 +3884,10 @@ pub fn install(it: &mut Interp) {
                 headers = make_headers(it, Some(v));
             }
             if let Ok(v) = it.get_member(iv.clone(), "body") {
-                if !v.is_nullish() { body = it.to_string(&v)?; }
+                if !v.is_nullish() {
+                    body_bytes = Some(it.request_body_bytes(&v)?);
+                    body = it.to_string(&v)?;
+                }
             }
         }
         if let Some(o) = obj.as_object() {
@@ -3870,6 +3895,10 @@ pub fn install(it: &mut Interp) {
             define(o, "method", Value::string(method));
             define(o, "headers", headers);
             define(o, "__body", Value::string(body.clone()));
+            if let Some(bytes) = body_bytes {
+                let packed = it.array_from(bytes.iter().map(|b| Value::Number(*b as f64)).collect());
+                define(o, "__body_bytes", packed);
+            }
             define(o, "text", it.native("text", 0, {
                 let body = body.clone();
                 move |it, _, _| {
@@ -4937,8 +4966,44 @@ fn header_init_pairs(it: &mut Interp, init: Option<Value>) -> Result<Vec<(String
         Some(Value::Object(o)) => {
             if let Ok(existing) = it.get_member(Value::Object(o.clone()), "__entries") {
                 if !existing.is_undefined() {
-                    return Ok(params_entries(it, &existing));
+                    return Ok(params_entries(it, &Value::Object(o.clone())));
                 }
+            }
+            // Headers are often built from a Map or any other iterable of
+            // [name, value] pairs; those carry no own enumerable keys, so a
+            // plain property walk would silently drop every header.
+            let map_entries = match &o.borrow().kind {
+                ObjKind::Map(entries) => Some(entries.clone()),
+                _ => None,
+            };
+            if let Some(entries) = map_entries {
+                for (k, v) in entries {
+                    out.push((it.to_string(&k)?, it.to_string(&v)?));
+                }
+                return Ok(out);
+            }
+            let is_array = matches!(&o.borrow().kind, ObjKind::Array(_));
+            let mut pairs: Option<Vec<Value>> = None;
+            if is_array {
+                pairs = array_values(&Value::Object(o.clone()));
+            } else {
+                let iterable = it
+                    .get_member(Value::Object(o.clone()), "@@symbol:Symbol.iterator")
+                    .map(|v| !v.is_nullish())
+                    .unwrap_or(false);
+                if iterable {
+                    pairs = it.iterate(&Value::Object(o.clone())).ok();
+                }
+            }
+            if let Some(pairs) = pairs {
+                for pair in pairs {
+                    if let Some(items) = array_values(&pair) {
+                        if items.len() >= 2 {
+                            out.push((it.to_string(&items[0])?, it.to_string(&items[1])?));
+                        }
+                    }
+                }
+                return Ok(out);
             }
             for (k, v) in own_key_values(&o) {
                 out.push((k, it.to_string(&v)?));

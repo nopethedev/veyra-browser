@@ -11,12 +11,14 @@ pub struct FetchResponse {
 /// Services provided by the embedding browser.
 pub trait Host {
     fn log(&mut self, level: &str, message: &str);
+    /// `body` is raw request bytes: page code sends compressed and binary
+    /// bodies, which a UTF-8 string cannot carry.
     fn fetch(
         &mut self,
         method: &str,
         url: &str,
         headers: &[(String, String)],
-        body: Option<&str>,
+        body: Option<&[u8]>,
     ) -> Result<FetchResponse, String>;
     fn now_ms(&mut self) -> f64;
     fn random(&mut self) -> f64;
@@ -38,7 +40,7 @@ impl Host for NullHost {
         _method: &str,
         _url: &str,
         _headers: &[(String, String)],
-        _body: Option<&str>,
+        _body: Option<&[u8]>,
     ) -> Result<FetchResponse, String> {
         Err("fetch is unavailable without a browser host".into())
     }
