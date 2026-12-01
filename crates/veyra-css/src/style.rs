@@ -2126,6 +2126,9 @@ fn parse_track(token: &str, font_size: f32, root_size: f32, viewport: Size) -> G
                     Some(Length::Px(v)) => v,
                     Some(Length::Percent(p)) => viewport.w * p / 100.0,
                     Some(Length::Calc { px, pct }) => px + viewport.w * pct / 100.0,
+                    Some(Length::Clamped { min, max, px, pct }) => {
+                        (px + viewport.w * pct / 100.0).min(max).max(min)
+                    }
                     _ => 0.0,
                 })
                 .collect();
@@ -2149,6 +2152,9 @@ fn parse_track(token: &str, font_size: f32, root_size: f32, viewport: Size) -> G
     match parse_length(t, font_size, root_size, viewport) {
         Some(Length::Px(v)) => GridTrack::Px(v),
         Some(Length::Percent(p)) => GridTrack::Percent(p),
+        Some(Length::Clamped { min, max, px, pct }) => {
+            GridTrack::Px((px + viewport.w * pct / 100.0).min(max).max(min))
+        }
         Some(Length::Calc { px, pct }) => {
             if px != 0.0 {
                 GridTrack::Px(px)

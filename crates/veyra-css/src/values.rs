@@ -9,6 +9,11 @@ pub enum Length {
     Percent(f32),
     /// A reduced `calc()` of the form `px + pct%`.
     Calc { px: f32, pct: f32 },
+    /// `clamp()`/`min()`/`max()` whose preferred value is `px + pct%` and whose
+    /// bounds are absolute lengths. Resolving it late keeps a percentage
+    /// preferred value usable (`clamp(100px, 50%, 300px)` depends on the
+    /// containing block, not on the viewport).
+    Clamped { min: f32, max: f32, px: f32, pct: f32 },
 }
 
 impl Default for Length {
@@ -35,6 +40,9 @@ impl Length {
             Length::Px(v) => Some(v),
             Length::Percent(p) => Some(p * base / 100.0),
             Length::Calc { px, pct } => Some(px + pct * base / 100.0),
+            Length::Clamped { min, max, px, pct } => {
+                Some((px + pct * base / 100.0).min(max).max(min))
+            }
         }
     }
     pub fn resolve_or(&self, base: f32, fallback: f32) -> f32 {
@@ -49,6 +57,12 @@ impl Length {
             Length::Px(v) => Length::Px(v * factor),
             Length::Percent(p) => Length::Percent(p),
             Length::Calc { px, pct } => Length::Calc { px: px * factor, pct },
+            Length::Clamped { min, max, px, pct } => Length::Clamped {
+                min: min * factor,
+                max: max * factor,
+                px: px * factor,
+                pct,
+            },
         }
     }
 }
@@ -733,6 +747,95 @@ pub fn parse_length(text: &str, font_size: f32, root_size: f32, viewport: Size) 
     parse_single_length(&lower, font_size, root_size, viewport)
 }
 
+/// One argument of `min()`/`max()`/`clamp()`: a linear length `px + pct%`.
+fn length_affine(arg: &str, font_size: f32, root_size: f32, viewport: Size) -> Option<(f32, f32)> {
+    let parsed = parse_length(arg, font_size, root_size, viewport)
+        .or_else(|| parse_calc(arg, font_size, root_size, viewport))?;
+    match parsed {
+        Length::Px(v) => Some((v, 0.0)),
+        Length::Percent(p) => Some((0.0, p)),
+        Length::Calc { px, pct } => Some((px, pct)),
+        Length::Clamped { min, max, px, pct } => {
+            if pct != 0.0 {
+                return None;
+            }
+            Some(((px).min(max).max(min), 0.0))
+        }
+        Length::Auto => None,
+    }
+}
+
+/// A linear value with absolute bounds: `clamp(min, px + pct%, max)`.
+#[derive(Clone, Copy)]
+struct Bounded {
+    min: f32,
+    max: f32,
+    px: f32,
+    pct: f32,
+}
+
+impl Bounded {
+    fn linear(px: f32, pct: f32) -> Bounded {
+        Bounded { min: f32::NEG_INFINITY, max: f32::INFINITY, px, pct }
+    }
+
+    /// `max(self, other)` for a constant `other` becomes a lower bound on the
+    /// linear part; with two equal-slope linear values it is a plain max.
+    fn at_least(&mut self, other: Bounded) -> Option<()> {
+        if other.pct == 0.0 && self.pct != 0.0 {
+            self.min = self.min.max(other.px);
+        } else if self.pct == 0.0 && other.pct != 0.0 {
+            let min = self.px.max(other.min);
+            *self = other;
+            self.min = min;
+        } else if self.pct == 0.0 && other.pct == 0.0 {
+            self.px = self.px.max(other.px);
+        } else if self.pct == other.pct && self.px == other.px {
+            self.min = self.min.max(other.min);
+            self.max = self.max.min(other.max);
+        } else {
+            return None;
+        }
+        Some(())
+    }
+
+    /// `min(self, other)`: a constant `other` becomes an upper bound.
+    fn at_most(&mut self, other: Bounded) -> Option<()> {
+        if other.pct == 0.0 && self.pct != 0.0 {
+            self.max = self.max.min(other.px);
+        } else if self.pct == 0.0 && other.pct != 0.0 {
+            let max = self.px.min(other.max);
+            *self = other;
+            self.max = max;
+        } else if self.pct == 0.0 && other.pct == 0.0 {
+            self.px = self.px.min(other.px);
+        } else if self.pct == other.pct && self.px == other.px {
+            self.min = self.min.max(other.min);
+            self.max = self.max.min(other.max);
+        } else {
+            return None;
+        }
+        Some(())
+    }
+
+    fn into_length(self) -> Length {
+        if self.pct == 0.0 {
+            return Length::px(self.px.min(self.max).max(self.min));
+        }
+        let unbounded = self.min == f32::NEG_INFINITY && self.max == f32::INFINITY;
+        if unbounded {
+            return if self.pct == 0.0 {
+                Length::px(self.px)
+            } else if self.px == 0.0 {
+                Length::percent(self.pct)
+            } else {
+                Length::Calc { px: self.px, pct: self.pct }
+            };
+        }
+        Length::Clamped { min: self.min, max: self.max, px: self.px, pct: self.pct }
+    }
+}
+
 fn eval_length_function(
     s: &str,
     font_size: f32,
@@ -741,25 +844,51 @@ fn eval_length_function(
 ) -> Option<Length> {
     let (name, body) = s.split_once('(')?;
     let body = body.strip_suffix(')')?;
-    let mut vals: Vec<f32> = Vec::new();
+    let mut args: Vec<(f32, f32)> = Vec::new();
     for arg in split_commas(body) {
         // CSS allows bare math inside `min()`/`max()`/`clamp()`:
         // `clamp(2.25rem, 1.5rem + 3.75vw, 3.5rem)` is valid and is how most
         // fluid type is written (GitHub's hero heading).
-        let parsed = parse_length(&arg, font_size, root_size, viewport)
-            .or_else(|| parse_calc(&arg, font_size, root_size, viewport))?;
-        match parsed {
-            Length::Px(v) => vals.push(v),
-            _ => return None,
-        }
+        args.push(length_affine(&arg, font_size, root_size, viewport)?);
     }
-    let value = match name.trim() {
-        "max" => vals.iter().copied().fold(f32::NEG_INFINITY, f32::max),
-        "min" => vals.iter().copied().fold(f32::INFINITY, f32::min),
-        "clamp" if vals.len() == 3 => vals[1].max(vals[0]).min(vals[2]),
-        _ => return None,
-    };
-    Some(Length::px(value))
+    let name = name.trim();
+    let affine = |v: (f32, f32)| Bounded::linear(v.0, v.1);
+    match name {
+        "max" => {
+            let mut acc = affine(*args.first()?);
+            for v in &args[1..] {
+                acc.at_least(affine(*v))?;
+            }
+            Some(acc.into_length())
+        }
+        "min" => {
+            let mut acc = affine(*args.first()?);
+            for v in &args[1..] {
+                acc.at_most(affine(*v))?;
+            }
+            Some(acc.into_length())
+        }
+        "clamp" if args.len() == 3 => {
+            let (lo, hi) = (affine(args[0]), affine(args[2]));
+            if lo.pct != 0.0 || hi.pct != 0.0 {
+                return None;
+            }
+            let mut acc = affine(args[1]);
+            // clamp(MIN, VAL, MAX) = max(MIN, min(VAL, MAX))
+            if acc.max.is_finite() {
+                acc.max = acc.max.min(hi.px);
+            } else {
+                acc.max = hi.px;
+            }
+            if acc.min.is_finite() {
+                acc.min = acc.min.max(lo.px);
+            } else {
+                acc.min = lo.px;
+            }
+            Some(acc.into_length())
+        }
+        _ => None,
+    }
 }
 
 fn parse_single_length(s: &str, font_size: f32, root_size: f32, viewport: Size) -> Option<Length> {
@@ -840,7 +969,7 @@ fn calc_tokens(expr: &str) -> Vec<String> {
     };
     for ch in expr.chars() {
         match ch {
-            '+' | '-' | '*' | '/' | '(' | ')' => {
+            '+' | '-' | '*' | '/' | '(' | ')' | ',' => {
                 flush(&mut current, &mut tokens);
                 tokens.push(ch.to_string());
             }
@@ -866,7 +995,10 @@ fn calc_atom(
         Length::Px(v) => Some(CalcValue { px: v, ..CalcValue::default() }),
         Length::Percent(p) => Some(CalcValue { pct: p, ..CalcValue::default() }),
         Length::Calc { px, pct } => Some(CalcValue { px, pct, num: 0.0 }),
-        Length::Auto => None,
+        Length::Clamped { min, max, px, pct } if pct == 0.0 => {
+            Some(CalcValue { px: px.min(max).max(min), ..CalcValue::default() })
+        }
+        _ => None,
     }
 }
 
@@ -879,6 +1011,72 @@ fn calc_primary(
 ) -> Option<CalcValue> {
     let token = tokens.get(*pos)?.clone();
     *pos += 1;
+    // A nested `min()`/`max()`/`clamp()` is a value inside the expression:
+    // GitHub's page gutter is `calc(100% - 2 * clamp(20px, calc(...), 128px))`.
+    if matches!(token.as_str(), "min" | "max" | "clamp")
+        && tokens.get(*pos).map(|t| t.as_str()) == Some("(")
+    {
+        *pos += 1;
+        let mut args: Vec<(f32, f32)> = Vec::new();
+        loop {
+            let arg = calc_add(tokens, pos, font_size, root_size, viewport)?;
+            if arg.num != 0.0 {
+                return None;
+            }
+            args.push((arg.px, arg.pct));
+            match tokens.get(*pos).map(|t| t.as_str()) {
+                Some(",") => *pos += 1,
+                Some(")") => {
+                    *pos += 1;
+                    break;
+                }
+                _ => return None,
+            }
+        }
+        let mut acc = Bounded::linear(args.first().copied()?.0, args.first().copied()?.1);
+        match token.as_str() {
+            "max" => {
+                for v in &args[1..] {
+                    acc.at_least(Bounded::linear(v.0, v.1))?;
+                }
+            }
+            "min" => {
+                for v in &args[1..] {
+                    acc.at_most(Bounded::linear(v.0, v.1))?;
+                }
+            }
+            _ if args.len() == 3 => {
+                let (lo, hi) = (
+                    Bounded::linear(args[0].0, args[0].1),
+                    Bounded::linear(args[2].0, args[2].1),
+                );
+                if lo.pct != 0.0 || hi.pct != 0.0 {
+                    return None;
+                }
+                acc = Bounded::linear(args[1].0, args[1].1);
+                acc.max = hi.px;
+                acc.min = lo.px;
+            }
+            _ => return None,
+        }
+        // A bounded percentage term would need to stay symbolic; nested
+        // bounds are only representable when the preferred value is absolute.
+        if acc.pct != 0.0 {
+            return None;
+        }
+        let v = acc.px.min(acc.max).max(acc.min);
+        return Some(CalcValue { px: v, ..CalcValue::default() });
+    }
+    // `calc()` nested inside another calc (common inside `clamp()` arguments).
+    if token == "calc" && tokens.get(*pos).map(|t| t.as_str()) == Some("(") {
+        *pos += 1;
+        let value = calc_add(tokens, pos, font_size, root_size, viewport)?;
+        if tokens.get(*pos).map(|t| t.as_str()) != Some(")") {
+            return None;
+        }
+        *pos += 1;
+        return Some(value);
+    }
     if token == "(" {
         let value = calc_add(tokens, pos, font_size, root_size, viewport)?;
         if tokens.get(*pos).map(|t| t.as_str()) != Some(")") {
@@ -912,9 +1110,10 @@ fn calc_mul(
                 left.px *= right.num;
                 left.pct *= right.num;
             } else {
-                if right.pct != 0.0 || right.px != 0.0 {
-                    return None;
-                }
+                // `2 * var(--gutter)` is a scalar times a length; the scalar
+                // used to be rejected, which discarded the whole expression.
+                left.px = right.px * left.num;
+                left.pct = right.pct * left.num;
                 left.num *= right.num;
             }
         } else {
@@ -1196,6 +1395,34 @@ mod tests {
         let edges = parse_four_lengths("calc(4px * 8) 2px", 16.0, 16.0, vp).unwrap();
         assert_eq!(edges.top, Length::Px(32.0));
         assert_eq!(edges.left, Length::Px(2.0));
+    }
+
+    #[test]
+    fn clamp_and_min_max_keep_percentage_terms() {
+        let vp = Size::new(1280.0, 800.0);
+        let l = parse_length("clamp(100px, 50%, 300px)", 16.0, 16.0, vp).unwrap();
+        assert_eq!(l.resolve(1280.0), Some(300.0));
+        assert_eq!(l.resolve(400.0), Some(200.0));
+        assert_eq!(l.resolve(1000.0), Some(300.0));
+        let l = parse_length("max(10%, 100px)", 16.0, 16.0, vp).unwrap();
+        assert_eq!(l.resolve(1280.0), Some(128.0));
+        assert_eq!(l.resolve(500.0), Some(100.0));
+        let l = parse_length("min(10%, 100px)", 16.0, 16.0, vp).unwrap();
+        assert_eq!(l.resolve(1280.0), Some(100.0));
+        assert_eq!(l.resolve(500.0), Some(50.0));
+    }
+
+    #[test]
+    fn calc_nests_clamp_and_scales_by_a_scalar() {
+        let expr = "calc(100% - 2 * clamp(20px, calc((100vw - 768px) / 4), 128px))";
+        let l = parse_length(expr, 16.0, 16.0, Size::new(1280.0, 800.0)).unwrap();
+        assert_eq!(l.resolve(1280.0), Some(1024.0));
+        let l = parse_length(expr, 16.0, 16.0, Size::new(1024.0, 800.0)).unwrap();
+        assert_eq!(l.resolve(1024.0), Some(896.0));
+        assert_eq!(
+            parse_length("calc(200px + 2 * 30px)", 16.0, 16.0, Size::new(1280.0, 800.0)),
+            Some(Length::Px(260.0))
+        );
     }
 
     #[test]

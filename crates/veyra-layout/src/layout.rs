@@ -426,6 +426,7 @@ impl<'a> Engine<'a> {
         let resolve = |len: Length| match len {
             Length::Px(_) => len.resolve(0.0),
             Length::Calc { pct: 0.0, .. } => len.resolve(0.0),
+            Length::Clamped { pct: 0.0, .. } => len.resolve(0.0),
             _ => cb.and_then(|base| len.resolve(base)),
         };
         let min = resolve(style.min_height).unwrap_or(0.0);
@@ -504,7 +505,8 @@ impl<'a> Engine<'a> {
             None => {
                 let definite = cb_height.is_some()
                     || matches!(style.height, Length::Px(_))
-                    || matches!(style.height, Length::Calc { px, .. } if px != 0.0);
+                    || matches!(style.height, Length::Calc { px, .. } if px != 0.0)
+                    || matches!(style.height, Length::Clamped { .. });
                 match style.height.resolve(cb_height.unwrap_or(0.0)) {
                     Some(h) if definite => Some(if style.box_sizing == BoxSizing::BorderBox {
                         (h - vertical_extra).max(0.0)
@@ -2042,6 +2044,7 @@ impl<'a> Engine<'a> {
         let definite = match style.width {
             Length::Px(w) => Some(w),
             Length::Calc { px, pct } if pct == 0.0 => Some(px),
+            Length::Clamped { pct: 0.0, .. } => style.width.resolve(0.0),
             _ => None,
         };
         if let Some(w) = definite {
@@ -2194,6 +2197,11 @@ impl<'a> Engine<'a> {
         match style.max_width {
             Length::Px(max) => w = w.min(max),
             Length::Calc { px, pct } if pct == 0.0 => w = w.min(px),
+            Length::Clamped { pct: 0.0, .. } => {
+                if let Some(max) = style.max_width.resolve(0.0) {
+                    w = w.min(max);
+                }
+            }
             _ => {}
         }
         w

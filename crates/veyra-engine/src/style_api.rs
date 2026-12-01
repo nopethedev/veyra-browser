@@ -778,6 +778,20 @@ fn length_css(l: Length) -> String {
         Length::Px(px) => format!("{}px", css_num(px)),
         Length::Percent(p) => format!("{}%", css_num(p)),
         Length::Calc { px, pct } => format!("calc({}px + {}%)", css_num(px), css_num(pct)),
+        Length::Clamped { min, max, px, pct } => {
+            let preferred = if pct == 0.0 {
+                format!("{}px", css_num(px))
+            } else {
+                format!("calc({}px + {}%)", css_num(px), css_num(pct))
+            };
+            if min == f32::NEG_INFINITY {
+                format!("min({preferred}, {}px)", css_num(max))
+            } else if max == f32::INFINITY {
+                format!("max({}px, {preferred})", css_num(min))
+            } else {
+                format!("clamp({}px, {preferred}, {}px)", css_num(min), css_num(max))
+            }
+        }
     }
 }
 
