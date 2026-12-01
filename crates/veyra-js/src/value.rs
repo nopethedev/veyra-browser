@@ -335,8 +335,91 @@ pub struct PromiseReaction {
     pub result: Rc<RefCell<PromiseData>>,
 }
 
+/// How a suspended generator is resumed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GenStep {
+    Next,
+    Throw,
+    Return,
+}
+
+/// The outcome of running a generator body until it suspends or finishes.
+pub enum GenOutcome {
+    Yielded(Value),
+    Done(Value),
+}
+
+/// Where a resumed generator must re-enter: `index` is the statement to
+/// continue in the sequence being executed, `tail` the path below it.
+#[derive(Clone)]
+pub struct GenResume {
+    pub index: usize,
+    pub tail: Vec<usize>,
+}
+
+impl GenResume {
+    /// The resume record for a container's single child statement.
+    pub fn child(&self) -> GenResume {
+        GenResume {
+            index: self.tail.first().copied().unwrap_or(0),
+            tail: self.tail.get(1..).map(|s| s.to_vec()).unwrap_or_default(),
+        }
+    }
+}
+
+/// A `yield*` delegation in progress. Remembering the iterator lets a resumed
+/// delegation continue where it stopped instead of starting over.
+#[derive(Clone)]
+pub enum Delegate {
+    Running(Value),
+    Done(Value),
+}
+
+/// Everything needed to continue a generator after its Rust stack was unwound
+/// at a suspension: the closure environment, the statement path into the body,
+/// the values already sent into yields of the replayed statement, live loop and
+/// delegation iterators, and any throw/return still to be delivered.
+pub struct GenState {
+    pub func: Rc<UserFunction>,
+    pub this: Value,
+    pub self_value: Value,
+    pub args: Vec<Value>,
+    pub env: Option<EnvRef>,
+    pub started: bool,
+    pub done: bool,
+    /// `path[0]` is a statement index in the body; one entry per nested
+    /// container (block, branch, loop body, `try`) below it.
+    pub path: Vec<usize>,
+    /// Values already sent into each yield, so replaying a partially evaluated
+    /// statement reproduces the same result instead of suspending again.
+    pub sent: HashMap<u32, Value>,
+    /// Delegated iterators, keyed by yield site *and* the execution instance
+    /// of the statement containing it: the same `yield*` in a loop must start a
+    /// fresh delegation on each pass, while a replay of the suspended statement
+    /// continues the existing one.
+    pub delegates: HashMap<(u32, u64), Delegate>,
+    /// Counter identifying the current execution of the statement being run.
+    pub frame: u64,
+    /// Live loop iterators, by loop nesting depth.
+    pub loops: Vec<Option<Value>>,
+    /// Environments created by containers, by depth.
+    pub envs: Vec<Option<EnvRef>>,
+    /// Which arm a container took (`if` branch, `try` section), by depth.
+    pub branch: Vec<u8>,
+    /// The yield id the generator is suspended at.
+    pub pending: Option<u32>,
+    /// Deepest statement slot recorded by the last suspension.
+    pub suspend_depth: usize,
+    /// How many times `next`/`throw`/`return` resumed this generator.
+    pub steps: u64,
+    /// A `throw()`/`return()` waiting to be delivered at `pending`.
+    pub delivery: Option<(GenStep, Value)>,
+    pub result: Value,
+}
+
 pub enum ObjKind {
     Ordinary,
+    Generator(Rc<RefCell<GenState>>),
     Array(Vec<Value>),
     Function(Func),
     Error { name: String },

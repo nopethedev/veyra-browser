@@ -116,6 +116,9 @@ pub struct Interp {
     /// Settled value (or rejection) delivered to the first `await` executed
     /// after a continuation resume.
     async_override: Option<Result<Value, Value>>,
+    /// The generator whose body is currently executing, if any. `yield`
+    /// consults it to route a value out and to record where it suspended.
+    gen_current: Option<Rc<RefCell<GenState>>>,
     /// How many `await`s suspended and how many times a suspended async body
     /// was replayed. Exposed for `VEYRA_DEBUG_ASYNC` diagnostics.
     pub async_suspends: u64,
@@ -227,6 +230,7 @@ impl Interp {
             async_suspend: None,
             async_frame: None,
             async_override: None,
+            gen_current: None,
             async_suspends: 0,
             async_resumes: 0,
             rng: 0x2545_f491_4f6c_dd1d,
@@ -812,6 +816,9 @@ impl Interp {
         args: Vec<Value>,
         self_value: Value,
     ) -> Result<Value, JsError> {
+        if f.node.is_generator {
+            return Ok(self.make_generator(f.clone(), this_arg, args, self_value));
+        }
         if !f.node.is_async {
             return self.run_user_body(f, this_arg, args, self_value);
         }
@@ -954,13 +961,13 @@ impl Interp {
         Ok(returned.unwrap_or(Value::Undefined))
     }
 
-    fn run_user_body(
+    fn bind_env(
         &mut self,
         f: &Rc<UserFunction>,
         this_arg: Value,
         args: Vec<Value>,
         self_value: Value,
-    ) -> Result<Value, JsError> {
+    ) -> Result<EnvRef, JsError> {
         let this = if f.node.is_arrow {
             env_this(&f.closure)
         } else if this_arg.is_nullish() {
@@ -1043,13 +1050,24 @@ impl Interp {
             }
         }
 
-        if f.node.is_generator {
-            self.yield_stack.push(Vec::new());
-        }
-        let mut returned: Option<Value> = None;
         if let FnBody::Block(body) = &f.node.body {
             let body = body.clone();
             self.hoist(&body, &env);
+        }
+        Ok(env)
+    }
+
+    fn run_user_body(
+        &mut self,
+        f: &Rc<UserFunction>,
+        this_arg: Value,
+        args: Vec<Value>,
+        self_value: Value,
+    ) -> Result<Value, JsError> {
+        let env = self.bind_env(f, this_arg, args, self_value)?;
+        let mut returned: Option<Value> = None;
+        if let FnBody::Block(body) = &f.node.body {
+            let body = body.clone();
             for (i, stmt) in body.iter().enumerate() {
                 match self.exec_stmt(stmt, &env) {
                     Ok(Completion::Normal) => {}
@@ -1071,24 +1089,850 @@ impl Interp {
         } else if let FnBody::Expr(e) = &f.node.body {
             returned = Some(self.eval_expr(e, &env)?);
         }
-        if f.node.is_generator {
-            let values = self.yield_stack.pop().unwrap_or_default();
-            let array = self.array_from(values);
-            // `yield*` evaluates to the delegate's return value. Generator
-            // bodies run eagerly here, so the return value has to travel beside
-            // the yielded values; keep it out of enumeration and JSON.
-            if let Some(o) = array.as_object() {
-                let hidden = returned.unwrap_or(Value::Undefined);
-                define_with(o, "__generator_return", hidden, true, false, false);
-            }
-            return Ok(array);
-        }
         let value = match returned {
             Some(v) => v,
             None if f.is_class_ctor => env_this(&env),
             None => Value::Undefined,
         };
         Ok(value)
+    }
+
+    // ---- generators ------------------------------------------------------
+    //
+    // A generator must stop at a `yield` and later continue exactly there. The
+    // tree-walking interpreter cannot keep Rust stack frames across the
+    // caller's turn, so a suspension unwinds the stack with a `__Yield` marker
+    // after recording the *path* into the body: the statement index at every
+    // nesting level (body block, nested block, branch, loop body, try section).
+    // Resuming re-enters that path, keeps live loop and `yield*` iterators in
+    // the state, and replays a partially evaluated statement from the values
+    // already sent into its yields.
+
+    pub fn make_generator(
+        &mut self,
+        f: Rc<UserFunction>,
+        this_arg: Value,
+        args: Vec<Value>,
+        self_value: Value,
+    ) -> Value {
+        let this = if f.node.is_arrow {
+            env_this(&f.closure)
+        } else if this_arg.is_nullish() {
+            Value::Object(self.global.clone())
+        } else {
+            this_arg
+        };
+        let state = Rc::new(RefCell::new(GenState {
+            func: f,
+            this,
+            self_value,
+            args,
+            env: None,
+            started: false,
+            done: false,
+            path: vec![0],
+            sent: HashMap::new(),
+            delegates: HashMap::new(),
+            loops: Vec::new(),
+            envs: Vec::new(),
+            branch: Vec::new(),
+            pending: None,
+            suspend_depth: 0,
+            steps: 0,
+            frame: 0,
+            delivery: None,
+            result: Value::Undefined,
+        }));
+        let obj = self.object();
+        let o = obj.as_object().expect("object");
+        let next = {
+            let state = state.clone();
+            self.native("next", 1, move |it, _, args| {
+                let arg = args.first().cloned().unwrap_or(Value::Undefined);
+                it.generator_step(&state, GenStep::Next, arg)
+            })
+        };
+        let throw = {
+            let state = state.clone();
+            self.native("throw", 1, move |it, _, args| {
+                let arg = args.first().cloned().unwrap_or(Value::Undefined);
+                it.generator_step(&state, GenStep::Throw, arg)
+            })
+        };
+        let ret = {
+            let state = state.clone();
+            self.native("return", 1, move |it, _, args| {
+                let arg = args.first().cloned().unwrap_or(Value::Undefined);
+                it.generator_step(&state, GenStep::Return, arg)
+            })
+        };
+        define(o, "next", next);
+        define(o, "throw", throw);
+        define(o, "return", ret);
+        let iter_self = self.native("@@iterator", 0, |_, this, _| Ok(this));
+        define(o, "@@symbol:Symbol.iterator", iter_self);
+        obj
+    }
+
+    /// `next()`, `throw()` and `return()` on a generator.
+    pub fn generator_step(
+        &mut self,
+        gen: &Rc<RefCell<GenState>>,
+        step: GenStep,
+        arg: Value,
+    ) -> Result<Value, JsError> {
+        let (done, started, pending) = {
+            let st = gen.borrow();
+            (st.done, st.started, st.pending)
+        };
+        if done {
+            return match step {
+                GenStep::Next => Ok(self.iterator_result(Value::Undefined, true)),
+                GenStep::Return => Ok(self.iterator_result(arg, true)),
+                GenStep::Throw => Err(JsError::throw(arg)),
+            };
+        }
+        if !started {
+            if step != GenStep::Next {
+                let mut st = gen.borrow_mut();
+                st.done = true;
+                st.result = arg.clone();
+                drop(st);
+                return if step == GenStep::Throw {
+                    Err(JsError::throw(arg))
+                } else {
+                    Ok(self.iterator_result(arg, true))
+                };
+            }
+            let (f, this, self_value, args) = {
+                let st = gen.borrow();
+                (st.func.clone(), st.this.clone(), st.self_value.clone(), st.args.clone())
+            };
+            let env = self.bind_env(&f, this, args, self_value)?;
+            {
+                let mut st = gen.borrow_mut();
+                st.env = Some(env);
+                st.started = true;
+            }
+        } else {
+            match step {
+                GenStep::Next => {
+                    if let Some(p) = pending {
+                        gen.borrow_mut().sent.insert(p, arg);
+                    }
+                }
+                GenStep::Throw | GenStep::Return => {
+                    if let Some(p) = pending {
+                        gen.borrow_mut().delivery = Some((step, arg));
+                    } else {
+                        let mut st = gen.borrow_mut();
+                        st.done = true;
+                        drop(st);
+                        return if step == GenStep::Throw {
+                            Err(JsError::throw(arg))
+                        } else {
+                            Ok(self.iterator_result(arg, true))
+                        };
+                    }
+                }
+            }
+        }
+        let steps = {
+            let mut st = gen.borrow_mut();
+            st.steps += 1;
+            st.steps
+        };
+        if std::env::var_os("VEYRA_DEBUG_GEN").is_some() && steps % 20000 == 0 {
+            let name = {
+                let st = gen.borrow();
+                st.func
+                    .node
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("<anonymous@{}>", st.func.node.line))
+            };
+            eprintln!("[veyra] generator {name} resumed {steps} times");
+        }
+        match self.gen_run(gen)? {
+            GenOutcome::Yielded(v) => Ok(self.iterator_result(v, false)),
+            GenOutcome::Done(v) => {
+                let mut st = gen.borrow_mut();
+                st.done = true;
+                st.result = v.clone();
+                st.pending = None;
+                st.delivery = None;
+                st.sent.clear();
+                drop(st);
+                Ok(self.iterator_result(v, true))
+            }
+        }
+    }
+
+    fn gen_state(&self) -> Option<Rc<RefCell<GenState>>> {
+        self.gen_current.clone()
+    }
+
+    fn gen_run(&mut self, gen: &Rc<RefCell<GenState>>) -> Result<GenOutcome, JsError> {
+        if std::env::var_os("VEYRA_DEBUG_GEN").is_some() {
+            let st = gen.borrow();
+            let name = st
+                .func
+                .node
+                .name
+                .clone()
+                .unwrap_or_else(|| "<anonymous>".into());
+            eprintln!(
+                "[veyra] gen run {name}@{} start={} path={:?}",
+                st.func.node.line,
+                st.path.first().copied().unwrap_or(0),
+                st.path
+            );
+        }
+        let prev = self.gen_current.replace(gen.clone());
+        let (f, env, resume) = {
+            let st = gen.borrow();
+            // A run that follows a suspension re-enters the recorded path; a
+            // fresh run starts at the first statement with no resume at all.
+            let resume = if st.pending.is_some() {
+                Some(GenResume {
+                    index: st.path.first().copied().unwrap_or(0),
+                    tail: st.path.get(1..).map(|s| s.to_vec()).unwrap_or_default(),
+                })
+            } else {
+                None
+            };
+            (st.func.clone(), st.env.clone(), resume)
+        };
+        let Some(env) = env else {
+            self.gen_current = prev;
+            return Ok(GenOutcome::Done(Value::Undefined));
+        };
+        gen.borrow_mut().suspend_depth = 0;
+        let body = match &f.node.body {
+            FnBody::Block(b) => b.clone(),
+            FnBody::Expr(e) => {
+                let v = self.eval_expr(e, &env)?;
+                self.gen_current = prev;
+                return Ok(GenOutcome::Done(v));
+            }
+        };
+        let result = self.gen_exec_stmts(&body, &env, 0, resume);
+        self.gen_current = prev;
+        match result {
+            Ok(Completion::Return) => Ok(GenOutcome::Done(
+                lookup(&env, "__return__").unwrap_or(Value::Undefined),
+            )),
+            Ok(_) => Ok(GenOutcome::Done(Value::Undefined)),
+            Err(e) if e.kind == "__Yield" => {
+                let id = e.message.parse::<u32>().ok();
+                let mut st = gen.borrow_mut();
+                st.pending = id;
+                let len = st.suspend_depth + 1;
+                st.path.truncate(len.max(1));
+                drop(st);
+                Ok(GenOutcome::Yielded(e.value.clone().unwrap_or(Value::Undefined)))
+            }
+            Err(e) if e.kind == "__GenReturn" => {
+                Ok(GenOutcome::Done(e.value.clone().unwrap_or(Value::Undefined)))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn gen_record(&mut self, depth: usize, index: usize) {
+        if let Some(g) = self.gen_state() {
+            let mut st = g.borrow_mut();
+            if st.path.len() <= depth {
+                st.path.resize(depth + 1, 0);
+            }
+            st.path[depth] = index;
+            st.suspend_depth = st.suspend_depth.max(depth);
+        }
+    }
+
+    fn gen_clear_sent(&mut self) {
+        if let Some(g) = self.gen_state() {
+            let mut st = g.borrow_mut();
+            st.sent.clear();
+            // Delegations belong to a statement instance; once a statement has
+            // finished, older instances can never be resumed again.
+            let frame = st.frame;
+            st.delegates.retain(|(_, f), _| *f >= frame);
+        }
+    }
+
+    fn gen_env_at(&self, depth: usize) -> Option<EnvRef> {
+        self.gen_state()?
+            .borrow()
+            .envs
+            .get(depth)
+            .cloned()
+            .flatten()
+    }
+
+    fn gen_set_env(&mut self, depth: usize, env: EnvRef) {
+        if let Some(g) = self.gen_state() {
+            let mut st = g.borrow_mut();
+            if st.envs.len() <= depth {
+                st.envs.resize(depth + 1, None);
+            }
+            st.envs[depth] = Some(env);
+        }
+    }
+
+    fn gen_branch_at(&self, depth: usize) -> u8 {
+        self.gen_state()
+            .map(|g| *g.borrow().branch.get(depth).unwrap_or(&0))
+            .unwrap_or(0)
+    }
+
+    fn gen_set_branch(&mut self, depth: usize, value: u8) {
+        if let Some(g) = self.gen_state() {
+            let mut st = g.borrow_mut();
+            if st.branch.len() <= depth {
+                st.branch.resize(depth + 1, 0);
+            }
+            st.branch[depth] = value;
+        }
+    }
+
+    fn gen_loop_at(&self, depth: usize) -> Option<Value> {
+        self.gen_state()?
+            .borrow()
+            .loops
+            .get(depth)
+            .cloned()
+            .flatten()
+    }
+
+    fn gen_set_loop(&mut self, depth: usize, iter: Value) {
+        if let Some(g) = self.gen_state() {
+            let mut st = g.borrow_mut();
+            if st.loops.len() <= depth {
+                st.loops.resize(depth + 1, None);
+            }
+            st.loops[depth] = Some(iter);
+        }
+    }
+
+    fn gen_clear_loop(&mut self, depth: usize) {
+        if let Some(g) = self.gen_state() {
+            let mut st = g.borrow_mut();
+            if depth < st.loops.len() {
+                st.loops[depth] = None;
+            }
+        }
+    }
+
+    fn gen_set_delegate(&mut self, key: (u32, u64), del: Delegate) {
+        if let Some(g) = self.gen_state() {
+            g.borrow_mut().delegates.insert(key, del);
+        }
+    }
+
+    fn gen_frame(&self) -> u64 {
+        self.gen_state().map(|g| g.borrow().frame).unwrap_or(0)
+    }
+
+    fn gen_yield_marker(&mut self, id: u32, value: Value) -> JsError {
+        let mut err = JsError::throw(value.clone());
+        err.kind = "__Yield".into();
+        err.message = id.to_string();
+        err.value = Some(value);
+        err
+    }
+
+    fn gen_return_marker(&mut self, value: Value) -> JsError {
+        let mut err = JsError::throw(value.clone());
+        err.kind = "__GenReturn".into();
+        err.message = "return".into();
+        err.value = Some(value);
+        err
+    }
+
+    /// A pending `throw()`/`return()` for this yield site, if it suspended there.
+    fn gen_delivery(&mut self, id: u32) -> Option<(GenStep, Value)> {
+        let g = self.gen_state()?;
+        let mut st = g.borrow_mut();
+        if st.pending == Some(id) {
+            st.delivery.take()
+        } else {
+            None
+        }
+    }
+
+    fn gen_sent(&self, id: u32) -> Option<Value> {
+        self.gen_state()?
+            .borrow()
+            .sent
+            .get(&id)
+            .cloned()
+    }
+
+    pub fn iterator_result(&mut self, value: Value, done: bool) -> Value {
+        let obj = self.object();
+        if let Some(o) = obj.as_object() {
+            define(o, "value", value);
+            define(o, "done", Value::Bool(done));
+        }
+        obj
+    }
+
+    fn gen_yield_expr(
+        &mut self,
+        id: u32,
+        delegate: bool,
+        value: Option<&Expr>,
+        env: &EnvRef,
+    ) -> Result<Value, JsError> {
+        if !delegate {
+            if let Some((step, v)) = self.gen_delivery(id) {
+                return match step {
+                    GenStep::Throw => Err(JsError::throw(v)),
+                    GenStep::Return => Err(self.gen_return_marker(v)),
+                    GenStep::Next => Ok(v),
+                };
+            }
+            // A yield already answered while replaying this statement returns
+            // the value it was given instead of suspending again.
+            if let Some(v) = self.gen_sent(id) {
+                return Ok(v);
+            }
+            let v = match value {
+                Some(e) => self.eval_expr(e, env)?,
+                None => Value::Undefined,
+            };
+            return Err(self.gen_yield_marker(id, v));
+        }
+
+        let key = (id, self.gen_frame());
+        let running = self
+            .gen_state()
+            .and_then(|g| g.borrow().delegates.get(&key).cloned());
+        let iter = match running {
+            Some(Delegate::Done(v)) => return Ok(v),
+            Some(Delegate::Running(it)) => it,
+            None => {
+                let subject = match value {
+                    Some(e) => self.eval_expr(e, env)?,
+                    None => Value::Undefined,
+                };
+                let it = self.gen_iterator(&subject)?;
+                self.gen_set_delegate(key, Delegate::Running(it.clone()));
+                it
+            }
+        };
+        if let Some((step, v)) = self.gen_delivery(id) {
+            match step {
+                GenStep::Throw => {
+                    let thr = self.get_member(iter.clone(), "throw")?;
+                    self.gen_set_delegate(key, Delegate::Done(Value::Undefined));
+                    if thr.is_callable() {
+                        return self.call_value(&thr, iter, vec![v]);
+                    }
+                    return Err(JsError::throw(v));
+                }
+                GenStep::Return => {
+                    let ret = self.get_member(iter.clone(), "return")?;
+                    if ret.is_callable() {
+                        self.call_value(&ret, iter.clone(), vec![v.clone()])?;
+                    }
+                    self.gen_set_delegate(key, Delegate::Done(v.clone()));
+                    return Ok(v);
+                }
+                GenStep::Next => {}
+            }
+        }
+        let sent = self.gen_sent(id).unwrap_or(Value::Undefined);
+        let next_fn = self.get_member(iter.clone(), "next")?;
+        if !next_fn.is_callable() {
+            self.gen_set_delegate(key, Delegate::Done(Value::Undefined));
+            return Err(JsError::type_error("value is not a function: next"));
+        }
+        let step = self.call_value(&next_fn, iter, vec![sent])?;
+        let done = self.get_member(step.clone(), "done")?.truthy();
+        let out = self.get_member(step, "value")?;
+        if done {
+            self.gen_set_delegate(key, Delegate::Done(out.clone()));
+            return Ok(out);
+        }
+        Err(self.gen_yield_marker(id, out))
+    }
+
+    /// An index-based iterator over a snapshot of values, used for `for…of`,
+    /// `for…in` and `yield*` over arrays, strings and generators.
+    fn gen_array_iterator(&mut self, items: Vec<Value>) -> Value {
+        let obj = self.object();
+        let o = obj.as_object().expect("object");
+        let holder = self.array_from(items);
+        let idx = Rc::new(RefCell::new(0usize));
+        let next = {
+            let idx = idx.clone();
+            let holder = holder.clone();
+            self.native("next", 0, move |it, _, _| {
+                let i = { *idx.borrow() };
+                *idx.borrow_mut() += 1;
+                let items = array_values(&holder).unwrap_or_default();
+                let done = i >= items.len();
+                let value = items.get(i).cloned().unwrap_or(Value::Undefined);
+                Ok(it.iterator_result(value, done))
+            })
+        };
+        define(o, "next", next);
+        obj
+    }
+
+    fn gen_iterator(&mut self, value: &Value) -> Result<Value, JsError> {
+        if let Value::String(s) = value {
+            let items = s.chars().map(|c| Value::string(c.to_string())).collect();
+            return Ok(self.gen_array_iterator(items));
+        }
+        if let Some(o) = value.as_object() {
+            let is_array = matches!(&o.borrow().kind, ObjKind::Array(_));
+            let is_generator = matches!(&o.borrow().kind, ObjKind::Generator(_));
+            if is_array {
+                let items = array_values(value).unwrap_or_default();
+                return Ok(self.gen_array_iterator(items));
+            }
+            if is_generator {
+                return Ok(value.clone());
+            }
+        }
+        let sym = self.get_member(value.clone(), "@@symbol:Symbol.iterator")?;
+        if sym.is_nullish() {
+            return Err(JsError::type_error("value is not iterable"));
+        }
+        let iter = self.call_value(&sym, value.clone(), Vec::new())?;
+        if let Some(items) = array_values(&iter) {
+            return Ok(self.gen_array_iterator(items));
+        }
+        Ok(iter)
+    }
+
+    fn gen_keys_iterator(&mut self, value: &Value) -> Value {
+        let items = self.enumerable_keys(value).into_iter().map(Value::string).collect();
+        self.gen_array_iterator(items)
+    }
+
+    fn gen_exec_stmts(
+        &mut self,
+        stmts: &[Stmt],
+        env: &EnvRef,
+        depth: usize,
+        resume: Option<GenResume>,
+    ) -> Result<Completion, JsError> {
+        let start = resume.as_ref().map(|r| r.index).unwrap_or(0);
+        for i in start..stmts.len() {
+            // Only the statement the generator actually stopped in is resumed;
+            // everything else runs fresh. Resuming a loop body keeps that
+            // iteration going instead of repeating its first `yield` forever.
+            let child = match &resume {
+                Some(r) if r.index == i => Some(r.child()),
+                _ => None,
+            };
+            // A statement about to run from its start is a new execution of its
+            // yield sites; the statement a generator resumes in keeps its
+            // instance so its `yield*` continues the same delegation.
+            if child.is_none() {
+                if let Some(g) = self.gen_state() {
+                    g.borrow_mut().frame += 1;
+                }
+            }
+            match self.gen_exec_stmt(&stmts[i], env, child, depth) {
+                Ok(Completion::Normal) => self.gen_clear_sent(),
+                Ok(other) => return Ok(other),
+                Err(e) => {
+                    if e.kind == "__Yield" {
+                        self.gen_record(depth, i);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(Completion::Normal)
+    }
+
+    fn gen_exec_stmt(
+        &mut self,
+        stmt: &Stmt,
+        env: &EnvRef,
+        resume: Option<GenResume>,
+        depth: usize,
+    ) -> Result<Completion, JsError> {
+        let child = resume.as_ref().map(|r| r.child());
+        if std::env::var_os("VEYRA_DEBUG_GEN").is_some() {
+            let tag = match stmt {
+                Stmt::Expr(_) => "expr",
+                Stmt::Block(_) => "block",
+                Stmt::If { .. } => "if",
+                Stmt::Try { .. } => "try",
+                Stmt::For { .. } => "for",
+                Stmt::ForIn { .. } => "forin",
+                Stmt::While { .. } => "while",
+                Stmt::DoWhile { .. } => "dowhile",
+                Stmt::Return(_) => "return",
+                Stmt::Throw(_) => "throw",
+                Stmt::Var { .. } => "var",
+                Stmt::Switch { .. } => "switch",
+                Stmt::Break(_) => "break",
+                Stmt::Continue(_) => "continue",
+                _ => "other",
+            };
+            let line = match stmt {
+                Stmt::Located { line, .. } => *line,
+                _ => 0,
+            };
+            eprintln!(
+                "[veyra] gen stmt depth={depth} {tag} line={line} resume={}",
+                resume.is_some()
+            );
+        }
+        match stmt {
+            Stmt::Located { stmt, .. } => self.gen_exec_stmt(stmt, env, resume, depth),
+            Stmt::Block(stmts) => {
+                let block_env = match (resume.is_some(), self.gen_env_at(depth)) {
+                    (true, Some(e)) => e,
+                    _ => {
+                        let e = Env::new_block(env.clone());
+                        self.gen_set_env(depth, e.clone());
+                        e
+                    }
+                };
+                self.gen_exec_stmts(stmts, &block_env, depth + 1, resume)
+            }
+            Stmt::If { test, cons, alt } => {
+                let take_then = match &resume {
+                    Some(_) => self.gen_branch_at(depth) != 2,
+                    None => {
+                        let t = self.eval_expr(test, env)?.truthy();
+                        self.gen_set_branch(depth, if t { 1 } else { 2 });
+                        t
+                    }
+                };
+                if take_then {
+                    self.gen_exec_stmt(cons, env, child, depth + 1)
+                } else if let Some(alt) = alt {
+                    self.gen_exec_stmt(alt, env, child, depth + 1)
+                } else {
+                    Ok(Completion::Normal)
+                }
+            }
+            Stmt::Try { body, catch, finally } => {
+                let section = if resume.is_some() { self.gen_branch_at(depth) } else { 0 };
+                let mut completion = None;
+                let mut failure: Option<JsError> = None;
+                if section == 0 {
+                    match self.gen_exec_stmt(body, env, child.clone(), depth + 1) {
+                        Ok(c) => completion = Some(c),
+                        Err(e) => failure = Some(e),
+                    }
+                } else if section == 1 {
+                    if let Some((_, handler)) = catch {
+                        let catch_env = self
+                            .gen_env_at(depth)
+                            .unwrap_or_else(|| Env::new_block(env.clone()));
+                        match self.gen_exec_stmt(handler, &catch_env, child.clone(), depth + 1) {
+                            Ok(c) => completion = Some(c),
+                            Err(e) => failure = Some(e),
+                        }
+                    }
+                }
+                // A suspension is not a completion: leave the handler and the
+                // `finally` block for the resumed execution.
+                if let Some(err) = failure.as_ref() {
+                    if err.kind == "__Yield" {
+                        return Err(failure.unwrap());
+                    }
+                }
+                // `return()` unwinds like an exception but must not be caught;
+                // `finally` still runs, so only the handler is skipped.
+                let forced_return = failure
+                    .as_ref()
+                    .map(|e| e.kind == "__GenReturn")
+                    .unwrap_or(false);
+                if section == 0 && !forced_return {
+                    if let Some(err) = failure.take() {
+                        match catch {
+                            Some((pat, handler)) => {
+                                let catch_env = Env::new_block(env.clone());
+                                if let Some(p) = pat {
+                                    let arg = err.value.clone().unwrap_or(Value::Undefined);
+                                    self.bind_pattern(p, arg, &catch_env, true)?;
+                                }
+                                self.gen_set_branch(depth, 1);
+                                self.gen_set_env(depth, catch_env.clone());
+                                match self.gen_exec_stmt(handler, &catch_env, None, depth + 1) {
+                                    Ok(c) => completion = Some(c),
+                                    Err(e) => failure = Some(e),
+                                }
+                            }
+                            None => failure = Some(err),
+                        }
+                    }
+                }
+                if let Some(err) = failure.as_ref() {
+                    if err.kind == "__Yield" {
+                        return Err(failure.unwrap());
+                    }
+                }
+                if let Some(fin) = finally {
+                    let fin_child = if section == 2 { child } else { None };
+                    match self.gen_exec_stmt(fin, env, fin_child, depth + 1) {
+                        Ok(Completion::Normal) => {}
+                        Ok(other) => return Ok(other),
+                        Err(e) => return Err(e),
+                    }
+                }
+                if let Some(err) = failure {
+                    return Err(err);
+                }
+                Ok(completion.unwrap_or(Completion::Normal))
+            }
+            Stmt::ForIn { left, right, body, of } => {
+                let label = self.loop_label.take();
+                let resuming = resume.is_some();
+                let mut cur_env;
+                let iter = if resuming {
+                    cur_env = self
+                        .gen_env_at(depth)
+                        .unwrap_or_else(|| Env::new_block(env.clone()));
+                    self.gen_loop_at(depth).unwrap_or(Value::Undefined)
+                } else {
+                    let subject = self.eval_expr(right, env)?;
+                    let iter = if *of {
+                        self.gen_iterator(&subject)?
+                    } else {
+                        self.gen_keys_iterator(&subject)
+                    };
+                    self.gen_set_loop(depth, iter.clone());
+                    cur_env = Env::new_block(env.clone());
+                    iter
+                };
+                let next_fn = self.get_member(iter.clone(), "next")?;
+                let mut first = resuming;
+                let mut resume_child = child.clone();
+                loop {
+                    if first {
+                        first = false;
+                    } else {
+                        let step = self.call_value(&next_fn, iter.clone(), Vec::new())?;
+                        if self.get_member(step.clone(), "done")?.truthy() {
+                            break;
+                        }
+                        let item = self.get_member(step, "value")?;
+                        let iter_env = Env::new_block(env.clone());
+                        self.gen_set_env(depth, iter_env.clone());
+                        match left {
+                            ForLeft::Var(kind, pat) => match kind {
+                                VarKind::Var => self.bind_pattern(pat, item, &iter_env, false)?,
+                                VarKind::Let => self.bind_pattern(pat, item, &iter_env, true)?,
+                                VarKind::Const => self.bind_pattern(pat, item, &iter_env, false)?,
+                            },
+                            ForLeft::Pat(pat) => self.bind_pattern(pat, item, &iter_env, false)?,
+                        }
+                        cur_env = iter_env;
+                    }
+                    match self.gen_exec_stmt(body, &cur_env, resume_child.take(), depth + 1)? {
+                        Completion::Normal => {}
+                        Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => {
+                            break
+                        }
+                        Completion::Continue(l) if l.is_none() || l.as_deref() == label.as_deref() => {}
+                        other => return Ok(other),
+                    }
+                }
+                self.gen_clear_loop(depth);
+                Ok(Completion::Normal)
+            }
+            Stmt::For { init, test, update, body } => {
+                let label = self.loop_label.take();
+                let resuming = resume.is_some();
+                let scoped = matches!(
+                    init.as_deref(),
+                    Some(Stmt::Var { kind: VarKind::Let | VarKind::Const, .. })
+                );
+                let use_env = if resuming {
+                    self.gen_env_at(depth).unwrap_or_else(|| env.clone())
+                } else {
+                    let loop_env = Env::new_block(env.clone());
+                    let use_env = if scoped { loop_env } else { env.clone() };
+                    if let Some(i) = init {
+                        self.exec_stmt(i, &use_env)?;
+                    }
+                    self.gen_set_env(depth, use_env.clone());
+                    use_env
+                };
+                let mut first = resuming;
+                let mut resume_child = child.clone();
+                loop {
+                    if first {
+                        first = false;
+                    } else if let Some(t) = test {
+                        if !self.eval_expr(t, &use_env)?.truthy() {
+                            break;
+                        }
+                    }
+                    match self.gen_exec_stmt(body, &use_env, resume_child.take(), depth + 1)? {
+                        Completion::Normal => {}
+                        Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => {
+                            break
+                        }
+                        Completion::Continue(l) if l.is_none() || l.as_deref() == label.as_deref() => {}
+                        other => return Ok(other),
+                    }
+                    if let Some(u) = update {
+                        self.eval_expr(u, &use_env)?;
+                    }
+                }
+                Ok(Completion::Normal)
+            }
+            Stmt::While { test, body } => {
+                let label = self.loop_label.take();
+                let mut first = resume.is_some();
+                let mut resume_child = child.clone();
+                let mut guard = 0u64;
+                loop {
+                    if first {
+                        first = false;
+                    } else if !self.eval_expr(test, env)?.truthy() {
+                        break;
+                    }
+                    match self.gen_exec_stmt(body, env, resume_child.take(), depth + 1)? {
+                        Completion::Normal => {}
+                        Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => {
+                            break
+                        }
+                        Completion::Continue(l) if l.is_none() || l.as_deref() == label.as_deref() => {}
+                        other => return Ok(other),
+                    }
+                    guard += 1;
+                    if guard > 100_000_000 {
+                        return Err(JsError::range_error("loop exceeded limit"));
+                    }
+                }
+                Ok(Completion::Normal)
+            }
+            Stmt::DoWhile { body, test } => {
+                let label = self.loop_label.take();
+                let mut first = resume.is_some();
+                loop {
+                    match self.gen_exec_stmt(body, env, if first { child.clone() } else { None }, depth + 1)? {
+                        Completion::Normal => {}
+                        Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => {
+                            break
+                        }
+                        Completion::Continue(l) if l.is_none() || l.as_deref() == label.as_deref() => {}
+                        other => return Ok(other),
+                    }
+                    first = false;
+                    if !self.eval_expr(test, env)?.truthy() {
+                        break;
+                    }
+                }
+                Ok(Completion::Normal)
+            }
+            other => self.exec_stmt(other, env),
+        }
     }
 
     pub fn construct(&mut self, ctor: &Value, args: Vec<Value>) -> Result<Value, JsError> {
@@ -2837,26 +3681,16 @@ impl Interp {
                 Ok(last)
             }
             Expr::Spread(e) => self.eval_expr(e, env),
-            Expr::Yield { value, delegate } => {
-                let v = match value {
-                    Some(e) => self.eval_expr(e, env)?,
-                    None => Value::Undefined,
-                };
-                if *delegate {
-                    let items = self.iterate(&v)?;
-                    let returned = v
-                        .as_object()
-                        .and_then(|o| data_prop(&o, "__generator_return"))
-                        .unwrap_or(Value::Undefined);
-                    if let Some(out) = self.yield_stack.last_mut() {
-                        out.extend(items);
-                    }
-                    return Ok(returned);
+            Expr::Yield { value, delegate, id } => {
+                if self.gen_current.is_some() {
+                    return self.gen_yield_expr(*id, *delegate, value.as_deref(), env);
                 }
-                if let Some(out) = self.yield_stack.last_mut() {
-                    out.push(v.clone());
+                // `yield` outside a generator is a syntax error; evaluating the
+                // operand keeps error reporting predictable if one gets here.
+                match value {
+                    Some(e) => self.eval_expr(e, env),
+                    None => Ok(Value::Undefined),
                 }
-                Ok(v)
             }
             Expr::ImportMeta => {
                 let url = lookup(env, "__module_url__")
@@ -4069,20 +4903,61 @@ mod tests {
         assert_eq!(value.as_deref(), Some("2"));
     }
 
-    /// `x = yield* inner()` must receive `inner`'s return value. Bundled page
-    /// code assigns the result of a delegated generator and immediately reads
-    /// a method off it, so losing the value fails the whole pipeline.
+    /// `x = yield* inner()` must receive `inner`'s return value, and the value
+    /// sent into `next(value)` must reach the `yield` that suspended. Bundled
+    /// page code assigns the result of a delegated generator and immediately
+    /// reads a method off it, so losing the value fails the whole pipeline.
     #[test]
     fn yield_star_keeps_the_delegate_return_value() {
         let mut it = Interp::new(Box::new(NullHost::default()));
         it.eval_script(
-            "function* inner(){ yield 7; return 42; }\n\
+            "function* inner(){ var got = yield 7; return got + 35; }\n\
              function* outer(){ var r = yield* inner(); return r; }\n\
-             var values = outer();\n\
-             result = values.join(',') + '|' + values.__generator_return;",
+             var g = outer();\n\
+             var first = g.next();\n\
+             var second = g.next(7);\n\
+             result = first.value + '|' + second.value + '|' + second.done;",
         )
         .expect("generator delegation failed");
         let value = it.get_global("result").and_then(|v| it.to_string(&v).ok());
-        assert_eq!(value.as_deref(), Some("7|42"));
+        assert_eq!(value.as_deref(), Some("7|42|true"));
+    }
+
+    /// A generator resumes at the `yield` it stopped at, receives the sent
+    /// value there, and runs its `finally` block when it finishes normally.
+    #[test]
+    fn generators_resume_with_values_in_loops() {
+        let mut it = Interp::new(Box::new(NullHost::default()));
+        it.eval_script(
+            "var cleanup = 'no';\n\
+             function* g(){ var sum = 0;\n\
+               try { for (var i = 0; i < 3; i++) { sum += yield i; } }\n\
+               finally { cleanup = 'ran'; }\n\
+               return sum; }\n\
+             var g1 = g();\n\
+             var seen = [g1.next().value, g1.next(10).value, g1.next(20).value];\n\
+             var last = g1.next(0);\n\
+             result = seen.join(',') + '|' + last.value + '|' + last.done + '|' + cleanup;",
+        )
+        .expect("generator loop failed");
+        let value = it.get_global("result").and_then(|v| it.to_string(&v).ok());
+        assert_eq!(value.as_deref(), Some("0,1,2|30|true|ran"));
+    }
+
+    /// `throw()` raises at the suspended yield, so a surrounding `catch` can
+    /// handle it, and `return()` finishes the generator with its argument.
+    #[test]
+    fn generators_accept_throw_and_return_completions() {
+        let mut it = Interp::new(Box::new(NullHost::default()));
+        it.eval_script(
+            "function* g(){ try { yield 1; } catch (e) { yield 'caught:' + e; } }\n\
+             function* h(){ try { yield 1; } finally { cleanup = 'ran'; } }\n\
+             var a = g(); a.next(); var thrown = a.throw('boom');\n\
+             var b = h(); b.next(); var ret = b.return(9);\n\
+             result = thrown.value + '|' + ret.value + '|' + ret.done + '|' + cleanup;",
+        )
+        .expect("generator completion failed");
+        let value = it.get_global("result").and_then(|v| it.to_string(&v).ok());
+        assert_eq!(value.as_deref(), Some("caught:boom|9|true|ran"));
     }
 }

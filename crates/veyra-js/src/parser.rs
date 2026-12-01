@@ -83,6 +83,14 @@ pub fn parse_expression(src: &str) -> Result<Expr, ParseError> {
     Ok(e)
 }
 
+/// Yield sites get a unique id, used to route a resumed value back to the exact
+/// `yield` that suspended.
+fn next_yield_id() -> u32 {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub struct Parser {
     toks: Vec<Token>,
     pos: usize,
@@ -1041,7 +1049,7 @@ impl Parser {
                 || self.peek().is_punct(",")
                 || self.newline_before();
             let value = if ends { None } else { Some(Box::new(self.parse_assign()?)) };
-            return Ok(Expr::Yield { value, delegate });
+            return Ok(Expr::Yield { value, delegate, id: next_yield_id() });
         }
         if self.arrow_ahead() {
             return self.parse_arrow();

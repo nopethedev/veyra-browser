@@ -191,7 +191,9 @@ pub enum Expr {
     Spread(Box<Expr>),
     Regex { source: String, flags: String },
     Await(Box<Expr>),
-    Yield { value: Option<Box<Expr>>, delegate: bool },
+    /// `yield` / `yield*`. `id` identifies the yield site so a generator can
+    /// tell which suspension point a resume belongs to.
+    Yield { value: Option<Box<Expr>>, delegate: bool, id: u32 },
     DynamicImport(Box<Expr>),
     ImportMeta,
     SuperCall(Vec<Expr>),
