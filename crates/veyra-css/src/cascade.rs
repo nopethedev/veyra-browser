@@ -501,6 +501,29 @@ impl StyleEngine {
         matched.sort_by_key(|(d, spec, origin, order)| {
             rank_key(*origin, d.important, *spec, *order)
         });
+        // `VEYRA_DEBUG_STYLE=SomeClass` traces how a matching element's font
+        // properties were decided, which is how cascade winners are audited
+        // against Chromium.
+        let debug_style = std::env::var("VEYRA_DEBUG_STYLE").ok();
+        let debug_here = debug_style.as_ref().is_some_and(|want| {
+            doc.attr(node, "class")
+                .is_some_and(|class| class.contains(want.as_str()))
+        });
+        if debug_here {
+            eprintln!(
+                "STYLE-TRACE node={:?} class={:?}",
+                node,
+                doc.attr(node, "class").unwrap_or("")
+            );
+            for (d, spec, origin, order) in &matched {
+                if d.name == "font-size" || d.name == "line-height" || d.name == "font" {
+                    eprintln!(
+                        "  {:?} {}: {:?} important={} spec=({},{},{}) order={}",
+                        origin, d.name, d.value, d.important, spec.a, spec.b, spec.c, order
+                    );
+                }
+            }
+        }
 
         // Custom properties first, in cascade order.
         for (d, ..) in &matched {
@@ -526,17 +549,62 @@ impl StyleEngine {
         // turned 16px into 108px instead of 28.8px).
         if let Some((d, ..)) = matched.iter().rev().find(|(d, ..)| d.name == "font-size") {
             let value = resolve_vars(&d.value, &style.custom_properties, 0);
+            if debug_here {
+                eprintln!(
+                    "STYLE-TRACE chosen font-size decl={:?} resolved={:?} parent={} props100={:?} props300={:?}",
+                    d.value,
+                    value,
+                    parent.font_size,
+                    style.custom_properties.get("--brand-text-size-100"),
+                    style.custom_properties.get("--brand-text-size-300")
+                );
+            }
             let mut ctx = self.ctx(&style, doc);
             ctx.font_size = parent.font_size;
+            let root_size = ctx.root_font_size;
+            let ctx_font = ctx.font_size;
             apply_declaration(&mut style, parent, &d.name, &value, ctx);
+            if debug_here {
+                eprintln!(
+                    "STYLE-TRACE applied font-size value={:?} root={} ctx_font={} -> {}",
+                    value, root_size, ctx_font, style.font_size
+                );
+            }
         }
-        for (d, ..) in &matched {
+        let font_size_rank = matched
+            .iter()
+            .rev()
+            .find(|(d, ..)| d.name == "font-size")
+            .map(|(d, spec, origin, order)| rank_key(*origin, d.important, *spec, *order));
+        for (d, spec, origin, order) in &matched {
             if d.name == "font-size" || d.name == "color-scheme" {
                 continue;
             }
             let value = resolve_vars(&d.value, &style.custom_properties, 0);
             let ctx = self.ctx(&style, doc);
+            // The `font` shorthand also sets the size, but only wins when it
+            // outranks the winning `font-size` declaration. Primer's reset
+            // (`button { font: inherit }`, specificity 0-0-1) would otherwise
+            // undo `.Menu .Button { font-size: .875rem }` (0-2-0) and every
+            // marketing-header button fell back to inherited 16px.
+            let restore_font_size = if d.name == "font"
+                && font_size_rank.is_some_and(|win| {
+                    rank_key(*origin, d.important, *spec, *order) < win
+                }) {
+                Some(style.font_size)
+            } else {
+                None
+            };
             apply_declaration(&mut style, parent, &d.name, &value, ctx);
+            if let Some(size) = restore_font_size {
+                style.font_size = size;
+            }
+        }
+        if debug_here {
+            eprintln!(
+                "STYLE-TRACE result font-size={} line-height={} (factor {:?} normal {})",
+                style.font_size, style.line_height, style.line_height_factor, style.line_height_normal
+            );
         }
 
         // HTML `align` attribute and other presentational hints.
@@ -870,6 +938,21 @@ mod tests {
         assert_eq!(engine.style(a).color, Color::rgb(255, 0, 0));
         let b = doc.query_selector(doc.root, "#b").unwrap();
         assert_ne!(engine.style(b).color, Color::rgb(255, 0, 0));
+    }
+
+    #[test]
+    fn lower_ranked_font_shorthand_keeps_the_winning_font_size() {
+        // Primer resets `button { font: inherit }` at 0-0-1; a component rule
+        // with two classes must still control the size.
+        let (doc, engine) = styled(
+            "<div class=menu><button class=btn>x</button></div>",
+            "button, input, select, textarea { font: inherit }\
+             .menu .btn { font-size: 14px; line-height: 1.5 }",
+        );
+        let b = doc.query_selector(doc.root, ".btn").unwrap();
+        let style = engine.style(b);
+        assert_eq!(style.font_size, 14.0);
+        assert_eq!(style.line_height, 21.0);
     }
 
     #[test]

@@ -1115,6 +1115,17 @@ fn calc_primary(
         *pos += 1;
         return Some(value);
     }
+    // A sign in front of a value is unary, not the binary operator the token
+    // stream would suggest: `calc(-1 * var(--gap))` tokenizes as `- 1 * …`
+    // and used to fail, dropping Primer's negative `margin-block` entirely.
+    if token == "-" || token == "+" {
+        let value = calc_primary(tokens, pos, font_size, root_size, viewport)?;
+        return if token == "-" {
+            Some(CalcValue { num: -value.num, px: -value.px, pct: -value.pct })
+        } else {
+            Some(value)
+        };
+    }
     calc_atom(&token, font_size, root_size, viewport)
 }
 
@@ -1409,6 +1420,14 @@ mod tests {
             Some(Length::Calc { px: -20.0, pct: 100.0 })
         );
         assert!(parse_length("red", 16.0, 16.0, vp).is_none());
+    }
+
+    #[test]
+    fn calc_supports_unary_signs() {
+        // `calc(-1 * 20px)` is how Primer writes a negative gutter margin.
+        assert_eq!(parse_length("calc(-1 * 20px)", 16.0, 16.0, Size::new(1280.0, 800.0)), Some(Length::px(-20.0)));
+        assert_eq!(parse_length("calc(20px - -5px)", 16.0, 16.0, Size::new(1280.0, 800.0)), Some(Length::px(25.0)));
+        assert_eq!(parse_length("calc(-(10px + 5px))", 16.0, 16.0, Size::new(1280.0, 800.0)), Some(Length::px(-15.0)));
     }
 
     #[test]
