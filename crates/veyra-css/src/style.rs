@@ -97,6 +97,8 @@ pub enum TableLayout {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cursor {
+    /// The initial `cursor: auto`: the browser picks the cursor from context.
+    Auto,
     Default,
     Pointer,
     Text,
@@ -278,6 +280,9 @@ pub struct ComputedStyle {
     /// each element's own font size (CSS 2.1 §10.8.1). `None` means the
     /// declared value was a length/percentage, which inherits computed.
     pub line_height_factor: Option<f32>,
+    /// Whether the computed `line-height` is the keyword `normal` (Chromium
+    /// prints `normal`, not the resolved pixel value, for it).
+    pub line_height_normal: bool,
     /// Whether `light-dark()` resolves to its dark argument. Set by
     /// `color-scheme`, inherited like the spec requires.
     pub dark_scheme: bool,
@@ -399,6 +404,7 @@ impl ComputedStyle {
             font_style: FontStyle::Normal,
             line_height: 19.2,
             line_height_factor: Some(1.2),
+            line_height_normal: true,
             dark_scheme: false,
             scrollbar_gutter_stable: false,
             letter_spacing: 0.0,
@@ -428,7 +434,7 @@ impl ComputedStyle {
             border_spacing: 0.0,
             table_layout: TableLayout::Auto,
             visibility: Visibility::Visible,
-            cursor: Cursor::Default,
+            cursor: Cursor::Auto,
             content: None,
             transform: None,
             transform_origin: (Length::percent(50.0), Length::percent(50.0)),
@@ -448,6 +454,7 @@ impl ComputedStyle {
         s.font_style = parent.font_style;
         s.line_height = parent.line_height;
         s.line_height_factor = parent.line_height_factor;
+        s.line_height_normal = parent.line_height_normal;
         s.dark_scheme = parent.dark_scheme;
         if let Some(f) = s.line_height_factor {
             s.line_height = (f * s.font_size).max(1.0);
@@ -909,15 +916,18 @@ impl ComputedStyle {
                 if v == "normal" {
                     self.line_height_factor = Some(1.2);
                     self.line_height = (self.font_size * 1.2).max(1.0);
+                    self.line_height_normal = true;
                 } else if let Ok(n) = v.parse::<f32>() {
                     // Unitless: keeps inheriting as a factor, not as pixels.
                     self.line_height_factor = Some(n);
                     self.line_height = (n * self.font_size).max(1.0);
+                    self.line_height_normal = false;
                 } else if let Some(lh) = parse_length(v, self.font_size, ctx.root_font_size, vp)
                     .and_then(|l| l.resolve(self.font_size))
                 {
                     self.line_height_factor = None;
                     self.line_height = lh.max(1.0);
+                    self.line_height_normal = false;
                 }
             }
             "letter-spacing" => {
@@ -1028,6 +1038,8 @@ impl ComputedStyle {
             }
             "cursor" => {
                 self.cursor = match v {
+                    "auto" => Cursor::Auto,
+                    "default" => Cursor::Default,
                     "pointer" => Cursor::Pointer,
                     "text" => Cursor::Text,
                     "move" => Cursor::Move,
@@ -1445,6 +1457,7 @@ impl ComputedStyle {
                 self.font_style = src.font_style;
                 self.line_height = src.line_height;
                 self.line_height_factor = src.line_height_factor;
+                self.line_height_normal = src.line_height_normal;
             }
             "font-family" => self.font_family = src.font_family.clone(),
             "font-size" => self.font_size = src.font_size,
@@ -1453,6 +1466,7 @@ impl ComputedStyle {
             "line-height" => {
                 self.line_height = src.line_height;
                 self.line_height_factor = src.line_height_factor;
+                self.line_height_normal = src.line_height_normal;
             }
             "color-scheme" => self.dark_scheme = src.dark_scheme,
             "scrollbar-gutter" => self.scrollbar_gutter_stable = src.scrollbar_gutter_stable,
@@ -1743,12 +1757,19 @@ fn parse_font_shorthand(style: &mut ComputedStyle, value: &str, ctx: &StyleCtx) 
         if let Ok(n) = lp.trim().parse::<f32>() {
             style.line_height_factor = Some(n);
             style.line_height = (n * style.font_size).max(1.0);
+            style.line_height_normal = false;
         } else if let Some(lh) = parse_length(lp.trim(), ctx.font_size, ctx.root_font_size, ctx.viewport)
             .and_then(|l| l.resolve(ctx.font_size))
         {
             style.line_height_factor = None;
             style.line_height = lh.max(1.0);
+            style.line_height_normal = false;
         }
+    } else {
+        // The `font` shorthand resets `line-height` to normal when it omits one.
+        style.line_height_factor = Some(1.2);
+        style.line_height = (style.font_size * 1.2).max(1.0);
+        style.line_height_normal = true;
     }
     idx += 1;
     if idx < tokens.len() {

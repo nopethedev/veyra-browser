@@ -24,10 +24,10 @@ The whole engine is about 28,000 lines of Rust across ten crates plus a CLI/wind
 | Area | Status |
 | --- | --- |
 | Linux build + tests | **Working** — `cargo test --workspace` green, release binary 9.4 MB |
-| Windows build | **Cross-compiled** — `dist/veyra-windows-x86_64.exe` (PE32+, 8.5 MB). Not executed on Windows in this environment. |
+| Windows build | **Cross-compiled** — `dist/veyra-windows-x86_64.exe` (PE32+, 10.8 MB). Not executed on Windows in this environment. |
 | Real HTTPS pages | **Working** — rustls + webpki roots, redirects, gzip/deflate, chunked encoding, cookies, disk cache |
 | Modern CSS (compiled) | **Mostly working** — flexbox, grid, gradients, custom properties, `calc()`, shadows, transforms, `background-clip: text`, media queries (including range syntax), `light-dark()`/`color-scheme`, `scrollbar-gutter: stable` |
-| Layout conformance | **74/75 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, tables, positioning, media-query ranges (`scripts/layout_conformance.mjs`) |
+| Layout conformance | **75/75 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, tables, positioning, media-query ranges (`scripts/layout_conformance.mjs`) |
 | Tailwind (compiled stylesheet / CDN CSS) | **Working** — verified with Tailwind v2 CDN and Tailwind v4 precompiled output |
 | Tailwind Play CDN (runtime JIT compiler) | **Working** — the unpatched CDN compiles its stylesheet inside Veyra and the page renders styled, with no script errors |
 | JavaScript | **Substantial subset** — ES5.1 plus much of ES2015–ES2022 syntax and builtins. See limits below. |
@@ -178,7 +178,7 @@ node scripts/layout_conformance.mjs margin flex     # one or more groups
 ```
 
 Fixtures are written to `tests/conformance/` and results to
-`artifacts/layout-conformance.json`. The current result is **74/75 cases
+`artifacts/layout-conformance.json`. The current result is **75/75 cases
 matching Chromium**.
 
 `scripts/compare_sites.mjs` renders eleven real sites in Playwright Chromium and in
@@ -286,7 +286,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 # → target/x86_64-pc-windows-gnu/release/veyra.exe
 ```
 
-Option B was used to produce `dist/veyra-windows-x86_64.exe` (PE32+ x86-64, 8.5 MB).
+Option B was used to produce `dist/veyra-windows-x86_64.exe` (PE32+ x86-64, 10.8 MB).
 It is a cross-compiled artifact and **has not been launched on Windows** in this
 environment, so treat first-run behaviour there as unverified.
 

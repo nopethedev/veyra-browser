@@ -4,8 +4,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use veyra_common::{Color, Size};
-use veyra_css::values::{Display, Length, Overflow, Position, Visibility};
-use veyra_css::style::TextDecoration;
+use veyra_css::values::{
+    BorderStyle, BoxSizing, Direction, Display, Length, Overflow, Position, Visibility,
+};
+use veyra_css::style::{Cursor, FontStyle, TextDecoration, TextTransform};
 use veyra_css::ComputedStyle;
 use veyra_dom::NodeId;
 use veyra_js::{Interp, ObjRef, Value};
@@ -270,15 +272,50 @@ pub fn make_computed_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node:
         "padding", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "opacity",
         "visibility", "zIndex", "borderRadius", "overflow", "transform", "textDecoration",
         "textDecorationLine", "gridTemplateColumns", "gridTemplateRows", "rowGap", "columnGap",
-        "lineHeight", "fontFamily", "letterSpacing", "textAlign", "whiteSpace", "gap",
+        "lineHeight", "fontFamily", "fontStyle", "letterSpacing", "wordSpacing", "textAlign",
+        "textTransform", "direction", "whiteSpace", "gap",
         "justifyItems", "justifySelf", "alignItems", "alignSelf", "justifyContent",
         "alignContent", "gridTemplateAreas", "gridAutoColumns", "gridAutoRows", "flexDirection",
         "flexGrow", "flexShrink", "flexBasis", "minWidth", "maxWidth", "minHeight", "maxHeight",
-        "boxSizing", "objectFit", "cursor", "borderWidth", "borderStyle", "borderColor",
+        "boxSizing", "objectFit", "cursor", "border", "borderWidth", "borderStyle", "borderColor",
     ] {
         let kebab = camel_to_kebab(prop);
         getter(it, &o, prop, state, node, move |_, st, n| {
             ensure_styles(st);
+            // `width`/`height` report the *used* value once a box exists, as
+            // Chromium does: an auto-width block reads back as its laid-out
+            // pixels, not the string "auto". Scripts that measure a container
+            // through getComputedStyle depend on it.
+            if kebab == "width" || kebab == "height" {
+                if let Some(v) = used_dimension(st, n, kebab == "height") {
+                    return Ok(Value::string(v));
+                }
+            }
+            // The initial `min-width`/`min-height: auto` computes to 0px, but a
+            // flex/grid item keeps `auto` because it is a real automatic
+            // minimum there (CSS Sizing 3 §5.2).
+            if kebab == "min-width" || kebab == "min-height" {
+                let (auto, flex_or_grid) = {
+                    let s = st.borrow();
+                    let style = s.styles.style(n);
+                    let is_auto = if kebab == "min-width" {
+                        style.min_width.is_auto()
+                    } else {
+                        style.min_height.is_auto()
+                    };
+                    let parent = s.doc.parent(n).map(|p| s.styles.style(p).display);
+                    (
+                        is_auto,
+                        matches!(
+                            parent,
+                            Some(Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)
+                        ),
+                    )
+                };
+                if auto && flex_or_grid {
+                    return Ok(Value::string("auto"));
+                }
+            }
             let s = st.borrow();
             Ok(Value::string(computed_value(s.styles.style(n), &kebab)))
         });
@@ -301,8 +338,19 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
         "background-color" => color_css(style.background_color),
         "font-size" => format!("{}px", css_num(style.font_size)),
         "font-weight" => style.font_weight.to_string(),
-        "line-height" => format!("{}px", css_num(style.line_height)),
-        "font-family" => style.font_family.clone(),
+        "line-height" => {
+            if style.line_height_normal {
+                "normal".into()
+            } else {
+                format!("{}px", css_num(style.line_height))
+            }
+        }
+        "font-family" => style
+            .font_family
+            .split(',')
+            .map(family_css)
+            .collect::<Vec<_>>()
+            .join(", "),
         "letter-spacing" => format!("{}px", css_num(style.letter_spacing)),
         "text-align" => match style.text_align {
             veyra_css::values::TextAlign::Start => "start",
@@ -327,8 +375,77 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             let v = if name == "width" { style.width } else { style.height };
             length_css(v)
         }
-        "min-width" => length_css(style.min_width),
-        "min-height" => length_css(style.min_height),
+        "min-width" => length_css_min(style.min_width),
+        "min-height" => length_css_min(style.min_height),
+        "box-sizing" => match style.box_sizing {
+            BoxSizing::ContentBox => "content-box",
+            BoxSizing::BorderBox => "border-box",
+        }
+        .into(),
+        "cursor" => match style.cursor {
+            Cursor::Auto => "auto",
+            Cursor::Default => "default",
+            Cursor::Pointer => "pointer",
+            Cursor::Text => "text",
+            Cursor::Move => "move",
+            Cursor::NotAllowed => "not-allowed",
+            Cursor::Crosshair => "crosshair",
+            Cursor::Wait => "wait",
+            Cursor::Help => "help",
+            Cursor::Grab => "grab",
+            Cursor::Grabbing => "grabbing",
+            Cursor::ZoomIn => "zoom-in",
+        }
+        .into(),
+        "font-style" => match style.font_style {
+            FontStyle::Normal => "normal",
+            FontStyle::Italic => "italic",
+            FontStyle::Oblique => "oblique",
+        }
+        .into(),
+        "text-transform" => match style.text_transform {
+            TextTransform::None => "none",
+            TextTransform::Uppercase => "uppercase",
+            TextTransform::Lowercase => "lowercase",
+            TextTransform::Capitalize => "capitalize",
+        }
+        .into(),
+        "word-spacing" => format!("{}px", css_num(style.word_spacing)),
+        "direction" => match style.direction {
+            Direction::Ltr => "ltr",
+            Direction::Rtl => "rtl",
+        }
+        .into(),
+        "border-width" => {
+            let b = style.border_edges_width();
+            sides_css([
+                format!("{}px", css_num(b.top)),
+                format!("{}px", css_num(b.right)),
+                format!("{}px", css_num(b.bottom)),
+                format!("{}px", css_num(b.left)),
+            ])
+        }
+        "border-style" => sides_css(style.border_style.map(border_style_name)),
+        "border-color" => sides_css(style.border_color.map(color_css)),
+        "border" => {
+            // Chromium only serializes the shorthand when every side agrees;
+            // a mixed border reads back as the empty string.
+            let b = style.border_edges_width();
+            let widths = [b.top, b.right, b.bottom, b.left];
+            let same_width = widths.iter().all(|w| *w == widths[0]);
+            let same_style = style.border_style.iter().all(|s| *s == style.border_style[0]);
+            let same_color = style.border_color.iter().all(|c| *c == style.border_color[0]);
+            if same_width && same_style && same_color {
+                format!(
+                    "{}px {} {}",
+                    css_num(widths[0]),
+                    border_style_name(style.border_style[0]),
+                    color_css(style.border_color[0])
+                )
+            } else {
+                String::new()
+            }
+        }
         // `max-*` starts at `none`, not `auto`.
         "max-width" => length_css_max(style.max_width),
         "max-height" => length_css_max(style.max_height),
@@ -499,6 +616,36 @@ fn align_name(a: veyra_css::values::Align) -> &'static str {
     }
 }
 
+/// Serializes one font family the way Chromium does: names that are not plain
+/// identifiers are double quoted (`"DejaVu Sans"`), generic families are not.
+fn family_css(family: &str) -> String {
+    let name = family.trim().trim_matches('"').trim_matches('\'').trim();
+    let generic = matches!(
+        name.to_ascii_lowercase().as_str(),
+        "serif"
+            | "sans-serif"
+            | "monospace"
+            | "cursive"
+            | "fantasy"
+            | "system-ui"
+            | "ui-serif"
+            | "ui-sans-serif"
+            | "ui-monospace"
+            | "ui-rounded"
+            | "math"
+            | "emoji"
+            | "fangsong"
+    );
+    let needs_quotes = name.is_empty()
+        || name.chars().any(|c| c.is_whitespace())
+        || name.chars().next().is_some_and(|c| c.is_ascii_digit());
+    if needs_quotes && !generic {
+        format!("\"{}\"", name.replace('"', "\\\""))
+    } else {
+        name.to_string()
+    }
+}
+
 fn color_css(c: Color) -> String {
     if c.a == 255 {
         format!("rgb({}, {}, {})", c.r, c.g, c.b)
@@ -542,6 +689,80 @@ pub fn css_num(v: f32) -> String {
     } else {
         s
     }
+}
+
+/// Initial `min-width`/`min-height` is `auto`, which computes to `0px` for a
+/// normal box (Chromium prints 0px, not the keyword).
+fn length_css_min(l: Length) -> String {
+    match l {
+        Length::Auto => "0px".into(),
+        other => length_css(other),
+    }
+}
+
+/// Serializes four border sides the way Chromium's shorthand does: one value
+/// when they all agree, otherwise all four in top/right/bottom/left order.
+fn sides_css(sides: [String; 4]) -> String {
+    if sides.iter().all(|s| *s == sides[0]) {
+        sides[0].clone()
+    } else {
+        sides.join(" ")
+    }
+}
+
+fn border_style_name(s: BorderStyle) -> String {
+    match s {
+        BorderStyle::None => "none",
+        BorderStyle::Hidden => "hidden",
+        BorderStyle::Solid => "solid",
+        BorderStyle::Dashed => "dashed",
+        BorderStyle::Dotted => "dotted",
+        BorderStyle::Double => "double",
+        BorderStyle::Groove => "groove",
+        BorderStyle::Ridge => "ridge",
+        BorderStyle::Inset => "inset",
+        BorderStyle::Outset => "outset",
+    }
+    .into()
+}
+
+/// The used content-box (or border-box, for `box-sizing: border-box`) size of
+/// an element that has a layout box. `None` means the element has no box (or
+/// is a non-replaced inline), and the caller should report the specified
+/// value instead.
+fn used_dimension(st: &Rc<RefCell<DomState>>, node: NodeId, vertical: bool) -> Option<String> {
+    {
+        let s = st.borrow();
+        let style = s.styles.style(node);
+        if matches!(style.display, Display::None | Display::Contents) {
+            return None;
+        }
+        let replaced = matches!(
+            s.doc.tag_name(node),
+            "img" | "svg" | "video" | "canvas" | "iframe" | "object"
+        );
+        if style.display == Display::Inline && !replaced {
+            return None;
+        }
+    }
+    crate::page::Page::flush_layout(st);
+    let s = st.borrow();
+    let style = s.styles.style(node);
+    let rect = *s.boxes.get(&node)?;
+    let padding = style.padding.to_edges(rect.w);
+    let border = style.border_edges_width();
+    let extra = if vertical {
+        padding.vertical() + border.vertical()
+    } else {
+        padding.horizontal() + border.horizontal()
+    };
+    let used = if vertical { rect.h } else { rect.w };
+    let value = if style.box_sizing == BoxSizing::BorderBox {
+        used
+    } else {
+        used - extra
+    };
+    Some(format!("{}px", css_num(value.max(0.0))))
 }
 
 fn length_css_max(l: Length) -> String {
