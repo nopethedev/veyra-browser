@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01T20:53:51.266Z",
+  "generatedAt": "2026-12-01T20:54:50.476Z",
   "viewport": "1280x800",
   "sites": [
     {
@@ -2312,6 +2312,7 @@
     {
       "name": "mdn",
       "url": "https://developer.mozilla.org/en-US/",
+      "scroll": 0,
       "playwright": {
         "url": "https://developer.mozilla.org/en-US/",
         "viewport": [
@@ -2433,7 +2434,7 @@
               "x": 0,
               "y": 0,
               "width": 1265,
-              "height": 3145.31689453125
+              "height": 2778.568603515625
             },
             "styles": {
               "display": "grid",
@@ -2525,7 +2526,7 @@
             "tag": "footer",
             "rect": {
               "x": 0,
-              "y": 2659.96142578125,
+              "y": 2293.213134765625,
               "width": 1265,
               "height": 485.35546875
             },
@@ -2564,7 +2565,7 @@
               "x": 0,
               "y": 189,
               "width": 1265,
-              "height": 560
+              "height": 320
             },
             "styles": {
               "display": "grid",
@@ -2609,9 +2610,9 @@
             "tag": "article",
             "rect": {
               "x": 248.5,
-              "y": 797.9590454101562,
+              "y": 557.9590454101562,
               "width": 376,
-              "height": 154.46250915527344
+              "height": 169.5675048828125
             },
             "styles": {
               "display": "flex",
@@ -2649,7 +2650,7 @@
             "tag": "h2",
             "rect": {
               "x": 248.5,
-              "y": 749,
+              "y": 509,
               "width": 768,
               "height": 29.0390625
             },
@@ -2689,8 +2690,8 @@
           "selector": "body",
           "kind": "rect.height",
           "playwright": 3231.875,
-          "veyra": 3145.31689453125,
-          "delta": 86.56
+          "veyra": 2778.568603515625,
+          "delta": 453.31
         },
         {
           "selector": "h1",
@@ -2710,20 +2711,20 @@
           "selector": "article",
           "kind": "rect.y",
           "playwright": 834.8125,
-          "veyra": 797.9590454101562,
-          "delta": 36.85
+          "veyra": 557.9590454101562,
+          "delta": 276.85
         },
         {
           "selector": "article",
           "kind": "rect.height",
           "playwright": 139.265625,
-          "veyra": 154.46250915527344,
-          "delta": 15.2
+          "veyra": 169.5675048828125,
+          "delta": 30.3
         }
       ],
       "error": null,
       "veyraErrors": [],
-      "veyraShot": 186250
+      "veyraShot": 402255
     },
     {
       "name": "stackoverflow",
