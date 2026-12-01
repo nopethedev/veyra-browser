@@ -1,0 +1,116 @@
+name: Build alpha binaries (Linux, Windows, macOS)
+
+# Veyra is in alpha: every push to main and every tag builds the three desktop
+# binaries so testers always have something to run. Tags also publish them as a
+# GitHub pre-release.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: veyra-alpha-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            archive: veyra-linux-x86_64-alpha.tar.gz
+          - name: linux-arm64
+            os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: veyra-linux-arm64-alpha.tar.gz
+          - name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: veyra-windows-x86_64-alpha.zip
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            archive: veyra-macos-arm64-alpha.tar.gz
+          - name: macos-x86_64
+            os: macos-13
+            target: x86_64-apple-darwin
+            archive: veyra-macos-x86_64-alpha.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          rustc --version
+          cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Add the target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          src="target/${{ matrix.target }}/release"
+          if [ -f "$src/veyra.exe" ]; then bin="$src/veyra.exe"; else bin="$src/veyra"; fi
+          cp "$bin" dist/
+          cp README.md dist/ 2>/dev/null || true
+          cd dist
+          case "${{ matrix.archive }}" in
+            *.zip) 7z a "${{ matrix.archive }}" . ;;
+            *) tar -czf "${{ matrix.archive }}" . ;;
+          esac
+          echo "PACKAGED ${{ matrix.archive }}"
+          ls -l
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veyra-${{ matrix.name }}-alpha-${{ github.sha }}
+          path: dist/${{ matrix.archive }}
+          if-no-files-found: error
+          retention-days: 90
+
+  release:
+    name: Publish pre-release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the alpha release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Veyra $TAG (alpha)" \
+            --prerelease \
+            --notes "Alpha build of Veyra $TAG. Expect rough edges: this is an independent engine under active development, not a finished browser."
