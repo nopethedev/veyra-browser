@@ -1,6 +1,7 @@
 //! Veyra's layout engine: box tree construction, block/inline flow, flexbox,
 //! grid, tables and text line breaking.
 
+pub mod bidi;
 pub mod font;
 pub mod layout;
 

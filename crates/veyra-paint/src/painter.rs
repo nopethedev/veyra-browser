@@ -46,6 +46,34 @@ impl<'a> PaintConfig<'a> {
     }
 }
 
+/// Splits text into runs of a single direction, in visual order. `base` is the
+/// embedding level the runs are ordered in (0 left to right, 1 right to left).
+fn direction_runs(text: &str, base: u8) -> Vec<(bool, &str)> {
+    let mut runs: Vec<(bool, &str)> = Vec::new();
+    let mut start = 0;
+    let mut current: Option<bool> = None;
+    for (i, ch) in text.char_indices() {
+        let rtl = veyra_layout::bidi::level_for(ch, base) % 2 == 1;
+        match current {
+            Some(c) if c == rtl => {}
+            Some(c) => {
+                runs.push((c, &text[start..i]));
+                start = i;
+                current = Some(rtl);
+            }
+            None => current = Some(rtl),
+        }
+    }
+    if let Some(c) = current {
+        runs.push((c, &text[start..]));
+    }
+    if base == 1 {
+        // Right-to-left paragraphs place later runs further left.
+        runs.reverse();
+    }
+    runs
+}
+
 fn has_background(b: &LayoutBox) -> bool {
     b.style.background_color.a > 0
         || b.style.background_gradient.is_some()
@@ -625,30 +653,14 @@ impl<'a> Painter<'a> {
             return;
         }
         let mut pen = x;
-        let mut prev: Option<char> = None;
-        for ch in t.text.chars() {
-            if ch == '\n' {
-                continue;
-            }
-            if let Some(p) = prev {
-                pen += self.fonts.kern(&spec, p, ch).round();
-            }
-            prev = Some(ch);
-            let g = self.fonts.glyph(&spec, ch);
-            let gx = (pen + g.xmin as f32).round() as i32;
-            let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
-            self.canvas.blit_glyph(
-                &g.bitmap,
-                g.width,
-                g.height,
-                gx,
-                gy,
-                t.color,
-                clip,
-                t.opacity,
-            );
-            // Advances are hinted to whole pixels, matching `measure`.
-            pen += g.advance.round() + spec.letter_spacing;
+        // Runs of one direction are drawn in visual order; a right-to-left run
+        // starts at its right edge and walks leftwards, so a combining mark
+        // still lands on the letter it belongs to.
+        let base = if t.rtl { 1 } else { 0 };
+        for (run_rtl, run) in direction_runs(&t.text, base) {
+            let run_w = self.fonts.measure(run, &spec);
+            self.draw_run(run, pen, run_w, baseline, &spec, t.color, t.opacity, clip, run_rtl);
+            pen += run_w;
         }
         let width = ((pen - x) / self.scale).max(t.rect.w);
         let color = t.decoration_color.unwrap_or(t.color);
@@ -669,6 +681,55 @@ impl<'a> Painter<'a> {
         }
         if t.decoration == TextDecoration::LineThrough {
             line(-spec.size * 0.3);
+        }
+    }
+
+    /// Draws one directional run of glyphs inside `[left, left + width]`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_run(
+        &mut self,
+        text: &str,
+        left: f32,
+        width: f32,
+        baseline: f32,
+        spec: &veyra_layout::FontSpec,
+        color: Color,
+        opacity: f32,
+        clip: Rect,
+        rtl: bool,
+    ) {
+        if rtl {
+            let mut pen = left + width;
+            for ch in text.chars() {
+                if ch == '\n' || ch == '\r' {
+                    continue;
+                }
+                let g = self.fonts.glyph(spec, ch);
+                // Advances are hinted to whole pixels, matching `measure`.
+                pen -= g.advance.round() + spec.letter_spacing;
+                let gx = (pen + g.xmin as f32).round() as i32;
+                let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
+                self.canvas
+                    .blit_glyph(&g.bitmap, g.width, g.height, gx, gy, color, clip, opacity);
+            }
+            return;
+        }
+        let mut pen = left;
+        let mut prev: Option<char> = None;
+        for ch in text.chars() {
+            if ch == '\n' {
+                continue;
+            }
+            if let Some(p) = prev {
+                pen += self.fonts.kern(spec, p, ch).round();
+            }
+            prev = Some(ch);
+            let g = self.fonts.glyph(spec, ch);
+            let gx = (pen + g.xmin as f32).round() as i32;
+            let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
+            self.canvas
+                .blit_glyph(&g.bitmap, g.width, g.height, gx, gy, color, clip, opacity);
+            pen += g.advance.round() + spec.letter_spacing;
         }
     }
 

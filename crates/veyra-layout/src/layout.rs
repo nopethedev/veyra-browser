@@ -126,6 +126,9 @@ pub struct TextFragment {
     pub owner: Option<NodeId>,
     pub opacity: f32,
     pub is_marker: bool,
+    /// The run is drawn right to left, so paint starts it at the fragment's
+    /// right edge instead of its left one.
+    pub rtl: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -915,6 +918,7 @@ impl<'a> Engine<'a> {
                 owner: box_.node,
                 opacity: style.opacity,
                 is_marker: true,
+                rtl: false,
             });
         }
         if style.list_style_position == ListStylePosition::Inside {
@@ -1379,6 +1383,7 @@ impl<'a> Engine<'a> {
         if tokens.is_empty() {
             return (Vec::new(), 0.0);
         }
+        assign_levels(&mut tokens, crate::bidi::base_level(parent_style.direction));
 
         let line_height = parent_style.line_height.max(parent_style.font_size);
         let mut lines: Vec<Vec<PlacedToken>> = Vec::new();
@@ -1427,13 +1432,17 @@ impl<'a> Engine<'a> {
                         WhiteSpace::Nowrap | WhiteSpace::Pre
                     );
                     let mut avail = (max_w - cur_inset.0 - cur_inset.1).max(0.0);
+                    let mut extra_space = space;
                     if !no_wrap && x + space + tw > avail && !current.is_empty() {
                         flush(&mut current, &mut lines, &mut x);
                         line_top += line_height;
                         cur_inset = float_insets(&self.active_floats, line_top, line_height, content);
                         avail = (max_w - cur_inset.0 - cur_inset.1).max(0.0);
+                        // The space that offered the break hangs at the end of
+                        // the previous line; browsers do not carry it over, so
+                        // the new line does not start with a stray space.
+                        extra_space = 0.0;
                     }
-                    let mut extra_space = space;
                     if !no_wrap && x + space + tw > avail && current.is_empty() && tw > avail {
                         // Break very long words into chunks when allowed.
                         let breakable = token.style.overflow_wrap != OverflowWrap::Normal
@@ -1492,6 +1501,14 @@ impl<'a> Engine<'a> {
             }
         }
         flush(&mut current, &mut lines, &mut x);
+
+        // Rule L2 of the bidirectional algorithm: a line is laid out in visual
+        // order. A run of one level is reversed when its level is odd, and the
+        // runs themselves are reordered, so Arabic starts at the line's right
+        // edge while an embedded Latin word keeps its own order.
+        for line in lines.iter_mut() {
+            reorder_visual(line);
+        }
 
         let mut y = start_y;
         let mut boxes: Vec<LayoutBox> = Vec::new();
@@ -1584,6 +1601,7 @@ impl<'a> Engine<'a> {
                                     .or(Some(parent_node)),
                                 opacity: placed.token.style.opacity,
                                 is_marker: false,
+                                rtl: placed.token.level % 2 == 1,
                             });
                         }
                         for a in &placed.token.ancestors {
@@ -1683,10 +1701,12 @@ impl<'a> Engine<'a> {
                 return;
             }
             let font = FontSpec::from_style(style);
-            let width = self.fonts.measure(text, &font);
+            let text = self.fonts.shape(text, &font);
+            let width = self.fonts.measure(&text, &font);
+            let level = crate::bidi::level_of_text(&text, crate::bidi::base_level(style.direction));
             out.push(InlineToken {
                 kind: TokenKind::Text { text: text.clone() },
-                text: text.clone(),
+                text,
                 width,
                 font,
                 line_height: style.line_height,
@@ -1694,6 +1714,7 @@ impl<'a> Engine<'a> {
                 style: self.style_rc_from(style),
                 node: None,
                 ancestors: Vec::new(),
+                level,
             });
         }
     }
@@ -1735,6 +1756,7 @@ impl<'a> Engine<'a> {
                         style: style.clone(),
                         node: Some(node),
                         ancestors: ancestors.clone(),
+                        level: crate::bidi::base_level(style.direction),
                     });
                 } else if matches!(tag.as_str(), "img" | "video" | "canvas" | "iframe" | "input" | "select" | "textarea" | "button")
                     || style.display == Display::InlineBlock
@@ -1752,6 +1774,7 @@ impl<'a> Engine<'a> {
                         style: style.clone(),
                         node: Some(node),
                         ancestors: ancestors.clone(),
+                        level: crate::bidi::base_level(style.direction),
                     });
                 } else if style.display.is_inline_level() {
                     // Padding, borders and margins of inline boxes widen the
@@ -1785,6 +1808,7 @@ impl<'a> Engine<'a> {
                         style: style.clone(),
                         node: Some(node),
                         ancestors: ancestors.clone(),
+                        level: crate::bidi::base_level(style.direction),
                     });
                 }
                 if let Some(after) = self.styles.pseudo_style_rc(node, PseudoElement::After) {
@@ -1808,14 +1832,21 @@ impl<'a> Engine<'a> {
         let transformed = apply_text_transform(text, style.text_transform);
         let font = FontSpec::from_style(style);
         let ws = style.white_space;
+        // Paragraph level from the block's own `direction`, as CSS defines it.
+        let base = crate::bidi::base_level(style.direction);
         let mut push_text = |s: &str, out: &mut Vec<InlineToken>| {
             if s.is_empty() {
                 return;
             }
-            let w = self.fonts.measure(s, &font);
+            // A browser shapes a run before measuring it: Arabic letters take
+            // their joined forms, which are narrower than the isolated ones and
+            // decide where the line wraps.
+            let text = self.fonts.shape(s, &font);
+            let w = self.fonts.measure(&text, &font);
+            let level = crate::bidi::level_of_text(&text, base);
             out.push(InlineToken {
-                kind: TokenKind::Text { text: s.to_string() },
-                text: s.to_string(),
+                kind: TokenKind::Text { text: text.clone() },
+                text,
                 width: w,
                 font: font.clone(),
                 line_height: style.line_height,
@@ -1823,6 +1854,7 @@ impl<'a> Engine<'a> {
                 style: style.clone(),
                 node,
                 ancestors: ancestors.to_vec(),
+                level,
             });
         };
         let push_space = |out: &mut Vec<InlineToken>| {
@@ -1837,6 +1869,7 @@ impl<'a> Engine<'a> {
                 style: style.clone(),
                 node,
                 ancestors: ancestors.to_vec(),
+                level: base,
             });
         };
         let whitespace = '\u{20}' as u32;
@@ -1857,6 +1890,7 @@ impl<'a> Engine<'a> {
                         style: style.clone(),
                         node,
                         ancestors: ancestors.to_vec(),
+                        level: base,
                     });
                 } else if ch == '\t' {
                     buf.push_str("    ");
@@ -1890,6 +1924,7 @@ impl<'a> Engine<'a> {
                         style: style.clone(),
                         node,
                         ancestors: ancestors.to_vec(),
+                        level: base,
                     });
                     prev_space = true;
                 } else if !prev_space {
@@ -2262,7 +2297,8 @@ impl<'a> Engine<'a> {
         forced_h: Option<f32>,
     ) -> LayoutBox {
         let font = FontSpec::from_style(parent_style);
-        let text = self.flex_text(node);
+        let text = self.fonts.shape(&self.flex_text(node), &font);
+        let rtl = crate::bidi::level_of_text(&text, crate::bidi::base_level(parent_style.direction)) % 2 == 1;
         let measured = self.fonts.measure(&text, &font);
         let w = forced_w.unwrap_or(measured).max(0.0);
         let h = forced_h.unwrap_or(parent_style.line_height).max(0.0);
@@ -2281,6 +2317,7 @@ impl<'a> Engine<'a> {
                 owner: Some(node),
                 opacity: parent_style.opacity,
                 is_marker: false,
+                rtl,
             });
         }
         LayoutBox {
@@ -3863,6 +3900,9 @@ struct InlineToken {
     style: Rc<ComputedStyle>,
     node: Option<NodeId>,
     ancestors: Vec<NodeId>,
+    /// Bidirectional embedding level of the token, used to put a finished line
+    /// into visual order (UAX #9 rule L2).
+    level: u8,
 }
 
 impl Clone for InlineToken {
@@ -3877,6 +3917,7 @@ impl Clone for InlineToken {
             style: self.style.clone(),
             node: self.node,
             ancestors: self.ancestors.clone(),
+            level: self.level,
         }
     }
 }
@@ -4096,6 +4137,103 @@ fn establishes_bfc(style: &ComputedStyle, kind: LayoutKind) -> bool {
         || style.overflow_y != Overflow::Visible
 }
 
+/// Puts a finished line into visual order and re-spaces it.
+///
+/// A space is a boundary between two words, so it has to travel with the
+/// boundary: reversing a run keeps the space between the two words it separated
+/// (now on the other side of the pair), and at a level change the space sits
+/// where the two runs meet instead of at the start of the line.
+fn reorder_visual(line: &mut Vec<PlacedToken>) {
+    if line.len() < 2 {
+        return;
+    }
+    let levels: Vec<u8> = line.iter().map(|p| p.token.level).collect();
+    // Maximal runs of one embedding level, in logical order.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in 0..levels.len() {
+        match runs.last_mut() {
+            Some(last) if levels[last.0] == levels[i] => last.1 = i + 1,
+            _ => runs.push((i, i + 1)),
+        }
+    }
+    if runs.len() == 1 && levels[0] % 2 == 0 {
+        return;
+    }
+    let run_levels: Vec<u8> = runs.iter().map(|(start, _)| levels[*start]).collect();
+    let run_order = crate::bidi::reorder(&run_levels);
+    let spaces: Vec<f32> = line.iter().map(|p| p.space_before).collect();
+    let mut taken: Vec<Option<PlacedToken>> = std::mem::take(line).into_iter().map(Some).collect();
+    let mut ordered: Vec<PlacedToken> = Vec::with_capacity(taken.len());
+    for (position, &run) in run_order.iter().enumerate() {
+        let (start, end) = runs[run];
+        // The space at the junction with the run placed before this one sits at
+        // the logical boundary between the two runs.
+        let entry_gap = if position == 0 {
+            0.0
+        } else {
+            let previous = run_order[position - 1];
+            spaces[runs[previous].0.max(start)]
+        };
+        let reversed = levels[start] % 2 == 1;
+        let indices: Vec<usize> = if reversed {
+            (start..end).rev().collect()
+        } else {
+            (start..end).collect()
+        };
+        for (offset, index) in indices.into_iter().enumerate() {
+            let mut placed = taken[index].take().expect("each token is placed once");
+            placed.space_before = if offset == 0 {
+                entry_gap
+            } else if reversed {
+                spaces[index + 1]
+            } else {
+                spaces[index]
+            };
+            ordered.push(placed);
+        }
+    }
+    // Positions were assigned in logical order; the visual sequence needs its
+    // own left-to-right walk.
+    let mut cursor = 0.0;
+    for placed in ordered.iter_mut() {
+        placed.x = cursor + placed.space_before;
+        cursor = placed.x + placed.w;
+    }
+    *line = ordered;
+}
+
+/// Picks each token's embedding level. Numbers are the interesting case: rule
+/// W2 makes a number that follows right-to-left text an Arabic number, so it
+/// stays inside the right-to-left run instead of jumping to the far side of
+/// the line (`العدد 2024` keeps the year next to the word it belongs to).
+fn assign_levels(tokens: &mut [InlineToken], base: u8) {
+    use crate::bidi::TextDir;
+    let mut run_level = base;
+    for token in tokens.iter_mut() {
+        match &token.kind {
+            TokenKind::Text { text } => {
+                let level = match crate::bidi::text_dir(text) {
+                    TextDir::Rtl => 1,
+                    TextDir::Ltr => {
+                        if base == 1 {
+                            2
+                        } else {
+                            0
+                        }
+                    }
+                    TextDir::Number | TextDir::Neutral => run_level,
+                };
+                if !matches!(crate::bidi::text_dir(text), TextDir::Neutral) {
+                    run_level = level;
+                }
+                token.level = level;
+            }
+            TokenKind::Space { .. } => token.level = run_level,
+            _ => {}
+        }
+    }
+}
+
 fn push_box_token(
     style: &ComputedStyle,
     width: f32,
@@ -4113,6 +4251,7 @@ fn push_box_token(
         style: Rc::new(style.clone()),
         node: Some(node),
         ancestors: ancestors.to_vec(),
+        level: crate::bidi::base_level(style.direction),
     });
 }
 

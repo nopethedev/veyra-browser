@@ -311,6 +311,19 @@ impl TextMeasure for FontSystem {
         width
     }
 
+    fn shape(&self, text: &str, spec: &FontSpec) -> String {
+        // Only shapes when the resolved face can draw the positional forms, so
+        // a Latin-only web font never turns Arabic into missing-glyph boxes.
+        let idx = self.font_index(spec);
+        let web = self.web.read().unwrap();
+        let font = if idx < self.fonts.len() {
+            &self.fonts[idx]
+        } else {
+            &web[idx - self.fonts.len()].font
+        };
+        crate::shape::shape(text, |c| font.lookup_glyph_index(c) != 0)
+    }
+
     fn metrics(&self, spec: &FontSpec) -> FontMetrics {
         let idx = self.font_index(spec);
         let web = self.web.read().unwrap();

@@ -1,10 +1,12 @@
 //! Veyra's software rasteriser: canvas primitives, fonts, image cache and the
 //! painter that turns a layout tree into pixels.
 
+mod arabic_tables;
 pub mod canvas;
 pub mod fonts;
 pub mod images;
 pub mod painter;
+pub mod shape;
 pub mod svg;
 
 pub use canvas::Canvas;

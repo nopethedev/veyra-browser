@@ -53,6 +53,13 @@ pub trait TextMeasure {
     fn space_width(&self, font: &FontSpec) -> f32 {
         self.measure(" ", font)
     }
+    /// Rewrites text into the glyphs a browser would draw: Arabic letters take
+    /// their positional forms, and lam-alef becomes one glyph. Browsers shape
+    /// before measuring, so an unshaped run is both too wide and painted with
+    /// isolated letters in the middle of a word.
+    fn shape(&self, text: &str, _font: &FontSpec) -> String {
+        text.to_string()
+    }
 }
 
 pub trait ImageInfo {
