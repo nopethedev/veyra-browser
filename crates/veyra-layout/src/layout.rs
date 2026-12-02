@@ -836,7 +836,15 @@ impl<'a> Engine<'a> {
         } else {
             None
         };
-        let (iw, ih) = intrinsic.map(|s| (s.w, s.h)).unwrap_or((300.0, 150.0));
+        // An inline `<svg>` without a width or height is `width:auto`, which
+        // for inline SVG means 100% of its containing block, not the 300x150
+        // default a replaced element gets. Chromium measures such an icon as
+        // 0 wide inside a shrink-to-fit box, so the indefinite case passes 0.
+        let (iw, ih) = match intrinsic {
+            Some(s) => (s.w, s.h),
+            None if tag == "svg" => (0.0, 0.0),
+            None => (300.0, 150.0),
+        };
         // An inline `<svg>` has no intrinsic size of its own; its `viewBox`
         // supplies the aspect ratio, so a CSS height alone decides the width
         // (MDN's mandala is 412px wide for a 560px height, not the 300px
@@ -867,7 +875,15 @@ impl<'a> Engine<'a> {
         if let Some((vw, vh)) = view_box {
             let width_auto = style.width.resolve(content_w).is_none() && attr_w.is_none();
             let height_auto = style.height.resolve(content_w).is_none() && attr_h.is_none();
-            if width_auto && !height_auto {
+            if width_auto && height_auto {
+                fh = if fw <= 0.0 {
+                    0.0
+                } else if vw > 0.0 {
+                    fw * vh / vw
+                } else {
+                    fw
+                };
+            } else if width_auto && !height_auto {
                 fw = (fh * vw / vh).max(0.0);
             } else if height_auto && !width_auto {
                 fh = (fw * vh / vw).max(0.0);
@@ -1551,9 +1567,41 @@ impl<'a> Engine<'a> {
             let mut max_descent = strut_m.descent + strut_leading / 2.0;
             for placed in line {
                 let (a, d) = match &placed.token.kind {
-                    // An atomic inline with no line boxes of its own sits on
-                    // its bottom margin edge (CSS 2.1 10.8.1).
-                    TokenKind::Atomic { .. } => (placed.token.height, 0.0),
+                    // A replaced or form-control atomic sits on its bottom
+                    // margin edge (CSS 2.1 10.8.1), but an inline-block with
+                    // content is aligned on the baseline of its last line box.
+                    // Treating those as bottom-aligned made every line that
+                    // held one 9px too tall: GitHub's per-word `<span>`s in the
+                    // hero h1 turned 61.6px lines into 70.8px ones.
+                    TokenKind::Atomic { node } => {
+                        let tag = self.doc.tag_name(*node);
+                        // An inline-block with no in-flow line box of its own
+                        // (an empty icon slot, for instance) has no baseline and
+                        // sits on its bottom edge.
+                        let has_content = self.doc.rendered_children(*node).iter().any(|c| {
+                            match self.doc.node(*c).map(|n| n.node_type.clone()) {
+                                Some(NodeType::Text(t)) => !t.trim().is_empty(),
+                                Some(NodeType::Element(_)) => true,
+                                _ => false,
+                            }
+                        });
+                        if !has_content
+                            || matches!(
+                                tag,
+                                "img" | "video" | "canvas" | "iframe" | "input" | "select" | "textarea" | "button"
+                            )
+                        {
+                            (placed.token.height, 0.0)
+                        } else {
+                            let m = self.fonts.metrics(&placed.token.font);
+                            let leading = placed.token.line_height - (m.ascent + m.descent);
+                            let inner = leading / 2.0 + m.ascent;
+                            let top = placed.token.style.padding.to_edges(max_w).top
+                                + placed.token.style.border_edges_width().top;
+                            let ascent = (top + inner).clamp(0.0, placed.token.height);
+                            (ascent, (placed.token.height - ascent).max(0.0))
+                        }
+                    }
                     TokenKind::Text { .. } => {
                         let m = self.fonts.metrics(&placed.token.font);
                         let lh = placed.token.line_height;
@@ -2111,7 +2159,10 @@ impl<'a> Engine<'a> {
         }
         let tag = self.doc.tag_name(node);
         if is_replaced_tag(tag) {
-            let (w, _) = self.replaced_size(node, style, tag, 1000.0);
+            // A percentage-sized inline SVG contributes nothing to a
+            // max-content width, as in Chromium.
+            let probe = if tag == "svg" { 0.0 } else { 1000.0 };
+            let (w, _) = self.replaced_size(node, style, tag, probe);
             return w + extra;
         }
         // A flex container's max-content width is the sum of its items along
@@ -2124,7 +2175,25 @@ impl<'a> Engine<'a> {
             let mut widest = 0.0f32;
             let mut count = 0usize;
             for child in self.doc.rendered_children(node) {
+                // Bare text in a flex container is an anonymous item, so it
+                // contributes its own width; skipping non-elements measured a
+                // text+icon row as wide as the icon alone (GitHub's nav items
+                // came out 20px narrow and wrapped the last one onto a second
+                // line).
                 if !self.doc.is_element(child) {
+                    if let Some(NodeType::Text(t)) = self.doc.node(child).map(|n| n.node_type.clone()) {
+                        if t.trim().is_empty() {
+                            continue;
+                        }
+                        let text = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                        let w = self.fonts.measure(&text, &FontSpec::from_style(style));
+                        if row {
+                            total += w;
+                        } else {
+                            widest = widest.max(w);
+                        }
+                        count += 1;
+                    }
                     continue;
                 }
                 let cs = self.style_of(child);

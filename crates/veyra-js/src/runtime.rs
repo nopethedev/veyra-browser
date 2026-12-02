@@ -224,10 +224,15 @@ impl Interp {
             loop_label: None,
             started: std::time::Instant::now(),
             turn_started: std::time::Instant::now(),
+            // A browser does not stop a script that takes longer than a few
+            // seconds: React's scheduler can run for tens of seconds in this
+            // interpreter on a bundle like GitHub's, and killing it at 5s left
+            // the page server-rendered with its fade-in never cleared. The cap
+            // only exists so a runaway loop cannot wedge the process.
             turn_limit_ms: std::env::var("VEYRA_JS_TIME_LIMIT_MS")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(5000),
+                .unwrap_or(30_000),
             regex_cache: HashMap::new(),
             stack: Vec::new(),
             new_targets: Vec::new(),
