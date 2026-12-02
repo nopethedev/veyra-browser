@@ -100,7 +100,7 @@ pub struct DomState {
     /// Network cookie jar, so `document.cookie` exposes the cookies the server
     /// set and cookies a page writes travel with its requests (a session id, a
     /// visitor id) instead of living only inside the page.
-    pub client: Option<Rc<veyra_net::Client>>,
+    pub client: Option<std::sync::Arc<veyra_net::Client>>,
     /// Set when script assigns a new image `src`; the page fetches it at the
     /// next pump.
     pub images_dirty: bool,

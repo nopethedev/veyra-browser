@@ -1,12 +1,16 @@
 //! Tabs, session history, bookmarks and the persistent browser profile.
 
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
+
+/// How long one load step in the window may spend before the shell paints.
+const FRAME_BUDGET: Duration = Duration::from_millis(300);
 
 use veyra_common::{Point, Size, Url};
 use veyra_net::Client;
 
-use crate::page::{LoadOptions, Page};
+use crate::page::{fetch_document, LoadOptions, LoadStep, LoadedDocument, Page};
 
 pub struct Tab {
     pub page: Page,
@@ -14,6 +18,9 @@ pub struct Tab {
     pub index: usize,
     pub scroll_positions: Vec<Point>,
     pub pinned: bool,
+    /// Target of a navigation that has not finished loading yet, so the
+    /// address bar shows where the tab is going, not where it still is.
+    pub pending_url: Option<Url>,
 }
 
 impl Tab {
@@ -22,7 +29,10 @@ impl Tab {
     }
 
     pub fn url(&self) -> String {
-        self.page.url.to_string()
+        match &self.pending_url {
+            Some(url) => url.to_string(),
+            None => self.page.url.to_string(),
+        }
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -45,20 +55,43 @@ pub struct HistoryEntry {
     pub visits: u64,
 }
 
+/// A navigation in flight. The document request runs on a worker thread so a
+/// slow origin never blocks the window, and the page is then assembled a step
+/// per frame by `poll`.
+struct PendingNavigation {
+    url: Url,
+    tab: usize,
+    rx: mpsc::Receiver<LoadedDocument>,
+    kind: NavKind,
+    index: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NavKind {
+    Navigate,
+    Back,
+    Forward,
+    Reload,
+}
+
 pub struct Browser {
     pub tabs: Vec<Tab>,
     pub active: usize,
     pub bookmarks: Vec<Bookmark>,
     pub history: Vec<HistoryEntry>,
     pub viewport: Size,
-    pub client: Rc<Client>,
+    pub client: Arc<Client>,
     pub profile: Option<PathBuf>,
     pub downloads: Vec<String>,
+    /// Waiting for bytes, and then for the page to finish building.
+    pending: Option<PendingNavigation>,
+    building: Option<Page>,
+    build_nav: Option<(usize, Option<usize>, NavKind)>,
 }
 
 impl Browser {
     pub fn new(viewport: Size) -> Browser {
-        let client = Rc::new(Client::new().unwrap_or_else(|_| Client::default()));
+        let client = Arc::new(Client::new().unwrap_or_else(|_| Client::default()));
         let mut browser = Browser {
             tabs: Vec::new(),
             active: 0,
@@ -68,6 +101,9 @@ impl Browser {
             client,
             profile: default_profile(),
             downloads: Vec::new(),
+            pending: None,
+            building: None,
+            build_nav: None,
         };
         browser.load_profile();
         browser.new_tab("veyra://newtab");
@@ -109,6 +145,7 @@ impl Browser {
             index: 0,
             scroll_positions: vec![Point::ZERO],
             pinned: false,
+            pending_url: None,
         };
         if let Some(existing) = self.tabs.get_mut(self.active) {
             if existing.url() == "veyra://newtab" && existing.history.len() == 1 {
@@ -130,6 +167,7 @@ impl Browser {
             index: 0,
             scroll_positions: vec![Point::ZERO],
             pinned: false,
+            pending_url: None,
         };
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
@@ -138,6 +176,25 @@ impl Browser {
     pub fn close_tab(&mut self, index: usize) {
         if index >= self.tabs.len() {
             return;
+        }
+        // Drop work aimed at the tab being closed, and keep the rest pointing
+        // at the tab it belongs to once indices shift.
+        if self.pending.as_ref().map(|p| p.tab == index).unwrap_or(false) {
+            self.pending = None;
+        }
+        if self.build_nav.as_ref().map(|(tab, _, _)| *tab == index).unwrap_or(false) {
+            self.building = None;
+            self.build_nav = None;
+        }
+        if let Some(pending) = self.pending.as_mut() {
+            if pending.tab > index {
+                pending.tab -= 1;
+            }
+        }
+        if let Some((tab, _, _)) = self.build_nav.as_mut() {
+            if *tab > index {
+                *tab -= 1;
+            }
         }
         self.tabs.remove(index);
         if self.tabs.is_empty() {
@@ -158,57 +215,149 @@ impl Browser {
     }
 
     pub fn navigate(&mut self, url: &str) {
-        let page = Page::load_with_client(self.client.clone(), url, self.options());
-        self.record_visit(&page);
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.history.truncate(tab.index + 1);
-            tab.history.push(page.url.clone());
-            tab.index = tab.history.len() - 1;
-            tab.scroll_positions.push(Point::ZERO);
-            tab.page = page;
-        } else {
-            self.new_tab(url);
+        self.begin_navigation(url, NavKind::Navigate, None);
+    }
+
+    /// Starts a navigation without waiting for it. The document is fetched on
+    /// a worker thread; `poll` turns it into a page over the following frames,
+    /// so the window keeps painting and accepting input meanwhile.
+    fn begin_navigation(&mut self, url: &str, kind: NavKind, index: Option<usize>) {
+        let target = Url::parse(url).unwrap_or_else(|| Url::parse("about:blank").unwrap());
+        // New-tab pages are generated in memory: loading them inline keeps tab
+        // creation instant and needs no thread.
+        if target.scheme == "veyra" || target.scheme == "about" {
+            let page = Page::load_with_client(self.client.clone(), &target.to_string(), self.options());
+            self.install(self.active, index, kind, page);
+            return;
+        }
+        let tab = self.active;
+        let client = self.client.clone();
+        let (tx, rx) = mpsc::channel();
+        let request = target.to_string();
+        std::thread::spawn(move || {
+            let loaded = fetch_document(&client, &request);
+            let _ = tx.send(loaded);
+        });
+        if let Some(t) = self.tabs.get_mut(tab) {
+            t.pending_url = Some(target.clone());
+        }
+        self.pending = Some(PendingNavigation { url: target, tab, rx, kind, index });
+    }
+
+    /// Advances an in-flight navigation: collects the fetched document, then
+    /// builds the page one bounded step per call. Returns true on the frame the
+    /// new page is installed in the tab.
+    pub fn poll(&mut self) -> bool {
+        if let Some(pending) = self.pending.take() {
+            match pending.rx.try_recv() {
+                Ok(loaded) => {
+                    let options = self.options();
+                    let client = self.client.clone();
+                    let mut page = Page::start_load(client, loaded, options);
+                    page.set_frame_budget(Some(FRAME_BUDGET));
+                    self.building = Some(page);
+                    self.build_nav = Some((pending.tab, pending.index, pending.kind));
+                }
+                Err(mpsc::TryRecvError::Empty) => self.pending = Some(pending),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // The worker died without answering: drop the navigation and
+                    // clear the address we were showing.
+                    if let Some(tab) = self.tabs.get_mut(pending.tab) {
+                        tab.pending_url = None;
+                    }
+                }
+            }
+        }
+        if let Some(page) = self.building.as_mut() {
+            if page.poll_load() == LoadStep::Done {
+                let page = self.building.take().expect("building page vanished");
+                let (tab, index, kind) = self.build_nav.take().unwrap_or((self.active, None, NavKind::Navigate));
+                self.install(tab, index, kind, page);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// True while a navigation is waiting on the network or still building.
+    pub fn is_loading(&self) -> bool {
+        self.pending.is_some() || self.building.is_some()
+    }
+
+    pub fn loading_url(&self) -> Option<String> {
+        if let Some(pending) = &self.pending {
+            return Some(pending.url.to_string());
+        }
+        self.building.as_ref().map(|page| page.url.to_string())
+    }
+
+    fn install(&mut self, tab_index: usize, index: Option<usize>, kind: NavKind, mut page: Page) {
+        page.set_frame_budget(Some(FRAME_BUDGET));
+        if kind == NavKind::Navigate {
+            self.record_visit(&page);
+        }
+        if tab_index >= self.tabs.len() {
+            self.tabs.push(Tab {
+                history: vec![page.url.clone()],
+                page,
+                index: 0,
+                scroll_positions: vec![Point::ZERO],
+                pinned: false,
+                pending_url: None,
+            });
+            self.active = self.tabs.len() - 1;
+            self.save_profile();
+            return;
+        }
+        let url = page.url.clone();
+        let tab = &mut self.tabs[tab_index];
+        tab.pending_url = None;
+        tab.page = page;
+        match kind {
+            NavKind::Navigate => {
+                tab.history.truncate(tab.index + 1);
+                tab.history.push(url);
+                tab.index = tab.history.len() - 1;
+                tab.scroll_positions.push(Point::ZERO);
+            }
+            NavKind::Back | NavKind::Forward => {
+                if let Some(index) = index {
+                    tab.index = index;
+                }
+            }
+            NavKind::Reload => {}
         }
         self.save_profile();
     }
 
     pub fn back(&mut self) {
-        let url = {
+        let (url, index) = {
             let Some(tab) = self.tabs.get(self.active) else { return };
             if tab.index == 0 {
                 return;
             }
-            tab.history[tab.index - 1].to_string()
+            (tab.history[tab.index - 1].to_string(), tab.index - 1)
         };
-        let page = Page::load_with_client(self.client.clone(), &url, self.options());
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.index -= 1;
-            tab.page = page;
-        }
+        self.begin_navigation(&url, NavKind::Back, Some(index));
     }
 
     pub fn forward(&mut self) {
-        let url = {
+        let (url, index) = {
             let Some(tab) = self.tabs.get(self.active) else { return };
             if tab.index + 1 >= tab.history.len() {
                 return;
             }
-            tab.history[tab.index + 1].to_string()
+            (tab.history[tab.index + 1].to_string(), tab.index + 1)
         };
-        let page = Page::load_with_client(self.client.clone(), &url, self.options());
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.index += 1;
-            tab.page = page;
-        }
+        self.begin_navigation(&url, NavKind::Forward, Some(index));
     }
 
     pub fn reload(&mut self) {
-        let url = self.active_tab().map(|t| t.page.url.to_string());
+        let url = self
+            .active_tab()
+            .map(|t| t.pending_url.clone().unwrap_or_else(|| t.page.url.clone()));
         if let Some(url) = url {
-            let page = Page::load_with_client(self.client.clone(), &url, self.options());
-            if let Some(tab) = self.tabs.get_mut(self.active) {
-                tab.page = page;
-            }
+            self.begin_navigation(&url.to_string(), NavKind::Reload, None);
         }
     }
 
@@ -216,6 +365,9 @@ impl Browser {
         self.viewport = viewport;
         for tab in &mut self.tabs {
             tab.page.resize(viewport);
+        }
+        if let Some(page) = self.building.as_mut() {
+            page.resize(viewport);
         }
     }
 

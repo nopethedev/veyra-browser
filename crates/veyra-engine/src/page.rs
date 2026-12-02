@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use veyra_common::util::escape_html;
@@ -47,8 +48,11 @@ fn resolve_against(base: &str, url: &str) -> String {
     }
 }
 
+static REBUILD_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static REBUILD_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 struct PageHost {
-    client: Rc<Client>,
+    client: Arc<Client>,
     logs: Rc<RefCell<Vec<String>>>,
     start: Instant,
     seed: u64,
@@ -163,7 +167,7 @@ pub struct Page {
     pub js: Interp,
     pub fonts: Rc<FontSystem>,
     pub layout: Option<LayoutTree>,
-    pub client: Rc<Client>,
+    pub client: Arc<Client>,
     pub errors: Vec<String>,
     pub console: Rc<RefCell<Vec<String>>>,
     pub scripts_run: usize,
@@ -209,74 +213,159 @@ pub struct Page {
     /// deferred to the single rebuild at the end instead of being recomputed
     /// after every timer and observer turn.
     loading: bool,
+    /// Work left in a load in progress. `poll_load` advances it one bounded
+    /// step at a time so a heavy page cannot stall the window.
+    load_jobs: Option<LoadJobs>,
+    /// Wall-clock budget for one pump. A windowed browser sets this so a page's
+    /// timer loop cannot hold a frame; batch callers leave it off and get the
+    /// exact same timing as before.
+    frame_budget: Option<Duration>,
+}
+
+/// One slice of a page load.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LoadStep {
+    Pending,
+    Done,
+}
+
+/// A fetched document: everything `start_load` needs, as plain owned data so
+/// the request can run on a worker thread while the window keeps painting.
+#[derive(Debug, Clone)]
+pub struct LoadedDocument {
+    pub response: Response,
+    pub url: Url,
+    pub status: u16,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadPhase {
+    Stylesheets,
+    Images,
+    Scripts,
+    Modules,
+    Finish,
+}
+
+struct ScriptJob {
+    node: veyra_dom::NodeId,
+    src: Option<Url>,
+    ty: String,
+    inline: String,
+}
+
+struct ModuleJob {
+    node: veyra_dom::NodeId,
+    src: Option<Url>,
+    inline: String,
+}
+
+/// Work left in a load, advanced by `Page::poll_load`.
+struct LoadJobs {
+    phase: LoadPhase,
+    links: std::vec::IntoIter<(Url, String)>,
+    scripts: std::vec::IntoIter<ScriptJob>,
+    modules: std::vec::IntoIter<ModuleJob>,
+    import_map_done: bool,
+    /// Time spent executing page script so far during this load.
+    script_ms: u128,
+}
+
+/// Fetches the document for a navigation. Local schemes are read directly and
+/// a failed request becomes the error page, so the window still says why.
+pub fn fetch_document(client: &Client, url: &str) -> LoadedDocument {
+    let started = Instant::now();
+    let target = Url::parse(url).unwrap_or_else(|| Url::parse("about:blank").unwrap());
+    let response = if target.scheme == "file" {
+        let path = file_path(&target);
+        match std::fs::read(&path) {
+            Ok(body) => Ok(Response {
+                url: target.clone(),
+                status: 200,
+                reason: "OK".into(),
+                headers: vec![("content-type".into(), guess_mime(&path, &body))],
+                body,
+                from_cache: false,
+                redirects: vec![],
+                elapsed_ms: 0,
+            }),
+            Err(e) => Err(veyra_net::NetError::Io(std::io::Error::new(e.kind(), e.to_string()))),
+        }
+    } else if target.scheme == "veyra" || target.scheme == "about" {
+        Ok(Response {
+            url: target.clone(),
+            status: 200,
+            reason: "OK".into(),
+            headers: vec![("content-type".into(), "text/html; charset=utf-8".into())],
+            body: newtab_html().into_bytes(),
+            from_cache: false,
+            redirects: vec![],
+            elapsed_ms: 0,
+        })
+    } else {
+        client.fetch(Request::get(target.to_string()).kind(ResourceType::Document))
+    };
+    match response {
+        Ok(r) => {
+            let url = r.url.clone();
+            let status = r.status;
+            LoadedDocument { response: r, url, status, error: None }
+        }
+        Err(err) => LoadedDocument {
+            response: Response {
+                url: target.clone(),
+                status: 0,
+                reason: "Network error".into(),
+                headers: vec![("content-type".to_string(), "text/html; charset=utf-8".to_string())],
+                body: error_page(&target, &err.to_string()).into_bytes(),
+                from_cache: false,
+                redirects: vec![],
+                elapsed_ms: started.elapsed().as_millis() as u64,
+            },
+            url: target,
+            status: 0,
+            error: Some(err.to_string()),
+        },
+    }
 }
 
 impl Page {
     pub fn load(url: &str, opts: LoadOptions) -> Page {
-        let client = Rc::new(Client::new().unwrap_or_else(|_| Client::default()));
-        Page::load_with_client(client, url, opts)
+        Self::load_with_client(
+            Arc::new(Client::new().unwrap_or_else(|_| Client::default())),
+            url,
+            opts,
+        )
     }
 
-    pub fn load_with_client(client: Rc<Client>, url: &str, opts: LoadOptions) -> Page {
+    /// Loads a page to completion on the calling thread: what the CLI and the
+    /// comparison harness want, and what an interactive shell replaces with
+    /// `start_load` + `poll_load` so it can keep painting.
+    pub fn load_with_client(client: Arc<Client>, url: &str, opts: LoadOptions) -> Page {
         let started = Instant::now();
-        let target = Url::parse(url).unwrap_or_else(|| Url::parse("about:blank").unwrap());
-        let response = if target.scheme == "file" {
-            let path = file_path(&target);
-            match std::fs::read(&path) {
-                Ok(body) => Ok(Response {
-                    url: target.clone(),
-                    status: 200,
-                    reason: "OK".into(),
-                    headers: vec![("content-type".into(), guess_mime(&path, &body))],
-                    body,
-                    from_cache: false,
-                    redirects: vec![],
-                    elapsed_ms: 0,
-                }),
-                Err(e) => Err(veyra_net::NetError::Io(std::io::Error::new(e.kind(), e.to_string()))),
-            }
-        } else if target.scheme == "veyra" || target.scheme == "about" {
-            Ok(Response {
-                url: target.clone(),
-                status: 200,
-                reason: "OK".into(),
-                headers: vec![("content-type".into(), "text/html; charset=utf-8".into())],
-                body: newtab_html().into_bytes(),
-                from_cache: false,
-                redirects: vec![],
-                elapsed_ms: 0,
-            })
-        } else {
-            client.fetch(Request::get(target.to_string()).kind(ResourceType::Document))
-        };
-        let mut load_error = None;
-        let (response, url, status) = match response {
-            Ok(r) => {
-                let u = r.url.clone();
-                let s = r.status;
-                (r, u, s)
-            }
-            Err(err) => {
-                load_error = Some(err.to_string());
-                let html = error_page(&target, &err.to_string());
-                let body = html.into_bytes();
-                let headers = vec![("content-type".to_string(), "text/html; charset=utf-8".to_string())];
-                (
-                    Response {
-                        url: target.clone(),
-                        status: 0,
-                        reason: "Network error".into(),
-                        headers,
-                        body,
-                        from_cache: false,
-                        redirects: vec![],
-                        elapsed_ms: started.elapsed().as_millis() as u64,
-                    },
-                    target.clone(),
-                    0u16,
-                )
-            }
-        };
+        let loaded = fetch_document(&client, url);
+        let mut page = Page::start_load(client, loaded, opts);
+        // Batch callers normally get the unbudgeted path so timing is
+        // reproducible; `VEYRA_LOAD_BUDGET_MS` opts into the windowed pacing for
+        // probing a page that would otherwise take minutes to settle.
+        if let Some(ms) = std::env::var("VEYRA_LOAD_BUDGET_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+        {
+            page.set_frame_budget(Some(Duration::from_millis(ms)));
+        }
+        while page.poll_load() == LoadStep::Pending {}
+        page.load_ms = started.elapsed().as_millis() as u64;
+        page
+    }
+
+    /// Builds a page from a document already in memory and queues the rest of
+    /// the load: stylesheets, images, scripts, modules and the first layout.
+    /// `poll_load` then runs one bounded slice at a time.
+    pub fn start_load(client: Arc<Client>, loaded: LoadedDocument, opts: LoadOptions) -> Page {
+        let started = Instant::now();
+        let LoadedDocument { response, url, status, error: load_error } = loaded;
         let html = String::from_utf8_lossy(&response.body).to_string();
         let (doc, _stats) = parse_document(&html, url.clone());
         let state = Rc::new(RefCell::new(DomState::new(doc, opts.viewport)));
@@ -331,27 +420,138 @@ impl Page {
             paint_scroll: Point::new(-1.0, -1.0),
             paint_viewport: Size::new(0.0, 0.0),
             loading: true,
+            load_jobs: None,
+            frame_budget: None,
         };
         if let Some(e) = load_error {
             page.errors.push(format!("navigation: {e}"));
         }
-        let trace = std::env::var_os("VEYRA_DEBUG_LOAD").is_some();
-        let trace_start = std::time::Instant::now();
-        if trace { eprintln!("LOAD stage=stylesheets ms={}", trace_start.elapsed().as_millis()); }
-        page.collect_stylesheets();
-        if trace { eprintln!("LOAD stage=images ms={}", trace_start.elapsed().as_millis()); }
-        page.load_images();
-        if opts.scripts {
-            if trace { eprintln!("LOAD stage=scripts ms={}", trace_start.elapsed().as_millis()); }
-            page.run_scripts();
-        }
-        if trace { eprintln!("LOAD stage=finish ms={}", trace_start.elapsed().as_millis()); }
-        page.finish_load();
-        page.loading = false;
-        if trace { eprintln!("LOAD stage=done ms={}", trace_start.elapsed().as_millis()); }
-        page.load_ms = started.elapsed().as_millis() as u64;
-        let _ = status;
+        page.load_jobs = Some(page.new_load_jobs());
         page
+    }
+
+    /// Advances an in-progress load by one bounded step. A shell calls this
+    /// once per frame, so the window paints, scrolls and accepts input between
+    /// steps instead of freezing until a heavy page has booted.
+    pub fn poll_load(&mut self) -> LoadStep {
+        let Some(mut jobs) = self.load_jobs.take() else {
+            return LoadStep::Done;
+        };
+        let step = self.run_load_step(&mut jobs);
+        if step == LoadStep::Pending {
+            self.load_jobs = Some(jobs);
+        }
+        step
+    }
+
+    fn run_load_step(&mut self, jobs: &mut LoadJobs) -> LoadStep {
+        if std::env::var_os("VEYRA_DEBUG_STEPS").is_none() {
+            return self.load_step_once(jobs);
+        }
+        let phase = jobs.phase;
+        let started = Instant::now();
+        let step = self.load_step_once(jobs);
+        let name = match phase {
+            LoadPhase::Stylesheets => "stylesheets",
+            LoadPhase::Images => "images",
+            LoadPhase::Scripts => "scripts",
+            LoadPhase::Modules => "modules",
+            LoadPhase::Finish => "finish",
+        };
+        eprintln!("STEP {name} ms={} step={step:?}", started.elapsed().as_millis());
+        step
+    }
+
+    /// In the window, a page that keeps the interpreter busy must not postpone
+    /// its first paint forever: once the load has spent its script allowance,
+    /// the rest of the queue is skipped and the document is laid out with what
+    /// ran. Batch callers have no allowance and execute everything.
+    fn script_budget_spent(&self, jobs: &LoadJobs) -> bool {
+        if self.frame_budget.is_none() {
+            return false;
+        }
+        let budget = std::env::var("VEYRA_LOAD_SCRIPT_BUDGET_MS")
+            .ok()
+            .and_then(|v| v.parse::<u128>().ok())
+            .unwrap_or(8000);
+        jobs.script_ms >= budget
+    }
+
+    fn load_step_once(&mut self, jobs: &mut LoadJobs) -> LoadStep {
+        match jobs.phase {
+            LoadPhase::Stylesheets => {
+                if let Some((url, media)) = jobs.links.next() {
+                    if media.is_empty()
+                        || crate::style_api::media_matches(&media, self.viewport, false)
+                    {
+                        self.fetch_css(url);
+                    }
+                    return LoadStep::Pending;
+                }
+                jobs.phase = LoadPhase::Images;
+                LoadStep::Pending
+            }
+            LoadPhase::Images => {
+                if self.load_images_step(image_step_budget_ms()) == 0 {
+                    jobs.phase = LoadPhase::Scripts;
+                }
+                LoadStep::Pending
+            }
+            LoadPhase::Scripts => {
+                if let Some(job) = jobs.scripts.next() {
+                    if self.scripts_enabled && !self.script_budget_spent(jobs) {
+                        let started = Instant::now();
+                        self.run_script_element(job);
+                        jobs.script_ms += started.elapsed().as_millis();
+                    }
+                    return LoadStep::Pending;
+                }
+                if !jobs.import_map_done {
+                    jobs.import_map_done = true;
+                    self.collect_import_map();
+                }
+                jobs.phase = LoadPhase::Modules;
+                LoadStep::Pending
+            }
+            LoadPhase::Modules => {
+                if let Some(job) = jobs.modules.next() {
+                    if self.scripts_enabled && !self.script_budget_spent(jobs) {
+                        let started = Instant::now();
+                        self.run_module_entry(job);
+                        jobs.script_ms += started.elapsed().as_millis();
+                    }
+                    return LoadStep::Pending;
+                }
+                jobs.phase = LoadPhase::Finish;
+                LoadStep::Pending
+            }
+            LoadPhase::Finish => {
+                let trace = std::env::var_os("VEYRA_DEBUG_LOAD").is_some();
+                let t = Instant::now();
+                self.finish_load();
+                self.loading = false;
+                self.load_ms = self.started.elapsed().as_millis() as u64;
+                if trace { eprintln!("LOAD stage=done ms={} total={}", t.elapsed().as_millis(), self.load_ms); }
+                LoadStep::Done
+            }
+        }
+    }
+
+    /// Queues the load stages for this document in the order a browser runs
+    /// them: stylesheets, images, classic scripts, module entries, then the
+    /// first layout. Everything is captured up front, exactly like the
+    /// synchronous loader used to do before it walked each list.
+    fn new_load_jobs(&mut self) -> LoadJobs {
+        let links = self.stylesheet_links();
+        self.css_link_count = links.len();
+        LoadJobs {
+            phase: LoadPhase::Stylesheets,
+            links: links.into_iter(),
+            scripts: self.script_jobs().into_iter(),
+            modules: self.module_jobs().into_iter(),
+            import_map_done: false,
+            script_ms: 0,
+        }
     }
 
     pub fn title(&self) -> String {
@@ -549,6 +749,12 @@ impl Page {
             )
         };
         if trace { eprintln!("REBUILD layout ms={}", t1.elapsed().as_millis()); }
+        if std::env::var_os("VEYRA_DEBUG_REBUILDS").is_some() {
+            let n = REBUILD_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let total = t0.elapsed().as_millis() as u64;
+            let sum = REBUILD_MS.fetch_add(total, std::sync::atomic::Ordering::Relaxed) + total;
+            eprintln!("REBUILD #{n} ms={total} cumulative_ms={sum}");
+        }
         {
             let mut s = self.state.borrow_mut();
             s.boxes = tree.boxes.clone();
@@ -764,6 +970,26 @@ impl Page {
     }
 
     pub fn pump(&mut self) {
+        self.pump_within(None);
+    }
+
+    /// Caps how long a single pump may spend. A windowed browser sets this so
+    /// timers, observers and late stylesheets share the frame instead of
+    /// taking it over; the CLI leaves it unset for reproducible timing.
+    pub fn set_frame_budget(&mut self, budget: Option<Duration>) {
+        self.frame_budget = budget;
+    }
+
+    /// Pumps timers, observers and late stylesheets, giving up after `budget`.
+    /// The shell pumps once per frame with a small budget, so a page whose
+    /// timer loop never settles cannot hold the window.
+    pub fn pump_for(&mut self, budget: Duration) {
+        self.pump_within(Some(budget));
+    }
+
+    fn pump_within(&mut self, budget: Option<Duration>) {
+        let deadline = budget.map(|b| Instant::now() + b);
+        let expired = |d: Option<Instant>| d.map(|d| Instant::now() >= d).unwrap_or(false);
         // Errors raised from promises, timers and observers used to vanish
         // here, which hid real bootstrap failures behind a silent page.
         if let Err(e) = self.js.run_microtasks() {
@@ -771,9 +997,12 @@ impl Page {
         }
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         for _ in 0..4 {
+            if expired(deadline) {
+                break;
+            }
             self.flush_pending_imports();
             let scripts_ran = self.run_pending_scripts();
-            let ran = match self.js.run_due_timers(now) {
+            let ran = match self.js.run_due_timers_within(now, deadline) {
                 Ok(n) => n,
                 Err(e) => {
                     self.errors.push(format!("uncaught timer: {e} [stack: {}]", e.stack.join("; ")));
@@ -868,8 +1097,9 @@ impl Page {
         any
     }
 
-    fn collect_stylesheets(&mut self) {
-        let links: Vec<(Url, String)> = {
+    /// Every `<link rel=stylesheet>` in document order, with its media query.
+    fn stylesheet_links(&self) -> Vec<(Url, String)> {
+        {
             let s = self.state.borrow();
             s.doc
                 .elements_in_document_order()
@@ -888,7 +1118,11 @@ impl Page {
                 // URL set is already de-duplicated by `css_seen`, so fetch
                 // every one instead of silently dropping the tail.
                 .collect()
-        };
+        }
+    }
+
+    fn collect_stylesheets(&mut self) {
+        let links = self.stylesheet_links();
         self.css_link_count = links.len();
         for (url, media) in links {
             if !media.is_empty() && !crate::style_api::media_matches(&media, self.viewport, false) {
@@ -899,6 +1133,20 @@ impl Page {
     }
 
     fn load_images(&mut self) {
+        let urls = self.image_urls();
+        self.fetch_images(urls, image_budget_ms());
+    }
+
+    /// Fetches uncached images for at most `budget_ms` and reports how many
+    /// were added, so the loader can move on once nothing more is reachable
+    /// (a missing file must not keep the load spinning).
+    fn load_images_step(&mut self, budget_ms: u128) -> usize {
+        let urls = self.image_urls();
+        self.fetch_images(urls, budget_ms)
+    }
+
+    /// Every image source the document references.
+    fn image_urls(&self) -> Vec<Url> {
         let urls: Vec<Url> = {
             let s = self.state.borrow();
             s.doc
@@ -924,7 +1172,7 @@ impl Page {
                 .take(250)
                 .collect()
         };
-        self.fetch_images(urls, image_budget_ms());
+        urls
     }
 
     /// Fetches what the layout tree paints but the cache lacks. Layout knows
@@ -1421,32 +1669,31 @@ impl Page {
         Ok(namespace)
     }
 
-    fn run_module_scripts(&mut self) {
-        let modules: Vec<(veyra_dom::NodeId, Option<Url>, String)> = {
-            let s = self.state.borrow();
-            s.doc
-                .elements_in_document_order()
-                .into_iter()
-                .filter(|n| s.doc.tag_name(*n) == "script")
-                .filter(|n| {
-                    s.doc
-                        .attr(*n, "type")
-                        .map(|t| t.trim().eq_ignore_ascii_case("module"))
-                        .unwrap_or(false)
-                })
-                .take(40)
-                .map(|n| {
-                    let src = s.doc.attr(n, "src").map(|v| s.base.resolve(v));
-                    (n, src, s.doc.text_content(n))
-                })
-                .collect()
-        };
-        if modules.is_empty() {
-            return;
-        }
-        self.collect_import_map();
+    /// Collects the `<script type="module">` entries a load will evaluate.
+    fn module_jobs(&self) -> Vec<ModuleJob> {
+        let s = self.state.borrow();
+        s.doc
+            .elements_in_document_order()
+            .into_iter()
+            .filter(|n| s.doc.tag_name(*n) == "script")
+            .filter(|n| {
+                s.doc
+                    .attr(*n, "type")
+                    .map(|t| t.trim().eq_ignore_ascii_case("module"))
+                    .unwrap_or(false)
+            })
+            .take(40)
+            .map(|n| {
+                let src = s.doc.attr(n, "src").map(|v| s.base.resolve(v));
+                ModuleJob { node: n, src, inline: s.doc.text_content(n) }
+            })
+            .collect()
+    }
+
+    /// Evaluates one module entry together with its import graph.
+    fn run_module_entry(&mut self, job: ModuleJob) {
+        let ModuleJob { node, src, inline } = job;
         let mut count = 0usize;
-        for (node, src, inline) in modules {
             let key = src
                 .as_ref()
                 .map(|u| u.to_string())
@@ -1466,8 +1713,6 @@ impl Page {
                 }
                 Err(e) => self.errors.push(format!("module error [{key}]: {e}")),
             }
-        }
-        let _ = self.pump();
     }
 
     /// Executes script elements inserted by page code after parsing. A script
@@ -1569,46 +1814,50 @@ impl Page {
         any
     }
 
-    fn run_scripts(&mut self) {
-        let scripts: Vec<(veyra_dom::NodeId, Option<Url>, String, String)> = {
-            let s = self.state.borrow();
-            s.doc
-                .elements_in_document_order()
-                .into_iter()
-                .filter(|n| s.doc.tag_name(*n) == "script")
-                .take(60)
-                .map(|n| {
-                    let ty = s.doc.attr(n, "type").unwrap_or("").to_ascii_lowercase();
-                    let src = s.doc.attr(n, "src").map(|v| s.base.resolve(v));
-                    (n, src, ty, s.doc.text_content(n))
-                })
-                .collect()
-        };
-        for (script_node, src, ty, inline) in scripts {
+    /// Collects the classic `<script>` elements a load will run, in document
+    /// order. Scripts injected by page code go through `run_pending_scripts`.
+    fn script_jobs(&self) -> Vec<ScriptJob> {
+        let s = self.state.borrow();
+        s.doc
+            .elements_in_document_order()
+            .into_iter()
+            .filter(|n| s.doc.tag_name(*n) == "script")
+            .take(60)
+            .map(|n| {
+                let ty = s.doc.attr(n, "type").unwrap_or("").to_ascii_lowercase();
+                let src = s.doc.attr(n, "src").map(|v| s.base.resolve(v));
+                ScriptJob { node: n, src, ty, inline: s.doc.text_content(n) }
+            })
+            .collect()
+    }
+
+    /// Fetches and evaluates one `<script>` element.
+    fn run_script_element(&mut self, job: ScriptJob) {
+        let ScriptJob { node: script_node, src, ty, inline } = job;
             if ty.contains("module") {
-                continue;
+                return;
             }
             if !ty.is_empty() && ty != "text/javascript" && ty != "application/javascript" && ty != "text/ecmascript" {
-                continue;
+                return;
             }
             let source = match &src {
                 Some(url) => match self.client.fetch(Request::get(url.to_string()).kind(ResourceType::Script)) {
                     Ok(resp) => {
                         if resp.body.len() > self.max_script_bytes {
                             self.errors.push(format!("script too large: {url}"));
-                            continue;
+                            return;
                         }
                         String::from_utf8_lossy(&resp.body).to_string()
                     }
                     Err(e) => {
                         self.errors.push(format!("script {url}: {e}"));
-                        continue;
+                        return;
                     }
                 },
                 None => inline,
             };
             if source.trim().is_empty() {
-                continue;
+                return;
             }
             if self.script_texts.len() < 80 {
                 self.script_texts.push(source.clone());
@@ -1691,8 +1940,6 @@ impl Page {
                     }
                 }
             }
-        }
-        self.run_module_scripts();
     }
 
     fn finish_load(&mut self) {
@@ -1707,7 +1954,10 @@ impl Page {
             self.errors.push(format!("DOMContentLoaded: {e}"));
         }
         if trace { eprintln!("FINISH dcl ms={} steps={}", stage.elapsed().as_millis(), self.js.steps); stage = std::time::Instant::now(); }
-        self.pump();
+        match self.frame_budget {
+            Some(budget) => self.pump_for(budget),
+            None => self.pump(),
+        }
         if trace { eprintln!("FINISH pump1 ms={} steps={}", stage.elapsed().as_millis(), self.js.steps); stage = std::time::Instant::now(); }
         {
             let mut s = self.state.borrow_mut();
@@ -1720,7 +1970,10 @@ impl Page {
         self.collect_stylesheets();
         self.harvest_css();
         if trace { eprintln!("FINISH css ms={} styles={}", stage.elapsed().as_millis(), self.state.borrow().net_css.len()); stage = std::time::Instant::now(); }
-        self.pump();
+        match self.frame_budget {
+            Some(budget) => self.pump_for(budget.min(Duration::from_millis(finish_pump_budget_ms()))),
+            None => self.pump(),
+        }
         if trace { eprintln!("FINISH pump2 ms={} steps={}", stage.elapsed().as_millis(), self.js.steps); stage = std::time::Instant::now(); }
         self.rebuild();
         if trace { eprintln!("FINISH rebuild ms={} steps={}", stage.elapsed().as_millis(), self.js.steps); }
@@ -1752,9 +2005,10 @@ impl Page {
     }
 
     pub fn run_timers_once(&mut self) {
-        let now = self.started.elapsed().as_secs_f64() * 1000.0;
-        let _ = self.js.run_due_timers(now);
-        self.pump();
+        // One frame's worth of timer work: a page with a busy timer loop gets
+        // the rest of its turns on later frames instead of stalling this one.
+        let budget = self.frame_budget.unwrap_or(Duration::from_millis(timer_frame_budget_ms()));
+        self.pump_for(budget);
     }
 
     /// Drives the event loop for a span of wall-clock time. Browsers keep
@@ -1988,6 +2242,31 @@ fn image_budget_ms() -> u128 {
         .ok()
         .and_then(|v| v.parse::<u128>().ok())
         .unwrap_or(1200)
+}
+
+/// How long one load-time pump may spend running timers and observers.
+fn finish_pump_budget_ms() -> u64 {
+    std::env::var("VEYRA_PUMP_BUDGET_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(300)
+}
+
+/// How long one animation frame may spend running page timers.
+fn timer_frame_budget_ms() -> u64 {
+    std::env::var("VEYRA_FRAME_BUDGET_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(60)
+}
+
+/// Budget for one image step of an interactive load. Frames stay short so the
+/// window keeps painting while a page with hundreds of images fills in.
+fn image_step_budget_ms() -> u128 {
+    std::env::var("VEYRA_IMAGE_STEP_MS")
+        .ok()
+        .and_then(|v| v.parse::<u128>().ok())
+        .unwrap_or(120)
 }
 
 /// Collects the `background-image` URL of every box in the tree. These are

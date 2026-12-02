@@ -43,6 +43,8 @@ struct Shell {
     mouse_down: bool,
     last_size: (usize, usize),
     last_tick: Instant,
+    /// Drives the indeterminate progress bar while a page loads.
+    spinner: f32,
 }
 
 pub fn run(home: Option<String>) -> Result<(), String> {
@@ -73,6 +75,7 @@ pub fn run(home: Option<String>) -> Result<(), String> {
         mouse_down: false,
         last_size: (0, 0),
         last_tick: Instant::now(),
+        spinner: 0.0,
     };
     shell.resize(1280, 820);
     while window.is_open() {
@@ -87,6 +90,15 @@ pub fn run(home: Option<String>) -> Result<(), String> {
         shell.handle_input(&mut window, w, h);
         if !window.is_open() {
             break;
+        }
+        // Advance a navigation in flight by one bounded slice. The window keeps
+        // painting and accepting input between slices instead of freezing until
+        // a heavy page has booted.
+        shell.browser.poll();
+        if shell.browser.is_loading() {
+            shell.spinner = (shell.spinner + 0.02).fract();
+        } else {
+            shell.spinner = 0.0;
         }
         if shell.editing {
             window.set_title("Veyra — type an address");
@@ -369,6 +381,15 @@ impl Shell {
         }
         if let Some((content_size, scroll)) = scroll_state {
             self.draw_scrollbar(&mut canvas, content_size, scroll, w, h);
+        }
+
+        if self.browser.is_loading() {
+            let full = w as f32;
+            let clip = Rect::new(0.0, 0.0, full, h as f32);
+            let bar_w = (full * 0.22).max(60.0);
+            let x = (full - bar_w) * self.spinner;
+            canvas.fill_rect(Rect::new(0.0, CHROME_H - 2.0, full, 2.0), BG3, clip);
+            canvas.fill_rect(Rect::new(x, CHROME_H - 2.0, bar_w, 2.0), ACCENT, clip);
         }
 
         if self.overlay != Overlay::None {

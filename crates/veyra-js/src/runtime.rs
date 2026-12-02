@@ -619,10 +619,27 @@ impl Interp {
     }
 
     pub fn run_due_timers(&mut self, now_ms: f64) -> Result<usize, JsError> {
+        self.run_due_timers_within(now_ms, None)
+    }
+
+    /// Runs due timers until none are left, the count cap is reached, or the
+    /// wall-clock deadline passes. Timers that miss their turn stay due and run
+    /// on a later frame, which is how a browser keeps a page with a busy timer
+    /// loop painting instead of stalling one call for minutes.
+    pub fn run_due_timers_within(
+        &mut self,
+        now_ms: f64,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<usize, JsError> {
         self.begin_turn();
         self.now = now_ms;
         let mut ran = 0;
         loop {
+            if let Some(deadline) = deadline {
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+            }
             let mut due: Vec<(usize, f64)> = self
                 .timers
                 .iter()

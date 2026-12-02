@@ -281,32 +281,34 @@ impl TextMeasure for FontSystem {
         let base = self.fonts.len();
         let primary_font = if primary < base { Some(&self.fonts[primary]) } else { None };
         let mut width = 0.0;
-        let mut prev: Option<char> = None;
+        let mut prev: Option<(char, bool)> = None;
         for ch in text.chars() {
-            let font = match primary_font {
-                Some(f) => f,
+            // Embedded faces are hinted system fonts: a browser lays their
+            // advances out on the pixel grid (DejaVu's `a` is 9.80px unhinted
+            // but 10px as Chromium measures it), and measuring them with the
+            // raw floats makes every line ~1% too wide. Downloaded web fonts
+            // carry no hinting, so Chromium keeps their advances fractional —
+            // rounding those instead inflates every heading by several percent
+            // and drags the whole document's layout with it.
+            let (font, hinted) = match primary_font {
+                Some(f) => (f, true),
                 None => {
                     let face = &web[primary - base];
                     if face.font.lookup_glyph_index(ch) != 0 {
-                        &face.font
+                        (&face.font, false)
                     } else {
-                        &self.fonts[self.base_index(spec)]
+                        (&self.fonts[self.base_index(spec)], true)
                     }
                 }
             };
             let m = font.metrics(ch, size);
-            if let Some(p) = prev {
-                // Kerning is hinted to whole pixels too: a browser renders
-                // `TT` as two 10px advances, not 9.73px ones.
-                width += kern(font, p, ch, size).round();
+            if let Some((p, prev_hinted)) = prev {
+                let k = kern(font, p, ch, size);
+                width += if hinted && prev_hinted { k.round() } else { k };
             }
-            // Browsers hint every glyph advance onto the pixel grid, so a run
-            // of text is the sum of whole-pixel advances (DejaVu's `a` is
-            // 9.80px unhinted but 10px as a browser measures it). Measuring
-            // with fractional advances made every line ~1% too wide and broke
-            // wrapping against the reference on every site.
-            width += m.advance_width.round() + spec.letter_spacing;
-            prev = Some(ch);
+            width += (if hinted { m.advance_width.round() } else { m.advance_width })
+                + spec.letter_spacing;
+            prev = Some((ch, hinted));
         }
         width
     }
@@ -365,6 +367,20 @@ mod tests {
         assert!(!g.bitmap.is_empty());
         let m = fonts.metrics(&spec(16.0));
         assert!(m.ascent > 10.0 && m.descent > 0.0);
+    }
+
+    #[test]
+    fn web_fonts_keep_fractional_advances() {
+        let fonts = FontSystem::new();
+        // The same bytes registered as a page font: hinting is a property of
+        // the face's origin, not of the glyphs, so the widths must differ.
+        assert!(fonts.add_web_font("Fixture Sans", 400, false, REGULAR));
+        let mut web = spec(14.0);
+        web.family = "Fixture Sans".into();
+        let embedded = fonts.measure("Handgloves", &spec(14.0));
+        let downloaded = fonts.measure("Handgloves", &web);
+        assert!(downloaded < embedded, "downloaded={downloaded} embedded={embedded}");
+        assert!(embedded - downloaded > 0.2, "rounding difference vanished");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-02T08:39:08.699Z",
+  "generatedAt": "2026-12-02T14:50:44.276Z",
   "viewport": "1280x800",
   "sites": [
     {
@@ -215,97 +215,7 @@
       "name": "google",
       "url": "https://www.google.com/",
       "scroll": 0,
-      "playwright": {
-        "url": "https://www.google.com/?zx=1796200372350",
-        "viewport": [
-          1280,
-          800
-        ],
-        "nodes": {
-          "body": {
-            "count": 1,
-            "tag": "body",
-            "rect": {
-              "x": 0,
-              "y": 0,
-              "width": 1280,
-              "height": 800
-            },
-            "styles": {
-              "display": "block",
-              "position": "static",
-              "color": "rgb(22, 23, 26)",
-              "backgroundColor": "rgb(255, 255, 255)",
-              "fontSize": "14px",
-              "zIndex": "auto",
-              "overflow": "visible"
-            }
-          },
-          "form": {
-            "count": 1,
-            "tag": "form",
-            "rect": {
-              "x": 20,
-              "y": 326,
-              "width": 1240,
-              "height": 140
-            },
-            "styles": {
-              "display": "block",
-              "position": "static",
-              "color": "rgb(22, 23, 26)",
-              "backgroundColor": "rgba(0, 0, 0, 0)",
-              "fontSize": "14px",
-              "zIndex": "auto",
-              "overflow": "visible"
-            }
-          },
-          "textarea": {
-            "count": 2,
-            "tag": "textarea",
-            "rect": {
-              "x": 344,
-              "y": 327,
-              "width": 448,
-              "height": 50
-            },
-            "styles": {
-              "display": "flex",
-              "position": "relative",
-              "color": "rgb(22, 23, 26)",
-              "backgroundColor": "rgba(0, 0, 0, 0)",
-              "fontSize": "16px",
-              "zIndex": "auto",
-              "overflow": "hidden auto"
-            }
-          },
-          "input[name=\"q\"]": {
-            "count": 0
-          },
-          "center": {
-            "count": 2,
-            "tag": "center",
-            "rect": {
-              "x": 0,
-              "y": 0,
-              "width": 0,
-              "height": 0
-            },
-            "styles": {
-              "display": "block",
-              "position": "static",
-              "color": "rgb(22, 23, 26)",
-              "backgroundColor": "rgba(0, 0, 0, 0)",
-              "fontSize": "14px",
-              "zIndex": "auto",
-              "overflow": "visible"
-            }
-          },
-          "div#search": {
-            "count": 0
-          }
-        }
-      },
+      "playwright": null,
       "veyra": {
         "url": "https://www.google.com/",
         "viewport": [
@@ -487,7 +397,7 @@
             "count": 0
           },
           "a": {
-            "count": 17,
+            "count": 20,
             "tag": "a",
             "rect": {
               "x": 21,
@@ -507,111 +417,16 @@
           }
         }
       },
-      "diffs": [
-        {
-          "selector": "textarea",
-          "kind": "rect.width",
-          "playwright": 448,
-          "veyra": 471,
-          "delta": 23
-        }
-      ],
-      "error": null,
+      "diffs": [],
+      "error": "playwright: Error: page.goto: Target page, context or browser has been closed; zoom: Error: browser.newPage: Target page, context or browser has been closed",
       "veyraErrors": [],
-      "veyraShot": 268355
+      "veyraShot": 65320
     },
     {
       "name": "bing",
       "url": "https://www.bing.com/",
       "scroll": 0,
-      "playwright": {
-        "url": "https://www.bing.com/",
-        "viewport": [
-          1280,
-          800
-        ],
-        "nodes": {
-          "body": {
-            "count": 1,
-            "tag": "body",
-            "rect": {
-              "x": 0,
-              "y": 0,
-              "width": 1280,
-              "height": 800
-            },
-            "styles": {
-              "display": "block",
-              "position": "static",
-              "color": "rgb(0, 0, 0)",
-              "backgroundColor": "rgba(34, 34, 34, 0.9)",
-              "fontSize": "16px",
-              "zIndex": "auto",
-              "overflow": "visible"
-            }
-          },
-          "header": {
-            "count": 1,
-            "tag": "header",
-            "rect": {
-              "x": 0,
-              "y": 10,
-              "width": 1280,
-              "height": 40
-            },
-            "styles": {
-              "display": "flex",
-              "position": "fixed",
-              "color": "rgb(0, 0, 0)",
-              "backgroundColor": "rgba(0, 0, 0, 0)",
-              "fontSize": "16px",
-              "zIndex": "6",
-              "overflow": "visible"
-            }
-          },
-          "main": {
-            "count": 0
-          },
-          "form": {
-            "count": 2,
-            "tag": "form",
-            "rect": {
-              "x": 152.5,
-              "y": 160,
-              "width": 975,
-              "height": 52
-            },
-            "styles": {
-              "display": "grid",
-              "position": "relative",
-              "color": "rgb(0, 0, 0)",
-              "backgroundColor": "rgb(255, 255, 255)",
-              "fontSize": "16px",
-              "zIndex": "auto",
-              "overflow": "visible"
-            }
-          },
-          "h1": {
-            "count": 1,
-            "tag": "h1",
-            "rect": {
-              "x": 24,
-              "y": 10,
-              "width": 24,
-              "height": 24
-            },
-            "styles": {
-              "display": "block",
-              "position": "static",
-              "color": "rgb(0, 0, 0)",
-              "backgroundColor": "rgba(0, 0, 0, 0)",
-              "fontSize": "16px",
-              "zIndex": "6",
-              "overflow": "visible"
-            }
-          }
-        }
-      },
+      "playwright": null,
       "veyra": {
         "url": "https://www.bing.com/",
         "viewport": [
@@ -861,23 +676,10 @@
           }
         }
       },
-      "diffs": [
-        {
-          "selector": "body",
-          "kind": "style.overflow",
-          "playwright": "visible",
-          "veyra": "hidden"
-        },
-        {
-          "selector": "form",
-          "kind": "count",
-          "playwright": 2,
-          "veyra": 1
-        }
-      ],
-      "error": null,
+      "diffs": [],
+      "error": "playwright: Error: browser.newPage: Target page, context or browser has been closed; zoom: Error: browser.newPage: Target page, context or browser has been closed",
       "veyraErrors": [],
-      "veyraShot": 42020
+      "veyraShot": 40406
     },
     {
       "name": "github",
@@ -1023,7 +825,7 @@
               "x": 0,
               "y": 0,
               "width": 1280,
-              "height": 9235.7412109375
+              "height": 9205.7412109375
             },
             "styles": {
               "display": "block",
@@ -1058,9 +860,9 @@
             "count": 2,
             "tag": "form",
             "rect": {
-              "x": 188.00003051757812,
+              "x": 188,
               "y": 389.57330322265625,
-              "width": 410.2798767089844,
+              "width": 408.575927734375,
               "height": 84
             },
             "styles": {
@@ -1111,7 +913,7 @@
               "x": 0,
               "y": 68,
               "width": 1280,
-              "height": 8087.900390625
+              "height": 8036.900390625
             },
             "styles": {
               "display": "block",
@@ -1147,9 +949,9 @@
             "tag": "footer",
             "rect": {
               "x": 0,
-              "y": 8155.900390625,
+              "y": 8104.900390625,
               "width": 1280,
-              "height": 1079.8408203125
+              "height": 1100.8408203125
             },
             "styles": {
               "display": "block",
@@ -1168,7 +970,7 @@
               "x": 0,
               "y": 68,
               "width": 1280,
-              "height": 8087.900390625
+              "height": 8036.900390625
             },
             "styles": {
               "display": "block",
@@ -1295,15 +1097,15 @@
           "selector": "body",
           "kind": "rect.height",
           "playwright": 8502.296875,
-          "veyra": 9235.7412109375,
-          "delta": 733.44
+          "veyra": 9205.7412109375,
+          "delta": 703.44
         },
         {
           "selector": "main",
           "kind": "rect.height",
           "playwright": 7403.078125,
-          "veyra": 8087.900390625,
-          "delta": 684.82
+          "veyra": 8036.900390625,
+          "delta": 633.82
         },
         {
           "selector": "h1",
@@ -1337,27 +1139,27 @@
           "selector": "footer",
           "kind": "rect.y",
           "playwright": 7471.078125,
-          "veyra": 8155.900390625,
-          "delta": 684.82
+          "veyra": 8104.900390625,
+          "delta": 633.82
         },
         {
           "selector": "footer",
           "kind": "rect.height",
           "playwright": 1031.21875,
-          "veyra": 1079.8408203125,
-          "delta": 48.62
+          "veyra": 1100.8408203125,
+          "delta": 69.62
         },
         {
           "selector": ".application-main",
           "kind": "rect.height",
           "playwright": 7403.078125,
-          "veyra": 8087.900390625,
-          "delta": 684.82
+          "veyra": 8036.900390625,
+          "delta": 633.82
         }
       ],
       "error": null,
       "veyraErrors": [],
-      "veyraShot": 39844
+      "veyraShot": 41099
     },
     {
       "name": "hackernews",
@@ -2264,7 +2066,7 @@
       ],
       "error": null,
       "veyraErrors": [],
-      "veyraShot": 611053
+      "veyraShot": 611104
     },
     {
       "name": "mdn",
