@@ -1397,7 +1397,10 @@ impl<'a> Engine<'a> {
         }
         assign_levels(&mut tokens, crate::bidi::base_level(parent_style.direction));
 
-        let line_height = parent_style.line_height.max(parent_style.font_size);
+        // The line box is exactly `line-height` tall, even when that is
+        // smaller than the font: clamping it up to the font size made a 56px
+        // run with `line-height: 20px` one 56px line instead of Chromium's 20.
+        let line_height = parent_style.line_height;
         let mut lines: Vec<Vec<PlacedToken>> = Vec::new();
         let mut current: Vec<PlacedToken> = Vec::new();
         let mut x = 0.0f32;
@@ -1537,7 +1540,13 @@ impl<'a> Engine<'a> {
             // text still leaves room for the text's descent.
             let strut_font = FontSpec::from_style(parent_style);
             let strut_m = self.fonts.metrics(&strut_font);
-            let strut_leading = (line_height - (strut_m.ascent + strut_m.descent)).max(0.0);
+            // Half-leading is allowed to be negative: the inline box is always
+            // exactly `line-height` tall, and a font whose ascent+descent is
+            // taller than that overflows the line instead of growing it. With
+            // the negative value clamped away, every line of a 56px/61.6px
+            // heading was 78.96px tall and GitHub's two-line h1 measured 158px
+            // instead of Chromium's 123px.
+            let strut_leading = line_height - (strut_m.ascent + strut_m.descent);
             let mut max_ascent = strut_m.ascent + strut_leading / 2.0;
             let mut max_descent = strut_m.descent + strut_leading / 2.0;
             for placed in line {
@@ -1547,8 +1556,8 @@ impl<'a> Engine<'a> {
                     TokenKind::Atomic { .. } => (placed.token.height, 0.0),
                     TokenKind::Text { .. } => {
                         let m = self.fonts.metrics(&placed.token.font);
-                        let lh = placed.token.line_height.max(placed.token.font.size);
-                        let leading = (lh - (m.ascent + m.descent)).max(0.0);
+                        let lh = placed.token.line_height;
+                        let leading = lh - (m.ascent + m.descent);
                         (m.ascent + leading / 2.0, m.descent + leading / 2.0)
                     }
                     _ => (0.0, 0.0),

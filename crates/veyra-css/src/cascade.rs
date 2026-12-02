@@ -516,6 +516,12 @@ impl StyleEngine {
                 doc.attr(node, "class").unwrap_or("")
             );
             for (d, spec, origin, order) in &matched {
+                if d.name == "opacity" {
+                    eprintln!(
+                        "  {:?} {}: {:?} important={} spec=({},{},{}) order={}",
+                        origin, d.name, d.value, d.important, spec.a, spec.b, spec.c, order
+                    );
+                }
                 if d.name == "font-size" || d.name == "line-height" || d.name == "font" {
                     eprintln!(
                         "  {:?} {}: {:?} important={} spec=({},{},{}) order={}",
@@ -602,8 +608,9 @@ impl StyleEngine {
         }
         if debug_here {
             eprintln!(
-                "STYLE-TRACE result font-size={} line-height={} (factor {:?} normal {})",
-                style.font_size, style.line_height, style.line_height_factor, style.line_height_normal
+                "STYLE-TRACE result font-size={} line-height={} (factor {:?} normal {}) opacity={}",
+                style.font_size, style.line_height, style.line_height_factor, style.line_height_normal,
+                style.opacity
             );
         }
 

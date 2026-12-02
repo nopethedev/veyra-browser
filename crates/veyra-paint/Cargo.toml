@@ -11,6 +11,7 @@ veyra-css.workspace = true
 veyra-dom.workspace = true
 veyra-layout.workspace = true
 fontdue = "0.9"
+rustybuzz = "0.20"
 png = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 wuff = "0.2.10"

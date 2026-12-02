@@ -31,6 +31,9 @@ pub struct WebFace {
     pub weight: u16,
     pub italic: bool,
     font: Font,
+    /// The decoded sfnt, kept for shaping: fontdue only knows the font's
+    /// default instance, while a page's text uses the axes its styles ask for.
+    data: Arc<Vec<u8>>,
 }
 
 pub struct FontSystem {
@@ -73,7 +76,7 @@ impl FontSystem {
         } else {
             data.to_vec()
         };
-        let Ok(font) = Font::from_bytes(sfnt, FontSettings::default()) else {
+        let Ok(font) = Font::from_bytes(sfnt.clone(), FontSettings::default()) else {
             return false;
         };
         let family = normalize_family(family);
@@ -81,12 +84,22 @@ impl FontSystem {
             return false;
         }
         {
+            let data = Arc::new(sfnt);
             let mut web = self.web.write().unwrap();
             match web.iter_mut().find(|f| {
                 f.family == family && f.weight == weight && f.italic == italic
             }) {
-                Some(existing) => existing.font = font,
-                None => web.push(WebFace { family: family.clone(), weight, italic, font }),
+                Some(existing) => {
+                    existing.font = font;
+                    existing.data = data;
+                }
+                None => web.push(WebFace {
+                    family: family.clone(),
+                    weight,
+                    italic,
+                    font,
+                    data,
+                }),
             }
         }
         self.resolved.lock().unwrap().clear();
@@ -249,6 +262,44 @@ impl FontSystem {
             None => (spec.size * 0.8, spec.size * 0.2),
         }
     }
+
+    /// Width of a run of characters that all resolve to `face`.
+    fn measure_run(
+        &self,
+        web: &[WebFace],
+        run: &str,
+        face: usize,
+        spec: &FontSpec,
+        size: f32,
+    ) -> f32 {
+        let base = self.fonts.len();
+        if face >= base {
+            let web_face = &web[face - base];
+            if let Some(w) = shape_width(&web_face.data, run, spec) {
+                return w;
+            }
+            return run
+                .chars()
+                .map(|c| web_face.font.metrics(c, size).advance_width + spec.letter_spacing)
+                .sum();
+        }
+        // Embedded faces are hinted system fonts: a browser lays their
+        // advances out on the pixel grid (DejaVu's `a` is 9.80px unhinted but
+        // 10px as Chromium measures it), and measuring them with the raw
+        // floats makes every line ~1% too wide. Downloadable fonts carry no
+        // hinting, so their rendering path above keeps the fractional values.
+        let font = &self.fonts[face];
+        let mut width = 0.0f32;
+        let mut prev: Option<char> = None;
+        for ch in run.chars() {
+            if let Some(p) = prev {
+                width += kern(font, p, ch, size).round();
+            }
+            width += font.metrics(ch, size).advance_width.round() + spec.letter_spacing;
+            prev = Some(ch);
+        }
+        width
+    }
 }
 
 /// Kerning adjustment for a pair in `font`, in pixels.
@@ -271,44 +322,61 @@ impl Default for FontSystem {
     }
 }
 
+/// Advance width of `text` in a downloaded face, as Chromium lays it out.
+///
+/// fontdue only measures a font's default instance and only knows the legacy
+/// `kern` table, while a page's styles pick a position in the variable font's
+/// design space (`font-weight: 440`, or the automatic `opsz` of a 56px
+/// heading) and the font kerns through GPOS. Shaping the run applies all
+/// three: the axes, the pair adjustments and any ligature. Returns `None` when
+/// the bytes do not shape, so the caller can fall back to fontdue.
+fn shape_width(data: &[u8], text: &str, spec: &FontSpec) -> Option<f32> {
+    use rustybuzz::ttf_parser::Tag;
+    let mut face = rustybuzz::Face::from_slice(data, 0)?;
+    let upem = face.units_per_em() as f32;
+    if upem <= 0.0 {
+        return None;
+    }
+    let size = spec.size.max(0.1);
+    // `font-optical-sizing: auto` maps opsz to the used size, and the weight
+    // axis follows font-weight; other axes keep their default.
+    face.set_variations(&[
+        rustybuzz::Variation { tag: Tag::from_bytes(b"wght"), value: spec.weight as f32 },
+        rustybuzz::Variation { tag: Tag::from_bytes(b"opsz"), value: size },
+    ]);
+    let mut buf = rustybuzz::UnicodeBuffer::new();
+    buf.push_str(text);
+    let glyphs = rustybuzz::shape(&face, &[], buf);
+    let mut width = 0.0f32;
+    for pos in glyphs.glyph_positions() {
+        width += pos.x_advance as f32;
+    }
+    Some(width / upem * size + spec.letter_spacing * text.chars().count() as f32)
+}
+
 impl TextMeasure for FontSystem {
     fn measure(&self, text: &str, spec: &FontSpec) -> f32 {
-        // Resolve the face once and only pay for per-character coverage when
-        // the page supplied its own font (a subset may lack some glyphs).
-        let primary = self.font_index(spec);
-        let size = spec.size.max(0.1);
         let web = self.web.read().unwrap();
-        let base = self.fonts.len();
-        let primary_font = if primary < base { Some(&self.fonts[primary]) } else { None };
-        let mut width = 0.0;
-        let mut prev: Option<(char, bool)> = None;
+        let size = spec.size.max(0.1);
+        // Split the text into runs by resolved face so each run can be shaped
+        // on its own; a page font usually covers the whole string, and the
+        // embedded faces keep their independently rounded advances.
+        let mut width = 0.0f32;
+        let mut run = String::new();
+        let mut run_face = usize::MAX;
         for ch in text.chars() {
-            // Embedded faces are hinted system fonts: a browser lays their
-            // advances out on the pixel grid (DejaVu's `a` is 9.80px unhinted
-            // but 10px as Chromium measures it), and measuring them with the
-            // raw floats makes every line ~1% too wide. Downloaded web fonts
-            // carry no hinting, so Chromium keeps their advances fractional —
-            // rounding those instead inflates every heading by several percent
-            // and drags the whole document's layout with it.
-            let (font, hinted) = match primary_font {
-                Some(f) => (f, true),
-                None => {
-                    let face = &web[primary - base];
-                    if face.font.lookup_glyph_index(ch) != 0 {
-                        (&face.font, false)
-                    } else {
-                        (&self.fonts[self.base_index(spec)], true)
-                    }
+            let face = self.face_for(&web, spec, ch);
+            if face != run_face {
+                if !run.is_empty() {
+                    width += self.measure_run(&web, &run, run_face, spec, size);
+                    run.clear();
                 }
-            };
-            let m = font.metrics(ch, size);
-            if let Some((p, prev_hinted)) = prev {
-                let k = kern(font, p, ch, size);
-                width += if hinted && prev_hinted { k.round() } else { k };
+                run_face = face;
             }
-            width += (if hinted { m.advance_width.round() } else { m.advance_width })
-                + spec.letter_spacing;
-            prev = Some((ch, hinted));
+            run.push(ch);
+        }
+        if !run.is_empty() {
+            width += self.measure_run(&web, &run, run_face, spec, size);
         }
         width
     }
