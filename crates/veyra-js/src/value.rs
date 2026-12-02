@@ -295,6 +295,10 @@ impl Func {
 pub struct UserFunction {
     pub node: Rc<FnNode>,
     pub source: Option<String>,
+    /// `name@line[source]`, formatted once when the closure is created. Every
+    /// call pushes this frame, so formatting it per call cost three heap
+    /// allocations in the interpreter's hottest path.
+    pub frame: Rc<str>,
     pub closure: EnvRef,
     pub home: Option<ObjRef>,
     pub parent_ctor: Option<Value>,

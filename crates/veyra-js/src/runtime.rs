@@ -95,7 +95,12 @@ pub struct Interp {
     turn_started: std::time::Instant,
     turn_limit_ms: u64,
     pub regex_cache: HashMap<String, regress::Regex>,
-    pub stack: Vec<String>,
+    pub stack: Vec<Rc<str>>,
+    /// `VEYRA_DEBUG_THROWS`, read once. Property access consulted the
+    /// environment on every single access, and the process-wide lock behind
+    /// `env::var_os` made the interpreter's hottest path several times slower
+    /// than the work it was guarding.
+    debug_throws: bool,
     /// `new.target` for each active non-arrow function frame. Arrow frames
     /// inherit the value from their enclosing function.
     new_targets: Vec<Option<Value>>,
@@ -211,6 +216,7 @@ impl Interp {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(50_000_000),
             step_log: std::env::var("VEYRA_STEP_LOG").is_ok(),
+            debug_throws: std::env::var_os("VEYRA_DEBUG_THROWS").is_some(),
             loop_label: None,
             started: std::time::Instant::now(),
             turn_started: std::time::Instant::now(),
@@ -267,7 +273,7 @@ impl Interp {
             {
                 LAST_SAMPLE.store(ms, std::sync::atomic::Ordering::Relaxed);
                 let frames: Vec<&str> =
-                    self.stack.iter().rev().take(6).map(|s| s.as_str()).collect();
+                    self.stack.iter().rev().take(6).map(|s| &**s).collect();
                 eprintln!(
                     "[sample] turn={ms}ms steps={} depth={} offset={} frames={frames:?}",
                     self.steps,
@@ -705,9 +711,18 @@ impl Interp {
         is_arrow: bool,
         home: Option<ObjRef>,
     ) -> Value {
+        let source = self.current_source.clone();
+        // The debug frame is constant for a closure, so build it once here
+        // instead of formatting it on every call.
+        let name = node.name.clone().unwrap_or_else(|| "anonymous".to_string());
+        let frame: Rc<str> = match &source {
+            Some(src) => format!("{name}@{}[{src}]", node.line).into(),
+            None => format!("{name}@{}", node.line).into(),
+        };
         let uf = Rc::new(UserFunction {
             node,
-            source: self.current_source.clone(),
+            source,
+            frame,
             closure,
             home,
             parent_ctor: None,
@@ -747,7 +762,7 @@ impl Interp {
         }
         if self.depth > 500 {
             if self.depth == 501 && std::env::var("VEYRA_DEBUG_DEPTH").is_ok() {
-                let tail: Vec<&str> = self.stack.iter().rev().take(14).map(|s| s.as_str()).collect();
+                let tail: Vec<&str> = self.stack.iter().rev().take(14).map(|s| &**s).collect();
                 eprintln!("[veyra] depth limit stack={:?} tail={:?}", self.stack.len(), tail);
             }
             return Err(JsError::range_error("maximum call stack size exceeded"));
@@ -758,7 +773,7 @@ impl Interp {
                 return Err(JsError::type_error(format!(
                     "class constructor {name} cannot be invoked without 'new' (decl line {} call {:?})",
                     u.node.line,
-                    self.stack.last().cloned().unwrap_or_default()
+                    self.stack.last().map(|s| s.to_string()).unwrap_or_default()
                 )));
             }
         }
@@ -770,13 +785,8 @@ impl Interp {
                 result
             }
             Func::User(u) => {
-                let name = u.node.name.clone().unwrap_or_else(|| "anonymous".into());
                 self.depth += 1;
-                let where_ = match &u.source {
-                    Some(src) => format!("{name}@{}[{src}]", u.node.line),
-                    None => format!("{name}@{}", u.node.line),
-                };
-                self.stack.push(where_.clone());
+                self.stack.push(u.frame.clone());
                 let new_target = if u.node.is_arrow {
                     self.new_targets.last().cloned().flatten()
                 } else {
@@ -788,6 +798,7 @@ impl Interp {
                 self.stack.pop();
                 self.depth -= 1;
                 if let Err(e) = &mut result {
+                    let frame_name = u.node.name.clone().unwrap_or_else(|| "anonymous".to_string());
                     if e.stack.is_empty() {
                         // Debug hook: report where an error was first raised. A
                         // page that swallows an exception (React's error
@@ -797,7 +808,7 @@ impl Interp {
                             if self.throw_traces < limit {
                                 self.throw_traces += 1;
                                 eprintln!(
-                                    "[throw] #{} {}: {} at {name}:{}[{}] member_offset={} source={} frames={:?}",
+                                    "[throw] #{} {}: {} at {frame_name}:{}[{}] member_offset={} source={} frames={:?}",
                                     self.throw_traces,
                                     e.kind,
                                     e.message,
@@ -811,7 +822,7 @@ impl Interp {
                         }
                     }
                     if e.stack.len() < 32 {
-                        e.stack.push(format!("at {name}:{}[{}]", u.node.line, u.source.clone().unwrap_or_default()));
+                        e.stack.push(format!("at {frame_name}:{}[{}]", u.node.line, u.source.clone().unwrap_or_default()));
                     }
                 }
                 result
@@ -946,10 +957,13 @@ impl Interp {
         env: EnvRef,
         start: usize,
     ) -> Result<Value, JsError> {
-        let FnBody::Block(body) = &f.node.body else {
+        // Clone the `Rc<FnNode>`, never the body: `f` is borrowed from the
+        // caller's stack while `exec_stmt` needs `&mut self`, and cloning the
+        // AST per resume was a deep copy of the whole function.
+        let node = f.node.clone();
+        let FnBody::Block(body) = &node.body else {
             return Ok(Value::Undefined);
         };
-        let body = body.clone();
         let mut returned = None;
         for (i, stmt) in body.iter().enumerate() {
             if i < start {
@@ -1067,9 +1081,9 @@ impl Interp {
             }
         }
 
-        if let FnBody::Block(body) = &f.node.body {
-            let body = body.clone();
-            self.hoist(&body, &env);
+        let node = f.node.clone();
+        if let FnBody::Block(body) = &node.body {
+            self.hoist(body, &env);
         }
         Ok(env)
     }
@@ -1082,9 +1096,12 @@ impl Interp {
         self_value: Value,
     ) -> Result<Value, JsError> {
         let env = self.bind_env(f, this_arg, args, self_value)?;
+        // Hold the node behind its `Rc` so the body can be borrowed while
+        // `exec_stmt` takes `&mut self`; cloning the statement list here copied
+        // the function's whole AST on every single call.
+        let node = f.node.clone();
         let mut returned: Option<Value> = None;
-        if let FnBody::Block(body) = &f.node.body {
-            let body = body.clone();
+        if let FnBody::Block(body) = &node.body {
             for (i, stmt) in body.iter().enumerate() {
                 match self.exec_stmt(stmt, &env) {
                     Ok(Completion::Normal) => {}
@@ -1103,7 +1120,7 @@ impl Interp {
                     }
                 }
             }
-        } else if let FnBody::Expr(e) = &f.node.body {
+        } else if let FnBody::Expr(e) = &node.body {
             returned = Some(self.eval_expr(e, &env)?);
         }
         let value = match returned {
@@ -2057,7 +2074,7 @@ impl Interp {
     /// Records a script's text so debug trace output can quote the failing
     /// line. Does nothing unless `VEYRA_DEBUG_THROWS` is set.
     pub fn note_source(&mut self, name: &str, text: &str) {
-        if std::env::var_os("VEYRA_DEBUG_THROWS").is_some() {
+        if self.debug_throws {
             self.debug_sources.insert(name.to_string(), text.to_string());
         }
     }
@@ -2085,7 +2102,7 @@ impl Interp {
     /// member offset, which locates a failing call when the stack's own source
     /// name is wrong or missing.
     fn debug_locate(&self, key: &str) {
-        if std::env::var_os("VEYRA_DEBUG_THROWS").is_none() {
+        if !self.debug_throws {
             return;
         }
         let o = self.member_offset as usize;
@@ -2098,7 +2115,7 @@ impl Interp {
     }
 
     pub fn get_member(&mut self, base: Value, key: &str) -> Result<Value, JsError> {
-        if std::env::var_os("VEYRA_DEBUG_THROWS").is_some() {
+        if self.debug_throws {
             if self.member_log.len() >= 8 {
                 self.member_log.pop_front();
             }
@@ -2106,7 +2123,7 @@ impl Interp {
         }
         match &base {
             Value::Undefined | Value::Null => {
-                if std::env::var_os("VEYRA_DEBUG_THROWS").is_some() {
+                if self.debug_throws {
                     let recent: Vec<String> = self
                         .member_log
                         .iter()
@@ -2802,9 +2819,16 @@ impl Interp {
         // module object, so GSAP's `SplitText.create` constructed `{}` instead
         // of a splitter.
         let class_env = Env::new_block(env.clone());
+        let class_source = self.current_source.clone();
+        let class_name = ctor_node.name.clone().unwrap_or_else(|| "class".to_string());
+        let class_frame: Rc<str> = match &class_source {
+            Some(src) => format!("{class_name}@{}[{src}]", ctor_node.line).into(),
+            None => format!("{class_name}@{}", ctor_node.line).into(),
+        };
         let uf = Rc::new(UserFunction {
             node: ctor_node,
-            source: self.current_source.clone(),
+            source: class_source,
+            frame: class_frame,
             closure: class_env.clone(),
             home: Some(proto.clone()),
             parent_ctor: parent.clone(),
@@ -3008,7 +3032,7 @@ impl Interp {
     }
 
     fn trace_steps(&self) {
-        let frames: Vec<&str> = self.stack.iter().rev().take(8).map(|s| s.as_str()).collect();
+        let frames: Vec<&str> = self.stack.iter().rev().take(8).map(|s| &**s).collect();
         eprintln!(
             "steps={} elapsed={:.1}s stack={:?}",
             self.steps,
