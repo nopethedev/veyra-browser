@@ -838,6 +838,9 @@ fn container_size() -> (f32, f32) {
 /// Sets the em-relative advance of "0" and the x-height ratio. Returns whether
 /// either value changed, so the caller can restyle when lengths depend on them.
 pub fn set_font_ratios(ch: f32, ex: f32) -> bool {
+    // A face may have loaded even when the document-wide ratio did not move;
+    // measured per-font ratios have to be taken again.
+    clear_font_ratio_cache();
     let old_ch = CH_RATIO.with(|c| c.get());
     let old_ex = EX_RATIO.with(|c| c.get());
     if (old_ch - ch).abs() < 0.0005 && (old_ex - ex).abs() < 0.0005 {
@@ -848,11 +851,63 @@ pub fn set_font_ratios(ch: f32, ex: f32) -> bool {
     true
 }
 
+thread_local! {
+    /// Per-element `ch`/`ex` ratios (in `em`), measured from the font the element
+    /// actually uses. The document-wide numbers above are only a fallback: a
+    /// heading in Mona Sans at weight 800 has a different "0" advance than the
+    /// body font, and `inline-size: 16ch` must follow the heading's font.
+    static CH_EX: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
+    /// Measured ratios keyed by family, weight, italic and 0.1px size steps.
+    static RATIO_CACHE: std::cell::RefCell<std::collections::HashMap<(String, u16, bool, u32), Option<(f32, f32)>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static RATIO_SOURCE: std::cell::RefCell<Option<std::rc::Rc<dyn Fn(&str, u16, bool, f32) -> Option<(f32, f32)>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Installs the font measurement hook `ch`/`ex` use. The engine passes one that
+/// measures the page's own faces; without it the document-wide ratio applies.
+pub fn set_font_ratio_source(
+    f: Option<std::rc::Rc<dyn Fn(&str, u16, bool, f32) -> Option<(f32, f32)>>>,
+) {
+    RATIO_SOURCE.with(|c| *c.borrow_mut() = f);
+    clear_font_ratio_cache();
+}
+
+/// Forgets measured ratios, e.g. after a web font finished loading.
+pub fn clear_font_ratio_cache() {
+    RATIO_CACHE.with(|c| c.borrow_mut().clear());
+}
+
+/// Sets the `ch`/`ex` ratios for the declaration currently being applied.
+pub fn set_ch_ex_override(v: Option<(f32, f32)>) {
+    CH_EX.with(|c| c.set(v));
+}
+
+/// Ratios for a font stack, measured by the engine's hook when there is one.
+pub fn font_ratios_for(family: &str, weight: u16, italic: bool, size: f32) -> Option<(f32, f32)> {
+    let source = RATIO_SOURCE.with(|c| c.borrow().clone())?;
+    let key = (family.to_string(), weight, italic, (size * 10.0).round().max(1.0) as u32);
+    if let Some(hit) = RATIO_CACHE.with(|c| c.borrow().get(&key).copied()) {
+        return hit;
+    }
+    let value = source(family, weight, italic, size);
+    RATIO_CACHE.with(|c| {
+        c.borrow_mut().insert(key, value);
+    });
+    value
+}
+
 fn ch_ratio() -> f32 {
+    if let Some((ch, _)) = CH_EX.with(|c| c.get()) {
+        return ch;
+    }
     CH_RATIO.with(|c| c.get())
 }
 
 fn ex_ratio() -> f32 {
+    if let Some((_, ex)) = CH_EX.with(|c| c.get()) {
+        return ex;
+    }
     EX_RATIO.with(|c| c.get())
 }
 

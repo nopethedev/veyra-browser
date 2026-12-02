@@ -521,6 +521,15 @@ impl ComputedStyle {
         if v.is_empty() {
             return true;
         }
+        // `ch` and `ex` are advances in the element's own font, not the
+        // document's: a 16ch heading in a bold variable face is narrower than
+        // the same 16ch in the body font.
+        crate::values::set_ch_ex_override(crate::values::font_ratios_for(
+            &self.font_family,
+            self.font_weight,
+            self.font_style != FontStyle::Normal,
+            self.font_size,
+        ));
         if let Some(custom) = name.strip_prefix("--") {
             // Custom properties keep `light-dark()` unresolved: the scheme is
             // decided by the element that actually uses the value.

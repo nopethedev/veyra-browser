@@ -1581,35 +1581,7 @@ impl<'a> Engine<'a> {
                     // Treating those as bottom-aligned made every line that
                     // held one 9px too tall: GitHub's per-word `<span>`s in the
                     // hero h1 turned 61.6px lines into 70.8px ones.
-                    TokenKind::Atomic { node } => {
-                        let tag = self.doc.tag_name(*node);
-                        // An inline-block with no in-flow line box of its own
-                        // (an empty icon slot, for instance) has no baseline and
-                        // sits on its bottom edge.
-                        let has_content = self.doc.rendered_children(*node).iter().any(|c| {
-                            match self.doc.node(*c).map(|n| n.node_type.clone()) {
-                                Some(NodeType::Text(t)) => !t.trim().is_empty(),
-                                Some(NodeType::Element(_)) => true,
-                                _ => false,
-                            }
-                        });
-                        if !has_content
-                            || matches!(
-                                tag,
-                                "img" | "video" | "canvas" | "iframe" | "input" | "select" | "textarea" | "button"
-                            )
-                        {
-                            (placed.token.height, 0.0)
-                        } else {
-                            let m = self.fonts.metrics(&placed.token.font);
-                            let leading = placed.token.line_height - (m.ascent + m.descent);
-                            let inner = leading / 2.0 + m.ascent;
-                            let top = placed.token.style.padding.to_edges(max_w).top
-                                + placed.token.style.border_edges_width().top;
-                            let ascent = (top + inner).clamp(0.0, placed.token.height);
-                            (ascent, (placed.token.height - ascent).max(0.0))
-                        }
-                    }
+                    TokenKind::Atomic { .. } => self.atomic_baseline(&placed.token, max_w),
                     TokenKind::Text { .. } => {
                         let m = self.fonts.metrics(&placed.token.font);
                         let lh = placed.token.line_height;
@@ -1694,7 +1666,18 @@ impl<'a> Engine<'a> {
                     TokenKind::Atomic { node } => {
                         let node = *node;
                         let st = self.style_of(node);
-                        let ay = aligned_top(&placed.token, baseline, y, line_h);
+                        let ay = match &placed.token.kind {
+                            // `aligned_top` puts an atomic on its bottom edge;
+                            // an inline-block with content sits on the baseline
+                            // of its own last line box instead, the same ascent
+                            // the line-height pass used above.
+                            TokenKind::Atomic { .. }
+                                if placed.token.style.vertical_align == VerticalAlign::Baseline =>
+                            {
+                                baseline - self.atomic_baseline(&placed.token, max_w).0
+                            }
+                            _ => aligned_top(&placed.token, baseline, y, line_h),
+                        };
                         let start_texts = self.texts.len();
                         let start_images = self.images_out.len();
                         // `placed.w` is a border-box width (it came back from
@@ -3140,12 +3123,47 @@ impl<'a> Engine<'a> {
         // In a row container height comes from the wrapped lines; in a column
         // container the cross cursor tracks widths and must not become height.
         let mut height = if row {
-            cross_cursor - content.y
+            // A row accumulates a gap after every item, including the last.
+            (cross_cursor - content.y - trailing_gap).max(0.0)
         } else {
+            // A column's main size already counts only the gaps *between*
+            // items, so subtracting a trailing gap made every column flex
+            // container one gap too short (GitHub's footer navs lost 16px).
             used_main
         };
-        height = (height - trailing_gap).max(0.0);
         (children, height)
+    }
+
+    /// Ascent and descent of an atomic inline about the line's baseline. A
+    /// replaced box, a form control, or an inline-block with no line box of its
+    /// own sits on its bottom edge (CSS 2.1 10.8.1); an inline-block with
+    /// content is aligned on the baseline of its last line box.
+    fn atomic_baseline(&self, token: &InlineToken, max_w: f32) -> (f32, f32) {
+        let Some(node) = token.node else {
+            return (token.height, 0.0);
+        };
+        let tag = self.doc.tag_name(node);
+        let has_content = self.doc.rendered_children(node).iter().any(|c| {
+            match self.doc.node(*c).map(|n| n.node_type.clone()) {
+                Some(NodeType::Text(t)) => !t.trim().is_empty(),
+                Some(NodeType::Element(_)) => true,
+                _ => false,
+            }
+        });
+        if !has_content
+            || matches!(
+                tag,
+                "img" | "video" | "canvas" | "iframe" | "input" | "select" | "textarea" | "button"
+            )
+        {
+            return (token.height, 0.0);
+        }
+        let m = self.fonts.metrics(&token.font);
+        let leading = token.line_height - (m.ascent + m.descent);
+        let inner = leading / 2.0 + m.ascent;
+        let top = token.style.padding.to_edges(max_w).top + token.style.border_edges_width().top;
+        let ascent = (top + inner).clamp(0.0, token.height);
+        (ascent, (token.height - ascent).max(0.0))
     }
 
     /// Distance from a flex item's border-box top to its first line box's

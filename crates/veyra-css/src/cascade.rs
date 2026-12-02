@@ -646,6 +646,21 @@ impl StyleEngine {
                 style.font_size = size;
             }
         }
+        // `ch` and `ex` are advances in the element's *final* font, but
+        // declarations are applied in cascade order, so a rule that sets the
+        // font may come after the rule that sizes a box in `ch` (`.hero{inline-
+        // size:16ch}` then `.hero{font-family:Mona Sans}`). Reapply the length
+        // declarations that use those units now that the font is known.
+        if matched.iter().any(|(d, ..)| uses_font_units(&d.name, &d.value)) {
+            for (d, ..) in &matched {
+                if !uses_font_units(&d.name, &d.value) {
+                    continue;
+                }
+                let value = resolve_vars(&d.value, &style.custom_properties, 0);
+                let ctx = self.ctx(&style, doc);
+                apply_declaration(&mut style, parent, &d.name, &value, ctx);
+            }
+        }
         if debug_here {
             eprintln!(
                 "STYLE-TRACE result font-size={} line-height={} (factor {:?} normal {}) opacity={}",
@@ -695,6 +710,68 @@ impl Default for StyleEngine {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Length declarations whose `ch`/`ex` units depend on the element's own font.
+/// Reapplying only these is safe: every other property is already final and
+/// shorthands such as `background` are not idempotent.
+fn uses_font_units(name: &str, value: &str) -> bool {
+    let has_unit = value.contains("ch") || value.contains("ex");
+    if !has_unit {
+        return false;
+    }
+    matches!(
+        name,
+        "width"
+            | "height"
+            | "inline-size"
+            | "block-size"
+            | "min-width"
+            | "min-height"
+            | "max-width"
+            | "max-height"
+            | "min-inline-size"
+            | "min-block-size"
+            | "max-inline-size"
+            | "max-block-size"
+            | "margin"
+            | "margin-top"
+            | "margin-right"
+            | "margin-bottom"
+            | "margin-left"
+            | "margin-inline"
+            | "margin-block"
+            | "margin-inline-start"
+            | "margin-inline-end"
+            | "margin-block-start"
+            | "margin-block-end"
+            | "padding"
+            | "padding-top"
+            | "padding-right"
+            | "padding-bottom"
+            | "padding-left"
+            | "padding-inline"
+            | "padding-block"
+            | "padding-inline-start"
+            | "padding-inline-end"
+            | "padding-block-start"
+            | "padding-block-end"
+            | "gap"
+            | "row-gap"
+            | "column-gap"
+            | "top"
+            | "right"
+            | "bottom"
+            | "left"
+            | "inset"
+            | "inset-inline"
+            | "inset-block"
+            | "flex-basis"
+            | "border-radius"
+            | "text-indent"
+            | "letter-spacing"
+            | "word-spacing"
+    )
 }
 
 /// Size of a query container while the cascade runs, before layout has run.

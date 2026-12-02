@@ -371,6 +371,36 @@ impl Page {
         let state = Rc::new(RefCell::new(DomState::new(doc, opts.viewport)));
         state.borrow_mut().client = Some(client.clone());
         let fonts = Rc::new(FontSystem::new());
+        {
+            // `ch`/`ex` in a declaration are advances in the element's own font
+            // stack, so the cascade asks the font system for them.
+            let fonts = fonts.clone();
+            veyra_css::values::set_font_ratio_source(Some(Rc::new(
+                move |family: &str, weight: u16, italic: bool, size: f32| {
+                    if family.trim().is_empty() || !(size > 0.0) {
+                        return None;
+                    }
+                    let spec = veyra_layout::FontSpec {
+                        family: family.to_string(),
+                        size,
+                        weight,
+                        italic,
+                        letter_spacing: 0.0,
+                    };
+                    // Chromium grid-fits advances to whole pixels before using
+                    // them for `ch`/`ex` (Mona Sans' "0" is 33.096px at 56px in
+                    // weight 400 but `16ch` there is 512px, i.e. 32px each), so
+                    // truncate the raw advance the same way.
+                    let zero = veyra_layout::TextMeasure::measure(&*fonts, "0", &spec).trunc();
+                    let x = veyra_layout::TextMeasure::measure(&*fonts, "x", &spec).trunc();
+                    if zero > 0.0 && x > 0.0 {
+                        Some((zero / size, x / size))
+                    } else {
+                        None
+                    }
+                },
+            )));
+        }
         state.borrow_mut().fonts = Some(fonts.clone());
         if response.status >= 400 {
             state.borrow_mut().dirty = true;
