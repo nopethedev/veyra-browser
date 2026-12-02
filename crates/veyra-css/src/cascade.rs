@@ -13,7 +13,8 @@ use veyra_common::Size;
 use crate::parser::{
     media_matches, parse_declarations, parse_stylesheet, Declaration, Origin, Stylesheet,
 };
-use crate::style::{ComputedStyle, StyleCtx};
+use crate::style::{ComputedStyle, ContainerType, StyleCtx};
+use crate::values::BoxSizing;
 use crate::ua::UA_CSS;
 use crate::values::{Display, Length, MediaEnv};
 
@@ -250,7 +251,10 @@ impl StyleEngine {
         self.pseudo.clear();
         self.stats = self.collect_stats();
         self.fallback = ComputedStyle::initial();
+        // Without a query container, `cq` units resolve against the viewport.
+        let prev_cq = crate::values::set_container_size(self.media.viewport.w, self.media.viewport.h);
         let Some(html) = doc.document_element() else {
+            crate::values::set_container_size(prev_cq.0, prev_cq.1);
             self.stats.ms = started.elapsed().as_millis() as u64;
             return;
         };
@@ -264,8 +268,9 @@ impl StyleEngine {
         self.styles.insert(html, root_style.clone());
         self.stats.elements += 1;
         self.compute_pseudos(doc, html, &root_style);
-        self.style_children(doc, html, &root_style);
+        self.style_children(doc, html, &root_style, self.media.viewport.w);
         self.style_shadow_trees(doc);
+        crate::values::set_container_size(prev_cq.0, prev_cq.1);
         self.stats.ms = started.elapsed().as_millis() as u64;
         let _ = Display::Block;
         let _ = Length::Auto;
@@ -314,7 +319,8 @@ impl StyleEngine {
         let style = Rc::new(style);
         self.styles.insert(node, style.clone());
         self.compute_pseudos(doc, node, &style);
-        self.style_children(doc, node, &style);
+        let content_w = content_width_of(&style, self.media.viewport.w);
+        self.style_children(doc, node, &style, content_w);
     }
 
     fn build_rule_index(&self) -> RuleIndex {
@@ -331,11 +337,21 @@ impl StyleEngine {
         let hosts: Vec<(NodeId, NodeId)> = doc.shadow_roots.iter().map(|(h, r)| (*h, *r)).collect();
         for (host, root) in hosts {
             let Some(host_style) = self.styles.get(&host).cloned() else { continue };
-            self.style_children(doc, root, &host_style);
+            let content_w = content_width_of(&host_style, self.media.viewport.w);
+            self.style_children(doc, root, &host_style, content_w);
         }
     }
 
-    fn style_children(&mut self, doc: &Document, parent: NodeId, parent_style: &Rc<ComputedStyle>) {
+    /// Styles `parent`'s children. `parent_content_w` is the estimated content
+    /// width of `parent`, used both as their containing block and to size query
+    /// containers before layout has run.
+    fn style_children(
+        &mut self,
+        doc: &Document,
+        parent: NodeId,
+        parent_style: &Rc<ComputedStyle>,
+        parent_content_w: f32,
+    ) {
         for child in doc.children(parent).to_vec() {
             if !doc.is_element(child) {
                 continue;
@@ -347,8 +363,29 @@ impl StyleEngine {
             let style = Rc::new(style);
             self.styles.insert(child, style.clone());
             self.stats.elements += 1;
+            // Descendants of a query container resolve `cqw`/`cqh` against its
+            // size, so publish the container's size for the subtree.
+            let content_w = content_width_of(&style, parent_content_w);
+            let prev_cq = if style.container_type == ContainerType::Normal {
+                None
+            } else {
+                let current = crate::values::current_container_size();
+                // Layout knows the container's real size; the estimate is only
+                // for the first pass, before anything has been laid out.
+                let recorded = crate::values::container_size_for(child.0);
+                let w = match recorded {
+                    Some((w, _)) if w > 0.0 => w,
+                    _ => content_w,
+                };
+                let h = match recorded {
+                    Some((_, h)) if h > 0.0 => h,
+                    _ => content_height_of(&style, w, current.1),
+                };
+                crate::values::set_container_size(w, h);
+                Some(current)
+            };
             self.compute_pseudos(doc, child, &style);
-            self.style_children(doc, child, &style);
+            self.style_children(doc, child, &style, content_w);
             // Shadow content inherits from its host and must be styled while
             // the host is known. A separate pass over the shadow-root map
             // visits nested roots in hash order, so a root whose host lives
@@ -356,7 +393,10 @@ impl StyleEngine {
             // a style and then be skipped entirely (YouTube's Polymer element
             // tree lost its scoped styles that way).
             if let Some(root) = doc.shadow_root(child) {
-                self.style_children(doc, root, &style);
+                self.style_children(doc, root, &style, content_w);
+            }
+            if let Some(prev) = prev_cq {
+                crate::values::set_container_size(prev.0, prev.1);
             }
         }
     }
@@ -654,6 +694,36 @@ impl StyleEngine {
 impl Default for StyleEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Size of a query container while the cascade runs, before layout has run.
+/// A block-level container fills its parent's content box, which is exact for
+/// the full-bleed containers sites actually query (`container-type` on a
+/// section, content sized in `cqw`). A declared size wins over the estimate.
+fn content_width_of(style: &ComputedStyle, cb: f32) -> f32 {
+    let cb = cb.max(0.0);
+    let pad = style.padding.to_edges(cb).horizontal() + style.border_edges_width().horizontal();
+    let margins = style.margin.left.resolve_or(cb, 0.0) + style.margin.right.resolve_or(cb, 0.0);
+    let w = if style.width.is_auto() || style.width.is_intrinsic() {
+        (cb - margins - pad).max(0.0)
+    } else {
+        style.width.resolve(cb).unwrap_or(cb)
+    };
+    if style.box_sizing == BoxSizing::BorderBox {
+        (w - pad).max(0.0)
+    } else {
+        w
+    }
+}
+
+fn content_height_of(style: &ComputedStyle, content_w: f32, fallback: f32) -> f32 {
+    match style.height {
+        Length::Auto => match style.aspect_ratio {
+            Some((rw, rh)) if rw > 0.0 => (content_w * rh / rw).max(0.0),
+            _ => fallback.max(0.0),
+        },
+        _ => style.height.resolve(fallback).unwrap_or(fallback),
     }
 }
 

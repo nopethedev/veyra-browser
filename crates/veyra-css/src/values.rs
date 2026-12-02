@@ -760,6 +760,81 @@ thread_local! {
     static EX_RATIO: std::cell::Cell<f32> = const { std::cell::Cell::new(0.5) };
 }
 
+thread_local! {
+    /// Inline and block size of the nearest query container, published by the
+    /// cascade as it descends. Container units (`cqw` and friends) resolve
+    /// against it instead of the viewport.
+    static CQ_SIZE: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
+}
+
+/// Sets the query container size, returning the previous value so callers can
+/// restore it on the way back out of the subtree.
+pub fn set_container_size(w: f32, h: f32) -> (f32, f32) {
+    CQ_SIZE.with(|c| {
+        let old = c.get();
+        c.set((w.max(0.0), h.max(0.0)));
+        old
+    })
+}
+
+pub fn current_container_size() -> (f32, f32) {
+    CQ_SIZE.with(|c| c.get())
+}
+
+thread_local! {
+    /// Container sizes measured by the last layout pass, keyed by node, and the
+    /// ones the current layout pass has produced. `cq` units need the real
+    /// size, which only layout knows, so a style pass uses the previous layout's
+    /// numbers and the engine restyles once when they change.
+    static CQ_USED: std::cell::RefCell<std::collections::HashMap<u32, (f32, f32)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static CQ_RECORDED: std::cell::RefCell<std::collections::HashMap<u32, (f32, f32)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The size layout gave this query container last time.
+pub fn container_size_for(node: u32) -> Option<(f32, f32)> {
+    CQ_USED.with(|m| m.borrow().get(&node).copied())
+}
+
+pub fn record_container_size(node: u32, w: f32, h: f32) {
+    CQ_RECORDED.with(|m| {
+        m.borrow_mut().insert(node, (w.max(0.0), h.max(0.0)));
+    });
+}
+
+pub fn begin_container_pass() {
+    CQ_RECORDED.with(|m| m.borrow_mut().clear());
+}
+
+/// Adopts the sizes the last layout produced. Returns true when they differ
+/// from the ones the last style pass used, i.e. when `cq` units need restyling.
+pub fn commit_container_sizes() -> bool {
+    let recorded = CQ_RECORDED.with(|m| std::mem::take(&mut *m.borrow_mut()));
+    if recorded.is_empty() {
+        return false;
+    }
+    CQ_USED.with(|m| {
+        let mut used = m.borrow_mut();
+        if *used == recorded {
+            return false;
+        }
+        // Sizes move by fractions while text and images settle; only a
+        // meaningful difference is worth another style plus layout pass.
+        let moved = recorded.len() != used.len()
+            || recorded.iter().any(|(node, (w, h))| match used.get(node) {
+                Some((pw, ph)) => (pw - w).abs() > 0.5 || (ph - h).abs() > 0.5,
+                None => true,
+            });
+        *used = recorded;
+        moved
+    })
+}
+
+fn container_size() -> (f32, f32) {
+    current_container_size()
+}
+
 /// Sets the em-relative advance of "0" and the x-height ratio. Returns whether
 /// either value changed, so the caller can restyle when lengths depend on them.
 pub fn set_font_ratios(ch: f32, ex: f32) -> bool {
@@ -967,6 +1042,29 @@ fn parse_single_length(s: &str, font_size: f32, root_size: f32, viewport: Size) 
     }
     if let Some(v) = s.strip_suffix("ch") {
         return v.trim().parse::<f32>().ok().map(|n| Length::px(n * font_size * ch_ratio()));
+    }
+    // Container query units: `cqw`/`cqi` are the nearest query container's
+    // inline size, `cqh`/`cqb` its block size, `cqmin`/`cqmax` the smaller or
+    // larger of the two. `cqmin`/`cqmax` are matched first so the shorter
+    // suffixes cannot swallow them.
+    for (suffix, pick) in [
+        ("cqmin", 2u8),
+        ("cqmax", 3u8),
+        ("cqw", 0u8),
+        ("cqi", 0u8),
+        ("cqh", 1u8),
+        ("cqb", 1u8),
+    ] {
+        if let Some(v) = s.strip_suffix(suffix) {
+            let (w, h) = container_size();
+            let base = match pick {
+                0 => w,
+                1 => h,
+                2 => w.min(h),
+                _ => w.max(h),
+            };
+            return v.trim().parse::<f32>().ok().map(|n| Length::px(n * base / 100.0));
+        }
     }
     if let Some(v) = s.strip_suffix("vw") {
         return v.trim().parse::<f32>().ok().map(|n| Length::px(n * viewport.w / 100.0));

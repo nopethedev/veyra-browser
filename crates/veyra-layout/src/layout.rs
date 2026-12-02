@@ -538,6 +538,14 @@ impl<'a> Engine<'a> {
             }
         }
 
+        if style.container_type != veyra_css::style::ContainerType::Normal {
+            veyra_css::values::record_container_size(
+                node.0,
+                content_w,
+                explicit_h.unwrap_or(0.0),
+            );
+        }
+
         let border_x = x + margin.left;
         let border_y = y + margin.top;
         let content_x = border_x + border.left + padding.left;

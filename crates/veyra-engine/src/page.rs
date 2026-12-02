@@ -738,7 +738,8 @@ impl Page {
             s.styles_seq = s.mutation_seq;
         }
         let t1 = std::time::Instant::now();
-        let tree = {
+        veyra_css::values::begin_container_pass();
+        let mut tree = {
             let s = self.state.borrow();
             layout_document(
                 &s.doc,
@@ -748,6 +749,31 @@ impl Page {
                 self.viewport,
             )
         };
+        // `cq` units resolve against a query container's size, which only
+        // layout knows. When a container turned out to be a different size than
+        // the style pass assumed, restyle and lay out once more so those
+        // declarations use the real size.
+        if veyra_css::values::commit_container_sizes() {
+            {
+                let mut s = self.state.borrow_mut();
+                let doc = s.doc.clone();
+                s.styles.set_viewport(self.viewport.w, self.viewport.h);
+                s.styles.compute(&doc);
+                s.styles_seq = s.mutation_seq;
+            }
+            veyra_css::values::begin_container_pass();
+            tree = {
+                let s = self.state.borrow();
+                layout_document(
+                    &s.doc,
+                    &s.styles,
+                    &*self.fonts,
+                    &EngineImages(&s.images),
+                    self.viewport,
+                )
+            };
+            veyra_css::values::commit_container_sizes();
+        }
         if trace { eprintln!("REBUILD layout ms={}", t1.elapsed().as_millis()); }
         if std::env::var_os("VEYRA_DEBUG_REBUILDS").is_some() {
             let n = REBUILD_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;

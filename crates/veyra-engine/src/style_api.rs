@@ -326,6 +326,11 @@ pub fn make_computed_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node:
 fn computed_value(style: &ComputedStyle, name: &str) -> String {
     match name {
         "display" => display_name(style.display).into(),
+        "container-type" => match style.container_type {
+            veyra_css::style::ContainerType::Normal => "normal".into(),
+            veyra_css::style::ContainerType::InlineSize => "inline-size".into(),
+            veyra_css::style::ContainerType::Size => "size".into(),
+        },
         "position" => match style.position {
             Position::Static => "static",
             Position::Relative => "relative",

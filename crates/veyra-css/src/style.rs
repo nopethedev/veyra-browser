@@ -13,6 +13,16 @@ pub enum FontStyle {
     Oblique,
 }
 
+/// `container-type`: which axes of this element are query containers. Children
+/// resolve `cqw`/`cqh` against the nearest ancestor that is not `Normal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ContainerType {
+    #[default]
+    Normal,
+    InlineSize,
+    Size,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextDecoration {
     None,
@@ -275,6 +285,7 @@ pub struct ComputedStyle {
     pub font_size: f32,
     pub font_weight: u16,
     pub font_style: FontStyle,
+    pub container_type: ContainerType,
     pub line_height: f32,
     /// Unitless `line-height` is inherited as a number and resolved against
     /// each element's own font size (CSS 2.1 §10.8.1). `None` means the
@@ -406,6 +417,7 @@ impl ComputedStyle {
             line_height_factor: Some(1.2),
             line_height_normal: true,
             dark_scheme: false,
+            container_type: ContainerType::Normal,
             scrollbar_gutter_stable: false,
             letter_spacing: 0.0,
             word_spacing: 0.0,
@@ -912,6 +924,15 @@ impl ComputedStyle {
             "scrollbar-gutter" => {
                 self.scrollbar_gutter_stable = v.contains("stable");
             }
+            "container-type" => {
+                self.container_type = if v.split_whitespace().any(|k| k == "size") {
+                    ContainerType::Size
+                } else if v.split_whitespace().any(|k| k == "inline-size") {
+                    ContainerType::InlineSize
+                } else {
+                    ContainerType::Normal
+                };
+            }
             "line-height" => {
                 if v == "normal" {
                     self.line_height_factor = Some(1.2);
@@ -1388,7 +1409,7 @@ impl ComputedStyle {
             | "grid-gap" | "grid-row-gap" | "grid-column-gap" | "place-self"
             | "scrollbar-width" | "scrollbar-color" | "accent-color" | "writing-mode"
             | "text-orientation" | "float-defer" | "shape-outside" | "shape-margin" | "contain-intrinsic-size"
-            | "container-type" | "container-name" | "anchor-name" | "position-anchor" => {}
+            | "container-name" | "anchor-name" | "position-anchor" => {}
             _ => return false,
         }
         true
@@ -1463,6 +1484,7 @@ impl ComputedStyle {
             "font-size" => self.font_size = src.font_size,
             "font-weight" => self.font_weight = src.font_weight,
             "font-style" => self.font_style = src.font_style,
+            "container-type" => self.container_type = src.container_type,
             "line-height" => {
                 self.line_height = src.line_height;
                 self.line_height_factor = src.line_height_factor;
