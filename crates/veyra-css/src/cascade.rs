@@ -11,7 +11,8 @@ use veyra_dom::{matcher, Document, MatchContext, NodeId, Selector, Specificity};
 use veyra_common::Size;
 
 use crate::parser::{
-    media_matches, parse_declarations, parse_stylesheet, Declaration, Origin, Stylesheet,
+    media_matches, parse_declarations, parse_stylesheet, ContainerQuery, Declaration, MediaCondition,
+    Origin, Stylesheet,
 };
 use crate::style::{ComputedStyle, ContainerType, StyleCtx};
 use crate::values::BoxSizing;
@@ -153,6 +154,9 @@ pub struct StyleEngine {
     pub visited: Vec<NodeId>,
     pub styles: HashMap<NodeId, Rc<ComputedStyle>>,
     pub pseudo: HashMap<(NodeId, PseudoElement), Rc<ComputedStyle>>,
+    /// Cascade-layer rank for every layer of every sheet, `[0]` being the UA
+    /// sheet. Indexed like `author` is: `layer_ranks[sheet][rule.layer]`.
+    layer_ranks: Vec<Vec<u32>>,
     pub stats: StyleStats,
     pub fallback: ComputedStyle,
 }
@@ -166,6 +170,7 @@ impl StyleEngine {
             author: Vec::new(),
             author_scopes: Vec::new(),
             rule_index: RuleIndex::default(),
+            layer_ranks: Vec::new(),
             media: MediaEnv::default(),
             root_font_size: 16.0,
             hover: None,
@@ -247,6 +252,7 @@ impl StyleEngine {
         // can be reused within it and must not survive into the next one.
         veyra_dom::selector::clear_has_cache();
         self.rule_index = self.build_rule_index();
+        self.layer_ranks = build_layer_ranks(&self.ua, &self.author);
         self.styles.clear();
         self.pseudo.clear();
         self.stats = self.collect_stats();
@@ -401,6 +407,30 @@ impl StyleEngine {
         }
     }
 
+    /// Whether `@container` rules guarded by `cq` apply to `node`: the nearest
+    /// ancestor that is a query container (with a matching name) is measured by
+    /// the previous layout pass, which is why this is evaluated here rather
+    /// than parsed away.
+    fn container_matches(&self, doc: &Document, node: NodeId, cq: &ContainerQuery) -> bool {
+        let mut cur = doc.parent(node);
+        while let Some(n) = cur {
+            if let Some(style) = self.styles.get(&n) {
+                if style.container_type != ContainerType::Normal {
+                    let named = cq.name.as_ref().map_or(true, |want| {
+                        style.container_name.split_whitespace().any(|have| have == want)
+                    });
+                    if named {
+                        let (w, h) =
+                            crate::values::container_size_for(n.0).unwrap_or((0.0, 0.0));
+                        return container_conditions_match(&cq.conditions, w, h);
+                    }
+                }
+            }
+            cur = doc.parent(n);
+        }
+        false
+    }
+
     fn compute_pseudos(&mut self, doc: &Document, node: NodeId, parent_style: &Rc<ComputedStyle>) {
         for pe in [PseudoElement::Before, PseudoElement::After] {
             let (mut style, _, _, _) = self.compute_style(doc, node, parent_style, Some(pe));
@@ -420,7 +450,8 @@ impl StyleEngine {
         pseudo: Option<PseudoElement>,
     ) -> (ComputedStyle, usize, usize, usize) {
         let mut style = ComputedStyle::inherit_base(parent);
-        let mut matched: Vec<(Declaration, Specificity, Origin, u32)> = Vec::new();
+        // (declaration, specificity, origin, source order, layer priority).
+        let mut matched: Vec<(Declaration, Specificity, Origin, u32, u32)> = Vec::new();
         let mut ctx = MatchContext {
             hover: self.hover,
             active: self.active,
@@ -438,7 +469,7 @@ impl StyleEngine {
         let mut seq: u32 = 0;
         if pseudo.is_none() {
             for d in presentation_hints(doc, node) {
-                matched.push((d, Specificity::default(), Origin::Author, seq));
+                matched.push((d, Specificity::default(), Origin::Author, seq, 0));
                 seq += 1;
             }
         }
@@ -487,6 +518,11 @@ impl StyleEngine {
             if !media_matches(&rule.media, &self.media) {
                 continue;
             }
+            if let Some(cq) = &rule.container {
+                if !self.container_matches(doc, node, cq) {
+                    continue;
+                }
+            }
             let host_node = scope.and_then(|root| doc.host_of(root));
             let mut best: Option<Specificity> = None;
             for sel in &rule.selectors {
@@ -522,8 +558,16 @@ impl StyleEngine {
             }
             if let Some(spec) = best {
                 matched_rules += 1;
+                // Unlayered rules outrank every layer; inside `!important` the
+                // whole layer order flips, so an unlayered important rule is the
+                // weakest of them.
+                let layer = rule
+                    .layer
+                    .and_then(|li| self.layer_ranks.get(sheet_idx).and_then(|v| v.get(li).copied()))
+                    .unwrap_or(u32::MAX);
                 for d in &rule.declarations {
-                    matched.push((d.clone(), spec, sheet.origin, seq));
+                    let priority = if d.important { u32::MAX - layer } else { layer };
+                    matched.push((d.clone(), spec, sheet.origin, seq, priority));
                     seq += 1;
                 }
             }
@@ -531,15 +575,16 @@ impl StyleEngine {
         if pseudo.is_none() {
             if let Some(attr) = doc.attr(node, "style") {
                 for d in parse_declarations(attr) {
-                    matched.push((d, Specificity { a: 1000, b: 0, c: 0 }, Origin::Author, seq));
+                    // The `style` attribute sits above every cascade layer.
+                    matched.push((d, Specificity { a: 1000, b: 0, c: 0 }, Origin::Author, seq, u32::MAX));
                     seq += 1;
                 }
             }
         }
         let _ = seq;
 
-        matched.sort_by_key(|(d, spec, origin, order)| {
-            rank_key(*origin, d.important, *spec, *order)
+        matched.sort_by_key(|(d, spec, origin, order, layer)| {
+            rank_key(*origin, d.important, *layer, *spec, *order)
         });
         // `VEYRA_DEBUG_STYLE=SomeClass` traces how a matching element's font
         // properties were decided, which is how cascade winners are audited
@@ -555,7 +600,7 @@ impl StyleEngine {
                 node,
                 doc.attr(node, "class").unwrap_or("")
             );
-            for (d, spec, origin, order) in &matched {
+            for (d, spec, origin, order, _layer) in &matched {
                 if d.name == "opacity" {
                     eprintln!(
                         "  {:?} {}: {:?} important={} spec=({},{},{}) order={}",
@@ -621,8 +666,10 @@ impl StyleEngine {
             .iter()
             .rev()
             .find(|(d, ..)| d.name == "font-size")
-            .map(|(d, spec, origin, order)| rank_key(*origin, d.important, *spec, *order));
-        for (d, spec, origin, order) in &matched {
+            .map(|(d, spec, origin, order, layer)| {
+                rank_key(*origin, d.important, *layer, *spec, *order)
+            });
+        for (d, spec, origin, order, layer) in &matched {
             if d.name == "font-size" || d.name == "color-scheme" {
                 continue;
             }
@@ -635,7 +682,7 @@ impl StyleEngine {
             // marketing-header button fell back to inherited 16px.
             let restore_font_size = if d.name == "font"
                 && font_size_rank.is_some_and(|win| {
-                    rank_key(*origin, d.important, *spec, *order) < win
+                    rank_key(*origin, d.important, *layer, *spec, *order) < win
                 }) {
                 Some(style.font_size)
             } else {
@@ -804,22 +851,103 @@ fn content_height_of(style: &ComputedStyle, content_w: f32, fallback: f32) -> f3
     }
 }
 
-fn rank_key(origin: Origin, important: bool, spec: Specificity, order: u32) -> (u8, u8, u16, u16, u16, u32) {
+fn rank_key(
+    origin: Origin,
+    important: bool,
+    layer: u32,
+    spec: Specificity,
+    order: u32,
+) -> (u8, u8, u32, u16, u16, u16, u32) {
     if important {
         let origin_rank = match origin {
             Origin::UserAgent => 3,
             Origin::User => 2,
             Origin::Author => 1,
         };
-        (1, origin_rank, spec.a, spec.b, spec.c, order)
+        (1, origin_rank, layer, spec.a, spec.b, spec.c, order)
     } else {
         let origin_rank = match origin {
             Origin::UserAgent => 0,
             Origin::User => 1,
             Origin::Author => 2,
         };
-        (0, origin_rank, spec.a, spec.b, spec.c, order)
+        (0, origin_rank, layer, spec.a, spec.b, spec.c, order)
     }
+}
+
+/// Size conditions of an `@container` query against the container's box. A
+/// condition this engine cannot evaluate (aspect-ratio, style queries) keeps
+/// the block rather than silently dropping its rules.
+fn container_conditions_match(conditions: &[MediaCondition], w: f32, h: f32) -> bool {
+    conditions.iter().all(|c| match c {
+        MediaCondition::MinWidth(v) => w >= *v,
+        MediaCondition::MaxWidth(v) => w <= *v,
+        MediaCondition::MinHeight(v) => h >= *v,
+        MediaCondition::MaxHeight(v) => h <= *v,
+        _ => true,
+    })
+}
+
+/// Cascade-layer ranks for every sheet (`[0]` is the UA sheet).
+///
+/// Layers are ordered by first appearance, and rules a layer declares directly
+/// outrank its own sub-layers: `@layer a { x: 1px; @layer b { x: 2px } }` keeps
+/// the 1px. A post-order walk — children first, then the layer itself — turns
+/// that tree into a single number that sorts correctly, with unlayered rules
+/// handled by the caller as `u32::MAX`.
+fn build_layer_ranks(ua: &Stylesheet, author: &[Stylesheet]) -> Vec<Vec<u32>> {
+    fn insert(children: &mut Vec<Vec<(String, usize)>>, path: &[String]) {
+        let mut cur = 0usize;
+        for comp in path {
+            cur = match children[cur].iter().position(|(n, _)| n == comp) {
+                Some(i) => children[cur][i].1,
+                None => {
+                    let id = children.len();
+                    children.push(Vec::new());
+                    children[cur].push((comp.clone(), id));
+                    id
+                }
+            };
+        }
+    }
+    fn walk(
+        id: usize,
+        prefix: &mut Vec<String>,
+        children: &[Vec<(String, usize)>],
+        rank_of: &mut HashMap<Vec<String>, u32>,
+        next: &mut u32,
+    ) {
+        for (name, child) in children[id].clone() {
+            prefix.push(name);
+            walk(child, prefix, children, rank_of, next);
+            prefix.pop();
+        }
+        if !prefix.is_empty() {
+            rank_of.insert(prefix.clone(), *next);
+            *next += 1;
+        }
+    }
+
+    let sheets: Vec<&Stylesheet> = std::iter::once(ua).chain(author.iter()).collect();
+    let mut children: Vec<Vec<(String, usize)>> = vec![Vec::new()];
+    for sheet in &sheets {
+        for path in &sheet.layers {
+            insert(&mut children, path);
+        }
+    }
+    let mut rank_of: HashMap<Vec<String>, u32> = HashMap::new();
+    let mut next = 0u32;
+    walk(0, &mut Vec::new(), &children, &mut rank_of, &mut next);
+    sheets
+        .iter()
+        .map(|sheet| {
+            sheet
+                .layers
+                .iter()
+                .map(|path| rank_of.get(path).copied().unwrap_or(0))
+                .collect()
+        })
+        .collect()
 }
 
 fn apply_declaration(style: &mut ComputedStyle, parent: &ComputedStyle, name: &str, value: &str, ctx: StyleCtx) {
@@ -1130,6 +1258,75 @@ mod tests {
         );
         let div = doc.query_selector(doc.root, ".RNNXgb").unwrap();
         assert_eq!(engine.style(div).background_color, Color::rgb(255, 255, 255));
+    }
+
+    #[test]
+    fn container_queries_use_the_measured_size() {
+        let base = Url::parse("https://example.com/").unwrap();
+        let (doc, _) = parse_document("<div class=box><p id=x>x</p></div>", base);
+        let b = doc.query_selector(doc.root, ".box").unwrap();
+        // Layout measures query containers; simulate what it records.
+        crate::values::record_container_size(b.0, 500.0, 300.0);
+        crate::values::commit_container_sizes();
+        let mut engine = StyleEngine::new();
+        engine.media.viewport = Size::new(1000.0, 800.0);
+        engine.add_stylesheet(
+            ".box{container-type:inline-size} #x{color:red} \
+             @container (min-width:400px){ #x{color:blue} } \
+             @container (min-width:600px){ #x{color:green} }",
+            &doc.base_url,
+        );
+        engine.compute(&doc);
+        let x = doc.query_selector(doc.root, "#x").unwrap();
+        assert_eq!(engine.style(x).color, Color::rgb(0, 0, 255));
+        crate::values::record_container_size(b.0, 0.0, 0.0);
+        crate::values::commit_container_sizes();
+    }
+
+    #[test]
+    fn layer_order_statement_decides_priority() {
+        // `@layer base, comp;` puts `comp` above `base`, so a rule written first
+        // in `comp` beats a later one in `base`. Source order alone had the
+        // second rule win, which is why GitHub's layered Primer sheets cascaded
+        // differently in Veyra than in Chromium.
+        let (doc, engine) = styled(
+            "<p id=x>x</p>",
+            "@layer base, comp; @layer comp{ #x{color:blue} } @layer base{ #x{color:red} }",
+        );
+        let x = doc.query_selector(doc.root, "#x").unwrap();
+        assert_eq!(engine.style(x).color, Color::rgb(0, 0, 255));
+    }
+
+    #[test]
+    fn a_layer_outranks_its_own_sub_layers() {
+        let (doc, engine) = styled(
+            "<p id=x>x</p>",
+            "@layer a { #x{color:red} @layer b { #x{color:green} } }",
+        );
+        let x = doc.query_selector(doc.root, "#x").unwrap();
+        assert_eq!(engine.style(x).color, Color::rgb(255, 0, 0));
+    }
+
+    #[test]
+    fn unlayered_rules_beat_every_layer() {
+        let (doc, engine) = styled(
+            "<p id=x>x</p>",
+            "@layer a { #x{color:red} } #x{color:blue}",
+        );
+        let x = doc.query_selector(doc.root, "#x").unwrap();
+        assert_eq!(engine.style(x).color, Color::rgb(0, 0, 255));
+    }
+
+    #[test]
+    fn important_reverses_the_layer_order() {
+        // For `!important` the first layer wins and unlayered is the weakest.
+        let (doc, engine) = styled(
+            "<p id=x>x</p>",
+            "@layer a{ #x{color:red !important} } @layer z{ #x{color:blue !important} } \
+             #x{color:green !important}",
+        );
+        let x = doc.query_selector(doc.root, "#x").unwrap();
+        assert_eq!(engine.style(x).color, Color::rgb(255, 0, 0));
     }
 
     #[test]

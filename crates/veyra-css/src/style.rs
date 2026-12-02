@@ -23,6 +23,17 @@ pub enum ContainerType {
     Size,
 }
 
+/// `container-type` / the type half of the `container` shorthand.
+pub fn container_type_of(v: &str) -> ContainerType {
+    if v.split_whitespace().any(|k| k == "size") {
+        ContainerType::Size
+    } else if v.split_whitespace().any(|k| k == "inline-size") {
+        ContainerType::InlineSize
+    } else {
+        ContainerType::Normal
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextDecoration {
     None,
@@ -286,6 +297,9 @@ pub struct ComputedStyle {
     pub font_weight: u16,
     pub font_style: FontStyle,
     pub container_type: ContainerType,
+    /// `container-name` list, space separated. `@container name (...)` only
+    /// matches an ancestor whose list contains `name`.
+    pub container_name: String,
     pub line_height: f32,
     /// Unitless `line-height` is inherited as a number and resolved against
     /// each element's own font size (CSS 2.1 §10.8.1). `None` means the
@@ -418,6 +432,7 @@ impl ComputedStyle {
             line_height_normal: true,
             dark_scheme: false,
             container_type: ContainerType::Normal,
+            container_name: String::new(),
             scrollbar_gutter_stable: false,
             letter_spacing: 0.0,
             word_spacing: 0.0,
@@ -934,13 +949,22 @@ impl ComputedStyle {
                 self.scrollbar_gutter_stable = v.contains("stable");
             }
             "container-type" => {
-                self.container_type = if v.split_whitespace().any(|k| k == "size") {
-                    ContainerType::Size
-                } else if v.split_whitespace().any(|k| k == "inline-size") {
-                    ContainerType::InlineSize
-                } else {
-                    ContainerType::Normal
+                self.container_type = container_type_of(v);
+            }
+            "container-name" => {
+                self.container_name = if v.trim() == "none" { String::new() } else { v.to_string() };
+            }
+            "container" => {
+                // `container: <name> [ / <type> ]? | <type>`
+                let (left, right) = match v.split_once('/') {
+                    Some((l, r)) => (l.trim(), Some(r.trim())),
+                    None => (v.trim(), None),
                 };
+                let left_is_type = matches!(left, "normal" | "size" | "inline-size");
+                self.container_type = container_type_of(right.unwrap_or(if left_is_type { left } else { "normal" }));
+                if !left_is_type && left != "none" {
+                    self.container_name = left.to_string();
+                }
             }
             "line-height" => {
                 if v == "normal" {
@@ -1418,7 +1442,7 @@ impl ComputedStyle {
             | "grid-gap" | "grid-row-gap" | "grid-column-gap" | "place-self"
             | "scrollbar-width" | "scrollbar-color" | "accent-color" | "writing-mode"
             | "text-orientation" | "float-defer" | "shape-outside" | "shape-margin" | "contain-intrinsic-size"
-            | "container-name" | "anchor-name" | "position-anchor" => {}
+            | "anchor-name" | "position-anchor" => {}
             _ => return false,
         }
         true
@@ -1494,6 +1518,7 @@ impl ComputedStyle {
             "font-weight" => self.font_weight = src.font_weight,
             "font-style" => self.font_style = src.font_style,
             "container-type" => self.container_type = src.container_type,
+            "container-name" => self.container_name = src.container_name.clone(),
             "line-height" => {
                 self.line_height = src.line_height;
                 self.line_height_factor = src.line_height_factor;

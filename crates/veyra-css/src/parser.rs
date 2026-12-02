@@ -103,6 +103,21 @@ pub struct StyleRule {
     pub order: u32,
     pub media: Vec<MediaQuery>,
     pub selector_text: String,
+    /// Index into `Stylesheet::layers` for a rule inside `@layer`, `None` for
+    /// an unlayered rule. Unlayered rules beat every layer, so the cascade has
+    /// to know this at match time rather than relying on source order.
+    pub layer: Option<usize>,
+    /// `@container` guard for this rule. Container sizes only exist after
+    /// layout, so matching happens at cascade time, not parse time.
+    pub container: Option<ContainerQuery>,
+}
+
+/// The prelude of `@container name (min-width: 30rem)`.
+#[derive(Debug, Clone)]
+pub struct ContainerQuery {
+    /// Container name to match, `None` for the nearest query container.
+    pub name: Option<String>,
+    pub conditions: Vec<MediaCondition>,
 }
 
 #[derive(Debug, Clone)]
@@ -131,6 +146,10 @@ pub struct Stylesheet {
     pub errors: Vec<String>,
     pub bytes: usize,
     pub parse_ms: u64,
+    /// Cascade layers in first-appearance order, each as its component path.
+    /// A layer's prefixes are registered before it (`a` before `a.b`), so the
+    /// cascade can rebuild the nesting that decides which layer wins.
+    pub layers: Vec<Vec<String>>,
 }
 
 impl Stylesheet {
@@ -144,7 +163,24 @@ impl Stylesheet {
             errors: Vec::new(),
             bytes: 0,
             parse_ms: 0,
+            layers: Vec::new(),
         }
+    }
+
+    /// Registers `path` (and every prefix of it) if it is new and returns its
+    /// index. Registration order is the layer order: `@layer a, b;` followed by
+    /// `@layer b, a;` keeps `a` first, because only first appearance counts.
+    pub fn layer_index(&mut self, path: &[String]) -> usize {
+        for len in 1..=path.len() {
+            let prefix = &path[..len];
+            if !self.layers.iter().any(|p| p.as_slice() == prefix) {
+                self.layers.push(prefix.to_vec());
+            }
+        }
+        self.layers
+            .iter()
+            .position(|p| p.as_slice() == path)
+            .unwrap_or(0)
     }
 }
 
@@ -159,6 +195,7 @@ pub fn parse_stylesheet(text: &str, base_url: &Url, origin: Origin) -> Styleshee
         errors: Vec::new(),
         bytes: text.len(),
         parse_ms: 0,
+        layers: Vec::new(),
     };
     let mut scanner = Scanner::new(text);
     scanner.parse_rules(&[], 0, &mut sheet);
@@ -341,11 +378,38 @@ struct Scanner<'a> {
     b: &'a [u8],
     pos: usize,
     order: u32,
+    /// Layer this scanner's rules belong to, and the path used to name a
+    /// nested `@layer` inside it.
+    layer: Option<usize>,
+    layer_path: Vec<String>,
+    /// `@container` guard inherited from an enclosing block.
+    container: Option<ContainerQuery>,
 }
 
 impl<'a> Scanner<'a> {
     fn new(s: &'a str) -> Scanner<'a> {
-        Scanner { s, b: s.as_bytes(), pos: 0, order: 0 }
+        Scanner {
+            s,
+            b: s.as_bytes(),
+            pos: 0,
+            order: 0,
+            layer: None,
+            layer_path: Vec::new(),
+            container: None,
+        }
+    }
+
+    /// A scanner over a nested block that stays in the same layer.
+    fn nested<'b>(&self, s: &'b str) -> Scanner<'b> {
+        Scanner {
+            s,
+            b: s.as_bytes(),
+            pos: 0,
+            order: self.order,
+            layer: self.layer,
+            layer_path: self.layer_path.clone(),
+            container: self.container.clone(),
+        }
     }
 
     fn peek(&self) -> Option<u8> {
@@ -510,6 +574,8 @@ impl<'a> Scanner<'a> {
                 order: self.order,
                 media: media.to_vec(),
                 selector_text,
+                layer: self.layer,
+                container: self.container.clone(),
             });
             self.order += 1;
         }
@@ -536,6 +602,14 @@ impl<'a> Scanner<'a> {
                         let mq = parse_media_list(&media_text);
                         sheet.imports.push(ImportRule { url, media: mq });
                     }
+                } else if name == "layer" {
+                    // `@layer base, components;` only fixes the layer order; it
+                    // has no rules of its own.
+                    for mut path in parse_layer_names(&prelude) {
+                        let mut full = self.layer_path.clone();
+                        full.append(&mut path);
+                        sheet.layer_index(&full);
+                    }
                 }
                 return;
             }
@@ -556,22 +630,30 @@ impl<'a> Scanner<'a> {
                             }
                             outer
                         };
-                        let mut inner = Scanner::new(&block);
-                        inner.order = self.order;
+                        let mut inner = self.nested(&block);
                         inner.parse_rules(&combined, depth + 1, sheet);
                         self.order = inner.order;
                     }
                     "supports" => {
                         if supports_condition(&prelude) {
-                            let mut inner = Scanner::new(&block);
-                            inner.order = self.order;
+                            let mut inner = self.nested(&block);
                             inner.parse_rules(media, depth + 1, sheet);
                             self.order = inner.order;
                         }
                     }
                     "layer" => {
-                        let mut inner = Scanner::new(&block);
-                        inner.order = self.order;
+                        // `@layer name { ... }` / `@layer { ... }`. Layers nest
+                        // (`@layer primer.components.x`) and an anonymous layer
+                        // still takes a slot in the order.
+                        let mut path = self.layer_path.clone();
+                        match parse_layer_names(&prelude).first() {
+                            Some(name) => path.extend(name.iter().cloned()),
+                            None => path.push(format!("\u{0}anon{}", sheet.layers.len())),
+                        }
+                        let idx = sheet.layer_index(&path);
+                        let mut inner = self.nested(&block);
+                        inner.layer = Some(idx);
+                        inner.layer_path = path;
                         inner.parse_rules(media, depth + 1, sheet);
                         self.order = inner.order;
                     }
@@ -582,7 +664,29 @@ impl<'a> Scanner<'a> {
                     }
                     // @keyframes, @page, @property, @container and other
                     // at-rules are recorded as unsupported.
-                    "keyframes" | "-webkit-keyframes" | "page" | "property" | "container" | "counter-style" => {
+                    "container" => {
+                        // `@container [name] (<size condition>)`: the condition
+                        // can only be evaluated once layout has measured the
+                        // container, so the rules carry it to the cascade.
+                        if let Some(query) = parse_container_query(&prelude) {
+                            let mut inner = self.nested(&block);
+                            inner.container = Some(match (&self.container, query) {
+                                // Nested container queries are an AND: keep the
+                                // outer name and both condition lists.
+                                (Some(outer), mut inner_q) => {
+                                    if inner_q.name.is_none() {
+                                        inner_q.name = outer.name.clone();
+                                    }
+                                    inner_q.conditions.splice(0..0, outer.conditions.iter().cloned());
+                                    inner_q
+                                }
+                                (None, q) => q,
+                            });
+                            inner.parse_rules(media, depth + 1, sheet);
+                            self.order = inner.order;
+                        }
+                    }
+                    "keyframes" | "-webkit-keyframes" | "page" | "property" | "counter-style" => {
                         sheet.errors.push(format!("unsupported at-rule: @{}", name));
                     }
                     _ => {}
@@ -801,6 +905,49 @@ fn split_support_decl(text: &str) -> Option<(&str, &str)> {
         }
     }
     None
+}
+
+/// `@container [name] (min-width: 30rem)` prelude → a guard the cascade can
+/// evaluate against the matched container's size.
+fn parse_container_query(prelude: &str) -> Option<ContainerQuery> {
+    let text = prelude.trim();
+    let (name, rest) = if text.starts_with('(') {
+        (None, text)
+    } else {
+        let mut parts = text.splitn(2, char::is_whitespace);
+        let first = parts.next().unwrap_or("");
+        let rest = parts.next().unwrap_or("").trim();
+        // `style(...)`, `scroll-state(...)` and `not (...)` are not size
+        // queries; leaving them unmatched is safer than matching everything.
+        if first.contains('(') || first == "not" || rest.is_empty() {
+            return None;
+        }
+        (Some(first.to_string()), rest)
+    };
+    if !rest.contains('(') {
+        return None;
+    }
+    let list = parse_media_list(rest);
+    let conditions = list.into_iter().next()?.conditions;
+    if conditions.is_empty() {
+        return None;
+    }
+    Some(ContainerQuery { name, conditions })
+}
+
+/// `@layer a.b, c;` / `@layer a.b {` prelude → component paths (`[a, b]`).
+fn parse_layer_names(prelude: &str) -> Vec<Vec<String>> {
+    prelude
+        .split(',')
+        .map(|part| {
+            part.trim()
+                .split('.')
+                .map(|c| c.trim().to_string())
+                .filter(|c| !c.is_empty())
+                .collect::<Vec<String>>()
+        })
+        .filter(|path| !path.is_empty())
+        .collect()
 }
 
 fn split_import(prelude: &str) -> (String, String) {
@@ -1216,6 +1363,51 @@ mod tests {
         let scanned = parse_font_faces(css, &base());
         assert_eq!(scanned.len(), 1);
         assert_eq!(scanned[0].urls, face.urls);
+    }
+
+    #[test]
+    fn layer_blocks_register_prefixes_and_rules() {
+        let css = "@layer a { @layer b { #x { color: red } } #y { color: blue } }";
+        let sheet = parse_stylesheet(css, &base(), Origin::Author);
+        assert_eq!(sheet.layers, vec![vec!["a".to_string()], vec!["a".to_string(), "b".to_string()]]);
+        assert_eq!(sheet.rules.len(), 2);
+        // The inner rule belongs to `a.b`, the outer one to `a` itself; `a` must
+        // rank above its sub-layer, which the cascade derives from this path.
+        assert_eq!(sheet.rules[0].layer, Some(1));
+        assert_eq!(sheet.rules[1].layer, Some(0));
+    }
+
+    #[test]
+    fn layer_statements_fix_the_order_without_rules() {
+        let css = "@layer base, comp, utils; @layer utils { a { color: red } }";
+        let sheet = parse_stylesheet(css, &base(), Origin::Author);
+        let names: Vec<&str> = sheet.layers.iter().map(|p| p[0].as_str()).collect();
+        assert_eq!(names, vec!["base", "comp", "utils"]);
+        assert_eq!(sheet.rules[0].layer, Some(2));
+    }
+
+    #[test]
+    fn unlayered_rules_have_no_layer() {
+        let sheet = parse_stylesheet("a { color: red } @layer x { b { color: blue } }", &base(), Origin::Author);
+        assert_eq!(sheet.rules[0].layer, None);
+        assert_eq!(sheet.rules[1].layer, Some(0));
+    }
+
+    #[test]
+    fn container_queries_keep_their_name_and_conditions() {
+        let sheet = parse_stylesheet(
+            "@container (min-width: 400px) { a { color: red } }\n\
+             @container card (width <= 30rem) { b { color: blue } }",
+            &base(),
+            Origin::Author,
+        );
+        assert_eq!(sheet.rules.len(), 2);
+        let first = sheet.rules[0].container.as_ref().unwrap();
+        assert_eq!(first.name, None);
+        assert_eq!(first.conditions, vec![MediaCondition::MinWidth(400.0)]);
+        let second = sheet.rules[1].container.as_ref().unwrap();
+        assert_eq!(second.name.as_deref(), Some("card"));
+        assert_eq!(second.conditions, vec![MediaCondition::MaxWidth(480.0)]);
     }
 
     #[test]
