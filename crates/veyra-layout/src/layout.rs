@@ -2190,8 +2190,7 @@ impl<'a> Engine<'a> {
                         if t.trim().is_empty() {
                             continue;
                         }
-                        let text = t.split_whitespace().collect::<Vec<_>>().join(" ");
-                        let w = self.fonts.measure(&text, &FontSpec::from_style(style));
+                        let w = self.max_content_text_width(&t, &FontSpec::from_style(style));
                         if row {
                             total += w;
                         } else {
@@ -2268,8 +2267,7 @@ impl<'a> Engine<'a> {
             match self.doc.node(child).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(t)) => {
                     has_text = true;
-                    let text = t.split_whitespace().collect::<Vec<_>>().join(" ");
-                    total += self.fonts.measure(&text, &font);
+                    total += self.max_content_text_width(&t, &font);
                 }
                 Some(NodeType::Element(_)) => {
                     let cs = self.style_of(child);
@@ -2309,6 +2307,27 @@ impl<'a> Engine<'a> {
     /// width. Without this a sidebar with `min-width: 200px` collapsed to its
     /// longest word inside a `min-content` grid track (Wikipedia's Vector 2022
     /// main menu measured 81px instead of 196px).
+    /// Max-content width of a text run, measured the way the line breaker
+    /// measures it: one advance per word plus the spaces between them.
+    ///
+    /// Shaping the whole run in one call applies kerning across the spaces and
+    /// comes out a fraction of a pixel narrower than the sum of the words the
+    /// breaker places, so a box sized to its own max-content width wrapped its
+    /// last word onto a second line (the GitHub eyebrow banner's 46px pill laid
+    /// out 66px tall because of that one pixel).
+    fn max_content_text_width(&mut self, text: &str, font: &FontSpec) -> f32 {
+        let mut total = 0.0f32;
+        let mut first = true;
+        for word in text.split_whitespace() {
+            if !first {
+                total += self.fonts.measure(" ", font);
+            }
+            total += self.fonts.measure(word, font);
+            first = false;
+        }
+        total
+    }
+
     fn clamp_intrinsic(&self, style: &ComputedStyle, width: f32) -> f32 {
         // `width` is a border-box width. `min-width`/`max-width` bound the
         // content box unless the box is `border-box`; clamping the border box
@@ -3046,7 +3065,9 @@ impl<'a> Engine<'a> {
                     // §9.5) and win over `align-self`.
                     delta = match (auto_start, auto_end) {
                         (true, true) => free_cross.max(0.0) / 2.0,
-                        (false, true) => free_cross.max(0.0),
+                        // An auto margin on the start side pushes the item
+                        // towards the end, and vice versa.
+                        (true, false) => free_cross.max(0.0),
                         _ => 0.0,
                     };
                 } else {
