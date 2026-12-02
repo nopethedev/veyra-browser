@@ -101,6 +101,9 @@ pub struct Interp {
     /// `env::var_os` made the interpreter's hottest path several times slower
     /// than the work it was guarding.
     debug_throws: bool,
+    /// `VEYRA_DEBUG_GEN`, read once: the generator step loop checked it on
+    /// every step, which put an environment lookup in async code's hot path.
+    debug_gen: bool,
     /// `new.target` for each active non-arrow function frame. Arrow frames
     /// inherit the value from their enclosing function.
     new_targets: Vec<Option<Value>>,
@@ -217,6 +220,7 @@ impl Interp {
                 .unwrap_or(50_000_000),
             step_log: std::env::var("VEYRA_STEP_LOG").is_ok(),
             debug_throws: std::env::var_os("VEYRA_DEBUG_THROWS").is_some(),
+            debug_gen: std::env::var_os("VEYRA_DEBUG_GEN").is_some(),
             loop_label: None,
             started: std::time::Instant::now(),
             turn_started: std::time::Instant::now(),
@@ -1276,7 +1280,7 @@ impl Interp {
             st.steps += 1;
             st.steps
         };
-        if std::env::var_os("VEYRA_DEBUG_GEN").is_some() && steps % 20000 == 0 {
+        if self.debug_gen && steps % 20000 == 0 {
             let name = {
                 let st = gen.borrow();
                 st.func
@@ -1307,7 +1311,7 @@ impl Interp {
     }
 
     fn gen_run(&mut self, gen: &Rc<RefCell<GenState>>) -> Result<GenOutcome, JsError> {
-        if std::env::var_os("VEYRA_DEBUG_GEN").is_some() {
+        if self.debug_gen {
             let st = gen.borrow();
             let name = st
                 .func
@@ -1723,7 +1727,7 @@ impl Interp {
         depth: usize,
     ) -> Result<Completion, JsError> {
         let child = resume.as_ref().map(|r| r.child());
-        if std::env::var_os("VEYRA_DEBUG_GEN").is_some() {
+        if self.debug_gen {
             let tag = match stmt {
                 Stmt::Expr(_) => "expr",
                 Stmt::Block(_) => "block",
