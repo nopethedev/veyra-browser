@@ -44,7 +44,9 @@ jobs:
             target: aarch64-apple-darwin
             archive: veyra-macos-arm64-alpha.tar.gz
           - name: macos-x86_64
-            os: macos-13
+            # macos-13 was retired on 2025-12-04; macos-15-intel is the
+            # replacement and the last x86_64 image Actions offers.
+            os: macos-15-intel
             target: x86_64-apple-darwin
             archive: veyra-macos-x86_64-alpha.tar.gz
     steps:
