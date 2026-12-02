@@ -76,13 +76,17 @@ jobs:
           if [ -f "$src/veyra.exe" ]; then bin="$src/veyra.exe"; else bin="$src/veyra"; fi
           cp "$bin" dist/
           cp README.md dist/ 2>/dev/null || true
-          cd dist
-          case "${{ matrix.archive }}" in
-            *.zip) 7z a "${{ matrix.archive }}" . ;;
-            *) tar -czf "${{ matrix.archive }}" . ;;
+          # Write the archive next to `dist`, then move it in: creating it inside
+          # the directory being archived makes GNU tar exit 1 with "file changed
+          # as we read it", which fails the step under `set -e`.
+          arch="${{ matrix.archive }}"
+          case "$arch" in
+            *.zip) ( cd dist && 7z a "../$arch" . ) ;;
+            *) tar -czf "$arch" -C dist . ;;
           esac
-          echo "PACKAGED ${{ matrix.archive }}"
-          ls -l
+          mv "$arch" dist/
+          echo "PACKAGED $arch"
+          ls -l dist
 
       - uses: actions/upload-artifact@v4
         with:
