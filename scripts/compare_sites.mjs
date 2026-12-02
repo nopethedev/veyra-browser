@@ -109,6 +109,13 @@ fs.mkdirSync('artifacts', { recursive: true });
 
 const pw = await chromium.launch({ args: ['--no-sandbox'] });
 
+// Sites serve different markup and layout for different user agents (Bing's
+// search box is a 975px CSS grid for a plain Chrome UA and a 760px inline-flex
+// box for HeadlessChrome). Measure Veyra against the page Chromium renders for
+// the same UA Veyra sends, not against a headless-only variant.
+const VEYRA_UA =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
+
 // Splits the two screenshots into four 2x-zoomed quadrant comparisons so a
 // difference is large enough to read: each output is 2560x800 with Chromium on
 // the left half and Veyra on the right, both showing the same quadrant.
@@ -135,9 +142,17 @@ for (const site of sites) {
   const shotPath = (who) => `artifacts/${who}-${site.name}${suffix}.png`;
 
   try {
-    const page = await pw.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+    const page = await pw.newPage({
+      userAgent: VEYRA_UA,
+      viewport: { width: 1280, height: 800 },
+      deviceScaleFactor: 1,
+    });
     await page.goto(site.url, { waitUntil: 'domcontentloaded', timeout: 60000 });
     await page.waitForTimeout(4000);
+    // Pages can autofocus a field or restore a scroll position (Wikipedia
+    // scrolls its search box into view); rects are viewport-relative, so reset
+    // before sampling or the baseline moves between runs.
+    await page.evaluate(() => window.scrollTo(0, 0));
     const sample = `(function(){
       const sels = ${JSON.stringify(site.selectors)};
       const props = ${JSON.stringify(PROPS)};

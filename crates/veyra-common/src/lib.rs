@@ -23,4 +23,17 @@ pub const VEYRA_VERSION: &str = "0.1.0";
 /// its basic HTML page). The same string is exposed as
 /// `navigator.userAgent`, so both views of the browser agree.
 pub const USER_AGENT: &str =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36";
+
+/// The `Sec-CH-UA` client hint that must agree with `USER_AGENT`. Bing serves
+/// a different (mobile grid) search box when the UA version is older than the
+/// one its client hints report, which made the homepage 215px wider than
+/// Chromium's.
+pub const SEC_CH_UA: &str = "\"Chromium\";v=\"159\", \"Google Chrome\";v=\"159\", \"Not_A Brand\";v=\"24\"";
+
+#[cfg(target_os = "macos")]
+pub const SEC_CH_PLATFORM: &str = "\"macOS\"";
+#[cfg(target_os = "windows")]
+pub const SEC_CH_PLATFORM: &str = "\"Windows\"";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const SEC_CH_PLATFORM: &str = "\"Linux\"";

@@ -14,6 +14,14 @@ pub enum Length {
     /// preferred value usable (`clamp(100px, 50%, 300px)` depends on the
     /// containing block, not on the viewport).
     Clamped { min: f32, max: f32, px: f32, pct: f32 },
+    /// `max-content` / `min-content` / `fit-content`. These have no length
+    /// value: layout measures the box's contents instead. Dropping them made
+    /// `width: max-content` fall back to `auto`, so a dropdown sized to its
+    /// menu collapsed to the width of its 44px relative parent (Wikipedia's
+    /// main menu measured 82px instead of 200px).
+    MaxContent,
+    MinContent,
+    FitContent,
 }
 
 impl Default for Length {
@@ -33,10 +41,16 @@ impl Length {
     pub fn is_auto(&self) -> bool {
         matches!(self, Length::Auto)
     }
+    pub fn is_intrinsic(&self) -> bool {
+        matches!(
+            self,
+            Length::MaxContent | Length::MinContent | Length::FitContent
+        )
+    }
     /// Resolves against a percentage basis. `None` for `auto`.
     pub fn resolve(&self, base: f32) -> Option<f32> {
         match *self {
-            Length::Auto => None,
+            Length::Auto | Length::MaxContent | Length::MinContent | Length::FitContent => None,
             Length::Px(v) => Some(v),
             Length::Percent(p) => Some(p * base / 100.0),
             Length::Calc { px, pct } => Some(px + pct * base / 100.0),
@@ -54,6 +68,9 @@ impl Length {
     pub fn scale(&self, factor: f32) -> Length {
         match *self {
             Length::Auto => Length::Auto,
+            Length::MaxContent => Length::MaxContent,
+            Length::MinContent => Length::MinContent,
+            Length::FitContent => Length::FitContent,
             Length::Px(v) => Length::Px(v * factor),
             Length::Percent(p) => Length::Percent(p),
             Length::Calc { px, pct } => Length::Calc { px: px * factor, pct },
@@ -791,7 +808,7 @@ fn length_affine(arg: &str, font_size: f32, root_size: f32, viewport: Size) -> O
             }
             Some(((px).min(max).max(min), 0.0))
         }
-        Length::Auto => None,
+        Length::Auto | Length::MaxContent | Length::MinContent | Length::FitContent => None,
     }
 }
 

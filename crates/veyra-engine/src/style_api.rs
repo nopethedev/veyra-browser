@@ -777,6 +777,9 @@ fn used_dimension(st: &Rc<RefCell<DomState>>, node: NodeId, vertical: bool) -> O
 fn length_css_max(l: Length) -> String {
     match l {
         Length::Auto => "none".into(),
+        Length::MaxContent => "max-content".into(),
+        Length::MinContent => "min-content".into(),
+        Length::FitContent => "fit-content".into(),
         other => length_css(other),
     }
 }
@@ -784,6 +787,9 @@ fn length_css_max(l: Length) -> String {
 fn length_css(l: Length) -> String {
     match l {
         Length::Auto => "auto".into(),
+        Length::MaxContent => "max-content".into(),
+        Length::MinContent => "min-content".into(),
+        Length::FitContent => "fit-content".into(),
         Length::Px(px) => format!("{}px", css_num(px)),
         Length::Percent(p) => format!("{}%", css_num(p)),
         Length::Calc { px, pct } => format!("calc({}px + {}%)", css_num(px), css_num(pct)),

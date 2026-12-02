@@ -563,7 +563,7 @@ impl ComputedStyle {
                 _ => {}
             },
             "width" | "height" => {
-                if let Some(l) = len(v) {
+                if let Some(l) = intrinsic_size_keyword(v).or_else(|| len(v)) {
                     if name == "width" {
                         self.width = l;
                     } else {
@@ -572,14 +572,14 @@ impl ComputedStyle {
                 }
             }
             "min-width" => {
-                if let Some(l) = len(v) {
+                if let Some(l) = intrinsic_size_keyword(v).or_else(|| len(v)) {
                     self.min_width = l;
                 }
             }
             "max-width" => {
                 if v == "none" {
                     self.max_width = Length::Auto;
-                } else if let Some(l) = len(v) {
+                } else if let Some(l) = intrinsic_size_keyword(v).or_else(|| len(v)) {
                     self.max_width = l;
                 }
             }
@@ -1535,6 +1535,16 @@ impl ComputedStyle {
             _ => {}
         }
     }
+}
+
+/// CSS sizing keywords that defer to the box's contents during layout.
+fn intrinsic_size_keyword(value: &str) -> Option<Length> {
+    Some(match value.trim() {
+        "max-content" => Length::MaxContent,
+        "min-content" => Length::MinContent,
+        "fit-content" => Length::FitContent,
+        _ => return None,
+    })
 }
 
 fn parse_transform(value: &str, font_size: f32, viewport: Size) -> Option<Transform2D> {

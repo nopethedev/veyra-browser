@@ -15,9 +15,12 @@ html {
   color: #000000;
   background-color: #ffffff;
 }
+/* No `line-height` here: Chromium's UA sheet sets none, so a page's
+   `html { line-height: 1.5 }` is inherited by the body. Declaring it here
+   overrode that and every descendant fell back to 1.2 (MDN's body measured
+   19.2px instead of 24px, and every heading was 20% short). */
 body {
   margin: 8px;
-  line-height: 1.2;
 }
 h1 { font-size: 2em; font-weight: bold; margin: 0.67em 0; }
 h2 { font-size: 1.5em; font-weight: bold; margin: 0.83em 0; }

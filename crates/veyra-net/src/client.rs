@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use flate2::read::{GzDecoder, ZlibDecoder};
 use rustls::ClientConfig;
 use veyra_common::util::{header_get, now_unix, parse_http_date};
-use veyra_common::{Url, USER_AGENT};
+use veyra_common::{Url, SEC_CH_PLATFORM, SEC_CH_UA, USER_AGENT};
 
 use crate::cache::{build_entry, is_cacheable, CacheEntry, HttpCache};
 use crate::conn::Conn;
@@ -489,6 +489,9 @@ impl Client {
                 ("Accept-Encoding".into(), "gzip, deflate".into()),
                 ("Connection".into(), "keep-alive".into()),
                 ("Upgrade-Insecure-Requests".into(), "1".into()),
+                ("Sec-CH-UA".into(), SEC_CH_UA.into()),
+                ("Sec-CH-UA-Mobile".into(), "?0".into()),
+                ("Sec-CH-UA-Platform".into(), SEC_CH_PLATFORM.into()),
             ];
             // Sites increasingly serve different markup to clients that look
             // like real browsers. Send the same Fetch Metadata headers Chrome

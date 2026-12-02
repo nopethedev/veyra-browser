@@ -463,7 +463,10 @@ impl<'a> Engine<'a> {
         let inner_extra = padding.horizontal() + border.horizontal();
         let vertical_extra = padding.vertical() + border.vertical();
 
-        let explicit_w = forced_w.or_else(|| style.width.resolve(cb_width));
+        let intrinsic_w = self.intrinsic_content_width(node, &style, cb_width);
+        let explicit_w = forced_w
+            .or_else(|| style.width.resolve(cb_width))
+            .or(intrinsic_w);
         let mut content_w = match explicit_w {
             Some(w) => {
                 if style.box_sizing == BoxSizing::BorderBox {
@@ -1288,7 +1291,10 @@ impl<'a> Engine<'a> {
         let right = style.right.resolve(cb.w);
         let top = style.top.resolve(cb.h);
         let bottom = style.bottom.resolve(cb.h);
-        let width = style.width.resolve(cb.w);
+        let width = style
+            .width
+            .resolve(cb.w)
+            .or_else(|| self.intrinsic_content_width(node, style, cb.w));
         let height = style.height.resolve(cb.h);
         // An absolutely positioned box with `width: auto` is shrink-to-fit,
         // not stretch-to-fill (CSS 2.1 §10.3.7).
@@ -1989,6 +1995,7 @@ impl<'a> Engine<'a> {
         let avail = style
             .width
             .resolve(self.containing_block().w)
+            .or_else(|| self.intrinsic_content_width(node, style, self.containing_block().w))
             .unwrap_or_else(|| self.shrink_to_fit(node, style, self.containing_block().w));
         let pad_h = style.padding.to_edges(0.0).horizontal()
             + style.border_edges_width().horizontal();
@@ -2024,6 +2031,36 @@ impl<'a> Engine<'a> {
                 && cs.display.is_block_level()
                 && !cs.position.is_out_of_flow()
                 && cs.float == Float::None
+        })
+    }
+
+    /// The used content width of a box whose `width` is `max-content`,
+    /// `min-content` or `fit-content`, in the same convention as
+    /// `Length::resolve` (border-box width for `border-box` boxes).
+    fn intrinsic_content_width(
+        &mut self,
+        node: NodeId,
+        style: &ComputedStyle,
+        available: f32,
+    ) -> Option<f32> {
+        if !style.width.is_intrinsic() {
+            return None;
+        }
+        let extra = style.padding.to_edges(0.0).horizontal()
+            + style.border_edges_width().horizontal();
+        let border_w = match style.width {
+            Length::MaxContent => self.max_content_width(node, style, 0),
+            Length::MinContent => self.min_content_width(node, style, 0),
+            _ => {
+                let maxc = self.max_content_width(node, style, 0);
+                let minc = self.min_content_width(node, style, 0);
+                maxc.min(available.max(minc)).max(minc)
+            }
+        };
+        Some(if style.box_sizing == BoxSizing::BorderBox {
+            border_w.max(0.0)
+        } else {
+            (border_w - extra).max(0.0)
         })
     }
 
@@ -2190,7 +2227,18 @@ impl<'a> Engine<'a> {
     /// longest word inside a `min-content` grid track (Wikipedia's Vector 2022
     /// main menu measured 81px instead of 196px).
     fn clamp_intrinsic(&self, style: &ComputedStyle, width: f32) -> f32 {
-        let mut w = width;
+        // `width` is a border-box width. `min-width`/`max-width` bound the
+        // content box unless the box is `border-box`; clamping the border box
+        // made Wikipedia's `max-width: 200px; padding: 16px` dropdown 32px too
+        // narrow (its content became 168px instead of 200px).
+        let extra = style.padding.to_edges(0.0).horizontal()
+            + style.border_edges_width().horizontal();
+        let pad = if style.box_sizing == BoxSizing::BorderBox {
+            0.0
+        } else {
+            extra
+        };
+        let mut w = (width - pad).max(0.0);
         if let Length::Px(min) = style.min_width {
             w = w.max(min);
         }
@@ -2204,7 +2252,7 @@ impl<'a> Engine<'a> {
             }
             _ => {}
         }
-        w
+        (w + pad).max(0.0)
     }
 
     /// Widest rendered replaced element inside `node` (0 when none).
@@ -3499,7 +3547,10 @@ impl<'a> Engine<'a> {
             };
             // Stretching fills the track; any other alignment uses the item's
             // own width, falling back to fit-content.
-            let natural_w = if justify == Align::Stretch && cs.width.resolve(content.w).is_none() {
+            let natural_w = if justify == Align::Stretch
+                && cs.width.resolve(content.w).is_none()
+                && !cs.width.is_intrinsic()
+            {
                 (width - m.horizontal()).max(0.0)
             } else if let Some(w) = cs.width.resolve(content.w) {
                 if cs.box_sizing == BoxSizing::BorderBox { w } else { w + pad_h }
@@ -3616,7 +3667,9 @@ impl<'a> Engine<'a> {
             let align = if cs.align_self != Align::Auto { cs.align_self } else { style.align_items };
             let justify =
                 if cs.justify_self != Align::Auto { cs.justify_self } else { style.justify_items };
-            let stretch_w = justify == Align::Stretch && cs.width.resolve(content.w).is_none();
+            let stretch_w = justify == Align::Stretch
+                && cs.width.resolve(content.w).is_none()
+                && !cs.width.is_intrinsic();
             let stretch_h = align == Align::Stretch && cs.height.resolve(content.h).is_none();
             let want_w = if stretch_w {
                 (track_w - m.horizontal()).max(0.0)
