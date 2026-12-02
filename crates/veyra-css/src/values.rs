@@ -65,6 +65,17 @@ impl Length {
     pub fn is_zero(&self) -> bool {
         matches!(self, Length::Px(v) if *v == 0.0) || matches!(self, Length::Percent(v) if *v == 0.0)
     }
+
+    /// Whether resolving this length needs a definite containing-block size.
+    /// A percentage against an indefinite block size computes to `auto`
+    /// (CSS 2.1 10.5), so callers must not resolve it against 0.
+    pub fn needs_block_base(&self) -> bool {
+        match *self {
+            Length::Percent(_) => true,
+            Length::Calc { pct, .. } | Length::Clamped { pct, .. } => pct != 0.0,
+            _ => false,
+        }
+    }
     pub fn scale(&self, factor: f32) -> Length {
         match *self {
             Length::Auto => Length::Auto,

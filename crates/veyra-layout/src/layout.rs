@@ -1832,7 +1832,7 @@ impl<'a> Engine<'a> {
                     || style.display == Display::InlineFlex
                     || style.display == Display::InlineGrid
                 {
-                    let (w, h) = self.measure_atomic(node, &style);
+                    let (w, h) = self.measure_atomic(node, &style, self.containing_block().w);
                     out.push(InlineToken {
                         kind: TokenKind::Atomic { node },
                         text: String::new(),
@@ -1866,7 +1866,7 @@ impl<'a> Engine<'a> {
                         push_box_token(&style, trail, node, ancestors, out);
                     }
                 } else {
-                    let (w, h) = self.measure_atomic(node, &style);
+                    let (w, h) = self.measure_atomic(node, &style, self.containing_block().w);
                     out.push(InlineToken {
                         kind: TokenKind::Atomic { node },
                         text: String::new(),
@@ -2019,7 +2019,7 @@ impl<'a> Engine<'a> {
         push_text(&word, out);
     }
 
-    fn measure_atomic(&mut self, node: NodeId, style: &ComputedStyle) -> (f32, f32) {
+    fn measure_atomic(&mut self, node: NodeId, style: &ComputedStyle, cb_width: f32) -> (f32, f32) {
         let tag = self.doc.tag_name(node).to_string();
         if is_replaced_tag(&tag) {
             let w = self.viewport.w;
@@ -2049,11 +2049,16 @@ impl<'a> Engine<'a> {
         // box's padding), while `layout_element` falls back to a content width
         // for `box-sizing: content-box`; handing it the border width added the
         // padding twice.
+        // `cb_width` is the width this box can actually use: the line width for
+        // an inline atomic, or the flex container's content width for a flex
+        // item. Reading the ambient containing block instead measured nested
+        // items against the page width (a `width: 100%` panel with
+        // `aspect-ratio: 16/15` came out 1200px tall instead of 384).
         let avail = style
             .width
-            .resolve(self.containing_block().w)
-            .or_else(|| self.intrinsic_content_width(node, style, self.containing_block().w))
-            .unwrap_or_else(|| self.shrink_to_fit(node, style, self.containing_block().w));
+            .resolve(cb_width)
+            .or_else(|| self.intrinsic_content_width(node, style, cb_width))
+            .unwrap_or_else(|| self.shrink_to_fit(node, style, cb_width));
         let pad_h = style.padding.to_edges(0.0).horizontal()
             + style.border_edges_width().horizontal();
         let forced_w = if style.box_sizing == BoxSizing::BorderBox {
@@ -2067,7 +2072,7 @@ impl<'a> Engine<'a> {
             None,
             0.0,
             0.0,
-            self.containing_block().w,
+                        cb_width,
             None,
             Some(forced_w),
             None,
@@ -2075,7 +2080,7 @@ impl<'a> Engine<'a> {
             0,
         );
         self.measuring -= 1;
-        (b.rect.w.max(avail).min(self.containing_block().w.max(avail)), b.rect.h)
+        (b.rect.w.max(avail).min(cb_width.max(avail)), b.rect.h)
     }
 
     /// Whether `node` (an inline box) has a block-level child in normal flow.
@@ -2252,7 +2257,7 @@ impl<'a> Engine<'a> {
             return self.clamp_intrinsic(style, inner + extra);
         }
         if is_form_control(tag) {
-            let (w, _) = self.measure_atomic(node, style);
+            let (w, _) = self.measure_atomic(node, style, self.containing_block().w);
             return w;
         }
         let font = FontSpec::from_style(style);
@@ -2629,13 +2634,20 @@ impl<'a> Engine<'a> {
         } else {
             style.row_gap.resolve_or(content.w, 0.0)
         };
+        // A percentage block size against an indefinite containing block is
+        // `auto` (CSS 2.1 10.5). Resolving `height: 100%` against 0 made every
+        // such column container zero tall and shrank all of its items to 0.
+        let resolve_block = |len: &veyra_css::values::Length| -> Option<f32> {
+            if cb_height.is_none() && len.needs_block_base() {
+                None
+            } else {
+                len.resolve(cb_height.unwrap_or(0.0))
+            }
+        };
         let main_avail = if row {
             content.w
         } else {
-            style
-                .height
-                .resolve(cb_height.unwrap_or(0.0))
-                .unwrap_or(f32::INFINITY)
+            resolve_block(&style.height).unwrap_or(f32::INFINITY)
         };
 
         // Base sizes along the main axis.
@@ -2675,9 +2687,7 @@ impl<'a> Engine<'a> {
                     .resolve(content.w)
                     .or_else(|| cs.width.resolve(content.w))
             } else {
-                cs.flex_basis
-                    .resolve(cb_height.unwrap_or(0.0))
-                    .or_else(|| cs.height.resolve(cb_height.unwrap_or(0.0)))
+                resolve_block(&cs.flex_basis).or_else(|| resolve_block(&cs.height))
             };
                             let size = match specified {
                 Some(v) => v,
@@ -2691,7 +2701,8 @@ impl<'a> Engine<'a> {
                             .max(0.0)
                             .min(content.w)
                     } else {
-                        let measured = self.measure_atomic(item.node(), &cs);
+                        let measured =
+                            self.measure_atomic(item.node(), &cs, (content.w - m.horizontal()).max(0.0));
                         measured.1
                     }
                 }
@@ -3615,8 +3626,12 @@ impl<'a> Engine<'a> {
                 .sum::<f32>()
                 + gap_x * (cell.span.saturating_sub(1)) as f32;
             let cs = self.style_of(cell.item);
-            let m = self.resolve_margins(&cs, content.w);
-            let pad_h = cs.padding.to_edges(content.w).horizontal()
+            // Percentage widths, padding and margins of a grid item resolve
+            // against its grid area, not the whole grid container. Using the
+            // container width made `width: 100%` panels twice their track and
+            // their `aspect-ratio` heights came from the container too.
+            let m = self.resolve_margins(&cs, width);
+            let pad_h = cs.padding.to_edges(width).horizontal()
                 + cs.border_edges_width().horizontal();
             let justify = if cs.justify_self != Align::Auto {
                 cs.justify_self
@@ -3626,11 +3641,11 @@ impl<'a> Engine<'a> {
             // Stretching fills the track; any other alignment uses the item's
             // own width, falling back to fit-content.
             let natural_w = if justify == Align::Stretch
-                && cs.width.resolve(content.w).is_none()
+                && cs.width.resolve(width).is_none()
                 && !cs.width.is_intrinsic()
             {
                 (width - m.horizontal()).max(0.0)
-            } else if let Some(w) = cs.width.resolve(content.w) {
+            } else if let Some(w) = cs.width.resolve(width) {
                 if cs.box_sizing == BoxSizing::BorderBox { w } else { w + pad_h }
             } else {
                 let avail = (width - m.horizontal()).max(0.0);
@@ -3746,9 +3761,9 @@ impl<'a> Engine<'a> {
             let justify =
                 if cs.justify_self != Align::Auto { cs.justify_self } else { style.justify_items };
             let stretch_w = justify == Align::Stretch
-                && cs.width.resolve(content.w).is_none()
+                && cs.width.resolve(track_w).is_none()
                 && !cs.width.is_intrinsic();
-            let stretch_h = align == Align::Stretch && cs.height.resolve(content.h).is_none();
+            let stretch_h = align == Align::Stretch && cs.height.resolve(track_h).is_none();
             let want_w = if stretch_w {
                 (track_w - m.horizontal()).max(0.0)
             } else {
@@ -3781,11 +3796,9 @@ impl<'a> Engine<'a> {
             } else {
                 (want_w - pad_h).max(0.0)
             };
-            let forced_h = if cs.box_sizing == BoxSizing::BorderBox {
-                want_h
-            } else {
-                (want_h - pad_v).max(0.0)
-            };
+            // `layout_element` takes `forced_h` as a content-box height, while
+            // `want_h` is the stretched border-box size of the grid area.
+            let forced_h = (want_h - pad_v).max(0.0);
             self.suppress_auto_margins = true;
             let b = self.layout_element(
                 cell.item,
