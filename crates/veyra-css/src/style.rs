@@ -702,31 +702,58 @@ impl ComputedStyle {
                     "border-left" => vec![3],
                     _ => vec![0, 1, 2, 3],
                 };
-                let mut width = None;
-                let mut style = None;
-                let mut color = None;
-                for token in split_tokens(v) {
-                    if let Some(l) = parse_length(&token, self.font_size, ctx.root_font_size, vp) {
-                        width = Some(l);
-                    } else if let Some(s) = BorderStyle::parse(&token) {
-                        style = Some(s);
-                    } else if let Some(c) = col(&token) {
-                        color = Some(c);
+                apply_border_shorthand(
+                    self,
+                    &sides,
+                    v,
+                    self.font_size,
+                    ctx.root_font_size,
+                    vp,
+                    self.color,
+                );
+            }
+            // Logical border sides, mapped to physical ones for the
+            // horizontal-tb LTR writing mode this engine supports:
+            // block-start = top, block-end = bottom, inline-start = left,
+            // inline-end = right.
+            "border-block" | "border-inline" | "border-block-start" | "border-block-end"
+            | "border-inline-start" | "border-inline-end" => {
+                let sides: Vec<usize> = match name {
+                    "border-block" => vec![0, 2],
+                    "border-inline" => vec![3, 1],
+                    "border-block-start" => vec![0],
+                    "border-block-end" => vec![2],
+                    "border-inline-start" => vec![3],
+                    _ => vec![1],
+                };
+                apply_border_shorthand(
+                    self,
+                    &sides,
+                    v,
+                    self.font_size,
+                    ctx.root_font_size,
+                    vp,
+                    self.color,
+                );
+            }
+            n if n.starts_with("border-block-") || n.starts_with("border-inline-") => {
+                let Some(side) = logical_border_side(n) else {
+                    return false;
+                };
+                if n.ends_with("-width") {
+                    if let Some(l) = len(v) {
+                        set_edge(&mut self.border_width, side, l);
                     }
-                }
-                for side in sides {
-                    if let Some(w) = width {
-                        set_edge(&mut self.border_width, side, w);
-                    }
-                    if let Some(s) = style {
+                } else if n.ends_with("-style") {
+                    if let Some(s) = BorderStyle::parse(v) {
                         self.border_style[side] = s;
                     }
-                    if let Some(c) = color {
+                } else if n.ends_with("-color") {
+                    if let Some(c) = col(v) {
                         self.border_color[side] = c;
                     }
-                    if width.is_none() && style.is_some() && style != Some(BorderStyle::None) {
-                        set_edge(&mut self.border_width, side, Length::Px(3.0));
-                    }
+                } else {
+                    return false;
                 }
             }
             "border-radius" => {
@@ -1362,34 +1389,39 @@ impl ComputedStyle {
             }
             "margin-inline" | "margin-block" | "padding-inline" | "padding-block"
             | "inset-inline" | "inset-block" => {
-                if let Some(e) = parse_four_lengths(v, self.font_size, ctx.root_font_size, vp) {
+                // Logical two-axis shorthands take 1–2 values: the axis start
+                // and end, not the physical top/right/bottom/left of
+                // `parse_four_lengths`.
+                if let Some((start, end)) =
+                    parse_axis_lengths(v, self.font_size, ctx.root_font_size, vp)
+                {
                     let inline = name.ends_with("inline");
                     match name {
                         n if n.starts_with("margin") => {
                             if inline {
-                                self.margin.left = e.left;
-                                self.margin.right = e.right;
+                                self.margin.left = start;
+                                self.margin.right = end;
                             } else {
-                                self.margin.top = e.top;
-                                self.margin.bottom = e.bottom;
+                                self.margin.top = start;
+                                self.margin.bottom = end;
                             }
                         }
                         n if n.starts_with("padding") => {
                             if inline {
-                                self.padding.left = e.left;
-                                self.padding.right = e.right;
+                                self.padding.left = start;
+                                self.padding.right = end;
                             } else {
-                                self.padding.top = e.top;
-                                self.padding.bottom = e.bottom;
+                                self.padding.top = start;
+                                self.padding.bottom = end;
                             }
                         }
                         _ => {
                             if inline {
-                                self.left = e.left;
-                                self.right = e.right;
+                                self.left = start;
+                                self.right = end;
                             } else {
-                                self.top = e.top;
-                                self.bottom = e.bottom;
+                                self.top = start;
+                                self.bottom = end;
                             }
                         }
                     }
@@ -1435,8 +1467,6 @@ impl ComputedStyle {
             | "line-clamp" | "-webkit-line-clamp" | "unicode-bidi" | "tab-size" | "hyphens"
             | "font-variant" | "font-feature-settings" | "font-stretch" | "text-rendering"
             | "-webkit-font-smoothing" | "zoom" | "translate" | "rotate" | "scale" | "offset"
-            | "border-inline" | "border-block"
-            | "border-inline-start" | "border-inline-end" | "border-block-start" | "border-block-end"
             | "background-blend-mode" | "background-clip" | "background-origin" | "backface-visibility"
             | "perspective" | "perspective-origin" | "transform-style"
             | "grid-gap" | "grid-row-gap" | "grid-column-gap" | "place-self"
@@ -1706,6 +1736,62 @@ fn parse_shadows(value: &str) -> Vec<BoxShadow> {
         });
     }
     out
+}
+
+/// Applies a `border`-family shorthand (`width || style || color`, any order)
+/// to the given physical sides. Shared by the physical and logical sides so the
+/// default-width bump for a bare style stays in one place.
+fn apply_border_shorthand(
+    style: &mut ComputedStyle,
+    sides: &[usize],
+    value: &str,
+    font_size: f32,
+    root_size: f32,
+    vp: Size,
+    current_color: Color,
+) {
+    let mut width = None;
+    let mut border_style = None;
+    let mut color = None;
+    for token in split_tokens(value) {
+        if let Some(l) = parse_length(&token, font_size, root_size, vp) {
+            width = Some(l);
+        } else if let Some(s) = BorderStyle::parse(&token) {
+            border_style = Some(s);
+        } else if let Some(c) = parse_color_value(&token, current_color) {
+            color = Some(c);
+        }
+    }
+    for &side in sides {
+        if let Some(w) = width {
+            set_edge(&mut style.border_width, side, w);
+        }
+        if let Some(s) = border_style {
+            style.border_style[side] = s;
+        }
+        if let Some(c) = color {
+            style.border_color[side] = c;
+        }
+        if width.is_none() && border_style.is_some() && border_style != Some(BorderStyle::None) {
+            set_edge(&mut style.border_width, side, Length::Px(3.0));
+        }
+    }
+}
+
+/// Physical side of a logical border longhand in horizontal-tb LTR:
+/// block-start = top, block-end = bottom, inline-start = left, inline-end = right.
+fn logical_border_side(name: &str) -> Option<usize> {
+    if name.starts_with("border-block-start-") {
+        Some(0)
+    } else if name.starts_with("border-block-end-") {
+        Some(2)
+    } else if name.starts_with("border-inline-start-") {
+        Some(3)
+    } else if name.starts_with("border-inline-end-") {
+        Some(1)
+    } else {
+        None
+    }
 }
 
 fn set_edge(edges: &mut EdgesLength, side: usize, value: Length) {

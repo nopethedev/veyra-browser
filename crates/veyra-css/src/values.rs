@@ -1435,6 +1435,33 @@ pub fn parse_four_lengths(text: &str, font_size: f32, root_size: f32, viewport: 
     Some(EdgesLength { top, right, bottom, left })
 }
 
+/// Parses the 1–2 value grammar of a logical two-axis shorthand
+/// (`padding-block`, `margin-inline`, `inset-block`, …).
+///
+/// It is *not* the physical 1–4 value grammar: the second value is the end
+/// side of the same axis, so `padding-block: 10px 30px` is 10px block-start /
+/// 30px block-end (Chromium), whereas `padding: 10px 30px` is 10px block /
+/// 30px inline. Feeding logical shorthands through `parse_four_lengths` gave
+/// 10px on both block sides and GitHub's `padding-block: 88px 60px` header
+/// was 27px too tall. Three or more values make the declaration invalid.
+pub fn parse_axis_lengths(
+    text: &str,
+    font_size: f32,
+    root_size: f32,
+    viewport: Size,
+) -> Option<(Length, Length)> {
+    let parts = split_tokens(text);
+    if parts.is_empty() || parts.len() > 2 {
+        return None;
+    }
+    let start = parse_length(&parts[0], font_size, root_size, viewport)?;
+    let end = match parts.get(1) {
+        Some(p) => parse_length(p, font_size, root_size, viewport)?,
+        None => start,
+    };
+    Some((start, end))
+}
+
 /// Splits a value on top-level whitespace, keeping functions intact.
 pub fn split_tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -1663,6 +1690,32 @@ mod tests {
         assert_eq!(e.right, Length::Px(2.0));
         assert_eq!(e.bottom, Length::Px(3.0));
         assert_eq!(e.left, Length::Px(2.0));
+        let e = parse_four_lengths("1px 2px 3px 4px", 16.0, 16.0, vp).unwrap();
+        assert_eq!(e.top, Length::Px(1.0));
+        assert_eq!(e.right, Length::Px(2.0));
+        assert_eq!(e.bottom, Length::Px(3.0));
+        assert_eq!(e.left, Length::Px(4.0));
+        let e = parse_four_lengths("1px 2px", 16.0, 16.0, vp).unwrap();
+        assert_eq!(e.top, Length::Px(1.0));
+        assert_eq!(e.right, Length::Px(2.0));
+        assert_eq!(e.bottom, Length::Px(1.0));
+        assert_eq!(e.left, Length::Px(2.0));
+    }
+
+    #[test]
+    fn logical_axis_shorthands_take_start_then_end() {
+        let vp = Size::new(1000.0, 500.0);
+        // One value is both sides.
+        let (s, e) = parse_axis_lengths("10px", 16.0, 16.0, vp).unwrap();
+        assert_eq!((s, e), (Length::Px(10.0), Length::Px(10.0)));
+        // Two values are start and end of the same axis, not top/bottom.
+        let (s, e) = parse_axis_lengths("10px 30px", 16.0, 16.0, vp).unwrap();
+        assert_eq!((s, e), (Length::Px(10.0), Length::Px(30.0)));
+        let (s, e) = parse_axis_lengths("0 auto", 16.0, 16.0, vp).unwrap();
+        assert_eq!((s, e), (Length::Px(0.0), Length::Auto));
+        // Three or four values are invalid for a logical two-axis shorthand.
+        assert!(parse_axis_lengths("1px 2px 3px", 16.0, 16.0, vp).is_none());
+        assert!(parse_axis_lengths("1px 2px 3px 4px", 16.0, 16.0, vp).is_none());
     }
 
     #[test]

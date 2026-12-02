@@ -175,9 +175,14 @@ pub struct Page {
     pub load_ms: u64,
     pub started: Instant,
     css_seen: HashSet<String>,
-    /// Font files already requested, and how many faces finished loading, so a
-    /// rebuild never refetches an `@font-face` source.
-    font_seen: HashSet<String>,
+    /// Faces already registered, keyed by family, weight, style and source.
+    /// A face is not its URL: one file often backs several families or several
+    /// weight ranges, and keying only by URL dropped every face after the first
+    /// one that reused a source.
+    faces_registered: HashSet<String>,
+    /// Downloaded font bytes by URL (`None` when the fetch failed), so a file
+    /// shared by several faces is fetched once.
+    font_bytes: HashMap<String, Option<Vec<u8>>>,
     fonts_loaded: usize,
     /// Milliseconds spent downloading fonts for this page.
     fonts_ms: u128,
@@ -433,7 +438,8 @@ impl Page {
             load_ms: 0,
             started,
             css_seen: HashSet::new(),
-            font_seen: HashSet::new(),
+            faces_registered: HashSet::new(),
+            font_bytes: HashMap::new(),
             fonts_loaded: 0,
             fonts_ms: 0,
             pending_fonts: Vec::new(),
@@ -1310,7 +1316,14 @@ impl Page {
     /// `src` values resolve against.
     fn queue_font_faces(&mut self, css: &str, base: &Url) {
         for face in veyra_css::parser::parse_font_faces(css, base) {
-            let key = format!("{}|{}", face.family, face.urls.join(","));
+            // Two rules for one family can differ only in weight or style (the
+            // same file serving 400 and 700, say), so both belong in the key.
+            let key = font_face_key(
+                &face.family,
+                face.weight.unwrap_or(400),
+                face.italic,
+                &face.urls.join(","),
+            );
             if self.faces_seen.insert(key) {
                 self.pending_fonts.push((face, base.clone()));
             }
@@ -1354,32 +1367,46 @@ impl Page {
             }
             let started = std::time::Instant::now();
             let mut loaded = false;
+            let weight = face.weight.unwrap_or(400);
             for src in &face.urls {
                 let url = base.resolve(src);
                 if url.scheme != "http" && url.scheme != "https" {
                     continue;
                 }
                 let key = url.to_string();
-                if !self.font_seen.insert(key.clone()) {
+                if !self.faces_registered.insert(font_face_key(&face.family, weight, face.italic, &key)) {
                     continue;
                 }
-                let weight = face.weight.unwrap_or(400);
-                match self.client.fetch(Request::get(key.clone()).kind(ResourceType::Font)) {
-                    Ok(resp) if resp.status < 400 && !resp.body.is_empty() => {
-                        let ok = self.fonts.add_web_font(&face.family, weight, face.italic, &resp.body);
-                        if debug {
-                            eprintln!("FONT {} {} bytes={} ok={ok}", face.family, key, resp.body.len());
+                // A file shared by several faces is downloaded once; the same
+                // bytes are registered under each family and weight range.
+                let body = match self.font_bytes.get(&key) {
+                    Some(Some(bytes)) => bytes.clone(),
+                    // Already tried and failed: do not refetch for every face.
+                    Some(None) => continue,
+                    None => match self
+                        .client
+                        .fetch(Request::get(key.clone()).kind(ResourceType::Font))
+                    {
+                        Ok(resp) if resp.status < 400 && !resp.body.is_empty() => {
+                            self.font_bytes.insert(key.clone(), Some(resp.body.clone()));
+                            resp.body
                         }
-                        if ok {
-                            self.fonts_loaded += 1;
-                            loaded = true;
-                            break;
+                        // A font that fails to download is not a page error:
+                        // the embedded fallback stack still renders the text.
+                        _ => {
+                            self.font_bytes.insert(key.clone(), None);
+                            continue;
                         }
-                    }
-                    Ok(_) => {}
-                    // A font that fails to download is not a page error: the
-                    // embedded fallback stack still renders the text.
-                    Err(_) => {}
+                    },
+                };
+                let ok = self.fonts.add_web_font(&face.family, weight, face.italic, &body);
+                if debug {
+                    eprintln!("FONT {} {} bytes={} ok={ok}", face.family, key, body.len());
+                }
+                if ok {
+                    self.fonts_loaded += 1;
+                    loaded = true;
+                    break;
                 }
             }
             self.fonts_ms += started.elapsed().as_millis();
@@ -2316,6 +2343,20 @@ fn timer_frame_budget_ms() -> u64 {
         .unwrap_or(60)
 }
 
+/// Identity of one `@font-face` source. A file may back several families and
+/// several weight ranges (Primer points its whole family set at one file), so a
+/// URL is not a face: two rules are only the same face when family, weight and
+/// style agree as well.
+fn font_face_key(family: &str, weight: u16, italic: bool, src: &str) -> String {
+    format!(
+        "{}|{}|{}|{}",
+        family.trim().trim_matches('"').trim_matches('\'').trim().to_ascii_lowercase(),
+        weight,
+        italic,
+        src
+    )
+}
+
 /// Budget for one image step of an interactive load. Frames stay short so the
 /// window keeps painting while a page with hundreds of images fills in.
 fn image_step_budget_ms() -> u128 {
@@ -2333,5 +2374,36 @@ fn collect_background_urls(b: &veyra_layout::LayoutBox, out: &mut Vec<Url>) {
     }
     for child in &b.children {
         collect_background_urls(child, out);
+    }
+}
+
+#[cfg(test)]
+mod font_face_tests {
+    use super::font_face_key;
+
+    #[test]
+    fn one_file_may_back_several_faces() {
+        let src = "https://example.test/font.woff2";
+        // Four `@font-face` rules pointing at one file, as Primer does.
+        assert_ne!(font_face_key("B1", 200, false, src), font_face_key("B2", 200, false, src));
+        // One family, several weight ranges.
+        assert_ne!(font_face_key("Mona Sans", 400, false, src), font_face_key("Mona Sans", 700, false, src));
+        // Same family and weight, italic and upright.
+        assert_ne!(font_face_key("Mona Sans", 400, false, src), font_face_key("Mona Sans", 400, true, src));
+    }
+
+    #[test]
+    fn the_same_face_collapses() {
+        let src = "https://example.test/font.woff2";
+        assert_eq!(
+            font_face_key("Mona Sans", 400, false, src),
+            font_face_key("  \"mona sans\" ", 400, false, src),
+            "case, quoting and padding do not make a new face"
+        );
+        // Different sources are different faces even for the same descriptor.
+        assert_ne!(
+            font_face_key("Mona Sans", 400, false, src),
+            font_face_key("Mona Sans", 400, false, "https://example.test/other.woff2")
+        );
     }
 }
