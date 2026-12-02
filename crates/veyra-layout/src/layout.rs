@@ -429,8 +429,17 @@ impl<'a> Engine<'a> {
             Length::Clamped { pct: 0.0, .. } => len.resolve(0.0),
             _ => cb.and_then(|base| len.resolve(base)),
         };
-        let min = resolve(style.min_height).unwrap_or(0.0);
-        let max = resolve(style.max_height).unwrap_or(f32::INFINITY);
+        let mut min = resolve(style.min_height).unwrap_or(0.0);
+        let mut max = resolve(style.max_height).unwrap_or(f32::INFINITY);
+        // `box-sizing: border-box` moves the min/max-height limits to the border
+        // box, so the content box they clamp is smaller by padding and border.
+        // Applying a border-box `min-height` to the content box made every
+        // 43px-tall bordered button 57px (padding and border counted twice).
+        if style.box_sizing == BoxSizing::BorderBox {
+            let extra = style.padding.to_edges(0.0).vertical() + style.border_edges_width().vertical();
+            min = (min - extra).max(0.0);
+            max = (max - extra).max(0.0);
+        }
         h.max(min).min(max).max(0.0)
     }
 
@@ -2904,9 +2913,15 @@ impl<'a> Engine<'a> {
                     } else {
                         style.align_items
                     };
+                    // `margin: 0 auto` on the cross axis turns stretch off: the
+                    // item is sized to fit its content and the auto margins
+                    // absorb the free space (CSS Flexbox 1 §9.5). Stretching it
+                    // to the container width ignored the centring entirely.
+                    let cross_auto = matches!(cs.margin.left, Length::Auto)
+                        || matches!(cs.margin.right, Length::Auto);
                     let cross_forced = if let Some(w) = cs.width.resolve(content.w) {
                         Some(w.max(0.0))
-                    } else if align == Align::Stretch {
+                    } else if align == Align::Stretch && !cross_auto {
                         let cross_border = (content.w - m.horizontal()).max(0.0);
                         Some(if cs.box_sizing == BoxSizing::BorderBox {
                             cross_border
@@ -3014,7 +3029,27 @@ impl<'a> Engine<'a> {
                     (b.rect.w + m.left + m.right, line_cross - (b.rect.w + m.left + m.right))
                 };
                 let _ = (cross_pos, cross_size);
+                let (auto_start, auto_end) = if row {
+                    (
+                        matches!(cs.margin.top, Length::Auto),
+                        matches!(cs.margin.bottom, Length::Auto),
+                    )
+                } else {
+                    (
+                        matches!(cs.margin.left, Length::Auto),
+                        matches!(cs.margin.right, Length::Auto),
+                    )
+                };
                 let mut delta = 0.0f32;
+                if auto_start || auto_end {
+                    // Auto cross margins absorb the free space (CSS Flexbox 1
+                    // §9.5) and win over `align-self`.
+                    delta = match (auto_start, auto_end) {
+                        (true, true) => free_cross.max(0.0) / 2.0,
+                        (false, true) => free_cross.max(0.0),
+                        _ => 0.0,
+                    };
+                } else {
                 match align {
                     Align::Center => delta = free_cross / 2.0,
                     Align::End => delta = free_cross,
@@ -3068,6 +3103,7 @@ impl<'a> Engine<'a> {
                         }
                     }
                     _ => {}
+                }
                 }
                 if row {
                     let text_start = self.texts.len();
@@ -3156,6 +3192,13 @@ impl<'a> Engine<'a> {
                 "img" | "video" | "canvas" | "iframe" | "input" | "select" | "textarea" | "button"
             )
         {
+            return (token.height, 0.0);
+        }
+        // `contain: layout`/`content` gives the box no baseline of its own, so
+        // it sits on its bottom margin edge. Primer's footer links use
+        // `contain: content`, which is why every one of their list items is
+        // 5px taller in Chromium than the link's own line box.
+        if token.style.contain_layout {
             return (token.height, 0.0);
         }
         let m = self.fonts.metrics(&token.font);

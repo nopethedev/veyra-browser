@@ -300,6 +300,9 @@ pub struct ComputedStyle {
     /// `container-name` list, space separated. `@container name (...)` only
     /// matches an ancestor whose list contains `name`.
     pub container_name: String,
+    /// `contain: layout | content | strict`. Such a box has no baseline of its
+    /// own, so an inline-level one aligns on its bottom margin edge.
+    pub contain_layout: bool,
     pub line_height: f32,
     /// Unitless `line-height` is inherited as a number and resolved against
     /// each element's own font size (CSS 2.1 §10.8.1). `None` means the
@@ -433,6 +436,7 @@ impl ComputedStyle {
             dark_scheme: false,
             container_type: ContainerType::Normal,
             container_name: String::new(),
+            contain_layout: false,
             scrollbar_gutter_stable: false,
             letter_spacing: 0.0,
             word_spacing: 0.0,
@@ -980,6 +984,11 @@ impl ComputedStyle {
             }
             "container-name" => {
                 self.container_name = if v.trim() == "none" { String::new() } else { v.to_string() };
+            }
+            "contain" => {
+                self.contain_layout = v
+                    .split_whitespace()
+                    .any(|k| matches!(k, "layout" | "content" | "strict"));
             }
             "container" => {
                 // `container: <name> [ / <type> ]? | <type>`
@@ -1549,6 +1558,7 @@ impl ComputedStyle {
             "font-style" => self.font_style = src.font_style,
             "container-type" => self.container_type = src.container_type,
             "container-name" => self.container_name = src.container_name.clone(),
+            "contain" => self.contain_layout = src.contain_layout,
             "line-height" => {
                 self.line_height = src.line_height;
                 self.line_height_factor = src.line_height_factor;
