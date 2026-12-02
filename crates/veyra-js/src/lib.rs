@@ -3,6 +3,7 @@
 
 pub mod ast;
 pub mod builtins;
+pub mod fasthash;
 pub mod host;
 pub mod lexer;
 pub mod parser;

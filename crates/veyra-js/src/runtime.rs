@@ -193,7 +193,7 @@ impl Interp {
         };
         let global = new_object(Some(object_proto));
         let global_env = Rc::new(RefCell::new(Env {
-            vars: HashMap::new(),
+            vars: crate::fasthash::FastMap::default(),
             parent: None,
             this: Value::Object(global.clone()),
             is_function: true,
@@ -2218,6 +2218,27 @@ impl Interp {
     }
 
     pub fn get_from_object(&mut self, obj: &ObjRef, key: &str, receiver: &Value) -> Result<Value, JsError> {
+        // Fast path: a plain object with no proxy answers out of its own
+        // property map. Component fields (`this.props.x`), array-ish bags and
+        // almost every read in a bundle land here, so the object is borrowed
+        // once and nothing but the `Prop` is cloned.
+        let own = {
+            let o = obj.borrow();
+            if o.proxy.is_none() {
+                match &o.kind {
+                    ObjKind::Ordinary => o.props.get(key).cloned(),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(prop) = own {
+            if let Some(getter) = prop.get {
+                return self.call_value(&getter, receiver.clone(), vec![]);
+            }
+            return Ok(prop.value);
+        }
         let proxy = obj.borrow().proxy.clone();
         if let Some((target, handler)) = proxy {
             let trap = self.get_from_object(&handler, "get", &Value::Object(handler.clone()))?;
@@ -2252,7 +2273,13 @@ impl Interp {
         let mut cur = obj.borrow().proto.clone();
         let mut depth = 0;
         while let Some(proto) = cur {
-            let proxy = proto.borrow().proxy.clone();
+            // One borrow per level: the own-property lookup, the proxy link and
+            // the next prototype all come from the same read of the object, so
+            // a method lookup costs one borrow instead of three.
+            let (proxy, next, own) = {
+                let o = proto.borrow();
+                (o.proxy.clone(), o.proto.clone(), own_prop_in(&o, key))
+            };
             if let Some((target, handler)) = proxy {
                 let trap = self.get_from_object(&handler, "get", &Value::Object(handler.clone()))?;
                 if trap.is_callable() {
@@ -2269,13 +2296,13 @@ impl Interp {
                 }
                 continue;
             }
-            if let Some(prop) = own_prop(&proto, key) {
+            if let Some(prop) = own {
                 if let Some(getter) = prop.get {
                     return self.call_value(&getter, receiver.clone(), vec![]);
                 }
                 return Ok(prop.value);
             }
-            cur = proto.borrow().proto.clone();
+            cur = next;
             depth += 1;
             if depth > 200 {
                 break;

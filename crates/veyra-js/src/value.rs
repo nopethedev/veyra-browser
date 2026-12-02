@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use indexmap::IndexMap;
+
+use crate::fasthash::{FastBuildHasher, FastMap};
 use std::fmt;
 use std::rc::Rc;
 
@@ -441,8 +443,10 @@ pub enum ObjKind {
 pub struct Object {
     pub proto: Option<ObjRef>,
     /// Insertion-ordered so `Object.keys`, `for…in` and `JSON.stringify` follow
-    /// JavaScript's own-property ordering instead of hash order.
-    pub props: IndexMap<String, Prop>,
+    /// JavaScript's own-property ordering instead of hash order. The hasher is
+    /// the interpreter's fast one: property reads are the hottest operation a
+    /// page's JavaScript performs.
+    pub props: IndexMap<String, Prop, FastBuildHasher>,
     pub kind: ObjKind,
     /// For arrays: which indices are holes (present in length but absent as
     /// own properties). Holes are skipped by map/forEach/filter and by
@@ -499,7 +503,7 @@ impl Prop {
 pub fn new_object(proto: Option<ObjRef>) -> ObjRef {
     Rc::new(RefCell::new(Object {
         proto,
-        props: IndexMap::new(),
+        props: IndexMap::default(),
         kind: ObjKind::Ordinary,
         array_holes: None,
         extensible: true,
@@ -510,7 +514,7 @@ pub fn new_object(proto: Option<ObjRef>) -> ObjRef {
 pub fn new_array(values: Vec<Value>, array_proto: ObjRef) -> ObjRef {
     Rc::new(RefCell::new(Object {
         proto: Some(array_proto),
-        props: IndexMap::new(),
+        props: IndexMap::default(),
         kind: ObjKind::Array(values),
         array_holes: None,
         extensible: true,
@@ -525,7 +529,7 @@ pub fn new_array_with_holes(values: Vec<Value>, holes: Vec<bool>, array_proto: O
 }
 
 pub fn new_array_like(values: Vec<Value>, proto: ObjRef) -> ObjRef {
-    let mut props = IndexMap::new();
+    let mut props = IndexMap::default();
     for (i, v) in values.iter().enumerate() {
         props.insert(i.to_string(), Prop::data(v.clone(), true));
     }
@@ -559,7 +563,13 @@ pub fn is_string_object(v: &Value) -> bool {
 }
 
 pub fn own_prop(obj: &ObjRef, key: &str) -> Option<Prop> {
-    let o = obj.borrow();
+    own_prop_in(&obj.borrow(), key)
+}
+
+/// Own-property lookup on an object the caller has already borrowed, so a
+/// prototype walk can read the property, the proxy link and the next prototype
+/// from a single borrow per level.
+pub fn own_prop_in(o: &Object, key: &str) -> Option<Prop> {
     if let ObjKind::Array(values) = &o.kind {
         if key == "length" {
             return Some(Prop::data(Value::Number(values.len() as f64), false));
@@ -762,7 +772,7 @@ pub fn parse_index(key: &str) -> Option<usize> {
 }
 
 pub struct Env {
-    pub vars: HashMap<String, Binding>,
+    pub vars: FastMap<String, Binding>,
     pub parent: Option<EnvRef>,
     pub this: Value,
     pub is_function: bool,
@@ -779,7 +789,7 @@ pub struct Binding {
 impl Env {
     pub fn new(parent: Option<EnvRef>, this: Value, is_function: bool) -> EnvRef {
         Rc::new(RefCell::new(Env {
-            vars: HashMap::new(),
+            vars: FastMap::default(),
             parent,
             this,
             is_function,
@@ -791,7 +801,7 @@ impl Env {
     pub fn new_block(parent: EnvRef) -> EnvRef {
         let this = parent.borrow().this.clone();
         Rc::new(RefCell::new(Env {
-            vars: HashMap::new(),
+            vars: FastMap::default(),
             parent: Some(parent),
             this,
             is_function: false,
