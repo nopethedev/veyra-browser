@@ -3,7 +3,7 @@
 An independent desktop web browser written in Rust. Veyra ships its **own** networking,
 HTML parser, CSS engine, layout engine, rasterizer and JavaScript interpreter — no
 Chromium, Gecko, WebKit, Servo, Electron, Tauri, CEF, V8, SpiderMonkey or QuickJS
-anywhere in the dependency tree.
+anywhere in the dependency tree. Everything written from scratch.
 
 The whole engine is about 28,000 lines of Rust across ten crates plus a CLI/window shell.
 
