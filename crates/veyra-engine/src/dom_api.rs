@@ -1025,8 +1025,11 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             // its own (potentially 2000px tall) padding box. Full-screen
             // layouts read `documentElement.clientHeight`.
             let is_root = s.doc.document_element() == Some(n);
+            // The root's padding box is as wide as the viewport minus a
+            // reserved `scrollbar-gutter`, so keep its own width but take the
+            // viewport's height.
             let (client_w, client_h) = if is_root {
-                (s.viewport.w.max(0.0), s.viewport.h.max(0.0))
+                (pad.w.max(0.0), s.viewport.h.max(0.0))
             } else {
                 (pad.w.max(0.0), pad.h.max(0.0))
             };

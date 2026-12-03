@@ -286,6 +286,9 @@ pub fn make_computed_style(
         ensure_styles(st);
         let s = st.borrow();
         let style = style_for(&s, n, pseudo);
+        if name == "content" {
+            return Ok(Value::string(content_value(&style, pseudo)));
+        }
         Ok(Value::string(computed_value(&style, &name)))
     });
     for prop in [
@@ -344,10 +347,34 @@ pub fn make_computed_style(
             }
             let s = st.borrow();
             let style = style_for(&s, n, pseudo);
+            if kebab == "content" {
+                return Ok(Value::string(content_value(&style, pseudo)));
+            }
             Ok(Value::string(computed_value(&style, &kebab)))
         });
     }
     obj
+}
+
+/// `content` as Chromium serializes it. An element's `content` is `normal`
+/// (its children are its content); a generated pseudo without content computes
+/// to `none`, while `::marker` keeps `normal`. A string value is quoted.
+fn content_value(style: &ComputedStyle, pseudo: Option<PseudoElement>) -> String {
+    match (&style.content, pseudo) {
+        (Some(v), _) => {
+            if v.starts_with("url(")
+                || v.starts_with("counter(")
+                || v.starts_with("attr(")
+                || v.starts_with('-')
+            {
+                v.clone()
+            } else {
+                format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
+            }
+        }
+        (None, None) | (None, Some(PseudoElement::Marker)) => "normal".into(),
+        (None, Some(_)) => "none".into(),
+    }
 }
 
 fn computed_value(style: &ComputedStyle, name: &str) -> String {
@@ -368,22 +395,7 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
         .into(),
         "color" => color_css(style.color),
         "background-color" => color_css(style.background_color),
-        // A generated box's `content` is what page code inspects to tell
-        // whether an icon exists. Chromium serializes a string as `"x"` and
-        // the absent value as `none`; functions such as `url()` stay as they
-        // were written.
-        "content" => match &style.content {
-            None => "none".into(),
-            Some(v)
-                if v.starts_with("url(")
-                    || v.starts_with("counter(")
-                    || v.starts_with("attr(")
-                    || v.starts_with("-") =>
-            {
-                v.clone()
-            }
-            Some(v) => format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"")),
-        },
+        "content" => content_value(style, None),
         "font-size" => format!("{}px", css_num(style.font_size)),
         "font-weight" => style.font_weight.to_string(),
         "line-height" => {

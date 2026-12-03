@@ -77,6 +77,13 @@ JavaScript and CSS APIs:
   no CSS animations or transitions yet, so there is never a running animation.
 - Positioned `::before`/`::after` boxes in **block containers** get their own
   absolute layout pass, like flex and grid containers already did.
+- **Generated content alone makes a line box.** An icon-only button is a
+  `<button>` with no children and `::before { content: "\f101" }`. Veyra
+  skipped the line whenever the element had no in-flow children, so such
+  buttons were 0px tall against Chromium's 19px. `content: ""` still
+  generates no line, as in Chromium, and an element whose `::before` is
+  `display: block` is laid out as a line of that block rather than as a block
+  box of its own (background and margins on such a pseudo are not modeled).
 - An **empty flex or grid container still lays out its positioned children**.
   The empty-container path returned before the out-of-flow pass, so an absolute
   badge (or a positioned `::before` icon) inside `display: flex`/`grid` had no

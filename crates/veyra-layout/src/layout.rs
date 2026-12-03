@@ -617,6 +617,16 @@ impl<'a> Engine<'a> {
             None => (cb_width - margin.left - margin.right - inner_extra).max(0.0),
         };
         content_w = self.clamp_width(&style, content_w, cb_width);
+        // `scrollbar-gutter: stable` reserves the classic scrollbar strip inside
+        // a scroll container — the same 15px the root reserves — even when the
+        // scroller does not overflow yet. Chromium reports clientWidth 285 for a
+        // 300px scroller with the gutter reserved.
+        if style.scrollbar_gutter_stable
+            && matches!(style.overflow_y, Overflow::Auto | Overflow::Scroll)
+            && self.doc.document_element() != Some(node)
+        {
+            content_w = (content_w - SCROLLBAR_WIDTH).max(0.0);
+        }
         if kind == LayoutKind::Table && explicit_w.is_none() {
             // An auto-width table is shrink-to-fit: as wide as its columns'
             // preferred widths, but never below their minimum widths.
@@ -1150,6 +1160,25 @@ impl<'a> Engine<'a> {
         // `mdn-dropdown` menu buttons never rendered).
         let mut kids: Vec<NodeId> = Vec::new();
         self.flatten_contents(node, &mut kids, 0);
+        // Whether any child contributes to the flow. An element with none but
+        // with generated content (an icon-only button) still has a line box.
+        let mut has_in_flow = false;
+        for c in &kids {
+            match self.doc.node(*c).map(|n| n.node_type.clone()) {
+                Some(NodeType::Text(t)) => {
+                    if !t.trim().is_empty() {
+                        has_in_flow = true;
+                    }
+                }
+                Some(NodeType::Element(_)) => {
+                    let cs = self.style_of(*c);
+                    if cs.display != Display::None && !cs.position.is_out_of_flow() {
+                        has_in_flow = true;
+                    }
+                }
+                _ => {}
+            }
+        }
         for child in kids {
             match self.doc.node(child).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(_)) => inline_items.push(child),
@@ -1329,6 +1358,23 @@ impl<'a> Engine<'a> {
             strut = MarginStrut::zero();
             last_was_inline = true;
             first_block = false;
+        }
+        // Generated content with nothing around it still makes a line box:
+        // `<button>::before { content: "\\f101" }` is how icon fonts work, and
+        // it used to lay out nothing at all (height 0 against Chromium's 19px).
+        if !has_in_flow && self.inline_pseudo_has_content(node) {
+            let at = y + strut.value();
+            self.place_deferred(&mut children, &mut deferred, at);
+            let (boxes, h) = self.layout_inline_group(&[], content, style, node, at, depth);
+            // A text-only line produces fragments, not boxes, so the height is
+            // the signal that a line exists.
+            children.extend(boxes);
+            if h > 0.0 {
+                y = at + h;
+                strut = MarginStrut::zero();
+                last_was_inline = true;
+                first_block = false;
+            }
         }
         if !deferred.is_empty() {
             let at = y + strut.value();
@@ -2832,6 +2878,19 @@ impl<'a> Engine<'a> {
 
     /// Pseudo boxes that are positioned out of flow and therefore need their
     /// own absolute layout pass instead of a place in the flow.
+    /// Whether `node` generates in-flow `::before`/`::after` content, which
+    /// makes a line box even when the element has no children of its own.
+    fn inline_pseudo_has_content(&self, node: NodeId) -> bool {
+        [PseudoElement::Before, PseudoElement::After]
+            .into_iter()
+            .any(|p| {
+                self.styles
+                    .pseudo_style_rc(node, p)
+                    .map(|s| s.content.is_some() && !s.position.is_out_of_flow())
+                    .unwrap_or(false)
+            })
+    }
+
     fn pseudo_out_of_flow(&self, node: NodeId, p: PseudoElement) -> bool {
         match self.styles.pseudo_style_rc(node, p) {
             Some(ps) => {

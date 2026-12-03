@@ -77,17 +77,73 @@ fn computed_style_reads_generated_pseudo_elements() {
                 none.width,
                 getComputedStyle(host).width,
                 after.content, before.content, none.content,
+                getComputedStyle(host).content,
+                getComputedStyle(host, '::marker').content,
             ]);
         })();
         "#,
     );
-    // Chromium serializes `content` as a quoted string, and `none` for a pseudo
-    // that generates no box.
+    // Chromium serializes `content` as a quoted string, `normal` on an element
+    // and on `::marker`, and `none` for a pseudo that generates no box.
     assert_eq!(
         out,
-        r#"["8px","9px","block","absolute","rgb(1, 2, 3)","auto","400px","\"\"","\"x\"","none"]"#,
+        r#"["8px","9px","block","absolute","rgb(1, 2, 3)","auto","400px","\"\"","\"x\"","none","normal","normal"]"#,
         "pseudo-element computed styles"
     );
+}
+
+#[test]
+fn generated_content_alone_makes_a_line_box() {
+    // An icon-only button has no children, only `::before { content: "\f101" }`;
+    // that content still occupies a line (Chromium: 19px tall).
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const style = document.createElement('style');
+            style.textContent =
+                '#icon::before{content:"E"}' +
+                '#empty::before{content:""}';
+            document.head.appendChild(style);
+            const icon = document.createElement('div');
+            icon.id = 'icon';
+            document.body.appendChild(icon);
+            const empty = document.createElement('div');
+            empty.id = 'empty';
+            document.body.appendChild(empty);
+            document.body.getBoundingClientRect();
+            return JSON.stringify([
+                Math.round(icon.getBoundingClientRect().height),
+                empty.getBoundingClientRect().height,
+            ]);
+        })();
+        "#,
+    );
+    // Chromium: an empty `content` generates no line, a text one does (19px).
+    assert_eq!(out, "[19,0]", "generated content line box");
+}
+
+#[test]
+fn a_stable_scrollbar_gutter_reserves_the_classic_scrollbar() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const scroller = document.createElement('div');
+            scroller.id = 'g';
+            scroller.style.cssText =
+                'width:300px;overflow-y:auto;scrollbar-gutter:stable';
+            scroller.innerHTML = '<div style="height:50px"></div>';
+            document.body.appendChild(scroller);
+            document.body.getBoundingClientRect();
+            return JSON.stringify([scroller.clientWidth]);
+        })();
+        "#,
+    );
+    // Chromium reserves the 15px classic scrollbar strip inside the scroller.
+    assert_eq!(out, "[285]", "scrollbar-gutter: stable");
 }
 
 #[test]
