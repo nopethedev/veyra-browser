@@ -278,6 +278,13 @@ pub fn layout_document(
     // Relatively positioned or overflowing content extends the scrollable
     // area even though it does not affect flow (Chromium's scrollWidth).
     fn overflow_bounds(b: &LayoutBox, right: &mut f32, bottom: &mut f32) {
+        // A fixed-position box is positioned against the viewport, not the
+        // document: it must not extend the page's scrollable area (a fixed
+        // backdrop at `top: 3000px` used to make a 2000px page scroll to
+        // blank space).
+        if b.style.position == Position::Fixed {
+            return;
+        }
         *right = right.max(b.rect.right() + b.margin.right);
         *bottom = bottom.max(b.rect.bottom() + b.margin.bottom);
         for c in &b.children {
@@ -2955,7 +2962,12 @@ impl<'a> Engine<'a> {
             FlexItem::Text(_) => 0,
         });
         if items.is_empty() {
-            return (Vec::new(), 0.0);
+            // An out-of-flow child (or a positioned `::before` icon) still
+            // generates a box inside an otherwise empty flex container; it used
+            // to vanish because this returned before the pass at the end.
+            let mut children = Vec::new();
+            self.layout_out_of_flow_children(node, content, depth, &mut children);
+            return (children, 0.0);
         }
         let gap = if row {
             style.column_gap.resolve_or(content.w, 0.0)
@@ -3488,39 +3500,7 @@ impl<'a> Engine<'a> {
                 style.column_gap.resolve_or(content.w, 0.0)
             };
         }
-        // Absolutely positioned children take no part in flex layout, but they
-        // still generate a box positioned against the container. They were
-        // dropped entirely here, so `getBoundingClientRect()` stayed at zero
-        // (Discord's skip link, MDN's floating menus).
-        let mut flow_kids: Vec<NodeId> = Vec::new();
-        self.flatten_contents(node, &mut flow_kids, 0);
-        for child in flow_kids {
-            if !self.doc.is_element(child) {
-                continue;
-            }
-            let cs = self.style_of(child);
-            if cs.display == Display::None || !cs.position.is_out_of_flow() {
-                continue;
-            }
-            let cb = self.containing_block();
-            let mut static_y = content.y;
-            let b = self.layout_absolute(child, None, &cs, cb, &mut static_y, content, depth);
-            children.push(b);
-        }
-        // The same for positioned `::before`/`::after` boxes, which have no
-        // DOM node of their own.
-        for p in [PseudoElement::Before, PseudoElement::After] {
-            if !self.pseudo_out_of_flow(node, p) {
-                continue;
-            }
-            let Some(ps) = self.styles.pseudo_style_rc(node, p) else {
-                continue;
-            };
-            let cb = self.containing_block();
-            let mut static_y = content.y;
-            let b = self.layout_absolute(node, Some(p), &ps, cb, &mut static_y, content, depth);
-            children.push(b);
-        }
+        self.layout_out_of_flow_children(node, content, depth, &mut children);
         // No gap follows the final line/item, so remove the trailing gap the
         // loop added after it.
         let line_count = lines.len();
@@ -3633,7 +3613,9 @@ impl<'a> Engine<'a> {
             })
             .collect();
         if items.is_empty() {
-            return (Vec::new(), 0.0);
+            let mut children = Vec::new();
+            self.layout_out_of_flow_children(node, content, depth, &mut children);
+            return (children, 0.0);
         }
         let gap_x = style.column_gap.resolve_or(content.w, 0.0);
         let gap_y = style.row_gap.resolve_or(content.w, 0.0);
@@ -4307,7 +4289,49 @@ impl<'a> Engine<'a> {
             .map(|y| y + row_heights.last().copied().unwrap_or(0.0))
             .unwrap_or(content.y)
             - content.y;
+        // Positioned children take no part in grid layout, but they still
+        // generate boxes; without this pass a grid's absolute badges and
+        // `::before` icons never existed.
+        self.layout_out_of_flow_children(node, content, depth, &mut children);
         (children, used_h)
+    }
+
+    /// Children of a flex or grid container that are outside its flow:
+    /// absolutely positioned elements and positioned `::before`/`::after`
+    /// boxes. They still get a box even when the container's in-flow part is
+    /// empty, which is why the empty-container paths call this before returning.
+    fn layout_out_of_flow_children(
+        &mut self,
+        node: NodeId,
+        content: Rect,
+        depth: u32,
+        children: &mut Vec<LayoutBox>,
+    ) {
+        let mut flow_kids: Vec<NodeId> = Vec::new();
+        self.flatten_contents(node, &mut flow_kids, 0);
+        for child in flow_kids {
+            if !self.doc.is_element(child) {
+                continue;
+            }
+            let cs = self.style_of(child);
+            if cs.display == Display::None || !cs.position.is_out_of_flow() {
+                continue;
+            }
+            let cb = self.containing_block();
+            let mut static_y = content.y;
+            children.push(self.layout_absolute(child, None, &cs, cb, &mut static_y, content, depth));
+        }
+        for p in [PseudoElement::Before, PseudoElement::After] {
+            if !self.pseudo_out_of_flow(node, p) {
+                continue;
+            }
+            let Some(ps) = self.styles.pseudo_style_rc(node, p) else {
+                continue;
+            };
+            let cb = self.containing_block();
+            let mut static_y = content.y;
+            children.push(self.layout_absolute(node, Some(p), &ps, cb, &mut static_y, content, depth));
+        }
     }
 
     // ---- tables ----------------------------------------------------------

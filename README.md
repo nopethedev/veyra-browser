@@ -24,7 +24,7 @@ The whole engine is about 28,000 lines of Rust across ten crates plus a CLI/wind
 | Area | Status |
 | --- | --- |
 | Linux build + tests | **Working** — `cargo test --workspace` green, release binary 9.4 MB |
-| Windows build | **Cross-compiled** — `dist/veyra-windows-x86_64.exe` (PE32+, 10.8 MB). Not executed on Windows in this environment. |
+| Windows build | **Built and smoke-tested by CI** — every push produces `veyra-windows-x86_64.exe` on a Windows runner (Actions → the run → Artifacts). The copies in `dist/` are older local cross-builds; CI does not refresh them. |
 | Real HTTPS pages | **Working** — rustls + webpki roots, redirects, gzip/deflate, chunked encoding, cookies, disk cache |
 | Modern CSS (compiled) | **Mostly working** — flexbox, grid, gradients, custom properties, `calc()`, shadows, transforms, `background-clip: text`, media queries (including range syntax), `light-dark()`/`color-scheme`, `scrollbar-gutter: stable` |
 | Layout conformance | **91/91 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, tables, positioning, element metrics, media-query ranges (`scripts/layout_conformance.mjs`) |
@@ -290,9 +290,10 @@ cargo build --release --target x86_64-pc-windows-gnu
 # → target/x86_64-pc-windows-gnu/release/veyra.exe
 ```
 
-Option B was used to produce `dist/veyra-windows-x86_64.exe` (PE32+ x86-64, 10.8 MB).
-It is a cross-compiled artifact and **has not been launched on Windows** in this
-environment, so treat first-run behaviour there as unverified.
+Option B produced the older `dist/veyra-windows-x86_64.exe` (PE32+ x86-64). That
+one is a cross-build and **was not launched on Windows** here, so treat it as
+unverified and stale — the workflow below is the supported way to get a
+Windows executable.
 
 Every push builds a fresh executable on a Windows runner:
 `.github/workflows/build-windows.yml` runs `cargo build --release --locked` and
@@ -315,7 +316,7 @@ crates/veyra-engine/     page lifecycle, DOM/JS bindings, timers, fetch
 crates/veyra-shell/      minifb window, tabs, bookmarks, history, shortcuts
 tests/fixtures/          HTML fixtures used for manual/automatic checks
 artifacts/               headless screenshots referenced above
-dist/                    prebuilt Windows executable
+dist/                    older prebuilt Windows executables (not rebuilt by CI)
 ```
 
 ## Third-party crates (infrastructure only)

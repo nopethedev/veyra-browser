@@ -300,6 +300,7 @@ pub fn make_computed_style(
         "alignContent", "gridTemplateAreas", "gridAutoColumns", "gridAutoRows", "flexDirection",
         "flexGrow", "flexShrink", "flexBasis", "minWidth", "maxWidth", "minHeight", "maxHeight",
         "boxSizing", "objectFit", "cursor", "border", "borderWidth", "borderStyle", "borderColor",
+        "content",
     ] {
         let kebab = camel_to_kebab(prop);
         getter(it, &o, prop, state, node, move |_, st, n| {
@@ -367,6 +368,22 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
         .into(),
         "color" => color_css(style.color),
         "background-color" => color_css(style.background_color),
+        // A generated box's `content` is what page code inspects to tell
+        // whether an icon exists. Chromium serializes a string as `"x"` and
+        // the absent value as `none`; functions such as `url()` stay as they
+        // were written.
+        "content" => match &style.content {
+            None => "none".into(),
+            Some(v)
+                if v.starts_with("url(")
+                    || v.starts_with("counter(")
+                    || v.starts_with("attr(")
+                    || v.starts_with("-") =>
+            {
+                v.clone()
+            }
+            Some(v) => format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"")),
+        },
         "font-size" => format!("{}px", css_num(style.font_size)),
         "font-weight" => style.font_weight.to_string(),
         "line-height" => {

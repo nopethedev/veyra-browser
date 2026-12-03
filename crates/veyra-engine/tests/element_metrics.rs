@@ -76,15 +76,66 @@ fn computed_style_reads_generated_pseudo_elements() {
                 before.color,
                 none.width,
                 getComputedStyle(host).width,
+                after.content, before.content, none.content,
             ]);
         })();
         "#,
     );
+    // Chromium serializes `content` as a quoted string, and `none` for a pseudo
+    // that generates no box.
     assert_eq!(
         out,
-        r#"["8px","9px","block","absolute","rgb(1, 2, 3)","auto","400px"]"#,
+        r#"["8px","9px","block","absolute","rgb(1, 2, 3)","auto","400px","\"\"","\"x\"","none"]"#,
         "pseudo-element computed styles"
     );
+}
+
+#[test]
+fn the_root_client_box_is_the_viewport_and_fixed_boxes_do_not_scroll() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            document.body.style.margin = '0';
+            document.body.innerHTML =
+                '<div style="height:2000px"></div>' +
+                '<div style="position:fixed;top:3000px;left:0;width:10px;height:10px"></div>';
+            document.body.getBoundingClientRect();
+            const de = document.documentElement;
+            return JSON.stringify([
+                de.clientWidth, de.clientHeight, de.scrollWidth, de.scrollHeight,
+            ]);
+        })();
+        "#,
+    );
+    // Chromium: the root element's client box is the 1280x800 viewport even
+    // though the page is 2000px tall, and a fixed box positioned below the
+    // content does not extend the document's scrollable area.
+    assert_eq!(out, "[1280,800,1280,2000]", "root client box and fixed boxes");
+}
+
+#[test]
+fn an_empty_flex_or_grid_container_still_lays_out_positioned_children() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            document.body.style.margin = '0';
+            document.body.innerHTML =
+                '<div style="display:flex"><div id="fa" style="position:absolute;top:5px;left:10px;width:20px;height:20px"></div></div>' +
+                '<div style="display:grid"><div id="ga" style="position:absolute;top:5px;left:40px;width:20px;height:20px"></div></div>';
+            document.body.getBoundingClientRect();
+            const rect = (id) => {
+                const r = document.getElementById(id).getBoundingClientRect();
+                return [r.left, r.top, r.width, r.height];
+            };
+            return JSON.stringify([rect('fa'), rect('ga')]);
+        })();
+        "#,
+    );
+    assert_eq!(out, "[[10,5,20,20],[40,5,20,20]]", "positioned children of empty flex/grid");
 }
 
 #[test]

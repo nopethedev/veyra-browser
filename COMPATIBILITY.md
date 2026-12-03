@@ -62,13 +62,26 @@ JavaScript and CSS APIs:
   container adds after overflowing content. They are integers, as in Chromium,
   and zero for a non-replaced inline box; the root element reports the page's
   scroll offset through `scrollTop`/`scrollLeft`.
+- **The root element's client box is the viewport** (CSSOM View §7.1.1), not its
+  own padding box: a 2000px-tall document reports `documentElement.clientHeight`
+  as 800 on a 800px-tall window, which is what full-height layouts read. A
+  `position: fixed` box no longer extends the document's scrollable area either
+  — a fixed backdrop at `top: 3000px` made a 2000px page scroll into blank
+  space (`documentElement.scrollHeight` 3020 → 2000, Chromium's value).
 - **`getComputedStyle(el, '::before' | '::after' | '::marker' | '::placeholder')`**
   returns the pseudo element's computed style; a pseudo that generates no box
-  answers the initial values of each property, as Chromium does.
+  answers the initial values of each property, as Chromium does. `content` is
+  serialized as Chromium does it — a string as `"x"`, the absent value as
+  `none` — because that is how code decides whether a generated icon exists.
 - **`getAnimations()`** on an element and on `document` returns `[]`: Veyra runs
   no CSS animations or transitions yet, so there is never a running animation.
 - Positioned `::before`/`::after` boxes in **block containers** get their own
   absolute layout pass, like flex and grid containers already did.
+- An **empty flex or grid container still lays out its positioned children**.
+  The empty-container path returned before the out-of-flow pass, so an absolute
+  badge (or a positioned `::before` icon) inside `display: flex`/`grid` had no
+  box at all and never painted. Measured against Chromium: flex child
+  `[10,5,20,20]`, grid child `[40,5,20,20]` in both engines.
 - **`file:` resources** load on pages opened from disk. `@font-face` sources,
   CSS `background-image` and `<img>` all used to be dropped: the URL parser
   only accepted `data:` and http(s), and the loaders only spoke to the network

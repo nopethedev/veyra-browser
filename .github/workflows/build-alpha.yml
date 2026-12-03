@@ -11,7 +11,10 @@ on:
 
 concurrency:
   group: veyra-alpha-${{ github.ref }}
-  cancel-in-progress: true
+  # Do not cancel an in-flight build on a new push to main: a cancelled matrix
+  # leg shows up as a failed run for whoever is waiting on the artifact, and
+  # the five-leg build takes long enough that pushes overlap.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read

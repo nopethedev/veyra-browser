@@ -1021,11 +1021,17 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             // The platform's scrollbars are overlays (they take no space), so
             // the client box is exactly the padding box.
             let pad = rect.inset(&metrics.border);
-            let client_w = pad.w.max(0.0);
-            let client_h = pad.h.max(0.0);
+            // CSSOM View: the root element's client box is the viewport, not
+            // its own (potentially 2000px tall) padding box. Full-screen
+            // layouts read `documentElement.clientHeight`.
+            let is_root = s.doc.document_element() == Some(n);
+            let (client_w, client_h) = if is_root {
+                (s.viewport.w.max(0.0), s.viewport.h.max(0.0))
+            } else {
+                (pad.w.max(0.0), pad.h.max(0.0))
+            };
             // The document's scroll size covers every overflowing descendant,
             // not just the root element's border box.
-            let is_root = s.doc.document_element() == Some(n);
             let scroll_w = if is_root {
                 client_w.max(s.content_size.w - metrics.border.horizontal())
             } else {
