@@ -513,7 +513,16 @@ impl<'a> Engine<'a> {
         }
 
         let mut explicit_h = match forced_h {
-            Some(h) => Some(h),
+            // Callers pass the border-box height a flex or grid item should
+            // take; `content_h` is the content-box height. Treating the forced
+            // height as content-box made every stretched item with vertical
+            // padding that much taller (GitHub's 29px footer heading rendered
+            // 37px and pushed the whole footer down).
+            Some(h) => Some(if style.box_sizing == BoxSizing::BorderBox {
+                (h - vertical_extra).max(0.0)
+            } else {
+                h.max(0.0)
+            }),
             None => {
                 let definite = cb_height.is_some()
                     || matches!(style.height, Length::Px(_))
@@ -2020,6 +2029,22 @@ impl<'a> Engine<'a> {
     }
 
     fn measure_atomic(&mut self, node: NodeId, style: &ComputedStyle, cb_width: f32) -> (f32, f32) {
+        self.measure_atomic_in(node, style, cb_width, None)
+    }
+
+    /// `forced_avail`, when given, is the border-box width the box will really
+    /// get from its parent (a stretched flex item), instead of a
+    /// shrink-to-fit width. Measuring the height of such a box at its
+    /// shrink-to-fit width made GitHub's footer grid 460px tall inside a 685px
+    /// grid: the column-flex item was probed at the 148px max-content width of
+    /// its widest link.
+    fn measure_atomic_in(
+        &mut self,
+        node: NodeId,
+        style: &ComputedStyle,
+        cb_width: f32,
+        forced_avail: Option<f32>,
+    ) -> (f32, f32) {
         let tag = self.doc.tag_name(node).to_string();
         if is_replaced_tag(&tag) {
             let w = self.viewport.w;
@@ -2054,9 +2079,8 @@ impl<'a> Engine<'a> {
         // item. Reading the ambient containing block instead measured nested
         // items against the page width (a `width: 100%` panel with
         // `aspect-ratio: 16/15` came out 1200px tall instead of 384).
-        let avail = style
-            .width
-            .resolve(cb_width)
+        let avail = forced_avail
+            .or_else(|| style.width.resolve(cb_width))
             .or_else(|| self.intrinsic_content_width(node, style, cb_width))
             .unwrap_or_else(|| self.shrink_to_fit(node, style, cb_width));
         let pad_h = style.padding.to_edges(0.0).horizontal()
@@ -2190,7 +2214,10 @@ impl<'a> Engine<'a> {
                         if t.trim().is_empty() {
                             continue;
                         }
-                        let w = self.max_content_text_width(&t, &FontSpec::from_style(style));
+                        // A bare text run in a flex container becomes one
+                        // anonymous item: the whitespace around it is not
+                        // rendered, so it does not widen the item.
+                        let w = self.max_content_text_width(t.trim(), &FontSpec::from_style(style), style.text_transform);
                         if row {
                             total += w;
                         } else {
@@ -2255,19 +2282,77 @@ impl<'a> Engine<'a> {
             };
             return self.clamp_intrinsic(style, inner + extra);
         }
+        // A grid container's max-content width is the sum of its columns, not
+        // the width of its widest item. Taking the maximum measured GitHub's
+        // four-column footer grid at the 148px of its longest link.
+        if style.display == Display::Grid {
+            let mut ncols = 0usize;
+            let mut auto_repeat = false;
+            for t in &style.grid_columns {
+                match t {
+                    GridTrack::AutoRepeat { .. } => {
+                        auto_repeat = true;
+                        ncols += 1;
+                    }
+                    _ => ncols += 1,
+                }
+            }
+            let ncols = ncols.max(1);
+            let mut cols = vec![0.0f32; ncols];
+            let mut idx = 0usize;
+            for child in self.doc.rendered_children(node) {
+                let (w, is_item) = match self.doc.node(child).map(|n| n.node_type.clone()) {
+                    Some(NodeType::Text(t)) => {
+                        (self.max_content_text_width(&t, &FontSpec::from_style(style), style.text_transform), true)
+                    }
+                    Some(NodeType::Element(_)) => {
+                        let cs = self.style_of(child);
+                        if cs.display == Display::None || cs.position.is_out_of_flow() {
+                            continue;
+                        }
+                        let m = self.resolve_margins(&cs, 0.0);
+                        (
+                            self.max_content_width(child, &cs, depth + 1) + m.horizontal(),
+                            true,
+                        )
+                    }
+                    _ => (0.0, false),
+                };
+                if !is_item {
+                    continue;
+                }
+                cols[idx % ncols] = cols[idx % ncols].max(w);
+                idx += 1;
+            }
+            let gap = style.column_gap.resolve(0.0).unwrap_or(0.0);
+            let _ = auto_repeat;
+            let inner = cols.iter().sum::<f32>() + gap * (ncols.saturating_sub(1)) as f32;
+            return self.clamp_intrinsic(style, inner + extra);
+        }
         if is_form_control(tag) {
             let (w, _) = self.measure_atomic(node, style, self.containing_block().w);
             return w;
         }
         let font = FontSpec::from_style(style);
+        let space_w = self.fonts.measure(" ", &font);
         let mut total = 0.0f32;
         let mut max = 0.0f32;
         let mut has_text = false;
+        // A space that a text node ends with (or the next node begins with) is
+        // laid out by the line breaker as its own token, so max-content has to
+        // count it too. Dropping it sized a heading one space too narrow and
+        // wrapped its last word onto a second line.
+        let mut pending_space = false;
         for child in self.doc.rendered_children(node) {
             match self.doc.node(child).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(t)) => {
                     has_text = true;
-                    total += self.max_content_text_width(&t, &font);
+                    let lead = t.starts_with([' ', '\t', '\n', '\r']);
+                    if total > 0.0 && (pending_space || lead) {
+                        total += space_w;
+                    }
+                    total += self.max_content_text_width(&t, &font, style.text_transform);
+                    pending_space = t.ends_with([' ', '\t', '\n', '\r']);
                 }
                 Some(NodeType::Element(_)) => {
                     let cs = self.style_of(child);
@@ -2279,10 +2364,15 @@ impl<'a> Engine<'a> {
                     if self.doc.tag_name(child) == "br" {
                         max = max.max(total);
                         total = 0.0;
+                        pending_space = false;
                         continue;
                     }
                     let w = self.max_content_width(child, &cs, depth + 1);
                     if cs.display.is_inline_level() {
+                        if pending_space {
+                            total += space_w;
+                            pending_space = false;
+                        }
                         total += w;
                     } else {
                         max = max.max(w);
@@ -2315,7 +2405,8 @@ impl<'a> Engine<'a> {
     /// breaker places, so a box sized to its own max-content width wrapped its
     /// last word onto a second line (the GitHub eyebrow banner's 46px pill laid
     /// out 66px tall because of that one pixel).
-    fn max_content_text_width(&mut self, text: &str, font: &FontSpec) -> f32 {
+    fn max_content_text_width(&mut self, text: &str, font: &FontSpec, transform: TextTransform) -> f32 {
+        let text = apply_text_transform(text, transform);
         let mut total = 0.0f32;
         let mut first = true;
         for word in text.split_whitespace() {
@@ -2413,7 +2504,7 @@ impl<'a> Engine<'a> {
         for child in self.doc.rendered_children(node) {
             match self.doc.node(child).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(t)) => {
-                    for word in t.split_whitespace() {
+                    for word in apply_text_transform(&t, style.text_transform).split_whitespace() {
                         widest = widest.max(self.fonts.measure(word, &font));
                     }
                 }
@@ -2578,13 +2669,21 @@ impl<'a> Engine<'a> {
 
     /// Style of a flex item, including generated pseudo boxes.
     fn flex_item_style(&self, item: FlexItem, fallback: &ComputedStyle) -> Rc<ComputedStyle> {
+
         match item {
             FlexItem::Node(n) => self.style_of(n),
             FlexItem::Pseudo(h, p) => self
                 .styles
                 .pseudo_style_rc(h, p)
                 .unwrap_or_else(|| self.style_of(h)),
-            FlexItem::Text(_) => self.style_rc_from(fallback),
+            // A run of bare text becomes an anonymous block box (CSS Flexbox 1
+            // §4). It inherits the container's text properties but has no
+            // margin, border, padding or size of its own, and its flex
+            // properties are the initial ones. Borrowing the container's style
+            // wholesale leaked the container's `margin` (an `h3`'s 14px
+            // margins made a 21px line 49px tall) and its `padding` onto the
+            // text.
+            FlexItem::Text(_) => self.style_rc_from(&anonymous_text_style(fallback)),
         }
     }
 
@@ -2720,14 +2819,45 @@ impl<'a> Engine<'a> {
                             .max(0.0)
                             .min(content.w)
                     } else {
-                        let measured =
-                            self.measure_atomic(item.node(), &cs, (content.w - m.horizontal()).max(0.0));
+                        let avail = (content.w - m.horizontal()).max(0.0);
+                        // A stretched item will be as wide as the container,
+                        // so its height has to be measured at that width. The
+                        // shrink-to-fit probe made tall grid and flex items
+                        // come out far too short and the flex container then
+                        // forced that height on them.
+                        let align = if cs.align_self != Align::Auto {
+                            cs.align_self
+                        } else {
+                            style.align_items
+                        };
+                        let cross_auto = matches!(cs.margin.left, Length::Auto)
+                            || matches!(cs.margin.right, Length::Auto);
+                        let stretch = align == Align::Stretch
+                            && !cross_auto
+                            && cs.width.resolve(content.w).is_none()
+                            && !cs.width.is_intrinsic();
+                        let measured = self.measure_atomic_in(
+                            item.node(),
+                            &cs,
+                            avail,
+                            if stretch { Some(avail) } else { None },
+                        );
                         measured.1
                     }
                 }
             };
             let margins = if row { m.horizontal() } else { m.vertical() };
-            base.push(size.max(0.0) + if row { extra } else { 0.0 } + margins);
+            // A `border-box` item's specified width already includes its
+            // padding and border; adding them again made every such flex item
+            // wider than its own max-content (GitHub's 24px arrow read 26px,
+            // which left the eyebrow banner 2px short of fitting its heading
+            // and wrapped it onto a second line).
+            let decorations = if row && cs.box_sizing == BoxSizing::ContentBox {
+                extra
+            } else {
+                0.0
+            };
+            base.push(size.max(0.0) + decorations + margins);
         }
 
         // Line breaking along the main axis.
@@ -2866,7 +2996,18 @@ impl<'a> Engine<'a> {
                 });
             }
             let auto_count = auto_main.iter().filter(|(l, r)| *l || *r).count();
-            let auto_share = if auto_count > 0 { leftover / auto_count as f32 } else { 0.0 };
+            // Each auto *margin* takes an equal share, not each item: a single
+            // item with `margin: 0 auto` has two auto margins and is centred,
+            // where one share per item parked it against the far edge.
+            let auto_slots: usize = auto_main
+                .iter()
+                .map(|(l, r)| *l as usize + *r as usize)
+                .sum();
+            let auto_share = if auto_slots > 0 {
+                leftover / auto_slots as f32
+            } else {
+                0.0
+            };
             // Justify along the main axis.
             let justify = style.justify_content;
             let (mut offset, extra_gap) = if auto_count > 0 {
@@ -3041,13 +3182,11 @@ impl<'a> Engine<'a> {
                     }
                 };
                 let align = if cs.align_self != Align::Auto { cs.align_self } else { style.align_items };
-                let cross_pos = if row { b.rect.x } else { b.rect.y };
-                let (cross_size, free_cross) = if row {
-                    (b.rect.h + m.top + m.bottom, line_cross - (b.rect.h + m.top + m.bottom))
+                let free_cross = if row {
+                    line_cross - (b.rect.h + m.top + m.bottom)
                 } else {
-                    (b.rect.w + m.left + m.right, line_cross - (b.rect.w + m.left + m.right))
+                    line_cross - (b.rect.w + m.left + m.right)
                 };
-                let _ = (cross_pos, cross_size);
                 let (auto_start, auto_end) = if row {
                     (
                         matches!(cs.margin.top, Length::Auto),
@@ -3077,7 +3216,6 @@ impl<'a> Engine<'a> {
                     Align::Baseline if row => delta = max_baseline - baselines[k],
                     Align::Stretch => {
                         if cross < line_cross {
-                            let extra = line_cross - cross;
                             let auto_cross = if row {
                                 cs.height.resolve(0.0).is_none()
                             } else {
@@ -3120,7 +3258,6 @@ impl<'a> Engine<'a> {
                                 self.discard_since(text_start, image_start);
                                 b = new_b;
                             }
-                            let _ = extra;
                         }
                     }
                     _ => {}
@@ -3831,6 +3968,9 @@ impl<'a> Engine<'a> {
 
         self.discard_since(pass_text_start, pass_image_start);
         let mut children = Vec::new();
+        // Border-box height each item actually ended up with, used below to
+        // keep an `auto` row at least as tall as the items in it.
+        let mut final_h = vec![0.0f32; cells.len()];
         for (i, cell) in cells.iter().enumerate() {
             let Some(natural) = laid[i].take() else { continue };
             let cs = self.style_of(cell.item);
@@ -3902,7 +4042,44 @@ impl<'a> Engine<'a> {
                 kind_for(&cs, self.doc.tag_name(cell.item)),
                 depth + 1,
             );
+            final_h[i] = b.rect.h + m.vertical();
             children.push(b);
+        }
+        // Row sizing above used the first pass's heights. An item that needs
+        // more room at its final width (its content wrapped more than the
+        // measurement predicted) grows its `auto` row, and everything below
+        // moves down with it. Without this the grid container was shorter than
+        // its own items (GitHub's footer columns overflowed their grid by
+        // 225px and the whole column read as a 481px box around 706px of
+        // links).
+        let mut grew = false;
+        for (i, cell) in cells.iter().enumerate() {
+            if cell.row_span > 1 {
+                continue;
+            }
+            let auto_row = matches!(
+                row_track(cell.row),
+                GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent
+            );
+            if auto_row && final_h[i] > row_heights[cell.row] + 0.01 {
+                row_heights[cell.row] = final_h[i];
+                grew = true;
+            }
+        }
+        if grew {
+            let mut grown_offsets = vec![content.y; nrows];
+            for r in 1..nrows {
+                grown_offsets[r] = grown_offsets[r - 1] + row_heights[r - 1] + gap_y;
+            }
+            for (i, cell) in cells.iter().enumerate() {
+                let dy = grown_offsets[cell.row] - row_offsets[cell.row];
+                if dy.abs() > 0.001 {
+                    let text_start = self.texts.len();
+                    let image_start = self.images_out.len();
+                    self.translate_subtree(&mut children[i], 0.0, dy, text_start, image_start);
+                }
+            }
+            row_offsets = grown_offsets;
         }
         let used_h = row_offsets
             .last()
@@ -4514,6 +4691,31 @@ fn aligned_top(token: &InlineToken, baseline: f32, line_top: f32, line_h: f32) -
         VerticalAlign::Super => on_baseline - size * 0.35,
         VerticalAlign::Length(v) => on_baseline - v,
     }
+}
+
+/// Style for the anonymous block box that wraps a run of bare text in a flex
+/// container: it inherits the container's text properties but none of its box
+/// geometry (CSS Flexbox 1 §4).
+fn anonymous_text_style(parent: &ComputedStyle) -> ComputedStyle {
+    let mut s = parent.clone();
+    s.display = Display::Block;
+    s.position = Position::Static;
+    s.float = Float::None;
+    s.width = Length::Auto;
+    s.height = Length::Auto;
+    s.min_width = Length::Auto;
+    s.max_width = Length::Auto;
+    s.min_height = Length::Auto;
+    s.max_height = Length::Auto;
+    s.margin = EdgesLength::zero();
+    s.padding = EdgesLength::zero();
+    s.border_width = EdgesLength::zero();
+    s.flex_grow = 0.0;
+    s.flex_shrink = 1.0;
+    s.flex_basis = Length::Auto;
+    s.align_self = Align::Auto;
+    s.order = 0;
+    s
 }
 
 fn apply_text_transform(text: &str, transform: TextTransform) -> String {

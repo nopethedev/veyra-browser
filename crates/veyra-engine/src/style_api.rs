@@ -356,7 +356,13 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             .map(family_css)
             .collect::<Vec<_>>()
             .join(", "),
-        "letter-spacing" => format!("{}px", css_num(style.letter_spacing)),
+        "letter-spacing" => {
+            if style.letter_spacing == 0.0 {
+                "normal".to_string()
+            } else {
+                format!("{}px", css_num(style.letter_spacing))
+            }
+        }
         "text-align" => match style.text_align {
             veyra_css::values::TextAlign::Start => "start",
             veyra_css::values::TextAlign::End => "end",
@@ -415,7 +421,13 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             TextTransform::Capitalize => "capitalize",
         }
         .into(),
-        "word-spacing" => format!("{}px", css_num(style.word_spacing)),
+        "word-spacing" => {
+            if style.word_spacing == 0.0 {
+                "normal".to_string()
+            } else {
+                format!("{}px", css_num(style.word_spacing))
+            }
+        }
         "direction" => match style.direction {
             Direction::Ltr => "ltr",
             Direction::Rtl => "rtl",
