@@ -2286,47 +2286,91 @@ impl<'a> Engine<'a> {
         // the width of its widest item. Taking the maximum measured GitHub's
         // four-column footer grid at the 148px of its longest link.
         if style.display == Display::Grid {
-            let mut ncols = 0usize;
-            let mut auto_repeat = false;
-            for t in &style.grid_columns {
-                match t {
-                    GridTrack::AutoRepeat { .. } => {
-                        auto_repeat = true;
-                        ncols += 1;
-                    }
-                    _ => ncols += 1,
-                }
-            }
-            let ncols = ncols.max(1);
+            // Fixed repeats are already expanded by the parser; an
+            // `auto-fill`/`auto-fit` track gets one repetition here, because
+            // the repetition count depends on an available width that
+            // intrinsic sizing does not have.
+            let mut ncols = style.grid_columns.len().max(1);
             let mut cols = vec![0.0f32; ncols];
-            let mut idx = 0usize;
-            for child in self.doc.rendered_children(node) {
-                let (w, is_item) = match self.doc.node(child).map(|n| n.node_type.clone()) {
-                    Some(NodeType::Text(t)) => {
-                        (self.max_content_text_width(&t, &FontSpec::from_style(style), style.text_transform), true)
-                    }
-                    Some(NodeType::Element(_)) => {
-                        let cs = self.style_of(child);
-                        if cs.display == Display::None || cs.position.is_out_of_flow() {
-                            continue;
-                        }
-                        let m = self.resolve_margins(&cs, 0.0);
-                        (
-                            self.max_content_width(child, &cs, depth + 1) + m.horizontal(),
-                            true,
-                        )
-                    }
-                    _ => (0.0, false),
+            let mut fixed = vec![0.0f32; ncols];
+            for (i, t) in style.grid_columns.iter().enumerate() {
+                fixed[i] = match t {
+                    GridTrack::Px(v) => *v,
+                    GridTrack::MinMax(min, _) if min.is_finite() => *min,
+                    // A percentage track is indefinite against an intrinsic
+                    // width, so it contributes like an `auto` track.
+                    _ => 0.0,
                 };
-                if !is_item {
+            }
+            let mut auto_pos = 0usize;
+            for child in self.doc.rendered_children(node) {
+                let Some(NodeType::Text(t)) = self.doc.node(child).map(|n| n.node_type.clone())
+                else {
+                    if !self.doc.is_element(child) {
+                        continue;
+                    }
+                    let cs = self.style_of(child);
+                    if cs.display == Display::None || cs.position.is_out_of_flow() {
+                        continue;
+                    }
+                    let m = self.resolve_margins(&cs, 0.0);
+                    let w = self.max_content_width(child, &cs, depth + 1) + m.horizontal();
+                    let start = match &cs.grid_column_start {
+                        GridPlacement::Line(l) => ((*l).max(1) as usize - 1).min(4095),
+                        _ => {
+                            let c = auto_pos % ncols;
+                            auto_pos += 1;
+                            c
+                        }
+                    };
+                    // A spanning item shares its max-content width between
+                    // the columns it covers.
+                    let mut span = match cs.grid_column_start {
+                        GridPlacement::Span(n) => n as usize,
+                        _ => 1,
+                    };
+                    if let Some(e) = column_line(
+                        &cs.grid_column_end,
+                        &style.grid_column_lines,
+                        ncols + 1,
+                        LineKind::End,
+                    ) {
+                        if e > start {
+                            span = span.max(e - start);
+                        }
+                    }
+                    let span = span.max(1);
+                    let end = start + span;
+                    if end > cols.len() {
+                        cols.resize(end, 0.0);
+                        fixed.resize(end, 0.0);
+                        ncols = end;
+                    }
+                    let share = w / span as f32;
+                    for c in start..end {
+                        cols[c] = cols[c].max(share);
+                    }
+                    continue;
+                };
+                if t.trim().is_empty() {
                     continue;
                 }
-                cols[idx % ncols] = cols[idx % ncols].max(w);
-                idx += 1;
+                let w = self.max_content_text_width(
+                    t.trim(),
+                    &FontSpec::from_style(style),
+                    style.text_transform,
+                );
+                let c = auto_pos % ncols;
+                auto_pos += 1;
+                cols[c] = cols[c].max(w);
             }
             let gap = style.column_gap.resolve(0.0).unwrap_or(0.0);
-            let _ = auto_repeat;
-            let inner = cols.iter().sum::<f32>() + gap * (ncols.saturating_sub(1)) as f32;
+            let inner: f32 = cols
+                .iter()
+                .zip(&fixed)
+                .map(|(c, f)| c.max(*f))
+                .sum::<f32>()
+                + gap * (cols.len().saturating_sub(1)) as f32;
             return self.clamp_intrinsic(style, inner + extra);
         }
         if is_form_control(tag) {
@@ -2847,15 +2891,21 @@ impl<'a> Engine<'a> {
                 }
             };
             let margins = if row { m.horizontal() } else { m.vertical() };
-            // A `border-box` item's specified width already includes its
-            // padding and border; adding them again made every such flex item
-            // wider than its own max-content (GitHub's 24px arrow read 26px,
-            // which left the eyebrow banner 2px short of fitting its heading
-            // and wrapped it onto a second line).
-            let decorations = if row && cs.box_sizing == BoxSizing::ContentBox {
-                extra
-            } else {
+            let decorations = if !row {
                 0.0
+            } else if specified.is_some() {
+                // A definite width is content-box unless the item is
+                // `border-box`, where it already includes padding and border.
+                if cs.box_sizing == BoxSizing::ContentBox {
+                    extra
+                } else {
+                    0.0
+                }
+            } else {
+                // `max_content_width` returns a border-box width, so `size`
+                // above is a content width and the padding and border are
+                // always added back, whichever `box-sizing` the item uses.
+                extra
             };
             base.push(size.max(0.0) + decorations + margins);
         }
@@ -3516,7 +3566,21 @@ impl<'a> Engine<'a> {
                     LineKind::Start,
                 );
                 if row_line.is_some() || col_line.is_some() {
-                    placed = Some((row_line.unwrap_or(0), col_line.unwrap_or(0), 1, 1));
+                    // An item with an explicit column but an automatic row goes
+                    // into the first free row of that column; forcing row 0
+                    // stacked every such item on top of the previous one.
+                    let row = match row_line {
+                        Some(r) => r,
+                        None => {
+                            let col = col_line.unwrap_or(0);
+                            let mut r = 0usize;
+                            while occupied.contains(&(r, col)) {
+                                r += 1;
+                            }
+                            r
+                        }
+                    };
+                    placed = Some((row, col_line.unwrap_or(0), 1, 1));
                 }
             }
             if let Some((r, c, row_span, mut span)) = placed {
@@ -3977,8 +4041,6 @@ impl<'a> Engine<'a> {
             let m = self.resolve_margins(&cs, content.w);
             let pad_h = cs.padding.to_edges(content.w).horizontal()
                 + cs.border_edges_width().horizontal();
-            let pad_v = cs.padding.to_edges(content.w).vertical()
-                + cs.border_edges_width().vertical();
             let track_w: f32 = (cell.col..(cell.col + cell.span).min(ncols))
                 .map(|c| widths[c])
                 .sum::<f32>()
@@ -4026,9 +4088,9 @@ impl<'a> Engine<'a> {
             } else {
                 (want_w - pad_h).max(0.0)
             };
-            // `layout_element` takes `forced_h` as a content-box height, while
-            // `want_h` is the stretched border-box size of the grid area.
-            let forced_h = (want_h - pad_v).max(0.0);
+            // `want_h` is the stretched border-box height of the grid area;
+            // `layout_element` removes the padding and border itself.
+            let forced_h = want_h.max(0.0);
             self.suppress_auto_margins = true;
             let b = self.layout_element(
                 cell.item,

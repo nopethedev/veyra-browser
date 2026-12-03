@@ -242,6 +242,21 @@ const CASES = [
     html: page('', `<div data-t=f style="display:flex;flex-direction:row-reverse;width:200px;height:20px">
       <div data-t=a style="width:50px"></div><div data-t=b style="width:50px"></div></div>`),
   },
+  {
+    // A `border-box` item of auto width still gets its padding and border on
+    // top of its content: the padding must be added exactly once.
+    name: 'flex-border-box-auto-width', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;width:600px">
+      <div data-t=a style="display:flex;box-sizing:border-box;padding:10px;border:5px solid">button</div>
+      <div data-t=b style="box-sizing:content-box;padding:10px;border:5px solid">button</div></div>`),
+  },
+  {
+    // A stretched flex item's border-box height is handed to the child as a
+    // border-box height, so its padding is not added a second time.
+    name: 'flex-stretch-border-box-height', group: 'flex',
+    html: page('', `<div data-t=f style="display:flex;align-items:stretch;height:60px;width:200px">
+      <div data-t=a style="box-sizing:border-box;padding:10px;border:5px solid">x</div></div>`),
+  },
 
   // ---- grid ------------------------------------------------------------
   {
@@ -295,6 +310,30 @@ const CASES = [
     html: page('', `<div data-t=g style="display:grid;grid-template-columns:1fr 1fr;width:200px">
       <div data-t=a style="height:30px"></div><div data-t=b style="height:50px"></div>
       <div data-t=c style="height:10px"></div></div>`),
+  },
+  {
+    // `grid-template-rows` is a border-box height for the item in the row.
+    name: 'grid-row-border-box-item', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;grid-template-columns:120px;grid-template-rows:60px">
+      <div data-t=a style="box-sizing:border-box;padding:10px;border:5px solid">x</div></div>`),
+  },
+  {
+    // Shrink-to-fit grid: the columns' own sizes add up, fixed tracks included.
+    name: 'grid-max-content-fixed-tracks', group: 'grid',
+    html: page('', `<div data-t=wrap style="display:inline-block;vertical-align:top">
+      <div data-t=g style="display:grid;grid-template-columns:repeat(2,40px);gap:10px">
+        <div data-t=a style="height:10px"></div><div style="height:10px">x</div></div></div>`),
+    keys: ['wrap', 'g', 'a'],
+  },
+  {
+    // An explicitly placed item widens an intrinsic grid past its declared
+    // tracks and keeps its column position.
+    name: 'grid-max-content-explicit-column', group: 'grid',
+    html: page('', `<div data-t=wrap style="display:inline-block;vertical-align:top">
+      <div data-t=g style="display:grid;grid-template-columns:100px 100px">
+        <div style="grid-column:2;width:20px;height:10px"></div>
+        <div data-t=a style="grid-column:2;width:10px;height:10px"></div></div></div>`),
+    keys: ['wrap', 'g', 'a'],
   },
 
   // ---- tables ----------------------------------------------------------
@@ -410,6 +449,16 @@ const CASES = [
     name: 'media-range-height', group: 'media',
     html: page('@media (height >= 500px) { #a { width: 60px; height: 12px } }',
       `<div data-t=a id=a></div>`),
+  },
+  {
+    name: 'media-aspect-ratio', group: 'media',
+    html: page('@media (min-aspect-ratio: 1/1) { #a { width: 111px } }',
+      `<div data-t=a id=a style="height:10px"></div>`),
+  },
+  {
+    name: 'media-aspect-ratio-exact', group: 'media',
+    html: page('@media (max-aspect-ratio: 2/1) { #a { width: 90px } }',
+      `<div data-t=a id=a style="height:10px"></div>`),
   },
 ];
 

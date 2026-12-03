@@ -1666,6 +1666,15 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         define(&f, "add", it.native("add", 1, |_, _, _| Ok(Value::Undefined)));
         define(&f, "delete", it.native("delete", 1, |_, _, _| Ok(Value::Bool(false))));
         define(&f, "forEach", it.native("forEach", 1, |_, _, _| Ok(Value::Undefined)));
+        // FontFaceSet is iterable: `[...document.fonts]` threw a TypeError and
+        // took the rest of a font-loading bootstrap with it. The set is empty
+        // (no face objects are exposed yet), so it yields nothing, exactly
+        // what `size === 0` already reports.
+        let empty = it.native("values", 0, |it, _, _| Ok(it.array_from(vec![])));
+        define(&f, "values", empty.clone());
+        define(&f, "keys", empty.clone());
+        define(&f, "entries", empty.clone());
+        define(&f, "@@symbol:Symbol.iterator", empty);
         // FontFaceSet is an EventTarget: font-loading code subscribes to
         // `loading`/`loadingdone` before awaiting `ready`.
         for name in ["addEventListener", "removeEventListener"] {

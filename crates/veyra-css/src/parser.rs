@@ -34,6 +34,11 @@ pub enum MediaCondition {
     MaxWidth(f32),
     MinHeight(f32),
     MaxHeight(f32),
+    /// Viewport width / height compared with one ratio. `None` when the
+    /// feature was written with a ratio this parser could not read.
+    AspectRatio(Option<f32>),
+    MinAspectRatio(Option<f32>),
+    MaxAspectRatio(Option<f32>),
     Landscape,
     Portrait,
     PrefersDark,
@@ -74,6 +79,18 @@ impl MediaQuery {
             MediaCondition::MaxWidth(v) => env.viewport.w <= *v,
             MediaCondition::MinHeight(v) => env.viewport.h >= *v,
             MediaCondition::MaxHeight(v) => env.viewport.h <= *v,
+            MediaCondition::AspectRatio(r) => match (r, viewport_ratio(env)) {
+                (Some(want), Some(actual)) => (actual - want).abs() < 0.001,
+                _ => false,
+            },
+            MediaCondition::MinAspectRatio(r) => match (r, viewport_ratio(env)) {
+                (Some(want), Some(actual)) => actual >= want - 0.0005,
+                _ => false,
+            },
+            MediaCondition::MaxAspectRatio(r) => match (r, viewport_ratio(env)) {
+                (Some(want), Some(actual)) => actual <= want + 0.0005,
+                _ => false,
+            },
             MediaCondition::Landscape => env.viewport.w > env.viewport.h,
             MediaCondition::Portrait => env.viewport.h >= env.viewport.w,
             MediaCondition::PrefersDark => env.prefers_dark,
@@ -94,6 +111,32 @@ impl MediaQuery {
 
 pub fn media_matches(queries: &[MediaQuery], env: &MediaEnv) -> bool {
     queries.is_empty() || queries.iter().any(|q| q.matches(env))
+}
+
+/// The viewport's width/height ratio, `None` for a zero-height viewport.
+fn viewport_ratio(env: &MediaEnv) -> Option<f32> {
+    if env.viewport.h > 0.0 {
+        Some(env.viewport.w / env.viewport.h)
+    } else {
+        None
+    }
+}
+
+/// `16/9` or a plain number, as media queries write aspect ratios.
+fn media_ratio(value: &str) -> Option<f32> {
+    let v = value.trim();
+    match v.split_once('/') {
+        Some((w, h)) => {
+            let w: f32 = w.trim().parse().ok()?;
+            let h: f32 = h.trim().parse().ok()?;
+            if h == 0.0 {
+                None
+            } else {
+                Some(w / h)
+            }
+        }
+        None => v.parse::<f32>().ok(),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1156,6 +1199,9 @@ fn parse_media_condition(cond: &str) -> MediaCondition {
         "max-width" => MediaCondition::MaxWidth(px(value)),
         "min-height" => MediaCondition::MinHeight(px(value)),
         "max-height" => MediaCondition::MaxHeight(px(value)),
+        "aspect-ratio" => MediaCondition::AspectRatio(media_ratio(value)),
+        "min-aspect-ratio" => MediaCondition::MinAspectRatio(media_ratio(value)),
+        "max-aspect-ratio" => MediaCondition::MaxAspectRatio(media_ratio(value)),
         "orientation" => {
             if value == "landscape" {
                 MediaCondition::Landscape
