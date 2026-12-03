@@ -1318,9 +1318,10 @@ impl ComputedStyle {
                 if v == "none" || v == "normal" {
                     self.content = None;
                 } else {
-                    self.content = Some(decode_css_escapes(&strip_quotes(
-                        v.split_whitespace().next().unwrap_or(v),
-                    )));
+                    // Keep the whole value: `content: "a" "b"` is two strings
+                    // that render as one run, and `counter()`/`url()` have
+                    // arguments that only keeping the first token loses.
+                    self.content = Some(decode_css_escapes(v));
                 }
             }
             "transform" => {
@@ -1942,6 +1943,100 @@ fn parse_font_shorthand(style: &mut ComputedStyle, value: &str, ctx: &StyleCtx) 
 
 /// Decodes CSS string escapes such as `\a` (newline), `\2014` (em dash) and
 /// `\\`, which appear in `content` values.
+/// The text a `content` value renders, as one run: quoted strings are
+/// concatenated (`"a" "b"` → `ab`), `open-quote`/`close-quote` render the
+/// default quotation marks, and `url()`/`counter()`/`attr()` contribute no
+/// text of their own. `None` when nothing would be drawn.
+pub fn content_text(value: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut any = false;
+    let mut rest = value;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let first = rest.chars().next().unwrap_or(' ');
+        if first == '"' || first == '\'' {
+            let quote = first;
+            let mut text = String::new();
+            let mut escaped = false;
+            let mut end = None;
+            for (idx, ch) in rest.char_indices().skip(1) {
+                if escaped {
+                    text.push(ch);
+                    escaped = false;
+                    continue;
+                }
+                if ch == '\\' {
+                    escaped = true;
+                    continue;
+                }
+                if ch == quote {
+                    end = Some(idx + ch.len_utf8());
+                    break;
+                }
+                text.push(ch);
+            }
+            out.push_str(&decode_css_escapes(&text));
+            any = true;
+            rest = match end {
+                Some(e) => &rest[e..],
+                None => "",
+            };
+            continue;
+        }
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let token = &rest[..end];
+        match token {
+            "open-quote" => {
+                out.push('\u{201C}');
+                any = true;
+            }
+            "close-quote" => {
+                out.push('\u{201D}');
+                any = true;
+            }
+            "no-open-quote" | "no-close-quote" => {}
+            t if t.starts_with("url(")
+                || t.starts_with("counter(")
+                || t.starts_with("counters(")
+                || t.starts_with("attr(")
+                || t.starts_with("image-set(") => {}
+            t => {
+                out.push_str(t);
+                any = true;
+            }
+        }
+        rest = &rest[end..];
+    }
+    if any {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// `content` serialized the way Chromium does it: a string run is one quoted
+/// string (`"a" "b"` → `"ab"`), a keyword or function stays as written.
+pub fn content_css(value: &str) -> String {
+    let trimmed = value.trim();
+    let starts_function = trimmed.starts_with("url(")
+        || trimmed.starts_with("counter(")
+        || trimmed.starts_with("counters(")
+        || trimmed.starts_with("attr(")
+        || trimmed.starts_with("image-set(");
+    let first = trimmed.chars().next().unwrap_or(' ');
+    if first == '"' || first == '\'' {
+        let text = content_text(trimmed).unwrap_or_default();
+        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    } else if starts_function {
+        trimmed.to_string()
+    } else {
+        trimmed.split_whitespace().next().unwrap_or("").to_string()
+    }
+}
+
 fn decode_css_escapes(s: &str) -> String {
     let mut out = String::new();
     let mut chars = s.chars().peekable();
@@ -2343,6 +2438,21 @@ mod tests {
     }
 
     #[test]
+    fn keeps_a_content_run_and_serializes_it() {
+        let mut s = ComputedStyle::initial();
+        let c = ctx();
+        assert!(s.apply("content", "\"a\" \"b\"", &c));
+        assert_eq!(s.content.as_deref(), Some("\"a\" \"b\""));
+        assert_eq!(s.content.as_deref().and_then(content_text).as_deref(), Some("ab"));
+        assert_eq!(content_css(s.content.as_deref().unwrap()), "\"ab\"");
+        assert!(s.apply("content", "open-quote", &c));
+        assert_eq!(content_css("open-quote"), "open-quote");
+        assert_eq!(content_text("open-quote").as_deref(), Some("\u{201C}"));
+        assert!(s.apply("content", "none", &c));
+        assert_eq!(s.content, None);
+    }
+
+    #[test]
     fn applies_box_and_text() {
         let mut s = ComputedStyle::initial();
         let c = ctx();
@@ -2369,9 +2479,15 @@ mod tests {
         let c = ctx();
         let mut s = ComputedStyle::initial();
         s.apply("content", r#""\a""#, &c);
-        assert_eq!(s.content.as_deref(), Some("\n"));
+        assert_eq!(
+            s.content.as_deref().and_then(content_text).as_deref(),
+            Some("\n")
+        );
         s.apply("content", r#""\2014""#, &c);
-        assert_eq!(s.content.as_deref(), Some("\u{2014}"));
+        assert_eq!(
+            s.content.as_deref().and_then(content_text).as_deref(),
+            Some("\u{2014}")
+        );
     }
 
     #[test]

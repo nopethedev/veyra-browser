@@ -361,17 +361,7 @@ pub fn make_computed_style(
 /// to `none`, while `::marker` keeps `normal`. A string value is quoted.
 fn content_value(style: &ComputedStyle, pseudo: Option<PseudoElement>) -> String {
     match (&style.content, pseudo) {
-        (Some(v), _) => {
-            if v.starts_with("url(")
-                || v.starts_with("counter(")
-                || v.starts_with("attr(")
-                || v.starts_with('-')
-            {
-                v.clone()
-            } else {
-                format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
-            }
-        }
+        (Some(v), _) => veyra_css::style::content_css(v),
         (None, None) | (None, Some(PseudoElement::Marker)) => "normal".into(),
         (None, Some(_)) => "none".into(),
     }

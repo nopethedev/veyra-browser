@@ -1064,11 +1064,15 @@ pub fn resolve_vars(value: &str, props: &HashMap<String, String>, depth: usize) 
 
 fn resolve_content(raw: &str, doc: &Document, node: NodeId) -> String {
     let t = raw.trim();
+    // `attr(x)` is resolved once, at style time; strings keep their quotes so
+    // `content: "a" "b"` still serializes and shapes as one run
+    // (`content_text`/`content_css` in `style.rs`). Trimming every quote here
+    // turned that run into `a"` and `content: "ab"` into `ab`.
     if let Some(rest) = t.strip_prefix("attr(") {
         let name = rest.trim_end_matches(')').trim();
         return doc.attr(node, name).unwrap_or("").to_string();
     }
-    t.trim_matches('"').to_string()
+    t.to_string()
 }
 
 /// HTML presentational attributes, treated as low-priority author declarations.
@@ -1388,7 +1392,12 @@ mod tests {
         let (doc, engine) = styled("<div id=d class=x></div>", ".x::before { content: 'hello'; color: red }");
         let d = doc.get_element_by_id("d").unwrap();
         let before = engine.pseudo_style(d, PseudoElement::Before).unwrap();
-        assert_eq!(before.content.as_deref(), Some("hello"));
+        // The raw value keeps its quotes; the text it renders drops them.
+        assert_eq!(before.content.as_deref(), Some("'hello'"));
+        assert_eq!(
+            before.content.as_deref().and_then(crate::style::content_text).as_deref(),
+            Some("hello")
+        );
         assert_eq!(before.color, Color::rgb(255, 0, 0));
     }
 

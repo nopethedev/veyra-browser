@@ -71,8 +71,13 @@ JavaScript and CSS APIs:
 - **`getComputedStyle(el, '::before' | '::after' | '::marker' | '::placeholder')`**
   returns the pseudo element's computed style; a pseudo that generates no box
   answers the initial values of each property, as Chromium does. `content` is
-  serialized as Chromium does it — a string as `"x"`, the absent value as
-  `none` — because that is how code decides whether a generated icon exists.
+  serialized as Chromium does it — a string as `"x"`, a run of strings as
+  one string (`"a" "b"` → `"ab"`), a keyword such as `open-quote` unquoted,
+  and the absent value as `none` — because that is how code decides whether
+  a generated icon exists. The parser used to keep only the first token and the
+  cascade stripped the quotes, so `"a" "b"` rendered as `a"` and serialized
+  as `"a"`; both are fixed, and `open-quote` renders `“`/`close-quote` `”`
+  (a custom `quotes` property is not honored yet).
 - **`getAnimations()`** on an element and on `document` returns `[]`: Veyra runs
   no CSS animations or transitions yet, so there is never a running animation.
 - Positioned `::before`/`::after` boxes in **block containers** get their own
@@ -80,10 +85,13 @@ JavaScript and CSS APIs:
 - **Generated content alone makes a line box.** An icon-only button is a
   `<button>` with no children and `::before { content: "\f101" }`. Veyra
   skipped the line whenever the element had no in-flow children, so such
-  buttons were 0px tall against Chromium's 19px. `content: ""` still
-  generates no line, as in Chromium, and an element whose `::before` is
+  buttons were 0px tall against Chromium's 19px. `content: ""` and a
+  `display: none` pseudo still generate no line, as in Chromium, preserved
+  whitespace keeps its single line, and an element whose `::before` is
   `display: block` is laid out as a line of that block rather than as a block
   box of its own (background and margins on such a pseudo are not modeled).
+  An **empty flex or grid container whose only content is generated** is not
+  covered yet: it still lays out no line (icon-only flex buttons).
 - An **empty flex or grid container still lays out its positioned children**.
   The empty-container path returned before the out-of-flow pass, so an absolute
   badge (or a positioned `::before` icon) inside `display: flex`/`grid` had no

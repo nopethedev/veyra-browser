@@ -71,6 +71,18 @@ fn computed_style_reads_generated_pseudo_elements() {
             const plain = document.createElement('div');
             document.body.appendChild(plain);
             const none = getComputedStyle(plain, '::after');
+            const quotes = document.createElement('div');
+            quotes.className = 'quoted';
+            document.body.appendChild(quotes);
+            style.textContent +=
+                '.quoted::before{content:open-quote}' +
+                '.many::before{content:"a" "b"}';
+            const many = document.createElement('div');
+            many.className = 'many';
+            document.body.appendChild(many);
+            document.body.getBoundingClientRect();
+            const quotesStyle = getComputedStyle(quotes, '::before');
+            const manyStyle = getComputedStyle(many, '::before');
             return JSON.stringify([
                 after.width, after.height, after.display, after.position,
                 before.color,
@@ -79,6 +91,7 @@ fn computed_style_reads_generated_pseudo_elements() {
                 after.content, before.content, none.content,
                 getComputedStyle(host).content,
                 getComputedStyle(host, '::marker').content,
+                quotesStyle.content, manyStyle.content,
             ]);
         })();
         "#,
@@ -87,7 +100,7 @@ fn computed_style_reads_generated_pseudo_elements() {
     // and on `::marker`, and `none` for a pseudo that generates no box.
     assert_eq!(
         out,
-        r#"["8px","9px","block","absolute","rgb(1, 2, 3)","auto","400px","\"\"","\"x\"","none","normal","normal"]"#,
+        r#"["8px","9px","block","absolute","rgb(1, 2, 3)","auto","400px","\"\"","\"x\"","none","normal","normal","open-quote","\"ab\""]"#,
         "pseudo-element computed styles"
     );
 }
@@ -104,24 +117,34 @@ fn generated_content_alone_makes_a_line_box() {
             const style = document.createElement('style');
             style.textContent =
                 '#icon::before{content:"E"}' +
-                '#empty::before{content:""}';
+                '#empty::before{content:""}' +
+                '#none::before{content:"E";display:none}' +
+                '#pre::before{content:"E"}';
             document.head.appendChild(style);
-            const icon = document.createElement('div');
-            icon.id = 'icon';
-            document.body.appendChild(icon);
-            const empty = document.createElement('div');
-            empty.id = 'empty';
-            document.body.appendChild(empty);
+            const add = (id, extra) => {
+                const el = document.createElement('div');
+                el.id = id;
+                if (extra) {
+                    el.setAttribute('style', extra);
+                }
+                document.body.appendChild(el);
+            };
+            add('icon');
+            add('empty');
+            add('none');
+            // `white-space: pre` keeps the space, so the line already exists
+            // and generated content joins it instead of adding a second one.
+            add('pre', 'white-space:pre');
+            document.getElementById('pre').textContent = ' ';
             document.body.getBoundingClientRect();
-            return JSON.stringify([
-                Math.round(icon.getBoundingClientRect().height),
-                empty.getBoundingClientRect().height,
-            ]);
+            const h = (id) => Math.round(document.getElementById(id).getBoundingClientRect().height);
+            return JSON.stringify([h('icon'), h('empty'), h('none'), h('pre')]);
         })();
         "#,
     );
-    // Chromium: an empty `content` generates no line, a text one does (19px).
-    assert_eq!(out, "[19,0]", "generated content line box");
+    // Chromium: empty `content` and `display: none` generate no line, a text
+    // one does (19px), and preserved whitespace still makes just one line.
+    assert_eq!(out, "[19,0,0,19]", "generated content line box");
 }
 
 #[test]
@@ -137,13 +160,20 @@ fn a_stable_scrollbar_gutter_reserves_the_classic_scrollbar() {
                 'width:300px;overflow-y:auto;scrollbar-gutter:stable';
             scroller.innerHTML = '<div style="height:50px"></div>';
             document.body.appendChild(scroller);
+            // `overflow: hidden` is a scroll container too, so it reserves the
+            // same strip.
+            const hidden = document.createElement('div');
+            hidden.style.cssText =
+                'width:300px;overflow:hidden;scrollbar-gutter:stable';
+            hidden.innerHTML = '<div style="height:50px"></div>';
+            document.body.appendChild(hidden);
             document.body.getBoundingClientRect();
-            return JSON.stringify([scroller.clientWidth]);
+            return JSON.stringify([scroller.clientWidth, hidden.clientWidth]);
         })();
         "#,
     );
-    // Chromium reserves the 15px classic scrollbar strip inside the scroller.
-    assert_eq!(out, "[285]", "scrollbar-gutter: stable");
+    // Chromium reserves the 15px classic scrollbar strip inside both scrollers.
+    assert_eq!(out, "[285,285]", "scrollbar-gutter: stable");
 }
 
 #[test]

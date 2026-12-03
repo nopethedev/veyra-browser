@@ -622,7 +622,7 @@ impl<'a> Engine<'a> {
         // scroller does not overflow yet. Chromium reports clientWidth 285 for a
         // 300px scroller with the gutter reserved.
         if style.scrollbar_gutter_stable
-            && matches!(style.overflow_y, Overflow::Auto | Overflow::Scroll)
+            && matches!(style.overflow_y, Overflow::Auto | Overflow::Scroll | Overflow::Hidden)
             && self.doc.document_element() != Some(node)
         {
             content_w = (content_w - SCROLLBAR_WIDTH).max(0.0);
@@ -1146,6 +1146,9 @@ impl<'a> Engine<'a> {
         // Self-collapsing boxes are positioned once the next margin is known:
         // their own margins collapse with the following sibling's.
         let mut deferred: Vec<usize> = Vec::new();
+        // Set once the trailing inline content has produced a line, so generated
+        // content joins that line instead of adding a second one.
+        let mut laid_line = false;
         let mut escaped_top = 0.0f32;
         let bottom_edge = style.padding.to_edges(0.0).bottom + style.border_edges_width().bottom;
         // Only the block's own first line box uses its `text-indent`.
@@ -1345,6 +1348,7 @@ impl<'a> Engine<'a> {
             let at = y + strut.value();
             self.place_deferred(&mut children, &mut deferred, at);
             let mut cursor = at;
+            laid_line = true;
             self.flush_inline(
                 &mut inline_items,
                 &mut children,
@@ -1362,7 +1366,7 @@ impl<'a> Engine<'a> {
         // Generated content with nothing around it still makes a line box:
         // `<button>::before { content: "\\f101" }` is how icon fonts work, and
         // it used to lay out nothing at all (height 0 against Chromium's 19px).
-        if !has_in_flow && self.inline_pseudo_has_content(node) {
+        if !has_in_flow && !laid_line && self.inline_pseudo_has_content(node) {
             let at = y + strut.value();
             self.place_deferred(&mut children, &mut deferred, at);
             let (boxes, h) = self.layout_inline_group(&[], content, style, node, at, depth);
@@ -1614,7 +1618,10 @@ impl<'a> Engine<'a> {
         if let Some(before) = self.styles.pseudo_style_rc(parent_node, PseudoElement::Before) {
             // Positioned pseudo boxes are out of flow and take no room on the
             // line.
-            if before.content.is_some() && !before.position.is_out_of_flow() {
+            if before.content.is_some()
+                && before.display != Display::None
+                && !before.position.is_out_of_flow()
+            {
                 self.push_pseudo_token(&before, &mut tokens);
             }
         }
@@ -1624,7 +1631,10 @@ impl<'a> Engine<'a> {
             self.collect_inline(*item, &mut ancestors, &context_style, &mut tokens);
         }
         if let Some(after) = self.styles.pseudo_style_rc(parent_node, PseudoElement::After) {
-            if after.content.is_some() && !after.position.is_out_of_flow() {
+            if after.content.is_some()
+                && after.display != Display::None
+                && !after.position.is_out_of_flow()
+            {
                 self.push_pseudo_token(&after, &mut tokens);
             }
         }
@@ -1968,12 +1978,15 @@ impl<'a> Engine<'a> {
     }
 
     fn push_pseudo_token(&mut self, style: &ComputedStyle, out: &mut Vec<InlineToken>) {
-        if let Some(text) = &style.content {
+        // A generated string renders as one run (`"a" "b"` is `ab`) and
+        // `open-quote` renders a quotation mark; `url()` and `counter()` admit
+        // no text token of their own.
+        if let Some(text) = style.content.as_deref().and_then(veyra_css::style::content_text) {
             if text.is_empty() {
                 return;
             }
             let font = FontSpec::from_style(style);
-            let text = self.fonts.shape(text, &font);
+            let text = self.fonts.shape(&text, &font);
             let width = self.fonts.measure(&text, &font);
             let level = crate::bidi::level_of_text(&text, crate::bidi::base_level(style.direction));
             out.push(InlineToken {
@@ -2013,7 +2026,10 @@ impl<'a> Engine<'a> {
                 }
                 let tag = self.doc.tag_name(node).to_string();
                 if let Some(before) = self.styles.pseudo_style_rc(node, PseudoElement::Before) {
-                    if before.content.is_some() && !before.position.is_out_of_flow() {
+                    if before.content.is_some()
+                && before.display != Display::None
+                && !before.position.is_out_of_flow()
+            {
                         self.push_pseudo_token(&before, out);
                     }
                 }
@@ -2084,7 +2100,10 @@ impl<'a> Engine<'a> {
                     });
                 }
                 if let Some(after) = self.styles.pseudo_style_rc(node, PseudoElement::After) {
-                    if after.content.is_some() && !after.position.is_out_of_flow() {
+                    if after.content.is_some()
+                && after.display != Display::None
+                && !after.position.is_out_of_flow()
+            {
                         self.push_pseudo_token(&after, out);
                     }
                 }
@@ -2886,7 +2905,14 @@ impl<'a> Engine<'a> {
             .any(|p| {
                 self.styles
                     .pseudo_style_rc(node, p)
-                    .map(|s| s.content.is_some() && !s.position.is_out_of_flow())
+                    .map(|s| {
+                        s.display != Display::None
+                            && !s.position.is_out_of_flow()
+                            && s.content
+                                .as_deref()
+                                .and_then(veyra_css::style::content_text)
+                                .is_some_and(|t| !t.is_empty())
+                    })
                     .unwrap_or(false)
             })
     }
