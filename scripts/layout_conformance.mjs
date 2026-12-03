@@ -141,6 +141,27 @@ const CASES = [
     name: 'inline-padding-shifts', group: 'inline',
     html: page('', `<div data-t=o style="line-height:20px"><span style="padding-left:20px;padding-right:30px">abc</span><span data-t=s style="display:inline-block;width:10px;height:10px"></span></div>`),
   },
+  {
+    // No whitespace, no soft wrap opportunity: the inline element stays on
+    // the line and the box overflows instead of wrapping before it.
+    name: 'inline-no-break-at-boundary', group: 'inline',
+    html: page('', `<div data-t=box style="width:120px;line-height:20px"><span>word</span><span>XXXXXXXXXX</span></div>`),
+    keys: ['box'],
+  },
+  {
+    // A space is a break opportunity, so the same run wraps.
+    name: 'inline-break-at-space', group: 'inline',
+    html: page('', `<div data-t=box style="width:120px;line-height:20px">word <span>XXXXXXXXXX</span></div>`),
+    keys: ['box'],
+  },
+  {
+    // A positioned `::after` in a block container takes no room in the flow.
+    name: 'block-out-of-flow-pseudo', group: 'inline',
+    html: page('#p::after { content: "XXXXXXXXXX"; position: absolute }',
+      `<div data-t=box id=p style="width:120px;line-height:20px">word</div>
+      <div data-t=next style="height:8px"></div>`),
+    keys: ['box', 'next'],
+  },
 
   // ---- floats ----------------------------------------------------------
   {

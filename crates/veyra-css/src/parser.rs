@@ -847,8 +847,9 @@ fn parse_font_weight(value: &str) -> Option<u16> {
 
 /// Conservative `@supports` evaluation. We advertise only features the style
 /// engine can actually paint, so modern fallback stacks keep their simpler
-/// declarations in Veyra.
-fn supports_condition(text: &str) -> bool {
+/// declarations in Veyra. `CSS.supports()` answers from the same function, so
+/// the stylesheet condition and the scripted question cannot disagree.
+pub fn supports_condition(text: &str) -> bool {
     let t = strip_outer_parens(text.trim());
     if let Some(rest) = t.strip_prefix("not ") {
         return !supports_condition(rest);
@@ -862,17 +863,71 @@ fn supports_condition(text: &str) -> bool {
     let Some((prop, value)) = split_support_decl(t) else {
         return false;
     };
-    let prop = prop.trim().to_ascii_lowercase();
+    supports_declaration(prop, value)
+}
+
+/// Whether one `property: value` pair is something the style engine applies.
+/// Properties it never parses and values it deliberately ignores (flexible
+/// colour syntax, anchors, size interpolation) are not supported.
+pub fn supports_declaration(property: &str, value: &str) -> bool {
+    let prop = property.trim().to_ascii_lowercase();
     let value = value.trim().to_ascii_lowercase();
-    if ["margin-trim", "-webkit-hyphens", "-moz-orient", "-webkit-box-orient"]
-        .contains(&prop.as_str())
+    if prop.is_empty() || value.is_empty() {
+        return false;
+    }
+    if prop.starts_with("--") || value.contains("var(") {
+        return true;
+    }
+    if [
+        "margin-trim",
+        "-webkit-hyphens",
+        "-moz-orient",
+        "-webkit-box-orient",
+        "offset-path",
+        "offset-distance",
+        "offset-rotate",
+        "offset-anchor",
+        "font-variation-settings",
+        "mask-composite",
+        "field-sizing",
+        "view-transition-name",
+        "view-transition-class",
+        "animation-timeline",
+        "view-timeline-name",
+        "view-timeline-axis",
+        "scroll-timeline-name",
+        "scroll-timeline-axis",
+        "timeline-scope",
+        "position-area",
+        "position-try-fallbacks",
+        "font-palette",
+        "text-box-trim",
+        "text-box-edge",
+    ]
+    .contains(&prop.as_str())
     {
         return false;
     }
     for unsupported in [
-        "lab(", "lch(", "oklab(", "oklch(", "color-mix(", "color(",
-        "rgb(from ", "hsl(from ", "anchor(", "calc-size(", "linear-gradient(in ",
-        "radial-gradient(in ", "conic-gradient(in ", "interpolate-size",
+        "lab(",
+        "lch(",
+        "oklab(",
+        "oklch(",
+        "color-mix(",
+        "color(",
+        "light-dark(",
+        "rgb(from ",
+        "hsl(from ",
+        "anchor(",
+        "anchor-size(",
+        "calc-size(",
+        "linear-gradient(in ",
+        "radial-gradient(in ",
+        "conic-gradient(in ",
+        "image-set(",
+        "cross-fade(",
+        "interpolate-size",
+        "subgrid",
     ] {
         if value.contains(unsupported) {
             return false;

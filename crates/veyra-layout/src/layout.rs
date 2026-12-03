@@ -1414,7 +1414,9 @@ impl<'a> Engine<'a> {
     ) -> (Vec<LayoutBox>, f32) {
         let mut tokens: Vec<InlineToken> = Vec::new();
         if let Some(before) = self.styles.pseudo_style_rc(parent_node, PseudoElement::Before) {
-            if before.content.is_some() {
+            // Positioned pseudo boxes are out of flow and take no room on the
+            // line.
+            if before.content.is_some() && !before.position.is_out_of_flow() {
                 self.push_pseudo_token(&before, &mut tokens);
             }
         }
@@ -1424,7 +1426,7 @@ impl<'a> Engine<'a> {
             self.collect_inline(*item, &mut ancestors, &context_style, &mut tokens);
         }
         if let Some(after) = self.styles.pseudo_style_rc(parent_node, PseudoElement::After) {
-            if after.content.is_some() {
+            if after.content.is_some() && !after.position.is_out_of_flow() {
                 self.push_pseudo_token(&after, &mut tokens);
             }
         }
@@ -1484,7 +1486,15 @@ impl<'a> Engine<'a> {
                     );
                     let mut avail = (max_w - cur_inset.0 - cur_inset.1).max(0.0);
                     let mut extra_space = space;
-                    if !no_wrap && x + space + tw > avail && !current.is_empty() {
+                    // A soft wrap opportunity exists where whitespace collapsed
+                    // (or anywhere, with `overflow-wrap: anywhere`). An inline
+                    // element boundary is not one: `word<span>XXXX</span>` has
+                    // to stay on its line and overflow, not wrap before the
+                    // span, which every narrow column of text with a link or an
+                    // icon was doing.
+                    let can_break =
+                        space > 0.0 || token.style.overflow_wrap == OverflowWrap::Anywhere;
+                    if !no_wrap && can_break && x + space + tw > avail && !current.is_empty() {
                         flush(&mut current, &mut lines, &mut x);
                         line_top += line_height;
                         cur_inset = float_insets(&self.active_floats, line_top, line_height, content);
@@ -1804,7 +1814,7 @@ impl<'a> Engine<'a> {
                 }
                 let tag = self.doc.tag_name(node).to_string();
                 if let Some(before) = self.styles.pseudo_style_rc(node, PseudoElement::Before) {
-                    if before.content.is_some() {
+                    if before.content.is_some() && !before.position.is_out_of_flow() {
                         self.push_pseudo_token(&before, out);
                     }
                 }
@@ -1875,7 +1885,7 @@ impl<'a> Engine<'a> {
                     });
                 }
                 if let Some(after) = self.styles.pseudo_style_rc(node, PseudoElement::After) {
-                    if after.content.is_some() {
+                    if after.content.is_some() && !after.position.is_out_of_flow() {
                         self.push_pseudo_token(&after, out);
                     }
                 }

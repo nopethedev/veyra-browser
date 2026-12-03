@@ -234,9 +234,22 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
                 let first = it.to_string(&arg(&args, 0))?;
                 if args.len() >= 2 {
                     let value = it.to_string(&arg(&args, 1))?;
-                    return Ok(Value::Bool(css_supports_declaration(&first, &value)));
+                    // `CSS.supports("selector", "&:hover")` asks about the
+                    // selector engine, not a declaration.
+                    if first.trim().eq_ignore_ascii_case("selector") {
+                        return Ok(Value::Bool(css_supports_selector(&value)));
+                    }
+                    return Ok(Value::Bool(veyra_css::parser::supports_declaration(
+                        &first, &value,
+                    )));
                 }
-                Ok(Value::Bool(css_supports_condition(&first)))
+                let text = first.trim();
+                if let Some(rest) = text.strip_prefix("selector(") {
+                    return Ok(Value::Bool(css_supports_selector(
+                        rest.trim_end_matches(')'),
+                    )));
+                }
+                Ok(Value::Bool(veyra_css::parser::supports_condition(text)))
             }),
         );
     }
@@ -2773,86 +2786,13 @@ fn split_css_rules(css: &str) -> Vec<String> {
     out
 }
 
-/// The declarations `CSS.supports()` can honestly answer for. A property that
-/// the style engine never applies is unsupported; a supported property given a
-/// value the engine cannot parse (or deliberately ignores) is unsupported too.
-fn css_supports_declaration(property: &str, value: &str) -> bool {
-    let p = property.trim().to_ascii_lowercase();
-    let v = value.trim().to_ascii_lowercase();
-    if p.is_empty() || v.is_empty() {
-        return false;
-    }
-    // A custom property takes any token stream, and any declaration that uses
-    // `var()` is valid at parse time whatever the variable holds.
-    if p.starts_with("--") || v.contains("var(") {
-        return true;
-    }
-    const UNSUPPORTED_VALUES: &[&str] = &[
-        "subgrid", "anchor(", "anchor-size(", "color-mix(", "light-dark(", "oklch(", "oklab(",
-        "lab(", "lch(", "color(", "image-set(", "cross-fade(", "element(", "paint(", "view()",
-        "scroll()", "font-tech(", "font-palette(",
-    ];
-    if UNSUPPORTED_VALUES.iter().any(|u| v.contains(u)) {
-        return false;
-    }
-    const UNSUPPORTED_PROPS: &[&str] = &[
-        "offset-path",
-        "offset-distance",
-        "offset-rotate",
-        "offset-anchor",
-        "font-variation-settings",
-        "mask-composite",
-        "field-sizing",
-        "view-transition-name",
-        "view-transition-class",
-        "animation-timeline",
-        "view-timeline-name",
-        "view-timeline-axis",
-        "scroll-timeline-name",
-        "scroll-timeline-axis",
-        "timeline-scope",
-        "position-area",
-        "position-try-fallbacks",
-        "font-palette",
-        "text-box-trim",
-        "text-box-edge",
-    ];
-    !UNSUPPORTED_PROPS.contains(&p.as_str())
-}
-
-/// `CSS.supports("(display: grid)")` and `CSS.supports("selector(&)")`.
-fn css_supports_condition(text: &str) -> bool {
-    let text = text.trim();
-    if let Some(rest) = text.strip_prefix("selector(") {
-        let sel = rest.trim_end_matches(')').trim();
-        // The selector engine implements `:has()` and the usual structural
-        // pseudo-classes, but not CSS nesting (`&`), `::part()`/`::slotted()`
-        // or the `:state()` custom-state pseudo-class.
-        return !sel.is_empty()
-            && !sel.contains('&')
-            && !sel.contains("::part(")
-            && !sel.contains("::slotted(")
-            && !sel.contains(":state(");
-    }
-    // A condition wraps one or more `(property: value)` groups. Every group
-    // has to parse for the condition to hold.
-    let mut any = false;
-    let mut rest = text;
-    while let Some(open) = rest.find('(') {
-        let Some(close) = rest[open..].find(')').map(|i| open + i) else {
-            return false;
-        };
-        let inner = &rest[open + 1..close];
-        match inner.split_once(':') {
-            Some((p, v)) => {
-                any = true;
-                if !css_supports_declaration(p, v) {
-                    return false;
-                }
-            }
-            None => return false,
-        }
-        rest = &rest[close + 1..];
-    }
-    any
+/// The selector features the selector engine implements. CSS nesting (`&`),
+/// `::part()`, `::slotted()` and `:state()` are not among them.
+fn css_supports_selector(selector: &str) -> bool {
+    let sel = selector.trim();
+    !sel.is_empty()
+        && !sel.contains('&')
+        && !sel.contains("::part(")
+        && !sel.contains("::slotted(")
+        && !sel.contains(":state(")
 }

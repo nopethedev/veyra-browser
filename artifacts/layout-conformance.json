@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-03T10:54:19.238Z",
+  "generatedAt": "2026-12-03T11:17:48.954Z",
   "viewport": "1280x800",
   "tolerance": 1.5,
   "cases": [
@@ -1280,6 +1280,145 @@
             "h": 10,
             "cw": 10,
             "ch": 10
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "inline-no-break-at-boundary",
+      "group": "inline",
+      "file": "tests/conformance/inline--inline-no-break-at-boundary.html",
+      "chrome": {
+        "nodes": {
+          "box": {
+            "x": 0,
+            "y": 0,
+            "w": 120,
+            "h": 20,
+            "cw": 120,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "box": {
+            "x": 0,
+            "y": 0,
+            "w": 120,
+            "h": 20,
+            "cw": 120,
+            "ch": 20
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "inline-break-at-space",
+      "group": "inline",
+      "file": "tests/conformance/inline--inline-break-at-space.html",
+      "chrome": {
+        "nodes": {
+          "box": {
+            "x": 0,
+            "y": 0,
+            "w": 120,
+            "h": 40,
+            "cw": 120,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "box": {
+            "x": 0,
+            "y": 0,
+            "w": 120,
+            "h": 40,
+            "cw": 120,
+            "ch": 40
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "block-out-of-flow-pseudo",
+      "group": "inline",
+      "file": "tests/conformance/inline--block-out-of-flow-pseudo.html",
+      "chrome": {
+        "nodes": {
+          "box": {
+            "x": 0,
+            "y": 0,
+            "w": 120,
+            "h": 20,
+            "cw": 120,
+            "ch": 20
+          },
+          "next": {
+            "x": 0,
+            "y": 20,
+            "w": 1280,
+            "h": 8,
+            "cw": 1280,
+            "ch": 8
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "box": {
+            "x": 0,
+            "y": 0,
+            "w": 120,
+            "h": 20,
+            "cw": 120,
+            "ch": 20
+          },
+          "next": {
+            "x": 0,
+            "y": 20,
+            "w": 1280,
+            "h": 8,
+            "cw": 1280,
+            "ch": 8
           }
         },
         "doc": {
