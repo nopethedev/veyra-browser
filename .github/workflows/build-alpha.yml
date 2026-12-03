@@ -67,8 +67,11 @@ jobs:
 
       # `--locked` fails with a bare "the lock file needs to be updated" when a
       # dependency change was not committed. Check it first so the log says
-      # exactly that instead of a compiler error.
+      # exactly that instead of a compiler error. `shell: bash` matters: the
+      # Windows runner defaults to PowerShell, where `> /dev/null` is not a
+      # valid redirection and the step fails before doing anything.
       - name: Verify Cargo.lock is committed and current
+        shell: bash
         run: cargo metadata --locked --format-version 1 > /dev/null
 
       - name: Build release binary
