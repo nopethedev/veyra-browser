@@ -69,6 +69,13 @@ JavaScript and CSS APIs:
   no CSS animations or transitions yet, so there is never a running animation.
 - Positioned `::before`/`::after` boxes in **block containers** get their own
   absolute layout pass, like flex and grid containers already did.
+- **`file:` resources** load on pages opened from disk. `@font-face` sources,
+  CSS `background-image` and `<img>` all used to be dropped: the URL parser
+  only accepted `data:` and http(s), and the loaders only spoke to the network
+  client. A local page now renders with its own fonts and images (verified by
+  a fixture with a webfont and a red bitmap: before the fix the webfont fell
+  back to DejaVu — 580px instead of 536px for the same string — and the image
+  never painted).
 
 Real sites at 1280×800 (Chromium → Veyra, in CSS px):
 
@@ -83,11 +90,15 @@ Real sites at 1280×800 (Chromium → Veyra, in CSS px):
 
 Ordered by how much they cost on real pages.
 
-1. **Web-font advance widths.** For variable webfonts (`Mona Sans`), Veyra's
-   HarfBuzz port applies kerning and variation deltas that Chromium does not
-   apply to the same instance, so text runs come out up to ~3% wider and lines
-   wrap earlier. Static fonts match. This is the main remaining source of
-   height drift on Wikipedia and MDN, where long articles gain lines.
+1. **Web-font advance widths at small sizes.** A variable font (`Mona Sans`,
+   `@fontsource` wght axis) measured in both engines after the `file:` fix
+   below: 16px/400 Chromium 544.0 → Veyra 535.9, 16px/700 554.0 → 561.9,
+   32px/400 656.0 → 657.1. At 32px the two agree to 0.2%; at 16px they differ
+   by ~1.5% because Chromium's FreeType path rounds hinted advances to whole
+   pixels while Veyra keeps the font's fractional advances. Long lines can
+   therefore wrap one word earlier or later. Most of what the ledger blamed on
+   shaping was really the `file:` fallback: local pages fell back to DejaVu
+   Sans and measured 6–17% wide.
 2. **JavaScript module top-level `await`.** `await import('./chunk.js')` inside
    a module with top-level await aborts that module (`__Suspend: await`), so a
    framework entry module that lazily loads a chunk stops there. `import()`

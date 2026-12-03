@@ -277,6 +277,19 @@ struct LoadJobs {
     script_ms: u128,
 }
 
+/// Bytes of a resource that never goes over the network: a `file:` path or an
+/// inline `data:` URL. Used for webfonts so a page opened from disk renders
+/// with the fonts it ships instead of falling back to the embedded ones.
+fn local_resource(url: &Url) -> Option<Vec<u8>> {
+    match url.scheme.as_str() {
+        "file" => std::fs::read(file_path(url)).ok(),
+        "data" => veyra_common::util::parse_data_url(&url.to_string())
+            .map(|d| d.bytes)
+            .filter(|b| !b.is_empty()),
+        _ => None,
+    }
+}
+
 /// Fetches the document for a navigation. Local schemes are read directly and
 /// a failed request becomes the error page, so the window still says why.
 pub fn fetch_document(client: &Client, url: &str) -> LoadedDocument {
@@ -1284,6 +1297,23 @@ impl Page {
                 }
                 continue;
             }
+            // A page opened from disk paints its own images; `file:` never
+            // reaches the network client, so read and decode it here.
+            if url.scheme == "file" {
+                match local_resource(&url) {
+                    Some(bytes)
+                        if self
+                            .state
+                            .borrow_mut()
+                            .images
+                            .insert_bytes(&key, bytes.as_slice()) =>
+                    {
+                        added += 1;
+                    }
+                    _ => self.state.borrow_mut().images.mark_failed(&key),
+                }
+                continue;
+            }
             match self.client.fetch(Request::get(key.clone()).kind(ResourceType::Image)) {
                 Ok(resp) if resp.status < 400 => {
                     if !self.state.borrow_mut().images.insert_bytes(&key, &resp.body) {
@@ -1372,7 +1402,10 @@ impl Page {
             let weight = face.weight.unwrap_or(400);
             for src in &face.urls {
                 let url = base.resolve(src);
-                if url.scheme != "http" && url.scheme != "https" {
+                // A page opened from disk uses its own webfonts: `file:` and
+                // `data:` sources never go through the network client.
+                let local = url.scheme == "file" || url.scheme == "data";
+                if !local && url.scheme != "http" && url.scheme != "https" {
                     continue;
                 }
                 let key = url.to_string();
@@ -1385,21 +1418,33 @@ impl Page {
                     Some(Some(bytes)) => bytes.clone(),
                     // Already tried and failed: do not refetch for every face.
                     Some(None) => continue,
-                    None => match self
-                        .client
-                        .fetch(Request::get(key.clone()).kind(ResourceType::Font))
-                    {
-                        Ok(resp) if resp.status < 400 && !resp.body.is_empty() => {
-                            self.font_bytes.insert(key.clone(), Some(resp.body.clone()));
-                            resp.body
+                    None => {
+                        let fetched = if local {
+                            local_resource(&url)
+                        } else {
+                            match self
+                                .client
+                                .fetch(Request::get(key.clone()).kind(ResourceType::Font))
+                            {
+                                Ok(resp) if resp.status < 400 && !resp.body.is_empty() => {
+                                    Some(resp.body)
+                                }
+                                _ => None,
+                            }
+                        };
+                        // A font that fails to load is not a page error: the
+                        // embedded fallback stack still renders the text.
+                        match fetched {
+                            Some(body) => {
+                                self.font_bytes.insert(key.clone(), Some(body.clone()));
+                                body
+                            }
+                            None => {
+                                self.font_bytes.insert(key.clone(), None);
+                                continue;
+                            }
                         }
-                        // A font that fails to download is not a page error:
-                        // the embedded fallback stack still renders the text.
-                        _ => {
-                            self.font_bytes.insert(key.clone(), None);
-                            continue;
-                        }
-                    },
+                    }
                 };
                 let ok = self.fonts.add_web_font(&face.family, weight, face.italic, &body);
                 if debug {

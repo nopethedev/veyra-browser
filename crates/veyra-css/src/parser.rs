@@ -1334,7 +1334,11 @@ pub fn parse_url_value(value: &str, base: &Url) -> Option<Url> {
         return None;
     }
     let url = base.resolve(inner);
-    if url.scheme == "data" || url.is_http() {
+    // A page opened from disk must be able to reference its own resources, so
+    // `file:` belongs next to the network schemes (it used to be dropped here,
+    // which made every saved page fall back to the embedded fonts and lose its
+    // CSS background images).
+    if url.scheme == "data" || url.scheme == "file" || url.is_http() {
         Some(url)
     } else {
         None
