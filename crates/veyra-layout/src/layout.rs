@@ -92,6 +92,10 @@ pub struct LayoutBox {
     /// Collapsed trailing margin that escapes the bottom edge of an
     /// auto-height box without bottom padding or border.
     pub collapsed_bottom: f32,
+    /// For an out-of-flow box: the containing block it was positioned
+    /// against. Its overflow only extends the scrollable area of that box and
+    /// its ancestors, not of every box it happens to be a child of.
+    pub abs_cb: Option<Rect>,
 }
 
 impl LayoutBox {
@@ -139,12 +143,24 @@ pub struct ImagePlacement {
     pub border_radius: f32,
 }
 
+/// Geometry a script can read off an element: the union of the border boxes
+/// that share its DOM node, the borders it draws (which `clientWidth` and
+/// `clientHeight` exclude) and how far its content reaches past its padding
+/// box (Chromium's `scrollWidth`/`scrollHeight`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ElementMetrics {
+    pub border_box: Rect,
+    pub border: Edges,
+    pub scroll: Size,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LayoutTree {
     pub root: Option<LayoutBox>,
     pub texts: Vec<TextFragment>,
     pub images: Vec<ImagePlacement>,
     pub boxes: HashMap<NodeId, Rect>,
+    pub metrics: HashMap<NodeId, ElementMetrics>,
     pub content_size: Size,
     pub viewport: Size,
 }
@@ -203,7 +219,7 @@ impl LayoutTree {
 }
 
 /// Width of the classic scrollbar Chromium reserves on Linux.
-const SCROLLBAR_WIDTH: f32 = 15.0;
+pub const SCROLLBAR_WIDTH: f32 = 15.0;
 
 pub fn layout_document(
     doc: &Document,
@@ -277,12 +293,115 @@ pub fn layout_document(
     tree.texts = engine.texts;
     tree.images = engine.images_out;
     tree.root = Some(root);
+    // Text produces fragments, not boxes, so a line that overflows its block
+    // (`height: 10px` with 19px text) is invisible to the box tree. Record the
+    // ink extent per owning element so it counts as scrollable overflow.
+    let mut text_bounds: HashMap<NodeId, (f32, f32)> = HashMap::new();
+    for t in &tree.texts {
+        let Some(n) = t.owner.or(t.node) else { continue };
+        let e = text_bounds.entry(n).or_insert((0.0, 0.0));
+        e.0 = e.0.max(t.rect.right());
+        e.1 = e.1.max(t.rect.bottom());
+    }
     let mut boxes = HashMap::new();
+    let mut metrics = HashMap::new();
     if let Some(root) = &tree.root {
         collect_boxes(root, &mut boxes);
+        collect_metrics(root, &text_bounds, &mut Vec::new(), &mut metrics);
     }
     tree.boxes = boxes;
+    tree.metrics = metrics;
     tree
+}
+
+/// Fills `out` with each element's border box, border widths and scrollable
+/// overflow extent, returning the right and bottom edges of this subtree so a
+/// parent can fold its descendants' overflow into its own extent.
+///
+/// `detached` carries the extents of out-of-flow boxes up to the box that
+/// established their containing block: an absolutely positioned box extends
+/// the scrollable area of that containing block and its ancestors, not of the
+/// boxes it happens to be nested in. A box that is positioned against the
+/// initial containing block belongs to none of them (the document's scroll
+/// size is computed separately, from every box).
+fn collect_metrics(
+    b: &LayoutBox,
+    text_bounds: &HashMap<NodeId, (f32, f32)>,
+    detached: &mut Vec<(Rect, f32, f32)>,
+    out: &mut HashMap<NodeId, ElementMetrics>,
+) -> (f32, f32) {
+    let pad = b.padding_box();
+    // A box's scrollable area starts at its own padding box; only content that
+    // reaches past that edge extends it (the box's border box is not itself
+    // overflow, which kept `scrollHeight` a border too tall).
+    let mut right = pad.right();
+    let mut bottom = pad.bottom();
+    if let Some((tr, tb)) = b.node.and_then(|n| text_bounds.get(&n)) {
+        right = right.max(*tr);
+        bottom = bottom.max(*tb);
+    }
+    for c in &b.children {
+        let (r, bo) = collect_metrics(c, text_bounds, detached, out);
+        match c.abs_cb {
+            Some(cb) => detached.push((cb, r, bo)),
+            None => {
+                right = right.max(r);
+                bottom = bottom.max(bo);
+            }
+        }
+    }
+    // Absorb the out-of-flow boxes this box is the containing block for.
+    let mut i = 0;
+    while i < detached.len() {
+        let (cb, r, bo) = detached[i];
+        let same_cb = (cb.x - pad.x).abs() < 0.5
+            && (cb.y - pad.y).abs() < 0.5
+            && (cb.w - pad.w).abs() < 0.5
+            && (cb.h - pad.h).abs() < 0.5;
+        if same_cb {
+            right = right.max(r);
+            bottom = bottom.max(bo);
+            detached.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    // A scroll container follows overflowing content with its own end padding
+    // (Chromium's `scrollHeight` counts the bottom padding); a box that does
+    // not scroll, or that has no overflow on an axis, does not.
+    let (end_r, end_b) = if b.style.clips_children() {
+        (
+            if right > pad.right() + 0.5 { b.padding.right } else { 0.0 },
+            if bottom > pad.bottom() + 0.5 { b.padding.bottom } else { 0.0 },
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    // A generated box has no DOM node of its own: its overflow belongs to the
+    // host element's scrollable area, which is what a scroll container sees.
+    if b.pseudo.is_none() && b.kind != LayoutKind::Text {
+        if let Some(node) = b.node {
+            let scroll = Size::new(
+                (right - pad.x + end_r).max(pad.w).max(0.0),
+                (bottom - pad.y + end_b).max(pad.h).max(0.0),
+            );
+            out.entry(node)
+                .and_modify(|m| {
+                    // An inline element owns one box per line; its metrics
+                    // cover all of them.
+                    m.border_box = m.border_box.union(&b.rect);
+                    m.scroll.w = m.scroll.w.max(scroll.w);
+                    m.scroll.h = m.scroll.h.max(scroll.h);
+                })
+                .or_insert(ElementMetrics { border_box: b.rect, border: b.border, scroll });
+        }
+    }
+    // The parent's scrollable area sees this box's border box, its own
+    // overflow (a text line taller than its 10px cell) and its margins.
+    (
+        (right + end_r).max(b.rect.right()) + b.margin.right,
+        (bottom + end_b).max(b.rect.bottom()) + b.margin.bottom,
+    )
 }
 
 fn collect_boxes(b: &LayoutBox, out: &mut HashMap<NodeId, Rect>) {
@@ -718,6 +837,7 @@ impl<'a> Engine<'a> {
             scroll_size,
             collapsed_top,
             collapsed_bottom,
+            abs_cb: None,
         };
         // List markers.
         if box_.style.display == Display::ListItem && pseudo.is_none() {
@@ -1229,6 +1349,30 @@ impl<'a> Engine<'a> {
             // the float may overflow the box without growing it.
             height = height.max(float_bottom - content.y);
         }
+        // A positioned `::before`/`::after` box of a block container has no DOM
+        // node, so no child loop above can reach it: give it its own absolute
+        // pass against the containing block, as flex and grid already do.
+        // Without this a block's `::after` icon was excluded from the flow but
+        // never laid out, so it did not paint at all.
+        for p in [PseudoElement::Before, PseudoElement::After] {
+            if !self.pseudo_out_of_flow(node, p) {
+                continue;
+            }
+            let Some(ps) = self.styles.pseudo_style_rc(node, p) else {
+                continue;
+            };
+            let cb = self.containing_block();
+            let mut static_y = y;
+            children.push(self.layout_absolute(
+                node,
+                Some(p),
+                &ps,
+                cb,
+                &mut static_y,
+                content,
+                depth,
+            ));
+        }
         self.active_floats = saved_floats;
         (children, height.max(0.0), escaped_top, escaped_bottom)
     }
@@ -1377,6 +1521,7 @@ impl<'a> Engine<'a> {
             node, pseudo, mx, my, cb.w, Some(cb.h), forced_w, forced_h,
             kind_for(style, self.doc.tag_name(node)), depth + 1,
         );
+        b.abs_cb = Some(cb);
         self.cb_stack.pop();
         // With an auto height the box had to be laid out before its height was
         // known, so apply a bottom-only offset afterwards.
@@ -1763,6 +1908,7 @@ impl<'a> Engine<'a> {
                 scroll_size: rect.size(),
                 collapsed_top: 0.0,
                 collapsed_bottom: 0.0,
+                abs_cb: None,
             });
         }
         (boxes, total_h.max(0.0))
@@ -2293,6 +2439,13 @@ impl<'a> Engine<'a> {
                     _ => 0.0,
                 };
             }
+            // `grid-auto-flow: column` fills a row before moving to the next
+            // column, so with no explicit columns every item opens its own and
+            // the container's max-content is the sum of all of them.
+            let flow_column = matches!(
+                style.grid_auto_flow,
+                GridAutoFlow::Column | GridAutoFlow::ColumnDense
+            );
             let mut auto_pos = 0usize;
             for child in self.doc.rendered_children(node) {
                 let Some(NodeType::Text(t)) = self.doc.node(child).map(|n| n.node_type.clone())
@@ -2309,7 +2462,7 @@ impl<'a> Engine<'a> {
                     let start = match &cs.grid_column_start {
                         GridPlacement::Line(l) => ((*l).max(1) as usize - 1).min(4095),
                         _ => {
-                            let c = auto_pos % ncols;
+                            let c = if flow_column { auto_pos } else { auto_pos % ncols };
                             auto_pos += 1;
                             c
                         }
@@ -2351,8 +2504,12 @@ impl<'a> Engine<'a> {
                     &FontSpec::from_style(style),
                     style.text_transform,
                 );
-                let c = auto_pos % ncols;
+                let c = if flow_column { auto_pos } else { auto_pos % ncols };
                 auto_pos += 1;
+                if c >= cols.len() {
+                    cols.resize(c + 1, 0.0);
+                    fixed.resize(c + 1, 0.0);
+                }
                 cols[c] = cols[c].max(w);
             }
             let gap = style.column_gap.resolve(0.0).unwrap_or(0.0);
@@ -2627,6 +2784,7 @@ impl<'a> Engine<'a> {
             scroll_size: rect.size(),
             collapsed_top: 0.0,
             collapsed_bottom: 0.0,
+            abs_cb: None,
         }
     }
 
@@ -4279,6 +4437,7 @@ impl<'a> Engine<'a> {
                 scroll_size: Size::ZERO,
                 collapsed_top: 0.0,
                 collapsed_bottom: 0.0,
+                abs_cb: None,
             };
             y += row_h + spacing;
             children.push(row_box);

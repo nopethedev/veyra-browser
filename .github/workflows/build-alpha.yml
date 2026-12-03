@@ -23,6 +23,7 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -64,27 +65,59 @@ jobs:
       - name: Add the target
         run: rustup target add ${{ matrix.target }}
 
+      # `--locked` fails with a bare "the lock file needs to be updated" when a
+      # dependency change was not committed. Check it first so the log says
+      # exactly that instead of a compiler error.
+      - name: Verify Cargo.lock is committed and current
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}
+
+      # Every matrix leg builds on the architecture it runs on, so the fresh
+      # binary can be executed before it is uploaded: a binary that cannot even
+      # print its version must not become a downloadable artifact.
+      - name: Smoke test the binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="target/${{ matrix.target }}/release"
+          if [ -f "$src/veyra.exe" ]; then bin="$src/veyra.exe"; else bin="$src/veyra"; fi
+          chmod +x "$bin" 2>/dev/null || true
+          "$bin" version
 
       - name: Package
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist
           src="target/${{ matrix.target }}/release"
           if [ -f "$src/veyra.exe" ]; then bin="$src/veyra.exe"; else bin="$src/veyra"; fi
-          cp "$bin" dist/
-          cp README.md dist/ 2>/dev/null || true
-          # Write the archive next to `dist`, then move it in: creating it inside
-          # the directory being archived makes GNU tar exit 1 with "file changed
-          # as we read it", which fails the step under `set -e`.
+          # Stage outside the checkout. `dist/` holds committed binaries, and
+          # archiving it put all of them — including a stale Windows .exe —
+          # inside every platform's archive.
+          stage="$RUNNER_TEMP/veyra-stage"
+          rm -rf "$stage"
+          mkdir -p "$stage" dist
+          cp "$bin" "$stage/"
+          cp README.md "$stage/" 2>/dev/null || true
+          # Write the archive outside the directory being archived: creating it
+          # inside makes GNU tar exit 1 with "file changed as we read it".
           arch="${{ matrix.archive }}"
           case "$arch" in
-            *.zip) ( cd dist && 7z a "../$arch" . ) ;;
-            *) tar -czf "$arch" -C dist . ;;
+            *.zip)
+              # 7z ships on the Windows image; `zip` does not, so use Python's
+              # zipfile module everywhere else as the portable fallback.
+              if command -v 7z > /dev/null 2>&1; then
+                ( cd "$stage" && 7z a -tzip "$RUNNER_TEMP/$arch" . > /dev/null )
+              else
+                ( cd "$stage" && python3 -m zipfile -c "$RUNNER_TEMP/$arch" . )
+              fi
+              ;;
+            *)
+              tar -czf "$RUNNER_TEMP/$arch" -C "$stage" .
+              ;;
           esac
-          mv "$arch" dist/
+          mv "$RUNNER_TEMP/$arch" dist/
           echo "PACKAGED $arch"
           ls -l dist
 
@@ -100,6 +133,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -115,8 +149,16 @@ jobs:
         run: |
           set -euo pipefail
           ls -l dist
-          gh release create "$TAG" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Veyra $TAG (alpha)" \
-            --prerelease \
-            --notes "Alpha build of Veyra $TAG. Expect rough edges: this is an independent engine under active development, not a finished browser."
+          # Re-pushing a tag must update the existing release instead of
+          # failing with "HTTP 422: Validation Failed (already_exists)".
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Veyra $TAG (alpha)" \
+              --prerelease \
+              --notes "Alpha build of Veyra $TAG. Expect rough edges: this is an independent engine under active development, not a finished browser."
+          fi

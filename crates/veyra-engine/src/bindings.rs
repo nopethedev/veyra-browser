@@ -1252,7 +1252,14 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         let st = state.clone();
         it.native("getComputedStyle", 1, move |it, _, args| {
             let node = node_of(it, &arg(&args, 0)).unwrap_or(st.borrow().doc.root);
-            Ok(style_api::make_computed_style(it, &st, node))
+            // The optional second argument names a generated pseudo element
+            // (`'::before'`, `'::after'`, `'::marker'`, ...): page code reads
+            // generated icon styles through it.
+            let pseudo = arg(&args, 1)
+                .as_str()
+                .map(|s| s.trim().trim_start_matches(':'))
+                .and_then(veyra_css::PseudoElement::parse);
+            Ok(style_api::make_computed_style(it, &st, node, pseudo))
         })
     });
 
@@ -1848,6 +1855,7 @@ fn install_dom_prototypes(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
         "toggleAttribute", "getAttributeNames", "getElementsByTagName",
         "getElementsByClassName", "insertAdjacentHTML",
         "insertAdjacentElement", "insertAdjacentText", "remove",
+        "getAnimations",
     ] {
         forward(it, name, element.clone());
     }

@@ -38,8 +38,11 @@ Layout, measured with `scripts/layout_conformance.mjs` (case count in brackets):
 - **Grid** [14/14]: `fr` columns, implicit and template rows, spans, named
   areas, alignment, `minmax`, auto-flow, intrinsic widths of fixed tracks and
   explicitly placed items, and row heights for both `box-sizing` values.
-- **Tables** [5/5], **positioning** [7/7], **viewport units** [5/5],
-  **media queries** [7/7] including `aspect-ratio`/`min-aspect-ratio`.
+- **Tables** [5/5], **positioning** [8/8] (including a positioned pseudo box
+  staying out of the flow), **viewport units** [5/5], **media queries** [7/7]
+  including `aspect-ratio`/`min-aspect-ratio`.
+- **Element metrics** [3/3]: `client`/`scroll` boxes for a bordered padded box
+  with an overflowing child, a scroll container, and a nested overflow chain.
 - **Intrinsic sizing**: `max-content`/`min-content` apply `text-transform`,
   count the space between adjacent inline content, sum a grid's columns, and
   measure bare text in a flex container with the initial flex-item style.
@@ -52,6 +55,20 @@ JavaScript and CSS APIs:
 - `document.fonts` is iterable (`[...document.fonts]` no longer throws).
 - `matchMedia` evaluates `aspect-ratio`, `min-aspect-ratio` and
   `max-aspect-ratio`.
+- **Element metrics** answer from the box layout produced: `clientWidth` and
+  `clientHeight` are the padding box (borders excluded, overlay scrollbars take
+  no space), and `scrollWidth`/`scrollHeight` are the overflow extent — including
+  text ink that overflows a fixed-height block and the end padding a scroll
+  container adds after overflowing content. They are integers, as in Chromium,
+  and zero for a non-replaced inline box; the root element reports the page's
+  scroll offset through `scrollTop`/`scrollLeft`.
+- **`getComputedStyle(el, '::before' | '::after' | '::marker' | '::placeholder')`**
+  returns the pseudo element's computed style; a pseudo that generates no box
+  answers the initial values of each property, as Chromium does.
+- **`getAnimations()`** on an element and on `document` returns `[]`: Veyra runs
+  no CSS animations or transitions yet, so there is never a running animation.
+- Positioned `::before`/`::after` boxes in **block containers** get their own
+  absolute layout pass, like flex and grid containers already did.
 
 Real sites at 1280×800 (Chromium → Veyra, in CSS px):
 
@@ -75,19 +92,19 @@ Ordered by how much they cost on real pages.
    a module with top-level await aborts that module (`__Suspend: await`), so a
    framework entry module that lazily loads a chunk stops there. `import()`
    followed by `.then()` works.
-3. **Missing globals.** There is no `WebSocket` global and no
-   `Element.prototype.getAnimations`.
-4. **Element metrics.** `clientWidth`/`clientHeight` include borders and
-   `scrollWidth`/`scrollHeight` are not overflow extents, so virtualised lists
-   and sticky headers that measure the DOM get the wrong numbers.
-5. **Positioned pseudo boxes in block containers** are excluded from the flow
-   but not yet given an absolute layout pass outside flex containers, so a
-   block's `::after` icon does not paint.
-6. **`getComputedStyle(el, '::after')`** returns the element's own style, not
-   the pseudo's, so page code that inspects generated content is misled.
-7. **Grid intrinsic sizing** still ignores `fr`/`auto-fill` minimums and
-   `grid-auto-flow: column` when a grid is sized by its content.
-8. **Collapsed table borders** are counted per cell (a 2px border adds 2px on
-   every edge), so `border-collapse: collapse` tables are a few pixels wide.
-9. **`compare_sites.mjs`** prints deltas but asserts nothing, so a rendering
+3. **Missing globals.** There is no `WebSocket` global, so pages that feature-
+   detect it take a fallback path (or none).
+4. **Grid intrinsic sizing** still ignores `auto-fill`/`auto-fit` minimums (one
+   repetition is assumed) and a `fr` track's automatic minimum when a grid is
+   sized by its content.
+5. **Collapsed table borders** are counted per cell (a 2px border adds 2px on
+   every edge), so `border-collapse: collapse` tables come out a few pixels
+   wide.
+6. **`compare_sites.mjs`** prints deltas but asserts nothing, so a rendering
    regression does not fail a run.
+7. **CI packaging** (fixed this pass): the alpha workflow staged the fresh
+   binary inside the repository's committed `dist/` and archived the directory,
+   so every archive shipped the stale Windows binaries. It now stages outside
+   the checkout, smoke-tests each freshly built binary (`veyra version`), checks
+   that `Cargo.lock` was committed, and updates an existing tag release instead
+   of failing with `already_exists`.

@@ -27,7 +27,7 @@ The whole engine is about 28,000 lines of Rust across ten crates plus a CLI/wind
 | Windows build | **Cross-compiled** — `dist/veyra-windows-x86_64.exe` (PE32+, 10.8 MB). Not executed on Windows in this environment. |
 | Real HTTPS pages | **Working** — rustls + webpki roots, redirects, gzip/deflate, chunked encoding, cookies, disk cache |
 | Modern CSS (compiled) | **Mostly working** — flexbox, grid, gradients, custom properties, `calc()`, shadows, transforms, `background-clip: text`, media queries (including range syntax), `light-dark()`/`color-scheme`, `scrollbar-gutter: stable` |
-| Layout conformance | **75/75 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, tables, positioning, media-query ranges (`scripts/layout_conformance.mjs`) |
+| Layout conformance | **91/91 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, tables, positioning, element metrics, media-query ranges (`scripts/layout_conformance.mjs`) |
 | Tailwind (compiled stylesheet / CDN CSS) | **Working** — verified with Tailwind v2 CDN and Tailwind v4 precompiled output |
 | Tailwind Play CDN (runtime JIT compiler) | **Working** — the unpatched CDN compiles its stylesheet inside Veyra and the page renders styled, with no script errors |
 | JavaScript | **Substantial subset** — ES5.1 plus much of ES2015–ES2022 syntax and builtins. See limits below. |
@@ -119,8 +119,10 @@ and verified without a display.
   `align-items`/`justify-items` inside tracks
 - Tables: CSS 2.1 auto table layout from column min/max-content widths,
   percentage and fixed widths, `colspan`, border-spacing and captions
-- Sizing: `aspect-ratio`, percentage and min/max sizes, replaced elements,
-  and `scrollWidth`/`scrollHeight` that include overflowing descendants
+- Sizing: `aspect-ratio`, percentage and min/max sizes, replaced elements
+- Element metrics: `clientWidth`/`clientHeight` (padding box), and
+  `scrollWidth`/`scrollHeight` as the overflow extent, including text that
+  overflows its block and the end padding of a scroll container
 - Text measurement and line breaking with embedded DejaVu fonts (fontdue)
 - Intrinsic sizing for buttons/form controls including padding, border and text
 - Software RGBA rasterizer: anti-aliased glyphs, rounded rectangles, gradients,
@@ -178,8 +180,10 @@ node scripts/layout_conformance.mjs margin flex     # one or more groups
 ```
 
 Fixtures are written to `tests/conformance/` and results to
-`artifacts/layout-conformance.json`. The current result is **75/75 cases
-matching Chromium**.
+`artifacts/layout-conformance.json`. Every case compares `getBoundingClientRect`
+and `clientWidth`/`clientHeight`/`scrollWidth`/`scrollHeight` for each sampled
+element against Chromium. The current result is **91/91 cases matching
+Chromium**.
 
 `scripts/compare_sites.mjs` renders eleven real sites in Playwright Chromium and in
 Veyra at 1280×800, writes both screenshots per site and reports rect/computed-style

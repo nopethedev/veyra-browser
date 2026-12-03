@@ -820,6 +820,7 @@ impl Page {
         {
             let mut s = self.state.borrow_mut();
             s.boxes = tree.boxes.clone();
+            s.metrics = tree.metrics.clone();
             s.content_size = tree.content_size;
             s.layout_key = Some((s.mutation_seq, s.styles_seq));
             let max = Point::new(
@@ -877,6 +878,7 @@ impl Page {
         };
         let mut s = state.borrow_mut();
         s.boxes = tree.boxes.clone();
+        s.metrics = tree.metrics.clone();
         s.content_size = tree.content_size;
         s.layout_key = Some((s.mutation_seq, s.styles_seq));
     }

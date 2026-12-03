@@ -1004,19 +1004,55 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         getter(it, obj, name, state, node, move |_, st, n| {
             crate::page::Page::flush_layout(st);
             let s = st.borrow();
-            let rect = s.boxes.get(&n).copied().unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
-            // The document's scroll size covers overflowing descendants, not
-            // just the root element's border box.
+            let metrics = s.metrics.get(&n).copied().unwrap_or_default();
+            let rect = metrics.border_box;
+            // `clientWidth`/`clientHeight` are the padding box: borders and a
+            // classic scrollbar are excluded. `scrollWidth`/`scrollHeight` are
+            // the overflow extent, never smaller than the client box.
+            let style = s.styles.style(n);
+            // CSSOM: a non-replaced inline box has no client or scroll size.
+            let replaced = matches!(
+                s.doc.tag_name(n),
+                "img" | "svg" | "video" | "canvas" | "iframe" | "object"
+            );
+            if style.display == veyra_css::values::Display::Inline && !replaced {
+                return Ok(Value::Number(0.0));
+            }
+            // The platform's scrollbars are overlays (they take no space), so
+            // the client box is exactly the padding box.
+            let pad = rect.inset(&metrics.border);
+            let client_w = pad.w.max(0.0);
+            let client_h = pad.h.max(0.0);
+            // The document's scroll size covers every overflowing descendant,
+            // not just the root element's border box.
             let is_root = s.doc.document_element() == Some(n);
-            let scroll_w = if is_root { rect.w.max(s.content_size.w) } else { rect.w };
-            let scroll_h = if is_root { rect.h.max(s.content_size.h) } else { rect.h };
+            let scroll_w = if is_root {
+                client_w.max(s.content_size.w - metrics.border.horizontal())
+            } else {
+                client_w.max(metrics.scroll.w)
+            };
+            let scroll_h = if is_root {
+                client_h.max(s.content_size.h - metrics.border.vertical())
+            } else {
+                client_h.max(metrics.scroll.h)
+            };
+            // Chromium's metrics are integers: the layout unit is rounded.
+            let px = |v: f32| v.round() as f64;
+            let scroll_top = if is_root { s.scroll.y as f64 } else { 0.0 };
+            let scroll_left = if is_root { s.scroll.x as f64 } else { 0.0 };
             Ok(Value::Number(match field {
-                0 | 4 => rect.w as f64,
-                6 => scroll_w as f64,
-                1 | 5 => rect.h as f64,
-                7 => scroll_h as f64,
-                2 => rect.y as f64,
-                3 => rect.x as f64,
+                0 => px(rect.w),
+                1 => px(rect.h),
+                2 => px(rect.y),
+                3 => px(rect.x),
+                4 => px(client_w),
+                5 => px(client_h),
+                6 => px(scroll_w),
+                7 => px(scroll_h),
+                // The root element scrolls the page; anything else has no
+                // scroll offset Veyra tracks yet.
+                8 => scroll_top,
+                9 => scroll_left,
                 _ => 0.0,
             }))
         });
@@ -1454,6 +1490,12 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         }
         Ok(obj)
     });
+    // Veyra does not implement CSS animations or transitions yet, so an element
+    // has no running animations. Page code calls this to cancel or wait for
+    // them; an empty list is what a page with no active animations sees.
+    method(it, obj, "getAnimations", 0, state, node, |it, _, _, _| {
+        Ok(it.array_from(vec![]))
+    });
     // Chromium's DOMRect exposes toJSON(); libraries snapshot geometry with it
     // (and `JSON.stringify(rect)` relies on it). Without it they throw.
     method(it, obj, "toJSON", 0, state, node, |it, st, n, _| {
@@ -1687,6 +1729,10 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
     }
     define(obj, "fonts", fonts);
 
+    // No animations are running (see `Element.prototype.getAnimations`).
+    method(it, obj, "getAnimations", 0, state, root, |it, _, _, _| {
+        Ok(it.array_from(vec![]))
+    });
     method(it, obj, "getElementById", 1, state, root, |it, st, _, args| {
         let id = it.to_string(&arg(&args, 0))?;
         let sel = format!("#{}", css_escape(&id));

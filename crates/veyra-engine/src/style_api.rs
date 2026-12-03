@@ -8,7 +8,7 @@ use veyra_css::values::{
     BorderStyle, BoxSizing, Direction, Display, Length, Overflow, Position, Visibility,
 };
 use veyra_css::style::{Cursor, FontStyle, TextDecoration, TextTransform};
-use veyra_css::ComputedStyle;
+use veyra_css::{ComputedStyle, PseudoElement};
 use veyra_dom::NodeId;
 use veyra_js::{Interp, ObjRef, Value};
 use veyra_js::value::{define, define_accessor};
@@ -255,16 +255,38 @@ fn ensure_styles(st: &Rc<RefCell<DomState>>) {
     }
 }
 
-pub fn make_computed_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) -> Value {
+/// The style a `getComputedStyle` read applies to: the element's own, or a
+/// generated pseudo element's. A pseudo that generates no box still has a
+/// declaration in a browser: the initial values of every property.
+fn style_for(
+    s: &DomState,
+    node: NodeId,
+    pseudo: Option<PseudoElement>,
+) -> Rc<ComputedStyle> {
+    match pseudo {
+        Some(p) => s
+            .styles
+            .pseudo_style_rc(node, p)
+            .unwrap_or_else(|| Rc::new(ComputedStyle::initial())),
+        None => s.styles.style_rc(node),
+    }
+}
+
+pub fn make_computed_style(
+    it: &mut Interp,
+    state: &Rc<RefCell<DomState>>,
+    node: NodeId,
+    pseudo: Option<PseudoElement>,
+) -> Value {
     let obj = it.object();
     let o = obj.as_object().unwrap().clone();
     let st = state.clone();
-    method(it, &o, "getPropertyValue", 1, &st, node, |it, st, n, args| {
+    method(it, &o, "getPropertyValue", 1, &st, node, move |it, st, n, args| {
         let name = it.to_string(&arg(&args, 0))?;
         ensure_styles(st);
         let s = st.borrow();
-        let style = s.styles.style(n);
-        Ok(Value::string(computed_value(style, &name)))
+        let style = style_for(&s, n, pseudo);
+        Ok(Value::string(computed_value(&style, &name)))
     });
     for prop in [
         "display", "position", "color", "backgroundColor", "fontSize", "fontWeight", "width",
@@ -285,16 +307,19 @@ pub fn make_computed_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node:
             // `width`/`height` report the *used* value once a box exists, as
             // Chromium does: an auto-width block reads back as its laid-out
             // pixels, not the string "auto". Scripts that measure a container
-            // through getComputedStyle depend on it.
+            // through getComputedStyle depend on it. A pseudo element has no
+            // box of its own in `s.boxes`, so it keeps the computed value.
             if kebab == "width" || kebab == "height" {
-                if let Some(v) = used_dimension(st, n, kebab == "height") {
-                    return Ok(Value::string(v));
+                if pseudo.is_none() {
+                    if let Some(v) = used_dimension(st, n, kebab == "height") {
+                        return Ok(Value::string(v));
+                    }
                 }
             }
             // The initial `min-width`/`min-height: auto` computes to 0px, but a
             // flex/grid item keeps `auto` because it is a real automatic
             // minimum there (CSS Sizing 3 §5.2).
-            if kebab == "min-width" || kebab == "min-height" {
+            if (kebab == "min-width" || kebab == "min-height") && pseudo.is_none() {
                 let (auto, flex_or_grid) = {
                     let s = st.borrow();
                     let style = s.styles.style(n);
@@ -317,7 +342,8 @@ pub fn make_computed_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node:
                 }
             }
             let s = st.borrow();
-            Ok(Value::string(computed_value(s.styles.style(n), &kebab)))
+            let style = style_for(&s, n, pseudo);
+            Ok(Value::string(computed_value(&style, &kebab)))
         });
     }
     obj

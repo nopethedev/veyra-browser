@@ -71,6 +71,9 @@ pub struct DomState {
     pub dirty_nodes: std::collections::HashSet<NodeId>,
     pub full_restyle: bool,
     pub boxes: HashMap<NodeId, Rect>,
+    /// Border box, borders and overflow extent per element, so
+    /// `clientWidth`/`scrollWidth` answer from what layout actually produced.
+    pub metrics: HashMap<NodeId, veyra_layout::ElementMetrics>,
     /// Font system for text measurement, shared with `Page` so a script that
     /// reads geometry can force a reflow the way a real browser does.
     pub fonts: Option<Rc<veyra_paint::FontSystem>>,
@@ -172,6 +175,7 @@ impl DomState {
             dirty_nodes: std::collections::HashSet::new(),
             full_restyle: true,
             boxes: HashMap::new(),
+            metrics: HashMap::new(),
             fonts: None,
             layout_key: None,
             content_size: Size::ZERO,

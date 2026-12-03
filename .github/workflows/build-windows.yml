@@ -16,6 +16,7 @@ permissions:
 jobs:
   windows-exe:
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -26,8 +27,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # A dependency change that was not committed makes `--locked` stop with
+      # "the lock file needs to be updated"; check it up front so the failure
+      # is self-explanatory.
+      - name: Verify Cargo.lock is committed and current
+        run: cargo metadata --locked --format-version 1 > $null
+
       - name: Build release executable
         run: cargo build --release --locked
+
+      # The runner is Windows x86_64, so the freshly built binary can be run
+      # here: an .exe that cannot print its version is not uploaded.
+      - name: Smoke test the executable
+        run: target/release/veyra.exe version
 
       - name: Check the binary
         shell: pwsh

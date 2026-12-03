@@ -433,6 +433,30 @@ const CASES = [
       <div data-t=abs style="position:absolute;left:50%;width:50%;height:10%"></div></div>`),
   },
 
+  {
+    name: 'positioned-pseudo-out-of-flow', group: 'position',
+    html: page('', `<div data-t=host style="position:relative;height:40px"><span class=a>host</span></div>
+      <div data-t=next style="height:10px"></div>
+      <style>.a::after{content:"";position:absolute;top:0;right:0;width:8px;height:8px}</style>`),
+  },
+
+  // ---- element metrics -------------------------------------------------
+  {
+    name: 'client-box-metrics', group: 'metrics',
+    html: page('', `<div data-t=pad style="width:200px;height:100px;padding:10px;border:5px solid">
+      <div style="width:300px;height:200px"></div></div>`),
+  },
+  {
+    name: 'scroll-container-metrics', group: 'metrics',
+    html: page('', `<div data-t=sc style="width:150px;height:80px;overflow-y:scroll;padding:5px">
+      <div style="height:400px"></div></div>`),
+  },
+  {
+    name: 'client-box-nested-overflow', group: 'metrics',
+    html: page('', `<div data-t=o style="width:260px;border:3px solid;padding:6px">
+      <div style="height:20px;margin-left:250px;width:60px"></div></div>`),
+  },
+
   // ---- viewport & misc -------------------------------------------------
   {
     name: 'scrollbar-reserves-width', group: 'viewport',
@@ -517,6 +541,7 @@ const SAMPLE = `(function () {
     out.nodes[el.getAttribute('data-t')] = {
       x: r.x, y: r.y, w: r.width, h: r.height,
       cw: el.clientWidth, ch: el.clientHeight,
+      sw: el.scrollWidth, sh: el.scrollHeight,
     };
   }
   const de = document.documentElement;
@@ -561,7 +586,9 @@ for (const c of selected) {
         entry.diffs.push({ key, kind: 'missing' });
         continue;
       }
-      for (const k of ['x', 'y', 'w', 'h']) {
+      // Geometry and the metrics script reads off an element: `clientWidth`
+      // excludes borders and scrollbars, `scrollWidth` covers overflow.
+      for (const k of ['x', 'y', 'w', 'h', 'cw', 'ch', 'sw', 'sh']) {
         const d = Math.abs(a[k] - b[k]);
         if (d > TOLERANCE) {
           entry.diffs.push({ key, kind: k, chrome: round(a[k]), veyra: round(b[k]), delta: round(d) });
