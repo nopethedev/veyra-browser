@@ -472,18 +472,22 @@ impl<'a> Engine<'a> {
         let inner_extra = padding.horizontal() + border.horizontal();
         let vertical_extra = padding.vertical() + border.vertical();
 
+        // Every `forced_w`/`forced_h` handed to this function is a border-box
+        // size, whatever the box's `box-sizing`: callers know the size the box
+        // has to fill, and only this function knows its padding and border.
+        // Two conventions in one `Option<f32>` is how a stretched grid item lost
+        // its padding, so the conversion lives here alone.
         let intrinsic_w = self.intrinsic_content_width(node, &style, cb_width);
-        let explicit_w = forced_w
-            .or_else(|| style.width.resolve(cb_width))
-            .or(intrinsic_w);
-        let mut content_w = match explicit_w {
-            Some(w) => {
-                if style.box_sizing == BoxSizing::BorderBox {
-                    (w - inner_extra).max(0.0)
-                } else {
-                    w.max(0.0)
-                }
+        let specified_w = style.width.resolve(cb_width).map(|w| {
+            if style.box_sizing == BoxSizing::BorderBox {
+                w
+            } else {
+                w + inner_extra
             }
+        });
+        let explicit_w = forced_w.or(specified_w).or(intrinsic_w);
+        let mut content_w = match explicit_w {
+            Some(w) => (w - inner_extra).max(0.0),
             None => (cb_width - margin.left - margin.right - inner_extra).max(0.0),
         };
         content_w = self.clamp_width(&style, content_w, cb_width);
@@ -513,16 +517,8 @@ impl<'a> Engine<'a> {
         }
 
         let mut explicit_h = match forced_h {
-            // Callers pass the border-box height a flex or grid item should
-            // take; `content_h` is the content-box height. Treating the forced
-            // height as content-box made every stretched item with vertical
-            // padding that much taller (GitHub's 29px footer heading rendered
-            // 37px and pushed the whole footer down).
-            Some(h) => Some(if style.box_sizing == BoxSizing::BorderBox {
-                (h - vertical_extra).max(0.0)
-            } else {
-                h.max(0.0)
-            }),
+            // A border-box height, like `forced_w`.
+            Some(h) => Some((h - vertical_extra).max(0.0)),
             None => {
                 let definite = cb_height.is_some()
                     || matches!(style.height, Length::Px(_))
@@ -1058,7 +1054,7 @@ impl<'a> Engine<'a> {
                         );
                         let cb = self.containing_block();
                         let mut static_y = y + strut.value();
-                        let b = self.layout_absolute(child, &cs, cb, &mut static_y, content, depth);
+                        let b = self.layout_absolute(child, None, &cs, cb, &mut static_y, content, depth);
                         children.push(b);
                         continue;
                     }
@@ -1317,6 +1313,7 @@ impl<'a> Engine<'a> {
     fn layout_absolute(
         &mut self,
         node: NodeId,
+        pseudo: Option<PseudoElement>,
         style: &ComputedStyle,
         cb: Rect,
         cursor: &mut f32,
@@ -1341,27 +1338,24 @@ impl<'a> Engine<'a> {
         // An absolutely positioned box with `width: auto` is shrink-to-fit,
         // not stretch-to-fill (CSS 2.1 §10.3.7).
         let natural_w = self.shrink_to_fit(node, style, cb.w);
-        // Sizes computed here are border-box widths, but `layout_element`
-        // reads a content width unless the box is `border-box`; without this
-        // the padding was added twice (a 49px skip link measured 66px).
+        // `layout_element` takes every forced size as a border-box size, so a
+        // specified (content-box) width gains its padding on the way in.
         let pad_h = style.padding.to_edges(cb.w).horizontal()
             + style.border_edges_width().horizontal();
-        let to_forced = |border_w: f32| {
+        let to_border = |w: f32| {
             if style.box_sizing == BoxSizing::BorderBox {
-                border_w
+                w
             } else {
-                (border_w - pad_h).max(0.0)
+                w + pad_h
             }
         };
         let auto_w = if width.is_none() { Some(natural_w) } else { None };
-        let auto_forced = auto_w.map(to_forced);
+        let auto_forced = auto_w;
 
         let (mx, forced_w) = match (left, right, width) {
-            (Some(l), Some(r), None) => {
-                (cb.x + l, Some(to_forced((cb.w - l - r).max(0.0))))
-            }
-            (Some(l), _, Some(w)) => (cb.x + l, Some(w)),
-            (None, Some(r), Some(w)) => (cb.right() - r - w - m.left - m.right, Some(w)),
+            (Some(l), Some(r), None) => (cb.x + l, Some((cb.w - l - r).max(0.0))),
+            (Some(l), _, Some(w)) => (cb.x + l, Some(to_border(w))),
+            (None, Some(r), Some(w)) => (cb.right() - r - w - m.left - m.right, Some(to_border(w))),
             (None, Some(r), None) => {
                 let w = auto_w.unwrap_or(natural_w);
                 (cb.right() - r - w - m.left - m.right, auto_forced)
@@ -1380,7 +1374,7 @@ impl<'a> Engine<'a> {
         };
         self.cb_stack.push(Rect::new(cb.x, cb.y, cb.w, cb.h));
         let mut b = self.layout_element(
-            node, None, mx, my, cb.w, Some(cb.h), forced_w, forced_h,
+            node, pseudo, mx, my, cb.w, Some(cb.h), forced_w, forced_h,
             kind_for(style, self.doc.tag_name(node)), depth + 1,
         );
         self.cb_stack.pop();
@@ -1698,19 +1692,10 @@ impl<'a> Engine<'a> {
                         };
                         let start_texts = self.texts.len();
                         let start_images = self.images_out.len();
-                        // `placed.w` is a border-box width (it came back from
-                        // `measure_atomic`), but `layout_element` takes a
-                        // content width unless the box is `border-box`. Passing
-                        // the border width re-added padding, so every padded
-                        // inline-block came out too wide (an empty 12px-padded
-                        // link measured 72px instead of 24px).
-                        let pad_h = st.padding.to_edges(max_w).horizontal()
-                            + st.border_edges_width().horizontal();
-                        let forced_w = if st.box_sizing == BoxSizing::BorderBox {
-                            placed.w
-                        } else {
-                            (placed.w - pad_h).max(0.0)
-                        };
+                        // `placed.w` is a border-box width, which is exactly
+                        // what `layout_element` takes for every box-sizing
+                        // value (it subtracts the padding itself).
+                        let forced_w = placed.w;
                         let mut b = self.layout_element(
                             node,
                             None,
@@ -2085,11 +2070,7 @@ impl<'a> Engine<'a> {
             .unwrap_or_else(|| self.shrink_to_fit(node, style, cb_width));
         let pad_h = style.padding.to_edges(0.0).horizontal()
             + style.border_edges_width().horizontal();
-        let forced_w = if style.box_sizing == BoxSizing::BorderBox {
-            avail
-        } else {
-            (avail - pad_h).max(0.0)
-        };
+        let forced_w = avail.max(0.0);
         self.measuring += 1;
         let b = self.layout_element(
             node,
@@ -2663,7 +2644,24 @@ impl<'a> Engine<'a> {
     /// 20px narrower than Chromium's.
     fn pseudo_generates_box(&self, node: NodeId, p: PseudoElement) -> bool {
         match self.styles.pseudo_style_rc(node, p) {
-            Some(ps) => ps.content.is_some() && ps.display != Display::None,
+            // An absolutely or fixed positioned pseudo box is out of flow: it
+            // must not become a flex item or an inline token. Counting it put
+            // every GitHub footer link's `::after` arrow into the flex line and
+            // wrapped the label onto a second line.
+            Some(ps) => {
+                ps.content.is_some() && ps.display != Display::None && !ps.position.is_out_of_flow()
+            }
+            None => false,
+        }
+    }
+
+    /// Pseudo boxes that are positioned out of flow and therefore need their
+    /// own absolute layout pass instead of a place in the flow.
+    fn pseudo_out_of_flow(&self, node: NodeId, p: PseudoElement) -> bool {
+        match self.styles.pseudo_style_rc(node, p) {
+            Some(ps) => {
+                ps.content.is_some() && ps.display != Display::None && ps.position.is_out_of_flow()
+            }
             None => false,
         }
     }
@@ -3096,16 +3094,10 @@ impl<'a> Engine<'a> {
                 if auto_main[k].0 {
                     main_cursor += auto_share;
                 }
-                // Border-box size along the main axis. `layout_element` takes a
-                // border-box size and subtracts padding/border for border-box
-                // styling, so passing the content width here would double-count it.
-                let main_border = (finals[k] - main_margins).max(0.0);
-                let main_content = (main_border - if row { pad_h } else { pad_v }).max(0.0);
-                let main_forced = if cs.box_sizing == BoxSizing::BorderBox {
-                    main_border
-                } else {
-                    main_content
-                };
+                // Border-box size along the main axis, as `layout_element`
+                // expects for every box-sizing value.
+                let main_forced = (finals[k] - main_margins).max(0.0);
+                let main_border = main_forced;
                 let item_main = if reversed {
                     main_cursor - finals[k]
                 } else {
@@ -3130,26 +3122,22 @@ impl<'a> Engine<'a> {
                     let cross_auto = matches!(cs.margin.left, Length::Auto)
                         || matches!(cs.margin.right, Length::Auto);
                     let cross_forced = if let Some(w) = cs.width.resolve(content.w) {
-                        Some(w.max(0.0))
-                    } else if align == Align::Stretch && !cross_auto {
-                        let cross_border = (content.w - m.horizontal()).max(0.0);
+                        // A content-box width gains its padding on the way to
+                        // the border-box size `layout_element` expects.
                         Some(if cs.box_sizing == BoxSizing::BorderBox {
-                            cross_border
+                            w.max(0.0)
                         } else {
-                            (cross_border - pad_h).max(0.0)
+                            (w + pad_h).max(0.0)
                         })
+                    } else if align == Align::Stretch && !cross_auto {
+                        Some((content.w - m.horizontal()).max(0.0))
                     } else {
                         match item {
                             FlexItem::Node(n) => {
                                 let avail = (content.w - m.horizontal()).max(0.0);
                                 let max = self.max_content_width(n, &cs, depth + 1).min(avail);
                                 let min = self.min_content_width(n, &cs, depth + 1).min(max);
-                                let border = max.max(min);
-                                Some(if cs.box_sizing == BoxSizing::BorderBox {
-                                    border
-                                } else {
-                                    (border - pad_h).max(0.0)
-                                })
+                                Some(max.max(min))
                             }
                             FlexItem::Text(_) | FlexItem::Pseudo(_, _) => None,
                         }
@@ -3224,13 +3212,10 @@ impl<'a> Engine<'a> {
                 let m = self.resolve_margins(&cs, content.w);
                 let pad_h = cs.padding.to_edges(content.w).horizontal() + cs.border_edges_width().horizontal();
                 let pad_v = cs.padding.to_edges(content.w).vertical() + cs.border_edges_width().vertical();
-                let border_adjusted = |cs: &ComputedStyle, border: f32, extra: f32| {
-                    if cs.box_sizing == BoxSizing::BorderBox {
-                        border.max(0.0)
-                    } else {
-                        (border - extra).max(0.0)
-                    }
-                };
+                // `layout_element` takes forced sizes as border-box sizes, so
+                // the border-box value passes through for both box-sizing
+                // values.
+                let border_adjusted = |border: f32, _extra: f32| border.max(0.0);
                 let align = if cs.align_self != Align::Auto { cs.align_self } else { style.align_items };
                 let free_cross = if row {
                     line_cross - (b.rect.h + m.top + m.bottom)
@@ -3283,13 +3268,13 @@ impl<'a> Engine<'a> {
                                 // re-expand the item to the container's full width.
                                 let (fw, fh) = if row {
                                     (
-                                        Some(border_adjusted(&cs, main_border, pad_h)),
-                                        Some(border_adjusted(&cs, (line_cross - m.vertical()).max(0.0), pad_v)),
+                                        Some(border_adjusted(main_border, pad_h)),
+                                        Some(border_adjusted((line_cross - m.vertical()).max(0.0), pad_v)),
                                     )
                                 } else {
                                     (
-                                        Some(border_adjusted(&cs, (line_cross - m.horizontal()).max(0.0), pad_h)),
-                                        Some(border_adjusted(&cs, main_border, pad_v)),
+                                        Some(border_adjusted((line_cross - m.horizontal()).max(0.0), pad_h)),
+                                        Some(border_adjusted(main_border, pad_v)),
                                     )
                                 };
                                 self.suppress_auto_margins = true;
@@ -3351,7 +3336,21 @@ impl<'a> Engine<'a> {
             }
             let cb = self.containing_block();
             let mut static_y = content.y;
-            let b = self.layout_absolute(child, &cs, cb, &mut static_y, content, depth);
+            let b = self.layout_absolute(child, None, &cs, cb, &mut static_y, content, depth);
+            children.push(b);
+        }
+        // The same for positioned `::before`/`::after` boxes, which have no
+        // DOM node of their own.
+        for p in [PseudoElement::Before, PseudoElement::After] {
+            if !self.pseudo_out_of_flow(node, p) {
+                continue;
+            }
+            let Some(ps) = self.styles.pseudo_style_rc(node, p) else {
+                continue;
+            };
+            let cb = self.containing_block();
+            let mut static_y = content.y;
+            let b = self.layout_absolute(node, Some(p), &ps, cb, &mut static_y, content, depth);
             children.push(b);
         }
         // No gap follows the final line/item, so remove the trailing gap the
@@ -3942,11 +3941,7 @@ impl<'a> Engine<'a> {
                 let avail = (width - m.horizontal()).max(0.0);
                 self.max_content_width(cell.item, &cs, depth + 1).min(avail)
             };
-            let forced_w = if cs.box_sizing == BoxSizing::BorderBox {
-                natural_w
-            } else {
-                (natural_w - pad_h).max(0.0)
-            };
+            let forced_w = natural_w.max(0.0);
             let x = content.x + widths[..cell.col].iter().sum::<f32>() + gap_x * cell.col as f32;
             self.suppress_auto_margins = true;
             let b = self.layout_element(
@@ -4083,11 +4078,7 @@ impl<'a> Engine<'a> {
                 + gap_x * cell.col as f32
                 + off_x;
             let y = row_offsets[cell.row] + off_y;
-            let forced_w = if cs.box_sizing == BoxSizing::BorderBox {
-                want_w
-            } else {
-                (want_w - pad_h).max(0.0)
-            };
+            let forced_w = want_w.max(0.0);
             // `want_h` is the stretched border-box height of the grid area;
             // `layout_element` removes the padding and border itself.
             let forced_h = want_h.max(0.0);
@@ -4239,11 +4230,8 @@ impl<'a> Engine<'a> {
                 let pad_h = cs.padding.to_edges(width).horizontal()
                     + cs.border_edges_width().horizontal();
                 // The column width is the cell's border-box width.
-                let forced = if cs.box_sizing == BoxSizing::BorderBox {
-                    width
-                } else {
-                    (width - pad_h).max(0.0)
-                };
+                let _ = pad_h;
+                let forced = width.max(0.0);
                 let b = self.layout_element(
                     *cell,
                     None,

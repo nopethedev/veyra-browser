@@ -243,6 +243,16 @@ const CASES = [
       <div data-t=a style="width:50px"></div><div data-t=b style="width:50px"></div></div>`),
   },
   {
+    // A positioned `::after` box is out of flow: it must not join the flex
+    // line and wrap its sibling's text (every GitHub footer link has one).
+    name: 'flex-out-of-flow-pseudo', group: 'flex',
+    html: page('#link::after { content: "."; position: absolute; width: 40px; height: 40px }',
+      `<div data-t=f style="display:flex;width:300px;align-items:center">
+        <a data-t=a id=link href="#" style="display:inline-flex;padding:0 0 2px"><span data-t=s
+          style="display:block">Secret Protection</span></a></div>`),
+    keys: ['f', 'a', 's'],
+  },
+  {
     // A `border-box` item of auto width still gets its padding and border on
     // top of its content: the padding must be added exactly once.
     name: 'flex-border-box-auto-width', group: 'flex',
@@ -316,6 +326,12 @@ const CASES = [
     name: 'grid-row-border-box-item', group: 'grid',
     html: page('', `<div data-t=g style="display:grid;grid-template-columns:120px;grid-template-rows:60px">
       <div data-t=a style="box-sizing:border-box;padding:10px;border:5px solid">x</div></div>`),
+  },
+  {
+    // The same row with a content-box item keeps the 60px row height.
+    name: 'grid-row-content-box-item', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;grid-template-columns:140px;grid-template-rows:60px">
+      <div data-t=a style="box-sizing:content-box;padding:10px;border:5px solid">x</div></div>`),
   },
   {
     // Shrink-to-fit grid: the columns' own sizes add up, fixed tracks included.
