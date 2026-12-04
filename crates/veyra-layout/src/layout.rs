@@ -4125,7 +4125,7 @@ impl<'a> Engine<'a> {
         }
         let mut cells: Vec<Cell> = Vec::new();
         let mut occupied: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
-        let mut auto_items: Vec<(NodeId, usize)> = Vec::new();
+        let mut auto_items: Vec<(NodeId, usize, usize)> = Vec::new();
         // Resolve every item's placement before placing any: the spec puts all
         // items with a definite row before items that only name a column, so
         // document order alone is wrong (MDN's homepage starts with a
@@ -4325,7 +4325,7 @@ impl<'a> Engine<'a> {
         }
         for s in &staged {
             if s.row.is_none() && s.col.is_none() {
-                auto_items.push((s.item, s.span));
+                auto_items.push((s.item, s.span, s.row_span.max(1)));
             }
         }
         // Auto-placement starts at the first cell that is not taken by an
@@ -4335,21 +4335,31 @@ impl<'a> Engine<'a> {
         let flow_rows = style.grid_rows.len().max(1);
         let mut cursor_row = 0usize;
         let mut cursor_col = 0usize;
-        for (item, span) in auto_items {
+        // Every cell an item covers is taken, rows included: an item with
+        // `grid-row-end: span 2` (MDN's footer link columns) keeps both rows,
+        // and pushing it as one row lost the span altogether.
+        for (item, span, row_span) in auto_items {
+            let fits = |occupied: &std::collections::HashSet<(usize, usize)>, r: usize, c: usize| {
+                (0..row_span).all(|dr| (0..span).all(|dc| !occupied.contains(&(r + dr, c + dc))))
+            };
+            let take = |occupied: &mut std::collections::HashSet<(usize, usize)>, r: usize, c: usize| {
+                for dr in 0..row_span {
+                    for dc in 0..span {
+                        occupied.insert((r + dr, c + dc));
+                    }
+                }
+            };
             if column_flow {
                 loop {
-                    if cursor_row >= flow_rows {
+                    if cursor_row + row_span > flow_rows.max(row_span) {
                         cursor_row = 0;
                         cursor_col += 1;
                         continue;
                     }
-                    let free = (0..span).all(|k| !occupied.contains(&(cursor_row, cursor_col + k)));
-                    if free {
-                        for k in 0..span {
-                            occupied.insert((cursor_row, cursor_col + k));
-                        }
-                        cells.push(Cell { item, row: cursor_row, col: cursor_col, span, row_span: 1 });
-                        cursor_row += 1;
+                    if fits(&occupied, cursor_row, cursor_col) {
+                        take(&mut occupied, cursor_row, cursor_col);
+                        cells.push(Cell { item, row: cursor_row, col: cursor_col, span, row_span });
+                        cursor_row += row_span;
                         if cursor_row >= flow_rows {
                             cursor_row = 0;
                             cursor_col += 1;
@@ -4366,12 +4376,9 @@ impl<'a> Engine<'a> {
                     cursor_row += 1;
                     continue;
                 }
-                let free = (0..span).all(|k| !occupied.contains(&(cursor_row, cursor_col + k)));
-                if free {
-                    for k in 0..span {
-                        occupied.insert((cursor_row, cursor_col + k));
-                    }
-                    cells.push(Cell { item, row: cursor_row, col: cursor_col, span, row_span: 1 });
+                if fits(&occupied, cursor_row, cursor_col) {
+                    take(&mut occupied, cursor_row, cursor_col);
+                    cells.push(Cell { item, row: cursor_row, col: cursor_col, span, row_span });
                     cursor_col += span;
                     if cursor_col >= ncols {
                         cursor_col = 0;

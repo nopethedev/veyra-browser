@@ -465,6 +465,14 @@ const CASES = [
       <span data-t=b style="padding:0 10px;border:2px solid">pad</span></p>`),
   },
 
+  {
+    // Auto-placed items keep `grid-row-end: span N` (MDN's footer columns).
+    name: 'grid-auto-placed-row-span', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;grid-template-columns:1fr 1fr;width:400px;align-items:start">
+      <div data-t=a style="height:40px"></div><div data-t=l style="grid-row-end:span 2;height:150px"></div>
+      <div data-t=b style="height:20px"></div></div>`),
+  },
+
   // ---- generated content and empty boxes --------------------------------
   {
     // `<br>` has a box: zero wide, one line tall, on the line it ends.
