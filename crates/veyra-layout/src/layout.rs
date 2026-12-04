@@ -245,6 +245,9 @@ pub fn layout_document(
         pending_indent: 0.0,
         suppress_auto_margins: false,
         fitting_buttons: Vec::new(),
+        atomic_cache: HashMap::new(),
+        max_content_cache: HashMap::new(),
+        min_content_cache: HashMap::new(),
         icb_w: viewport.w,
         debug_grid: std::env::var_os("VEYRA_DEBUG_GRID").is_some(),
     };
@@ -624,6 +627,11 @@ struct Engine<'a> {
     /// Buttons whose shrink-to-fit width is being measured; measuring lays
     /// the button out again, which must not ask for its fit width anew.
     fitting_buttons: Vec<NodeId>,
+    /// Per-pass memo of intrinsic measurements; the DOM and styles cannot
+    /// change during one layout pass.
+    atomic_cache: HashMap<(NodeId, u32, Option<u32>), (f32, f32)>,
+    max_content_cache: HashMap<NodeId, f32>,
+    min_content_cache: HashMap<NodeId, f32>,
     /// `VEYRA_DEBUG_GRID`: trace the placement of every grid with more than a
     /// few items. Read once, because the lock behind `env::var_os` is orders of
     /// magnitude slower than the check it guards.
@@ -2614,7 +2622,33 @@ impl<'a> Engine<'a> {
     /// shrink-to-fit width made GitHub's footer grid 460px tall inside a 685px
     /// grid: the column-flex item was probed at the 148px max-content width of
     /// its widest link.
+    /// `measure_atomic_in_uncached`, memoised for the layout pass. Nested
+    /// flex and grid containers measure their items, and those items measure
+    /// theirs, at every level; without the cache that work grows
+    /// exponentially with nesting depth (cloudflare.com spent two minutes in
+    /// layout).
     fn measure_atomic_in(
+        &mut self,
+        node: NodeId,
+        style: &ComputedStyle,
+        cb_width: f32,
+        forced_avail: Option<f32>,
+    ) -> (f32, f32) {
+        let own = std::ptr::eq(style, &*self.style_of(node));
+        let key = (node, cb_width.to_bits(), forced_avail.map(|v| v.to_bits()));
+        if own {
+            if let Some(v) = self.atomic_cache.get(&key) {
+                return *v;
+            }
+        }
+        let v = self.measure_atomic_in_uncached(node, style, cb_width, forced_avail);
+        if own {
+            self.atomic_cache.insert(key, v);
+        }
+        v
+    }
+
+    fn measure_atomic_in_uncached(
         &mut self,
         node: NodeId,
         style: &ComputedStyle,
@@ -2748,7 +2782,22 @@ impl<'a> Engine<'a> {
         maxc.min(available.max(minc)).max(minc.min(available))
     }
 
+    /// Max-content width, memoised per layout pass (see `measure_atomic_in`).
     fn max_content_width(&mut self, node: NodeId, style: &ComputedStyle, depth: u32) -> f32 {
+        let own = depth < 24 && std::ptr::eq(style, &*self.style_of(node));
+        if own {
+            if let Some(v) = self.max_content_cache.get(&node) {
+                return *v;
+            }
+        }
+        let v = self.max_content_width_uncached(node, style, depth);
+        if own {
+            self.max_content_cache.insert(node, v);
+        }
+        v
+    }
+
+    fn max_content_width_uncached(&mut self, node: NodeId, style: &ComputedStyle, depth: u32) -> f32 {
         if depth > 30 {
             return 0.0;
         }
@@ -3133,7 +3182,22 @@ impl<'a> Engine<'a> {
         w
     }
 
+    /// Min-content width, memoised per layout pass (see `measure_atomic_in`).
     fn min_content_width(&mut self, node: NodeId, style: &ComputedStyle, depth: u32) -> f32 {
+        let own = depth < 24 && std::ptr::eq(style, &*self.style_of(node));
+        if own {
+            if let Some(v) = self.min_content_cache.get(&node) {
+                return *v;
+            }
+        }
+        let v = self.min_content_width_uncached(node, style, depth);
+        if own {
+            self.min_content_cache.insert(node, v);
+        }
+        v
+    }
+
+    fn min_content_width_uncached(&mut self, node: NodeId, style: &ComputedStyle, depth: u32) -> f32 {
         if depth > 30 {
             return 0.0;
         }

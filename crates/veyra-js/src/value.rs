@@ -438,6 +438,10 @@ pub enum ObjKind {
     BooleanObj(bool),
     NumberObj(f64),
     StringObj(String),
+    /// An `ArrayBuffer`'s bytes, shared with every view over it.
+    ArrayBuffer(crate::typed::Bytes),
+    TypedArray(Box<crate::typed::View>),
+    DataView(Box<crate::typed::View>),
 }
 
 pub struct Object {
@@ -548,6 +552,9 @@ pub fn array_values(v: &Value) -> Option<Vec<Value>> {
     match v {
         Value::Object(o) => match &o.borrow().kind {
             ObjKind::Array(values) => Some(values.clone()),
+            // Lets the read-only Array.prototype methods (join, indexOf,
+            // forEach, reduce, iteration...) serve typed arrays too.
+            ObjKind::TypedArray(view) => Some(view.values()),
             _ => None,
         },
         _ => None,
@@ -570,6 +577,11 @@ pub fn own_prop(obj: &ObjRef, key: &str) -> Option<Prop> {
 /// prototype walk can read the property, the proxy link and the next prototype
 /// from a single borrow per level.
 pub fn own_prop_in(o: &Object, key: &str) -> Option<Prop> {
+    if let ObjKind::TypedArray(view) = &o.kind {
+        if let Some(i) = parse_index(key) {
+            return view.get(i).map(|v| Prop::data(v, true));
+        }
+    }
     if let ObjKind::Array(values) = &o.kind {
         if key == "length" {
             return Some(Prop::data(Value::Number(values.len() as f64), false));
@@ -645,6 +657,17 @@ pub fn define_with(
 ) {
     let mut o = obj.borrow_mut();
     let Object { kind, array_holes, .. } = &mut *o;
+    // Integer-indexed exotic object: an index stores into the buffer (out
+    // of range stores are dropped), never into the property map.
+    if let ObjKind::TypedArray(view) = kind {
+        if let Some(i) = parse_index(key) {
+            view.set(i, &value);
+            return;
+        }
+        if key == "length" {
+            return;
+        }
+    }
     if let ObjKind::Array(values) = kind {
         if key == "length" {
             let n = value.to_index();

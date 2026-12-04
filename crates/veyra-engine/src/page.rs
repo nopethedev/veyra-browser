@@ -146,6 +146,7 @@ impl Host for PageHost {
             url: resp.url.to_string(),
             headers: resp.headers.clone(),
             body: String::from_utf8_lossy(&resp.body).to_string(),
+            bytes: std::rc::Rc::new(resp.body.clone()),
         })
     }
 
@@ -885,6 +886,15 @@ impl Page {
             sheets_changed = s.style_sources_cache.is_none() || s.doc_sheets_dirty || s.full_restyle;
             let t_compute = std::time::Instant::now();
             if viewport_changed || s.style_sources_cache.is_none() || s.styles.styles.is_empty() {
+                if trace {
+                    eprintln!(
+                        "REBUILD full-restyle viewport_changed={viewport_changed} ({:?} -> {:?}) cache={} styles={}",
+                        s.styles.media.viewport,
+                        wanted,
+                        s.style_sources_cache.is_some(),
+                        s.styles.styles.len()
+                    );
+                }
                 s.restyle_all();
             } else {
                 s.restyle_dirty();

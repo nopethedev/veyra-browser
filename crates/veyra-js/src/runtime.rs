@@ -148,6 +148,8 @@ pub struct Interp {
     pub current_source: Option<String>,
     pub output: Vec<String>,
     pub symbol_seq: u64,
+    /// Prototypes of ArrayBuffer, DataView and the typed arrays.
+    pub typed: Option<crate::typed::TypedProtos>,
     pub symbol_registry: HashMap<String, String>,
     yield_stack: Vec<Vec<Value>>,
     /// The promise an async body suspended on at its last pending `await`.
@@ -279,6 +281,7 @@ impl Interp {
             current_source: None,
             output: Vec::new(),
             symbol_seq: 1,
+            typed: None,
             symbol_registry: HashMap::new(),
             yield_stack: Vec::new(),
             async_suspend: None,
@@ -349,6 +352,11 @@ impl Interp {
         }
         for proto in self.intrinsics.protos() {
             proto.borrow_mut().props.clear();
+        }
+        if let Some(t) = self.typed.take() {
+            for proto in t.all() {
+                proto.borrow_mut().props.clear();
+            }
         }
     }
 
@@ -1626,6 +1634,9 @@ impl Interp {
         if let Some(s) = value.as_str() {
             return Ok(s.as_bytes().to_vec());
         }
+        if let Some(bytes) = crate::typed::buffer_source_bytes(value) {
+            return Ok(bytes);
+        }
         if let Some(o) = value.as_object() {
             let is_array = matches!(&o.borrow().kind, ObjKind::Array(_));
             if is_array {
@@ -2311,6 +2322,9 @@ impl Interp {
                         return Ok(v.clone());
                     }
                 }
+                if let ObjKind::TypedArray(view) = &borrowed.kind {
+                    return Ok(view.get(index).unwrap_or(Value::Undefined));
+                }
             }
             drop(borrowed);
         }
@@ -2714,6 +2728,7 @@ impl Interp {
                 let o = o.borrow();
                 match &o.kind {
                     ObjKind::Array(values) => Ok(values.clone()),
+                    ObjKind::TypedArray(view) => Ok(view.values()),
                     ObjKind::Set(values) => Ok(values.clone()),
                     ObjKind::Map(entries) => Ok(entries
                         .iter()

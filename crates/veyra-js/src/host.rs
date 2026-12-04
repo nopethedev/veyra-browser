@@ -5,7 +5,11 @@ pub struct FetchResponse {
     pub status: u16,
     pub url: String,
     pub headers: Vec<(String, String)>,
+    /// The body decoded as UTF-8 (lossy), for `text()`/`json()`.
     pub body: String,
+    /// The raw body, for `arrayBuffer()`/`bytes()`: binary downloads
+    /// (images, fonts, protobuf, wasm) must not pass through UTF-8.
+    pub bytes: std::rc::Rc<Vec<u8>>,
 }
 
 /// Services provided by the embedding browser.

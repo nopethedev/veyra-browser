@@ -73,7 +73,16 @@ pub fn install(it: &mut Interp) {
     // ------------------------------------------------------------------
     // Object
     // ------------------------------------------------------------------
-    method!(object_proto, "toString", 0, |_, this, _| {
+    method!(object_proto, "toString", 0, |it, this, _| {
+        // `Symbol.toStringTag` names the object when it is a string: typed
+        // arrays, Map/Set subclasses, and webpack's module namespace objects
+        // (`[object Module]`, which ES-module interop code tests for).
+        if this.is_object() {
+            let custom = it.get_member(this.clone(), "@@symbol:Symbol.toStringTag")?;
+            if let Some(t) = custom.as_str() {
+                return Ok(Value::string(format!("[object {t}]")));
+            }
+        }
         Ok(Value::string(format!("[object {}]", tag(&this))))
     });
     method!(object_proto, "toLocaleString", 0, |it, this, _| Ok(Value::string(it.to_string(&this)?)));
@@ -1291,83 +1300,9 @@ pub fn install(it: &mut Interp) {
     method!(string_proto, "normalize", 0, |_, this, _| Ok(Value::string(require_string(&this)?)));
 
 
-    // Minimal typed-array and text codec support used by modern tooling
-    // bundles. Values are stored as ordinary JS arrays.
-    for name in ["Uint8Array", "Uint8ClampedArray", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float32Array", "Float64Array"] {
-        let ctor = it.native(name, 1, |it, _, args| {
-            if let Some(Value::Number(n)) = args.first() {
-                return Ok(it.array_from(vec![Value::Number(0.0); (*n as usize).min(MAX_ARRAY_LIKE)]));
-            }
-            if let Some(v) = args.first() {
-                let vals = it.iterate(v).unwrap_or_default();
-                return Ok(it.array_from(vals));
-            }
-            Ok(it.array_from(Vec::new()))
-        });
-        if let Some(o) = ctor.as_object() {
-            define(o, "from", it.native("from", 1, |it, _, args| {
-                let vals = args.first().map(|v| it.iterate(v)).transpose()?.unwrap_or_default();
-                Ok(it.array_from(vals))
-            }));
-            define(o, "BYTES_PER_ELEMENT", Value::Number(1.0));
-            // Feature detection in real pages reads
-            // `Uint8Array.prototype.copyWithin` (YouTube's player loader does
-            // exactly that). Without a prototype object the read throws on
-            // `undefined`, so give every typed-array constructor one that
-            // inherits the array methods these values are backed by.
-            let proto = it.object();
-            if let Some(p) = proto.as_object() {
-                p.borrow_mut().proto = Some(array_proto.clone());
-                define(p, "constructor", ctor.clone());
-            }
-            define(o, "prototype", proto);
-        }
-        it.set_global(name, ctor);
-    }
-
-    // Binary buffers. Typed arrays in Veyra are ordinary arrays, so these
-    // carry the byte length and the methods libraries probe for.
-    let array_buffer = it.native("ArrayBuffer", 1, |it, this, args| {
-        let len = args.first().map(|v| v.to_index()).unwrap_or(0).min(10_000_000);
-        let obj = match this.as_object() {
-            Some(o) if it.constructing => Value::Object(o.clone()),
-            _ => it.object(),
-        };
-        if let Some(o) = obj.as_object() {
-            define(o, "byteLength", Value::Number(len as f64));
-            define(o, "__bytes", it.array_from(vec![Value::Number(0.0); len]));
-            define(o, "slice", it.native("slice", 2, |it, _, _| Ok(it.object())));
-        }
-        Ok(obj)
-    });
-    if let Some(o) = array_buffer.as_object() {
-        define(o, "isView", it.native("isView", 1, |_, _, _| Ok(Value::Bool(false))));
-    }
-    it.set_global("ArrayBuffer", array_buffer.clone());
-    it.set_global("SharedArrayBuffer", array_buffer);
-
-    it.set_global("DataView", it.native("DataView", 1, |it, this, args| {
-        let obj = match this.as_object() {
-            Some(o) if it.constructing => Value::Object(o.clone()),
-            _ => it.object(),
-        };
-        if let Some(o) = obj.as_object() {
-            define(o, "buffer", arg(&args, 0));
-            define(o, "byteOffset", Value::Number(0.0));
-            define(o, "byteLength", Value::Number(arg(&args, 0).as_object().map(|_| 0.0).unwrap_or(0.0)));
-            for (name, len, value) in [
-                ("getUint8", 1, 0.0), ("getInt8", 1, 0.0), ("getUint16", 1, 0.0),
-                ("getInt16", 1, 0.0), ("getUint32", 1, 0.0), ("getInt32", 1, 0.0),
-                ("getFloat32", 1, 0.0), ("getFloat64", 1, 0.0), ("getBigInt64", 1, 0.0),
-            ] {
-                define(o, name, it.native(name, len, move |_, _, _| Ok(Value::Number(value))));
-            }
-            for name in ["setUint8", "setInt8", "setUint16", "setInt16", "setUint32", "setInt32", "setFloat32", "setFloat64"] {
-                define(o, name, it.native(name, 2, |_, _, _| Ok(Value::Undefined)));
-            }
-        }
-        Ok(obj)
-    }));
+    // Binary data: ArrayBuffer, the typed arrays, DataView and the text
+    // codecs, all over shared bytes (see typed.rs).
+    crate::typed::install(it, &object_proto, &array_proto, &function_proto);
 
     let atomics = it.object();
     if let Some(a) = atomics.as_object() {
@@ -1400,35 +1335,7 @@ pub fn install(it: &mut Interp) {
     }
     it.set_global("Node", node_ctor);
 
-    let text_encoder = it.native("TextEncoder", 0, |it, _, _| {
-        let obj = it.object();
-        if let Some(o) = obj.as_object() {
-            define(o, "encoding", Value::string("utf-8"));
-            define(o, "encode", it.native("encode", 1, |it, _, args| {
-                let text = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
-                Ok(it.array_from(text.bytes().map(|b| Value::Number(b as f64)).collect()))
-            }));
-        }
-        Ok(obj)
-    });
-    it.set_global("TextEncoder", text_encoder);
 
-    let text_decoder = it.native("TextDecoder", 0, |it, _, _| {
-        let obj = it.object();
-        if let Some(o) = obj.as_object() {
-            define(o, "encoding", Value::string("utf-8"));
-            define(o, "decode", it.native("decode", 1, |it, _, args| {
-                let values = args.first().map(|v| it.iterate(v)).transpose()?.unwrap_or_default();
-                let bytes: Vec<u8> = values
-                    .iter()
-                    .map(|v| (v.to_number().round().max(0.0) as u32).min(255) as u8)
-                    .collect();
-                Ok(Value::string(String::from_utf8_lossy(&bytes).to_string()))
-            }));
-        }
-        Ok(obj)
-    });
-    it.set_global("TextDecoder", text_decoder);
 
     let symbol_ctor = it.native("Symbol", 0, |it, _, args| {
         let desc = args
@@ -3778,6 +3685,18 @@ pub fn install(it: &mut Interp) {
     if let Some(c) = crypto.as_object().cloned() {
         define(&c, "getRandomValues", it.native("getRandomValues", 1, |it, _, args| {
             let target = arg(&args, 0);
+            if let Some(view) = crate::typed::view_of(&target) {
+                // Fill the view's bytes, whatever its element type.
+                let n = view.length * view.kind.size();
+                if n > 65536 {
+                    return Err(JsError::range_error("The ArrayBufferView's byte length exceeds the number of bytes of entropy available via this API (65536)"));
+                }
+                let mut b = view.bytes.borrow_mut();
+                for i in 0..n {
+                    b[view.offset + i] = (it.random() * 256.0).floor() as u8;
+                }
+                return Ok(target);
+            }
             let len = match &target {
                 Value::Object(o) => match &o.borrow().kind {
                     ObjKind::Array(v) => v.len(),
@@ -5225,6 +5144,7 @@ fn make_response(it: &mut Interp, resp: crate::host::FetchResponse) -> Value {
     let clone_status = resp.status;
     let clone_url = resp.url.to_string();
     let clone_headers = resp.headers.clone();
+    let raw = resp.bytes.clone();
     if let Some(o) = obj.as_object() {
         define(o, "status", Value::Number(resp.status as f64));
         define(o, "ok", Value::Bool(resp.status >= 200 && resp.status < 300));
@@ -5249,6 +5169,46 @@ fn make_response(it: &mut Interp, resp: crate::host::FetchResponse) -> Value {
             move |it, _, _| {
                 let (p, d) = it.new_promise();
                 it.resolve_promise(&d, Value::string(body.clone()));
+                Ok(p)
+            }
+        }));
+        // Binary bodies: the exact bytes, as an ArrayBuffer or Uint8Array.
+        define(o, "arrayBuffer", it.native("arrayBuffer", 0, {
+            let raw = raw.clone();
+            move |it, _, _| {
+                let (p, d) = it.new_promise();
+                let (buf, _) = crate::typed::new_buffer(it, (*raw).clone());
+                it.resolve_promise(&d, Value::Object(buf));
+                Ok(p)
+            }
+        }));
+        define(o, "bytes", it.native("bytes", 0, {
+            let raw = raw.clone();
+            move |it, _, _| {
+                let (p, d) = it.new_promise();
+                let arr = crate::typed::uint8_array(it, (*raw).clone());
+                it.resolve_promise(&d, arr);
+                Ok(p)
+            }
+        }));
+        define(o, "blob", it.native("blob", 0, {
+            let body = body.clone();
+            let ty = resp
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            move |it, _, _| {
+                let (p, d) = it.new_promise();
+                let ctor = it.get_member(Value::Object(it.global.clone()), "Blob")?;
+                let parts = it.array_from(vec![Value::string(body.clone())]);
+                let opts = it.object();
+                if let Some(o) = opts.as_object() {
+                    define(o, "type", Value::string(ty.clone()));
+                }
+                let blob = it.construct(&ctor, vec![parts, opts])?;
+                it.resolve_promise(&d, blob);
                 Ok(p)
             }
         }));
@@ -5278,6 +5238,7 @@ fn make_response(it: &mut Interp, resp: crate::host::FetchResponse) -> Value {
                     url: clone_url.clone(),
                     headers: clone_headers.clone(),
                     body: clone_body.clone(),
+                    bytes: raw.clone(),
                 },
             ))
         }));

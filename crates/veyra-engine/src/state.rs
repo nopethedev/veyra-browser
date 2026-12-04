@@ -311,6 +311,9 @@ impl DomState {
                 .to_string();
             eprintln!("[dirty] mark_dirty (full restyle) from {site}");
         }
+        if std::env::var_os("VEYRA_DEBUG_LOAD").is_some() {
+            eprintln!("[restyle] mark_dirty forces the full cascade");
+        }
         self.dirty = true;
         self.full_restyle = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
@@ -363,6 +366,9 @@ impl DomState {
             return;
         }
         if self.doc_sheets_dirty && !self.full_restyle && !self.update_document_sheets() {
+            if std::env::var_os("VEYRA_DEBUG_LOAD").is_some() {
+                eprintln!("[restyle] document sheet change needs the full cascade");
+            }
             self.full_restyle = true;
         }
         self.doc_sheets_dirty = false;
@@ -371,7 +377,7 @@ impl DomState {
         }
         self.sheets_dirty = false;
         if self.full_restyle || self.dirty_nodes.len() > 256 {
-            if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() {
+            if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() || std::env::var_os("VEYRA_DEBUG_LOAD").is_some() {
                 eprintln!("[restyle] full (flag={} nodes={})", self.full_restyle, self.dirty_nodes.len());
             }
             self.refresh_styles();

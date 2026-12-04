@@ -557,3 +557,24 @@ fn subclasses_of_builtins_keep_their_prototype() {
     "#);
     assert_eq!(out, "true,true,1,boom,true,true,5,true,true");
 }
+
+#[test]
+fn typed_arrays_share_their_buffer() {
+    let out = eval(r#"
+        const b = new ArrayBuffer(8);
+        const u = new Uint8Array(b);
+        new Float64Array(b)[0] = 1.5;
+        const dv = new DataView(b);
+        dv.setUint16(0, 0x1234);
+        const x = new Uint8Array(3); x[0] = 300; x[1] = -1; x[2] = 1.7;
+        const c = new Uint8ClampedArray([300, -5, 2.5]);
+        const s = new Uint8Array([1, 2, 3, 4, 5]);
+        s.subarray(1, 4)[0] = 99;
+        result = [u[7], u[0], u.buffer === b, new Int16Array(b).length, x.join(), c.join(),
+                  new Int8Array([127, 128, 255]).join(), s[1], s.slice(-2).join(),
+                  dv.getUint16(0, true), Object.prototype.toString.call(s),
+                  new TextDecoder().decode(new TextEncoder().encode('héllo')),
+                  String(new BigInt64Array([-5n])[0]), Array.isArray(s)].join('|');
+    "#);
+    assert_eq!(out, "63|18|true|4|44,255,1|255,0,2|127,-128,-1|99|4,5|13330|[object Uint8Array]|héllo|-5|false");
+}
