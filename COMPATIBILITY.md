@@ -223,10 +223,16 @@ Two defects made a large, ordinary page unusable; both are pinned by tests now.
   full-bleed banner in the 16px gutter and stacked its footer, leaving the page
   324px shorter than Chromium. A single name now spans the matching
   `-start`/`-end` area like Chromium, a name that matches no line resolves to
-  the last line, fixed tracks keep their size and let items overflow, column-
-  locked items share one forward-only placement cursor, and a flexible row in
-  an indefinite-height grid is sized from its content. On a fixture of those
-  five rules every element now matches Chromium to 0.1px.
+  the last line (Chromium resolves one *past* it and opens an implicit track;
+  only typos hit that, and nothing here relies on it), fixed tracks keep their
+  size and let items overflow, column-locked items share one forward-only
+  placement cursor, and a flexible row in an indefinite-height grid takes the
+  same flex fraction as its siblings — `1fr 2fr` over 30px and 10px of content
+  is 30px and 60px, per CSS Grid 12.7.1, not 30px and 10px. On a fixture of
+  those rules every element matches Chromium to 0.1px, and the rules are pinned
+  by `grid/grid-named-lines-rows`, `grid/grid-line-name-spans-area`,
+  `grid/grid-fixed-row-keeps-height` and `grid/grid-fr-row-from-content` in
+  `scripts/layout_conformance.mjs`.
 
 `scripts/compare_tree.mjs <url>` is the harness behind this: it walks the DOM in
 Playwright Chromium and in Veyra, samples every element's client rect, and
@@ -234,3 +240,47 @@ prints the largest deltas with element paths (SVG children reported apart,
 because they are rasterised with their root here). Run it with
 `LD_LIBRARY_PATH=artifacts/sysroot/usr/lib/x86_64-linux-gnu
 FONTCONFIG_FILE=artifacts/fonts.conf`.
+
+## Geometry of generated and SVG boxes
+
+`getBoundingClientRect()` is what a page's own scripts measure the world with,
+so the boxes it reports are part of compatibility, not just an implementation
+detail.
+
+- **Elements inside an `<svg>` have real rects.** The SVG is laid out and drawn
+  as one replaced image, so its children had no layout box and all measured
+  `0x0`. The geometry now comes from the same walk the rasteriser makes
+  (`veyra_paint::svg::element_boxes`): each element's fill geometry is mapped
+  through its own `transform`, `<use>` resolves its target, and containers
+  report the union of their contents, in document order, in the root's pixels.
+  An element with an empty bounding box — `<title>`, an empty `<g>` — reports
+  `0,0,0,0` at the origin, which is what Chromium does for an empty SVG box.
+  `<text>`/`<tspan>` still measure empty: SVG text has no font metrics in the
+  rasteriser yet, and MDN's decorative `<textPath>` ring is the largest group
+  left in the harness.
+- **Generated boxes belong to their host.** A `::before`/`::after` box carries
+  the host's node id but no DOM node; its geometry is now unioned into the
+  host's rect (an `<a>` whose only content is a `::before` icon measures 24x24,
+  not 0x0). A generated box that is out of flow is excluded, like any
+  out-of-flow child.
+- **A lone `top` moves an absolutely positioned box.** `position: absolute;
+  top: -320px` with an auto height was placed at the containing block's top,
+  which is how a skip-link menu measured 320px too low. Bottom-only boxes are
+  still positioned after their height is known.
+- **The initial containing block is the client area.** With
+  `scrollbar-gutter: stable` on `html` Chromium's fixed and absolutely
+  positioned boxes size against the viewport minus the 15px classic scrollbar;
+  they used the full viewport and came out 15px too wide.
+- **`getComputedStyle` answers the properties scripts read.** `top`, `right`,
+  `bottom`, `left`, `flex` (`0 1 auto` style serialization), `flexWrap`,
+  `flexDirection`, `gridColumn` and `gridRow` were missing entirely (the read
+  returned `undefined`); they now serialize the way Chromium does.
+
+`scripts/compare_tree.mjs --svg` prints the SVG-child deltas separately, so a
+page-layout regression does not hide behind the rasterised art.
+
+Measured on the same pages, 1280x800: developer.mozilla.org 236 of 667 elements
+off by 1px or more (was 241, 353 at the start of the previous pass) plus 129
+SVG-child boxes (was 134); github.com 1603 of 2101 (unchanged — its remaining
+deltas are a hydrated React tree, not layout rules). The conformance suite is
+96/96 cases.

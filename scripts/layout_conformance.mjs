@@ -521,6 +521,73 @@ const CASES = [
     html: page('@media (max-aspect-ratio: 2/1) { #a { width: 90px } }',
       `<div data-t=a id=a style="height:10px"></div>`),
   },
+
+  // ---- named grid lines ------------------------------------------------
+  // MDN's homepage grid: gutter/content lines, a full-bleed item, a named
+  // row, a track span, and rows placed by the spec's phases. Chromium is the
+  // reference for every one of them.
+  {
+    name: 'grid-named-lines-rows', group: 'grid',
+    html: page(`#g { display: grid; width: 1265px;
+        grid-template-columns: [extended-full-start] 16px [full-start] 1fr [content-start] minmax(0, 768px) [content-end] 1fr [full-end] 16px [extended-full-end];
+        grid-template-rows: [top] 10px [main] 40px [bottom]; }
+      #g > div { height: 20px }
+      #a { grid-column: content }
+      #b { grid-column: extended-full-start / extended-full-end }
+      #d { grid-row: main }
+      #e { grid-column: 2 / span 3 }`,
+      `<div data-t=g id=g><div data-t=a id=a></div><div data-t=b id=b></div>
+       <div data-t=d id=d></div><div data-t=e id=e></div></div>`),
+  },
+  {
+    name: 'grid-line-name-spans-area', group: 'grid',
+    html: page(`#g { display: grid; width: 400px;
+        grid-template-columns: [full-start] 20px [content-start] 100px [content-end] 60px [full-end] 20px; }`,
+      `<div data-t=g id=g><div data-t=a style="grid-column: content; height: 10px"></div>
+       <div data-t=b style="grid-column: full-start / full-end; height: 10px"></div></div>`),
+  },
+  {
+    name: 'grid-fixed-row-keeps-height', group: 'grid',
+    html: page(`#g { display: grid; width: 100px; grid-template-rows: 10px 20px; }`,
+      `<div data-t=g id=g><div data-t=a style="height: 40px"></div>
+       <div data-t=b style="height: 5px"></div></div>`),
+  },
+  {
+    name: 'grid-fr-row-from-content', group: 'grid',
+    html: page(`#g { display: grid; width: 100px; grid-template-rows: 1fr 2fr; }`,
+      `<div data-t=g id=g><div data-t=a style="height: 30px"></div>
+       <div data-t=b style="height: 10px"></div></div>`),
+  },
+
+  // ---- script semantics ------------------------------------------------
+  // A sticky (`y`) RegExp tokeniser. Chromium advances `lastIndex` past each
+  // match and anchors at it; an engine that rescans from 0 either repeats the
+  // same token or loops forever, and the text it writes changes width.
+  {
+    name: 'regex-sticky-tokeniser', group: 'script',
+    html: page('#out { font-family: monospace; white-space: pre }',
+      `<div data-t=out id=out></div>
+       <script>
+         const src = 'alpha = beta { gamma } dd';
+         const re = /(\\s+)|([a-z]+)|([{}=])/y;
+         let i = 0, n = 0, out = '';
+         while (i < src.length && n < 60) {
+           re.lastIndex = i;
+           const m = re.exec(src);
+           if (!m || re.lastIndex === i) { i++; continue; }
+           out += '<' + m[0] + '>';
+           i = re.lastIndex;
+           n++;
+         }
+         const probe = /b/y;
+         probe.lastIndex = 1;
+         const at1 = probe.test('ab');
+         const after = probe.lastIndex;
+         const miss = probe.exec('ab');
+         document.getElementById('out').textContent =
+           out + '|' + n + ':' + at1 + ':' + after + ':' + (miss ? 'hit' : 'null') + ':' + probe.lastIndex;
+       </script>`),
+  },
 ];
 
 const wanted = process.argv.slice(2);

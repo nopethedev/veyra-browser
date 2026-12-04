@@ -1481,7 +1481,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     });
     method(it, obj, "getBoundingClientRect", 0, state, node, |it, st, n, _| {
         crate::page::Page::flush_layout(st);
-        let rect = st.borrow().boxes.get(&n).copied().unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+        let rect = geometry_of(st, n);
         let obj = it.object();
         if let Some(o) = obj.as_object() {
             for (k, v) in [
@@ -1509,7 +1509,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     // (and `JSON.stringify(rect)` relies on it). Without it they throw.
     method(it, obj, "toJSON", 0, state, node, |it, st, n, _| {
         crate::page::Page::flush_layout(st);
-        let rect = st.borrow().boxes.get(&n).copied().unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
+        let rect = geometry_of(st, n);
         let obj = it.object();
         if let Some(o) = obj.as_object() {
             for (k, v) in [
@@ -2535,6 +2535,14 @@ fn append_child(it: &mut Interp, state: &Rc<RefCell<DomState>>, parent: NodeId, 
         }
     }
     Ok(())
+}
+
+/// A node's viewport box: its layout box, or for an element inside an `<svg>`
+/// the geometry measured from the SVG it belongs to.
+fn geometry_of(state: &Rc<RefCell<DomState>>, node: NodeId) -> Rect {
+    let hit = state.borrow().boxes.get(&node).copied();
+    hit.or_else(|| crate::page::Page::svg_rect_of(state, node))
+        .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))
 }
 
 fn sibling(doc: &Document, node: NodeId, next: bool) -> Option<NodeId> {

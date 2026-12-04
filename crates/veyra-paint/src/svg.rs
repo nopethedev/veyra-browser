@@ -1316,6 +1316,266 @@ pub fn intrinsic_size(markup: &str) -> Option<(f32, f32)> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Geometry for `getBoundingClientRect` inside an SVG
+// ---------------------------------------------------------------------------
+
+/// An element's box inside an SVG, in the SVG's own pixels with the origin at
+/// the root's top-left corner.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct SvgBox {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+}
+
+impl Bounds {
+    fn add(&mut self, o: Bounds) {
+        self.x0 = self.x0.min(o.x0);
+        self.y0 = self.y0.min(o.y0);
+        self.x1 = self.x1.max(o.x1);
+        self.y1 = self.y1.max(o.y1);
+    }
+
+    fn boxed(&self) -> SvgBox {
+        SvgBox {
+            x: self.x0,
+            y: self.y0,
+            w: (self.x1 - self.x0).max(0.0),
+            h: (self.y1 - self.y0).max(0.0),
+        }
+    }
+}
+
+fn union(a: Option<Bounds>, b: Option<Bounds>) -> Option<Bounds> {
+    match (a, b) {
+        (Some(mut a), Some(b)) => {
+            a.add(b);
+            Some(a)
+        }
+        (a, b) => a.or(b),
+    }
+}
+
+/// Walks the document the way the renderer does, but collects each element's
+/// bounding box instead of drawing it.
+struct Measurer<'a> {
+    doc: &'a XmlDoc,
+    depth: u32,
+    out: Vec<SvgBox>,
+}
+
+impl<'a> Measurer<'a> {
+    /// Records a slot for every element it visits, in document order, so the
+    /// caller can match slots to its own DOM walk. `record` is false while
+    /// measuring a `<use>` target, which lives elsewhere in the tree and
+    /// already has its own slots.
+    fn measure(&mut self, node: usize, ctm: Affine, record: bool) -> Option<Bounds> {
+        if self.depth > 48 {
+            return None;
+        }
+        let slot = if record {
+            let i = self.out.len();
+            self.out.push(SvgBox::default());
+            Some(i)
+        } else {
+            None
+        };
+        let tag = self.doc.nodes[node].tag.clone();
+        let hidden = self
+            .doc
+            .attr(node, "display")
+            .map(|v| v.trim() == "none")
+            .unwrap_or(false)
+            || self
+                .doc
+                .attr(node, "visibility")
+                .map(|v| matches!(v.trim(), "hidden" | "collapse"))
+                .unwrap_or(false);
+        let mut bounds: Option<Bounds> = None;
+        if !hidden {
+            let mut ctm = ctm;
+            if let Some(t) = self.doc.attr(node, "transform") {
+                ctm = ctm.multiply(&parse_transform(t));
+            }
+            match tag.as_str() {
+                "g" | "a" | "switch" | "svg" => {
+                    if tag == "svg" {
+                        let x = self.doc.number(node, "x").unwrap_or(0.0);
+                        let y = self.doc.number(node, "y").unwrap_or(0.0);
+                        ctm = ctm.multiply(&Affine::translate(x, y));
+                    }
+                    self.depth += 1;
+                    for child in self.doc.nodes[node].children.clone() {
+                        bounds = union(bounds, self.measure(child, ctm, record));
+                    }
+                    self.depth -= 1;
+                }
+                "use" => {
+                    let href = self
+                        .doc
+                        .attr(node, "href")
+                        .or_else(|| self.doc.attr(node, "xlink:href"))
+                        .unwrap_or("");
+                    if let Some(id) = href.split('#').nth(1) {
+                        if let Some(&target) = self.doc.ids.get(id) {
+                            let x = self.doc.number(node, "x").unwrap_or(0.0);
+                            let y = self.doc.number(node, "y").unwrap_or(0.0);
+                            let mut t = ctm.multiply(&Affine::translate(x, y));
+                            let w = self.doc.number(node, "width");
+                            let h = self.doc.number(node, "height");
+                            if let (Some(vb), Some(w), Some(h)) =
+                                (view_box_of(self.doc, target), w, h)
+                            {
+                                if w > 0.0 && h > 0.0 {
+                                    t = t.multiply(&Affine::view_box(vb, w, h, false));
+                                }
+                            }
+                            self.depth += 1;
+                            bounds = self.measure(target, t, false);
+                            self.depth -= 1;
+                        }
+                    }
+                }
+                // Not drawn, but the shapes it holds still have geometry a
+                // script can ask for. Its own box stays empty, like Chromium's.
+                _ if SKIP.contains(&tag.as_str()) => {
+                    self.depth += 1;
+                    for child in self.doc.nodes[node].children.clone() {
+                        self.measure(child, ctm, record);
+                    }
+                    self.depth -= 1;
+                }
+                _ => bounds = self.shape(node, &tag, ctm),
+            }
+        }
+        if let Some(i) = slot {
+            if let Some(b) = bounds {
+                self.out[i] = b.boxed();
+            }
+        }
+        bounds
+    }
+
+    fn shape(&self, node: usize, tag: &str, ctm: Affine) -> Option<Bounds> {
+        let mut out: Option<Bounds> = None;
+        for poly in self.shape_points(node, tag) {
+            for (x, y) in poly {
+                let (px, py) = ctm.apply(x, y);
+                out = match out {
+                    Some(mut b) => {
+                        b.x0 = b.x0.min(px);
+                        b.y0 = b.y0.min(py);
+                        b.x1 = b.x1.max(px);
+                        b.y1 = b.y1.max(py);
+                        Some(b)
+                    }
+                    None => Some(Bounds { x0: px, y0: py, x1: px, y1: py }),
+                };
+            }
+        }
+        out
+    }
+
+    fn shape_points(&self, node: usize, tag: &str) -> Vec<Vec<(f32, f32)>> {
+        let mut polys: Vec<Vec<(f32, f32)>> = Vec::new();
+        let num = |name: &str, default: f32| self.doc.number(node, name).unwrap_or(default);
+        match tag {
+            "path" => {
+                if let Some(d) = self.doc.attr(node, "d") {
+                    polys = flatten_path(d);
+                }
+            }
+            "rect" => {
+                let (x, y) = (num("x", 0.0), num("y", 0.0));
+                let (w, h) = (num("width", 0.0), num("height", 0.0));
+                if w > 0.0 && h > 0.0 {
+                    let rx = self.doc.number(node, "rx").unwrap_or(0.0);
+                    let ry = self.doc.number(node, "ry").unwrap_or(rx);
+                    polys.push(rect_poly(x, y, w, h, rx, ry));
+                }
+            }
+            "circle" => {
+                let r = num("r", 0.0);
+                if r > 0.0 {
+                    polys.push(ellipse_poly(num("cx", 0.0), num("cy", 0.0), r, r));
+                }
+            }
+            "ellipse" => {
+                let (rx, ry) = (num("rx", 0.0), num("ry", 0.0));
+                if rx > 0.0 && ry > 0.0 {
+                    polys.push(ellipse_poly(num("cx", 0.0), num("cy", 0.0), rx, ry));
+                }
+            }
+            "line" => {
+                polys.push(vec![
+                    (num("x1", 0.0), num("y1", 0.0)),
+                    (num("x2", 0.0), num("y2", 0.0)),
+                ]);
+            }
+            "polyline" | "polygon" => {
+                if let Some(pts) = self.doc.attr(node, "points") {
+                    let n = number_list(pts);
+                    let mut poly = Vec::with_capacity(n.len() / 2);
+                    let mut i = 0;
+                    while i + 1 < n.len() {
+                        poly.push((n[i], n[i + 1]));
+                        i += 2;
+                    }
+                    polys.push(poly);
+                }
+            }
+            _ => {}
+        }
+        polys
+    }
+}
+
+/// Bounding box of every element under an SVG root, in document order, in the
+/// root's own pixels. `<text>` has no box yet: the rasteriser has no font
+/// metrics for SVG, so text measured here is empty rather than guessed.
+pub fn element_boxes(markup: &str, width: f32, height: f32) -> Vec<SvgBox> {
+    if width <= 0.0 || height <= 0.0 {
+        return Vec::new();
+    }
+    let Some(doc) = XmlDoc::parse(markup) else {
+        return Vec::new();
+    };
+    let root = doc.root;
+    let vb = view_box_of(&doc, root).or_else(|| {
+        let w = doc.number(root, "width")?;
+        let h = doc.number(root, "height")?;
+        if w > 0.0 && h > 0.0 {
+            Some((0.0, 0.0, w, h))
+        } else {
+            None
+        }
+    });
+    let Some(vb) = vb else {
+        return Vec::new();
+    };
+    let stretch = doc
+        .attr(root, "preserveaspectratio")
+        .map(|v| v.trim().starts_with("none"))
+        .unwrap_or(false);
+    let ctm = Affine::view_box(vb, width, height, stretch);
+    let mut m = Measurer { doc: &doc, depth: 0, out: Vec::new() };
+    m.measure(root, ctm, true);
+    if let Some(first) = m.out.first_mut() {
+        *first = SvgBox { x: 0.0, y: 0.0, w: width, h: height };
+    }
+    m.out
+}
+
 /// Sniffs whether a resource is an SVG document.
 pub fn looks_like_svg(bytes: &[u8]) -> bool {
     let head = &bytes[..bytes.len().min(1024)];

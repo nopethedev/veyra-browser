@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use veyra_common::util::escape_html;
 use veyra_common::{Point, Rect, Size, Url};
+use veyra_dom::NodeId;
 use veyra_html::parse_document;
 use veyra_js::value::define;
 use veyra_js::{FetchResponse, Host, Interp, Value};
@@ -1033,9 +1034,62 @@ impl Page {
         };
         let mut s = state.borrow_mut();
         s.boxes = tree.boxes.clone();
+        s.svg_boxes.clear();
         s.metrics = tree.metrics.clone();
         s.content_size = tree.content_size;
         s.layout_key = Some((s.mutation_seq, s.styles_seq));
+    }
+
+    /// Bounding box of an element nested inside an `<svg>`. Those elements have
+    /// no layout box of their own — the SVG is laid out and drawn as one
+    /// replaced image — so their geometry comes from the same walk the
+    /// rasteriser makes, mapped into the root's box. `None` outside an SVG.
+    pub fn svg_rect_of(state: &Rc<RefCell<DomState>>, node: NodeId) -> Option<Rect> {
+        let mut s = state.borrow_mut();
+        let (root, root_rect, markup) = {
+            let mut cur = s.doc.parent(node)?;
+            loop {
+                if s.doc.tag_name(cur).eq_ignore_ascii_case("svg") {
+                    break;
+                }
+                cur = s.doc.parent(cur)?;
+            }
+            let root_rect = *s.boxes.get(&cur)?;
+            if root_rect.w <= 0.0 || root_rect.h <= 0.0 {
+                return None;
+            }
+            let markup = s.doc.outer_html(cur);
+            (cur, root_rect, markup)
+        };
+        if !s.svg_boxes.contains_key(&root) {
+            let boxes = veyra_paint::svg::element_boxes(&markup, root_rect.w, root_rect.h);
+            s.svg_boxes.insert(root, boxes);
+        }
+        let boxes = s.svg_boxes.get(&root)?;
+        // Match the pre-order the measurement made over the markup.
+        let mut idx = 0usize;
+        let mut stack = vec![root];
+        let mut found = None;
+        while let Some(n) = stack.pop() {
+            if n == node {
+                found = Some(idx);
+                break;
+            }
+            idx += 1;
+            for child in s.doc.children(n).iter().rev() {
+                if s.doc.is_element(*child) {
+                    stack.push(*child);
+                }
+            }
+        }
+        let b = boxes.get(found?)?;
+        // An SVG element with no geometry has an empty bounding box, which
+        // `getBoundingClientRect` reports at the origin, not at the SVG's
+        // corner. `<title>` and empty groups are the common cases.
+        if b.w == 0.0 && b.h == 0.0 {
+            return Some(Rect::new(0.0, 0.0, 0.0, 0.0));
+        }
+        Some(Rect::new(root_rect.x + b.x, root_rect.y + b.y, b.w, b.h))
     }
 
     pub fn paint(&mut self) -> &Canvas {

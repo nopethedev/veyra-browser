@@ -140,6 +140,17 @@ for (const e of diffs.slice(0, TOP)) {
       `  (veyra ${e.ours.x},${e.ours.y} ${e.ours.w}x${e.ours.h} / chromium ${e.theirs.x},${e.theirs.y} ${e.theirs.w}x${e.theirs.h})`,
   );
 }
+if (process.argv.includes('--svg')) {
+  console.log(`\nSVG child deltas (veyra - chromium):`);
+  for (const e of svgDiffs.slice(0, TOP)) {
+    console.log(
+      `  ${e.worst.toFixed(1).padStart(7)}  ${e.el}  [${e.path}]  ` +
+        `x${e.d.x.toFixed(1)} y${e.d.y.toFixed(1)} w${e.d.w.toFixed(1)} h${e.d.h.toFixed(1)}` +
+        `  (veyra ${e.ours.x},${e.ours.y} ${e.ours.w}x${e.ours.h} / chromium ${e.theirs.x},${e.theirs.y} ${e.theirs.w}x${e.theirs.h})`,
+    );
+  }
+}
+
 // The first element (document order) that is off is usually the cause: its
 // ancestors are already correct, so the bug is in this box's own styles.
 // The shallowest non-SVG box that is off is the one whose own styles explain

@@ -298,7 +298,8 @@ pub fn make_computed_style(
         "visibility", "zIndex", "borderRadius", "overflow", "transform", "textDecoration",
         "textDecorationLine", "gridTemplateColumns", "gridTemplateRows", "rowGap", "columnGap",
         "lineHeight", "fontFamily", "fontStyle", "letterSpacing", "wordSpacing", "textAlign",
-        "textTransform", "direction", "whiteSpace", "gap",
+        "textTransform", "direction", "whiteSpace", "gap", "top", "left", "right", "bottom",
+        "flex", "flexWrap", "gridColumn", "gridRow",
         "justifyItems", "justifySelf", "alignItems", "alignSelf", "justifyContent",
         "alignContent", "gridTemplateAreas", "gridAutoColumns", "gridAutoRows", "flexDirection",
         "flexGrow", "flexShrink", "flexBasis", "minWidth", "maxWidth", "minHeight", "maxHeight",
@@ -571,6 +572,35 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             format_placement(&style.grid_column_end)
         ),
         "justify-content" => format!("{:?}", style.justify_content).to_lowercase(),
+        "top" => length_css(style.top),
+        "right" => length_css(style.right),
+        "bottom" => length_css(style.bottom),
+        "left" => length_css(style.left),
+        "flex-direction" => match style.flex_direction {
+            veyra_css::values::FlexDirection::Row => "row",
+            veyra_css::values::FlexDirection::RowReverse => "row-reverse",
+            veyra_css::values::FlexDirection::Column => "column",
+            veyra_css::values::FlexDirection::ColumnReverse => "column-reverse",
+        }
+        .into(),
+        "flex-wrap" => match style.flex_wrap {
+            veyra_css::values::FlexWrap::NoWrap => "nowrap",
+            veyra_css::values::FlexWrap::Wrap => "wrap",
+            veyra_css::values::FlexWrap::WrapReverse => "wrap-reverse",
+        }
+        .into(),
+        // Chromium serializes the shorthand as grow, shrink, basis.
+        "flex" => format!(
+            "{} {} {}",
+            css_num(style.flex_grow),
+            css_num(style.flex_shrink),
+            length_css(style.flex_basis)
+        ),
+        "grid-row" => format!(
+            "{} / {}",
+            format_placement(&style.grid_row_start),
+            format_placement(&style.grid_row_end)
+        ),
         "gap" => {
             let row = css_num(style.row_gap.resolve_or(0.0, 0.0));
             let column = css_num(style.column_gap.resolve_or(0.0, 0.0));

@@ -71,6 +71,9 @@ pub struct DomState {
     pub dirty_nodes: std::collections::HashSet<NodeId>,
     pub full_restyle: bool,
     pub boxes: HashMap<NodeId, Rect>,
+    /// Bounding boxes of the elements inside each `<svg>`, in document order,
+    /// measured from its markup whenever layout changes.
+    pub svg_boxes: HashMap<NodeId, Vec<veyra_paint::svg::SvgBox>>,
     /// Border box, borders and overflow extent per element, so
     /// `clientWidth`/`scrollWidth` answer from what layout actually produced.
     pub metrics: HashMap<NodeId, veyra_layout::ElementMetrics>,
@@ -180,6 +183,7 @@ impl DomState {
             dirty_nodes: std::collections::HashSet::new(),
             full_restyle: true,
             boxes: HashMap::new(),
+            svg_boxes: HashMap::new(),
             metrics: HashMap::new(),
             fonts: None,
             layout_key: None,

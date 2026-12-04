@@ -242,6 +242,7 @@ pub fn layout_document(
         active_floats: Vec::new(),
         pending_indent: 0.0,
         suppress_auto_margins: false,
+        icb_w: viewport.w,
     };
     let mut tree = LayoutTree {
         viewport,
@@ -259,6 +260,7 @@ pub fn layout_document(
     } else {
         viewport.w.max(1.0)
     };
+    engine.icb_w = root_w;
     let mut root = engine.layout_element(
         html,
         None,
@@ -413,9 +415,11 @@ fn collect_metrics(
 
 fn collect_boxes(b: &LayoutBox, out: &mut HashMap<NodeId, Rect>) {
     // A generated box carries its host's node id but has no DOM node of its
-    // own; folding it into the host's rect made `getBoundingClientRect()`
-    // include the icon.
-    if b.pseudo.is_some() {
+    // own. Its geometry belongs to the host, as in Chromium: an `<a>` whose
+    // only content is a `::before` icon measures 24x24, not 0x0. A generated
+    // box taken out of flow is not part of it, exactly like an out-of-flow
+    // child element.
+    if b.pseudo.is_some() && b.style.position.is_out_of_flow() {
         return;
     }
     if let Some(node) = b.node {
@@ -506,6 +510,10 @@ struct Engine<'a> {
     fonts: &'a dyn TextMeasure,
     images: &'a dyn ImageInfo,
     viewport: Size,
+    /// Width of the initial containing block: the viewport minus the scrollbar
+    /// strip a `scrollbar-gutter: stable` root reserves. Fixed boxes size
+    /// against this, not against the full viewport.
+    icb_w: f32,
     texts: Vec<TextFragment>,
     images_out: Vec<ImagePlacement>,
     cb_stack: Vec<Rect>,
@@ -1508,7 +1516,7 @@ impl<'a> Engine<'a> {
         self.cb_stack
             .last()
             .copied()
-            .unwrap_or_else(|| Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h))
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, self.icb_w, self.viewport.h))
     }
 
     fn layout_absolute(
@@ -1522,7 +1530,10 @@ impl<'a> Engine<'a> {
         depth: u32,
     ) -> LayoutBox {
         let cb = if style.position == Position::Fixed {
-            Rect::new(0.0, 0.0, self.viewport.w, self.viewport.h)
+            // Fixed boxes are positioned against the initial containing block:
+            // the viewport minus the classic scrollbar strip the root reserves
+            // (`scrollbar-gutter: stable`, which docs sites set on `html`).
+            Rect::new(0.0, 0.0, self.icb_w, self.viewport.h)
         } else {
             cb
         };
@@ -1569,7 +1580,14 @@ impl<'a> Engine<'a> {
             (Some(t), _, Some(h)) => (cb.y + t, Some(h)),
             (None, Some(b), Some(h)) => (cb.bottom() - b - h - m.top - m.bottom, Some(h)),
             _ => {
-                let y = if top.is_none() && bottom.is_none() { *cursor } else { cb.y };
+                // A lone `top` with an auto height still moves the box (an
+                // off-screen skip link is `position: absolute; top: -320px`),
+                // while a bottom-only box is placed after its height is known.
+                let y = match top {
+                    Some(t) => cb.y + t,
+                    None if bottom.is_none() => *cursor,
+                    None => cb.y,
+                };
                 (y, height)
             }
         };
@@ -4348,6 +4366,33 @@ impl<'a> Engine<'a> {
             };
             if grows {
                 row_heights[cell.row] = row_heights[cell.row].max(natural_h[i]);
+            }
+        }
+        if definite_height.is_none() && fr_rows > 0.0 {
+            // CSS Grid 12.7.1 with no free space to distribute: every flexible
+            // row takes the same flex fraction, so the row needing the most
+            // pixels per `fr` decides the height of all of them (`1fr 2fr`
+            // with 30px and 10px of content is 30px and 60px, not 30 and 10).
+            let mut fraction = 0.0f32;
+            for r in 0..nrows {
+                match row_track(r) {
+                    GridTrack::Fr(f) if f > 0.0 => {
+                        fraction = fraction.max(row_heights[r] / f);
+                    }
+                    GridTrack::MinMax(min, max) if !max.is_finite() => {
+                        fraction = fraction.max(row_heights[r].max(min));
+                    }
+                    _ => {}
+                }
+            }
+            for r in 0..nrows {
+                match row_track(r) {
+                    GridTrack::Fr(f) => row_heights[r] = fraction * f,
+                    GridTrack::MinMax(min, max) if !max.is_finite() => {
+                        row_heights[r] = fraction.max(min);
+                    }
+                    _ => {}
+                }
             }
         }
         if let Some(total) = definite_height {
