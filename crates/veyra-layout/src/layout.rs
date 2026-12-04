@@ -1757,6 +1757,32 @@ impl<'a> Engine<'a> {
 
     // ---- inline layout ---------------------------------------------------
 
+    /// Vertical extent of an inline element's border box on a line whose
+    /// baseline is `baseline`. Chromium's inline box is its font's content
+    /// area (ascent and descent, each rounded to whole pixels) plus vertical
+    /// padding and border, independent of `line-height`: a link on a 24px
+    /// line in 16px Inter measures 20px tall, not 24.
+    fn inline_extent(
+        &mut self,
+        node: NodeId,
+        baseline: f32,
+        cache: &mut HashMap<NodeId, (f32, f32)>,
+    ) -> (f32, f32) {
+        let (up, down) = match cache.get(&node) {
+            Some(v) => *v,
+            None => {
+                let st = self.style_of(node);
+                let m = self.fonts.metrics(&FontSpec::from_style(&st));
+                let pad = st.padding.to_edges(0.0);
+                let border = st.border_edges_width();
+                let v = (m.ascent.round() + pad.top + border.top, m.descent.round() + pad.bottom + border.bottom);
+                cache.insert(node, v);
+                v
+            }
+        };
+        (baseline - up, baseline + down)
+    }
+
     fn layout_inline_group(
         &mut self,
         items: &[NodeId],
@@ -1838,6 +1864,9 @@ impl<'a> Engine<'a> {
         // inline element's generated icon). Filled while lines are built
         // because those boxes belong to the line the token landed on.
         let mut unions: HashMap<NodeId, Rect> = HashMap::new();
+        // Per inline element: rounded ascent + top padding/border, rounded
+        // descent + bottom padding/border (see `inline_extent`).
+        let mut extents: HashMap<NodeId, (f32, f32)> = HashMap::new();
 
         for token in tokens {
             match &token.kind {
@@ -2086,10 +2115,9 @@ impl<'a> Engine<'a> {
                             });
                         }
                         for a in &placed.token.ancestors {
-                            unions
-                                .entry(*a)
-                                .and_modify(|r| *r = r.union(&rect))
-                                .or_insert(rect);
+                            let (top, bottom) = self.inline_extent(*a, baseline, &mut extents);
+                            let r = Rect::new(px, top, placed.w, bottom - top);
+                            unions.entry(*a).and_modify(|u| *u = u.union(&r)).or_insert(r);
                         }
                         if extra_per_space > 0.0 {
                             shift += extra_per_space;
@@ -2143,7 +2171,7 @@ impl<'a> Engine<'a> {
                             shift += extra_per_space;
                         }
                     }
-                    TokenKind::Box { height, .. } => {
+                    TokenKind::Box { height, skip_start, skip_end, .. } => {
                         // A generated box of definite size (an `::before` icon)
                         // belongs to its host's rect, and it sits on the line
                         // like an inline-block lying on the baseline.
@@ -2154,6 +2182,28 @@ impl<'a> Engine<'a> {
                                     .entry(node)
                                     .and_modify(|r| *r = r.union(&rect))
                                     .or_insert(rect);
+                            }
+                        } else if let Some(node) = placed.token.node {
+                            // An inline's start or end padding and border are
+                            // part of its border box (and of every enclosing
+                            // inline's); its margin is not. MDN's external
+                            // links reserve 18px of `padding-right` for their
+                            // icon, and Chromium's rect includes it.
+                            let x0 = px + skip_start;
+                            let w = (placed.w - skip_start - skip_end).max(0.0);
+                            if w > 0.0 {
+                                let owners: Vec<NodeId> = placed
+                                    .token
+                                    .ancestors
+                                    .iter()
+                                    .copied()
+                                    .chain(std::iter::once(node))
+                                    .collect();
+                                for a in owners {
+                                    let (top, bottom) = self.inline_extent(a, baseline, &mut extents);
+                                    let r = Rect::new(x0, top, w, bottom - top);
+                                    unions.entry(a).and_modify(|u| *u = u.union(&r)).or_insert(r);
+                                }
                             }
                         }
                     }
@@ -2215,7 +2265,7 @@ impl<'a> Engine<'a> {
                     let h = style.height.resolve(0.0).unwrap_or(0.0);
                     if w > 0.0 && h > 0.0 {
                         out.push(InlineToken {
-                            kind: TokenKind::Box { width: w, height: h },
+                            kind: TokenKind::Box { width: w, height: h, skip_start: 0.0, skip_end: 0.0 },
                             text: String::new(),
                             width: w,
                             font: FontSpec::from_style(style),
@@ -2318,7 +2368,7 @@ impl<'a> Engine<'a> {
                     let lead = m.left + border.left + pad.left;
                     let trail = pad.right + border.right + m.right;
                     if lead > 0.0 {
-                        push_box_token(&style, lead, node, ancestors, out);
+                        push_box_token(&style, lead, m.left.max(0.0).min(lead), 0.0, node, ancestors, out);
                     }
                     ancestors.push(node);
                     let child_style = Rc::new((*style).clone());
@@ -2327,7 +2377,7 @@ impl<'a> Engine<'a> {
                     }
                     ancestors.pop();
                     if trail > 0.0 {
-                        push_box_token(&style, trail, node, ancestors, out);
+                        push_box_token(&style, trail, 0.0, m.right.max(0.0).min(trail), node, ancestors, out);
                     }
                 } else {
                     let (w, h) = self.measure_atomic(node, &style, self.containing_block().w);
@@ -4735,20 +4785,34 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        // An item spanning several rows grows the last row it covers until its
-        // full height fits.
-        for (i, cell) in cells.iter().enumerate() {
-            if cell.row_span <= 1 {
+        // An item spanning several rows shares the height it still needs
+        // equally between the intrinsically sized rows it covers (CSS Grid
+        // §11.5.3), narrower spans first. Piling it all onto the last row put
+        // MDN's footer social icons 120px below their intro block.
+        let mut spanning: Vec<usize> = (0..cells.len()).filter(|i| cells[*i].row_span > 1).collect();
+        spanning.sort_by_key(|i| cells[*i].row_span);
+        for i in spanning {
+            let cell = &cells[i];
+            let need = natural_h[i];
+            let rows: Vec<usize> = (cell.row..(cell.row + cell.row_span).min(nrows)).collect();
+            let have: f32 = rows.iter().map(|r| row_heights[*r]).sum::<f32>()
+                + gap_y * (cell.row_span.saturating_sub(1)) as f32;
+            if need <= have || rows.is_empty() {
                 continue;
             }
-            let need = natural_h[i];
-            let have: f32 = (cell.row..(cell.row + cell.row_span).min(nrows))
-                .map(|r| row_heights[r])
-                .sum::<f32>()
-                + gap_y * (cell.row_span.saturating_sub(1)) as f32;
-            if need > have {
-                let last = (cell.row + cell.row_span - 1).min(nrows - 1);
+            let growable: Vec<usize> = rows
+                .iter()
+                .copied()
+                .filter(|r| matches!(row_track(*r), GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent))
+                .collect();
+            if growable.is_empty() {
+                let last = *rows.last().unwrap();
                 row_heights[last] += need - have;
+            } else {
+                let share = (need - have) / growable.len() as f32;
+                for r in growable {
+                    row_heights[r] += share;
+                }
             }
         }
         let mut row_offsets = vec![content.y; nrows];
@@ -5199,7 +5263,9 @@ enum TokenKind {
     /// line without contributing glyphs or a break opportunity. A generated
     /// box instead carries its own height so it can size the line and its
     /// host.
-    Box { width: f32, height: f32 },
+    /// `skip_start`/`skip_end` are the parts of `width` that are margin:
+    /// they take room on the line but lie outside the inline's border box.
+    Box { width: f32, height: f32, skip_start: f32, skip_end: f32 },
 }
 
 impl TokenKind {
@@ -5536,12 +5602,14 @@ fn assign_levels(tokens: &mut [InlineToken], base: u8) {
 fn push_box_token(
     style: &ComputedStyle,
     width: f32,
+    skip_start: f32,
+    skip_end: f32,
     node: NodeId,
     ancestors: &[NodeId],
     out: &mut Vec<InlineToken>,
 ) {
     out.push(InlineToken {
-        kind: TokenKind::Box { width, height: 0.0 },
+        kind: TokenKind::Box { width, height: 0.0, skip_start, skip_end },
         text: String::new(),
         width,
         font: FontSpec::from_style(style),

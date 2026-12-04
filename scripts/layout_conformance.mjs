@@ -450,6 +450,21 @@ const CASES = [
       <div data-t=f style="display:flex;width:200px;line-height:20px">Plain text in a flex container wraps like a block.</div>`),
   },
 
+  {
+    // A spanning item's extra height is shared by the auto rows it covers.
+    name: 'grid-spanning-item-shares-rows', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;grid-template-areas:'a l' 'b l';grid-template-columns:1fr 1fr;align-items:start;width:400px">
+      <div data-t=a style="grid-area:a;height:100px"></div><div data-t=b style="grid-area:b;height:24px"></div>
+      <div data-t=l style="grid-area:l;height:300px"></div></div>`),
+  },
+  {
+    // An inline's rect is its border box: font content area plus padding and
+    // border, end padding included, independent of line-height.
+    name: 'inline-border-box-geometry', group: 'inline',
+    html: page('', `<p style="line-height:30px"><a data-t=a href="#" style="padding-right:18px">Link text</a> after
+      <span data-t=b style="padding:0 10px;border:2px solid">pad</span></p>`),
+  },
+
   // ---- generated content and empty boxes --------------------------------
   {
     // `<br>` has a box: zero wide, one line tall, on the line it ends.
