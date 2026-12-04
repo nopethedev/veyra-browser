@@ -287,6 +287,57 @@ impl FontSystem {
         }
     }
 
+    /// Pen advance after each character of `text`, as shaping places it, when
+    /// the whole run is drawn by one downloaded face. Layout measures such
+    /// runs by shaping at the requested weight and optical size, while the
+    /// rasteriser only knows the font's default instance; painting with the
+    /// default instance's wider advances ran MDN's 24px Inter words into
+    /// their spaces ("Resourcesfor Developers"). `None` means the caller
+    /// should use the glyphs' own advances.
+    pub fn shaped_advances(&self, text: &str, spec: &FontSpec) -> Option<Vec<f32>> {
+        let web = self.web.read().unwrap();
+        if web.is_empty() || text.is_empty() {
+            return None;
+        }
+        let base = self.fonts.len();
+        let mut face = None;
+        for ch in text.chars() {
+            let f = self.face_for(&web, spec, ch);
+            if f < base || face.map(|x| x != f).unwrap_or(false) {
+                return None;
+            }
+            face = Some(f);
+        }
+        let wf = &web[face? - base];
+        let adjust = wf.desc.size_adjust;
+        let size = (spec.size * adjust).max(0.1);
+        use rustybuzz::ttf_parser::Tag;
+        let mut rb = rustybuzz::Face::from_slice(&wf.data, 0)?;
+        let upem = rb.units_per_em() as f32;
+        if upem <= 0.0 {
+            return None;
+        }
+        rb.set_variations(&[
+            rustybuzz::Variation { tag: Tag::from_bytes(b"wght"), value: spec.weight as f32 },
+            rustybuzz::Variation { tag: Tag::from_bytes(b"opsz"), value: size },
+        ]);
+        let mut buf = rustybuzz::UnicodeBuffer::new();
+        buf.push_str(text);
+        let shaped = rustybuzz::shape(&rb, &[], buf);
+        // Byte offset of each char -> its index, so cluster advances land on
+        // the first character of their cluster.
+        let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+        let mut out = vec![0.0f32; starts.len()];
+        for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+            let idx = starts.partition_point(|b| *b < info.cluster as usize).min(out.len().saturating_sub(1));
+            out[idx] += pos.x_advance as f32 / upem * size;
+        }
+        for v in out.iter_mut() {
+            *v += spec.letter_spacing;
+        }
+        Some(out)
+    }
+
     pub fn glyph(&self, spec: &FontSpec, ch: char) -> Arc<Glyph> {
         let size_q = ((spec.size.max(1.0)) * 2.0).round().clamp(2.0, 800.0) as u32;
         let web = self.web.read().unwrap();

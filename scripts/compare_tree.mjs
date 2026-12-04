@@ -75,8 +75,9 @@ const theirs = JSON.parse(await page.evaluate(SAMPLER));
 await page.close();
 await pw.close();
 
+// VEYRA_BIN compares another build (an older commit, say) against Chromium.
 const out = execFileSync(
-  './target/release/veyra',
+  process.env.VEYRA_BIN || './target/release/veyra',
   ['eval', url, SAMPLER, '--wait', String(WAIT), '--width', '1280', '--height', '800'],
   { encoding: 'utf8', timeout: 270000, maxBuffer: 64 * 1024 * 1024 },
 );

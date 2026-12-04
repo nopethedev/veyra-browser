@@ -362,7 +362,10 @@ fn parse_one(text: &str) -> Option<Declaration> {
             value = value[..idx].trim().to_string();
         }
     }
-    if value.is_empty() {
+    // `--x: ;` is a valid custom property whose value is empty (polyfills
+    // use it as an "on" switch: `var(--x) red` then reads as ` red`). Any
+    // other property needs a value.
+    if value.is_empty() && !name.starts_with("--") {
         return None;
     }
     Some(Declaration { name, value: normalize_whitespace(&value), important })

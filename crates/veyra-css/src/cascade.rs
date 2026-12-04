@@ -1044,7 +1044,13 @@ pub fn resolve_vars(value: &str, props: &HashMap<String, String>, depth: usize) 
                 Some((n, f)) => (n.trim(), Some(f.trim())),
                 None => (inner.trim(), None),
             };
-            let replacement = if let Some(v) = props.get(name) {
+            // `--x: initial` (or `unset` on a non-inherited lookup) is the
+            // guaranteed-invalid value: `var()` takes its fallback, exactly
+            // as for an undefined property.
+            let defined = props
+                .get(name)
+                .filter(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "initial" | "unset"));
+            let replacement = if let Some(v) = defined {
                 resolve_vars(v, props, depth + 1)
             } else if let Some(f) = fallback {
                 resolve_vars(f, props, depth + 1)
@@ -1432,4 +1438,23 @@ fn selector_has_host(sel: &Selector) -> bool {
             matches!(simple, SimpleSelector::PseudoClass(p) if matches!(**p, veyra_dom::selector::PseudoClass::Host(_)))
         })
     })
+}
+
+#[cfg(test)]
+mod var_tests {
+    use super::*;
+
+    #[test]
+    fn empty_and_initial_custom_properties() {
+        // The csstools light-dark polyfill: `--on: ;` switches a branch on,
+        // `--on: initial` switches it off so `var()` takes its fallback.
+        let mut props = HashMap::new();
+        props.insert("--on".to_string(), String::new());
+        props.insert("--off".to_string(), "initial".to_string());
+        assert_eq!(resolve_vars("var(--on) #212426", &props, 0).trim(), "#212426");
+        assert_eq!(resolve_vars("var(--off, red)", &props, 0), "red");
+        let decls = crate::parser::parse_declarations("--on: ; color: ;");
+        assert_eq!(decls.len(), 1);
+        assert_eq!(decls[0].name, "--on");
+    }
 }

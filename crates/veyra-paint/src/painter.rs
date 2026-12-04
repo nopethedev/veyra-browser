@@ -774,12 +774,18 @@ impl<'a> Painter<'a> {
         }
         let mut pen = left;
         let mut prev: Option<char> = None;
-        for ch in text.chars() {
+        // A run in a downloaded font follows the advances layout shaped it
+        // with (requested weight and optical size, GPOS kerning); embedded
+        // faces keep their pixel-grid advances.
+        let shaped = self.fonts.shaped_advances(text, spec);
+        for (i, ch) in text.chars().enumerate() {
             if ch == '\n' {
                 continue;
             }
-            if let Some(p) = prev {
-                pen += self.fonts.kern(spec, p, ch).round();
+            if shaped.is_none() {
+                if let Some(p) = prev {
+                    pen += self.fonts.kern(spec, p, ch).round();
+                }
             }
             prev = Some(ch);
             let g = self.fonts.glyph(spec, ch);
@@ -787,7 +793,10 @@ impl<'a> Painter<'a> {
             let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
             self.canvas
                 .blit_glyph(&g.bitmap, g.width, g.height, gx, gy, color, clip, opacity);
-            pen += g.advance.round() + spec.letter_spacing;
+            pen += match &shaped {
+                Some(adv) => adv.get(i).copied().unwrap_or(g.advance),
+                None => g.advance.round() + spec.letter_spacing,
+            };
         }
     }
 
@@ -980,12 +989,17 @@ impl<'a> Painter<'a> {
     ) {
         let mut pen = x;
         let mut prev: Option<char> = None;
-        for ch in text.chars() {
+        // Web fonts are placed with the shaped advances layout measured them
+        // with; embedded faces keep their pixel-grid advances.
+        let shaped = self.fonts.shaped_advances(text, spec);
+        for (i, ch) in text.chars().enumerate() {
             if ch == '\n' || ch == '\r' {
                 continue;
             }
-            if let Some(p) = prev {
-                pen += self.fonts.kern(spec, p, ch).round();
+            if shaped.is_none() {
+                if let Some(p) = prev {
+                    pen += self.fonts.kern(spec, p, ch).round();
+                }
             }
             prev = Some(ch);
             let g = self.fonts.glyph(spec, ch);
@@ -993,7 +1007,10 @@ impl<'a> Painter<'a> {
             let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
             self.canvas
                 .blit_glyph(&g.bitmap, g.width, g.height, gx, gy, color, clip, opacity);
-            pen += g.advance.round() + spec.letter_spacing;
+            pen += match &shaped {
+                Some(adv) => adv.get(i).copied().unwrap_or(g.advance),
+                None => g.advance.round() + spec.letter_spacing,
+            };
         }
     }
 
