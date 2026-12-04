@@ -1001,8 +1001,19 @@ pub fn is_inherited(name: &str) -> bool {
 
 /// Substitutes `var(--name, fallback)` references.
 pub fn resolve_vars(value: &str, props: &HashMap<String, String>, depth: usize) -> String {
+    resolve_vars_checked(value, props, depth).unwrap_or_default()
+}
+
+/// `var()` substitution that reports invalidity: `None` when some `var()`
+/// names a property that is undefined or guaranteed-invalid (`initial`) and
+/// has no fallback. A custom property whose value is invalid this way is
+/// itself guaranteed-invalid, so a `var()` reading it takes *its* fallback
+/// (CSS Variables §3). The csstools light-dark polyfill depends on exactly
+/// that: `--toggle: var(--scheme) #212426` must vanish in light mode so
+/// `var(--toggle, #f7f7f8)` picks the light colour.
+fn resolve_vars_checked(value: &str, props: &HashMap<String, String>, depth: usize) -> Option<String> {
     if depth > 8 || !value.contains("var(") {
-        return value.to_string();
+        return Some(value.to_string());
     }
     let mut out = String::with_capacity(value.len());
     let bytes = value.as_bytes();
@@ -1044,18 +1055,18 @@ pub fn resolve_vars(value: &str, props: &HashMap<String, String>, depth: usize) 
                 Some((n, f)) => (n.trim(), Some(f.trim())),
                 None => (inner.trim(), None),
             };
-            // `--x: initial` (or `unset` on a non-inherited lookup) is the
-            // guaranteed-invalid value: `var()` takes its fallback, exactly
-            // as for an undefined property.
-            let defined = props
+            // `--x: initial` is the guaranteed-invalid value, like a property
+            // that was never declared; so is one whose own `var()`s fail.
+            let own = props
                 .get(name)
-                .filter(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "initial" | "unset"));
-            let replacement = if let Some(v) = defined {
-                resolve_vars(v, props, depth + 1)
-            } else if let Some(f) = fallback {
-                resolve_vars(f, props, depth + 1)
-            } else {
-                String::new()
+                .filter(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "initial" | "unset"))
+                .and_then(|v| resolve_vars_checked(v, props, depth + 1));
+            let replacement = match own {
+                Some(v) => v,
+                None => match fallback {
+                    Some(f) => resolve_vars_checked(f, props, depth + 1)?,
+                    None => return None,
+                },
             };
             out.push_str(&replacement);
             i = j + 1;
@@ -1065,7 +1076,7 @@ pub fn resolve_vars(value: &str, props: &HashMap<String, String>, depth: usize) 
             i += ch.len_utf8();
         }
     }
-    out
+    Some(out)
 }
 
 fn resolve_content(raw: &str, doc: &Document, node: NodeId) -> String {
@@ -1453,6 +1464,11 @@ mod var_tests {
         props.insert("--off".to_string(), "initial".to_string());
         assert_eq!(resolve_vars("var(--on) #212426", &props, 0).trim(), "#212426");
         assert_eq!(resolve_vars("var(--off, red)", &props, 0), "red");
+        // An invalid custom property makes the outer var() take its fallback.
+        props.insert("--toggle".to_string(), "var(--off) #212426".to_string());
+        assert_eq!(resolve_vars("var(--toggle, #f7f7f8)", &props, 0), "#f7f7f8");
+        props.insert("--toggle-on".to_string(), "var(--on) #212426".to_string());
+        assert_eq!(resolve_vars("var(--toggle-on, #f7f7f8)", &props, 0).trim(), "#212426");
         let decls = crate::parser::parse_declarations("--on: ; color: ;");
         assert_eq!(decls.len(), 1);
         assert_eq!(decls[0].name, "--on");
