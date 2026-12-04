@@ -8,9 +8,13 @@
 
 use std::collections::HashMap;
 
+use std::rc::Rc;
+
 use veyra_common::Color;
 use veyra_css::values::parse_color_value;
+use veyra_layout::{FontSpec, TextMeasure};
 
+use crate::fonts::FontSystem;
 use crate::images::Image;
 
 // ---------------------------------------------------------------------------
@@ -21,6 +25,11 @@ struct XmlNode {
     tag: String,
     attrs: HashMap<String, String>,
     children: Vec<usize>,
+    /// Character data directly inside this element, entities decoded, each
+    /// chunk tagged with the number of child elements that preceded it. Text
+    /// is interleaved with elements (`A<tspan>B</tspan>C`), so a bare string
+    /// would lose the order the runs are laid out in.
+    text: Vec<(usize, String)>,
 }
 
 struct XmlDoc {
@@ -84,7 +93,23 @@ impl XmlDoc {
         let mut root = None;
         while i < bytes.len() {
             if bytes[i] != b'<' {
-                i += 1;
+                // Character data belongs to the element that is open right
+                // now. `<text>` needs it: its own run is the text between its
+                // child elements, and its box is measured from it.
+                let start = i;
+                while i < bytes.len() && bytes[i] != b'<' {
+                    i += 1;
+                }
+                if let Some(&top) = stack.last() {
+                    if let Ok(chunk) = std::str::from_utf8(&bytes[start..i]) {
+                        let decoded = decode_entities(chunk);
+                        let pos = nodes[top].children.len();
+                        match nodes[top].text.last_mut() {
+                            Some((p, s)) if *p == pos => s.push_str(&decoded),
+                            _ => nodes[top].text.push((pos, decoded)),
+                        }
+                    }
+                }
                 continue;
             }
             // Comments, CDATA, doctype and processing instructions carry no
@@ -198,7 +223,7 @@ impl XmlDoc {
                         ids.insert(id.clone(), idx);
                     }
                 }
-                nodes.push(XmlNode { tag, attrs, children: Vec::new() });
+                nodes.push(XmlNode { tag, attrs, children: Vec::new(), text: Vec::new() });
                 if let Some(&parent) = stack.last() {
                     nodes[parent].children.push(idx);
                 } else if root.is_none() {
@@ -220,6 +245,49 @@ impl XmlDoc {
 
     fn number(&self, node: usize, name: &str) -> Option<f32> {
         self.attr(node, name).and_then(parse_number)
+    }
+}
+
+/// Collapses the ASCII whitespace SVG strips by default (`xml:space`
+/// `default`): runs become one space and the ends are trimmed. U+00A0 is not
+/// whitespace here — `&nbsp;` is a glyph with an advance and must stay.
+fn collapse_ws(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending_space = false;
+    for ch in text.chars() {
+        if ch.is_ascii_whitespace() {
+            pending_space = true;
+            continue;
+        }
+        if pending_space && !out.is_empty() {
+            out.push(' ');
+        }
+        pending_space = false;
+        out.push(ch);
+    }
+    out
+}
+
+/// `font-size: large` and friends, as the CSS absolute-size keywords.
+fn keyword_font_size(value: &str) -> Option<f32> {
+    match value {
+        "xx-small" => Some(9.0),
+        "x-small" => Some(10.0),
+        "small" => Some(13.0),
+        "medium" => Some(16.0),
+        "large" => Some(18.0),
+        "x-large" => Some(24.0),
+        "xx-large" => Some(32.0),
+        _ => None,
+    }
+}
+
+fn font_weight(value: &str) -> Option<u16> {
+    match value {
+        "normal" => Some(400),
+        "bold" | "bolder" => Some(700),
+        "lighter" => Some(300),
+        _ => value.parse::<u16>().ok().filter(|w| *w > 0),
     }
 }
 
@@ -746,6 +814,22 @@ struct Style {
     even_odd: bool,
     opacity: f32,
     cap: LineCap,
+    // Text. These inherit down the tree exactly like the paint properties, so
+    // a `<tspan>` with no `font-size` measures with its `<text>`'s.
+    font_size: f32,
+    font_family: String,
+    font_weight: u16,
+    font_italic: bool,
+    letter_spacing: f32,
+    anchor: Anchor,
+}
+
+/// Where a text run sits relative to the anchor point, `text-anchor`.
+#[derive(Clone, Copy, PartialEq)]
+enum Anchor {
+    Start,
+    Middle,
+    End,
 }
 
 impl Style {
@@ -759,6 +843,46 @@ impl Style {
             even_odd: false,
             opacity: 1.0,
             cap: LineCap::Butt,
+            // The CSS initial font size. A page's own cascade usually
+            // overrides it; `element_boxes_with` passes those values in.
+            font_size: 16.0,
+            font_family: String::new(),
+            font_weight: 400,
+            font_italic: false,
+            letter_spacing: 0.0,
+            anchor: Anchor::Start,
+        }
+    }
+
+    /// Replaces the font properties with a computed style the engine resolved,
+    /// which is how `font-size: 24px` from a stylesheet reaches an SVG run.
+    fn apply_font(&mut self, f: &SvgFont) {
+        if f.size > 0.0 {
+            self.font_size = f.size;
+        }
+        if !f.family.is_empty() {
+            self.font_family = f.family.clone();
+        }
+        if f.weight > 0 {
+            self.font_weight = f.weight;
+        }
+        self.font_italic = f.italic;
+        self.letter_spacing = f.letter_spacing;
+        self.anchor = match f.anchor {
+            1 => Anchor::Middle,
+            2 => Anchor::End,
+            3 => self.anchor,
+            _ => Anchor::Start,
+        };
+    }
+
+    fn font_spec(&self) -> FontSpec {
+        FontSpec {
+            family: self.font_family.clone(),
+            size: self.font_size.max(0.1),
+            weight: self.font_weight,
+            italic: self.font_italic,
+            letter_spacing: self.letter_spacing,
         }
     }
 
@@ -807,6 +931,37 @@ impl Style {
                     _ => LineCap::Butt,
                 }
             }
+            "font-size" => {
+                if let Some(v) = keyword_font_size(value.trim()).or_else(|| parse_number(value)) {
+                    if v > 0.0 {
+                        self.font_size = v;
+                    }
+                }
+            }
+            "font-family" => {
+                let family = value.split(',').next().unwrap_or("").trim().trim_matches('"').trim_matches('\'');
+                if !family.is_empty() {
+                    self.font_family = family.to_string();
+                }
+            }
+            "font-weight" => {
+                if let Some(v) = font_weight(value.trim()) {
+                    self.font_weight = v;
+                }
+            }
+            "font-style" => self.font_italic = matches!(value.trim(), "italic" | "oblique"),
+            "letter-spacing" => {
+                if let Some(v) = parse_number(value) {
+                    self.letter_spacing = v;
+                }
+            }
+            "text-anchor" => {
+                self.anchor = match value.trim() {
+                    "middle" => Anchor::Middle,
+                    "end" => Anchor::End,
+                    _ => Anchor::Start,
+                }
+            }
             _ => {}
         };
         for name in [
@@ -818,6 +973,12 @@ impl Style {
             "opacity",
             "fill-rule",
             "stroke-linecap",
+            "font-size",
+            "font-family",
+            "font-weight",
+            "font-style",
+            "letter-spacing",
+            "text-anchor",
         ] {
             if let Some(v) = doc.attr(node, name) {
                 set(name, v);
@@ -1068,6 +1229,20 @@ fn view_box_of(doc: &XmlDoc, node: usize) -> Option<(f32, f32, f32, f32)> {
         None
     }
 }
+
+/// Containers whose contents are definitions, not rendered content. Their
+/// subtree has no boxes; only a `<use>` gives the shapes geometry.
+const NON_RENDERED: &[&str] = &[
+    "defs",
+    "symbol",
+    "clippath",
+    "mask",
+    "pattern",
+    "marker",
+    "lineargradient",
+    "radialgradient",
+    "filter",
+];
 
 const SKIP: &[&str] = &[
     "defs",
@@ -1366,12 +1541,132 @@ fn union(a: Option<Bounds>, b: Option<Bounds>) -> Option<Bounds> {
     }
 }
 
+/// Font properties the caller's cascade resolved for one SVG element. The
+/// rasteriser cannot see a stylesheet, so `font-size: 24px` on `<text>` only
+/// reaches measurement when the engine passes it in; `size == 0` means "no
+/// computed style here, use the presentation attributes".
+#[derive(Clone, Debug, Default)]
+pub struct SvgFont {
+    pub family: String,
+    pub size: f32,
+    pub weight: u16,
+    pub italic: bool,
+    pub letter_spacing: f32,
+    /// `text-anchor`: 0 start, 1 middle, 2 end, 3 "not resolved, keep the
+    /// presentation attribute".
+    pub anchor: u8,
+}
+
+/// A path a `<textPath>` runs along: the flattened polyline plus the distance
+/// from the start to each point, so a pen position maps to a point and angle.
+struct PathGeom {
+    pts: Vec<(f32, f32)>,
+    cum: Vec<f32>,
+    len: f32,
+}
+
+impl PathGeom {
+    fn from_d(d: &str) -> Option<PathGeom> {
+        // Text runs along one continuous subpath. A path like
+        // `M337.5,337.5 m-320,0 a…` opens with a bare moveto and draws the ring
+        // in the second subpath, so taking the longest subpath — rather than
+        // gluing every subpath together, which would add the jump between them
+        // to the length — puts the text where the ink is.
+        let mut pts: Vec<(f32, f32)> = Vec::new();
+        let mut best = 0.0f32;
+        for poly in flatten_path(d) {
+            let mut sub: Vec<(f32, f32)> = Vec::with_capacity(poly.len());
+            for p in poly {
+                if sub.last().map(|l| (l.0 - p.0).abs() + (l.1 - p.1).abs() < 1e-4).unwrap_or(false) {
+                    continue;
+                }
+                sub.push(p);
+            }
+            let len: f32 = sub
+                .windows(2)
+                .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+                .sum();
+            if len > best {
+                best = len;
+                pts = sub;
+            }
+        }
+        if pts.len() < 2 {
+            return None;
+        }
+        let mut cum = Vec::with_capacity(pts.len());
+        let mut acc = 0.0f32;
+        cum.push(0.0);
+        for w in pts.windows(2) {
+            acc += (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+            cum.push(acc);
+        }
+        Some(PathGeom { pts, cum, len: acc })
+    }
+
+    /// Point and tangent angle at `dist` along the path.
+    fn at(&self, dist: f32) -> ((f32, f32), f32) {
+        let d = dist.clamp(0.0, self.len);
+        let i = match self.cum.binary_search_by(|c| c.partial_cmp(&d).unwrap_or(std::cmp::Ordering::Less)) {
+            Ok(i) => i,
+            Err(i) => i.saturating_sub(1),
+        };
+        let i = i.min(self.pts.len() - 2);
+        let (a, b) = (self.pts[i], self.pts[i + 1]);
+        let seg = (self.cum[i + 1] - self.cum[i]).max(1e-6);
+        let t = ((d - self.cum[i]) / seg).clamp(0.0, 1.0);
+        let x = a.0 + (b.0 - a.0) * t;
+        let y = a.1 + (b.1 - a.1) * t;
+        ((x, y), (b.1 - a.1).atan2(b.0 - a.0))
+    }
+}
+
+/// The position of a text run: horizontal runs use `x`/`baseline`, a run on a
+/// path uses `consumed` (distance along it) and `lift` (how far off the path,
+/// which is what `dy` does on a `<textPath>`).
+#[derive(Clone)]
+struct TextPen {
+    x: f32,
+    baseline: f32,
+    consumed: f32,
+    lift: f32,
+    /// Extra advance per glyph from `textLength`.
+    extra: f32,
+    /// Glyphs of the `textLength` run still to be laid out, so the extra space
+    /// goes *between* them and not after the last one.
+    remaining: usize,
+    path: Option<Rc<PathGeom>>,
+}
+
+impl TextPen {
+    fn origin() -> TextPen {
+        TextPen { x: 0.0, baseline: 0.0, consumed: 0.0, lift: 0.0, extra: 0.0, remaining: 0, path: None }
+    }
+}
+
 /// Walks the document the way the renderer does, but collects each element's
 /// bounding box instead of drawing it.
 struct Measurer<'a> {
     doc: &'a XmlDoc,
     depth: u32,
     out: Vec<SvgBox>,
+    /// Fonts to measure text with. Without them a text run has no box, as
+    /// before this measured anything but shapes.
+    fonts: Option<&'a FontSystem>,
+    /// Per-slot computed fonts, supplied by the caller's cascade.
+    styles: &'a [SvgFont],
+    /// The run being measured, inside a `<text>` subtree.
+    pen: Option<TextPen>,
+    /// Path geometry per `<textPath>` node, built once (and cached as `None`
+    /// when the reference does not resolve).
+    paths: HashMap<usize, Option<Rc<PathGeom>>>,
+    /// Index of the SVG root, the start of the pre-order the slots follow.
+    root: usize,
+    /// Depth inside a subtree that renders nothing (a definition container, or
+    /// an element hidden with `display`/`visibility`). Its descendants still
+    /// take slots, so the pre-order keeps matching the DOM, but their boxes
+    /// stay empty the way Chromium reports them.
+    hidden: u32,
 }
 
 impl<'a> Measurer<'a> {
@@ -1379,7 +1674,7 @@ impl<'a> Measurer<'a> {
     /// caller can match slots to its own DOM walk. `record` is false while
     /// measuring a `<use>` target, which lives elsewhere in the tree and
     /// already has its own slots.
-    fn measure(&mut self, node: usize, ctm: Affine, record: bool) -> Option<Bounds> {
+    fn measure(&mut self, node: usize, ctm: Affine, record: bool, inherited: &Style) -> Option<Bounds> {
         if self.depth > 48 {
             return None;
         }
@@ -1391,6 +1686,15 @@ impl<'a> Measurer<'a> {
             None
         };
         let tag = self.doc.nodes[node].tag.clone();
+        let mut style = inherited.clone();
+        style.apply(self.doc, node, Color::BLACK);
+        if let Some(i) = slot {
+            if let Some(f) = self.styles.get(i) {
+                if f.size > 0.0 {
+                    style.apply_font(f);
+                }
+            }
+        }
         let hidden = self
             .doc
             .attr(node, "display")
@@ -1402,7 +1706,20 @@ impl<'a> Measurer<'a> {
                 .map(|v| matches!(v.trim(), "hidden" | "collapse"))
                 .unwrap_or(false);
         let mut bounds: Option<Bounds> = None;
-        if !hidden {
+        // `<defs>`, `<clipPath>` and friends paint nothing and lay nothing
+        // out: Chromium reports an empty rect for every element inside them,
+        // even when the shape has real geometry (a `<path>` in `<defs>` is
+        // 0x0 there, not its 623x623 outline). The rasteriser still draws their
+        // contents through `<use>`.
+        let unrendered = NON_RENDERED.contains(&tag.as_str());
+        if hidden || unrendered || self.hidden > 0 {
+            let saved = self.hidden;
+            self.hidden = saved + 1;
+            for child in self.doc.nodes[node].children.clone() {
+                self.measure(child, ctm, record, &style);
+            }
+            self.hidden = saved;
+        } else {
             let mut ctm = ctm;
             if let Some(t) = self.doc.attr(node, "transform") {
                 ctm = ctm.multiply(&parse_transform(t));
@@ -1416,9 +1733,12 @@ impl<'a> Measurer<'a> {
                     }
                     self.depth += 1;
                     for child in self.doc.nodes[node].children.clone() {
-                        bounds = union(bounds, self.measure(child, ctm, record));
+                        bounds = union(bounds, self.measure(child, ctm, record, &style));
                     }
                     self.depth -= 1;
+                }
+                "text" | "tspan" | "textpath" | "tref" => {
+                    bounds = self.text_node(node, &tag, &style, ctm);
                 }
                 "use" => {
                     let href = self
@@ -1441,7 +1761,7 @@ impl<'a> Measurer<'a> {
                                 }
                             }
                             self.depth += 1;
-                            bounds = self.measure(target, t, false);
+                            bounds = self.measure(target, t, false, &style);
                             self.depth -= 1;
                         }
                     }
@@ -1451,7 +1771,7 @@ impl<'a> Measurer<'a> {
                 _ if SKIP.contains(&tag.as_str()) => {
                     self.depth += 1;
                     for child in self.doc.nodes[node].children.clone() {
-                        self.measure(child, ctm, record);
+                        self.measure(child, ctm, record, &style);
                     }
                     self.depth -= 1;
                 }
@@ -1464,6 +1784,246 @@ impl<'a> Measurer<'a> {
             }
         }
         bounds
+    }
+
+    /// A text run and everything nested in it. Chromium reports the union of
+    /// the glyph boxes a run occupies, so a `<text>` box covers its `<tspan>`s
+    /// and each `<tspan>` gets the box of its own glyphs.
+    fn text_node(&mut self, node: usize, tag: &str, style: &Style, ctm: Affine) -> Option<Bounds> {
+        // Where the run starts: the pen left by the enclosing run, or the
+        // origin for a top-level `<text>`.
+        let mut pen = self.pen.take().unwrap_or_else(TextPen::origin);
+        if tag == "textpath" {
+            if let Some(path) = self.text_path_geometry(node) {
+                let start = match self.doc.attr(node, "startoffset") {
+                    Some(v) if v.trim().ends_with('%') => {
+                        path.len * parse_number(v).unwrap_or(0.0) / 100.0
+                    }
+                    Some(v) => parse_number(v).unwrap_or(0.0),
+                    None => 0.0,
+                };
+                pen.consumed = start;
+                pen.x = 0.0;
+                // A run placed on a path keeps the offset the text had before
+                // it (`<text dy="70">` on a ring moves the text inward, not
+                // down the page), so the baseline becomes a lift.
+                pen.lift += pen.baseline;
+                pen.baseline = 0.0;
+                pen.path = Some(path);
+            }
+        }
+        // `x`/`y` start a new run at an absolute position; `dx`/`dy` offset it.
+        if let Some(x) = self.doc.number(node, "x") {
+            pen.x = x;
+            if pen.path.is_some() {
+                pen.consumed = x;
+            }
+        }
+        if let Some(y) = self.doc.number(node, "y") {
+            pen.baseline = y;
+        }
+        if let Some(dx) = self.doc.number(node, "dx") {
+            pen.x += dx;
+            pen.consumed += dx;
+        }
+        if let Some(dy) = self.doc.number(node, "dy") {
+            if pen.path.is_some() {
+                // On a path, `dy` moves the run off the path rather than down
+                // the page: it is the local y of the glyph boxes.
+                pen.lift += dy;
+            } else {
+                pen.baseline += dy;
+            }
+        }
+        // `textLength` stretches the run to a length by adding space between
+        // glyphs (`lengthAdjust: spacing`, the default). The glyph boxes keep
+        // their own advances, exactly like Chromium's.
+        let (total, glyphs) = self.natural_run(node, style);
+        if let Some(tl) = self.doc.number(node, "textlength") {
+            if glyphs > 1 && tl >= 0.0 {
+                pen.extra = (tl - total) / (glyphs - 1) as f32;
+                pen.remaining = glyphs;
+            }
+        }
+        // `text-anchor` moves the whole run relative to its start point.
+        if style.anchor != Anchor::Start {
+            let shift = match style.anchor {
+                Anchor::Middle => total / 2.0,
+                Anchor::End => total,
+                Anchor::Start => 0.0,
+            };
+            if pen.path.is_some() {
+                pen.consumed = (pen.consumed - shift).max(0.0);
+            } else {
+                pen.x -= shift;
+            }
+        }
+        // Text chunks and child elements interleave in document order, so each
+        // chunk is laid out just before the child it precedes.
+        let children = self.doc.nodes[node].children.clone();
+        let chunks = self.doc.nodes[node].text.clone();
+        let mut next_chunk = 0usize;
+        let mut bounds: Option<Bounds> = None;
+        for pos in 0..=children.len() {
+            while next_chunk < chunks.len() && chunks[next_chunk].0 <= pos {
+                let run = collapse_ws(&chunks[next_chunk].1);
+                next_chunk += 1;
+                if run.is_empty() {
+                    continue;
+                }
+                let mut remaining = pen.remaining;
+                let (b, advance, _) = self.run_bounds(&run, style, &pen, &ctm, &mut remaining);
+                pen.remaining = remaining;
+                bounds = union(bounds, b);
+                pen.consumed += advance;
+            }
+            if pos == children.len() {
+                break;
+            }
+            self.pen = Some(pen.clone());
+            bounds = union(bounds, self.measure(children[pos], ctm, true, style));
+            // The child leaves the pen where its own run ended.
+            if let Some(after) = self.pen.take() {
+                pen = after;
+            }
+        }
+        self.pen = Some(pen);
+        bounds
+    }
+
+    /// Total advance and glyph count of a text element's whole subtree, used
+    /// for `textLength` and `text-anchor`. It walks without recording slots.
+    fn natural_run(&self, node: usize, style: &Style) -> (f32, usize) {
+        let Some(fonts) = self.fonts else {
+            return (0.0, 0);
+        };
+        let spec = style.font_spec();
+        let mut width = 0.0f32;
+        let mut count = 0usize;
+        for (_, chunk) in &self.doc.nodes[node].text {
+            for ch in collapse_ws(chunk).chars() {
+                width += fonts.measure(&ch.to_string(), &spec) + style.letter_spacing;
+                count += 1;
+            }
+        }
+        for &child in &self.doc.nodes[node].children {
+            let tag = self.doc.nodes[child].tag.as_str();
+            if !matches!(tag, "text" | "tspan" | "textpath" | "tref" | "a") {
+                continue;
+            }
+            let mut cs = style.clone();
+            cs.apply(self.doc, child, Color::BLACK);
+            if let Some(f) = self.styles.get(self.slot_of(child)) {
+                if f.size > 0.0 {
+                    cs.apply_font(f);
+                }
+            }
+            let (cw, cn) = self.natural_run(child, &cs);
+            width += cw;
+            count += cn;
+        }
+        (width, count)
+    }
+
+    /// The slot a node's element occupies in `out`, for the style list. Only
+    /// used by `natural_run`, which runs once per text element.
+    fn slot_of(&self, node: usize) -> usize {
+        let mut idx = 0usize;
+        let mut stack = vec![self.root];
+        while let Some(n) = stack.pop() {
+            if n == node {
+                return idx;
+            }
+            idx += 1;
+            for &child in self.doc.nodes[n].children.iter().rev() {
+                stack.push(child);
+            }
+        }
+        usize::MAX
+    }
+
+    /// Union of the glyph boxes of one run of text, and how far it advances.
+    fn run_bounds(
+        &self,
+        text: &str,
+        style: &Style,
+        pen: &TextPen,
+        ctm: &Affine,
+        remaining: &mut usize,
+    ) -> (Option<Bounds>, f32, usize) {
+        let Some(fonts) = self.fonts else {
+            return (None, 0.0, 0);
+        };
+        if text.is_empty() {
+            return (None, 0.0, 0);
+        }
+        let spec = style.font_spec();
+        let m = fonts.metrics(&spec);
+        let mut acc: Option<Bounds> = None;
+        let mut dist = pen.consumed;
+        let mut count = 0usize;
+        for ch in text.chars() {
+            let adv = fonts.measure(&ch.to_string(), &spec) + style.letter_spacing;
+            let quad = match &pen.path {
+                Some(path) => {
+                    let (p, ang) = path.at(dist);
+                    let (sin, cos) = ang.sin_cos();
+                    let mut b: Option<Bounds> = None;
+                    for (lx, ly) in [
+                        (0.0, pen.lift - m.ascent),
+                        (adv, pen.lift - m.ascent),
+                        (adv, pen.lift + m.descent),
+                        (0.0, pen.lift + m.descent),
+                    ] {
+                        let (x, y) = ctm.apply(p.0 + lx * cos - ly * sin, p.1 + lx * sin + ly * cos);
+                        b = union(b, Some(Bounds { x0: x, y0: y, x1: x, y1: y }));
+                    }
+                    b
+                }
+                None => {
+                    let (x0, y0) = ctm.apply(pen.x + dist, pen.baseline + pen.lift - m.ascent);
+                    let (x1, y1) = ctm.apply(pen.x + dist + adv, pen.baseline + pen.lift + m.descent);
+                    Some(Bounds {
+                        x0: x0.min(x1),
+                        y0: y0.min(y1),
+                        x1: x0.max(x1),
+                        y1: y0.max(y1),
+                    })
+                }
+            };
+            acc = union(acc, quad);
+            // `textLength` adds space *between* glyphs, so the last glyph's own
+            // advance closes the stretched run. Runs are per text node, so the
+            // count of glyphs left lives in the pen, not in this run.
+            dist += adv;
+            *remaining = remaining.saturating_sub(1);
+            if *remaining > 0 {
+                dist += pen.extra;
+            }
+            count += 1;
+        }
+        (acc, dist - pen.consumed, count)
+    }
+
+    /// The path a `<textPath>` follows, resolved through its `href`.
+    fn text_path_geometry(&mut self, node: usize) -> Option<Rc<PathGeom>> {
+        if let Some(hit) = self.paths.get(&node) {
+            return hit.clone();
+        }
+        let href = self
+            .doc
+            .attr(node, "href")
+            .or_else(|| self.doc.attr(node, "xlink:href"))
+            .unwrap_or("");
+        let geom = href
+            .split('#')
+            .nth(1)
+            .and_then(|id| self.doc.ids.get(id).copied())
+            .and_then(|target| self.doc.attr(target, "d"))
+            .and_then(PathGeom::from_d)
+            .map(Rc::new);
+        self.paths.insert(node, geom.clone());
+        geom
     }
 
     fn shape(&self, node: usize, tag: &str, ctm: Affine) -> Option<Bounds> {
@@ -1541,9 +2101,27 @@ impl<'a> Measurer<'a> {
 }
 
 /// Bounding box of every element under an SVG root, in document order, in the
-/// root's own pixels. `<text>` has no box yet: the rasteriser has no font
-/// metrics for SVG, so text measured here is empty rather than guessed.
+/// root's own pixels, measured without font metrics: text elements come back
+/// empty. Callers that can measure text use [`element_boxes_with`].
 pub fn element_boxes(markup: &str, width: f32, height: f32) -> Vec<SvgBox> {
+    element_boxes_with(markup, width, height, None, &[])
+}
+
+/// Bounding box of every element under an SVG root, in document order, in the
+/// root's own pixels.
+///
+/// `fonts` supplies text metrics: with it, `<text>`, `<tspan>` and `<textPath>`
+/// report the union of the glyph boxes they occupy, the way Chromium does.
+/// `styles` carries the computed font of each element (indexed by the same
+/// pre-order as the result) so a `font-size` from a stylesheet is honoured;
+/// without an entry the presentation attributes decide.
+pub fn element_boxes_with(
+    markup: &str,
+    width: f32,
+    height: f32,
+    fonts: Option<&FontSystem>,
+    styles: &[SvgFont],
+) -> Vec<SvgBox> {
     if width <= 0.0 || height <= 0.0 {
         return Vec::new();
     }
@@ -1568,8 +2146,18 @@ pub fn element_boxes(markup: &str, width: f32, height: f32) -> Vec<SvgBox> {
         .map(|v| v.trim().starts_with("none"))
         .unwrap_or(false);
     let ctm = Affine::view_box(vb, width, height, stretch);
-    let mut m = Measurer { doc: &doc, depth: 0, out: Vec::new() };
-    m.measure(root, ctm, true);
+    let mut m = Measurer {
+        doc: &doc,
+        depth: 0,
+        out: Vec::new(),
+        fonts,
+        styles,
+        pen: None,
+        paths: HashMap::new(),
+        root,
+        hidden: 0,
+    };
+    m.measure(root, ctm, true, &Style::initial());
     if let Some(first) = m.out.first_mut() {
         *first = SvgBox { x: 0.0, y: 0.0, w: width, h: height };
     }
@@ -1627,5 +2215,94 @@ mod tests {
         let svg = r##"<svg viewBox="0 0 10 10"><line x1="1" y1="5" x2="9" y2="5" stroke="#000" stroke-width="2"/></svg>"##;
         let img = render(svg, 20, 20, Color::BLACK).expect("render");
         assert!(img.sample(10, 10).a > 200, "stroke pixel {:?}", img.sample(10, 10));
+    }
+
+    // ------------------------------------------------------------------
+    // Text geometry
+    // ------------------------------------------------------------------
+
+    fn text_boxes(svg: &str, w: f32, h: f32) -> Vec<SvgBox> {
+        let fonts = crate::fonts::FontSystem::new();
+        element_boxes_with(svg, w, h, Some(&fonts), &[])
+    }
+
+    /// A run's box starts at its anchor, is as wide as its advance and as tall
+    /// as ascent+descent, with the top above the baseline — Chromium's model.
+    #[test]
+    fn measures_a_text_run_from_real_metrics() {
+        let svg = r##"<svg viewBox="0 0 100 100" font-family="DejaVu Sans">
+            <text x="10" y="50" font-size="20">Hello</text>
+        </svg>"##;
+        let boxes = text_boxes(svg, 100.0, 100.0);
+        assert_eq!(boxes.len(), 2, "svg and text only: {boxes:?}");
+        let t = boxes[1];
+        assert!((t.x - 10.0).abs() < 0.5, "starts at the anchor: {t:?}");
+        assert!(t.w > 35.0 && t.w < 70.0, "advance of Hello at 20px: {t:?}");
+        assert!(t.h > 15.0 && t.h < 30.0, "ascent+descent at 20px: {t:?}");
+        assert!(t.y < 50.0 - 10.0 && t.y > 50.0 - 25.0, "top above the baseline: {t:?}");
+        assert!((t.y + t.h - 50.0).abs() < 12.0, "bottom near the baseline: {t:?}");
+    }
+
+    /// `textLength` stretches the run's advance without growing the glyphs.
+    #[test]
+    fn text_length_stretches_the_advance() {
+        let svg = r##"<svg viewBox="0 0 300 100" font-family="DejaVu Sans">
+            <text x="0" y="50" font-size="20" textLength="200">AB</text>
+        </svg>"##;
+        let boxes = text_boxes(svg, 300.0, 100.0);
+        let t = boxes[1];
+        assert!((t.w - 200.0).abs() < 1.0, "textLength decides the width: {t:?}");
+    }
+
+    /// A `<tspan>` gets its own box, offset by the advance of the run before
+    /// it, and the `<text>` covers both.
+    #[test]
+    fn tspan_boxes_follow_the_pen() {
+        let svg = r##"<svg viewBox="0 0 200 100" font-family="DejaVu Sans">
+            <text x="0" y="50" font-size="20">A<tspan>BC</tspan></text>
+        </svg>"##;
+        let boxes = text_boxes(svg, 200.0, 100.0);
+        let (text, span) = (boxes[1], boxes[2]);
+        assert!(span.x > text.x, "the span starts after the A: {span:?}");
+        assert!(span.w > 20.0, "BC at 20px: {span:?}");
+        assert!(text.w > span.w, "the text covers both runs: {text:?} {span:?}");
+        assert!((text.y - span.y).abs() < 0.01, "same baseline: {text:?} {span:?}");
+    }
+
+    /// The arc form a ring of text uses must flatten to the whole circle, or
+    /// text put on it is spread over a fraction of the ring.
+    #[test]
+    fn circle_path_flattens_to_its_circumference() {
+        let p = PathGeom::from_d("M337.5,337.5 m-320,0 a320,320 0 1,1 640,0 a320,320 0 1,1 -640,0")
+            .expect("path");
+        let ring = std::f32::consts::TAU * 320.0;
+        assert!((p.len - ring).abs() < ring * 0.02, "circumference {} vs {ring}", p.len);
+        let (start, _) = p.at(0.0);
+        assert!((start.0 - 17.5).abs() < 1.0, "start {start:?}");
+        assert!((start.1 - 337.5).abs() < 1.0, "start {start:?}");
+    }
+
+    /// Text on a path sits on the path and turns with it: a vertical path makes
+    /// the run tall, not wide.
+    #[test]
+    fn text_path_runs_along_the_path() {
+        let svg = r##"<svg viewBox="0 0 200 200" font-family="DejaVu Sans" font-size="20">
+            <defs>
+                <path id="h" d="M20 50 H180"/>
+                <path id="v" d="M100 100 V190"/>
+            </defs>
+            <text><textPath href="#h">AB</textPath></text>
+            <text><textPath href="#v">AB</textPath></text>
+        </svg>"##;
+        let boxes = text_boxes(svg, 200.0, 200.0);
+        // svg, defs, path, path, text, textPath, text, textPath
+        assert_eq!(boxes.len(), 8, "{boxes:?}");
+        let flat = boxes[5];
+        let turned = boxes[7];
+        assert!((flat.x - 20.0).abs() < 0.5, "starts at the path start: {flat:?}");
+        assert!(flat.w > flat.h, "a horizontal path lays the run flat: {flat:?}");
+        assert!(turned.h > turned.w, "a vertical path turns the run: {turned:?}");
+        assert!((turned.x - 100.0).abs() < 20.0, "on the path's x: {turned:?}");
+        assert!((turned.y - 100.0).abs() < 0.5, "starts at the path start: {turned:?}");
     }
 }

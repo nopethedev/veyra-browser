@@ -252,11 +252,15 @@ impl Interp {
             // seconds: React's scheduler can run for tens of seconds in this
             // interpreter on a bundle like GitHub's, and killing it at 5s left
             // the page server-rendered with its fade-in never cleared. The cap
-            // only exists so a runaway loop cannot wedge the process.
+            // only exists so a runaway loop cannot wedge the process, so it is
+            // far above any real hydration: GitHub's landing-page bundle runs
+            // one 190s turn here and React aborts the render (minified error
+            // #327) if that turn is cut short. The step limit is what actually
+            // stops a spinning loop quickly.
             turn_limit_ms: std::env::var("VEYRA_JS_TIME_LIMIT_MS")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(30_000),
+                .unwrap_or(300_000),
             regex_cache: HashMap::new(),
             stack: Vec::new(),
             new_targets: Vec::new(),

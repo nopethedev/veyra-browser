@@ -243,6 +243,7 @@ pub fn layout_document(
         pending_indent: 0.0,
         suppress_auto_margins: false,
         icb_w: viewport.w,
+        debug_grid: std::env::var_os("VEYRA_DEBUG_GRID").is_some(),
     };
     let mut tree = LayoutTree {
         viewport,
@@ -529,6 +530,10 @@ struct Engine<'a> {
     /// their auto margins. Consumed by the next `layout_element` call only, so
     /// the item's own descendants still centre themselves normally.
     suppress_auto_margins: bool,
+    /// `VEYRA_DEBUG_GRID`: trace the placement of every grid with more than a
+    /// few items. Read once, because the lock behind `env::var_os` is orders of
+    /// magnitude slower than the check it guards.
+    debug_grid: bool,
 }
 
 impl<'a> Engine<'a> {
@@ -1031,39 +1036,74 @@ impl<'a> Engine<'a> {
         } else {
             None
         };
-        if w.is_none() {
-            w = Some(attr_w.unwrap_or(iw));
-        }
-        if h.is_none() {
-            h = Some(attr_h.unwrap_or(ih));
-        }
-        let mut fw = w.unwrap_or(iw).max(0.0);
-        let mut fh = h.unwrap_or(ih).max(0.0);
-        if let Some((vw, vh)) = view_box {
-            let width_auto = style.width.resolve(content_w).is_none() && attr_w.is_none();
-            let height_auto = style.height.resolve(content_w).is_none() && attr_h.is_none();
-            if width_auto && height_auto {
-                fh = if fw <= 0.0 {
-                    0.0
-                } else if vw > 0.0 {
-                    fw * vh / vw
-                } else {
-                    fw
-                };
-            } else if width_auto && !height_auto {
-                fw = (fh * vw / vh).max(0.0);
-            } else if height_auto && !width_auto {
-                fh = (fw * vh / vw).max(0.0);
+        // An explicit `width`/`height` in a stylesheet overrides the element's
+        // presentation-hint attributes; leaving them undeclared lets the hint
+        // act as the used size, which is how `<img width=512 height=323>` is
+        // 512x323 without any CSS.
+        let attr_w = if style.size_declared & 1 != 0 { None } else { attr_w };
+        let attr_h = if style.size_declared & 2 != 0 { None } else { attr_h };
+        let w_spec = w.or(attr_w);
+        let h_spec = h.or(attr_h);
+        let Some((vw, vh)) = view_box else {
+            // Replaced elements keep their aspect ratio on the axis that is
+            // `auto`, and a `max-height` that clamps the definite axis feeds
+            // into that transfer: `width:auto;height:auto;max-height:128px` on
+            // a 512x323 image is 202.9px wide. A definite width never
+            // re-derives the height, matching Chromium's 512x128 for
+            // `<img width=512 height=323 style="max-height:128px">`.
+            let max_h = style
+                .max_height
+                .resolve(content_w)
+                .filter(|_| !matches!(style.max_height, Length::Auto))
+                .unwrap_or(f32::INFINITY);
+            let ratio = if iw > 0.0 && ih > 0.0 {
+                Some((iw, ih))
+            } else {
+                match (attr_w, attr_h) {
+                    (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => Some((aw, ah)),
+                    _ => None,
+                }
+            };
+            let transfer_w = |h: f32| ratio.map(|(rw, rh)| h * rw / rh).unwrap_or(iw);
+            let (mut fw, mut fh) = match (w_spec, h_spec) {
+                (Some(w), Some(h)) => (w, h),
+                (Some(w), None) => (w, ratio.map(|(rw, rh)| w * rh / rw).unwrap_or(ih)),
+                (None, Some(h)) => {
+                    let h = h.min(max_h);
+                    (transfer_w(h), h)
+                }
+                (None, None) => {
+                    let h = ih.min(max_h);
+                    (transfer_w(h), h)
+                }
+            };
+            if fh <= 0.0 && ih > 0.0 {
+                fh = ih;
             }
-        }
-        if attr_w.is_some() && style.height.resolve(content_w).is_none() && attr_h.is_none() && ih > 0.0 {
-            fh = fw * ih / iw.max(1.0);
-        }
-        if fh <= 0.0 && ih > 0.0 {
-            fh = ih;
-        }
-        if fw <= 0.0 {
-            fw = iw;
+            if fw <= 0.0 {
+                fw = iw;
+            }
+            return (fw.max(0.0), fh.max(0.0));
+        };
+        // An inline `<svg>` takes its ratio from `viewBox` rather than from an
+        // intrinsic size. The attributes of the tag are that element's own
+        // width/height hint, so an undeclared CSS size falls back to them.
+        let mut fw = w_spec.unwrap_or(0.0).max(0.0);
+        let mut fh = h_spec.unwrap_or(0.0).max(0.0);
+        let width_auto = w.is_none() && attr_w.is_none();
+        let height_auto = h.is_none() && attr_h.is_none();
+        if width_auto && height_auto {
+            fh = if fw <= 0.0 {
+                0.0
+            } else if vw > 0.0 {
+                fw * vh / vw
+            } else {
+                fw
+            };
+        } else if width_auto && !height_auto {
+            fw = (fh * vw / vh).max(0.0);
+        } else if height_auto && !width_auto {
+            fh = (fw * vh / vw).max(0.0);
         }
         (fw, fh)
     }
@@ -1640,7 +1680,7 @@ impl<'a> Engine<'a> {
                 && before.display != Display::None
                 && !before.position.is_out_of_flow()
             {
-                self.push_pseudo_token(&before, &mut tokens);
+                self.push_pseudo_token(&before, None, &mut tokens);
             }
         }
         let mut ancestors = Vec::new();
@@ -1653,7 +1693,7 @@ impl<'a> Engine<'a> {
                 && after.display != Display::None
                 && !after.position.is_out_of_flow()
             {
-                self.push_pseudo_token(&after, &mut tokens);
+                self.push_pseudo_token(&after, None, &mut tokens);
             }
         }
         if tokens.is_empty() {
@@ -1681,9 +1721,31 @@ impl<'a> Engine<'a> {
             }
         };
 
+        // Element boxes the tokens imply (a `<br>`'s zero-width line box, an
+        // inline element's generated icon). Filled while lines are built
+        // because those boxes belong to the line the token landed on.
+        let mut unions: HashMap<NodeId, Rect> = HashMap::new();
+
         for token in tokens {
             match &token.kind {
                 TokenKind::Newline => {
+                    // A `<br>` still has a box: a zero-width inline box on the
+                    // line it ends, as tall as that line. Chromium reports one
+                    // (0x49px on MDN's homepage) where an element with no box
+                    // of its own measured 0x0.
+                    if let Some(node) = token.node {
+                        // Chromium's `<br>` box is the caret rectangle: zero
+                        // wide, as tall as the font (not the line box) and
+                        // centred in the line by half-leading.
+                        let m = self.fonts.metrics(&token.font);
+                        let fh = m.ascent + m.descent;
+                        let top = line_top + (line_height - fh) / 2.0;
+                        let rect = Rect::new(content.x + x, top, 0.0, fh.max(0.0));
+                        unions
+                            .entry(node)
+                            .and_modify(|r| *r = r.union(&rect))
+                            .or_insert(rect);
+                    }
                     flush(&mut current, &mut lines, &mut x);
                     line_top += line_height;
                     cur_inset = float_insets(&self.active_floats, line_top, line_height, content);
@@ -1698,7 +1760,7 @@ impl<'a> Engine<'a> {
                     let (mut tw, th) = match &token.kind {
                         TokenKind::Text { .. } => (token.width, token.line_height.max(line_height)),
                         TokenKind::Atomic { .. } => (token.width, token.height),
-                        TokenKind::Box { .. } => (token.width, 0.0),
+                        TokenKind::Box { height, .. } => (token.width, *height),
                         _ => unreachable!(),
                     };
                     let space = pending_space.take().unwrap_or(0.0);
@@ -1799,7 +1861,6 @@ impl<'a> Engine<'a> {
 
         let mut y = start_y;
         let mut boxes: Vec<LayoutBox> = Vec::new();
-        let mut unions: HashMap<NodeId, Rect> = HashMap::new();
         let mut total_h = 0.0f32;
 
         for (line_index, line) in lines.iter().enumerate() {
@@ -1821,6 +1882,7 @@ impl<'a> Engine<'a> {
             let strut_leading = line_height - (strut_m.ascent + strut_m.descent);
             let mut max_ascent = strut_m.ascent + strut_leading / 2.0;
             let mut max_descent = strut_m.descent + strut_leading / 2.0;
+            let mut box_h = 0.0f32;
             for placed in line {
                 let (a, d) = match &placed.token.kind {
                     // A replaced or form-control atomic sits on its bottom
@@ -1830,6 +1892,15 @@ impl<'a> Engine<'a> {
                     // held one 9px too tall: GitHub's per-word `<span>`s in the
                     // hero h1 turned 61.6px lines into 70.8px ones.
                     TokenKind::Atomic { .. } => self.atomic_baseline(&placed.token, max_w),
+                    // A generated block box inside an inline does not sit on
+                    // the baseline: it grows the line to its own height and
+                    // nothing more. Adding it as an ascent on top of the
+                    // strut's descent made MDN's 24px footer icons 30.2px
+                    // tall.
+                    TokenKind::Box { height, .. } => {
+                        box_h = box_h.max(*height);
+                        (0.0, 0.0)
+                    }
                     TokenKind::Text { .. } => {
                         let m = self.fonts.metrics(&placed.token.font);
                         let lh = placed.token.line_height;
@@ -1841,7 +1912,7 @@ impl<'a> Engine<'a> {
                 max_ascent = max_ascent.max(a);
                 max_descent = max_descent.max(d);
             }
-            let line_h = (max_ascent + max_descent).max(line_height);
+            let line_h = (max_ascent + max_descent).max(line_height).max(box_h);
             if line.is_empty() {
                 y += line_h;
                 total_h += line_h;
@@ -1959,6 +2030,20 @@ impl<'a> Engine<'a> {
                             shift += extra_per_space;
                         }
                     }
+                    TokenKind::Box { height, .. } => {
+                        // A generated box of definite size (an `::before` icon)
+                        // belongs to its host's rect, and it sits on the line
+                        // like an inline-block lying on the baseline.
+                        if *height > 0.0 {
+                            if let Some(node) = placed.token.node {
+                                let rect = Rect::new(px, y, placed.w, *height);
+                                unions
+                                    .entry(node)
+                                    .and_modify(|r| *r = r.union(&rect))
+                                    .or_insert(rect);
+                            }
+                        }
+                    }
                     _ => {}
                 }
                 let _ = px;
@@ -1995,12 +2080,41 @@ impl<'a> Engine<'a> {
         (boxes, total_h.max(0.0))
     }
 
-    fn push_pseudo_token(&mut self, style: &ComputedStyle, out: &mut Vec<InlineToken>) {
+    fn push_pseudo_token(
+        &mut self,
+        style: &ComputedStyle,
+        owner: Option<NodeId>,
+        out: &mut Vec<InlineToken>,
+    ) {
         // A generated string renders as one run (`"a" "b"` is `ab`) and
         // `open-quote` renders a quotation mark; `url()` and `counter()` admit
         // no text token of their own.
         if let Some(text) = style.content.as_deref().and_then(veyra_css::style::content_text) {
             if text.is_empty() {
+                // `content: ""` with a definite size is how an icon is drawn
+                // (MDN's footer social links are inline `<a>`s whose whole box
+                // is `::before { content: ""; display: block; width: 24px;
+                // height: 24px }`). Chromium measures the anchor as that box;
+                // with no token of its own the anchor had no line box and
+                // measured 0x0.
+                if let Some(node) = owner {
+                    let w = style.width.resolve(0.0).unwrap_or(0.0);
+                    let h = style.height.resolve(0.0).unwrap_or(0.0);
+                    if w > 0.0 && h > 0.0 {
+                        out.push(InlineToken {
+                            kind: TokenKind::Box { width: w, height: h },
+                            text: String::new(),
+                            width: w,
+                            font: FontSpec::from_style(style),
+                            line_height: style.line_height,
+                            height: h,
+                            style: self.style_rc_from(style),
+                            node: Some(node),
+                            ancestors: Vec::new(),
+                            level: crate::bidi::base_level(style.direction),
+                        });
+                    }
+                }
                 return;
             }
             let font = FontSpec::from_style(style);
@@ -2048,7 +2162,7 @@ impl<'a> Engine<'a> {
                 && before.display != Display::None
                 && !before.position.is_out_of_flow()
             {
-                        self.push_pseudo_token(&before, out);
+                        self.push_pseudo_token(&before, Some(node), out);
                     }
                 }
                 if tag == "br" {
@@ -2122,7 +2236,7 @@ impl<'a> Engine<'a> {
                 && after.display != Display::None
                 && !after.position.is_out_of_flow()
             {
-                        self.push_pseudo_token(&after, out);
+                        self.push_pseudo_token(&after, Some(node), out);
                     }
                 }
             }
@@ -3948,6 +4062,21 @@ impl<'a> Engine<'a> {
                 };
                 let col = match s.col {
                     Some(c) => c,
+                    // A row-locked item under `grid-auto-flow: column` takes the
+                    // next column that is free in its rows, opening implicit
+                    // columns as it goes. Clamping it to the explicit column
+                    // count stacked GitHub's marquee cards on top of each other
+                    // at x=0: every card is `grid-row: 1 / span 2` with no
+                    // column, and the track declares no columns at all.
+                    None if column_flow => {
+                        let mut c = 0usize;
+                        while (row..row + s.row_span)
+                            .any(|r| (c..c + s.span).any(|cc| occupied.contains(&(r, cc))))
+                        {
+                            c += 1;
+                        }
+                        c
+                    }
                     None => {
                         let mut c = 0usize;
                         while c + s.span <= ncols
@@ -3959,8 +4088,13 @@ impl<'a> Engine<'a> {
                     }
                 };
                 // A full row leaves no room; keep the item inside the grid
-                // rather than indexing past the last track.
-                let col = col.min(ncols.saturating_sub(s.span));
+                // rather than indexing past the last track. Column flow may
+                // open new columns instead, so it keeps the column it found.
+                let col = if column_flow {
+                    col
+                } else {
+                    col.min(ncols.saturating_sub(s.span))
+                };
                 for rr in row..(row + s.row_span) {
                     for cc in col..(col + s.span) {
                         occupied.insert((rr, cc));
@@ -4034,6 +4168,17 @@ impl<'a> Engine<'a> {
                 cursor_col += 1;
             }
         }
+        if self.debug_grid && items.len() > 4 {
+            eprintln!(
+                "[grid] {:?} flow={:?} tracks={} cells={} content_w={:.1} cells_at={:?}",
+                self.doc.attr(node, "class").unwrap_or(""),
+                style.grid_auto_flow,
+                tracks.len(),
+                cells.len(),
+                content.w,
+                cells.iter().take(6).map(|c| (c.col, c.row)).collect::<Vec<_>>()
+            );
+        }
         let nrows = cells
             .iter()
             .map(|c| c.row + c.row_span)
@@ -4045,8 +4190,13 @@ impl<'a> Engine<'a> {
             // Column flow creates implicit columns; size them from
             // `grid-auto-columns` (or share the space equally).
             let need = cells.iter().map(|c| c.col + c.span).max().unwrap_or(1).max(1);
+            // Implicit columns default to `auto`, not `1fr`: they are sized
+            // from their items' max-content. `1fr` divided the leftover space
+            // between them, so GitHub's marquee track (a `grid-auto-flow:
+            // column` grid of 16 cards) laid every card on top of the others
+            // at x=0 instead of running them off to the right.
             let auto_cols = if style.grid_auto_columns.is_empty() {
-                vec![GridTrack::Fr(1.0)]
+                vec![GridTrack::Auto]
             } else {
                 style.grid_auto_columns.clone()
             };
@@ -4851,8 +5001,10 @@ enum TokenKind {
     Newline,
     Atomic { node: NodeId },
     /// Horizontal padding, border or margin of an inline box. It widens the
-    /// line without contributing glyphs or a break opportunity.
-    Box { width: f32 },
+    /// line without contributing glyphs or a break opportunity. A generated
+    /// box instead carries its own height so it can size the line and its
+    /// host.
+    Box { width: f32, height: f32 },
 }
 
 impl TokenKind {
@@ -5194,7 +5346,7 @@ fn push_box_token(
     out: &mut Vec<InlineToken>,
 ) {
     out.push(InlineToken {
-        kind: TokenKind::Box { width },
+        kind: TokenKind::Box { width, height: 0.0 },
         text: String::new(),
         width,
         font: FontSpec::from_style(style),

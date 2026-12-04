@@ -337,6 +337,16 @@ const CASES = [
       <div data-t=a></div><div data-t=b></div><div data-t=c></div></div>`),
   },
   {
+    // GitHub's marquee track: `grid-auto-flow: column` with no explicit
+    // columns. Each implicit column defaults to `auto` (not `1fr`), so it is
+    // as wide as its card's max-content and the track runs off to the right.
+    name: 'grid-column-flow-auto-tracks', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;grid-auto-flow:column;gap:10px;width:max-content">
+      <div data-t=a style="white-space:nowrap">short</div>
+      <div data-t=b style="white-space:nowrap">a much longer card</div>
+      <div data-t=c style="white-space:nowrap">mid card</div></div>`),
+  },
+  {
     name: 'grid-implicit-row-height', group: 'grid',
     html: page('', `<div data-t=g style="display:grid;grid-template-columns:1fr 1fr;width:200px">
       <div data-t=a style="height:30px"></div><div data-t=b style="height:50px"></div>
@@ -371,6 +381,41 @@ const CASES = [
         <div style="grid-column:2;width:20px;height:10px"></div>
         <div data-t=a style="grid-column:2;width:10px;height:10px"></div></div></div>`),
     keys: ['wrap', 'g', 'a'],
+  },
+
+  // ---- replaced elements ------------------------------------------------
+  {
+    // An explicit `width: auto` overrides the `width` attribute, so the used
+    // width comes from the aspect ratio clamped by `max-height` (MDN's
+    // contributor logo: 128 * 512/323 = 202.9).
+    name: 'img-auto-width-from-max-height', group: 'replaced',
+    html: page('', `<img data-t=a width=512 height=323 style="width:auto;height:auto;max-height:128px;display:block"
+      src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='512' height='323'%3E%3C/svg%3E">
+      <img data-t=b width=512 height=323 style="max-height:128px;display:block"
+      src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='512' height='323'%3E%3C/svg%3E">`),
+  },
+  {
+    name: 'img-attribute-as-used-size', group: 'replaced',
+    html: page('', `<img data-t=a width=200 height=100
+      src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='512' height='323'%3E%3C/svg%3E">
+      <img data-t=b width=512 height=323 style="max-width:100px;display:block"
+      src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='512' height='323'%3E%3C/svg%3E">`),
+  },
+
+  // ---- generated content and empty boxes --------------------------------
+  {
+    // `<br>` has a box: zero wide, one line tall, on the line it ends.
+    name: 'br-line-box', group: 'inline',
+    html: page('', `<div data-t=p style="width:200px;line-height:40px">first<br data-t=br>second</div>`),
+  },
+  {
+    // An inline element whose only box is a generated one measures as that
+    // box: MDN's footer social links are 24x24 `::before` icons with no text.
+    name: 'pseudo-icon-sizes-host', group: 'inline',
+    html: page('a.icon::before { content: ""; display: block; width: 24px; height: 24px; }',
+      `<ul data-t=ul style="display:flex;gap:4px;list-style:none;margin:0;padding:0;line-height:24px">
+        <li data-t=li><a data-t=a class=icon href="#"></a></li>
+        <li data-t=li2><a data-t=b class=icon href="#"></a></li></ul>`),
   },
 
   // ---- tables ----------------------------------------------------------

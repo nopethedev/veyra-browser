@@ -230,6 +230,14 @@ pub struct ComputedStyle {
     pub clear: Clear,
     pub width: Length,
     pub height: Length,
+    /// Whether `width`/`height` were declared at all, as opposed to being left
+    /// at their initial `auto`: bit 0 for width, bit 1 for height. An `<img>`'s
+    /// `width` attribute reaches the cascade as a presentation hint, but an
+    /// explicit `width: auto` in a stylesheet overrides that hint, and
+    /// Chromium then derives the used width from the aspect ratio instead (a
+    /// 512x323 image with `width:auto;height:auto;max-height:128px` is 202.9
+    /// wide, while the same image with only `max-height` keeps its 512).
+    pub size_declared: u8,
     pub min_width: Length,
     pub max_width: Length,
     pub min_height: Length,
@@ -376,6 +384,7 @@ impl ComputedStyle {
             clear: Clear::None,
             width: Length::Auto,
             height: Length::Auto,
+            size_declared: 0,
             min_width: Length::Auto,
             max_width: Length::Auto,
             min_height: Length::Auto,
@@ -606,8 +615,10 @@ impl ComputedStyle {
                 if let Some(l) = intrinsic_size_keyword(v).or_else(|| len(v)) {
                     if name == "width" {
                         self.width = l;
+                        self.size_declared |= 1;
                     } else {
                         self.height = l;
+                        self.size_declared |= 2;
                     }
                 }
             }
@@ -1496,8 +1507,14 @@ impl ComputedStyle {
             "position" => self.position = src.position,
             "float" => self.float = src.float,
             "clear" => self.clear = src.clear,
-            "width" => self.width = src.width,
-            "height" => self.height = src.height,
+            "width" => {
+                self.width = src.width;
+                self.size_declared |= src.size_declared & 1;
+            }
+            "height" => {
+                self.height = src.height;
+                self.size_declared |= src.size_declared & 2;
+            }
             "min-width" => self.min_width = src.min_width,
             "max-width" => self.max_width = src.max_width,
             "min-height" => self.min_height = src.min_height,

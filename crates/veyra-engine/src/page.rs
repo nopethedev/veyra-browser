@@ -1062,7 +1062,40 @@ impl Page {
             (cur, root_rect, markup)
         };
         if !s.svg_boxes.contains_key(&root) {
-            let boxes = veyra_paint::svg::element_boxes(&markup, root_rect.w, root_rect.h);
+            // The rasteriser only sees markup, so the computed font of each
+            // text element has to be handed to it: a stylesheet's `font-size`
+            // is what decides how wide `<text>` is.
+            let mut fonts_used: Vec<veyra_paint::svg::SvgFont> = Vec::new();
+            let mut stack = vec![root];
+            while let Some(n) = stack.pop() {
+                if s.styles.is_styled(n) {
+                    let st = s.styles.style(n);
+                    fonts_used.push(veyra_paint::svg::SvgFont {
+                        family: st.font_family.clone(),
+                        size: st.font_size_px(),
+                        weight: st.font_weight,
+                        italic: st.font_style != veyra_css::style::FontStyle::Normal,
+                        letter_spacing: st.letter_spacing,
+                        // `text-anchor` lives only on the presentation
+                        // attributes, so the markup keeps deciding it.
+                        anchor: 3,
+                    });
+                } else {
+                    fonts_used.push(veyra_paint::svg::SvgFont::default());
+                }
+                for child in s.doc.children(n).iter().rev() {
+                    if s.doc.is_element(*child) {
+                        stack.push(*child);
+                    }
+                }
+            }
+            let boxes = veyra_paint::svg::element_boxes_with(
+                &markup,
+                root_rect.w,
+                root_rect.h,
+                s.fonts.as_deref(),
+                &fonts_used,
+            );
             s.svg_boxes.insert(root, boxes);
         }
         let boxes = s.svg_boxes.get(&root)?;

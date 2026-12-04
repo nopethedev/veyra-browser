@@ -284,3 +284,74 @@ off by 1px or more (was 241, 353 at the start of the previous pass) plus 129
 SVG-child boxes (was 134); github.com 1603 of 2101 (unchanged — its remaining
 deltas are a hydrated React tree, not layout rules). The conformance suite is
 96/96 cases.
+
+## Hydration, replaced sizing and implicit columns
+
+- **A script is not killed for taking a long time.** Every event-loop turn had a
+  30-second wall-clock cap, and GitHub's landing-page bundle needs about 190
+  seconds for its first turn in this interpreter. React threw `RangeError:
+  script exceeded its time limit` and then `Minified React error #327`, leaving
+  the page half-hydrated: the marquee track was never built, the banner never
+  got its second line, and the document was 87px shorter than Chromium's. A
+  browser never interrupts a running script; the cap exists only so a runaway
+  loop cannot wedge the process, so it now defaults to 300s
+  (`VEYRA_JS_TIME_LIMIT_MS` overrides it). The interpreter's step budget, which
+  is per turn as well, is what stops a spinning loop quickly.
+- **`width: auto` overrides the `width` attribute, and the ratio fills in.** An
+  `<img width=512 height=323>` uses its attributes as the used size (512x323,
+  and `max-height: 128px` leaves 512x128 — the ratio is *not* re-applied to a
+  definite width). With `width: auto; height: auto`, the attributes only supply
+  the ratio, so the same image clamped by `max-height: 128px` is 202.9x128.
+  `ComputedStyle::size_declared` records which of the two was declared; MDN's
+  contributor logo was 512x128 instead of 202.9x128, which made its spotlight
+  column 285px wide instead of 533.1 and pushed the whole footer down.
+- **Implicit grid columns are `auto`, and column flow opens them.** A
+  `grid-auto-flow: column` grid with no `grid-template-columns` creates one
+  implicit column per item, each sized from its item's max-content; they were
+  `1fr`, which divided the container between them. A row-locked item
+  (`grid-row: 1 / span 2`, no column) was also clamped to the explicit column
+  count, so GitHub's sixteen marquee cards all sat at x=0 stacked on each
+  other. They now run 0, 314, 620, 844, 1106, ... in one row, as in Chromium.
+- **A generated icon is a box, and so is `<br>`.** `content: ""` with a
+  definite width and height (`display: block; width: 24px; height: 24px`) is
+  how an icon link is drawn; with no text token the host had no line box at
+  all and measured 0x0. It now contributes its own box, which sizes both the
+  line and the host, and it does not sit on the baseline, so a 24px icon on a
+  24px line stays 24px tall instead of 30.2. A `<br>` is Chromium's caret
+  rectangle: zero wide, as tall as the font rather than the line box, and
+  centred in the line by half-leading (`0x19` at y=10 on a 40px line).
+- **SVG definition containers have no boxes.** `<defs>`, `<clipPath>`,
+  `<mask>`, `<pattern>`, `<marker>`, `<symbol>` and gradients are definitions,
+  not content: Chromium reports an empty rect for every element inside one.
+  Measuring their shapes gave a `<path>` in `<defs>` a 623x623 rect. They still
+  take slots in the pre-order so the DOM mapping stays aligned, and `<use>`
+  still measures its target.
+- **SVG text has real boxes.** `<text>`, `<tspan>` and `<textPath>` are
+  measured with the page's own fonts: a run's box starts at its anchor, is as
+  wide as its advance and as tall as ascent+descent above/below the baseline,
+  `textLength` distributes extra space between glyphs, `text-anchor` shifts the
+  run, and text on a path follows (and turns with) the path. Presented through
+  `getBoundingClientRect`, the boxes that were `0x0` now match Chromium's
+  sizes; positions of runs on MDN's decorative rings still drift because our
+  glyph advances around the ring differ by about 10%.
+- **`scripts/compare_tree.mjs --first=N`** lists the shallowest deltas in
+  document order. A single box that is too tall pushes hundreds of descendants
+  down, and the largest deltas are always that box's children; the first
+  differing element is the one whose own height is wrong.
+
+Measured with the harness after this pass, 1280x800: developer.mozilla.org 236
+of 667 elements off by 1px or more (241 at the start of the pass, 353 two passes
+ago) plus 124 SVG-child boxes (134). Its five icon-only footer links now
+measure 24x24 at exactly Chromium's x, and the spotlight column is 533.1 wide.
+What is left is mostly inherited: `mdn-placement-bottom` is a shadow-DOM host
+whose 90px box comes from light-DOM content we do not render, which accounts
+for 274px of the footer's height difference and most of the 224 y-deltas.
+github.com: 1462 of 1901 matched elements (from 1603 of 1965 — its DOM differs
+between runs, so the count is not a fixed target) plus 267 SVG-child boxes, and
+the document is 8458px tall against 8545.3. React now hydrates to completion.
+The conformance suite is 101/101 cases; `cargo test --release --workspace`
+passes.
+
+Still 0x0: an empty inline element that sits on a line with other content
+(Chromium gives it a zero-width box as tall as the font), and any box that only
+shadow DOM would create (`fullstory-capture`, `active-global-banners`).

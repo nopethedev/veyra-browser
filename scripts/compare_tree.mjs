@@ -30,6 +30,7 @@ const TOP = flag('top', 30);
 const MIN = flag('min', 1);
 const WAIT = flag('wait', 6000);
 const MAX = flag('max', 4000);
+const FIRST = flag('first', 0);
 
 // Two copies of the same sampler; the Veyra CLI returns whatever the script
 // evaluates to, so this has to be self-contained and side-effect free. One
@@ -77,7 +78,7 @@ await pw.close();
 const out = execFileSync(
   './target/release/veyra',
   ['eval', url, SAMPLER, '--wait', String(WAIT), '--width', '1280', '--height', '800'],
-  { encoding: 'utf8', timeout: 200000, maxBuffer: 64 * 1024 * 1024 },
+  { encoding: 'utf8', timeout: 270000, maxBuffer: 64 * 1024 * 1024 },
 );
 const line = out.split('\n').reverse().find((l) => l.startsWith('{"url"'));
 if (!line) {
@@ -140,6 +141,30 @@ for (const e of diffs.slice(0, TOP)) {
       `  (veyra ${e.ours.x},${e.ours.y} ${e.ours.w}x${e.ours.h} / chromium ${e.theirs.x},${e.theirs.y} ${e.theirs.w}x${e.theirs.h})`,
   );
 }
+// `--first=N` lists the shallowest deltas in document order. A page whose
+// content is pushed down by one box shows hundreds of y-only deltas, and the
+// largest ones are all children of the box that is actually wrong; the first
+// differing element is the one whose own height is off.
+if (FIRST > 0) {
+  const order = (a, b) => {
+    const as = a.split('/').map(Number);
+    const bs = b.split('/').map(Number);
+    for (let i = 0; i < Math.min(as.length, bs.length); i++) {
+      if (as[i] !== bs[i]) return as[i] - bs[i];
+    }
+    return as.length - bs.length;
+  };
+  console.log(`\nfirst deltas in document order:`);
+  for (const e of [...diffs].sort((x, y) => order(x.path, y.path)).slice(0, FIRST)) {
+    console.log(
+      `  ${e.worst.toFixed(1).padStart(7)}  ${e.el}  [${e.path}]  ` +
+        `x${e.d.x >= 0 ? '+' : ''}${e.d.x.toFixed(1)} y${e.d.y >= 0 ? '+' : ''}${e.d.y.toFixed(1)} ` +
+        `w${e.d.w >= 0 ? '+' : ''}${e.d.w.toFixed(1)} h${e.d.h >= 0 ? '+' : ''}${e.d.h.toFixed(1)}` +
+        `  (veyra ${e.ours.x},${e.ours.y} ${e.ours.w}x${e.ours.h} / chromium ${e.theirs.x},${e.theirs.y} ${e.theirs.w}x${e.theirs.h})`,
+    );
+  }
+}
+
 if (process.argv.includes('--svg')) {
   console.log(`\nSVG child deltas (veyra - chromium):`);
   for (const e of svgDiffs.slice(0, TOP)) {
