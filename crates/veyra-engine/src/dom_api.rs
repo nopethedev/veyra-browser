@@ -2212,7 +2212,6 @@ fn make_inert_document(it: &mut Interp, state: &Rc<RefCell<DomState>>, title: &s
         define(&o, "documentElement", wrapper.clone());
         define(&o, "head", wrap(it, state, head));
         define(&o, "body", wrap(it, state, body));
-        define(&o, "title", Value::string(title.to_string()));
         define(&o, "readyState", Value::string("complete"));
         let st = state.clone();
         define(&o, "createElement", it.native("createElement", 1, move |it, _, args| {
@@ -2238,6 +2237,45 @@ fn make_inert_document(it: &mut Interp, state: &Rc<RefCell<DomState>>, title: &s
             let id = st.borrow_mut().doc.alloc(veyra_dom::NodeType::Comment(text));
             Ok(wrap(it, &st, id))
         }));
+        let st = state.clone();
+        define(&o, "createDocumentFragment", it.native("createDocumentFragment", 0, move |it, _, _| {
+            let id = st.borrow_mut().doc.alloc(veyra_dom::NodeType::Document);
+            Ok(wrap(it, &st, id))
+        }));
+        // Lookups stay inside this document's own tree.
+        let st = state.clone();
+        define(&o, "getElementById", it.native("getElementById", 1, move |it, _, args| {
+            let id = it.to_string(&arg(&args, 0))?;
+            let found = {
+                let s = st.borrow();
+                let mut stack = vec![html];
+                let mut hit = None;
+                while let Some(n) = stack.pop() {
+                    if s.doc.attr(n, "id") == Some(id.as_str()) {
+                        hit = Some(n);
+                        break;
+                    }
+                    stack.extend(s.doc.children(n).iter().rev().copied());
+                }
+                hit
+            };
+            Ok(found.map(|n| wrap(it, &st, n)).unwrap_or(Value::Null))
+        }));
+        // `title` follows the document's <title>, as parsed markup sets it.
+        let st = state.clone();
+        let get_title = it.native("get title", 0, move |_, _, _| {
+            let s = st.borrow();
+            let mut stack = vec![html];
+            while let Some(n) = stack.pop() {
+                if s.doc.tag_name(n) == "title" {
+                    return Ok(Value::string(s.doc.text_content(n).trim().to_string()));
+                }
+                stack.extend(s.doc.children(n).iter().rev().copied());
+            }
+            Ok(Value::string(""))
+        });
+        veyra_js::value::define_accessor(&o, "title", Some(get_title), None, true);
+        define(&o, "nodeName", Value::string("#document"));
     }
     wrapper
 }

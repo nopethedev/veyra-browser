@@ -170,6 +170,9 @@ impl ImageInfo for EngineImages<'_> {
     }
 }
 
+/// Web and ECMAScript APIs implemented in JavaScript on top of the bindings.
+const PRELUDE_JS: &str = include_str!("prelude.js");
+
 pub struct Page {
     /// Caret state the paint cache was drawn with; a caret move repaints
     /// without relayout.
@@ -637,6 +640,8 @@ impl Page {
         let mut js = Interp::new(Box::new(host));
         js.set_now(0.0);
         bindings::install(&mut js, state.clone());
+        // Standard APIs written in JS over the native bindings (see the file).
+        let prelude_error = js.eval_script(PRELUDE_JS).err().map(|e| format!("prelude: {e}"));
 
         let mut page = Page {
             url: url.clone(),
@@ -647,7 +652,7 @@ impl Page {
             fonts,
             layout: None,
             client,
-            errors: Vec::new(),
+            errors: prelude_error.into_iter().collect(),
             console: logs,
             scripts_run: 0,
             modules_skipped: 0,

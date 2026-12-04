@@ -351,12 +351,35 @@ pub fn install(it: &mut Interp) {
         }
         Ok(arg(&args, 0))
     });
+    // Frozen: not extensible and every own property non-configurable and
+    // (for data properties) non-writable. Sealed: not extensible and every
+    // property non-configurable. Primitives count as both.
     object_static!("isFrozen", 1, |_, _, args| {
         let frozen = arg(&args, 0)
             .as_object()
-            .map(|o| !o.borrow().extensible)
+            .map(|o| {
+                let o = o.borrow();
+                !o.extensible
+                    && o.props.values().all(|p| !p.configurable && (p.get.is_some() || p.set.is_some() || !p.writable))
+                    && !matches!(&o.kind, ObjKind::Array(v) if !v.is_empty())
+            })
             .unwrap_or(true);
         Ok(Value::Bool(frozen))
+    });
+    object_static!("isSealed", 1, |_, _, args| {
+        let sealed = arg(&args, 0)
+            .as_object()
+            .map(|o| {
+                let o = o.borrow();
+                !o.extensible && o.props.values().all(|p| !p.configurable)
+            })
+            .unwrap_or(true);
+        Ok(Value::Bool(sealed))
+    });
+    // Vue's reactivity (and immer, and MobX) asks this of every object it
+    // observes; the missing function threw before any component mounted.
+    object_static!("isExtensible", 1, |_, _, args| {
+        Ok(Value::Bool(arg(&args, 0).as_object().map(|o| o.borrow().extensible).unwrap_or(false)))
     });
     object_static!("fromEntries", 1, |it, _, args| {
         let entries = it.iterate(&arg(&args, 0))?;
@@ -2782,8 +2805,21 @@ pub fn install(it: &mut Interp) {
             }
             Ok(d)
         }));
-        define(&r, "isExtensible", it.native("isExtensible", 1, |_, _, _| Ok(Value::Bool(true))));
-        define(&r, "preventExtensions", it.native("preventExtensions", 1, |_, _, _| Ok(Value::Bool(true))));
+        define(&r, "isExtensible", it.native("isExtensible", 1, |_, _, args| {
+            match arg(&args, 0).as_object() {
+                Some(o) => Ok(Value::Bool(o.borrow().extensible)),
+                None => Err(JsError::type_error("Reflect.isExtensible called on non-object")),
+            }
+        }));
+        define(&r, "preventExtensions", it.native("preventExtensions", 1, |_, _, args| {
+            match arg(&args, 0).as_object() {
+                Some(o) => {
+                    o.borrow_mut().extensible = false;
+                    Ok(Value::Bool(true))
+                }
+                None => Err(JsError::type_error("Reflect.preventExtensions called on non-object")),
+            }
+        }));
     }
     it.set_global("Reflect", reflect);
     it.set_global("Function", function_ctor);
