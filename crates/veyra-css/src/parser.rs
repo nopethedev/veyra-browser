@@ -176,7 +176,14 @@ pub struct FontFaceRule {
     pub family: String,
     pub urls: Vec<String>,
     pub weight: Option<u16>,
+    /// `font-weight: 100 900` on a variable face: the range it serves.
+    /// `None` when the rule names a single weight (see `weight`).
+    pub weight_range: Option<(u16, u16)>,
     pub italic: bool,
+    /// `unicode-range` as inclusive code point ranges; empty means all.
+    pub unicode_range: Vec<(u32, u32)>,
+    /// `size-adjust` as a factor (95% -> 0.95).
+    pub size_adjust: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -793,7 +800,10 @@ fn parse_font_face(block: &str, base: &Url) -> Option<FontFaceRule> {
     let mut family = None;
     let mut urls = Vec::new();
     let mut weight = None;
+    let mut weight_range = None;
     let mut italic = false;
+    let mut unicode_range = Vec::new();
+    let mut size_adjust = None;
     for decl in parse_declarations(block) {
         match decl.name.as_str() {
             "font-family" => {
@@ -803,7 +813,30 @@ fn parse_font_face(block: &str, base: &Url) -> Option<FontFaceRule> {
                 }
             }
             "src" => urls = font_urls(&decl.value, base),
-            "font-weight" => weight = parse_font_weight(&decl.value),
+            "font-weight" => {
+                weight = parse_font_weight(&decl.value);
+                let parts: Vec<u16> = decl
+                    .value
+                    .split_whitespace()
+                    .filter_map(|p| match p.to_ascii_lowercase().as_str() {
+                        "normal" => Some(400),
+                        "bold" => Some(700),
+                        other => other.parse::<f32>().ok().map(|w| w.clamp(1.0, 1000.0) as u16),
+                    })
+                    .collect();
+                if parts.len() == 2 {
+                    weight_range = Some((parts[0].min(parts[1]), parts[0].max(parts[1])));
+                }
+            }
+            "unicode-range" => unicode_range = parse_unicode_range(&decl.value),
+            "size-adjust" => {
+                let v = decl.value.trim();
+                size_adjust = v
+                    .strip_suffix('%')
+                    .and_then(|n| n.trim().parse::<f32>().ok())
+                    .map(|p| p / 100.0)
+                    .filter(|f| *f > 0.0);
+            }
             "font-style" => {
                 let v = decl.value.to_ascii_lowercase();
                 italic = v.contains("italic") || v.contains("oblique");
@@ -815,7 +848,30 @@ fn parse_font_face(block: &str, base: &Url) -> Option<FontFaceRule> {
     if urls.is_empty() {
         return None;
     }
-    Some(FontFaceRule { family, urls, weight, italic })
+    Some(FontFaceRule { family, urls, weight, weight_range, italic, unicode_range, size_adjust })
+}
+
+/// `unicode-range: U+0025-00FF, u+4??, U+20AC` as inclusive ranges.
+pub fn parse_unicode_range(value: &str) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    for part in value.split(',') {
+        let p = part.trim();
+        let Some(hex) = p.strip_prefix("U+").or_else(|| p.strip_prefix("u+")) else { continue };
+        if let Some((a, b)) = hex.split_once('-') {
+            if let (Ok(a), Ok(b)) = (u32::from_str_radix(a.trim(), 16), u32::from_str_radix(b.trim(), 16)) {
+                out.push((a.min(b), a.max(b)));
+            }
+        } else if hex.contains('?') {
+            let lo = hex.replace('?', "0");
+            let hi = hex.replace('?', "F");
+            if let (Ok(a), Ok(b)) = (u32::from_str_radix(&lo, 16), u32::from_str_radix(&hi, 16)) {
+                out.push((a, b));
+            }
+        } else if let Ok(a) = u32::from_str_radix(hex, 16) {
+            out.push((a, a));
+        }
+    }
+    out
 }
 
 /// Every `url(...)` of a `src` list, in source order (`local()` entries are
@@ -1440,6 +1496,20 @@ mod tests {
         assert_eq!(sheet.rules.len(), 1);
         assert_eq!(sheet.rules[0].declarations[0].name, "color");
         assert_eq!(sheet.rules[0].declarations[0].value, "green");
+    }
+
+    #[test]
+    fn parses_unicode_ranges_and_weight_ranges() {
+        let base = Url::parse("https://example.com/").unwrap();
+        let sheet = parse_stylesheet(
+            "@font-face{font-family:Inter;font-weight:100 900;size-adjust:95%;src:url(a.woff2);unicode-range:u+00??,U+0131,u+0152-0153}",
+            &base,
+            Origin::Author,
+        );
+        let f = &sheet.font_faces[0];
+        assert_eq!(f.weight_range, Some((100, 900)));
+        assert_eq!(f.unicode_range, vec![(0, 0xff), (0x131, 0x131), (0x152, 0x153)]);
+        assert_eq!(f.size_adjust, Some(0.95));
     }
 
     #[test]

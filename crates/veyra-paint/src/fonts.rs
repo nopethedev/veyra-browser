@@ -30,10 +30,54 @@ pub struct WebFace {
     pub family: String,
     pub weight: u16,
     pub italic: bool,
+    /// Descriptor ranges of the `@font-face` rule that registered the face.
+    pub desc: FaceDescriptor,
     font: Font,
     /// The decoded sfnt, kept for shaping: fontdue only knows the font's
     /// default instance, while a page's text uses the axes its styles ask for.
     data: Arc<Vec<u8>>,
+}
+
+/// What an `@font-face` rule says about the face it loads, beyond its family.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FaceDescriptor {
+    /// Weights the face serves; a static face has `min == max`.
+    pub weight_min: u16,
+    pub weight_max: u16,
+    pub italic: bool,
+    /// `unicode-range`, inclusive; empty covers everything.
+    pub ranges: Vec<(u32, u32)>,
+    /// `size-adjust` factor applied to the used font size.
+    pub size_adjust: f32,
+}
+
+impl FaceDescriptor {
+    pub fn simple(weight: u16, italic: bool) -> FaceDescriptor {
+        FaceDescriptor { weight_min: weight, weight_max: weight, italic, ranges: Vec::new(), size_adjust: 1.0 }
+    }
+
+    fn covers(&self, ch: char) -> bool {
+        let c = ch as u32;
+        self.ranges.is_empty() || self.ranges.iter().any(|(a, b)| c >= *a && c <= *b)
+    }
+
+    /// Distance from the requested style, CSS Fonts §5.2 simplified: zero
+    /// inside the weight range, else the gap to it, and a style mismatch
+    /// outranks any weight difference.
+    fn score(&self, weight: u16, italic: bool) -> i32 {
+        let w = weight as i32;
+        let (lo, hi) = (self.weight_min as i32, self.weight_max as i32);
+        let mut d = if w < lo { lo - w } else if w > hi { w - hi } else { 0 };
+        // Prefer lighter faces for weights below 400 and heavier ones above
+        // 500, as the matching algorithm does, by a small tie-break.
+        if (w <= 500 && lo > w) || (w > 500 && hi < w) {
+            d += 1;
+        }
+        if self.italic != italic {
+            d += 10_000;
+        }
+        d
+    }
 }
 
 /// Parsed embedded faces, shared by every `FontSystem` on this thread.
@@ -88,6 +132,18 @@ impl FontSystem {
     /// OpenType, which is what `@font-face` sources look like on real sites.
     /// Returns whether the bytes produced a usable face.
     pub fn add_web_font(&self, family: &str, weight: u16, italic: bool, data: &[u8]) -> bool {
+        self.add_web_face(family, FaceDescriptor::simple(weight, italic), data)
+    }
+
+    /// Registers a downloadable font with its full `@font-face` descriptors.
+    /// Faces of one family that differ only in `unicode-range` are separate
+    /// segments of one composite font (MDN splits Inter into latin,
+    /// latin-extended and cyrillic files with identical weight and style);
+    /// they must all stay registered, or the last subset loaded replaces the
+    /// one that actually has the Latin letters.
+    pub fn add_web_face(&self, family: &str, desc: FaceDescriptor, data: &[u8]) -> bool {
+        let weight = desc.weight_min.max(1).min(desc.weight_max.max(1));
+        let italic = desc.italic;
         let sfnt = if data.starts_with(b"wOF2") {
             match wuff::decompress_woff2(data) {
                 Ok(v) => v,
@@ -111,9 +167,7 @@ impl FontSystem {
         {
             let data = Arc::new(sfnt);
             let mut web = self.web.write().unwrap();
-            match web.iter_mut().find(|f| {
-                f.family == family && f.weight == weight && f.italic == italic
-            }) {
+            match web.iter_mut().find(|f| f.family == family && f.desc == desc) {
                 Some(existing) => {
                     existing.font = font;
                     existing.data = data;
@@ -122,6 +176,7 @@ impl FontSystem {
                     family: family.clone(),
                     weight,
                     italic,
+                    desc,
                     font,
                     data,
                 }),
@@ -169,27 +224,36 @@ impl FontSystem {
             if family.is_empty() {
                 continue;
             }
-            let mut best: Option<(usize, i32)> = None;
-            for (i, face) in web.iter().enumerate() {
-                if face.family != family {
-                    continue;
+            // Style matching picks one set of faces (all segments sharing the
+            // best weight/style score); the character then picks a segment.
+            let best = web
+                .iter()
+                .filter(|f| f.family == family)
+                .map(|f| f.desc.score(spec.weight, spec.italic))
+                .min();
+            let Some(best) = best else { continue };
+            // Later rules are checked first when unicode ranges overlap.
+            let segments = web
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, f)| f.family == family && f.desc.score(spec.weight, spec.italic) == best);
+            let probe = ch.unwrap_or('a');
+            let mut fallback = None;
+            for (i, face) in segments {
+                if fallback.is_none() {
+                    fallback = Some(i);
                 }
-                let mut score = (face.weight as i32 - spec.weight as i32).abs();
-                if face.italic != spec.italic {
-                    score += 1000;
-                }
-                if best.map(|(_, s)| score < s).unwrap_or(true) {
-                    best = Some((i, score));
+                if face.desc.covers(probe) && face.font.lookup_glyph_index(probe) != 0 {
+                    return Some(i);
                 }
             }
-            if let Some((i, _)) = best {
-                if let Some(c) = ch {
-                    if web[i].font.lookup_glyph_index(c) == 0 {
-                        // The family matched but this face does not cover the
-                        // character; the embedded fallback handles it.
-                        return None;
-                    }
-                }
+            // No segment of this family draws the character: try the next
+            // family (or the embedded fallback) for it.
+            if ch.is_some() {
+                continue;
+            }
+            if let Some(i) = fallback {
                 return Some(i);
             }
         }
@@ -231,12 +295,13 @@ impl FontSystem {
         if let Some(g) = self.cache.lock().unwrap().get(&key) {
             return g.clone();
         }
-        let font: &Font = if (idx as usize) < self.fonts.len() {
-            &self.fonts[idx as usize]
+        let (font, adjust): (&Font, f32) = if (idx as usize) < self.fonts.len() {
+            (&self.fonts[idx as usize], 1.0)
         } else {
-            &web[idx as usize - self.fonts.len()].font
+            let f = &web[idx as usize - self.fonts.len()];
+            (&f.font, f.desc.size_adjust)
         };
-        let px = size_q as f32 / 2.0;
+        let px = size_q as f32 / 2.0 * adjust;
         let (metrics, bitmap) = font.rasterize(ch, px);
         let glyph = Arc::new(Glyph {
             width: metrics.width,
@@ -288,12 +353,13 @@ impl FontSystem {
     pub fn ascent_descent(&self, spec: &FontSpec) -> (f32, f32) {
         let idx = self.font_index(spec);
         let web = self.web.read().unwrap();
-        let font = if idx < self.fonts.len() {
-            &self.fonts[idx]
+        let (font, adjust): (&Font, f32) = if idx < self.fonts.len() {
+            (&*self.fonts[idx], 1.0)
         } else {
-            &web[idx - self.fonts.len()].font
+            let f = &web[idx - self.fonts.len()];
+            (&f.font, f.desc.size_adjust)
         };
-        match font.horizontal_line_metrics(spec.size.max(1.0)) {
+        match font.horizontal_line_metrics((spec.size * adjust).max(1.0)) {
             Some(m) => (m.ascent, -m.descent),
             None => (spec.size * 0.8, spec.size * 0.2),
         }
@@ -311,12 +377,20 @@ impl FontSystem {
         let base = self.fonts.len();
         if face >= base {
             let web_face = &web[face - base];
+            let adjust = web_face.desc.size_adjust;
+            let adjusted;
+            let spec = if (adjust - 1.0).abs() > f32::EPSILON {
+                adjusted = FontSpec { size: spec.size * adjust, ..spec.clone() };
+                &adjusted
+            } else {
+                spec
+            };
             if let Some(w) = shape_width(&web_face.data, run, spec) {
                 return w;
             }
             return run
                 .chars()
-                .map(|c| web_face.font.metrics(c, size).advance_width + spec.letter_spacing)
+                .map(|c| web_face.font.metrics(c, size * adjust).advance_width + spec.letter_spacing)
                 .sum();
         }
         // Embedded faces are hinted system fonts: a browser lays their
@@ -433,12 +507,13 @@ impl TextMeasure for FontSystem {
     fn metrics(&self, spec: &FontSpec) -> FontMetrics {
         let idx = self.font_index(spec);
         let web = self.web.read().unwrap();
-        let font = if idx < self.fonts.len() {
-            &self.fonts[idx]
+        let (font, adjust): (&Font, f32) = if idx < self.fonts.len() {
+            (&*self.fonts[idx], 1.0)
         } else {
-            &web[idx - self.fonts.len()].font
+            let f = &web[idx - self.fonts.len()];
+            (&f.font, f.desc.size_adjust)
         };
-        match font.horizontal_line_metrics(spec.size.max(0.1)) {
+        match font.horizontal_line_metrics((spec.size * adjust).max(0.1)) {
             Some(m) => FontMetrics {
                 ascent: m.ascent,
                 descent: -m.descent,

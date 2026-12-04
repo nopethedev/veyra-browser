@@ -317,7 +317,24 @@ pub fn layout_document(
     let mut boxes = HashMap::new();
     let mut metrics = HashMap::new();
     if let Some(root) = &tree.root {
-        collect_boxes(root, &mut boxes);
+        let mut own: HashMap<NodeId, (Rect, LayoutKind)> = HashMap::new();
+        let mut generated: HashMap<NodeId, Rect> = HashMap::new();
+        collect_boxes(root, &mut own, &mut generated);
+        // A host's generated boxes are part of its geometry only when it has
+        // no box of its own (an `<a>` that is nothing but a `::before` icon)
+        // or when it is an inline, whose fragments contain them. A block or
+        // flex host reports its own border box: MDN's spotlight quote hangs
+        // its `::before` 24px outside and is still 533px wide in Chromium.
+        for (node, (rect, kind)) in &own {
+            let r = match (kind, generated.get(node)) {
+                (LayoutKind::Inline, Some(g)) => rect.union(g),
+                _ => *rect,
+            };
+            boxes.insert(*node, r);
+        }
+        for (node, g) in generated {
+            boxes.entry(node).or_insert(g);
+        }
         collect_metrics(root, &text_bounds, &mut Vec::new(), &mut metrics);
     }
     tree.boxes = boxes;
@@ -415,7 +432,11 @@ fn collect_metrics(
     )
 }
 
-fn collect_boxes(b: &LayoutBox, out: &mut HashMap<NodeId, Rect>) {
+fn collect_boxes(
+    b: &LayoutBox,
+    own: &mut HashMap<NodeId, (Rect, LayoutKind)>,
+    generated: &mut HashMap<NodeId, Rect>,
+) {
     // A generated box carries its host's node id but has no DOM node of its
     // own. Its geometry belongs to the host, as in Chromium: an `<a>` whose
     // only content is a `::before` icon measures 24x24, not 0x0. A generated
@@ -426,13 +447,17 @@ fn collect_boxes(b: &LayoutBox, out: &mut HashMap<NodeId, Rect>) {
     }
     if let Some(node) = b.node {
         if b.kind != LayoutKind::Text {
-            out.entry(node)
-                .and_modify(|r| *r = r.union(&b.rect))
-                .or_insert(b.rect);
+            if b.pseudo.is_some() {
+                generated.entry(node).and_modify(|r| *r = r.union(&b.rect)).or_insert(b.rect);
+            } else {
+                own.entry(node)
+                    .and_modify(|(r, _)| *r = r.union(&b.rect))
+                    .or_insert((b.rect, b.kind));
+            }
         }
     }
     for c in &b.children {
-        collect_boxes(c, out);
+        collect_boxes(c, own, generated);
     }
 }
 
@@ -854,7 +879,12 @@ impl<'a> Engine<'a> {
             // margins unless it establishes an independent formatting context.
             // The root element is the boundary: its children's margins stay
             // inside it even though it has no border or padding.
-            let bfc = establishes_bfc(&style, kind);
+            // Flex and grid items establish an independent formatting context
+            // (CSS Display §2.4); the containers mark them by suppressing auto
+            // margins, which only they do. Collapsing through one lost the
+            // 20px top margin of the first heading inside MDN's grid-placed
+            // `.homepage-body`.
+            let bfc = establishes_bfc(&style, kind) || !auto_margins_allowed;
             let is_root = self.doc.document_element() == Some(node);
             // A top border or padding separates a box's margin from its
             // first child's; without one the margins are adjoining.
@@ -1736,8 +1766,26 @@ impl<'a> Engine<'a> {
         start_y: f32,
         depth: u32,
     ) -> (Vec<LayoutBox>, f32) {
+        self.layout_inline_group_with(items, content, parent_style, parent_node, start_y, depth, true)
+    }
+
+    /// `with_pseudos: false` lays out `items` alone, for an anonymous box
+    /// whose container's `::before`/`::after` are boxes of their own (a flex
+    /// container's generated items).
+    #[allow(clippy::too_many_arguments)]
+    fn layout_inline_group_with(
+        &mut self,
+        items: &[NodeId],
+        content: Rect,
+        parent_style: &ComputedStyle,
+        parent_node: NodeId,
+        start_y: f32,
+        depth: u32,
+        with_pseudos: bool,
+    ) -> (Vec<LayoutBox>, f32) {
         let mut tokens: Vec<InlineToken> = Vec::new();
-        if let Some(before) = self.styles.pseudo_style_rc(parent_node, PseudoElement::Before) {
+        let before_style = if with_pseudos { self.styles.pseudo_style_rc(parent_node, PseudoElement::Before) } else { None };
+        if let Some(before) = before_style {
             // Positioned pseudo boxes are out of flow and take no room on the
             // line.
             if before.content.is_some()
@@ -1752,7 +1800,8 @@ impl<'a> Engine<'a> {
         for item in items {
             self.collect_inline(*item, &mut ancestors, &context_style, &mut tokens);
         }
-        if let Some(after) = self.styles.pseudo_style_rc(parent_node, PseudoElement::After) {
+        let after_style = if with_pseudos { self.styles.pseudo_style_rc(parent_node, PseudoElement::After) } else { None };
+        if let Some(after) = after_style {
             if after.content.is_some()
                 && after.display != Display::None
                 && !after.position.is_out_of_flow()
@@ -3019,6 +3068,49 @@ impl<'a> Engine<'a> {
         let rtl = crate::bidi::level_of_text(&text, crate::bidi::base_level(parent_style.direction)) % 2 == 1;
         let measured = self.fonts.measure(&text, &font);
         let w = forced_w.unwrap_or(measured).max(0.0);
+        // A run narrower than its item is one line. One that is not wraps:
+        // the anonymous flex item is a block box with an inline formatting
+        // context of its own (CSS Flexbox §4), so MDN's spotlight quote is
+        // five lines at its 533px item width, not one 557px line.
+        let nowrap = matches!(parent_style.white_space, WhiteSpace::Nowrap | WhiteSpace::Pre);
+        if measured > w + 0.5 && !nowrap {
+            let anon = anonymous_text_style(parent_style);
+            let host = self.doc.parent(node).unwrap_or(node);
+            let floats = std::mem::take(&mut self.active_floats);
+            let (children, inline_h) = self.layout_inline_group_with(
+                &[node],
+                Rect::new(x, y, w, f32::INFINITY),
+                &anon,
+                host,
+                y,
+                0,
+                false,
+            );
+            self.active_floats = floats;
+            let h = forced_h.unwrap_or(inline_h).max(0.0);
+            let rect = Rect::new(x, y, w, h);
+            return LayoutBox {
+                node: Some(node),
+                pseudo: None,
+                tag: "#text".to_string(),
+                style: self.style_rc_from(&anon),
+                kind: LayoutKind::Block,
+                rect,
+                content: rect,
+                border: Edges::ZERO,
+                padding: Edges::ZERO,
+                margin: Edges::ZERO,
+                children,
+                clip: false,
+                form: None,
+                image: None,
+                svg: None,
+                scroll_size: Size::new(w, inline_h),
+                collapsed_top: 0.0,
+                collapsed_bottom: 0.0,
+                abs_cb: None,
+            };
+        }
         let h = forced_h.unwrap_or(parent_style.line_height).max(0.0);
         let rect = Rect::new(x, y, w, h);
         let baseline = y + self.fonts.metrics(&font).ascent.max(h * 0.8);

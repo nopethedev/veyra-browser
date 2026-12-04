@@ -439,6 +439,17 @@ const CASES = [
       <div style="width:300px"><button data-t=b3 style="display:flex;font:inherit;padding:0 6px;border:2px solid">abc</button></div>`),
   },
 
+  {
+    // Bare text in a flex container is an anonymous block that wraps at its
+    // item width, and a block-level host's rect excludes a `::before` that
+    // hangs outside it (MDN's contributor quote).
+    name: 'flex-anonymous-text-wraps', group: 'flex',
+    html: page('#q::before { content: ""; display: inline-block; flex-shrink: 0; width: 1em; height: 1em; margin-left: -1.5em; }',
+      `<div style="display:flex;flex-direction:column;align-items:start;width:300px;margin-left:40px">
+        <blockquote data-t=q id=q style="display:flex;gap:.5em;margin:0;line-height:20px">Some words that need more than one line at this width, so they wrap.</blockquote></div>
+      <div data-t=f style="display:flex;width:200px;line-height:20px">Plain text in a flex container wraps like a block.</div>`),
+  },
+
   // ---- generated content and empty boxes --------------------------------
   {
     // `<br>` has a box: zero wide, one line tall, on the line it ends.

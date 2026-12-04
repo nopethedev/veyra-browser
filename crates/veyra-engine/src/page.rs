@@ -1784,7 +1784,15 @@ impl Page {
                         }
                     }
                 };
-                let ok = self.fonts.add_web_font(&face.family, weight, face.italic, &body);
+                let (weight_min, weight_max) = face.weight_range.unwrap_or((weight, weight));
+                let desc = veyra_paint::fonts::FaceDescriptor {
+                    weight_min,
+                    weight_max,
+                    italic: face.italic,
+                    ranges: face.unicode_range.clone(),
+                    size_adjust: face.size_adjust.unwrap_or(1.0),
+                };
+                let ok = self.fonts.add_web_face(&face.family, desc, &body);
                 if debug {
                     eprintln!("FONT {} {} bytes={} ok={ok}", face.family, key, body.len());
                 }
