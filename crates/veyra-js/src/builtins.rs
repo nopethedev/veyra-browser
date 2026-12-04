@@ -2047,31 +2047,14 @@ pub fn install(it: &mut Interp) {
     });
     method!(regexp_proto, "test", 1, |it, this, args| {
         let (src, flags) = it.regexp_parts(&this).ok_or_else(|| JsError::type_error("not a regexp"))?;
-        let re = it.regex_for(&src, &flags)?;
         let s = it.to_string(&arg(&args, 0))?;
-        let global = flags.contains('g');
-        let start = if global { it.get_member(this.clone(), "lastIndex")?.to_index() } else { 0 };
-        let found = re.find_from(&s, start.min(s.len())).next();
-        if global {
-            let next = found.as_ref().map(|m| if m.end() == m.start() { m.end() + 1 } else { m.end() }).unwrap_or(0);
-            it.set_member(this.clone(), "lastIndex", Value::Number(next as f64))?;
-        }
+        let found = regexp_match_at(it, &this, &src, &flags, &s)?;
         Ok(Value::Bool(found.is_some()))
     });
     method!(regexp_proto, "exec", 1, |it, this, args| {
         let (src, flags) = it.regexp_parts(&this).ok_or_else(|| JsError::type_error("not a regexp"))?;
-        let re = it.regex_for(&src, &flags)?;
         let s = it.to_string(&arg(&args, 0))?;
-        let global = flags.contains('g');
-        let start = if global { it.get_member(this.clone(), "lastIndex")?.to_index() } else { 0 };
-        let caps = re.find_from(&s, start.min(s.len())).next();
-        if global {
-            let next = caps
-                .as_ref()
-                .map(|m| if m.end() == m.start() { m.end() + 1 } else { m.end() })
-                .unwrap_or(0);
-            it.set_member(this.clone(), "lastIndex", Value::Number(next as f64))?;
-        }
+        let caps = regexp_match_at(it, &this, &src, &flags, &s)?;
         match caps {
             Some(m) => {
                 let arr = it.array_from(match_values(&s, &m));
@@ -4362,7 +4345,48 @@ fn pad_string(s: &str, target: usize, pad: &str, start: bool) -> String {
     }
 }
 
-fn char_to_byte(s: &str, char_idx: usize) -> usize {
+    /// One `lastIndex`-respecting match, shared by `RegExp.prototype.test` and
+    /// `exec`. With `g` the search starts at `lastIndex` and runs forward; with
+    /// `y` (sticky) the match must *start* exactly there, which is what
+    /// tokenizers built on sticky regular expressions depend on.
+    ///
+    /// Both flags write `lastIndex` after the attempt: the end of the match, one
+    /// past an empty match (in code points, as the spec counts), or 0 on
+    /// failure.
+    fn regexp_match_at(
+        it: &mut Interp,
+        this: &Value,
+        src: &str,
+        flags: &str,
+        s: &str,
+    ) -> Result<Option<regress::Match>, JsError> {
+        let re = it.regex_for(src, flags)?;
+        let sticky = flags.contains('y');
+        let has_last = sticky || flags.contains('g');
+        let last = if has_last {
+            it.get_member(this.clone(), "lastIndex")?.to_index()
+        } else {
+            0
+        };
+        let start = char_to_byte(s, last).min(s.len());
+        let mut found = re.find_from(s, start).next();
+        if sticky && found.as_ref().map(|m| m.start() != start).unwrap_or(false) {
+            found = None;
+        }
+        if has_last {
+            let next = match &found {
+                Some(m) => {
+                    let end = byte_to_char(s, m.end());
+                    if m.end() == m.start() { end + 1 } else { end }
+                }
+                None => 0,
+            };
+            it.set_member(this.clone(), "lastIndex", Value::Number(next as f64))?;
+        }
+        Ok(found)
+    }
+
+    fn char_to_byte(s: &str, char_idx: usize) -> usize {
     s.char_indices().nth(char_idx).map(|(i, _)| i).unwrap_or(s.len())
 }
 

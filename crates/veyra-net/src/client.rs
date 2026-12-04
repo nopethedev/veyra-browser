@@ -716,6 +716,7 @@ impl Client {
         headers: &[(String, String)],
         body: Option<&[u8]>,
     ) -> Result<(u16, String, Vec<(String, String)>, Vec<u8>, bool)> {
+        let started = Instant::now();
         let key = format!("{}://{}:{}", url.scheme, url.host, url.host_port());
         let mut conn = self.take_conn(&key, url)?;
         let reused = conn.reused;
@@ -765,6 +766,14 @@ impl Client {
             }
         }
 
+        let debug = std::env::var_os("VEYRA_DEBUG_HTTP").is_some();
+        if debug {
+            eprintln!(
+                "HTTP {status} {method} {url} headers={}ms {:?}",
+                started.elapsed().as_millis(),
+                resp_headers
+            );
+        }
         let mut raw: Vec<u8> = Vec::new();
         if method != "HEAD" && status != 204 && status != 304 {
             if let Some(te) = header_get(&resp_headers, "transfer-encoding") {
@@ -778,6 +787,13 @@ impl Client {
             }
         }
 
+        if debug {
+            eprintln!(
+                "HTTP {status} {url} body={}B total={}ms",
+                raw.len(),
+                started.elapsed().as_millis()
+            );
+        }
         let decoded = decode_content(&raw, header_get(&resp_headers, "content-encoding"))?;
 
         let connection = header_get(&resp_headers, "connection");

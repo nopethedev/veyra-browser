@@ -201,3 +201,36 @@ Ordered by how much they cost on real pages.
    the checkout, smoke-tests each freshly built binary (`veyra version`), checks
    that `Cargo.lock` was committed, and updates an existing tag release instead
    of failing with `already_exists`.
+
+## Script execution and grid placement
+
+Two defects made a large, ordinary page unusable; both are pinned by tests now.
+
+- **`RegExp` ignored the sticky (`y`) flag.** `lastIndex` was consulted only for
+  `g`, every `exec()` scanned forward from index 0, and a sticky match never
+  advanced `lastIndex`. `@fluent/syntax`'s tokenizer — which MDN runs on its
+  first message lookup — is a `while` loop over a sticky regex, so it re-read
+  the same token forever: the page never reached `load` (still running after
+  120 s, ~200k interpreter steps per second at one source offset). Sticky
+  matching now anchors at `lastIndex`, advances it (one code point past an empty
+  match, as the spec counts) and resets it to 0 on failure. MDN Web Docs now
+  loads in 1.9 s.
+- **Named-line grid placement.** `grid-template-*` names were parsed, but a
+  named *row* (`grid-row: main`) was ignored, an end `span n`
+  (`grid-column: 2 / span 3`) was dropped, a fixed row track grew to fit its
+  items, and items were placed in document order instead of the spec's phases
+  (definite row+column, row-locked, column-locked, auto). MDN's homepage put a
+  full-bleed banner in the 16px gutter and stacked its footer, leaving the page
+  324px shorter than Chromium. A single name now spans the matching
+  `-start`/`-end` area like Chromium, a name that matches no line resolves to
+  the last line, fixed tracks keep their size and let items overflow, column-
+  locked items share one forward-only placement cursor, and a flexible row in
+  an indefinite-height grid is sized from its content. On a fixture of those
+  five rules every element now matches Chromium to 0.1px.
+
+`scripts/compare_tree.mjs <url>` is the harness behind this: it walks the DOM in
+Playwright Chromium and in Veyra, samples every element's client rect, and
+prints the largest deltas with element paths (SVG children reported apart,
+because they are rasterised with their root here). Run it with
+`LD_LIBRARY_PATH=artifacts/sysroot/usr/lib/x86_64-linux-gnu
+FONTCONFIG_FILE=artifacts/fonts.conf`.

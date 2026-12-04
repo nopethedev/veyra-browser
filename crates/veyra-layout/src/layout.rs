@@ -3780,75 +3780,186 @@ impl<'a> Engine<'a> {
         let mut cells: Vec<Cell> = Vec::new();
         let mut occupied: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
         let mut auto_items: Vec<(NodeId, usize)> = Vec::new();
+        // Resolve every item's placement before placing any: the spec puts all
+        // items with a definite row before items that only name a column, so
+        // document order alone is wrong (MDN's homepage starts with a
+        // column-only banner above a row-locked header).
+        struct Staged {
+            item: NodeId,
+            row: Option<usize>,
+            col: Option<usize>,
+            span: usize,
+            row_span: usize,
+        }
+        let explicit_rows = style.grid_rows.len().max(1);
+        let mut staged: Vec<Staged> = Vec::new();
         for item in &items {
             let cs = self.style_of(*item);
-            let mut placed: Option<(usize, usize, usize, usize)> = None;
             if let Some(name) = &cs.grid_area {
                 if let Some((r0, c0, r1, c1)) = area_bounds(&style.grid_areas, name) {
-                    placed = Some((r0, c0, r1 - r0 + 1, c1 - c0 + 1));
-                }
-            }
-            if placed.is_none() {
-                let row_line = match &cs.grid_row_start {
-                    GridPlacement::Line(l) => Some(((*l).max(1) as usize - 1).min(4096)),
-                    _ => None,
-                };
-                let col_line = column_line(
-                    &cs.grid_column_start,
-                    &style.grid_column_lines,
-                    ncols,
-                    LineKind::Start,
-                );
-                if row_line.is_some() || col_line.is_some() {
-                    // An item with an explicit column but an automatic row goes
-                    // into the first free row of that column; forcing row 0
-                    // stacked every such item on top of the previous one.
-                    let row = match row_line {
-                        Some(r) => r,
-                        None => {
-                            let col = col_line.unwrap_or(0);
-                            let mut r = 0usize;
-                            while occupied.contains(&(r, col)) {
-                                r += 1;
-                            }
-                            r
+                    let span = c1 - c0 + 1;
+                    let row_span = r1 - r0 + 1;
+                    for rr in r0..(r0 + row_span) {
+                        for cc in c0..(c0 + span) {
+                            occupied.insert((rr, cc));
                         }
-                    };
-                    placed = Some((row, col_line.unwrap_or(0), 1, 1));
+                    }
+                    cells.push(Cell { item: *item, row: r0, col: c0, span, row_span });
+                    continue;
                 }
             }
-            if let Some((r, c, row_span, mut span)) = placed {
-                // An explicit end line can widen the column span. Negative
-                // lines count from the end (`-1` is the final grid line), so
-                // `grid-column: 1 / -1` spans every column. Named ends resolve
-                // through the declared line names, e.g. MDN's
-                // `grid-column-end: extended-full-end`.
-                if let Some(e) = column_line(
-                    &cs.grid_column_end,
-                    &style.grid_column_lines,
-                    ncols + 1,
-                    LineKind::End,
-                ) {
-                    if e > c {
-                        span = span.max(e - c);
+            let start_row = row_line(
+                &cs.grid_row_start,
+                &style.grid_row_lines,
+                explicit_rows,
+                LineKind::Start,
+            );
+            let start_col = column_line(
+                &cs.grid_column_start,
+                &style.grid_column_lines,
+                ncols,
+                LineKind::Start,
+            );
+            // The column span comes from the start (`span 2`) and from the end
+            // (`2 / span 3`, `1 / -1`, or a named end line such as MDN's
+            // `extended-full-end`).
+            let mut span = match &cs.grid_column_start {
+                GridPlacement::Span(n) => (*n as usize).max(1),
+                _ => 1,
+            };
+            if let GridPlacement::Span(n) = &cs.grid_column_end {
+                span = span.max(*n as usize);
+            }
+            let col0 = start_col.unwrap_or(0);
+            if let Some(e) = column_line(
+                &cs.grid_column_end,
+                &style.grid_column_lines,
+                ncols + 1,
+                LineKind::End,
+            ) {
+                if e > col0 {
+                    span = span.max(e - col0);
+                }
+            }
+            // `grid-column: content` names the whole area: the shorthand's
+            // automatic end line is the matching `-end` line, which is how MDN's
+            // `grid-column: extended-full` spans the full grid.
+            if matches!(cs.grid_column_end, GridPlacement::Auto) {
+                if let GridPlacement::Named(name, occurrence) = &cs.grid_column_start {
+                    if let Some(e) = named_line_index(
+                        &style.grid_column_lines,
+                        name,
+                        *occurrence,
+                        LineKind::End,
+                    ) {
+                        if e > col0 {
+                            span = span.max(e - col0);
+                        }
                     }
                 }
-                let span = span.min(ncols.saturating_sub(c)).max(1);
-                for rr in r..(r + row_span.max(1)) {
-                    for cc in c..(c + span) {
+            }
+            let span = span.min(ncols.saturating_sub(col0)).max(1);
+            let mut row_span = 1usize;
+            if let GridPlacement::Span(n) = &cs.grid_row_end {
+                row_span = row_span.max(*n as usize);
+            }
+            if matches!(cs.grid_row_end, GridPlacement::Auto) {
+                if let (Some(r), GridPlacement::Named(name, occurrence)) =
+                    (start_row, &cs.grid_row_start)
+                {
+                    if let Some(e) = named_line_index(
+                        &style.grid_row_lines,
+                        name,
+                        *occurrence,
+                        LineKind::End,
+                    ) {
+                        if e > r {
+                            row_span = row_span.max(e - r);
+                        }
+                    }
+                }
+            }
+            if let Some(r) = start_row {
+                if let Some(e) = row_line(
+                    &cs.grid_row_end,
+                    &style.grid_row_lines,
+                    explicit_rows + 1,
+                    LineKind::End,
+                ) {
+                    if e > r {
+                        row_span = row_span.max(e - r);
+                    }
+                }
+            }
+            staged.push(Staged { item: *item, row: start_row, col: start_col, span, row_span });
+        }
+        // Definite row and column, then row-locked items, then column-locked
+        // ones. A row-locked item takes the first free run of columns in its
+        // row; column-locked items share one auto-placement cursor that only
+        // moves forwards, so a later item never slips into a row an earlier
+        // one skipped past.
+        let mut cursor_row = 0usize;
+        let mut cursor_col = 0usize;
+        for phase in 0..3 {
+            for s in &staged {
+                let has_row = s.row.is_some();
+                let has_col = s.col.is_some();
+                let wanted = match phase {
+                    0 => has_row && has_col,
+                    1 => has_row && !has_col,
+                    _ => !has_row && has_col,
+                };
+                if !wanted {
+                    continue;
+                }
+                let row = match s.row {
+                    Some(r) => r,
+                    None => {
+                        let c0 = s.col.unwrap_or(0);
+                        if c0 < cursor_col {
+                            cursor_row += 1;
+                        }
+                        cursor_col = c0;
+                        let mut r = cursor_row;
+                        while (c0..c0 + s.span).any(|c| occupied.contains(&(r, c))) {
+                            r += 1;
+                        }
+                        cursor_row = r;
+                        r
+                    }
+                };
+                let col = match s.col {
+                    Some(c) => c,
+                    None => {
+                        let mut c = 0usize;
+                        while c + s.span <= ncols
+                            && (c..c + s.span).any(|cc| occupied.contains(&(row, cc)))
+                        {
+                            c += 1;
+                        }
+                        c
+                    }
+                };
+                // A full row leaves no room; keep the item inside the grid
+                // rather than indexing past the last track.
+                let col = col.min(ncols.saturating_sub(s.span));
+                for rr in row..(row + s.row_span) {
+                    for cc in col..(col + s.span) {
                         occupied.insert((rr, cc));
                     }
                 }
-                cells.push(Cell { item: *item, row: r, col: c, span, row_span });
-            } else {
-                let mut span = 1usize;
-                if let GridPlacement::Span(n) = cs.grid_column_start {
-                    span = n as usize;
-                }
-                if let GridPlacement::Span(n) = cs.grid_column_end {
-                    span = (n as usize).max(span);
-                }
-                auto_items.push((*item, span.min(ncols).max(1)));
+                cells.push(Cell {
+                    item: s.item,
+                    row,
+                    col,
+                    span: s.span,
+                    row_span: s.row_span,
+                });
+            }
+        }
+        for s in &staged {
+            if s.row.is_none() && s.col.is_none() {
+                auto_items.push((s.item, s.span));
             }
         }
         // Auto-placement starts at the first cell that is not taken by an
@@ -4220,7 +4331,22 @@ impl<'a> Engine<'a> {
             }
         }
         for (i, cell) in cells.iter().enumerate() {
-            if cell.row_span <= 1 {
+            if cell.row_span != 1 {
+                continue;
+            }
+            // A fixed track keeps its size and lets its items overflow it;
+            // only an `auto`-sized row is grown to fit the tallest item.
+            let grows = match row_track(cell.row) {
+                GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent => true,
+                GridTrack::MinMax(_, m) => !m.is_finite(),
+                // A flexible row in a grid whose own height is indefinite is
+                // sized from its content (the container grows to fit it); with
+                // a definite height the tracks split that height instead and
+                // their items may overflow.
+                GridTrack::Fr(_) => definite_height.is_none(),
+                _ => false,
+            };
+            if grows {
                 row_heights[cell.row] = row_heights[cell.row].max(natural_h[i]);
             }
         }
@@ -4719,6 +4845,34 @@ enum LineKind {
     End,
 }
 
+/// Resolve a row placement to a 0-based grid line index. Unlike columns, a row
+/// line past the explicit template is legal: it creates implicit rows, so only
+/// negative lines (which count back from the explicit end) are clamped.
+fn row_line(
+    placement: &GridPlacement,
+    names: &[Vec<String>],
+    explicit_rows: usize,
+    kind: LineKind,
+) -> Option<usize> {
+    match placement {
+        GridPlacement::Line(l) => {
+            let idx = if *l < 0 {
+                explicit_rows.saturating_sub(((-*l) as usize).saturating_sub(1))
+            } else {
+                (*l).max(1) as usize - 1
+            };
+            Some(idx)
+        }
+        // A name that matches no line resolves to the last explicit line, the
+        // way Chromium places `grid-column: some-unknown-name` in the final
+        // track instead of dropping the placement.
+        GridPlacement::Named(name, occurrence) => {
+            Some(named_line_index(names, name, *occurrence, kind).unwrap_or(explicit_rows))
+        }
+        GridPlacement::Auto | GridPlacement::Span(_) => None,
+    }
+}
+
 /// Resolve a column placement to a 0-based grid line index. `limit` is the
 /// number of usable lines (tracks for a start line, tracks + 1 for an end).
 fn column_line(
@@ -4740,9 +4894,11 @@ fn column_line(
             };
             Some(idx.min(limit - 1))
         }
-        GridPlacement::Named(name, occurrence) => {
-            named_line_index(names, name, *occurrence, kind).map(|idx| idx.min(limit - 1))
-        }
+        GridPlacement::Named(name, occurrence) => Some(
+            named_line_index(names, name, *occurrence, kind)
+                .unwrap_or(limit - 1)
+                .min(limit - 1),
+        ),
         GridPlacement::Auto | GridPlacement::Span(_) => None,
     }
 }
@@ -5285,6 +5441,35 @@ mod tests {
         assert!((main.w - 350.0).abs() < 1.0, "main {}", main.w);
         assert!((aside.w - 150.0).abs() < 1.0, "aside {}", aside.w);
         assert!((aside.right() - g.right()).abs() < 1.0);
+    }
+
+    #[test]
+    fn grid_named_lines_rows_and_span_placement() {
+        // The shape MDN's homepage uses: named gutters and a content column,
+        // named rows, a full-bleed item, and a numeric span.
+        let (doc, tree) = build(
+            "<div id=g><div id=a>a</div><div id=b>b</div><div id=c>c</div><div id=d>d</div><div id=e>e</div></div>",
+            "body{margin:0}\n             #g{display:grid;width:1265px;\n               grid-template-columns:[extended-full-start] 16px [full-start] 1fr [content-start] minmax(0,768px) [content-end] 1fr [full-end] 16px [extended-full-end];\n               grid-template-rows:[top] 10px [main] 40px [bottom]}\n             #g>div{height:20px}\n             #a{grid-column:content}\n             #b{grid-column:extended-full-start / extended-full-end}\n             #d{grid-row:main}\n             #e{grid-column:2 / span 3}",
+            1280.0,
+        );
+        let boxed = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()];
+        let a = boxed("a");
+        assert!((a.x - 248.5).abs() < 0.6, "content column x {}", a.x);
+        assert!((a.w - 768.0).abs() < 0.6, "content column w {}", a.w);
+        let b = boxed("b");
+        assert!(
+            b.x.abs() < 0.6 && (b.w - 1265.0).abs() < 0.6,
+            "full-bleed item at {:?}",
+            (b.x, b.w)
+        );
+        let d = boxed("d");
+        assert!((d.y - 10.0).abs() < 0.6, "named row y {}", d.y);
+        let e = boxed("e");
+        assert!((e.w - 1233.0).abs() < 0.6, "span 3 width {}", e.w);
+        // Four rows: the 10px template row, the 40px one holding `d`, then the
+        // two implicit 20px rows the full-bleed and spanning items opened.
+        let g = boxed("g");
+        assert!((g.h - 90.0).abs() < 0.6, "grid height {}", g.h);
     }
 
     #[test]
