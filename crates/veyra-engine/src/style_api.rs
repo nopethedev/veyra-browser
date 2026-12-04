@@ -28,7 +28,7 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
             if !classes.contains(&class) {
                 classes.push(class);
                 s.doc.set_attr(n, "class", &classes.join(" "));
-                s.mark_dirty();
+                s.mark_sibling_scope_dirty(n);
             }
         }
         Ok(Value::Undefined)
@@ -41,7 +41,7 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
             let mut classes = s.doc.classes(n);
             classes.retain(|c| c != &class);
             s.doc.set_attr(n, "class", &classes.join(" "));
-            s.mark_dirty();
+            s.mark_sibling_scope_dirty(n);
         }
         Ok(Value::Undefined)
     });
@@ -59,7 +59,7 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
             classes.retain(|c| c != &class);
         }
         s.doc.set_attr(n, "class", &classes.join(" "));
-        s.mark_dirty();
+        s.mark_sibling_scope_dirty(n);
         Ok(Value::Bool(want))
     });
     let st = state.clone();
@@ -81,7 +81,7 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
         };
         if changed {
             s.doc.set_attr(n, "class", &classes.join(" "));
-            s.mark_dirty();
+            s.mark_sibling_scope_dirty(n);
         }
         Ok(Value::Bool(changed))
     });
@@ -170,7 +170,7 @@ pub fn make_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) 
             let text = it.to_string(&v)?;
             let mut s = st.borrow_mut();
             s.doc.set_attr(n, "style", &text);
-            s.mark_dirty();
+            s.mark_node_dirty(n);
             Ok(())
         },
     );
@@ -213,7 +213,7 @@ fn set_inline_style(state: &Rc<RefCell<DomState>>, node: NodeId, prop: &str, val
     }
     let text = decls.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("; ");
     s.doc.set_attr(node, "style", &text);
-    s.mark_dirty();
+    s.mark_node_dirty(node);
 }
 
 fn get_inline_style(state: &DomState, node: NodeId, prop: &str) -> Option<String> {
@@ -290,6 +290,9 @@ pub fn make_computed_style(
         if name == "content" {
             return Ok(Value::string(content_value(&style, pseudo)));
         }
+        if name == "transform" {
+            return Ok(Value::string(transform_value(&style, s.boxes.get(&n).copied())));
+        }
         Ok(Value::string(computed_value(&style, &name)))
     });
     for prop in [
@@ -352,6 +355,9 @@ pub fn make_computed_style(
             if kebab == "content" {
                 return Ok(Value::string(content_value(&style, pseudo)));
             }
+            if kebab == "transform" {
+                return Ok(Value::string(transform_value(&style, s.boxes.get(&n).copied())));
+            }
             Ok(Value::string(computed_value(&style, &kebab)))
         });
     }
@@ -366,6 +372,22 @@ fn content_value(style: &ComputedStyle, pseudo: Option<PseudoElement>) -> String
         (Some(v), _) => veyra_css::style::content_css(v),
         (None, None) | (None, Some(PseudoElement::Marker)) => "normal".into(),
         (None, Some(_)) => "none".into(),
+    }
+}
+
+/// `transform` as Chromium serialises it: the matrix with percentages
+/// resolved against the element's border box.
+fn transform_value(style: &ComputedStyle, rect: Option<veyra_common::Rect>) -> String {
+    let (w, h) = rect.map(|r| (r.w, r.h)).unwrap_or((0.0, 0.0));
+    match style.transform.map(|t| t.resolve(w, h)) {
+        Some(t) => {
+            let n = |v: f32| {
+                let r = (v * 1e6).round() / 1e6;
+                if r == r.trunc() { format!("{}", r as i64) } else { format!("{r}") }
+            };
+            format!("matrix({}, {}, {}, {}, {}, {})", n(t.a), n(t.b), n(t.c), n(t.d), n(t.e), n(t.f))
+        }
+        None => "none".into(),
     }
 }
 

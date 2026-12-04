@@ -279,6 +279,37 @@ impl Browser {
         false
     }
 
+    /// Drops whatever the engine was doing when it panicked and shows an
+    /// error page in the tab instead. The page that panicked may be half
+    /// mutated, so it is never touched again; other tabs stay as they were.
+    pub fn recover_from_panic(&mut self, reason: &str) {
+        let building = self.building.take().map(|p| p.url.to_string());
+        let pending = self.pending.take().map(|p| p.url.to_string());
+        let (tab, _, _) = self.build_nav.take().unwrap_or((self.active, None, NavKind::Navigate));
+        let tab = tab.min(self.tabs.len().saturating_sub(1));
+        let url = building
+            .or(pending)
+            .or_else(|| self.tabs.get(tab).map(|t| t.page.url.to_string()))
+            .unwrap_or_default();
+        let enc = |s: &str| {
+            s.bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{b:02X}")
+                    }
+                })
+                .collect::<String>()
+        };
+        let crash = format!("veyra://crashed?url={}&reason={}", enc(&url), enc(reason));
+        let page = Page::load_with_client(self.client.clone(), &crash, self.options());
+        if let Some(t) = self.tabs.get_mut(tab) {
+            t.pending_url = None;
+            t.page = page;
+        }
+    }
+
     /// True while a navigation is waiting on the network or still building.
     pub fn is_loading(&self) -> bool {
         self.pending.is_some() || self.building.is_some()

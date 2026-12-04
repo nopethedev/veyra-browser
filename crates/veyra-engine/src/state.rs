@@ -70,6 +70,10 @@ pub struct DomState {
     /// `getComputedStyle` restyle just what changed instead of the document.
     pub dirty_nodes: std::collections::HashSet<NodeId>,
     pub full_restyle: bool,
+    /// A `<style>` inside a shadow tree changed (see `update_scoped_sheets`).
+    pub sheets_dirty: bool,
+    /// A document `<style>` or stylesheet changed (see `update_document_sheets`).
+    pub doc_sheets_dirty: bool,
     pub boxes: HashMap<NodeId, Rect>,
     /// Bounding boxes of the elements inside each `<svg>`, in document order,
     /// measured from its markup whenever layout changes.
@@ -182,6 +186,8 @@ impl DomState {
             style_sources_cache: None,
             dirty_nodes: std::collections::HashSet::new(),
             full_restyle: true,
+            sheets_dirty: false,
+            doc_sheets_dirty: false,
             boxes: HashMap::new(),
             svg_boxes: HashMap::new(),
             metrics: HashMap::new(),
@@ -260,7 +266,47 @@ impl DomState {
         before - (self.listeners.len() + self.observers.len())
     }
 
+    /// One element's own styles changed (an inline `style`, a form value):
+    /// restyle its subtree instead of the whole document. A script that
+    /// alternates `el.style.x = …` with `getComputedStyle` reads restyled
+    /// every element of the page per read, which kept microsoft.com loading
+    /// for minutes.
+    pub fn mark_node_dirty(&mut self, node: NodeId) {
+        self.dirty = true;
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
+        if self.dirty_nodes.len() < 256 {
+            self.dirty_nodes.insert(node);
+        } else {
+            self.full_restyle = true;
+        }
+    }
+
+    /// Like `mark_node_dirty`, for a change selectors can see from siblings
+    /// too (`.open + .panel`, `:checked ~ label`): restyles from the parent.
+    pub fn mark_sibling_scope_dirty(&mut self, node: NodeId) {
+        let scope = self.doc.parent(node).unwrap_or(node);
+        self.mark_node_dirty(scope);
+    }
+
+    /// A stylesheet was added to the document (a `<link>` finished loading).
+    pub fn mark_sheets_dirty(&mut self) {
+        self.dirty = true;
+        self.doc_sheets_dirty = true;
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
+    }
+
     pub fn mark_dirty(&mut self) {
+        if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() {
+            let bt = std::backtrace::Backtrace::force_capture().to_string();
+            let site = bt
+                .lines()
+                .filter(|l| l.contains("crates/veyra-engine/src") && !l.contains("state.rs"))
+                .next()
+                .unwrap_or("?")
+                .trim()
+                .to_string();
+            eprintln!("[dirty] mark_dirty (full restyle) from {site}");
+        }
         self.dirty = true;
         self.full_restyle = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
@@ -312,13 +358,39 @@ impl DomState {
         if self.styles_seq == self.mutation_seq {
             return;
         }
-        if self.full_restyle || self.dirty_nodes.len() > 64 {
+        if self.doc_sheets_dirty && !self.full_restyle && !self.update_document_sheets() {
+            self.full_restyle = true;
+        }
+        self.doc_sheets_dirty = false;
+        if self.sheets_dirty && !self.full_restyle && !self.update_scoped_sheets() {
+            self.full_restyle = true;
+        }
+        self.sheets_dirty = false;
+        if self.full_restyle || self.dirty_nodes.len() > 256 {
+            if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() {
+                eprintln!("[restyle] full (flag={} nodes={})", self.full_restyle, self.dirty_nodes.len());
+            }
             self.refresh_styles();
             self.dirty_nodes.clear();
             self.full_restyle = false;
             return;
         }
-        let nodes: Vec<NodeId> = self.dirty_nodes.drain().collect();
+        // A node whose ancestor is also queued is restyled with it.
+        let queued: HashSet<NodeId> = self.dirty_nodes.drain().collect();
+        let nodes: Vec<NodeId> = queued
+            .iter()
+            .copied()
+            .filter(|n| {
+                let mut cur = self.doc.parent(*n);
+                while let Some(p) = cur {
+                    if queued.contains(&p) {
+                        return false;
+                    }
+                    cur = self.doc.parent(p);
+                }
+                true
+            })
+            .collect();
         let seq = self.mutation_seq;
         for node in nodes {
             let DomState { styles, doc, .. } = self;
@@ -327,11 +399,112 @@ impl DomState {
         self.styles_seq = seq;
     }
 
+    /// A document stylesheet changed. When it is an append or a single
+    /// sheet's edit, parse only that sheet and queue the elements its new or
+    /// removed rules can match; returns false when the full cascade is
+    /// needed. CSS-in-JS libraries add a `<style>` (or a rule) per component
+    /// as the page renders, and every one of them used to restyle the whole
+    /// document.
+    fn update_document_sheets(&mut self) -> bool {
+        let (sources, _) = self.style_sources();
+        let Some((old_sources, old_shadow)) = self.style_sources_cache.clone() else {
+            return false;
+        };
+        if old_sources == sources {
+            return true;
+        }
+        let base = self.base.clone();
+        let Some(keys) = self.styles.update_document_sheets(&old_sources, &sources, &base) else {
+            return false;
+        };
+        // The engine's sheets now match `sources`; record that before any
+        // fallback so a full restyle does not re-parse them again.
+        self.style_sources_cache = Some((sources, old_shadow));
+        let keys: Vec<veyra_css::InvalidationKey> = {
+            let mut set: Vec<veyra_css::InvalidationKey> = Vec::new();
+            for k in keys {
+                if !set.contains(&k) {
+                    set.push(k);
+                }
+            }
+            set
+        };
+        if keys.is_empty() {
+            return true;
+        }
+        let mut hits = 0usize;
+        for n in self.doc.elements_in_document_order() {
+            if keys.iter().any(|k| k.matches(&self.doc, n)) {
+                hits += 1;
+                if hits > 256 {
+                    return false;
+                }
+                // Siblings too: the new rule may be the target of `+`/`~`.
+                let scope = self.doc.parent(n).unwrap_or(n);
+                self.dirty_nodes.insert(scope);
+            }
+        }
+        true
+    }
+
+    /// A `<style>` inside a shadow tree changed. When the document's own
+    /// sheets are as they were, re-parse only the shadow scopes whose sheets
+    /// differ and queue their hosts for a subtree restyle. Web-component pages
+    /// (lit, Stencil) render hundreds of shadow `<style>`s; treating each as a
+    /// document stylesheet change restyled the whole page every time.
+    /// Returns false when a full restyle is needed instead.
+    fn update_scoped_sheets(&mut self) -> bool {
+        let (sources, shadow_sources) = self.style_sources();
+        let Some((old_sources, old_shadow)) = self.style_sources_cache.as_ref() else {
+            return false;
+        };
+        if old_sources != &sources {
+            return false;
+        }
+        let group = |list: &[(String, NodeId)]| {
+            let mut map: HashMap<NodeId, Vec<String>> = HashMap::new();
+            for (css, root) in list {
+                map.entry(*root).or_default().push(css.clone());
+            }
+            map
+        };
+        let old_map = group(old_shadow);
+        let new_map = group(&shadow_sources);
+        let mut changed: Vec<NodeId> = old_map
+            .keys()
+            .chain(new_map.keys())
+            .copied()
+            .filter(|r| old_map.get(r) != new_map.get(r))
+            .collect();
+        changed.sort_by_key(|n| n.0);
+        changed.dedup();
+        let base = self.base.clone();
+        for root in &changed {
+            let sheets = new_map.get(root).cloned().unwrap_or_default();
+            self.styles.replace_scoped_sheets(*root, &sheets, &base);
+            if let Some((host, _)) = self.doc.shadow_roots.iter().find(|(_, r)| *r == root) {
+                self.dirty_nodes.insert(*host);
+            }
+        }
+        self.style_sources_cache = Some((sources, shadow_sources));
+        true
+    }
+
     /// Rebuilds the computed style cache from the current DOM. Safe to call
     /// mid-turn: callers that query computed style use it to invalidate.
     /// Author sheets are re-parsed only when the style sources changed, so
     /// pages that dynamically insert or edit `<style>` still see the new rules
     /// without paying for a re-parse on every restyle.
+    /// Full style pass from the current sources (re-parsing only sheets that
+    /// changed), clearing every pending incremental restyle.
+    pub fn restyle_all(&mut self) {
+        self.refresh_styles();
+        self.dirty_nodes.clear();
+        self.full_restyle = false;
+        self.sheets_dirty = false;
+        self.doc_sheets_dirty = false;
+    }
+
     pub fn refresh_styles(&mut self) {
         let seq = self.mutation_seq;
         let (sources, shadow_sources) = self.style_sources();
@@ -358,6 +531,16 @@ impl DomState {
     }
 
     pub fn note_mutation(&mut self, m: Mutation) {
+        if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() {
+            eprintln!(
+                "[dirty] {} <{}> attr={:?} +{} -{}",
+                m.kind,
+                self.doc.tag_name(m.target),
+                m.attribute,
+                m.added.len(),
+                m.removed.len()
+            );
+        }
         self.dirty = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
         // A change to a `<style>` element (or to a node that added/removed
@@ -379,8 +562,12 @@ impl DomState {
                 .chain(m.removed.iter())
                 .any(|n| self.doc.tag_name(*n) == "style");
         }
-        if affects_sheets {
-            self.full_restyle = true;
+        if affects_sheets && self.doc.is_in_shadow(m.target) {
+            // Only that shadow tree's cascade changed (see
+            // `update_scoped_sheets`); the target's host restyles with it.
+            self.sheets_dirty = true;
+        } else if affects_sheets {
+            self.doc_sheets_dirty = true;
         } else if self.dirty_nodes.len() < 256 {
             self.dirty_nodes.insert(m.target);
             for n in m.added.iter().chain(m.removed.iter()) {

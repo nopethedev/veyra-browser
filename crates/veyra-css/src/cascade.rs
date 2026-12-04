@@ -12,7 +12,7 @@ use veyra_common::Size;
 
 use crate::parser::{
     media_matches, parse_declarations, parse_stylesheet, ContainerQuery, Declaration, MediaCondition,
-    Origin, Stylesheet,
+    Origin, StyleRule, Stylesheet,
 };
 use crate::style::{ComputedStyle, ContainerType, StyleCtx};
 use crate::values::BoxSizing;
@@ -57,6 +57,73 @@ pub struct StyleStats {
     pub ms: u64,
     pub sheets: usize,
     pub css_bytes: usize,
+}
+
+/// What a rule's subject selector requires of an element, for restyling
+/// only the elements a stylesheet change can reach.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum InvalidationKey {
+    Id(String),
+    Class(String),
+    Tag(String),
+}
+
+impl InvalidationKey {
+    pub fn matches(&self, doc: &Document, node: NodeId) -> bool {
+        match self {
+            InvalidationKey::Id(v) => doc.attr(node, "id") == Some(v.as_str()),
+            InvalidationKey::Class(v) => doc
+                .attr(node, "class")
+                .map(|c| c.split_ascii_whitespace().any(|x| x == v))
+                .unwrap_or(false),
+            InvalidationKey::Tag(v) => doc.tag_name(node).eq_ignore_ascii_case(v),
+        }
+    }
+}
+
+/// Text identity of a rule: selector, declarations and conditions.
+fn rule_signature(rule: &StyleRule) -> String {
+    let mut sig = rule.selector_text.clone();
+    for d in &rule.declarations {
+        sig.push('|');
+        sig.push_str(&d.name);
+        sig.push(':');
+        sig.push_str(&d.value);
+        if d.important {
+            sig.push('!');
+        }
+    }
+    sig.push_str(&format!("|{:?}|{:?}|{:?}", rule.media, rule.layer, rule.container));
+    sig
+}
+
+/// Subject keys of one rule; `None` when some selector has none.
+fn rule_keys(rule: &StyleRule) -> Option<Vec<InvalidationKey>> {
+    let mut out = Vec::new();
+    for sel in &rule.selectors {
+        let compound = sel.compounds.last()?;
+        let mut key = None;
+        for simple in &compound.simples {
+            match simple {
+                SimpleSelector::Id(v) => key = Some(InvalidationKey::Id(v.clone())),
+                SimpleSelector::Class(v) if !matches!(key, Some(InvalidationKey::Id(_))) => {
+                    key = Some(InvalidationKey::Class(v.clone()))
+                }
+                SimpleSelector::Type(v) if key.is_none() => key = Some(InvalidationKey::Tag(v.clone())),
+                _ => {}
+            }
+        }
+        out.push(key?);
+    }
+    Some(out)
+}
+
+fn sheet_keys(sheet: &Stylesheet) -> Option<Vec<InvalidationKey>> {
+    let mut out = Vec::new();
+    for rule in &sheet.rules {
+        out.extend(rule_keys(rule)?);
+    }
+    Some(out)
 }
 
 #[derive(Default)]
@@ -201,6 +268,98 @@ impl StyleEngine {
         self.collect_stats()
     }
 
+    /// Applies a change to the document's own sheets without re-parsing the
+    /// rest, when it is one a page makes at runtime: sheets appended (a
+    /// component library injecting its `<style>`), or the text of one sheet
+    /// changed (CSS-in-JS appending rules to its tag). Returns the selector
+    /// keys of every rule added or removed, so the caller restyles only the
+    /// elements those rules can match, or `None` when the change needs the
+    /// full cascade (any other edit, or a rule whose subject has no id, class
+    /// or tag, like `*` or `:root`).
+    pub fn update_document_sheets(
+        &mut self,
+        old: &[String],
+        new: &[String],
+        url: &Url,
+    ) -> Option<Vec<InvalidationKey>> {
+        let doc_sheets = self.author_scopes.iter().take_while(|s| s.is_none()).count();
+        if self.author_scopes[doc_sheets..].iter().any(|s| s.is_none()) {
+            return None;
+        }
+        let live = |list: &[String]| list.iter().filter(|c| !c.trim().is_empty()).count();
+        if live(old) != doc_sheets {
+            return None;
+        }
+        let mut keys = Vec::new();
+        if new.len() > old.len() && new[..old.len()] == *old {
+            // Appended sheets go after the existing document sheets.
+            let mut at = doc_sheets;
+            for css in &new[old.len()..] {
+                if css.trim().is_empty() {
+                    continue;
+                }
+                let sheet = parse_stylesheet(css, url, Origin::Author);
+                keys.extend(sheet_keys(&sheet)?);
+                self.author.insert(at, sheet);
+                self.author_scopes.insert(at, None);
+                at += 1;
+            }
+        } else if new.len() == old.len() {
+            let changed: Vec<usize> = (0..new.len()).filter(|i| new[*i] != old[*i]).collect();
+            if changed.len() != 1 {
+                return if changed.is_empty() { Some(Vec::new()) } else { None };
+            }
+            let i = changed[0];
+            if old[i].trim().is_empty() || new[i].trim().is_empty() {
+                return None;
+            }
+            let at = old[..i].iter().filter(|c| !c.trim().is_empty()).count();
+            let sheet = parse_stylesheet(&new[i], url, Origin::Author);
+            // Rules present in both versions match the same elements as
+            // before; only the ones that appeared or disappeared matter.
+            let before: std::collections::HashSet<String> =
+                self.author[at].rules.iter().map(rule_signature).collect();
+            let after: std::collections::HashSet<String> = sheet.rules.iter().map(rule_signature).collect();
+            for rule in self.author[at].rules.iter().filter(|r| !after.contains(&rule_signature(r))) {
+                keys.extend(rule_keys(rule)?);
+            }
+            for rule in sheet.rules.iter().filter(|r| !before.contains(&rule_signature(r))) {
+                keys.extend(rule_keys(rule)?);
+            }
+            self.author[at] = sheet;
+        } else {
+            return None;
+        }
+        self.rule_index = self.build_rule_index();
+        self.layer_ranks = build_layer_ranks(&self.ua, &self.author);
+        self.stats = self.collect_stats();
+        Some(keys)
+    }
+
+    /// Replaces the sheets scoped to one shadow root (a component re-rendered
+    /// its `<style>`), leaving every other sheet and computed style alone.
+    /// The caller restyles the root's host afterwards.
+    pub fn replace_scoped_sheets(&mut self, root: NodeId, sheets: &[String], url: &Url) {
+        let mut i = 0;
+        while i < self.author.len() {
+            if self.author_scopes[i] == Some(root) {
+                self.author.remove(i);
+                self.author_scopes.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        for css in sheets {
+            if !css.trim().is_empty() {
+                self.author.push(parse_stylesheet(css, url, Origin::Author));
+                self.author_scopes.push(Some(root));
+            }
+        }
+        self.rule_index = self.build_rule_index();
+        self.layer_ranks = build_layer_ranks(&self.ua, &self.author);
+        self.stats = self.collect_stats();
+    }
+
     pub fn clear_author_sheets(&mut self) {
         self.author.clear();
         self.author_scopes.clear();
@@ -327,6 +486,31 @@ impl StyleEngine {
         self.compute_pseudos(doc, node, &style);
         let content_w = content_width_of(&style, self.media.viewport.w);
         self.style_children(doc, node, &style, content_w);
+        // Shadow trees hosted inside the subtree inherit from their hosts, so
+        // they are part of it too (outermost first).
+        let mut hosts: Vec<(usize, NodeId, NodeId)> = doc
+            .shadow_roots
+            .iter()
+            .filter_map(|(h, r)| {
+                let mut depth = 0usize;
+                let mut cur = Some(*h);
+                while let Some(c) = cur {
+                    if c == node {
+                        return Some((depth, *h, *r));
+                    }
+                    depth += 1;
+                    cur = doc.parent(c);
+                }
+                None
+            })
+            .collect();
+        hosts.sort_by_key(|(d, ..)| std::cmp::Reverse(*d));
+        hosts.reverse();
+        for (_, host, root) in hosts {
+            let Some(host_style) = self.styles.get(&host).cloned() else { continue };
+            let content_w = content_width_of(&host_style, self.media.viewport.w);
+            self.style_children(doc, root, &host_style, content_w);
+        }
     }
 
     fn build_rule_index(&self) -> RuleIndex {

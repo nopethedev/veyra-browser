@@ -432,11 +432,58 @@ fn collect_metrics(
     )
 }
 
+/// The transform a box applies to itself and its subtree, in document
+/// coordinates (its `transform` about its `transform-origin`).
+fn box_transform(b: &LayoutBox) -> Option<veyra_css::style::Transform2D> {
+    use veyra_css::style::Transform2D;
+    let t = b.style.transform?.resolve(b.rect.w, b.rect.h);
+    if t.is_identity() {
+        return None;
+    }
+    let ox = b.rect.x + b.style.transform_origin.0.resolve(b.rect.w).unwrap_or(b.rect.w / 2.0);
+    let oy = b.rect.y + b.style.transform_origin.1.resolve(b.rect.h).unwrap_or(b.rect.h / 2.0);
+    Some(Transform2D::translate(ox, oy).multiply(&t).multiply(&Transform2D::translate(-ox, -oy)))
+}
+
+/// Axis-aligned bounds of `r` mapped through `t`.
+fn transform_rect(r: Rect, t: &veyra_css::style::Transform2D) -> Rect {
+    let pts = [t.apply(r.x, r.y), t.apply(r.right(), r.y), t.apply(r.x, r.bottom()), t.apply(r.right(), r.bottom())];
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for (x, y) in pts {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
 fn collect_boxes(
     b: &LayoutBox,
     own: &mut HashMap<NodeId, (Rect, LayoutKind)>,
     generated: &mut HashMap<NodeId, Rect>,
 ) {
+    collect_boxes_xf(b, own, generated, None);
+}
+
+/// `xf` is the accumulated transform of the ancestors. Like Chromium's
+/// `getBoundingClientRect`, a transformed box reports the bounds of its
+/// transformed border box: a drawer parked off-screen with
+/// `translateX(-100%)` measures at x = -320, not at its layout position.
+fn collect_boxes_xf(
+    b: &LayoutBox,
+    own: &mut HashMap<NodeId, (Rect, LayoutKind)>,
+    generated: &mut HashMap<NodeId, Rect>,
+    xf: Option<veyra_css::style::Transform2D>,
+) {
+    let xf = match (xf, box_transform(b)) {
+        (Some(p), Some(l)) => Some(p.multiply(&l)),
+        (p, l) => l.or(p),
+    };
+    let rect = match &xf {
+        Some(t) => transform_rect(b.rect, t),
+        None => b.rect,
+    };
     // A generated box carries its host's node id but has no DOM node of its
     // own. Its geometry belongs to the host, as in Chromium: an `<a>` whose
     // only content is a `::before` icon measures 24x24, not 0x0. A generated
@@ -448,16 +495,16 @@ fn collect_boxes(
     if let Some(node) = b.node {
         if b.kind != LayoutKind::Text {
             if b.pseudo.is_some() {
-                generated.entry(node).and_modify(|r| *r = r.union(&b.rect)).or_insert(b.rect);
+                generated.entry(node).and_modify(|r| *r = r.union(&rect)).or_insert(rect);
             } else {
                 own.entry(node)
-                    .and_modify(|(r, _)| *r = r.union(&b.rect))
-                    .or_insert((b.rect, b.kind));
+                    .and_modify(|(r, _)| *r = r.union(&rect))
+                    .or_insert((rect, b.kind));
             }
         }
     }
     for c in &b.children {
-        collect_boxes(c, own, generated);
+        collect_boxes_xf(c, own, generated, xf);
     }
 }
 
@@ -4407,9 +4454,12 @@ impl<'a> Engine<'a> {
             .unwrap_or(style.grid_areas.len())
             .max(style.grid_areas.len())
             .max(1);
-        if column_flow {
-            // Column flow creates implicit columns; size them from
-            // `grid-auto-columns` (or share the space equally).
+        {
+            // Items beyond the explicit grid create implicit columns, sized
+            // from `grid-auto-columns`: column flow does it as it runs off the
+            // end, and so does an item placed on a line past the template in
+            // any flow (`grid-column: 3` in a one-column grid). Leaving those
+            // out indexed past the track list and panicked on The Guardian.
             let need = cells.iter().map(|c| c.col + c.span).max().unwrap_or(1).max(1);
             // Implicit columns default to `auto`, not `1fr`: they are sized
             // from their items' max-content. `1fr` divided the leftover space

@@ -5,7 +5,46 @@ use std::process::ExitCode;
 use veyra_common::Size;
 use veyra_engine::{LoadOptions, Page};
 
+/// Native stack for the thread that runs the engine. The HTML parser, the
+/// style and layout passes and the JavaScript interpreter are all recursive,
+/// and real pages nest deeply (minified bundles, thousand-level DOMs, deep
+/// call chains). Windows gives the main thread only 1 MB, which a 400-frame
+/// JS recursion already overflows, so heavy sites crashed the browser
+/// outright. The size is reserved address space; pages are committed only as
+/// the stack actually grows.
+const ENGINE_STACK: usize = 512 * 1024 * 1024;
+
+/// JS call depth that `ENGINE_STACK` affords with room to spare for layout.
+const ENGINE_JS_DEPTH: usize = 10_000;
+
 fn main() -> ExitCode {
+    // macOS keeps windows on the main thread, so the stack is raised there
+    // with a linker flag instead (see build.rs) and the engine runs in place.
+    #[cfg(target_os = "macos")]
+    {
+        veyra_js::runtime::MAX_CALL_DEPTH.store(4_000, std::sync::atomic::Ordering::Relaxed);
+        real_main()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let engine = std::thread::Builder::new()
+            .name("veyra".into())
+            .stack_size(ENGINE_STACK)
+            .spawn(|| {
+                veyra_js::runtime::MAX_CALL_DEPTH
+                    .store(ENGINE_JS_DEPTH, std::sync::atomic::Ordering::Relaxed);
+                real_main()
+            });
+        match engine {
+            Ok(handle) => handle.join().unwrap_or(ExitCode::FAILURE),
+            // A system that refuses the reservation still gets a browser,
+            // with the conservative depth limit.
+            Err(_) => real_main(),
+        }
+    }
+}
+
+fn real_main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         return match veyra_shell::run(None) {

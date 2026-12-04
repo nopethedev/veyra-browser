@@ -267,7 +267,7 @@ fn default_action(
         } else {
             s.doc.remove_attr(node, "checked");
         }
-        s.mark_dirty();
+        s.mark_sibling_scope_dirty(node);
     }
     if let Some(form) = submit_form {
         dispatch_event(it, state, form, "submit")?;

@@ -473,6 +473,15 @@ const CASES = [
       <div data-t=b style="height:20px"></div></div>`),
   },
 
+  {
+    // Percentages in translate() are of the element's own box, and an
+    // element's rect is its transformed border box.
+    name: 'transform-percent-translate', group: 'position',
+    html: page('', `<div data-t=a style="position:absolute;left:400px;top:10px;width:320px;height:40px;transform:translateX(-100%)"></div>
+      <div data-t=b style="position:absolute;left:50%;top:60px;width:200px;height:40px;transform:translate(-50%,-50%)"></div>
+      <div data-t=c style="position:absolute;left:100px;top:120px;width:100px;height:40px;transform:translate(calc(50% + 10px), 0)"></div>`),
+  },
+
   // ---- generated content and empty boxes --------------------------------
   {
     // `<br>` has a box: zero wide, one line tall, on the line it ends.

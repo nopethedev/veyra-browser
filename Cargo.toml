@@ -59,7 +59,9 @@ png = "0.17"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+# Unwinding lets the window catch a panic inside one page and show an
+# error for that tab instead of the whole browser disappearing.
+panic = "unwind"
 
 [profile.dev]
 opt-level = 1

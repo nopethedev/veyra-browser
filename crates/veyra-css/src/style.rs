@@ -142,24 +142,40 @@ pub struct Transform2D {
     pub d: f32,
     pub e: f32,
     pub f: f32,
+    /// Translation that depends on the element's own border box, per pixel
+    /// of its width (`ew`, `fw`) and height (`eh`, `fh`): `translate(-50%)`
+    /// is half the element, which only layout knows. `resolve` folds them
+    /// into `e`/`f` once the box size is known.
+    pub ew: f32,
+    pub eh: f32,
+    pub fw: f32,
+    pub fh: f32,
 }
 
 impl Transform2D {
-    pub const IDENTITY: Transform2D = Transform2D { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+    pub const IDENTITY: Transform2D =
+        Transform2D { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0, ew: 0.0, eh: 0.0, fw: 0.0, fh: 0.0 };
+    pub fn new(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> Transform2D {
+        Transform2D { a, b, c, d, e, f, ..Transform2D::IDENTITY }
+    }
     pub fn translate(x: f32, y: f32) -> Transform2D {
-        Transform2D { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x, f: y }
+        Transform2D::new(1.0, 0.0, 0.0, 1.0, x, y)
+    }
+    /// A translation by fractions of the element's own width and height.
+    pub fn translate_relative(fx: f32, fy: f32) -> Transform2D {
+        Transform2D { ew: fx, fh: fy, ..Transform2D::IDENTITY }
     }
     pub fn scale(x: f32, y: f32) -> Transform2D {
-        Transform2D { a: x, b: 0.0, c: 0.0, d: y, e: 0.0, f: 0.0 }
+        Transform2D::new(x, 0.0, 0.0, y, 0.0, 0.0)
     }
     pub fn rotate(deg: f32) -> Transform2D {
         let r = deg.to_radians();
         let (s, c) = r.sin_cos();
-        Transform2D { a: c, b: s, c: -s, d: c, e: 0.0, f: 0.0 }
+        Transform2D::new(c, s, -s, c, 0.0, 0.0)
     }
     pub fn skew(x: f32, y: f32) -> Transform2D {
         let (tx, ty) = (x.to_radians().tan(), y.to_radians().tan());
-        Transform2D { a: 1.0, b: ty, c: tx, d: 1.0, e: 0.0, f: 0.0 }
+        Transform2D::new(1.0, ty, tx, 1.0, 0.0, 0.0)
     }
     /// Matrix product `self * other` (other applies first).
     pub fn multiply(&self, o: &Transform2D) -> Transform2D {
@@ -170,7 +186,25 @@ impl Transform2D {
             d: self.b * o.c + self.d * o.d,
             e: self.a * o.e + self.c * o.f + self.e,
             f: self.b * o.e + self.d * o.f + self.f,
+            ew: self.a * o.ew + self.c * o.fw + self.ew,
+            eh: self.a * o.eh + self.c * o.fh + self.eh,
+            fw: self.b * o.ew + self.d * o.fw + self.fw,
+            fh: self.b * o.eh + self.d * o.fh + self.fh,
         }
+    }
+    /// The concrete matrix for a box of `w` x `h` pixels.
+    pub fn resolve(&self, w: f32, h: f32) -> Transform2D {
+        Transform2D::new(
+            self.a,
+            self.b,
+            self.c,
+            self.d,
+            self.e + self.ew * w + self.eh * h,
+            self.f + self.fw * w + self.fh * h,
+        )
+    }
+    pub fn is_size_dependent(&self) -> bool {
+        self.ew != 0.0 || self.eh != 0.0 || self.fw != 0.0 || self.fh != 0.0
     }
     pub fn apply(&self, x: f32, y: f32) -> (f32, f32) {
         (self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f)
@@ -191,6 +225,10 @@ impl Transform2D {
             d: id,
             e: -(ia * self.e + ic * self.f),
             f: -(ib * self.e + id * self.f),
+            ew: -(ia * self.ew + ic * self.fw),
+            eh: -(ia * self.eh + ic * self.fh),
+            fw: -(ib * self.ew + id * self.fw),
+            fh: -(ib * self.eh + id * self.fh),
         })
     }
     pub fn is_identity(&self) -> bool {
@@ -200,6 +238,7 @@ impl Transform2D {
             && (self.d - 1.0).abs() < 1e-6
             && self.e.abs() < 1e-6
             && self.f.abs() < 1e-6
+            && !self.is_size_dependent()
     }
 }
 
@@ -1670,15 +1709,50 @@ fn parse_transform(value: &str, font_size: f32, viewport: Size) -> Option<Transf
     let mut rest = v;
     while let Some(open) = rest.find('(') {
         let name = rest[..open].trim().to_ascii_lowercase();
-        let close = match rest[open..].find(')') {
-            Some(c) => open + c,
-            None => break,
-        };
-        let args: Vec<String> = rest[open + 1..close]
-            .split([',', ' '])
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        // The matching parenthesis, not the first one: an argument may be a
+        // `calc()` or `var()` result with parentheses of its own.
+        let mut depth = 0i32;
+        let mut close = None;
+        for (i, ch) in rest[open..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(open + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else { break };
+        // Arguments split on top-level commas and spaces only.
+        let mut args: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut d = 0i32;
+        for ch in rest[open + 1..close].chars() {
+            match ch {
+                '(' => {
+                    d += 1;
+                    cur.push(ch);
+                }
+                ')' => {
+                    d -= 1;
+                    cur.push(ch);
+                }
+                ',' | ' ' | '\t' | '\n' if d == 0 => {
+                    if !cur.trim().is_empty() {
+                        args.push(cur.trim().to_string());
+                    }
+                    cur.clear();
+                }
+                _ => cur.push(ch),
+            }
+        }
+        if !cur.trim().is_empty() {
+            args.push(cur.trim().to_string());
+        }
         let num = |i: usize| -> f32 {
             args.get(i)
                 .map(|s| parse_length(s, font_size, font_size, viewport).and_then(|l| l.resolve(1.0)))
@@ -1690,10 +1764,25 @@ fn parse_transform(value: &str, font_size: f32, viewport: Size) -> Option<Transf
                 .map(|s| s.trim_end_matches("deg").parse::<f32>().unwrap_or(0.0))
                 .unwrap_or(0.0)
         };
+        // A translation argument is a length or a percentage of the box's
+        // own size on that axis (and `calc()` may mix both).
+        let tr = |i: usize| -> (f32, f32) {
+            let Some(arg) = args.get(i) else { return (0.0, 0.0) };
+            match parse_length(arg, font_size, font_size, viewport) {
+                Some(Length::Percent(p)) => (0.0, p / 100.0),
+                Some(Length::Calc { px, pct }) => (px, pct / 100.0),
+                Some(l) => (l.resolve(0.0).unwrap_or(0.0), 0.0),
+                None => (0.0, 0.0),
+            }
+        };
+        let translate = |(x, xr): (f32, f32), (y, yr): (f32, f32)| {
+            Transform2D::translate(x, y).multiply(&Transform2D::translate_relative(xr, yr))
+        };
         let next = match name.as_str() {
-            "translate" => Transform2D::translate(num(0), if args.len() > 1 { num(1) } else { 0.0 }),
-            "translatex" => Transform2D::translate(num(0), 0.0),
-            "translatey" => Transform2D::translate(0.0, num(0)),
+            "translate" => translate(tr(0), if args.len() > 1 { tr(1) } else { (0.0, 0.0) }),
+            "translatex" => translate(tr(0), (0.0, 0.0)),
+            "translatey" => translate((0.0, 0.0), tr(0)),
+            "translate3d" => translate(tr(0), tr(1)),
             "scale" => {
                 let sx = args.first().map(|s| s.parse::<f32>().unwrap_or(1.0)).unwrap_or(1.0);
                 let sy = args.get(1).map(|s| s.parse::<f32>().unwrap_or(sx)).unwrap_or(sx);
@@ -1708,7 +1797,7 @@ fn parse_transform(value: &str, font_size: f32, viewport: Size) -> Option<Transf
             "matrix" => {
                 if args.len() >= 6 {
                     let p = |i: usize| args[i].parse::<f32>().unwrap_or(0.0);
-                    Transform2D { a: p(0), b: p(1), c: p(2), d: p(3), e: p(4), f: p(5) }
+                    Transform2D::new(p(0), p(1), p(2), p(3), p(4), p(5))
                 } else {
                     Transform2D::IDENTITY
                 }

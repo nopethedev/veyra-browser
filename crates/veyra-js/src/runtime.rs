@@ -12,6 +12,17 @@ use crate::builtins;
 use crate::host::Host;
 use crate::value::*;
 
+/// Deepest JavaScript call nesting before `RangeError: maximum call stack
+/// size exceeded`. The tree-walking interpreter spends roughly 8-30 KB of
+/// native stack per JS call, so the safe depth depends on the thread running
+/// it: 500 fits the 2 MB of a test thread or an embedder's default, and the
+/// browser raises it (to Chromium's order of 10k frames) once it runs the
+/// engine on a large stack. Too low a limit breaks deep-but-legitimate
+/// recursion (parsers, tree renderers); too high a one overflows the native
+/// stack and kills the process, which on Windows' 1 MB main thread was what
+/// visiting heavy pages did.
+pub static MAX_CALL_DEPTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(500);
+
 pub type Job = Box<dyn FnOnce(&mut Interp) -> Result<(), JsError>>;
 
 pub struct Timer {
@@ -836,8 +847,9 @@ impl Interp {
             }
             return Err(JsError::range_error("script exceeded its step limit"));
         }
-        if self.depth > 500 {
-            if self.depth == 501 && std::env::var("VEYRA_DEBUG_DEPTH").is_ok() {
+        let max_depth = MAX_CALL_DEPTH.load(std::sync::atomic::Ordering::Relaxed);
+        if self.depth > max_depth {
+            if self.depth == max_depth + 1 && std::env::var("VEYRA_DEBUG_DEPTH").is_ok() {
                 let tail: Vec<&str> = self.stack.iter().rev().take(14).map(|s| &**s).collect();
                 eprintln!("[veyra] depth limit stack={:?} tail={:?}", self.stack.len(), tail);
             }

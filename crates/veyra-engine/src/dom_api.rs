@@ -528,7 +528,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             } else {
                 s.doc.set_attr(n, "value", &text);
             }
-            s.mark_dirty();
+            s.mark_sibling_scope_dirty(n);
             Ok(())
         },
     );
@@ -552,7 +552,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             } else {
                 s.doc.remove_attr(n, "checked");
             }
-            s.mark_dirty();
+            s.mark_sibling_scope_dirty(n);
             Ok(())
         },
     );
@@ -570,7 +570,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             } else {
                 s.doc.remove_attr(n, "disabled");
             }
-            s.mark_dirty();
+            s.mark_sibling_scope_dirty(n);
             Ok(())
         },
     );
@@ -790,7 +790,9 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         let root = st.borrow_mut().doc.attach_shadow(n);
         st.borrow_mut().shadow_modes.insert(root, mode);
         st.borrow_mut().doc.distribute_slots();
-        st.borrow_mut().mark_dirty();
+        // Only the host's rendering changes (its children now come from the
+        // shadow tree): restyle that subtree, not the document.
+        st.borrow_mut().mark_node_dirty(n);
         let wrapper = wrap(it, st, root);
         if let Some(o) = wrapper.as_object().cloned() {
             let scope = n;

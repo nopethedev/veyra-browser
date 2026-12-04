@@ -1046,7 +1046,7 @@ impl<'a> Painter<'a> {
         let layer = std::mem::replace(&mut self.canvas, saved_canvas);
 
         let opacity = b.style.opacity.clamp(0.0, 1.0);
-        match b.style.transform {
+        match b.style.transform.map(|t| t.resolve(b.rect.w, b.rect.h)) {
             Some(t) if !t.is_identity() => {
                 let ox = b.rect.x
                     + b.style

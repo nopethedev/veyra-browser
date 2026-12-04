@@ -171,6 +171,11 @@ impl ImageInfo for EngineImages<'_> {
 }
 
 pub struct Page {
+    /// Image URLs this page has already fetched and decoded once. The decoded
+    /// cache has a memory budget and evicts; without this record the loader
+    /// saw an evicted image as never loaded and decoded it again, forever, on
+    /// any page with more pictures than the budget (BBC never finished).
+    image_attempts: HashSet<String>,
     pub url: Url,
     pub status: u16,
     pub viewport: Size,
@@ -333,7 +338,12 @@ pub fn fetch_document(client: &Client, url: &str) -> LoadedDocument {
             status: 200,
             reason: "OK".into(),
             headers: vec![("content-type".into(), "text/html; charset=utf-8".into())],
-            body: newtab_html().into_bytes(),
+            body: if target.host == "crashed" {
+                crashed_html(&target)
+            } else {
+                newtab_html()
+            }
+            .into_bytes(),
             from_cache: false,
             redirects: vec![],
             elapsed_ms: 0,
@@ -398,13 +408,63 @@ fn expand_rect(r: Rect, by: f32, bounds: &Rect) -> Rect {
 
 /// Viewport rectangles of every fixed-position box, whose pixels do not move
 /// with the document and must be repainted after a scroll blit.
-fn collect_fixed_rects(b: &LayoutBox, out: &mut Vec<Rect>) {
+/// Screen areas of `position: fixed` content that actually paints.
+///
+/// A fixed box is often an empty, full-viewport host for toasts, modals or a
+/// cookie banner; counting its whole rectangle turned every scroll of such a
+/// page (BBC) into a full repaint. The ink of its subtree, the boxes that
+/// draw something plus the text inside, is what scrolling has to redraw.
+fn collect_fixed_rects(b: &LayoutBox, out: &mut Vec<Rect>, texts: &[veyra_layout::TextFragment]) {
     if b.style.position == veyra_css::values::Position::Fixed {
-        out.push(Rect::new(b.rect.x, b.rect.y, b.rect.w, b.rect.h));
+        if b.style.opacity <= 0.001 {
+            return;
+        }
+        let mut ink: Option<Rect> = None;
+        let mut nodes: HashSet<veyra_dom::NodeId> = HashSet::new();
+        fixed_ink(b, &mut ink, &mut nodes);
+        for t in texts {
+            let owned = t.node.map(|n| nodes.contains(&n)).unwrap_or(false)
+                || t.owner.map(|n| nodes.contains(&n)).unwrap_or(false);
+            if owned {
+                ink = Some(ink.map(|r| r.union(&t.rect)).unwrap_or(t.rect));
+            }
+        }
+        if let Some(r) = ink {
+            out.push(r);
+        }
         return;
     }
     for c in &b.children {
-        collect_fixed_rects(c, out);
+        collect_fixed_rects(c, out, texts);
+    }
+}
+
+fn fixed_ink(b: &LayoutBox, ink: &mut Option<Rect>, nodes: &mut HashSet<veyra_dom::NodeId>) {
+    let st = &b.style;
+    if let Some(n) = b.node {
+        // Text counts only where its element is visible.
+        if st.visibility == veyra_css::values::Visibility::Visible {
+            nodes.insert(n);
+        }
+    }
+    let border = st.border_edges_width();
+    // `visibility: hidden` hides the box itself; a descendant can still be
+    // made visible again, so the walk continues below it.
+    let visible = st.visibility == veyra_css::values::Visibility::Visible;
+    let paints = visible
+        && (st.background_color.a > 0
+        || st.background_gradient.is_some()
+        || st.background_image.is_some()
+        || !st.box_shadows.is_empty()
+        || border.top + border.right + border.bottom + border.left > 0.0
+        || b.image.is_some()
+        || b.svg.is_some()
+        || b.form.is_some());
+    if paints {
+        *ink = Some(ink.map(|r| r.union(&b.rect)).unwrap_or(b.rect));
+    }
+    for c in &b.children {
+        fixed_ink(c, ink, nodes);
     }
 }
 
@@ -610,6 +670,7 @@ impl Page {
             paint_viewport: Size::new(0.0, 0.0),
             paint_background: veyra_common::Color::WHITE,
             paint_margin: 12.0,
+            image_attempts: HashSet::new(),
             loading: true,
             load_jobs: None,
             frame_budget: None,
@@ -773,7 +834,13 @@ impl Page {
 
     pub fn set_scroll(&mut self, p: Point) {
         let max = self.max_scroll();
-        let p = Point::new(p.x.clamp(0.0, max.x), p.y.clamp(0.0, max.y));
+        // Whole pixels: a fractional offset (the clamp at the end of a page
+        // whose height is 2003.4px) defeats the shift-the-bitmap scroll path
+        // and repaints the whole viewport on every wheel notch.
+        let p = Point::new(
+            p.x.clamp(0.0, max.x.floor()).round(),
+            p.y.clamp(0.0, max.y.floor()).round(),
+        );
         self.state.borrow_mut().scroll = p;
     }
 
@@ -792,66 +859,30 @@ impl Page {
     pub fn rebuild(&mut self) {
         let trace = std::env::var_os("VEYRA_DEBUG_LOAD").is_some();
         let t0 = std::time::Instant::now();
-        let mut sources = Vec::new();
-        let mut inline_styles: Vec<String> = Vec::new();
-        let mut shadow_sources: Vec<(String, veyra_dom::NodeId)> = Vec::new();
-        {
-            let s = self.state.borrow();
-            sources.extend(s.net_css.iter().cloned());
-            for n in s.doc.elements_in_document_order() {
-                if s.doc.tag_name(n) == "style" {
-                    let css = s.doc.text_content(n);
-                    inline_styles.push(css.clone());
-                    sources.push(css);
-                }
-            }
-            // Styles inside a shadow tree stay scoped to that tree.
-            for (_host, root) in s.doc.shadow_roots.clone() {
-                let mut stack = vec![root];
-                while let Some(n) = stack.pop() {
-                    if s.doc.tag_name(n) == "style" {
-                        shadow_sources.push((s.doc.text_content(n), root));
-                    }
-                    stack.extend(s.doc.children(n).iter().copied());
-                }
-            }
-            sources.extend(s.extra_css.iter().cloned());
-            // Constructed sheets adopted on the document take part in the
-            // author cascade after page styles, like a trailing <style>.
-            for (scope, css) in &s.adopted_sheets {
-                if scope.is_none() && !css.trim().is_empty() {
-                    sources.push(css.clone());
-                }
-            }
-            // Shadow-root adopted sheets apply only to that host's shadow
-            // tree; resolve the recorded host to its root and use the same
-            // scoped-sheet path as <style> inside a shadow root.
-            for (scope, css) in &s.adopted_sheets {
-                if let Some(host) = scope {
-                    if css.trim().is_empty() {
-                        continue;
-                    }
-                    if let Some((_, root)) = s.doc.shadow_roots.iter().find(|(h, _)| *h == host) {
-                        shadow_sources.push((css.clone(), *root));
-                    }
-                }
-            }
-        }
-        let t_parse = std::time::Instant::now();
+        // Style pass. Only the first build and a viewport change (media
+        // queries, `vw`) need the whole cascade; everything else goes through
+        // the incremental path that DOM mutations and getComputedStyle use.
+        // Re-parsing every stylesheet, restyling every element and cloning
+        // the whole document on each rebuild was what a page with a ticking
+        // timer paid every frame, and why scrolling such pages stuttered.
+        let sheets_changed;
+        let sheet_count;
         {
             let mut s = self.state.borrow_mut();
-            let base = s.base.clone();
-            s.styles.clear_author_sheets();
-            for css in &sources {
-                if !css.trim().is_empty() {
-                    s.styles.add_stylesheet(css, &base);
-                }
+            s.doc.distribute_slots();
+            let wanted = Size::new(self.viewport.w.max(1.0), self.viewport.h.max(1.0));
+            let viewport_changed = s.styles.media.viewport != wanted;
+            s.styles.set_viewport(self.viewport.w, self.viewport.h);
+            sheets_changed = s.style_sources_cache.is_none() || s.doc_sheets_dirty || s.full_restyle;
+            let t_compute = std::time::Instant::now();
+            if viewport_changed || s.style_sources_cache.is_none() || s.styles.styles.is_empty() {
+                s.restyle_all();
+            } else {
+                s.restyle_dirty();
             }
-            for (css, root) in &shadow_sources {
-                if !css.trim().is_empty() {
-                    s.styles.add_stylesheet_scoped(css, &base, *root);
-                }
-            }
+            s.styles_seq = s.mutation_seq;
+            sheet_count = s.styles.author.len();
+            if trace { eprintln!("REBUILD compute ms={} elements={} matched={} candidates={}", t_compute.elapsed().as_millis(), s.styles.stats.elements, s.styles.stats.matched_rules, s.styles.stats.candidates); }
             if std::env::var_os("VEYRA_DEBUG_CSS").is_some() {
                 for (i, sheet) in s.styles.author.iter().enumerate() {
                     eprintln!(
@@ -864,16 +895,21 @@ impl Page {
                     );
                 }
             }
-            s.doc.distribute_slots();
-            let doc = s.doc.clone();
-            s.styles.set_viewport(self.viewport.w, self.viewport.h);
-            if trace { eprintln!("REBUILD parse ms={} sheets={} bytes={}", t_parse.elapsed().as_millis(), sources.len(), sources.iter().map(|s| s.len()).sum::<usize>()); }
-            let t_compute = std::time::Instant::now();
-            s.styles.compute(&doc);
-            s.styles_seq = s.mutation_seq;
-            if trace { eprintln!("REBUILD compute ms={} elements={} matched={} candidates={}", t_compute.elapsed().as_millis(), s.styles.stats.elements, s.styles.stats.matched_rules, s.styles.stats.candidates); }
             s.dirty = false;
         }
+        // `@font-face` rules of inline styles only change when the sheets do.
+        let inline_styles: Vec<String> = if sheets_changed {
+            let s = self.state.borrow();
+            s.doc
+                .elements_in_document_order()
+                .into_iter()
+                .filter(|n| s.doc.tag_name(*n) == "style")
+                .map(|n| s.doc.text_content(n))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let sources = vec![(); sheet_count];
         if trace { eprintln!("REBUILD styles ms={} sheets={}", t0.elapsed().as_millis(), sources.len()); }
         // Fonts must be in place before layout measures text, so a page's own
         // faces wrap lines the way Chrome does instead of falling back. The
@@ -924,9 +960,9 @@ impl Page {
         };
         if veyra_css::values::set_font_ratios(ch_ratio, ex_ratio) {
             let mut s = self.state.borrow_mut();
-            let doc = s.doc.clone();
             s.styles.set_viewport(self.viewport.w, self.viewport.h);
-            s.styles.compute(&doc);
+            let DomState { styles, doc, .. } = &mut *s;
+            styles.compute(doc);
             s.styles_seq = s.mutation_seq;
         }
         let t1 = std::time::Instant::now();
@@ -948,9 +984,9 @@ impl Page {
         if veyra_css::values::commit_container_sizes() {
             {
                 let mut s = self.state.borrow_mut();
-                let doc = s.doc.clone();
                 s.styles.set_viewport(self.viewport.w, self.viewport.h);
-                s.styles.compute(&doc);
+                let DomState { styles, doc, .. } = &mut *s;
+                styles.compute(doc);
                 s.styles_seq = s.mutation_seq;
             }
             veyra_css::values::begin_container_pass();
@@ -980,8 +1016,8 @@ impl Page {
             s.content_size = tree.content_size;
             s.layout_key = Some((s.mutation_seq, s.styles_seq));
             let max = Point::new(
-                (tree.content_size.w - self.viewport.w).max(0.0),
-                (tree.content_size.h - self.viewport.h).max(0.0),
+                (tree.content_size.w - self.viewport.w).max(0.0).floor(),
+                (tree.content_size.h - self.viewport.h).max(0.0).floor(),
             );
             s.scroll = Point::new(s.scroll.x.clamp(0.0, max.x), s.scroll.y.clamp(0.0, max.y));
         }
@@ -1215,7 +1251,7 @@ impl Page {
         let mut fixed = Vec::new();
         if let Some(layout) = &self.layout {
             if let Some(root) = &layout.root {
-                collect_fixed_rects(root, &mut fixed);
+                collect_fixed_rects(root, &mut fixed, &layout.texts);
             }
         }
         // Fixed content stays on screen while the document moves, so the blit
@@ -1327,7 +1363,7 @@ impl Page {
                     cur.pop();
                     s.form_values.insert(node, cur.clone());
                     s.doc.set_attr(node, "value", &cur);
-                    s.mark_dirty();
+                    s.mark_node_dirty(node);
                 } else if key == "Enter" {
                     let mut s = self.state.borrow_mut();
                     s.mark_dirty();
@@ -1342,7 +1378,7 @@ impl Page {
                     cur.push_str(key);
                     s.form_values.insert(node, cur.clone());
                     s.doc.set_attr(node, "value", &cur);
-                    s.mark_dirty();
+                    s.mark_node_dirty(node);
                 }
             }
         }
@@ -1596,13 +1632,33 @@ impl Page {
     /// sources, which no `<img>` element mentions at all.
     fn ensure_layout_images(&mut self) -> bool {
         let mut urls: Vec<Url> = Vec::new();
+        let mut visible: Vec<Url> = Vec::new();
         if let Some(layout) = &self.layout {
-            urls.extend(layout.images.iter().map(|p| p.url.clone()));
+            // Images near the viewport may be decoded again after the cache
+            // evicted them; the rest of the document only gets its first try.
+            let scroll = self.state.borrow().scroll;
+            let near = Rect::new(
+                scroll.x - self.viewport.w,
+                scroll.y - self.viewport.h,
+                self.viewport.w * 3.0,
+                self.viewport.h * 3.0,
+            );
+            for p in &layout.images {
+                if p.rect.intersects(&near) {
+                    visible.push(p.url.clone());
+                } else {
+                    urls.push(p.url.clone());
+                }
+            }
             if let Some(root) = &layout.root {
                 collect_background_urls(root, &mut urls);
             }
         }
-        self.fetch_images(urls, image_budget_ms()) > 0
+        for url in &visible {
+            self.image_attempts.remove(&url.to_string());
+        }
+        visible.extend(urls);
+        self.fetch_images(visible, image_budget_ms()) > 0
     }
 
     /// Decodes every uncached image of `urls`; returns how many were added.
@@ -1619,6 +1675,9 @@ impl Page {
                 eprintln!("IMG want {key}");
             }
             if self.state.borrow().images.get_str(&key).is_some() {
+                continue;
+            }
+            if !self.image_attempts.insert(key.clone()) {
                 continue;
             }
             if self.state.borrow().images.failed(&key) {
@@ -1823,7 +1882,7 @@ impl Page {
                     // rules are resolved now, while its URL is known.
                     self.queue_font_faces(&css, &resp.url);
                     self.state.borrow_mut().net_css.push(css);
-                    self.state.borrow_mut().mark_dirty();
+                    self.state.borrow_mut().mark_sheets_dirty();
                 }
             }
             Err(e) => self.errors.push(format!("stylesheet {url}: {e}")),
@@ -2532,6 +2591,39 @@ fn count_boxes(b: &Option<veyra_layout::LayoutBox>) -> usize {
         1 + b.children.iter().map(rec).sum::<usize>()
     }
     b.as_ref().map(rec).unwrap_or(0)
+}
+
+/// The page a tab shows after its document panicked the engine:
+/// `veyra://crashed?url=<page>&reason=<message>`.
+fn crashed_html(target: &Url) -> String {
+    let mut url = String::new();
+    let mut reason = String::new();
+    for pair in target.query.as_deref().unwrap_or("").split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        let v = veyra_common::util::percent_decode(&v.replace('+', " "));
+        match k {
+            "url" => url = v,
+            "reason" => reason = v,
+            _ => {}
+        }
+    }
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    format!(
+        r#"<!doctype html><html><head><title>Page crashed</title><style>
+body {{ font-family: sans-serif; background: #f6f7f9; color: #222; margin: 0; }}
+main {{ max-width: 620px; margin: 12vh auto; padding: 0 24px; }}
+h1 {{ font-weight: 600; font-size: 28px; }}
+code {{ display: block; white-space: pre-wrap; background: #fff; border: 1px solid #ddd; padding: 12px; font-size: 13px; color: #a33; }}
+a {{ color: #1a5fd0; }}
+</style></head><body><main>
+<h1>This page crashed Veyra's engine</h1>
+<p>The rest of the browser kept running. You can <a href="{u}">try loading it again</a>, or go back.</p>
+<p><small>{u}</small></p>
+<code>{r}</code>
+</main></body></html>"#,
+        u = esc(&url),
+        r = esc(&reason)
+    )
 }
 
 fn newtab_html() -> String {

@@ -94,14 +94,24 @@ pub fn run(home: Option<String>) -> Result<(), String> {
         if (w, h) != shell.last_size {
             shell.resize(w, h);
         }
-        shell.handle_input(&mut window, w, h);
+        // A panic inside one page (a script, a layout or paint bug) must not
+        // take the whole browser down: the frame's engine work runs under
+        // `catch_unwind`, and a page that panics is replaced by an error page.
+        let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            shell.handle_input(&mut window, w, h);
+            if window.is_open() {
+                // Advance a navigation in flight by one bounded slice. The
+                // window keeps painting and accepting input between slices
+                // instead of freezing until a heavy page has booted.
+                shell.browser.poll();
+            }
+        }));
+        if let Err(payload) = frame {
+            shell.browser.recover_from_panic(&panic_message(&payload));
+        }
         if !window.is_open() {
             break;
         }
-        // Advance a navigation in flight by one bounded slice. The window keeps
-        // painting and accepting input between slices instead of freezing until
-        // a heavy page has booted.
-        shell.browser.poll();
         if shell.browser.is_loading() {
             shell.spinner = (shell.spinner + 0.02).fract();
         } else {
@@ -112,8 +122,15 @@ pub fn run(home: Option<String>) -> Result<(), String> {
         } else if let Some(tab) = shell.browser.active_tab() {
             window.set_title(&format!("{} — Veyra", tab.title()));
         }
-        let buffer = shell.render(w, h);
-        if let Err(e) = window.update_with_buffer(buffer, w, h) {
+        let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            shell.render(w, h);
+        }));
+        if let Err(payload) = painted {
+            shell.browser.recover_from_panic(&panic_message(&payload));
+            shell.frame = None;
+            shell.render(w, h);
+        }
+        if let Err(e) = window.update_with_buffer(&shell.buffer, w, h) {
             return Err(format!("framebuffer update failed: {e}"));
         }
     }
@@ -235,10 +252,22 @@ impl Shell {
         if pressed && mx >= 0.0 && my >= 0.0 {
             self.click(mx as f32, my as f32, w, h);
         }
-        let wheel = window.get_scroll_wheel().map(|(_, y)| y).unwrap_or(0.0);
-        if wheel.abs() > 0.01 && my as f32 >= CHROME_H && self.overlay == Overlay::None {
+        // Each axis scrolls its own direction. Feeding the vertical wheel into
+        // the horizontal offset as well dragged the page sideways on every
+        // notch down and back again on every notch up. Shift turns a vertical
+        // wheel into a horizontal scroll, as in other browsers.
+        let (wheel_x, wheel_y) = window.get_scroll_wheel().unwrap_or((0.0, 0.0));
+        let (wheel_x, wheel_y) = if shift && wheel_x.abs() < 0.01 { (wheel_y, 0.0) } else { (wheel_x, wheel_y) };
+        if (wheel_x.abs() > 0.01 || wheel_y.abs() > 0.01)
+            && my as f32 >= CHROME_H
+            && self.overlay == Overlay::None
+        {
             if let Some(page) = self.active_page_mut() {
-                page.scroll_by(-wheel * 90.0, -wheel * 120.0);
+                // Whole pixels keep the incremental scroll path (shift the
+                // painted bitmap, rasterise only the exposed strip) usable.
+                let dx = (-wheel_x * 120.0).round();
+                let dy = (-wheel_y * 120.0).round();
+                page.scroll_by(dx, dy);
             }
         }
 
@@ -680,6 +709,17 @@ fn draw_text(
         let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
         canvas.blit_glyph(&g.bitmap, g.width, g.height, gx, gy, color, clip, 1.0);
         pen += g.advance;
+    }
+}
+
+/// Text of a caught panic, for the error page.
+fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "internal error".to_string()
     }
 }
 

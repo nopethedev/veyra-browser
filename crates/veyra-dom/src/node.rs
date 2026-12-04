@@ -78,6 +78,10 @@ pub struct Document {
     pub shadow_hosts: HashMap<NodeId, NodeId>,
     /// Slot element -> assigned light-DOM nodes.
     pub slot_assignments: HashMap<NodeId, Vec<NodeId>>,
+    /// Light-DOM node -> the slot it is assigned to (the reverse of
+    /// `slot_assignments`), so style matching can ask "which slot is this
+    /// node in" without scanning every slot on the page per element.
+    pub assigned_slot: HashMap<NodeId, NodeId>,
 }
 
 impl Document {
@@ -97,6 +101,7 @@ impl Document {
             shadow_roots: HashMap::new(),
             shadow_hosts: HashMap::new(),
             slot_assignments: HashMap::new(),
+            assigned_slot: HashMap::new(),
         };
         let root = doc.alloc(NodeType::Document);
         doc.root = root;
@@ -238,6 +243,7 @@ impl Document {
         self.shadow_roots.clear();
         self.shadow_hosts.clear();
         self.slot_assignments.clear();
+        self.assigned_slot.clear();
         self.html = None;
         self.head = None;
         self.body = None;
@@ -315,9 +321,10 @@ impl Document {
 
     /// True when `node` is assigned to a slot inside `root`'s shadow tree.
     pub fn assigned_in_shadow(&self, node: NodeId, root: NodeId) -> bool {
-        self.slot_assignments.iter().any(|(slot, assigned)| {
-            self.in_shadow_tree(*slot, root) && assigned.contains(&node)
-        })
+        self.assigned_slot
+            .get(&node)
+            .map(|slot| self.in_shadow_tree(*slot, root))
+            .unwrap_or(false)
     }
 
     /// The name of the slot a light-DOM child is assigned to.
@@ -328,6 +335,7 @@ impl Document {
     /// Recomputes slot assignment for every shadow host.
     pub fn distribute_slots(&mut self) {
         self.slot_assignments.clear();
+        self.assigned_slot.clear();
         let hosts: Vec<(NodeId, NodeId)> = self.shadow_roots.iter().map(|(h, r)| (*h, *r)).collect();
         for (host, root) in hosts {
             let light: Vec<NodeId> = self.children(host).to_vec();
@@ -360,6 +368,9 @@ impl Document {
                         _ => false,
                     })
                     .collect();
+                for n in &assigned {
+                    self.assigned_slot.insert(*n, slot);
+                }
                 self.slot_assignments.insert(slot, assigned);
             }
         }
@@ -446,45 +457,44 @@ impl Document {
         }
     }
 
-    pub fn prev_element_sibling(&self, node: NodeId) -> Option<NodeId> {
-        let siblings = self.element_siblings(node);
-        let idx = siblings.iter().position(|c| *c == node)?;
-        if idx == 0 {
-            None
-        } else {
-            Some(siblings[idx - 1])
+    /// Sibling nodes of `node` (itself included), without allocating. A
+    /// parentless node has none; callers treat it as its own only sibling.
+    fn sibling_slice(&self, node: NodeId) -> &[NodeId] {
+        match self.parent(node) {
+            Some(p) => self.children(p),
+            None => &[],
         }
+    }
+
+    pub fn prev_element_sibling(&self, node: NodeId) -> Option<NodeId> {
+        let sibs = self.sibling_slice(node);
+        let idx = sibs.iter().position(|c| *c == node)?;
+        sibs[..idx].iter().rev().copied().find(|c| self.is_element(*c))
     }
 
     pub fn next_element_sibling(&self, node: NodeId) -> Option<NodeId> {
-        let siblings = self.element_siblings(node);
-        let idx = siblings.iter().position(|c| *c == node)?;
-        siblings.get(idx + 1).copied()
+        let sibs = self.sibling_slice(node);
+        let idx = sibs.iter().position(|c| *c == node)?;
+        sibs[idx + 1..].iter().copied().find(|c| self.is_element(*c))
     }
 
+    /// 1-based position among element siblings (from the end when asked).
+    /// Selector matching calls this for every `:nth-child`/`:first-child`/
+    /// `:last-child` test, so it counts in place: building a sibling vector
+    /// per call made restyling a long list quadratic in allocations.
     pub fn element_index(&self, node: NodeId, from_end: bool) -> usize {
-        let siblings = self.element_siblings(node);
-        let idx = siblings.iter().position(|c| *c == node).unwrap_or(0);
-        if from_end {
-            siblings.len() - idx
-        } else {
-            idx + 1
-        }
+        let sibs = self.sibling_slice(node);
+        let Some(pos) = sibs.iter().position(|c| *c == node) else { return 1 };
+        let range: &[NodeId] = if from_end { &sibs[pos + 1..] } else { &sibs[..pos] };
+        1 + range.iter().filter(|c| self.is_element(**c)).count()
     }
 
     pub fn element_index_of_type(&self, node: NodeId, from_end: bool) -> usize {
         let tag = self.tag_name(node);
-        let siblings: Vec<NodeId> = self
-            .element_siblings(node)
-            .into_iter()
-            .filter(|s| self.tag_name(*s) == tag)
-            .collect();
-        let idx = siblings.iter().position(|c| *c == node).unwrap_or(0);
-        if from_end {
-            siblings.len() - idx
-        } else {
-            idx + 1
-        }
+        let sibs = self.sibling_slice(node);
+        let Some(pos) = sibs.iter().position(|c| *c == node) else { return 1 };
+        let range: &[NodeId] = if from_end { &sibs[pos + 1..] } else { &sibs[..pos] };
+        1 + range.iter().filter(|c| self.is_element(**c) && self.tag_name(**c) == tag).count()
     }
 
     pub fn tag_name(&self, node: NodeId) -> &str {
