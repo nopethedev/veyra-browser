@@ -72,6 +72,9 @@ pub struct DomState {
     pub full_restyle: bool,
     /// A `<style>` inside a shadow tree changed (see `update_scoped_sheets`).
     pub sheets_dirty: bool,
+    /// Caret and selection anchor (character indices) of form fields that
+    /// have been edited or focused.
+    pub carets: HashMap<NodeId, (usize, usize)>,
     /// A document `<style>` or stylesheet changed (see `update_document_sheets`).
     pub doc_sheets_dirty: bool,
     pub boxes: HashMap<NodeId, Rect>,
@@ -187,6 +190,7 @@ impl DomState {
             dirty_nodes: std::collections::HashSet::new(),
             full_restyle: true,
             sheets_dirty: false,
+            carets: HashMap::new(),
             doc_sheets_dirty: false,
             boxes: HashMap::new(),
             svg_boxes: HashMap::new(),

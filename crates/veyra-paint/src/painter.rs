@@ -25,6 +25,9 @@ pub struct PaintConfig<'a> {
     pub scroll: Point,
     pub scale: f32,
     pub background: Color,
+    /// The focused text field's caret and selection anchor (character
+    /// indices), drawn inside that field.
+    pub caret: Option<(NodeId, usize, usize)>,
 }
 
 impl<'a> PaintConfig<'a> {
@@ -42,6 +45,7 @@ impl<'a> PaintConfig<'a> {
             scroll: Point::ZERO,
             scale: 1.0,
             background: Color::rgb(255, 255, 255),
+            caret: None,
         }
     }
 }
@@ -143,6 +147,7 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
         layer_budget: 6,
         svg_cache: HashMap::new(),
         fixed_mode: mode,
+        caret: cfg.caret,
     };
     if let Some(root) = &cfg.tree.root {
         painter.paint_box(root, false);
@@ -165,6 +170,7 @@ struct Painter<'a> {
     /// colour, so a repeated icon is only drawn once.
     svg_cache: HashMap<(usize, u32, u32, u32), Arc<Image>>,
     fixed_mode: FixedMode,
+    caret: Option<(NodeId, usize, usize)>,
 }
 
 impl<'a> Painter<'a> {
@@ -909,6 +915,20 @@ impl<'a> Painter<'a> {
                 if form.kind == FormControlKind::PasswordInput && !text.is_empty() {
                     text = "•".repeat(text.chars().count());
                 }
+                // The focused field draws its own caret and selection.
+                let caret = match (self.caret, b.node) {
+                    (Some((n, c, a)), Some(bn)) if n == bn => {
+                        let (c, a) = if is_placeholder { (0, 0) } else { (c, a) };
+                        Some((c, a))
+                    }
+                    _ => None,
+                };
+                if let Some((c, a)) = caret {
+                    if form.kind != FormControlKind::Select {
+                        self.paint_field_with_caret(b, &spec, content, clip, &text, is_placeholder, c, a, form.kind == FormControlKind::Textarea);
+                        return;
+                    }
+                }
                 if text.is_empty() {
                     return;
                 }
@@ -972,6 +992,89 @@ impl<'a> Painter<'a> {
                     self.canvas.draw_line(cx - s, cy - s * 0.4, cx, cy + s * 0.6, 1.0 * self.scale, c, clip);
                     self.canvas.draw_line(cx, cy + s * 0.6, cx + s, cy - s * 0.4, 1.0 * self.scale, c, clip);
                 }
+            }
+        }
+    }
+
+    /// Draws a focused text field's contents with its selection highlight
+    /// and caret, scrolling a single-line field horizontally so the caret
+    /// stays in view.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_field_with_caret(
+        &mut self,
+        b: &LayoutBox,
+        spec: &veyra_layout::FontSpec,
+        content: Rect,
+        clip: Rect,
+        text: &str,
+        is_placeholder: bool,
+        caret: usize,
+        anchor: usize,
+        multiline: bool,
+    ) {
+        let (asc, desc) = self.fonts.ascent_descent(spec);
+        let line_h = asc + desc;
+        let pad = 2.0 * self.scale;
+        let inner = Rect::new(content.x + pad, content.y, (content.w - pad * 2.0).max(1.0), content.h);
+        let field_clip = clip.intersection(&Rect::new(content.x, content.y, content.w, content.h));
+        let color = if is_placeholder { Color::rgba(117, 117, 117, 220) } else { b.style.color };
+        let chars: Vec<char> = text.chars().collect();
+        let width_of = |fonts: &FontSystem, s: &[char]| fonts.measure(&s.iter().collect::<String>(), spec);
+        // Lay the text out as (line start index, line end index) pairs.
+        let mut lines: Vec<(usize, usize)> = Vec::new();
+        if multiline {
+            let mut start = 0usize;
+            let mut w = 0.0f32;
+            for (i, ch) in chars.iter().enumerate() {
+                if *ch == '\n' {
+                    lines.push((start, i));
+                    start = i + 1;
+                    w = 0.0;
+                    continue;
+                }
+                let cw = self.fonts.measure(&ch.to_string(), spec);
+                if w + cw > inner.w && i > start {
+                    lines.push((start, i));
+                    start = i;
+                    w = 0.0;
+                }
+                w += cw;
+            }
+            lines.push((start, chars.len()));
+        } else {
+            lines.push((0, chars.len()));
+        }
+        let (sel_a, sel_b) = (caret.min(anchor), caret.max(anchor));
+        let top = if multiline { content.y + pad } else { content.y + ((content.h - line_h) / 2.0).max(0.0) };
+        // Horizontal scroll for a single line: keep the caret inside.
+        let scroll_x = if multiline {
+            0.0
+        } else {
+            let caret_x = width_of(self.fonts, &chars[..caret.min(chars.len())]);
+            (caret_x - inner.w + 2.0 * self.scale).max(0.0)
+        };
+        let selection = Color::rgba(51, 144, 255, 90);
+        for (li, (start, end)) in lines.iter().enumerate() {
+            let y = top + li as f32 * line_h;
+            if y > content.bottom() {
+                break;
+            }
+            let x0 = inner.x - scroll_x;
+            if !is_placeholder && sel_a < sel_b && sel_b > *start && sel_a < (*end).max(*start + 1) {
+                let a = sel_a.max(*start);
+                let bnd = sel_b.min(*end);
+                let xa = x0 + width_of(self.fonts, &chars[*start..a]);
+                let xb = x0 + width_of(self.fonts, &chars[*start..bnd]);
+                self.canvas.fill_rect(Rect::new(xa, y, (xb - xa).max(2.0 * self.scale), line_h), selection, field_clip);
+            }
+            let line: String = chars[*start..*end].iter().collect();
+            if !line.is_empty() {
+                self.draw_text(&line, x0, y + asc, spec, color, 1.0, field_clip);
+            }
+            let on_line = caret >= *start && (caret < *end || (caret == *end && (li + 1 == lines.len() || chars.get(*end) == Some(&'\n'))));
+            if on_line && (sel_a == sel_b || is_placeholder) {
+                let cx = (x0 + width_of(self.fonts, &chars[*start..caret.min(*end)])).round();
+                self.canvas.fill_rect(Rect::new(cx, y, (1.0 * self.scale).max(1.0), line_h), b.style.color, field_clip);
             }
         }
     }
@@ -1209,6 +1312,7 @@ mod tests {
             scroll: Point::ZERO,
             scale: 1.0,
             background: Color::rgb(255, 255, 255),
+            caret: None,
         };
         paint_page(&cfg)
     }
@@ -1298,6 +1402,7 @@ mod tests {
             scroll: Point::ZERO,
             scale: 1.0,
             background: Color::rgb(255, 255, 255),
+            caret: None,
         };
         let c = paint_page(&cfg);
         let mut red = 0;

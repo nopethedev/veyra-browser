@@ -83,6 +83,12 @@ input, button, select, textarea {
   font-family: DejaVu Sans;
   font-size: 13.333px;
   display: inline-block;
+}
+/* Chromium: text fields and textareas are content-box (a 320px field with
+   6px padding is 336px wide); buttons and selects are border-box. */
+button, select, input[type="button"], input[type="submit"], input[type="reset"],
+input[type="checkbox"], input[type="radio"], input[type="color"], input[type="file"],
+input[type="image"], input[type="range"] {
   box-sizing: border-box;
 }
 input[type="text"], input[type="search"], input[type="email"], input[type="password"],
@@ -90,16 +96,14 @@ input[type="number"], input[type="tel"], input[type="url"], input:not([type]) {
   border: 1px solid #767676;
   padding: 1px 2px;
   background-color: #ffffff;
-  width: 170px;
-  height: 21px;
+  width: 179px;
   cursor: text;
 }
 textarea {
   border: 1px solid #767676;
   padding: 1px 2px;
   background-color: #ffffff;
-  width: 170px;
-  height: 51px;
+  width: 176px;
   display: inline-block;
   white-space: pre-wrap;
   cursor: text;
@@ -136,7 +140,6 @@ select {
   border: 1px solid #767676;
   background-color: #ffffff;
   padding: 1px;
-  min-width: 60px;
   cursor: pointer;
 }
 option { display: block; padding: 0 2px; }

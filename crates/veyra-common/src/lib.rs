@@ -7,11 +7,13 @@
 pub mod color;
 pub mod geom;
 pub mod json;
+pub mod textedit;
 pub mod url;
 pub mod util;
 
 pub use color::Color;
 pub use geom::{Edges, Point, Rect, Size};
+pub use textedit::{EditCommand, TextEdit};
 pub use url::Url;
 
 /// The user-visible version string.

@@ -53,6 +53,8 @@ pub enum FormControlKind {
 #[derive(Debug, Clone)]
 pub struct FormInfo {
     pub kind: FormControlKind,
+    /// `rows` of a textarea (2 when absent).
+    pub rows: u32,
     pub value: String,
     pub checked: bool,
     pub placeholder: String,
@@ -1098,7 +1100,14 @@ impl<'a> Engine<'a> {
             .map(|c| self.doc.text_content(*c).trim().to_string())
             .collect();
         let _ = style;
+        let rows = self
+            .doc
+            .attr(node, "rows")
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|r| *r > 0)
+            .unwrap_or(2);
         FormInfo {
+            rows,
             kind,
             value,
             checked: self.doc.attr(node, "checked").is_some() || self.doc.attr(node, "selected").is_some(),
@@ -1108,10 +1117,22 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Content height of a form control with `height: auto`. Text fields are
+    /// one line of their own font tall and a textarea `rows` lines (2 by
+    /// default), as in Chromium, so a page that enlarges the font or the
+    /// padding gets a taller field instead of clipped text.
     fn control_height(&self, form: &FormInfo, style: &ComputedStyle, width: f32) -> f32 {
+        // Chromium's inner editor is the font's line box plus the 1px its
+        // 2px inset border has over the 1px border Veyra paints, per side.
+        let line = style.line_height + 2.0;
         match form.kind {
             FormControlKind::Checkbox | FormControlKind::Radio => 13.0,
-            FormControlKind::Textarea => 51.0,
+            FormControlKind::Textarea => {
+                let rows = form.rows.max(1) as f32;
+                return rows * style.line_height + 2.0;
+            }
+            FormControlKind::TextInput | FormControlKind::PasswordInput | FormControlKind::Other => return line,
+            FormControlKind::Select => return style.line_height,
             FormControlKind::Button | FormControlKind::Submit => {
                 let edges = style.padding.to_edges(0.0).vertical()
                     + style.border_edges_width().vertical();
@@ -2607,21 +2628,36 @@ impl<'a> Engine<'a> {
             return (iw, ih);
         }
         if is_form_control(&tag) && tag != "button" {
+            // Returns the border box. A specified size is converted from the
+            // control's box-sizing (text fields are content-box); an auto
+            // size is the control's content size plus padding and border.
             let form = self.form_info(node, style, &tag);
-            let width = style.width.resolve(200.0).unwrap_or_else(|| {
-                if matches!(form.kind, FormControlKind::Button | FormControlKind::Submit) {
-                    let label = if form.value.is_empty() { "Submit".to_string() } else { form.value.clone() };
-                    let text = self.fonts.measure(&label, &FontSpec::from_style(style));
-                    let edges = style.padding.to_edges(0.0).horizontal()
-                        + style.border_edges_width().horizontal();
-                    text + edges + 4.0
-                } else if matches!(form.kind, FormControlKind::Checkbox | FormControlKind::Radio) {
-                    13.0
-                } else {
-                    170.0
-                }
-            });
-            let height = style.height.resolve(100.0).unwrap_or_else(|| self.control_height(&form, style, width));
+            let pad = style.padding.to_edges(cb_width);
+            let border = style.border_edges_width();
+            let (eh, ev) = (pad.horizontal() + border.horizontal(), pad.vertical() + border.vertical());
+            let border_box = style.box_sizing == BoxSizing::BorderBox;
+            let width = match style.width.resolve(cb_width) {
+                Some(w) => if border_box { w } else { w + eh },
+                None => match form.kind {
+                    FormControlKind::Button | FormControlKind::Submit => {
+                        let label = if form.value.is_empty() { "Submit".to_string() } else { form.value.clone() };
+                        self.fonts.measure(&label, &FontSpec::from_style(style)) + eh + 4.0
+                    }
+                    FormControlKind::Checkbox | FormControlKind::Radio => 13.0,
+                    // As wide as its widest option, plus the arrow.
+                    FormControlKind::Select => {
+                        let spec = FontSpec::from_style(style);
+                        let widest = form.options.iter().map(|o| self.fonts.measure(o, &spec)).fold(0.0, f32::max);
+                        widest + 17.0 + eh
+                    }
+                    _ => 170.0 + eh,
+                },
+            };
+            let height = match style.height.resolve(100.0) {
+                Some(h) => if border_box { h } else { h + ev },
+                None => self.control_height(&form, style, width) + ev,
+            };
+            let width = self.clamp_width(style, width, cb_width);
             return (width, height);
         }
         // inline-block: measure by laying out with suppressed side effects.

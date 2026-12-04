@@ -15,7 +15,7 @@ use veyra_js::value::define;
 use veyra_js::{FetchResponse, Host, Interp, Value};
 use veyra_js::value::{Func, ObjKind};
 use veyra_layout::font::ImageInfo;
-use veyra_layout::{layout_document, LayoutBox, LayoutTree};
+use veyra_layout::{layout_document, FormControlKind, LayoutBox, LayoutTree};
 use veyra_net::{Client, Request, ResourceType, Response};
 use veyra_paint::{
     page_background, paint_page, paint_region, Canvas, FixedMode, FontSystem, ImageCache,
@@ -23,7 +23,7 @@ use veyra_paint::{
 };
 
 use crate::bindings;
-use crate::event_api::dispatch_event;
+use crate::event_api::{dispatch_event, dispatch_event_object};
 use crate::state::{DomState, Mutation};
 
 #[derive(Clone, Copy)]
@@ -171,6 +171,9 @@ impl ImageInfo for EngineImages<'_> {
 }
 
 pub struct Page {
+    /// Caret state the paint cache was drawn with; a caret move repaints
+    /// without relayout.
+    painted_caret: Option<(veyra_dom::NodeId, usize, usize)>,
     /// Image URLs this page has already fetched and decoded once. The decoded
     /// cache has a memory budget and evicts; without this record the loader
     /// saw an evicted image as never loaded and decoded it again, forever, on
@@ -671,6 +674,7 @@ impl Page {
             paint_background: veyra_common::Color::WHITE,
             paint_margin: 12.0,
             image_attempts: HashSet::new(),
+            painted_caret: None,
             loading: true,
             load_jobs: None,
             frame_budget: None,
@@ -1164,6 +1168,10 @@ impl Page {
     pub fn paint(&mut self) -> &Canvas {
         let scroll = self.state.borrow().scroll;
         let dirty = self.state.borrow().dirty;
+        // A caret that moved (or a value edited in place) only needs pixels.
+        if self.paint_cache.is_some() && self.focused_caret() != self.painted_caret {
+            self.paint_cache = None;
+        }
         if self.paint_cache.is_some() && !dirty && self.paint_viewport == self.viewport {
             if self.paint_scroll == scroll {
                 return self.paint_cache.as_ref().expect("paint cache");
@@ -1202,6 +1210,7 @@ impl Page {
             self.paint_cache = None;
         }
         let scroll = self.state.borrow().scroll;
+        let caret_now = self.focused_caret();
         let layout = self.layout.as_ref().expect("layout");
         let (canvas, background) = {
             let state = self.state.borrow();
@@ -1213,6 +1222,7 @@ impl Page {
                 scroll,
                 scale: 1.0,
                 background: veyra_common::Color::WHITE,
+                caret: caret_now,
             };
             (
                 paint_page(&config),
@@ -1224,6 +1234,7 @@ impl Page {
         self.paint_cache = Some(canvas);
         self.paint_scroll = scroll;
         self.paint_viewport = self.viewport;
+        self.painted_caret = caret_now;
         self.state.borrow_mut().dirty = false;
     }
 
@@ -1238,6 +1249,7 @@ impl Page {
     /// that assumption, so fixed boxes are painted separately in every region
     /// that is rebuilt.
     fn paint_scrolled(&mut self, dx: i32, dy: i32) {
+        let caret_now = self.focused_caret();
         let Some(mut canvas) = self.paint_cache.take() else {
             self.paint_full();
             return;
@@ -1277,6 +1289,7 @@ impl Page {
                 scroll,
                 scale: 1.0,
                 background: veyra_common::Color::WHITE,
+                caret: caret_now,
             };
             for region in regions {
                 if region.is_empty() {
@@ -1320,13 +1333,142 @@ impl Page {
             }
             n
         };
-        for ty in ["mousedown", "mouseup", "click"] {
-            if let Err(e) = dispatch_event(&mut self.js, &self.state, target, ty) {
-                self.errors.push(format!("{ty}: {e}"));
-            }
+        let down_prevented = self.dispatch_mouse("mousedown", target, x, y);
+        if !down_prevented {
+            self.focus_from_click(target, point);
+        }
+        self.dispatch_mouse("mouseup", target, x, y);
+        // `click` runs the default actions (links, checkboxes, submit).
+        let click = self.mouse_event("click", x, y);
+        if let Err(e) = dispatch_event_object(&mut self.js, &self.state, target, "click", Some(click)) {
+            self.errors.push(format!("click: {e}"));
         }
         self.pump();
         self.take_navigation()
+    }
+
+    fn mouse_event(&mut self, ty: &str, x: f32, y: f32) -> Value {
+        let ev = self.js.object();
+        if let Some(o) = ev.as_object() {
+            use veyra_js::value::define;
+            let scroll = self.state.borrow().scroll;
+            define(o, "type", Value::string(ty));
+            for (k, v) in [
+                ("clientX", x),
+                ("clientY", y),
+                ("x", x),
+                ("y", y),
+                ("pageX", x + scroll.x),
+                ("pageY", y + scroll.y),
+                ("screenX", x),
+                ("screenY", y),
+                ("offsetX", 0.0),
+                ("offsetY", 0.0),
+                ("button", 0.0),
+                ("buttons", if ty == "mousedown" { 1.0 } else { 0.0 }),
+                ("detail", 1.0),
+            ] {
+                define(o, k, Value::Number(v as f64));
+            }
+            for k in ["ctrlKey", "shiftKey", "altKey", "metaKey"] {
+                define(o, k, Value::Bool(false));
+            }
+            define(o, "bubbles", Value::Bool(true));
+            define(o, "cancelable", Value::Bool(true));
+            define(o, "composed", Value::Bool(true));
+        }
+        ev
+    }
+
+    fn dispatch_mouse(&mut self, ty: &str, target: veyra_dom::NodeId, x: f32, y: f32) -> bool {
+        let ev = self.mouse_event(ty, x, y);
+        match dispatch_event_object(&mut self.js, &self.state, target, ty, Some(ev)) {
+            Ok(p) => p,
+            Err(e) => {
+                self.errors.push(format!("{ty}: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Mousedown's default action: focus the nearest focusable ancestor (or
+    /// clear focus), and put a text field's caret where the user clicked.
+    fn focus_from_click(&mut self, target: veyra_dom::NodeId, point: Point) {
+        let focusable = {
+            let s = self.state.borrow();
+            let mut cur = Some(target);
+            let mut found = None;
+            while let Some(n) = cur {
+                if s.doc.is_element(n) {
+                    let tag = s.doc.tag_name(n);
+                    let ok = s.doc.attr(n, "disabled").is_none()
+                        && (matches!(tag, "input" | "textarea" | "select" | "button")
+                            || (tag == "a" && s.doc.attr(n, "href").is_some())
+                            || s.doc.attr(n, "tabindex").is_some()
+                            || s.doc.attr(n, "contenteditable").map(|v| v != "false").unwrap_or(false));
+                    if ok {
+                        found = Some(n);
+                        break;
+                    }
+                }
+                cur = s.doc.parent(n);
+            }
+            found
+        };
+        let old = self.state.borrow().focused;
+        if old != focusable {
+            if let Some(o) = old {
+                let _ = self.dispatch_simple(o, "blur");
+                let _ = self.dispatch_simple(o, "focusout");
+            }
+            self.state.borrow_mut().focused = focusable;
+            if let Some(n) = focusable {
+                let _ = self.dispatch_simple(n, "focus");
+                let _ = self.dispatch_simple(n, "focusin");
+            }
+            self.paint_cache = None;
+        }
+        let Some(node) = focusable else { return };
+        if self.editable_focus() != Some(node) {
+            return;
+        }
+        let caret = self.caret_at_point(node, point);
+        if let Some(c) = caret {
+            self.state.borrow_mut().carets.insert(node, (c, c));
+            self.paint_cache = None;
+        }
+    }
+
+    /// Character index nearest to `point` inside a single-line field.
+    fn caret_at_point(&self, node: veyra_dom::NodeId, point: Point) -> Option<usize> {
+        fn find(b: &LayoutBox, node: veyra_dom::NodeId) -> Option<&LayoutBox> {
+            if b.node == Some(node) && b.form.is_some() {
+                return Some(b);
+            }
+            b.children.iter().find_map(|c| find(c, node))
+        }
+        let layout = self.layout.as_ref()?;
+        let b = find(layout.root.as_ref()?, node)?;
+        let form = b.form.as_ref()?;
+        if form.kind == FormControlKind::Textarea {
+            return None;
+        }
+        let text: Vec<char> = if form.kind == FormControlKind::PasswordInput {
+            std::iter::repeat('•').take(form.value.chars().count()).collect()
+        } else {
+            form.value.chars().collect()
+        };
+        let spec = veyra_layout::FontSpec::from_style(&b.style);
+        let rel = point.x - (b.content.x + 2.0);
+        let mut best = (text.len(), f32::INFINITY);
+        for i in 0..=text.len() {
+            let w = veyra_layout::TextMeasure::measure(&*self.fonts, &text[..i].iter().collect::<String>(), &spec);
+            let d = (w - rel).abs();
+            if d < best.1 {
+                best = (i, d);
+            }
+        }
+        Some(best.0)
     }
 
     pub fn handle_mouse(&mut self, event: &str, x: f32, y: f32) {
@@ -1340,49 +1482,363 @@ impl Page {
         self.pump();
     }
 
+    /// Legacy entry point: a key with only the Ctrl modifier known.
     pub fn handle_key(&mut self, key: &str, ctrl: bool) {
-        let focused = self.state.borrow().focused;
-        let target = focused.unwrap_or_else(|| self.state.borrow().doc.body().unwrap_or(self.state.borrow().doc.root));
-        if let Err(e) = dispatch_event(&mut self.js, &self.state, target, "keydown") {
-            self.errors.push(format!("keydown: {e}"));
+        let input = KeyInput { key: key.to_string(), ctrl, ..KeyInput::default() };
+        if key.chars().count() == 1 && !ctrl {
+            self.handle_text_input(key);
+        } else {
+            self.handle_key_input(&input);
         }
-        if let Some(node) = focused {
-            let is_field = {
-                let s = self.state.borrow();
-                matches!(s.doc.tag_name(node), "input" | "textarea")
-            };
-            if is_field {
-                if key == "Backspace" {
-                    let mut s = self.state.borrow_mut();
-                    let mut cur = s
-                        .form_values
-                        .get(&node)
-                        .cloned()
-                        .or_else(|| s.doc.attr(node, "value").map(|v| v.to_string()))
-                        .unwrap_or_default();
-                    cur.pop();
-                    s.form_values.insert(node, cur.clone());
-                    s.doc.set_attr(node, "value", &cur);
-                    s.mark_node_dirty(node);
-                } else if key == "Enter" {
-                    let mut s = self.state.borrow_mut();
-                    s.mark_dirty();
-                } else if key.chars().count() == 1 && !ctrl {
-                    let mut s = self.state.borrow_mut();
-                    let mut cur = s
-                        .form_values
-                        .get(&node)
-                        .cloned()
-                        .or_else(|| s.doc.attr(node, "value").map(|v| v.to_string()))
-                        .unwrap_or_default();
-                    cur.push_str(key);
-                    s.form_values.insert(node, cur.clone());
-                    s.doc.set_attr(node, "value", &cur);
+    }
+
+    /// A non-character key (or a Ctrl/Alt shortcut) pressed in the page:
+    /// `keydown`, the browser's default action unless the page cancelled it
+    /// (editing the focused field, Tab focus, page scrolling), then `keyup`.
+    /// Returns text for the clipboard after Ctrl+C / Ctrl+X in a field.
+    pub fn handle_key_input(&mut self, k: &KeyInput) -> Option<String> {
+        let focused = self.state.borrow().focused;
+        let target = self.key_target();
+        let prevented = self.dispatch_key("keydown", k, target);
+        let mut copied = None;
+        if !prevented {
+            copied = self.key_default_action(k, focused);
+        }
+        self.dispatch_key("keyup", k, target);
+        self.pump();
+        copied
+    }
+
+    /// Characters the user typed (already resolved by the keyboard layout):
+    /// each one is a `keydown` and `keypress` the page may cancel, then an
+    /// insertion into the focused field with an `input` event, then `keyup`.
+    pub fn handle_text_input(&mut self, text: &str) {
+        for ch in text.chars() {
+            if ch.is_control() {
+                continue;
+            }
+            let k = KeyInput { key: ch.to_string(), code: key_code_for(ch), ..KeyInput::default() };
+            let target = self.key_target();
+            let mut prevented = self.dispatch_key("keydown", &k, target);
+            if !prevented {
+                prevented = self.dispatch_key("keypress", &k, target);
+            }
+            if !prevented {
+                if let Some(node) = self.editable_focus() {
+                    let mut edit = self.field_edit(node);
+                    edit.insert(&ch.to_string());
+                    self.commit_field(node, &edit, true, "insertText", Some(&ch.to_string()));
+                } else if ch == ' ' {
+                    // Space scrolls the page when nothing editable has focus.
+                    let page = (self.viewport.h * 0.875).max(40.0);
+                    self.scroll_by(0.0, page);
+                }
+            }
+            self.dispatch_key("keyup", &k, target);
+        }
+        self.pump();
+    }
+
+    /// Pastes `text` into the focused field (after a `paste` event the page
+    /// may cancel).
+    pub fn paste_text(&mut self, text: &str) {
+        let Some(node) = self.editable_focus() else { return };
+        if self.dispatch_simple(node, "paste") {
+            return;
+        }
+        let single_line = self.state.borrow().doc.tag_name(node) == "input";
+        let text = if single_line { text.replace(['\r', '\n'], " ") } else { text.replace("\r\n", "\n") };
+        let mut edit = self.field_edit(node);
+        edit.insert(&text);
+        self.commit_field(node, &edit, true, "insertFromPaste", Some(&text));
+        self.pump();
+    }
+
+    /// The focused field's caret and selection, for painting.
+    pub fn focused_caret(&self) -> Option<(veyra_dom::NodeId, usize, usize)> {
+        let node = self.editable_focus()?;
+        let edit = self.field_edit(node);
+        Some((node, edit.caret, edit.anchor))
+    }
+
+    fn key_target(&self) -> veyra_dom::NodeId {
+        let s = self.state.borrow();
+        s.focused.unwrap_or_else(|| s.doc.body().unwrap_or(s.doc.root))
+    }
+
+    fn dispatch_key(&mut self, ty: &str, k: &KeyInput, target: veyra_dom::NodeId) -> bool {
+        let ev = self.js.object();
+        if let Some(o) = ev.as_object() {
+            use veyra_js::value::define;
+            define(o, "type", Value::string(ty));
+            define(o, "key", Value::string(k.key.clone()));
+            define(o, "code", Value::string(k.code.clone()));
+            define(o, "ctrlKey", Value::Bool(k.ctrl));
+            define(o, "shiftKey", Value::Bool(k.shift));
+            define(o, "altKey", Value::Bool(k.alt));
+            define(o, "metaKey", Value::Bool(false));
+            define(o, "repeat", Value::Bool(k.repeat));
+            define(o, "bubbles", Value::Bool(true));
+            define(o, "cancelable", Value::Bool(true));
+            define(o, "composed", Value::Bool(true));
+        }
+        match crate::event_api::dispatch_event_object(&mut self.js, &self.state, target, ty, Some(ev)) {
+            Ok(prevented) => prevented,
+            Err(e) => {
+                self.errors.push(format!("{ty}: {e}"));
+                false
+            }
+        }
+    }
+
+    fn dispatch_simple(&mut self, target: veyra_dom::NodeId, ty: &str) -> bool {
+        match dispatch_event(&mut self.js, &self.state, target, ty) {
+            Ok(prevented) => prevented,
+            Err(e) => {
+                self.errors.push(format!("{ty}: {e}"));
+                false
+            }
+        }
+    }
+
+    /// The focused element when it is a text field the user can type into.
+    fn editable_focus(&self) -> Option<veyra_dom::NodeId> {
+        let s = self.state.borrow();
+        let node = s.focused?;
+        let editable = match s.doc.tag_name(node) {
+            "textarea" => true,
+            "input" => matches!(
+                s.doc.attr(node, "type").unwrap_or("text").to_ascii_lowercase().as_str(),
+                "text" | "search" | "email" | "url" | "tel" | "password" | "number" | ""
+            ),
+            _ => false,
+        };
+        let blocked = s.doc.attr(node, "disabled").is_some() || s.doc.attr(node, "readonly").is_some();
+        (editable && !blocked).then_some(node)
+    }
+
+    fn field_edit(&self, node: veyra_dom::NodeId) -> veyra_common::TextEdit {
+        let s = self.state.borrow();
+        let text = s.form_values.get(&node).cloned().unwrap_or_else(|| {
+            if s.doc.tag_name(node) == "textarea" {
+                s.doc.text_content(node)
+            } else {
+                s.doc.attr(node, "value").unwrap_or("").to_string()
+            }
+        });
+        let mut edit = veyra_common::TextEdit::new(&text);
+        if let Some((caret, anchor)) = s.carets.get(&node) {
+            let n = edit.len();
+            edit.caret = (*caret).min(n);
+            edit.anchor = (*anchor).min(n);
+        }
+        edit
+    }
+
+    /// Stores a field's new text and caret; when the text changed, updates the
+    /// DOM, restyles the field and fires `input` (with `inputType`/`data`).
+    fn commit_field(
+        &mut self,
+        node: veyra_dom::NodeId,
+        edit: &veyra_common::TextEdit,
+        changed: bool,
+        input_type: &str,
+        data: Option<&str>,
+    ) {
+        {
+            let mut s = self.state.borrow_mut();
+            s.carets.insert(node, (edit.caret, edit.anchor));
+            if changed {
+                let was_empty = s
+                    .form_values
+                    .get(&node)
+                    .map(|v| v.is_empty())
+                    .unwrap_or_else(|| s.doc.attr(node, "value").map(|v| v.is_empty()).unwrap_or(true));
+                s.form_values.insert(node, edit.text.clone());
+                if s.doc.tag_name(node) == "textarea" {
+                    s.doc.set_text_content(node, &edit.text);
+                } else {
+                    s.doc.set_attr(node, "value", &edit.text);
+                }
+                // A value change paints inside the field's own box; only a
+                // flip between empty and filled can restyle it
+                // (`:placeholder-shown`). Relaying out the page per keystroke
+                // made typing lag on long pages.
+                if was_empty != edit.text.is_empty() {
                     s.mark_node_dirty(node);
                 }
             }
         }
-        self.pump();
+        if changed {
+            if let Some(layout) = self.layout.as_mut() {
+                if let Some(root) = layout.root.as_mut() {
+                    set_form_value(root, node, &edit.text);
+                }
+            }
+            self.paint_cache = None;
+        }
+        if changed {
+            let ev = self.js.object();
+            if let Some(o) = ev.as_object() {
+                use veyra_js::value::define;
+                define(o, "type", Value::string("input"));
+                define(o, "inputType", Value::string(input_type));
+                define(o, "data", data.map(Value::string).unwrap_or(Value::Null));
+                define(o, "bubbles", Value::Bool(true));
+                define(o, "cancelable", Value::Bool(false));
+                define(o, "composed", Value::Bool(true));
+            }
+            if let Err(e) = crate::event_api::dispatch_event_object(&mut self.js, &self.state, node, "input", Some(ev)) {
+                self.errors.push(format!("input: {e}"));
+            }
+        }
+    }
+
+    fn key_default_action(&mut self, k: &KeyInput, focused: Option<veyra_dom::NodeId>) -> Option<String> {
+        use veyra_common::EditCommand as C;
+        if k.key == "Tab" {
+            self.move_focus(!k.shift);
+            return None;
+        }
+        if let Some(node) = self.editable_focus() {
+            let mut edit = self.field_edit(node);
+            let (sel, word) = (k.shift, k.ctrl);
+            let cmd = match k.key.as_str() {
+                "Backspace" => Some(C::Backspace { word }),
+                "Delete" => Some(C::Delete { word }),
+                "ArrowLeft" => Some(C::Left { select: sel, word }),
+                "ArrowRight" => Some(C::Right { select: sel, word }),
+                "Home" | "ArrowUp" if k.key == "Home" || self.state.borrow().doc.tag_name(node) == "input" => Some(C::Home { select: sel }),
+                "End" | "ArrowDown" if k.key == "End" || self.state.borrow().doc.tag_name(node) == "input" => Some(C::End { select: sel }),
+                "a" | "A" if k.ctrl => Some(C::SelectAll),
+                _ => None,
+            };
+            if let Some(cmd) = cmd {
+                let changed = edit.apply(cmd);
+                let kind = if matches!(cmd, C::Backspace { .. }) { "deleteContentBackward" } else { "deleteContentForward" };
+                self.commit_field(node, &edit, changed, kind, None);
+                return None;
+            }
+            if k.ctrl && matches!(k.key.as_str(), "c" | "C" | "x" | "X") {
+                let text = edit.selected_text();
+                let is_password = self.state.borrow().doc.attr(node, "type").map(|t| t.eq_ignore_ascii_case("password")).unwrap_or(false);
+                if text.is_empty() || is_password {
+                    return None;
+                }
+                if matches!(k.key.as_str(), "x" | "X") && !self.dispatch_simple(node, "cut") {
+                    let changed = edit.apply(C::Delete { word: false });
+                    self.commit_field(node, &edit, changed, "deleteByCut", None);
+                } else if !self.dispatch_simple(node, "copy") {
+                    // copied below
+                }
+                return Some(text);
+            }
+            if k.key == "Enter" {
+                let is_textarea = self.state.borrow().doc.tag_name(node) == "textarea";
+                if is_textarea {
+                    edit.insert("\n");
+                    self.commit_field(node, &edit, true, "insertLineBreak", None);
+                } else {
+                    // Implicit submission: Enter in a text field submits its form.
+                    let form = {
+                        let s = self.state.borrow();
+                        let mut cur = s.doc.parent(node);
+                        let mut found = None;
+                        while let Some(n) = cur {
+                            if s.doc.tag_name(n) == "form" {
+                                found = Some(n);
+                                break;
+                            }
+                            cur = s.doc.parent(n);
+                        }
+                        found
+                    };
+                    if let Some(form) = form {
+                        let _ = self.dispatch_simple(node, "change");
+                        if let Err(e) = crate::event_api::submit_form_default(&mut self.js, &self.state, form, None) {
+                            self.errors.push(format!("submit: {e}"));
+                        }
+                    }
+                }
+                return None;
+            }
+            return None;
+        }
+        // Keyboard scrolling when no field has focus.
+        let _ = focused;
+        let page = (self.viewport.h * 0.875).max(40.0);
+        match k.key.as_str() {
+            "ArrowDown" => self.scroll_by(0.0, 40.0),
+            "ArrowUp" => self.scroll_by(0.0, -40.0),
+            "ArrowRight" => self.scroll_by(40.0, 0.0),
+            "ArrowLeft" => self.scroll_by(-40.0, 0.0),
+            "PageDown" => self.scroll_by(0.0, page),
+            "PageUp" => self.scroll_by(0.0, -page),
+            " " => self.scroll_by(0.0, if k.shift { -page } else { page }),
+            "Home" => self.set_scroll(Point::new(self.scroll().x, 0.0)),
+            "End" => {
+                let max = self.max_scroll();
+                self.set_scroll(Point::new(self.scroll().x, max.y));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Moves focus to the next (or previous) focusable element in tree
+    /// order, firing `blur`/`focus`, with the caret at the end of a field.
+    fn move_focus(&mut self, forward: bool) {
+        let (list, current) = {
+            let s = self.state.borrow();
+            let list: Vec<veyra_dom::NodeId> = s
+                .doc
+                .elements_in_document_order()
+                .into_iter()
+                .filter(|n| {
+                    let tag = s.doc.tag_name(*n);
+                    if s.doc.attr(*n, "disabled").is_some() {
+                        return false;
+                    }
+                    if let Some(t) = s.doc.attr(*n, "tabindex") {
+                        return t.trim().parse::<i32>().map(|v| v >= 0).unwrap_or(false);
+                    }
+                    match tag {
+                        "a" => s.doc.attr(*n, "href").is_some(),
+                        "input" => !s.doc.attr(*n, "type").map(|t| t.eq_ignore_ascii_case("hidden")).unwrap_or(false),
+                        "button" | "select" | "textarea" => true,
+                        _ => false,
+                    }
+                })
+                .filter(|n| s.boxes.get(n).map(|r| r.w > 0.0 || r.h > 0.0).unwrap_or(false))
+                .collect();
+            (list, s.focused)
+        };
+        if list.is_empty() {
+            return;
+        }
+        let pos = current.and_then(|c| list.iter().position(|n| *n == c));
+        let next = match (pos, forward) {
+            (Some(i), true) => list[(i + 1) % list.len()],
+            (Some(i), false) => list[(i + list.len() - 1) % list.len()],
+            (None, true) => list[0],
+            (None, false) => list[list.len() - 1],
+        };
+        if let Some(old) = current {
+            let _ = self.dispatch_simple(old, "blur");
+            let _ = self.dispatch_simple(old, "focusout");
+        }
+        self.state.borrow_mut().focused = Some(next);
+        self.state.borrow_mut().dirty = true;
+        let _ = self.dispatch_simple(next, "focus");
+        let _ = self.dispatch_simple(next, "focusin");
+        // Bring it into view.
+        let rect = self.state.borrow().boxes.get(&next).copied();
+        if let Some(r) = rect {
+            let sc = self.scroll();
+            if r.y < sc.y || r.bottom() > sc.y + self.viewport.h {
+                self.set_scroll(Point::new(sc.x, (r.y - self.viewport.h / 3.0).max(0.0)));
+            }
+        }
     }
 
     pub fn take_navigation(&mut self) -> Option<Url> {
@@ -2891,4 +3347,51 @@ mod font_face_tests {
             font_face_key("Mona Sans", 400, false, "https://example.test/other.woff2")
         );
     }
+}
+
+/// A key press as the window reports it, in DOM `KeyboardEvent` terms.
+#[derive(Debug, Clone, Default)]
+pub struct KeyInput {
+    /// `KeyboardEvent.key`: "Enter", "ArrowLeft", "a", ...
+    pub key: String,
+    /// `KeyboardEvent.code`: "Enter", "ArrowLeft", "KeyA", ...
+    pub code: String,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    /// Auto-repeat from a held key.
+    pub repeat: bool,
+}
+
+/// `KeyboardEvent.code` for a typed character on a US layout, which is what
+/// the physical-key code means.
+pub fn key_code_for(ch: char) -> String {
+    match ch {
+        'a'..='z' | 'A'..='Z' => format!("Key{}", ch.to_ascii_uppercase()),
+        '0'..='9' => format!("Digit{ch}"),
+        ' ' => "Space".into(),
+        '-' | '_' => "Minus".into(),
+        '=' | '+' => "Equal".into(),
+        '[' | '{' => "BracketLeft".into(),
+        ']' | '}' => "BracketRight".into(),
+        '\\' | '|' => "Backslash".into(),
+        ';' | ':' => "Semicolon".into(),
+        '\'' | '"' => "Quote".into(),
+        ',' | '<' => "Comma".into(),
+        '.' | '>' => "Period".into(),
+        '/' | '?' => "Slash".into(),
+        '`' | '~' => "Backquote".into(),
+        _ => String::new(),
+    }
+}
+
+/// Updates the value a form control's layout box paints, in place.
+fn set_form_value(b: &mut LayoutBox, node: veyra_dom::NodeId, value: &str) -> bool {
+    if b.node == Some(node) {
+        if let Some(form) = b.form.as_mut() {
+            form.value = value.to_string();
+            return true;
+        }
+    }
+    b.children.iter_mut().any(|c| set_form_value(c, node, value))
 }

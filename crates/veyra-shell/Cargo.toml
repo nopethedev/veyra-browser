@@ -11,3 +11,4 @@ veyra-engine.workspace = true
 veyra-paint.workspace = true
 veyra-layout.workspace = true
 minifb = "0.29"
+arboard = { version = "3", default-features = false }

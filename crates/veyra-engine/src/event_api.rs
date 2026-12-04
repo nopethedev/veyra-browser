@@ -133,13 +133,30 @@ pub fn dispatch_event_object(
             }
         }
         if event_type == "keydown" || event_type == "keyup" || event_type == "keypress" {
-            define(e, "key", Value::string(""));
-            define(e, "code", Value::string(""));
-            define(e, "repeat", Value::Bool(false));
-            define(e, "altKey", Value::Bool(false));
-            define(e, "ctrlKey", Value::Bool(false));
-            define(e, "metaKey", Value::Bool(false));
-            define(e, "shiftKey", Value::Bool(false));
+            // Defaults only: the browser's own key events arrive with their
+            // real `key`, `code` and modifiers already set.
+            for (k, v) in [
+                ("key", Value::string("")),
+                ("code", Value::string("")),
+                ("repeat", Value::Bool(false)),
+                ("altKey", Value::Bool(false)),
+                ("ctrlKey", Value::Bool(false)),
+                ("metaKey", Value::Bool(false)),
+                ("shiftKey", Value::Bool(false)),
+                ("isComposing", Value::Bool(false)),
+                ("location", Value::Number(0.0)),
+            ] {
+                if own_prop(e, k).is_none() {
+                    define(e, k, v);
+                }
+            }
+            if own_prop(e, "keyCode").is_none() {
+                let key = own_prop(e, "key").and_then(|p| p.value.as_str().map(|s| s.to_string())).unwrap_or_default();
+                let code = legacy_key_code(&key);
+                define(e, "keyCode", Value::Number(code));
+                define(e, "which", Value::Number(code));
+                define(e, "charCode", Value::Number(if event_type == "keypress" { key.chars().next().map(|c| c as u32 as f64).unwrap_or(0.0) } else { 0.0 }));
+            }
         }
     }
 
@@ -190,7 +207,12 @@ pub fn dispatch_event_object(
         define(e, "defaultPrevented", Value::Bool(prevented.get()));
     }
 
-    if !stopped.get() {
+    // The default action belongs to the event, not to propagation:
+    // `preventDefault()` cancels it, `stopPropagation()` does not. The other
+    // way round let a page's `preventDefault()` on a link click navigate
+    // anyway, and dropped checkbox toggles under a listener that only stopped
+    // bubbling.
+    if !prevented.get() {
         default_action(it, state, target, &event_type)?;
     }
     Ok(prevented.get())
@@ -270,12 +292,140 @@ fn default_action(
         s.mark_sibling_scope_dirty(node);
     }
     if let Some(form) = submit_form {
-        dispatch_event(it, state, form, "submit")?;
+        submit_form_default(it, state, form, Some(target))?;
     }
     if let Some(url) = navigation {
         state.borrow_mut().navigation = Some(url);
     }
     Ok(())
+}
+
+/// Submits `form` as a browser does: a `submit` event the page may cancel,
+/// then (for `method=get`) navigation to the action URL with the fields
+/// URL-encoded into its query. Dispatching the event alone left every plain
+/// HTML search form (a search box with no script handling it) doing nothing.
+pub fn submit_form_default(
+    it: &mut Interp,
+    state: &Rc<RefCell<DomState>>,
+    form: NodeId,
+    submitter: Option<NodeId>,
+) -> Result<(), JsError> {
+    let prevented = dispatch_event(it, state, form, "submit")?;
+    if prevented {
+        return Ok(());
+    }
+    let url = {
+        let s = state.borrow();
+        form_submission_url(&s, form, submitter)
+    };
+    if let Some(url) = url {
+        state.borrow_mut().navigation = Some(url);
+    }
+    Ok(())
+}
+
+/// The URL a GET submission of `form` navigates to; `None` for methods this
+/// browser cannot navigate with (`post`, `dialog`).
+pub fn form_submission_url(s: &DomState, form: NodeId, submitter: Option<NodeId>) -> Option<veyra_common::Url> {
+    let pick = |name: &str| -> Option<String> {
+        submitter
+            .and_then(|b| s.doc.attr(b, &format!("form{name}")).map(|v| v.to_string()))
+            .or_else(|| s.doc.attr(form, name).map(|v| v.to_string()))
+    };
+    let method = pick("method").unwrap_or_else(|| "get".into()).to_ascii_lowercase();
+    if method != "get" {
+        return None;
+    }
+    let action = pick("action").unwrap_or_default();
+    let mut url = if action.trim().is_empty() { s.base.clone() } else { s.resolve(action.trim()) };
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut stack: Vec<NodeId> = s.doc.children(form).iter().rev().copied().collect();
+    while let Some(n) = stack.pop() {
+        stack.extend(s.doc.children(n).iter().rev().copied());
+        if !s.doc.is_element(n) || s.doc.attr(n, "disabled").is_some() {
+            continue;
+        }
+        let Some(name) = s.doc.attr(n, "name").filter(|v| !v.is_empty()) else { continue };
+        let value_of = |n: NodeId| -> String {
+            s.form_values
+                .get(&n)
+                .cloned()
+                .or_else(|| s.doc.attr(n, "value").map(|v| v.to_string()))
+                .unwrap_or_default()
+        };
+        match s.doc.tag_name(n) {
+            "input" => {
+                let ty = s.doc.attr(n, "type").unwrap_or("text").to_ascii_lowercase();
+                match ty.as_str() {
+                    "checkbox" | "radio" => {
+                        let on = s.checked.get(&n).copied().unwrap_or_else(|| s.doc.attr(n, "checked").is_some());
+                        if on {
+                            let v = s.doc.attr(n, "value").unwrap_or("on").to_string();
+                            pairs.push((name.to_string(), v));
+                        }
+                    }
+                    "submit" | "image" | "button" | "reset" => {
+                        if Some(n) == submitter {
+                            pairs.push((name.to_string(), value_of(n)));
+                        }
+                    }
+                    "file" => {}
+                    _ => pairs.push((name.to_string(), value_of(n))),
+                }
+            }
+            "button" => {
+                if Some(n) == submitter {
+                    pairs.push((name.to_string(), value_of(n)));
+                }
+            }
+            "textarea" => {
+                let v = s.form_values.get(&n).cloned().unwrap_or_else(|| s.doc.text_content(n));
+                pairs.push((name.to_string(), v));
+            }
+            "select" => {
+                let opts: Vec<NodeId> = {
+                    let mut out = Vec::new();
+                    let mut st: Vec<NodeId> = s.doc.children(n).iter().rev().copied().collect();
+                    while let Some(o) = st.pop() {
+                        if s.doc.tag_name(o) == "option" {
+                            out.push(o);
+                        }
+                        st.extend(s.doc.children(o).iter().rev().copied());
+                    }
+                    out
+                };
+                let chosen = s
+                    .form_values
+                    .get(&n)
+                    .cloned()
+                    .or_else(|| {
+                        opts.iter()
+                            .find(|o| s.doc.attr(**o, "selected").is_some())
+                            .or(opts.first())
+                            .map(|o| s.doc.attr(*o, "value").map(|v| v.to_string()).unwrap_or_else(|| s.doc.text_content(*o).trim().to_string()))
+                    });
+                if let Some(v) = chosen {
+                    pairs.push((name.to_string(), v));
+                }
+            }
+            _ => {}
+        }
+    }
+    let enc = |v: &str| -> String {
+        let mut out = String::new();
+        for b in v.bytes() {
+            match b {
+                b' ' => out.push('+'),
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => out.push(b as char),
+                _ => out.push_str(&format!("%{b:02X}")),
+            }
+        }
+        out
+    };
+    let query: Vec<String> = pairs.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect();
+    url.query = Some(query.join("&"));
+    url.fragment = None;
+    Some(url)
 }
 
 fn closest_tag(state: &DomState, node: NodeId, tag: &str) -> Option<NodeId> {
@@ -318,4 +468,50 @@ pub fn records_to_array(
 #[allow(dead_code)]
 fn button_of(args: &[Value]) -> Value {
     arg(args, 0)
+}
+
+/// `KeyboardEvent.keyCode` for a `key` value; old scripts (and a lot of new
+/// ones) still test `e.keyCode === 13`.
+pub fn legacy_key_code(key: &str) -> f64 {
+    match key {
+        "Backspace" => 8.0,
+        "Tab" => 9.0,
+        "Enter" => 13.0,
+        "Shift" => 16.0,
+        "Control" => 17.0,
+        "Alt" => 18.0,
+        "Escape" => 27.0,
+        " " => 32.0,
+        "PageUp" => 33.0,
+        "PageDown" => 34.0,
+        "End" => 35.0,
+        "Home" => 36.0,
+        "ArrowLeft" => 37.0,
+        "ArrowUp" => 38.0,
+        "ArrowRight" => 39.0,
+        "ArrowDown" => 40.0,
+        "Delete" => 46.0,
+        _ => {
+            let mut chars = key.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) if c.is_ascii_alphabetic() => c.to_ascii_uppercase() as u32 as f64,
+                (Some(c), None) if c.is_ascii_digit() => c as u32 as f64,
+                (Some(c), None) => match c {
+                    ';' | ':' => 186.0,
+                    '=' | '+' => 187.0,
+                    ',' | '<' => 188.0,
+                    '-' | '_' => 189.0,
+                    '.' | '>' => 190.0,
+                    '/' | '?' => 191.0,
+                    '`' | '~' => 192.0,
+                    '[' | '{' => 219.0,
+                    '\\' | '|' => 220.0,
+                    ']' | '}' => 221.0,
+                    '\'' | '"' => 222.0,
+                    _ => 0.0,
+                },
+                _ => 0.0,
+            }
+        }
+    }
 }

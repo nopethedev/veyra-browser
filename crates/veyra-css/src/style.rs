@@ -1753,12 +1753,6 @@ fn parse_transform(value: &str, font_size: f32, viewport: Size) -> Option<Transf
         if !cur.trim().is_empty() {
             args.push(cur.trim().to_string());
         }
-        let num = |i: usize| -> f32 {
-            args.get(i)
-                .map(|s| parse_length(s, font_size, font_size, viewport).and_then(|l| l.resolve(1.0)))
-                .flatten()
-                .unwrap_or(0.0)
-        };
         let angle = |i: usize| -> f32 {
             args.get(i)
                 .map(|s| s.trim_end_matches("deg").parse::<f32>().unwrap_or(0.0))

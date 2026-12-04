@@ -2,11 +2,13 @@
 //! bookmarks, history and a small developer panel. Rendering is entirely
 //! software; the window backend only supplies pixels and input events.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
-use veyra_common::{Color, Rect, Size};
-use veyra_engine::{Browser, Page};
+use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+use veyra_common::{Color, EditCommand, Rect, Size, TextEdit};
+use veyra_engine::{Browser, KeyInput, Page};
 use veyra_paint::{Canvas, FontSystem};
 use veyra_layout::FontSpec;
 
@@ -33,11 +35,29 @@ enum Overlay {
     Bookmarks,
 }
 
+/// Characters the OS delivered for the keys typed this frame, already
+/// resolved by the user's keyboard layout and auto-repeat.
+struct TypedChars(Rc<RefCell<Vec<char>>>);
+
+impl InputCallback for TypedChars {
+    fn add_char(&mut self, uni_char: u32) {
+        if let Some(c) = char::from_u32(uni_char) {
+            if !c.is_control() {
+                self.0.borrow_mut().push(c);
+            }
+        }
+    }
+}
+
 struct Shell {
     browser: Browser,
     fonts: FontSystem,
     editing: bool,
-    address: String,
+    address: TextEdit,
+    typed: Rc<RefCell<Vec<char>>>,
+    clipboard: Option<arboard::Clipboard>,
+    /// Fallback clipboard when the system one is unavailable.
+    local_clipboard: String,
     overlay: Overlay,
     status: String,
     mouse_down: bool,
@@ -70,11 +90,19 @@ pub fn run(home: Option<String>) -> Result<(), String> {
     )
     .map_err(|e| format!("cannot open a window: {e}"))?;
     window.set_target_fps(60);
+    // Holding a key repeats it after the usual half-second delay.
+    window.set_key_repeat_delay(0.45);
+    window.set_key_repeat_rate(0.035);
+    let typed = Rc::new(RefCell::new(Vec::new()));
+    window.set_input_callback(Box::new(TypedChars(typed.clone())));
     let mut shell = Shell {
         browser,
         fonts: FontSystem::new(),
         editing: false,
-        address: String::new(),
+        address: TextEdit::default(),
+        typed,
+        clipboard: arboard::Clipboard::new().ok(),
+        local_clipboard: String::new(),
         overlay: Overlay::None,
         status: String::new(),
         mouse_down: false,
@@ -173,6 +201,13 @@ impl Shell {
         let alt = window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt);
         let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
 
+        if std::env::var_os("VEYRA_DEBUG_KEYS").is_some() {
+            let down = window.get_keys();
+            if !down.is_empty() {
+                eprintln!("[keys] down={down:?} typed={:?}", self.typed.borrow());
+            }
+        }
+        // Shortcuts fire once per press.
         for key in window.get_keys_pressed(KeyRepeat::No) {
             match key {
                 Key::F5 => self.browser.reload(),
@@ -180,18 +215,15 @@ impl Shell {
                 Key::Escape => {
                     if self.editing {
                         self.editing = false;
-                        self.address.clear();
+                        self.address = TextEdit::default();
                         self.overlay = Overlay::None;
                     } else if self.overlay != Overlay::None {
                         self.overlay = Overlay::None;
                     } else {
-                        window.set_title("Veyra");
+                        self.forward_key("Escape", "Escape", ctrl, shift, alt, false);
                     }
                 }
-                Key::L if ctrl => {
-                    self.editing = true;
-                    self.address = self.address_text();
-                }
+                Key::L if ctrl => self.start_editing(),
                 Key::T if ctrl => {
                     self.browser.new_tab("veyra://newtab");
                     self.editing = false;
@@ -213,33 +245,69 @@ impl Shell {
                 }
                 Key::Left if alt => self.browser.back(),
                 Key::Right if alt => self.browser.forward(),
-                Key::Left => self.forward_page_key("ArrowLeft", ctrl),
-                Key::Right => self.forward_page_key("ArrowRight", ctrl),
-                Key::Up => self.forward_page_key("ArrowUp", ctrl),
-                Key::Down => self.forward_page_key("ArrowDown", ctrl),
-                Key::Backspace => {
-                    if self.editing {
-                        self.address.pop();
-                    } else {
-                        self.forward_page_key("Backspace", ctrl);
-                    }
-                }
                 Key::Enter => {
                     if self.editing {
-                        let value = self.address.clone();
+                        let value = self.address.text.clone();
                         self.navigate(&value);
                     } else {
-                        self.forward_page_key("Enter", ctrl);
+                        self.forward_key("Enter", "Enter", ctrl, shift, alt, false);
                     }
                 }
-                _ => {
-                    if self.editing {
-                        if let Some(ch) = key_char(key, shift) {
-                            self.address.push(ch);
-                        }
-                    } else if let Some(ch) = key_char(key, shift) {
-                        self.forward_page_key(&ch.to_string(), ctrl);
+                Key::Tab => {
+                    if !self.editing {
+                        self.forward_key("Tab", "Tab", ctrl, shift, alt, false);
                     }
+                }
+                Key::A if ctrl => self.edit_shortcut('a'),
+                Key::C if ctrl => self.edit_shortcut('c'),
+                Key::X if ctrl => self.edit_shortcut('x'),
+                Key::V if ctrl => self.paste(),
+                _ => {}
+            }
+        }
+
+        // Editing and navigation keys repeat while held.
+        for key in window.get_keys_pressed(KeyRepeat::Yes) {
+            let name = match key {
+                Key::Backspace => "Backspace",
+                Key::Delete => "Delete",
+                Key::Left if !alt => "ArrowLeft",
+                Key::Right if !alt => "ArrowRight",
+                Key::Up => "ArrowUp",
+                Key::Down => "ArrowDown",
+                Key::Home => "Home",
+                Key::End => "End",
+                Key::PageUp => "PageUp",
+                Key::PageDown => "PageDown",
+                _ => continue,
+            };
+            if self.editing {
+                let cmd = match name {
+                    "Backspace" => Some(EditCommand::Backspace { word: ctrl }),
+                    "Delete" => Some(EditCommand::Delete { word: ctrl }),
+                    "ArrowLeft" => Some(EditCommand::Left { select: shift, word: ctrl }),
+                    "ArrowRight" => Some(EditCommand::Right { select: shift, word: ctrl }),
+                    "Home" | "ArrowUp" => Some(EditCommand::Home { select: shift }),
+                    "End" | "ArrowDown" => Some(EditCommand::End { select: shift }),
+                    _ => None,
+                };
+                if let Some(cmd) = cmd {
+                    self.address.apply(cmd);
+                }
+            } else {
+                self.forward_key(name, name, ctrl, shift, alt, false);
+            }
+        }
+
+        // Text the OS typed (layout-aware, auto-repeating).
+        let typed: String = self.typed.borrow_mut().drain(..).collect();
+        if !typed.is_empty() && !ctrl && !alt {
+            if self.editing {
+                self.address.insert(&typed);
+            } else if let Some(page) = self.active_page_mut() {
+                page.handle_text_input(&typed);
+                if let Some(url) = page.take_navigation() {
+                    self.navigate(&url.to_string());
                 }
             }
         }
@@ -280,13 +348,84 @@ impl Shell {
         }
     }
 
-    fn forward_page_key(&mut self, key: &str, ctrl: bool) {
+    fn start_editing(&mut self) {
+        self.editing = true;
+        self.address = TextEdit::new(&self.address_text());
+        self.address.apply(EditCommand::SelectAll);
+    }
+
+    /// Sends a key to the page; follows a navigation it caused (Enter in a
+    /// search box) and copies what Ctrl+C/X returned.
+    fn forward_key(&mut self, key: &str, code: &str, ctrl: bool, shift: bool, alt: bool, repeat: bool) {
         if self.editing {
             return;
         }
+        let input = KeyInput { key: key.to_string(), code: code.to_string(), ctrl, shift, alt, repeat };
+        let mut nav = None;
+        let mut copied = None;
         if let Some(page) = self.active_page_mut() {
-            page.handle_key(key, ctrl);
+            copied = page.handle_key_input(&input);
+            nav = page.take_navigation();
         }
+        if let Some(text) = copied {
+            self.set_clipboard(&text);
+        }
+        if let Some(url) = nav {
+            self.navigate(&url.to_string());
+        }
+    }
+
+    /// Ctrl+A / Ctrl+C / Ctrl+X in the address bar or the page.
+    fn edit_shortcut(&mut self, letter: char) {
+        if self.editing {
+            match letter {
+                'a' => {
+                    self.address.apply(EditCommand::SelectAll);
+                }
+                'c' | 'x' => {
+                    let text = self.address.selected_text();
+                    if !text.is_empty() {
+                        self.set_clipboard(&text);
+                        if letter == 'x' {
+                            self.address.insert("");
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        let l = letter.to_string();
+        let code = format!("Key{}", letter.to_ascii_uppercase());
+        self.forward_key(&l, &code, true, false, false, false);
+    }
+
+    fn paste(&mut self) {
+        let text = self.get_clipboard();
+        if text.is_empty() {
+            return;
+        }
+        if self.editing {
+            self.address.insert(&text.replace(['\r', '\n'], " "));
+        } else if let Some(page) = self.active_page_mut() {
+            page.paste_text(&text);
+        }
+    }
+
+    fn set_clipboard(&mut self, text: &str) {
+        self.local_clipboard = text.to_string();
+        if let Some(cb) = self.clipboard.as_mut() {
+            let _ = cb.set_text(text.to_string());
+        }
+    }
+
+    fn get_clipboard(&mut self) -> String {
+        if let Some(cb) = self.clipboard.as_mut() {
+            if let Ok(t) = cb.get_text() {
+                return t;
+            }
+        }
+        self.local_clipboard.clone()
     }
 
     fn toggle_overlay(&mut self, overlay: Overlay) {
@@ -358,9 +497,8 @@ impl Shell {
                 };
             } else if x > w as f32 - 86.0 {
                 self.toggle_overlay(Overlay::History);
-            } else {
-                self.editing = true;
-                self.address = self.address_text();
+            } else if !self.editing {
+                self.start_editing();
             }
             return;
         }
@@ -498,17 +636,33 @@ impl Shell {
         let bar = Rect::new(url_x, y + 8.0, url_w, 30.0);
         canvas.fill_round_rect(bar, 9.0, BG, clip);
         canvas.stroke_round_rect(bar, 9.0, 1.0, if self.editing { ACCENT } else { BG3 }, clip);
-        let shown = if self.editing {
-            self.address.clone()
-        } else {
-            self.address_text()
-        };
-        let chars = (url_w / 6.5) as usize;
-        let shown = tail(&shown, chars.saturating_sub(4));
-        draw_text(&mut self.fonts, canvas, &shown, url_x + 12.0, bar.y, bar.h, 12.5, false, if self.editing { FG } else { DIM }, clip);
         if self.editing {
-            let caret_x = url_x + 12.0 + shown.chars().count() as f32 * 6.5;
-            canvas.fill_rect(Rect::new(caret_x, bar.y + 6.0, 1.5, 18.0), ACCENT, clip);
+            // Text with selection and caret, scrolled so the caret shows.
+            let spec = FontSpec { family: "DejaVu Sans".into(), size: 12.5, weight: 400, italic: false, letter_spacing: 0.0 };
+            let chars: Vec<char> = self.address.text.chars().collect();
+            let width = |fonts: &FontSystem, n: usize| -> f32 {
+                let s: String = chars[..n.min(chars.len())].iter().collect();
+                text_width(fonts, &s, &spec)
+            };
+            let inner_w = url_w - 24.0;
+            let caret_px = width(&self.fonts, self.address.caret);
+            let scroll = (caret_px - inner_w + 4.0).max(0.0);
+            let x0 = url_x + 12.0 - scroll;
+            let field = Rect::new(url_x + 8.0, bar.y, url_w - 16.0, bar.h);
+            let fclip = clip.intersection(&field);
+            if self.address.has_selection() {
+                let (a, b) = self.address.selection();
+                let (xa, xb) = (x0 + width(&self.fonts, a), x0 + width(&self.fonts, b));
+                canvas.fill_rect(Rect::new(xa, bar.y + 6.0, xb - xa, 18.0), ACCENT_DARK, fclip);
+            }
+            let text = self.address.text.clone();
+            draw_text(&mut self.fonts, canvas, &text, x0, bar.y, bar.h, 12.5, false, FG, fclip);
+            canvas.fill_rect(Rect::new((x0 + caret_px).round(), bar.y + 6.0, 1.5, 18.0), ACCENT, fclip);
+        } else {
+            let shown = self.address_text();
+            let chars = (url_w / 6.5) as usize;
+            let shown = tail(&shown, chars.saturating_sub(4));
+            draw_text(&mut self.fonts, canvas, &shown, url_x + 12.0, bar.y, bar.h, 12.5, false, DIM, clip);
         }
         let star = if self.browser.is_bookmarked() { "*" } else { "+" };
         draw_text(&mut self.fonts, canvas, star, w as f32 - 38.0, y, TOOL_H, 18.0, false, if self.browser.is_bookmarked() { ACCENT } else { DIM }, clip);
@@ -675,6 +829,11 @@ impl Shell {
     }
 }
 
+/// Pen advance of `text` as `draw_text` lays it out.
+fn text_width(fonts: &FontSystem, text: &str, spec: &FontSpec) -> f32 {
+    text.chars().filter(|c| *c != '\n' && *c != '\r').map(|c| fonts.glyph(spec, c).advance).sum()
+}
+
 fn draw_text(
     fonts: &mut FontSystem,
     canvas: &mut Canvas,
@@ -741,43 +900,6 @@ fn tail(s: &str, max: usize) -> String {
     s.chars().skip(count - max).collect()
 }
 
-fn key_char(key: Key, shift: bool) -> Option<char> {
-    let c = match key {
-        Key::A => 'a', Key::B => 'b', Key::C => 'c', Key::D => 'd', Key::E => 'e',
-        Key::F => 'f', Key::G => 'g', Key::H => 'h', Key::I => 'i', Key::J => 'j',
-        Key::K => 'k', Key::L => 'l', Key::M => 'm', Key::N => 'n', Key::O => 'o',
-        Key::P => 'p', Key::Q => 'q', Key::R => 'r', Key::S => 's', Key::T => 't',
-        Key::U => 'u', Key::V => 'v', Key::W => 'w', Key::X => 'x', Key::Y => 'y',
-        Key::Z => 'z',
-        Key::Key0 => '0', Key::Key1 => '1', Key::Key2 => '2', Key::Key3 => '3',
-        Key::Key4 => '4', Key::Key5 => '5', Key::Key6 => '6', Key::Key7 => '7',
-        Key::Key8 => '8', Key::Key9 => '9',
-        Key::Space => ' ',
-        Key::Period => '.',
-        Key::Comma => ',',
-        Key::Slash => '/',
-        Key::Minus => '-',
-        Key::Equal => '=',
-        Key::Semicolon => ';',
-        Key::Apostrophe => '\'',
-        Key::Backslash => '\\',
-        Key::LeftBracket => '[',
-        Key::RightBracket => ']',
-        Key::Backquote => '`',
-        _ => return None,
-    };
-    if shift {
-        Some(match c {
-            '1' => '!', '2' => '@', '3' => '#', '4' => '$', '5' => '%',
-            '6' => '^', '7' => '&', '8' => '*', '9' => '(', '0' => ')',
-            '/' => '?', '.' => '>', ',' => '<', '-' => '_', '=' => '+',
-            ';' => ':', '\'' => '"', '[' => '{', ']' => '}', '\\' => '|',
-            c => c.to_ascii_uppercase(),
-        })
-    } else {
-        Some(c)
-    }
-}
 
 fn normalize_url(input: &str) -> String {
     let input = input.trim();
