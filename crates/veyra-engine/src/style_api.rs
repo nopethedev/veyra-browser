@@ -166,9 +166,10 @@ pub fn make_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) 
         &st,
         node,
         |_, st, n| Ok(Value::string(st.borrow().doc.attr(n, "style").unwrap_or("").to_string())),
-        |_, st, n, v| {
+        |it, st, n, v| {
+            let text = it.to_string(&v)?;
             let mut s = st.borrow_mut();
-            s.doc.set_attr(n, "style", &v.to_string_primitive());
+            s.doc.set_attr(n, "style", &text);
             s.mark_dirty();
             Ok(())
         },
@@ -184,8 +185,8 @@ pub fn make_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) 
             state,
             node,
             move |_, st, n| Ok(Value::string(get_inline_style(&st.borrow(), n, &get_kebab).unwrap_or_default())),
-            move |_, st, n, v| {
-                set_inline_style(st, n, &set_kebab, &v.to_string_primitive());
+            move |it, st, n, v| {
+                set_inline_style(st, n, &set_kebab, &it.to_string(&v)?);
                 Ok(())
             },
         );

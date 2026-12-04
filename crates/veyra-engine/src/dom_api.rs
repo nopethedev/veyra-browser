@@ -165,7 +165,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                 })
                 .unwrap_or(Value::Null))
         },
-        |_, st, n, v| set_character_data(st, n, &v.to_string_primitive()),
+        |it, st, n, v| set_character_data(st, n, &it.to_string(&v)?),
     );
     let character_data = matches!(
         state.borrow().doc.node(node).map(|n| n.node_type.clone()),
@@ -188,7 +188,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                     })
                     .unwrap_or(Value::Null))
             },
-            |_, st, n, v| set_character_data(st, n, &v.to_string_primitive()),
+            |it, st, n, v| set_character_data(st, n, &it.to_string(&v)?),
         );
     }
     getset(
@@ -198,7 +198,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         state,
         node,
         |_, st, n| Ok(Value::string(st.borrow().doc.attr(n, "id").unwrap_or("").to_string())),
-        |_, st, n, v| { set_attribute(st, n, "id", &v.to_string_primitive()); Ok(()) },
+        |it, st, n, v| { set_attribute(st, n, "id", &it.to_string(&v)?); Ok(()) },
     );
     getset(
         it,
@@ -207,7 +207,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         state,
         node,
         |_, st, n| Ok(Value::string(st.borrow().doc.attr(n, "class").unwrap_or("").to_string())),
-        |_, st, n, v| { set_attribute(st, n, "class", &v.to_string_primitive()); Ok(()) },
+        |it, st, n, v| { set_attribute(st, n, "class", &it.to_string(&v)?); Ok(()) },
     );
     // Reflected string attributes. They default to "" rather than undefined,
     // because pages read them and call string methods on the result
@@ -224,8 +224,8 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                     st.borrow().doc.attr(n, name).unwrap_or("").to_string(),
                 ))
             },
-            move |_, st, n, v| {
-                set_attribute(st, n, name, &v.to_string_primitive());
+            move |it, st, n, v| {
+                set_attribute(st, n, name, &it.to_string(&v)?);
                 Ok(())
             },
         );
@@ -295,11 +295,49 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                     st.borrow().doc.attr(n, attr).unwrap_or("").to_string(),
                 ))
             },
-            move |_, st, n, v| {
-                set_attribute(st, n, attr, &v.to_string_primitive());
+            move |it, st, n, v| {
+                set_attribute(st, n, attr, &it.to_string(&v)?);
                 Ok(())
             },
         );
+    }
+    if tag == "img" {
+        // Decoded size of the image, or 0 until it has loaded. Libraries
+        // (lazy loaders, lightboxes, MDN's ad component) branch on these, and
+        // `undefined` made every such check take the "broken image" path.
+        fn natural(st: &Rc<RefCell<DomState>>, n: NodeId) -> Option<(f64, f64)> {
+            let s = st.borrow();
+            let src = s.doc.image_source(n)?;
+            let img = s.images.get_str(&s.resolve(&src).to_string())?;
+            Some(match img.intrinsic {
+                Some((w, h)) => (w as f64, h as f64),
+                None => (img.width as f64, img.height as f64),
+            })
+        }
+        getter(it, obj, "naturalWidth", state, node, |_, st, n| {
+            Ok(Value::Number(natural(st, n).map(|v| v.0).unwrap_or(0.0)))
+        });
+        getter(it, obj, "naturalHeight", state, node, |_, st, n| {
+            Ok(Value::Number(natural(st, n).map(|v| v.1).unwrap_or(0.0)))
+        });
+        // `complete` is true once the fetch settled either way, and for an
+        // `<img>` without a source at all.
+        getter(it, obj, "complete", state, node, |_, st, n| {
+            let s = st.borrow();
+            Ok(Value::Bool(match s.doc.image_source(n) {
+                None => true,
+                Some(src) => {
+                    let key = s.resolve(&src).to_string();
+                    s.images.get_str(&key).is_some() || s.images.failed(&key)
+                }
+            }))
+        });
+        if !obj.borrow().props.contains_key("currentSrc") {
+            getter(it, obj, "currentSrc", state, node, |_, st, n| {
+                let s = st.borrow();
+                Ok(Value::string(s.doc.image_source(n).map(|src| s.resolve(&src).to_string()).unwrap_or_default()))
+            });
+        }
     }
     getset(
         it,
@@ -308,8 +346,8 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         state,
         node,
         |_, st, n| Ok(Value::string(st.borrow().doc.text_content(n))),
-        |_, st, n, v| {
-            let text = v.to_string_primitive();
+        |it, st, n, v| {
+            let text = it.to_string(&v)?;
             let mut s = st.borrow_mut();
             s.doc.set_text_content(n, &text);
             s.note_mutation(Mutation { kind: "childList", target: n, added: vec![], removed: vec![], attribute: None });
@@ -324,7 +362,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         node,
         |_, st, n| Ok(Value::string(st.borrow().doc.inner_html(n))),
         |it, st, n, v| {
-            let html = v.to_string_primitive();
+            let html = it.to_string(&v)?;
             if html.contains("@@symbol:") && std::env::var_os("VEYRA_DEBUG_THROWS").is_some() {
                 let start = html.find("@@symbol:").unwrap_or(0).saturating_sub(60);
                 eprintln!(
@@ -481,8 +519,8 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                     .unwrap_or_default(),
             ))
         },
-        |_, st, n, v| {
-            let text = v.to_string_primitive();
+        |it, st, n, v| {
+            let text = it.to_string(&v)?;
             let mut s = st.borrow_mut();
             s.form_values.insert(n, text.clone());
             if s.doc.tag_name(n) == "textarea" {
@@ -554,7 +592,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             let s = st.borrow();
             Ok(Value::string(s.doc.attr(n, "href").map(|v| s.resolve(v).to_string()).unwrap_or_default()))
         },
-        |_, st, n, v| { set_attribute(st, n, "href", &v.to_string_primitive()); Ok(()) },
+        |it, st, n, v| { set_attribute(st, n, "href", &it.to_string(&v)?); Ok(()) },
     );
     getset(
         it,
@@ -566,7 +604,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             let s = st.borrow();
             Ok(Value::string(s.doc.attr(n, "src").map(|v| s.resolve(v).to_string()).unwrap_or_default()))
         },
-        |_, st, n, v| { set_attribute(st, n, "src", &v.to_string_primitive()); Ok(()) },
+        |it, st, n, v| { set_attribute(st, n, "src", &it.to_string(&v)?); Ok(()) },
     );
     getter(it, obj, "children", state, node, |it, st, n| {
         let children = st.borrow().element_children(n);
@@ -1965,8 +2003,8 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         state,
         root,
         |_, st, _| Ok(Value::string(st.borrow().title.clone())),
-        |_, st, _, v| {
-            let t = v.to_string_primitive();
+        |it, st, _, v| {
+            let t = it.to_string(&v)?;
             let mut s = st.borrow_mut();
             s.title = t.clone();
             s.doc.title = t;

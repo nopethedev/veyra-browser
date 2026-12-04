@@ -328,6 +328,15 @@ impl Client {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        // Corporate and sandbox proxies re-sign TLS with their own CA, which
+        // they publish through SSL_CERT_FILE; trust it the way curl does.
+        if let Ok(path) = std::env::var("SSL_CERT_FILE") {
+            if let Ok(pem) = std::fs::read_to_string(&path) {
+                for der in crate::proxy::pem_certificates(&pem) {
+                    let _ = roots.add(rustls::pki_types::CertificateDer::from(der));
+                }
+            }
+        }
         let tls = ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();

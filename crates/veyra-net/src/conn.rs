@@ -70,10 +70,22 @@ impl Conn {
         dns: &DnsCache,
         timeout: Duration,
     ) -> io::Result<Conn> {
-        let addrs = dns.resolve(host, port)?;
-        let tcp = connect_any(&addrs, timeout)?;
+        let proxy = crate::proxy::proxy_for(scheme, host);
+        let tcp = match &proxy {
+            Some((phost, pport)) => {
+                let addrs = dns.resolve(phost, *pport)?;
+                connect_any(&addrs, timeout)?
+            }
+            None => {
+                let addrs = dns.resolve(host, port)?;
+                connect_any(&addrs, timeout)?
+            }
+        };
         tcp.set_read_timeout(Some(timeout))?;
         tcp.set_write_timeout(Some(timeout))?;
+        if proxy.is_some() {
+            crate::proxy::tunnel(&tcp, host, port)?;
+        }
         let _ = tcp.set_nodelay(true);
         let transport = if scheme == "https" {
             let server_name = rustls::pki_types::ServerName::try_from(host.to_string())

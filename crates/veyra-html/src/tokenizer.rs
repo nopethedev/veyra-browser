@@ -177,7 +177,12 @@ impl<'a> Tokenizer<'a> {
         if self.peek() == Some(b'<') {
             self.pos += 1;
         }
-        if self.peek() == Some(b'!') || self.peek() == Some(b'?') {
+        // `<!x>` drops the `!`, but `<?x>` reconsumes the `?` into the
+        // comment's data (HTML §13.2.5.6, unexpected-question-mark-instead-
+        // of-tag-name). Lit marks its text bindings with `<?lit$123$>` and
+        // looks for comments whose data is exactly `?lit$123$`; losing the
+        // `?` left every lit child part unbound (MDN's "Ad" label was empty).
+        if self.peek() == Some(b'!') {
             self.pos += 1;
         }
         let text = self.take_until(">");

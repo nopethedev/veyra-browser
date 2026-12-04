@@ -616,7 +616,16 @@ impl<'a> Engine<'a> {
         // has to fill, and only this function knows its padding and border.
         // Two conventions in one `Option<f32>` is how a stretched grid item lost
         // its padding, so the conversion lives here alone.
-        let intrinsic_w = self.intrinsic_content_width(node, &style, cb_width);
+        // `intrinsic_content_width` speaks `Length::resolve`'s convention, so
+        // a content-box `width: max-content` gains its padding and border
+        // here, exactly like a specified length does just below.
+        let intrinsic_w = self.intrinsic_content_width(node, &style, cb_width).map(|w| {
+            if style.box_sizing == BoxSizing::BorderBox {
+                w
+            } else {
+                w + inner_extra
+            }
+        });
         let specified_w = style.width.resolve(cb_width).map(|w| {
             if style.box_sizing == BoxSizing::BorderBox {
                 w
@@ -733,6 +742,16 @@ impl<'a> Engine<'a> {
             content_h = explicit_h.unwrap_or(ih);
             if forced_w.is_none() && style.width.resolve(cb_width).is_none() {
                 content_w = self.clamp_width(&style, iw, cb_width);
+                // `max-width:100%` shrinking an auto-height image carries the
+                // ratio into the height: a 728x90 banner in a 300px column is
+                // 300x37, not 300x90. A height hint from the `height`
+                // attribute is a used height, not auto, unless CSS said auto.
+                let height_auto = explicit_h.is_none()
+                    && style.height.resolve(cb_height.unwrap_or(0.0)).is_none()
+                    && (style.size_declared & 2 != 0 || self.doc.attr(node, "height").is_none());
+                if height_auto && iw > 0.0 && (content_w - iw).abs() > 0.01 {
+                    content_h = content_w * ih / iw;
+                }
             }
             if let Some(src) = self.doc.image_source(node) {
                 let url = self.doc.effective_base().resolve(&src);
@@ -1040,6 +1059,10 @@ impl<'a> Engine<'a> {
         // presentation-hint attributes; leaving them undeclared lets the hint
         // act as the used size, which is how `<img width=512 height=323>` is
         // 512x323 without any CSS.
+        let hint_ratio = match (attr_w, attr_h) {
+            (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 && tag != "svg" => Some((aw, ah)),
+            _ => None,
+        };
         let attr_w = if style.size_declared & 1 != 0 { None } else { attr_w };
         let attr_h = if style.size_declared & 2 != 0 { None } else { attr_h };
         let w_spec = w.or(attr_w);
@@ -1056,13 +1079,15 @@ impl<'a> Engine<'a> {
                 .resolve(content_w)
                 .filter(|_| !matches!(style.max_height, Length::Auto))
                 .unwrap_or(f32::INFINITY);
-            let ratio = if iw > 0.0 && ih > 0.0 {
-                Some((iw, ih))
-            } else {
-                match (attr_w, attr_h) {
-                    (Some(aw), Some(ah)) if aw > 0.0 && ah > 0.0 => Some((aw, ah)),
-                    _ => None,
-                }
+            // `<img width height>` maps to `aspect-ratio: auto w / h`: the
+            // natural ratio wins once the image has loaded, and the
+            // attributes' ratio holds until then (or for good, if it never
+            // loads). Falling back to the 300x150 placeholder's 2:1 made
+            // MDN's not-yet-decoded 728x90 footer banner 364px tall.
+            let attr_ratio = hint_ratio;
+            let ratio = match intrinsic {
+                Some(s) if s.w > 0.0 && s.h > 0.0 => Some((s.w, s.h)),
+                _ => attr_ratio.or(if iw > 0.0 && ih > 0.0 { Some((iw, ih)) } else { None }),
             };
             let transfer_w = |h: f32| ratio.map(|(rw, rh)| h * rw / rh).unwrap_or(iw);
             let (mut fw, mut fh) = match (w_spec, h_spec) {
@@ -2424,12 +2449,17 @@ impl<'a> Engine<'a> {
         // item. Reading the ambient containing block instead measured nested
         // items against the page width (a `width: 100%` panel with
         // `aspect-ratio: 16/15` came out 1200px tall instead of 384).
-        let avail = forced_avail
-            .or_else(|| style.width.resolve(cb_width))
-            .or_else(|| self.intrinsic_content_width(node, style, cb_width))
-            .unwrap_or_else(|| self.shrink_to_fit(node, style, cb_width));
-        let pad_h = style.padding.to_edges(0.0).horizontal()
+        // `Length::resolve` and `intrinsic_content_width` give a content-box
+        // width for `box-sizing: content-box`; `layout_element` wants a border
+        // box. Mixing the two made `display:inline-block;width:100px;
+        // padding:10px` measure 100px instead of 122px.
+        let pad_h = style.padding.to_edges(cb_width).horizontal()
             + style.border_edges_width().horizontal();
+        let to_border = |w: f32| if style.box_sizing == BoxSizing::BorderBox { w } else { w + pad_h };
+        let avail = forced_avail
+            .or_else(|| style.width.resolve(cb_width).map(to_border))
+            .or_else(|| self.intrinsic_content_width(node, style, cb_width).map(to_border))
+            .unwrap_or_else(|| self.shrink_to_fit(node, style, cb_width));
         let forced_w = avail.max(0.0);
         self.measuring += 1;
         let b = self.layout_element(
@@ -4394,10 +4424,15 @@ impl<'a> Engine<'a> {
                 }
                 spare -= added;
             }
-            let auto_count = tracks.iter().filter(|t| is_auto(t)).count();
+            // "Stretch auto tracks" only touches tracks whose max sizing
+            // function is `auto`: `min-content` and `max-content` are fixed at
+            // their content size, so MDN's `auto max-content` ad grid keeps
+            // its 24px note column and gives the rest to the banner.
+            let stretchy = |t: &GridTrack| matches!(t, GridTrack::Auto);
+            let auto_count = tracks.iter().filter(|t| stretchy(t)).count();
             if auto_count > 0 && spare > 0.5 {
                 for (i, t) in tracks.iter().enumerate() {
-                    if is_auto(t) {
+                    if stretchy(t) {
                         widths[i] += spare / auto_count as f32;
                     }
                 }
@@ -4444,7 +4479,13 @@ impl<'a> Engine<'a> {
             };
             // Stretching fills the track; any other alignment uses the item's
             // own width, falling back to fit-content.
+            // An `auto` inline margin turns stretching off for that axis
+            // (CSS Grid §11.2): the item is fit-content and the margin takes
+            // the free space instead.
+            let inline_auto_margin =
+                matches!(cs.margin.left, Length::Auto) || matches!(cs.margin.right, Length::Auto);
             let natural_w = if justify == Align::Stretch
+                && !inline_auto_margin
                 && cs.width.resolve(width).is_none()
                 && !cs.width.is_intrinsic()
             {
@@ -4603,10 +4644,17 @@ impl<'a> Engine<'a> {
             let align = if cs.align_self != Align::Auto { cs.align_self } else { style.align_items };
             let justify =
                 if cs.justify_self != Align::Auto { cs.justify_self } else { style.justify_items };
+            let (ml_auto, mr_auto) =
+                (matches!(cs.margin.left, Length::Auto), matches!(cs.margin.right, Length::Auto));
+            let (mt_auto, mb_auto) =
+                (matches!(cs.margin.top, Length::Auto), matches!(cs.margin.bottom, Length::Auto));
             let stretch_w = justify == Align::Stretch
+                && !(ml_auto || mr_auto)
                 && cs.width.resolve(track_w).is_none()
                 && !cs.width.is_intrinsic();
-            let stretch_h = align == Align::Stretch && cs.height.resolve(track_h).is_none();
+            let stretch_h = align == Align::Stretch
+                && !(mt_auto || mb_auto)
+                && cs.height.resolve(track_h).is_none();
             let want_w = if stretch_w {
                 (track_w - m.horizontal()).max(0.0)
             } else {
@@ -4619,15 +4667,28 @@ impl<'a> Engine<'a> {
             };
             let free_w = (track_w - want_w - m.horizontal()).max(0.0);
             let free_h = (track_h - want_h - m.vertical()).max(0.0);
-            let off_x = match justify {
-                Align::Center => free_w / 2.0,
-                Align::End => free_w,
-                _ => 0.0,
+            // Auto margins absorb the free space before any alignment does:
+            // MDN's ad note (`margin: 0 0 auto auto`) sits top-right of its
+            // grid area at its own 24x13 size.
+            let off_x = match (ml_auto, mr_auto) {
+                (true, true) => free_w / 2.0,
+                (true, false) => free_w,
+                (false, true) => 0.0,
+                _ => match justify {
+                    Align::Center => free_w / 2.0,
+                    Align::End => free_w,
+                    _ => 0.0,
+                },
             };
-            let off_y = match align {
-                Align::Center => free_h / 2.0,
-                Align::End => free_h,
-                _ => 0.0,
+            let off_y = match (mt_auto, mb_auto) {
+                (true, true) => free_h / 2.0,
+                (true, false) => free_h,
+                (false, true) => 0.0,
+                _ => match align {
+                    Align::Center => free_h / 2.0,
+                    Align::End => free_h,
+                    _ => 0.0,
+                },
             };
             let x = content.x
                 + widths[..cell.col].iter().sum::<f32>()

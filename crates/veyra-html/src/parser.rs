@@ -744,6 +744,16 @@ mod tests {
     }
 
     #[test]
+    fn processing_instruction_keeps_question_mark() {
+        // Lit's child-part markers are `<?lit$123$>`; it matches comments whose
+        // data is exactly `?lit$123$`.
+        let doc = parse("<!doctype html><body><?lit$42$><!x></body>");
+        let html = doc.inner_html(doc.body().unwrap());
+        assert!(html.contains("<!--?lit$42$-->"), "{html}");
+        assert!(html.contains("<!--x-->"), "{html}");
+    }
+
+    #[test]
     fn implies_structure() {
         let doc = parse("<p>one<p>two");
         assert_eq!(doc.element_children(doc.body().unwrap()).len(), 2);

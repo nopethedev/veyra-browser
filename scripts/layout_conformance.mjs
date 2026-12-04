@@ -402,6 +402,32 @@ const CASES = [
       src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='512' height='323'%3E%3C/svg%3E">`),
   },
 
+  {
+    // `<img width height>` is `aspect-ratio: auto w / h`: with no decoded
+    // image the attributes' ratio sizes an auto height (MDN's 728x90 footer
+    // banner was 364px tall on the 300x150 placeholder's 2:1), and a
+    // `max-width` clamp carries through the ratio.
+    name: 'img-attribute-ratio-unloaded', group: 'replaced',
+    html: page('', `<img data-t=a width=728 height=90 style="display:block;height:auto">
+      <div style="width:300px"><img data-t=b width=728 height=90 style="display:block;height:auto;max-width:100%"></div>`),
+  },
+  {
+    // A content-box `width` on an inline-block or `width: max-content` box
+    // gains its padding and border like any other specified width.
+    name: 'inline-block-content-box-width', group: 'box',
+    html: page('', `<div><span data-t=a style="display:inline-block;width:100px;padding:10px;border:1px solid">x</span><span
+      data-t=b style="display:inline-block;width:max-content;padding:10px;border:1px solid">x</span></div>
+      <div data-t=c style="width:max-content;padding:10px;border:1px solid">x</div>`),
+  },
+  {
+    // Only `auto` tracks stretch into leftover space, and an item with auto
+    // margins neither stretches nor aligns: the margins take the free space.
+    name: 'grid-auto-margins-and-max-content-track', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;width:400px;grid-template-columns:auto max-content;column-gap:10px">
+      <div data-t=a style="height:50px">x</div>
+      <div data-t=n style="margin:0 0 auto auto;width:20px;height:10px"></div></div>`),
+  },
+
   // ---- generated content and empty boxes --------------------------------
   {
     // `<br>` has a box: zero wide, one line tall, on the line it ends.

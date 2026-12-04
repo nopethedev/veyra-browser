@@ -526,3 +526,34 @@ fn url_objects_stringify_to_their_href() {
         "https://example.com/a?b=1|https://example.com/c.js|{\"u\":\"https://example.com/a?b=1\"}"
     );
 }
+
+#[test]
+fn to_string_honours_page_overrides() {
+    // MDN's l10n helper returns a function with an own `toString`; lit
+    // renders it through `String(value)`.
+    let out = eval(r#"
+        const f = function () {};
+        f.toString = () => 'Ad';
+        const tp = { [Symbol.toPrimitive](hint) { return 'tp:' + hint; } };
+        class Custom extends Error { toString() { return 'custom'; } }
+        result = [String(f), `${f}`, [f].join(), String(tp), tp + '', String(new Custom('m')),
+                  String(function g() {}).startsWith('function g')].join('|');
+    "#);
+    assert_eq!(out, "Ad|Ad|Ad|tp:string|tp:default|custom|true");
+}
+
+#[test]
+fn subclasses_of_builtins_keep_their_prototype() {
+    let out = eval(r#"
+        class E extends Error { constructor(m) { super(m); this.name = 'E'; } extra() { return 1; } }
+        class Implicit extends Error {}
+        class A extends Array { sum() { return this.reduce((a, b) => a + b, 0); } }
+        class P extends Promise {}
+        const a = new A(); a.push(2, 3);
+        const e = new E('boom');
+        result = [e instanceof E, e instanceof Error, e.extra(), e.message,
+                  new Implicit('q') instanceof Implicit, a instanceof A, a.sum(), Array.isArray(a),
+                  new P(() => {}) instanceof P].join(',');
+    "#);
+    assert_eq!(out, "true,true,1,boom,true,true,5,true,true");
+}

@@ -9,6 +9,7 @@ pub mod client;
 pub mod conn;
 pub mod cookie;
 pub mod dns;
+pub mod proxy;
 pub mod download;
 pub mod testserver;
 

@@ -1068,6 +1068,29 @@ impl Interp {
         Ok(returned.unwrap_or(Value::Undefined))
     }
 
+    /// A built-in parent constructor (`Error`, `Array`, `Promise`, ...) builds
+    /// a fresh object on its own prototype. `new.target` decides the prototype
+    /// of what `new` returns, so the object is re-parented onto the derived
+    /// class's prototype: without this `class E extends Error` lost every
+    /// method and `instanceof E` was false.
+    fn adopt_derived_proto(parent: &Value, this: &Value, result: &Value) {
+        let parent_native = parent
+            .as_object()
+            .map(|p| matches!(p.borrow().kind, ObjKind::Function(Func::Native(_))))
+            .unwrap_or(false);
+        if !parent_native {
+            return;
+        }
+        if let (Some(r), Some(t)) = (result.as_object(), this.as_object()) {
+            if !Rc::ptr_eq(r, t) {
+                let proto = t.borrow().proto.clone();
+                if proto.is_some() {
+                    r.borrow_mut().proto = proto;
+                }
+            }
+        }
+    }
+
     fn bind_env(
         &mut self,
         f: &Rc<UserFunction>,
@@ -1132,8 +1155,13 @@ impl Interp {
                 if let Some(parent) = &f.parent_ctor {
                     let implicit = matches!(&f.node.body, FnBody::Block(b) if b.is_empty());
                     if implicit {
-                        let parent_result = self.call_value(parent, this.clone(), args.clone())?;
+                        let saved_pending = self.pending_new_target.take();
+                        self.pending_new_target = self.new_targets.last().cloned().flatten();
+                        let parent_result = self.call_value(parent, this.clone(), args.clone());
+                        self.pending_new_target = saved_pending;
+                        let parent_result = parent_result?;
                         if parent_result.is_object() {
+                            Self::adopt_derived_proto(parent, &this, &parent_result);
                             env.borrow_mut().this = parent_result;
                         }
                     }
@@ -2484,6 +2512,15 @@ impl Interp {
         if !value.is_object() {
             return Ok(value.clone());
         }
+        let exotic = self.get_member(value.clone(), "@@symbol:Symbol.toPrimitive")?;
+        if exotic.is_callable() {
+            let hint = Value::string(if hint_string { "string" } else { "default" });
+            let r = self.call_value(&exotic, value.clone(), vec![hint])?;
+            if r.is_object() {
+                return Err(JsError::type_error("Cannot convert object to primitive value"));
+            }
+            return Ok(r);
+        }
         let order: [&str; 2] = if hint_string {
             ["toString", "valueOf"]
         } else {
@@ -2512,6 +2549,41 @@ impl Interp {
                 Ok(value.to_string_primitive())
             }
             Value::Object(o) => {
+                // ToString(object) is ToPrimitive(object, string): a page's own
+                // `Symbol.toPrimitive` or `toString` wins over the built-in
+                // conversions below. MDN's l10n helper returns a function with
+                // an own `toString`, and lit renders it with `String(value)`;
+                // printing the function source left its "Ad" label as
+                // "function () { [native code] }".
+                let exotic = self.get_member(value.clone(), "@@symbol:Symbol.toPrimitive")?;
+                if exotic.is_callable() {
+                    let r = self.call_value(&exotic, value.clone(), vec![Value::string("string")])?;
+                    if r.is_object() {
+                        return Err(JsError::type_error("Cannot convert object to primitive value"));
+                    }
+                    return self.to_string(&r);
+                }
+                let method = self.get_member(value.clone(), "toString")?;
+                let builtin = match &method {
+                    Value::Object(m) => {
+                        matches!(&m.borrow().kind, ObjKind::Function(Func::Native(f)) if f.name == "toString")
+                    }
+                    _ => false,
+                };
+                if method.is_callable() && !builtin {
+                    let r = self.call_value(&method, value.clone(), vec![])?;
+                    if !r.is_object() {
+                        return self.to_string(&r);
+                    }
+                    let value_of = self.get_member(value.clone(), "valueOf")?;
+                    if value_of.is_callable() {
+                        let r = self.call_value(&value_of, value.clone(), vec![])?;
+                        if !r.is_object() {
+                            return self.to_string(&r);
+                        }
+                    }
+                    return Err(JsError::type_error("Cannot convert object to primitive value"));
+                }
                 let kind_tag = {
                     let o = o.borrow();
                     match &o.kind {
@@ -4041,6 +4113,7 @@ impl Interp {
                 // constructor that object becomes `this` for the rest of the
                 // body and for any implicit return.
                 if result.is_object() {
+                    Self::adopt_derived_proto(&parent, &this, &result);
                     env.borrow_mut().this = result.clone();
                     Ok(result)
                 } else {
