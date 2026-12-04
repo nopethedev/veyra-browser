@@ -157,6 +157,9 @@ dialog {
 }
 dialog:not([open]) { display: none; }
 [hidden] { display: none !important; }
+/* HTML §15.3.1: a slot generates no box of its own; its assigned nodes
+   (or fallback content) take its place in the flat tree. */
+slot { display: contents; }
 q::before { content: "\0022"; }
 q::after { content: "\0022"; }
 iframe { display: inline-block; width: 300px; height: 150px; border: 2px inset #999; }

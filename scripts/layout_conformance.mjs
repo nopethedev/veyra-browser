@@ -428,6 +428,17 @@ const CASES = [
       <div data-t=n style="margin:0 0 auto auto;width:20px;height:10px"></div></div>`),
   },
 
+  {
+    // `<button>` lays out its children and is shrink-to-fit even when it is
+    // block-level or a flex container; a generated flex item keeps its own
+    // width (MDN's menu chevron was stretched to the button's min-content).
+    name: 'button-shrink-to-fit-and-pseudo-flex-item', group: 'flex',
+    html: page('#b1::after { content: ""; display: block; width: 20px; height: 20px; margin-left: auto; margin-right: -4px; }',
+      `<div style="display:flex"><div data-t=t><button data-t=b1 style="display:flex;align-items:center;column-gap:2px;padding:0 11px;border:1px solid transparent;margin:0;font:inherit"><span data-t=s>HTML</span></button></div></div>
+      <div style="width:300px"><button data-t=b2 style="display:block;font:inherit;padding:0 6px;border:2px solid">abc</button></div>
+      <div style="width:300px"><button data-t=b3 style="display:flex;font:inherit;padding:0 6px;border:2px solid">abc</button></div>`),
+  },
+
   // ---- generated content and empty boxes --------------------------------
   {
     // `<br>` has a box: zero wide, one line tall, on the line it ends.

@@ -331,22 +331,33 @@ impl Document {
         let hosts: Vec<(NodeId, NodeId)> = self.shadow_roots.iter().map(|(h, r)| (*h, *r)).collect();
         for (host, root) in hosts {
             let light: Vec<NodeId> = self.children(host).to_vec();
+            // Slots in tree order: when two slots share a name, the first one
+            // gets the light children and the second shows its fallback.
             let mut stack = vec![root];
             let mut slots = Vec::new();
             while let Some(n) = stack.pop() {
-                if self.tag_name(n) == "slot" {
+                if n != root && self.tag_name(n) == "slot" {
                     slots.push(n);
                 }
-                stack.extend(self.children(n).iter().copied());
+                stack.extend(self.children(n).iter().rev().copied());
             }
+            let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
             for slot in slots {
-                let name = self.attr(slot, "name").unwrap_or("");
+                let name = self.attr(slot, "name").unwrap_or("").to_string();
+                let name = name.as_str();
+                if !taken.insert(name.to_string()) {
+                    self.slot_assignments.insert(slot, Vec::new());
+                    continue;
+                }
+                // Text nodes have no `slot` attribute, so only the default
+                // slot can take them.
                 let assigned: Vec<NodeId> = light
                     .iter()
                     .copied()
-                    .filter(|c| {
-                        self.node(*c).map(|n| n.is_element() || n.is_text()).unwrap_or(false)
-                            && self.slot_name(*c) == name
+                    .filter(|c| match self.node(*c) {
+                        Some(n) if n.is_element() => self.slot_name(*c) == name,
+                        Some(n) if n.is_text() => name.is_empty(),
+                        _ => false,
                     })
                     .collect();
                 self.slot_assignments.insert(slot, assigned);

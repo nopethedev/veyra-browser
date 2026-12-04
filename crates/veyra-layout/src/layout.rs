@@ -242,6 +242,7 @@ pub fn layout_document(
         active_floats: Vec::new(),
         pending_indent: 0.0,
         suppress_auto_margins: false,
+        fitting_buttons: Vec::new(),
         icb_w: viewport.w,
         debug_grid: std::env::var_os("VEYRA_DEBUG_GRID").is_some(),
     };
@@ -465,7 +466,11 @@ fn kind_for(style: &ComputedStyle, tag: &str) -> LayoutKind {
         _ => {
             if matches!(tag, "img" | "video" | "canvas" | "iframe" | "object" | "svg") {
                 LayoutKind::Replaced
-            } else if is_form_control(tag) {
+            } else if is_form_control(tag) && tag != "button" {
+                // A `<button>` is a container: Chromium lays out its children
+                // (labels, icons, spans) like any other box, with the button
+                // shrink-wrapping them. Only `<input>`-style controls draw a
+                // synthesised label.
                 LayoutKind::Form
             } else if style.display.is_inline_level() {
                 LayoutKind::Inline
@@ -473,6 +478,18 @@ fn kind_for(style: &ComputedStyle, tag: &str) -> LayoutKind {
                 LayoutKind::Block
             }
         }
+    }
+}
+
+/// Elements Chromium sizes like a button: shrink-to-fit at `width: auto`.
+fn is_button_like(doc: &Document, node: NodeId, tag: &str) -> bool {
+    match tag {
+        "button" => true,
+        "input" => matches!(
+            doc.attr(node, "type").map(|t| t.to_ascii_lowercase()).as_deref(),
+            Some("submit" | "button" | "reset")
+        ),
+        _ => false,
     }
 }
 
@@ -530,6 +547,9 @@ struct Engine<'a> {
     /// their auto margins. Consumed by the next `layout_element` call only, so
     /// the item's own descendants still centre themselves normally.
     suppress_auto_margins: bool,
+    /// Buttons whose shrink-to-fit width is being measured; measuring lays
+    /// the button out again, which must not ask for its fit width anew.
+    fitting_buttons: Vec<NodeId>,
     /// `VEYRA_DEBUG_GRID`: trace the placement of every grid with more than a
     /// few items. Read once, because the lock behind `env::var_os` is orders of
     /// magnitude slower than the check it guards.
@@ -633,7 +653,26 @@ impl<'a> Engine<'a> {
                 w + inner_extra
             }
         });
-        let explicit_w = forced_w.or(specified_w).or(intrinsic_w);
+        // A `<button>` (and `<input type=submit|button|reset>`) with an auto
+        // width is shrink-to-fit even when it is block-level or a flex/grid
+        // container: Chromium lays buttons out at their fit-content width
+        // and never stretches them across a block's line.
+        let button_fit = if forced_w.is_none()
+            && specified_w.is_none()
+            && intrinsic_w.is_none()
+            && is_button_like(&self.doc, node, &tag)
+            && !matches!(kind, LayoutKind::Inline)
+            && !self.fitting_buttons.contains(&node)
+        {
+            let avail = (cb_width - margin.left - margin.right).max(0.0);
+            self.fitting_buttons.push(node);
+            let w = self.shrink_to_fit(node, &style, avail);
+            self.fitting_buttons.pop();
+            Some(w)
+        } else {
+            None
+        };
+        let explicit_w = forced_w.or(specified_w).or(intrinsic_w).or(button_fit);
         let mut content_w = match explicit_w {
             Some(w) => (w - inner_extra).max(0.0),
             None => (cb_width - margin.left - margin.right - inner_extra).max(0.0),
@@ -2421,7 +2460,7 @@ impl<'a> Engine<'a> {
             let (iw, ih) = self.replaced_size(node, style, &tag, w);
             return (iw, ih);
         }
-        if is_form_control(&tag) {
+        if is_form_control(&tag) && tag != "button" {
             let form = self.form_info(node, style, &tag);
             let width = style.width.resolve(200.0).unwrap_or_else(|| {
                 if matches!(form.kind, FormControlKind::Button | FormControlKind::Submit) {
@@ -2755,7 +2794,7 @@ impl<'a> Engine<'a> {
                 + gap * (cols.len().saturating_sub(1)) as f32;
             return self.clamp_intrinsic(style, inner + extra);
         }
-        if is_form_control(tag) {
+        if is_form_control(tag) && tag != "button" {
             let (w, _) = self.measure_atomic(node, style, self.containing_block().w);
             return w;
         }
@@ -3415,7 +3454,10 @@ impl<'a> Engine<'a> {
                 let mut floors = Vec::with_capacity(n);
                 for idx in line {
                     let item = items[*idx];
-                    let cs = self.style_of(item.node());
+                    // A generated item's `node()` is its host: reading the
+                    // host's style and min-content here pinned MDN's 20px
+                    // `::after` chevron to the width of the whole menu button.
+                    let cs = self.flex_item_style(item, style);
                     let pad_h = cs.padding.to_edges(content.w).horizontal()
                         + cs.border_edges_width().horizontal();
                     let m = self.resolve_margins(&cs, content.w);
@@ -3424,7 +3466,10 @@ impl<'a> Engine<'a> {
                         // `min-width: auto` is zero for an item that clips its
                         // own overflow.
                         None if cs.clips_children() => pad_h,
-                        None => self.intrinsic_min_width(item.node(), &cs, depth + 1),
+                        None => match item {
+                            FlexItem::Pseudo(..) => self.pseudo_intrinsic_size(&cs, content.w, None).0 + pad_h,
+                            _ => self.intrinsic_min_width(item.node(), &cs, depth + 1),
+                        },
                     };
                     if let Some(w) = cs.width.resolve(content.w) {
                         floor = floor.min(w + pad_h);
@@ -3789,10 +3834,7 @@ impl<'a> Engine<'a> {
             }
         });
         if !has_content
-            || matches!(
-                tag,
-                "img" | "video" | "canvas" | "iframe" | "input" | "select" | "textarea" | "button"
-            )
+            || matches!(tag, "img" | "video" | "canvas" | "iframe" | "input" | "select" | "textarea")
         {
             return (token.height, 0.0);
         }
