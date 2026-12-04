@@ -146,6 +146,11 @@ pub struct DomState {
     /// loaders depend on each inserted script executing and firing `load`.
     pub pending_scripts: Vec<NodeId>,
     pub executed_scripts: HashSet<NodeId>,
+    /// Mutations since the last garbage sweep. A mutation can detach nodes
+    /// without listing them (`innerHTML` replaces a subtree and reports no
+    /// `removed` nodes), so every one of them is a hint that a sweep may have
+    /// something to release.
+    pub garbage_hint: usize,
 }
 
 impl DomState {
@@ -209,7 +214,46 @@ impl DomState {
             host_overrides: HashMap::new(),
             pending_scripts: Vec::new(),
             executed_scripts: HashSet::new(),
+            garbage_hint: 0,
         }
+    }
+
+    /// Drops the state a detached node can never be observed through again.
+    ///
+    /// Every element script touches gets a wrapper object whose native methods
+    /// capture this state; listeners and observers point at nodes the same way.
+    /// Without a tracing GC nothing ever unregisters them, so a page that
+    /// re-renders a list - the normal shape of an app - accumulates a wrapper
+    /// per element it ever created, each with dozens of closures.
+    ///
+    /// A wrapper held by nothing but the cache has no JavaScript reference, so
+    /// removing it cannot be observed: identity is only comparable through a
+    /// reference that does not exist. A listener whose node is detached and
+    /// unwrapped can never fire again, and the node cannot be re-inserted
+    /// without a reference to it.
+    pub fn sweep_dead_references(&mut self) -> usize {
+        self.garbage_hint = 0;
+        let root = self.doc.root;
+        let doc = &self.doc;
+        self.wrappers.retain(|node, value| {
+            if *node == root || doc.is_in_document(*node) {
+                return true;
+            }
+            match value.as_object() {
+                Some(obj) => Rc::strong_count(obj) > 1,
+                None => true,
+            }
+        });
+        let wrappers = &self.wrappers;
+        let doc = &self.doc;
+        let reachable = |node: &NodeId| {
+            *node == root || wrappers.contains_key(node) || doc.is_in_document(*node)
+        };
+        let before = self.listeners.len() + self.observers.len();
+        self.listeners.retain(|l| reachable(&l.node));
+        self.observers.retain(|o| reachable(&o.target));
+        self.attribute_changes.retain(|(node, ..)| reachable(node));
+        before - (self.listeners.len() + self.observers.len())
     }
 
     pub fn mark_dirty(&mut self) {
@@ -341,7 +385,8 @@ impl DomState {
         } else {
             self.full_restyle = true;
         }
-        if self.mutations.len() < 2000 {
+        self.garbage_hint = self.garbage_hint.saturating_add(1 + m.removed.len());
+        if self.mutations.len() < 2000 && !self.observers.is_empty() {
             self.mutations.push(m);
         }
     }
@@ -365,3 +410,4 @@ impl DomState {
         )
     }
 }
+

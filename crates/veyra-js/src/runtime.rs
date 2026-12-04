@@ -41,6 +41,30 @@ pub struct Intrinsics {
     pub promise_proto: ObjRef,
 }
 
+impl Intrinsics {
+    /// Every built-in prototype, for teardown.
+    pub fn protos(&self) -> [&ObjRef; 16] {
+        [
+            &self.object_proto,
+            &self.function_proto,
+            &self.array_proto,
+            &self.string_proto,
+            &self.number_proto,
+            &self.boolean_proto,
+            &self.error_proto,
+            &self.type_error_proto,
+            &self.range_error_proto,
+            &self.syntax_error_proto,
+            &self.reference_error_proto,
+            &self.date_proto,
+            &self.regexp_proto,
+            &self.map_proto,
+            &self.set_proto,
+            &self.promise_proto,
+        ]
+    }
+}
+
 enum Ref {
     Env(EnvRef, String),
     Member(Value, String),
@@ -272,6 +296,45 @@ impl Interp {
     pub fn begin_turn(&mut self) {
         self.turn_started = std::time::Instant::now();
         self.steps = 0;
+    }
+
+    /// Releases everything a finished page's interpreter owns.
+    ///
+    /// The object graph is full of `Rc` cycles: every object points at its
+    /// prototype, every constructor's `prototype` points back at it, and the
+    /// global object reaches the global environment that reaches the global
+    /// object again. Dropping an `Interp` on its own therefore frees almost
+    /// nothing, so a closed tab or a navigation kept its whole JS heap alive —
+    /// and, through native bindings that capture the engine state, the DOM,
+    /// layout tree, decoded images and font system with it. Clearing the roots
+    /// while the pieces are still reachable breaks the cycles.
+    pub fn shutdown(&mut self) {
+        self.microtasks.clear();
+        self.timers.clear();
+        self.pending_imports.clear();
+        self.stack.clear();
+        self.new_targets.clear();
+        self.yield_stack.clear();
+        self.regex_cache.clear();
+        self.debug_sources.clear();
+        self.member_log.clear();
+        self.async_suspend = None;
+        self.async_frame = None;
+        self.async_override = None;
+        self.gen_current = None;
+        self.pending_new_target = None;
+        self.current_source = None;
+        self.global.borrow_mut().props.clear();
+        if let Ok(mut env) = self.global_env.try_borrow_mut() {
+            env.vars.clear();
+            env.this = Value::Undefined;
+            env.global = None;
+            env.home = None;
+            env.parent = None;
+        }
+        for proto in self.intrinsics.protos() {
+            proto.borrow_mut().props.clear();
+        }
     }
 
     fn check_turn(&self) -> Result<(), JsError> {
@@ -4748,6 +4811,11 @@ impl Interp {
         let parse_flags: String = flags.chars().filter(|f| matches!(f, 'i' | 'm' | 's' | 'u' | 'v')).collect();
         let re = regress::Regex::with_flags(source, regress::Flags::from(parse_flags.as_str()))
             .map_err(|e| JsError::syntax_error(format!("invalid regular expression: {e}")))?;
+        // A page that builds regular expressions from data (a parser, a
+        // highlighter) would otherwise grow this map for the life of the tab.
+        if self.regex_cache.len() > 512 {
+            self.regex_cache.clear();
+        }
         self.regex_cache.insert(key, re.clone());
         Ok(re)
     }

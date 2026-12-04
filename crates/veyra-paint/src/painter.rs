@@ -80,30 +80,56 @@ fn has_background(b: &LayoutBox) -> bool {
         || b.style.background_image.is_some()
 }
 
+/// Whether a paint pass draws the fixed-position boxes of the document.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FixedMode {
+    Include,
+    /// Skip them: a scrolled repaint moves the cached pixels, and a box that
+    /// does not move must not be moved with them.
+    Skip,
+    /// Draw only them, over the backdrop painted by the `Skip` pass.
+    Only,
+}
+
+/// The colour the canvas is filled with before anything is painted: the root's
+/// background, or the body's when the root has none.
+pub fn page_background(tree: &LayoutTree, fallback: Color) -> Color {
+    if let Some(root) = &tree.root {
+        if root.style.background_color.a == 0 {
+            if let Some(body) = root.children.iter().find(|b| b.tag == "body") {
+                if body.style.background_color.a > 0 {
+                    return body.style.background_color;
+                }
+            }
+        }
+    }
+    fallback
+}
+
 pub fn paint_page(cfg: &PaintConfig) -> Canvas {
     let scale = cfg.scale.clamp(0.25, 4.0);
     let width = (cfg.viewport.w * scale).ceil().max(1.0) as usize;
     let height = (cfg.viewport.h * scale).ceil().max(1.0) as usize;
     let mut canvas = Canvas::new(width, height);
 
-    // Propagate the body background to the canvas when the root has none.
-    let mut background = cfg.background;
-    if let Some(root) = &cfg.tree.root {
-        if root.style.background_color.a == 0 {
-            if let Some(body) = root.children.iter().find(|b| b.tag == "body") {
-                if body.style.background_color.a > 0 {
-                    background = body.style.background_color;
-                }
-            }
-        }
-    }
+    let background = page_background(cfg.tree, cfg.background);
     canvas.fill(background);
 
+    let bounds = canvas.bounds();
+    paint_region(cfg, canvas, bounds, FixedMode::Include)
+}
+
+/// Paints the document into an existing canvas, clipped to `clip`.
+///
+/// Scrolling reuses the previously painted pixels and has to repaint only the
+/// band that scrolled into view, so the painter must be able to draw into a
+/// region instead of a fresh canvas.
+pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMode) -> Canvas {
+    let scale = cfg.scale.clamp(0.25, 4.0);
     let mut texts: HashMap<Option<NodeId>, Vec<&TextFragment>> = HashMap::new();
     for t in &cfg.tree.texts {
         texts.entry(t.owner).or_default().push(t);
     }
-
     let mut painter = Painter {
         canvas,
         fonts: cfg.fonts,
@@ -111,11 +137,12 @@ pub fn paint_page(cfg: &PaintConfig) -> Canvas {
         scale,
         scroll: cfg.scroll,
         offset: Point::ZERO,
-        clip: vec![Rect::new(0.0, 0.0, width as f32, height as f32)],
+        clip: vec![clip],
         texts,
         all_texts: &cfg.tree.texts,
         layer_budget: 6,
         svg_cache: HashMap::new(),
+        fixed_mode: mode,
     };
     if let Some(root) = &cfg.tree.root {
         painter.paint_box(root, false);
@@ -137,6 +164,7 @@ struct Painter<'a> {
     /// Rasterised inline SVG artwork keyed by source identity, pixel size and
     /// colour, so a repeated icon is only drawn once.
     svg_cache: HashMap<(usize, u32, u32, u32), Arc<Image>>,
+    fixed_mode: FixedMode,
 }
 
 impl<'a> Painter<'a> {
@@ -160,6 +188,23 @@ impl<'a> Painter<'a> {
         // while leaving it in the DOM (and readable to assistive tech).
         if b.style.clip_hidden {
             return;
+        }
+        match self.fixed_mode {
+            FixedMode::Include => {}
+            FixedMode::Skip if b.style.position == Position::Fixed => return,
+            // Fixed boxes are painted separately, after the moving content.
+            // Their ancestor clip chain is deliberately ignored: a fixed box is
+            // positioned against the viewport, and the region being repainted
+            // is already the intersection with the visible canvas.
+            FixedMode::Only => {
+                if b.style.position != Position::Fixed {
+                    for c in &b.children {
+                        self.paint_box(c, false);
+                    }
+                    return;
+                }
+            }
+            FixedMode::Skip => {}
         }
         let clip = self.clip_rect();
         let mapped = self.map(b.rect);
@@ -646,6 +691,19 @@ impl<'a> Painter<'a> {
         let clip = self.clip_rect();
         let x = (t.rect.x + self.offset.x - self.scroll.x) * self.scale;
         let baseline = (t.baseline + self.offset.y - self.scroll.y) * self.scale;
+        // Text off the canvas costs a glyph lookup, a kern pair and a clip test
+        // per character, which is most of paint time on a long document: skip
+        // a fragment whose box cannot reach the clip before touching glyphs.
+        let size = t.font.size * self.scale;
+        let ink = Rect::new(
+            x - 2.0,
+            baseline - size * 1.4,
+            (t.rect.w * self.scale).max(0.0) + size * 0.5 + 4.0,
+            size * 1.9,
+        );
+        if !ink.intersects(&clip) {
+            return;
+        }
         let mut spec = t.font.clone();
         spec.size *= self.scale;
         spec.letter_spacing *= self.scale;

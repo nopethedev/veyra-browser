@@ -12,4 +12,4 @@ pub mod svg;
 pub use canvas::Canvas;
 pub use fonts::{FontSystem, Glyph};
 pub use images::{Image, ImageCache};
-pub use painter::{paint_page, PaintConfig};
+pub use painter::{page_background, paint_page, paint_region, FixedMode, PaintConfig};

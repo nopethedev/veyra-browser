@@ -10,5 +10,5 @@ pub mod state;
 pub mod style_api;
 
 pub use browser::{Bookmark, Browser, HistoryEntry, Tab};
-pub use page::{fetch_document, LoadOptions, LoadStep, LoadedDocument, Page};
+pub use page::{fetch_document, live_pages, LoadOptions, LoadStep, LoadedDocument, Page};
 pub use state::DomState;

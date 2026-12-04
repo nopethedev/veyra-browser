@@ -36,8 +36,36 @@ pub struct WebFace {
     data: Arc<Vec<u8>>,
 }
 
+/// Parsed embedded faces, shared by every `FontSystem` on this thread.
+///
+/// Parsing DejaVu copies the tables fontdue needs and costs ~70 MB of
+/// resident memory per set of five faces, which a browser should pay once per
+/// process, not once per page: every navigation used to allocate (and, while
+/// a page's Rc cycle lived, keep) a fresh 70 MB copy.
+thread_local! {
+    static BASE_FONTS: std::cell::RefCell<Option<Vec<Arc<Font>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn base_fonts() -> Vec<Arc<Font>> {
+    BASE_FONTS.with(|cell| {
+        if let Some(fonts) = cell.borrow().as_ref() {
+            return fonts.clone();
+        }
+        let load = |bytes: &[u8]| {
+            Arc::new(
+                Font::from_bytes(bytes, FontSettings::default())
+                    .expect("embedded font must parse"),
+            )
+        };
+        let fonts = vec![load(REGULAR), load(BOLD), load(OBLIQUE), load(SERIF), load(MONO)];
+        *cell.borrow_mut() = Some(fonts.clone());
+        fonts
+    })
+}
+
 pub struct FontSystem {
-    fonts: Vec<Font>,
+    fonts: Vec<Arc<Font>>,
     /// Faces registered from `@font-face` rules, in load order.
     web: RwLock<Vec<WebFace>>,
     /// Resolved face per (family list, weight, italic), so layout does not
@@ -48,11 +76,8 @@ pub struct FontSystem {
 
 impl FontSystem {
     pub fn new() -> FontSystem {
-        let load = |bytes: &[u8]| {
-            Font::from_bytes(bytes, FontSettings::default()).expect("embedded font must parse")
-        };
         FontSystem {
-            fonts: vec![load(REGULAR), load(BOLD), load(OBLIQUE), load(SERIF), load(MONO)],
+            fonts: base_fonts(),
             web: RwLock::new(Vec::new()),
             resolved: Mutex::new(HashMap::new()),
             cache: Mutex::new(HashMap::new()),
@@ -206,7 +231,7 @@ impl FontSystem {
         if let Some(g) = self.cache.lock().unwrap().get(&key) {
             return g.clone();
         }
-        let font = if (idx as usize) < self.fonts.len() {
+        let font: &Font = if (idx as usize) < self.fonts.len() {
             &self.fonts[idx as usize]
         } else {
             &web[idx as usize - self.fonts.len()].font
@@ -230,6 +255,17 @@ impl FontSystem {
         self.cache.lock().unwrap().len()
     }
 
+    /// Releases the rasterised glyphs and downloaded faces.
+    ///
+    /// A closed page's font system can still be referenced by a leaked JS
+    /// closure; its glyph bitmaps and web-font bytes are the largest thing it
+    /// owns, so a finished page drops them explicitly.
+    pub fn clear(&self) {
+        self.cache.lock().unwrap().clear();
+        self.resolved.lock().unwrap().clear();
+        self.web.write().unwrap().clear();
+    }
+
     /// Kerning between two adjacent characters, as a browser applies it for
     /// `font-kerning: auto`. Both characters must resolve to the same face;
     /// a face boundary has no pair to look up.
@@ -241,7 +277,7 @@ impl FontSystem {
             return 0.0;
         }
         let base = self.fonts.len();
-        let font = if a < base {
+        let font: &Font = if a < base {
             &self.fonts[a]
         } else {
             &web[a - base].font

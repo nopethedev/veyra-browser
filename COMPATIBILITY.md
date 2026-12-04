@@ -114,6 +114,60 @@ Real sites at 1280×800 (Chromium → Veyra, in CSS px):
 | github.com | `footer` | 1031.2 | 1036.8 | +5.6 |
 | github.com | `h1` | – | – | exact |
 
+## Memory and scrolling
+
+Measured with `cargo run --release -p veyra-engine --example perf_probe -- <url> 8`
+(RSS after dropping each page, with `malloc_trim` so the number is live memory and
+not glibc's free lists) and `crates/veyra-engine/tests/scroll_repaint.rs`, which
+asserts that every incremental scroll frame is pixel-identical to a full repaint.
+
+| measurement | before | after |
+| --- | --- | --- |
+| kept per navigation, 8 420-node page | 87.6 MB | 1.1 MB |
+| kept per navigation, 41-node page | 78.2 MB | 0.3 MB |
+| DOM churn: 20 000 rows replaced (one JS turn) | +1 607 MB | +166 MB |
+| DOM churn spread over 50 render turns | – | +47 MB |
+| full viewport repaint, 1 200-card grid @1000×700 | 115 ms | 28 ms |
+| one 120 px wheel notch on that page | 115 ms | 9–10 ms |
+| shell frame buffer churn | ~8 MB allocated per frame | none (buffers reused) |
+
+What was wrong and what changed:
+
+- **Each page parsed its own copy of the embedded fonts: 72.7 MB.** Five DejaVu
+  faces were re-parsed by every `FontSystem`, so opening a second tab doubled
+  it and every navigation leaked another copy. The parsed faces are now shared
+  per process (one 72.7 MB one-time cost, ~0 per page).
+- **A dropped page was never freed.** Wrapper objects whose native methods
+  capture the page state, listener callbacks that reach the global object, and
+  the global object's bindings back into the state formed `Rc` cycles; dropping
+  the `Page` released almost nothing (measured: `DomState` was never dropped).
+  Teardown now clears those roots, releases the DOM arena, computed styles,
+  decoded images, glyph bitmaps and web-font bytes in place, and shuts the
+  interpreter down. A navigation keeps ~1 MB instead of ~78–88 MB.
+- **Element wrappers were never released.** Every element a script touched kept
+  a wrapper with dozens of closures for the life of the tab. After a DOM
+  removal the page now drops wrappers that only the cache still references, and
+  listeners/observers whose node is detached and unreachable.
+- **Unbounded caches.** Decoded images are capped at 96 MB with LRU eviction,
+  the regex cache at 512 entries, the error list at 200 and the decoded-image
+  failure list at 4 096.
+- **Scrolling rasterised the whole viewport.** A wheel notch now shifts the
+  already painted canvas (memmove) and repaints only the exposed band plus any
+  fixed-position areas, which is pixel-identical for whole-pixel scroll deltas.
+  `stroke_round_rect` also ignored its clip (it wrote outside the band and
+  double-blended borders), and rounded rects/gradients derived their geometry
+  from the *clipped* rect, so anti-aliasing changed with the clip; both are
+  fixed, which is what makes the incremental frame exact.
+- **Paint cost per pixel.** Rounded rectangles computed a signed-distance field
+  for every pixel instead of only the corner bands, text outside the clip still
+  did a glyph lookup and a kern pair per character, and opaque pixels went
+  through three float divisions; all three now take the cheap path.
+
+No tracing collector: a page's JS object graph can still retain a small amount
+of bookkeeping after teardown, but not its DOM, styles, images or glyphs. A
+scroll delta that is not a whole number of pixels falls back to a full repaint
+(the wheel only produces whole ones).
+
 ## Remaining
 
 Ordered by how much they cost on real pages.

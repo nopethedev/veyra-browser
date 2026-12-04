@@ -55,6 +55,26 @@ impl Canvas {
             return;
         }
         let idx = (y as usize * self.width + x as usize) * 4;
+        // Opaque source over an opaque pixel: the overwhelmingly common case
+        // while scrolling a page (backgrounds, borders, glyph interiors). The
+        // general path below divides by the resulting alpha, which is exactly
+        // 1 here; skipping it is bit-identical and avoids three divisions.
+        if color.a == 255 && self.pixels[idx + 3] == 255 {
+            if a >= 1.0 {
+                self.pixels[idx] = color.r;
+                self.pixels[idx + 1] = color.g;
+                self.pixels[idx + 2] = color.b;
+                return;
+            }
+            let inv = 1.0 - a;
+            let px = &mut self.pixels[idx..idx + 3];
+            for (k, src) in [color.r, color.g, color.b].into_iter().enumerate() {
+                let s = src as f32 / 255.0;
+                let d = px[k] as f32 / 255.0;
+                px[k] = ((s * a + d * inv) * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+            return;
+        }
         let dst_a = self.pixels[idx + 3] as f32 / 255.0;
         let out_a = a + dst_a * (1.0 - a);
         if out_a <= 0.0 {
@@ -119,16 +139,51 @@ impl Canvas {
             self.fill_rect(r, color, clip);
             return;
         }
-        let r = r.intersection(&clip);
-        if r.is_empty() || color.a == 0 {
+        let area = r.intersection(&clip);
+        if area.is_empty() || color.a == 0 {
             return;
         }
+        // Geometry comes from the box, not from its intersection with the
+        // clip: anti-aliasing must not change because only part of a box is
+        // being repainted, or an incremental repaint of a band would show a
+        // different edge than a full repaint.
         let radius = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
         let rect = r;
-        let (x0, y0, x1, y1) = self.coverage_rect(r);
+        let (x0, y0, x1, y1) = self.coverage_rect(area);
+        // Only the four corner squares can have fractional coverage. Most of a
+        // rounded box (a card, a button, a panel) is one solid span, and the
+        // signed-distance field costs a square root and several multiplies per
+        // pixel, which made a page of rounded cards dominate paint time.
+        let inner_x0 = (rect.x + radius).floor() as i32;
+        let inner_x1 = (rect.right() - radius).ceil() as i32;
         for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let solid_row = py >= rect.y + radius && py <= rect.bottom() - radius;
+            if solid_row {
+                let solid_end = inner_x1.clamp(x0, x1);
+                for x in x0..inner_x0.clamp(x0, x1) {
+                    let d = rounded_sdf(x as f32 + 0.5, py, rect, radius);
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        self.blend(x, y, color, cov);
+                    }
+                }
+                if solid_end > inner_x0.max(x0) {
+                    for x in inner_x0.max(x0)..solid_end {
+                        self.blend(x, y, color, 1.0);
+                    }
+                }
+                for x in solid_end..x1 {
+                    let d = rounded_sdf(x as f32 + 0.5, py, rect, radius);
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        self.blend(x, y, color, cov);
+                    }
+                }
+                continue;
+            }
             for x in x0..x1 {
-                let d = rounded_sdf(x as f32 + 0.5, y as f32 + 0.5, rect, radius);
+                let d = rounded_sdf(x as f32 + 0.5, py, rect, radius);
                 let cov = (0.5 - d).clamp(0.0, 1.0);
                 if cov > 0.0 {
                     self.blend(x, y, color, cov);
@@ -146,11 +201,40 @@ impl Canvas {
             return;
         }
         let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
-        let (x0, y0, x1, y1) = self.coverage_rect(r);
+        // Iterate the clipped area, not the whole box: the geometry above stays
+        // the box's, but a caller painting a region must not write outside it.
+        let (x0, y0, x1, y1) = self.coverage_rect(r.intersection(&clip));
+        // A stroke only covers the border band (plus the corner arcs). Walking
+        // the whole box made every 1px rounded border cost a full-box SDF pass.
+        let corner = radius + width + 1.5;
+        let left_end = ((r.x + corner).ceil() as i32).min(x1);
+        // A box narrower than its corner radius has no middle band; keeping the
+        // bands disjoint means no pixel is blended twice.
+        let right_start = ((r.right() - corner).floor() as i32).max(left_end);
         for y in y0..y1 {
-            for x in x0..x1 {
-                let d = rounded_sdf(x as f32 + 0.5, y as f32 + 0.5, r, radius);
-                // Inside the outer edge and within `width` of it.
+            let py = y as f32 + 0.5;
+            let corner_row = py <= r.y + corner || py >= r.bottom() - corner;
+            if corner_row {
+                for x in x0..x1 {
+                    let d = rounded_sdf(x as f32 + 0.5, py, r, radius);
+                    if d <= 0.0 && d > -width {
+                        let cov = (0.5 - d).clamp(0.0, 1.0);
+                        let cov2 = (d + width + 0.5).clamp(0.0, 1.0);
+                        self.blend(x, y, color, cov.min(cov2));
+                    }
+                }
+                continue;
+            }
+            for x in x0..left_end {
+                let d = rounded_sdf(x as f32 + 0.5, py, r, radius);
+                if d <= 0.0 && d > -width {
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    let cov2 = (d + width + 0.5).clamp(0.0, 1.0);
+                    self.blend(x, y, color, cov.min(cov2));
+                }
+            }
+            for x in right_start..x1 {
+                let d = rounded_sdf(x as f32 + 0.5, py, r, radius);
                 if d <= 0.0 && d > -width {
                     let cov = (0.5 - d).clamp(0.0, 1.0);
                     let cov2 = (d + width + 0.5).clamp(0.0, 1.0);
@@ -217,10 +301,12 @@ impl Canvas {
         if stops.is_empty() {
             return;
         }
-        let r = r.intersection(&clip);
-        if r.is_empty() {
+        let area = r.intersection(&clip);
+        if area.is_empty() {
             return;
         }
+        // The gradient's axis is fixed by the box; clipping only limits which
+        // pixels are written, so a partially repainted box keeps its ramp.
         // CSS angles: 0deg points up, 90deg points right.
         let rad = angle_deg.to_radians();
         let dir = (rad.sin(), -rad.cos());
@@ -246,8 +332,8 @@ impl Canvas {
             sorted[last].0 = 1.0;
         }
         let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
-        for y in (r.y.floor() as i32)..(r.bottom().ceil() as i32) {
-            for x in (r.x.floor() as i32)..(r.right().ceil() as i32) {
+        for y in (area.y.floor() as i32)..(area.bottom().ceil() as i32) {
+            for x in (area.x.floor() as i32)..(area.right().ceil() as i32) {
                 let cov = if radius > 0.5 {
                     let d = rounded_sdf(x as f32 + 0.5, y as f32 + 0.5, r, radius);
                     (0.5 - d).clamp(0.0, 1.0)
@@ -368,6 +454,77 @@ impl Canvas {
 
     pub fn to_rgba_bytes(&self) -> &[u8] {
         &self.pixels
+    }
+
+    /// Converts to the `0x00RRGGBB` words a window framebuffer takes, reusing
+    /// the caller's buffer: the shell converts one full frame per repaint, and
+    /// a fresh multi-megabyte `Vec` each time was pure allocator churn.
+    pub fn to_u32_buffer(&self, out: &mut Vec<u32>) {
+        out.clear();
+        out.reserve(self.width * self.height);
+        out.extend(self.pixels.chunks_exact(4).map(|px| {
+            ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32
+        }));
+    }
+
+    /// Shifts the canvas contents by `(dx, dy)` pixels, filling the exposed
+    /// edges with `background`. This is the scroll fast path: moving painted
+    /// pixels is a few memmoves, where repainting the viewport costs a full
+    /// rasterisation.
+    pub fn scroll_blit(&mut self, dx: i32, dy: i32, background: Color) {
+        let (dx, dy) = (dx as i64, dy as i64);
+        let w = self.width as i64;
+        let h = self.height as i64;
+        if dx.abs() >= w || dy.abs() >= h {
+            self.fill(background);
+            return;
+        }
+        let x_start = dx.max(0);
+        let x_end = (w + dx).min(w);
+        let y_start = dy.max(0);
+        let y_end = (h + dy).min(h);
+        if x_end <= x_start || y_end <= y_start {
+            self.fill(background);
+            return;
+        }
+        let copy_w = (x_end - x_start) as usize;
+        // Destination rows overwrite source rows, so walk from the far edge
+        // when scrolling down.
+        let rows = y_start..y_end;
+        if dy >= 0 {
+            for y in rows.rev() {
+                let src = ((y - dy) * w + (x_start - dx)) as usize * 4;
+                let dst = (y * w + x_start) as usize * 4;
+                self.pixels.copy_within(src..src + copy_w * 4, dst);
+            }
+        } else {
+            for y in rows {
+                let src = ((y - dy) * w + (x_start - dx)) as usize * 4;
+                let dst = (y * w + x_start) as usize * 4;
+                self.pixels.copy_within(src..src + copy_w * 4, dst);
+            }
+        }
+        let bg = [background.r, background.g, background.b, background.a];
+        let fill_rows = |canvas: &mut Canvas, y0: i64, y1: i64, x0: i64, x1: i64| {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = (y as usize * canvas.width + x as usize) * 4;
+                    canvas.pixels[i..i + 4].copy_from_slice(&bg);
+                }
+            }
+        };
+        // Vertical band left behind by a vertical scroll.
+        if dy > 0 {
+            fill_rows(self, 0, dy, 0, w);
+        } else if dy < 0 {
+            fill_rows(self, h + dy, h, 0, w);
+        }
+        // Horizontal band, only across the rows that survived the shift.
+        if dx > 0 {
+            fill_rows(self, y_start, y_end, 0, dx);
+        } else if dx < 0 {
+            fill_rows(self, y_start, y_end, w + dx, w);
+        }
     }
 
     pub fn to_png(&self) -> Vec<u8> {

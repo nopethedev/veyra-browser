@@ -8,15 +8,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use veyra_common::util::escape_html;
-use veyra_common::{Point, Size, Url};
+use veyra_common::{Point, Rect, Size, Url};
 use veyra_html::parse_document;
 use veyra_js::value::define;
 use veyra_js::{FetchResponse, Host, Interp, Value};
 use veyra_js::value::{Func, ObjKind};
 use veyra_layout::font::ImageInfo;
-use veyra_layout::{layout_document, LayoutTree};
+use veyra_layout::{layout_document, LayoutBox, LayoutTree};
 use veyra_net::{Client, Request, ResourceType, Response};
-use veyra_paint::{paint_page, Canvas, FontSystem, ImageCache, PaintConfig};
+use veyra_paint::{
+    page_background, paint_page, paint_region, Canvas, FixedMode, FontSystem, ImageCache,
+    PaintConfig,
+};
 
 use crate::bindings;
 use crate::event_api::dispatch_event;
@@ -49,6 +52,13 @@ fn resolve_against(base: &str, url: &str) -> String {
 }
 
 static REBUILD_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LIVE_PAGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Pages currently alive in this process. A tab or navigation that finished
+/// should drop its page; this makes a leak visible without a profiler.
+pub fn live_pages() -> usize {
+    LIVE_PAGES.load(std::sync::atomic::Ordering::Relaxed)
+}
 static REBUILD_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 struct PageHost {
@@ -214,6 +224,12 @@ pub struct Page {
     paint_cache: Option<Canvas>,
     paint_scroll: Point,
     paint_viewport: Size,
+    /// Colour the canvas is cleared to before painting, kept so a scrolled
+    /// repaint can restore the same backdrop under the newly exposed band.
+    paint_background: veyra_common::Color,
+    /// How far ink from a box can reach outside its own rectangle (shadows),
+    /// so a band repaint also redraws the boxes just outside it.
+    paint_margin: f32,
     /// True while the initial document load is still running. Style/layout is
     /// deferred to the single rebuild at the end instead of being recomputed
     /// after every timer and observer turn.
@@ -348,6 +364,129 @@ pub fn fetch_document(client: &Client, url: &str) -> LoadedDocument {
     }
 }
 
+/// Regions of the viewport that a scroll exposed and that therefore have never
+/// been painted: a band at the leading edge for each scrolled direction.
+fn exposed_regions(dx: i32, dy: i32, w: f32, h: f32) -> Vec<Rect> {
+    let mut out = Vec::new();
+    // Scrolling down moves the content up and exposes the bottom of the
+    // viewport; the side band exposes on the same principle.
+    if dy != 0 {
+        let band = (dy.unsigned_abs() as f32).min(h);
+        let y = if dy > 0 { h - band } else { 0.0 };
+        out.push(Rect::new(0.0, y, w, band));
+    }
+    if dx != 0 {
+        let band = (dx.unsigned_abs() as f32).min(w);
+        let x = if dx > 0 { w - band } else { 0.0 };
+        let (y0, rows) = if dy > 0 {
+            (0.0, h - dy as f32)
+        } else if dy < 0 {
+            (-(dy as f32), h + dy as f32)
+        } else {
+            (0.0, h)
+        };
+        out.push(Rect::new(x, y0, band, rows));
+    }
+    out.retain(|r| !r.is_empty());
+    out
+}
+
+fn expand_rect(r: Rect, by: f32, bounds: &Rect) -> Rect {
+    Rect::new(r.x - by, r.y - by, r.w + by * 2.0, r.h + by * 2.0).intersection(bounds)
+}
+
+/// Viewport rectangles of every fixed-position box, whose pixels do not move
+/// with the document and must be repainted after a scroll blit.
+fn collect_fixed_rects(b: &LayoutBox, out: &mut Vec<Rect>) {
+    if b.style.position == veyra_css::values::Position::Fixed {
+        out.push(Rect::new(b.rect.x, b.rect.y, b.rect.w, b.rect.h));
+        return;
+    }
+    for c in &b.children {
+        collect_fixed_rects(c, out);
+    }
+}
+
+/// How far a box's ink can reach outside its own rectangle. A band repaint has
+/// to redraw a box that lives just outside the band when its shadow reaches in,
+/// so the band is widened by this much.
+fn ink_margin(tree: &LayoutTree) -> f32 {
+    fn walk(b: &LayoutBox, max: &mut f32) {
+        for sh in &b.style.box_shadows {
+            let reach = sh.blur.abs() + sh.spread.abs() + sh.x.abs().max(sh.y.abs());
+            *max = (*max).max(reach);
+        }
+        for c in &b.children {
+            walk(c, max);
+        }
+    }
+    let mut max = 0.0;
+    if let Some(root) = &tree.root {
+        walk(root, &mut max);
+    }
+    (max + 12.0).min(220.0)
+}
+
+impl Drop for Page {
+    /// Breaks the reference cycles a finished page leaves behind.
+    ///
+    /// Every element script touched has a wrapper whose native methods capture
+    /// the page state, every listener holds a callback that reaches the global
+    /// object, and the global object reaches the state again through its
+    /// bindings. With `Rc`, dropping the `Page` therefore freed almost nothing:
+    /// a navigation kept ~78 MB (the document, layout, images and a 70 MB font
+    /// system) alive for the rest of the process. Nothing can observe the page
+    /// after this point, so the roots are cleared explicitly.
+    fn drop(&mut self) {
+        if let Ok(mut s) = self.state.try_borrow_mut() {
+            s.wrappers.clear();
+            s.listeners.clear();
+            s.observers.clear();
+            s.custom_elements.clear();
+            s.custom_element_waiters.clear();
+            s.pending_slotted.clear();
+            s.template_contents.clear();
+            s.host_overrides.clear();
+            s.mutations.clear();
+            s.pending_scripts.clear();
+            s.executed_scripts.clear();
+            s.adopted_sheets.clear();
+            s.net_css.clear();
+            s.extra_css.clear();
+            s.boxes.clear();
+            s.metrics.clear();
+            s.shadow_modes.clear();
+            s.interface_protos.clear();
+            s.element_protos.clear();
+            s.attribute_changes.clear();
+            s.upgraded_elements.clear();
+            s.images.clear();
+            s.storage.clear();
+            s.session_storage.clear();
+            s.form_values.clear();
+            s.checked.clear();
+            s.doc.reset();
+            s.styles.clear_author_sheets();
+            s.fonts = None;
+            s.client = None;
+        }
+        self.fonts.clear();
+        self.console.borrow_mut().clear();
+        self.errors.clear();
+        self.module_cache.clear();
+        self.module_namespaces.clear();
+        self.edge_namespaces.clear();
+        self.import_map.clear();
+        self.font_bytes.clear();
+        self.pending_fonts.clear();
+        self.script_texts.clear();
+        self.js.shutdown();
+        self.paint_cache = None;
+        self.layout = None;
+        LIVE_PAGES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 impl Page {
     pub fn load(url: &str, opts: LoadOptions) -> Page {
         Self::load_with_client(
@@ -468,6 +607,8 @@ impl Page {
             paint_cache: None,
             paint_scroll: Point::new(-1.0, -1.0),
             paint_viewport: Size::new(0.0, 0.0),
+            paint_background: veyra_common::Color::WHITE,
+            paint_margin: 12.0,
             loading: true,
             load_jobs: None,
             frame_budget: None,
@@ -476,6 +617,7 @@ impl Page {
             page.errors.push(format!("navigation: {e}"));
         }
         page.load_jobs = Some(page.new_load_jobs());
+        LIVE_PAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         page
     }
 
@@ -898,38 +1040,135 @@ impl Page {
 
     pub fn paint(&mut self) -> &Canvas {
         let scroll = self.state.borrow().scroll;
-        let needs_paint = self.paint_cache.is_none()
-            || self.state.borrow().dirty
-            || self.paint_scroll != scroll
-            || self.paint_viewport != self.viewport;
-        if needs_paint {
-            self.ensure_layout();
-            // Paint is the last chance to load an image the page needs: CSS
-            // `background-image` sources and images script inserted after the
-            // last DOM scan never reach the earlier load pass.
-            if self.ensure_layout_images() {
-                self.paint_cache = None;
+        let dirty = self.state.borrow().dirty;
+        if self.paint_cache.is_some() && !dirty && self.paint_viewport == self.viewport {
+            if self.paint_scroll == scroll {
+                return self.paint_cache.as_ref().expect("paint cache");
             }
-            let layout = self.layout.as_ref().expect("layout");
-            let canvas = {
-                let state = self.state.borrow();
-                let config = PaintConfig {
-                    tree: layout,
-                    fonts: &self.fonts,
-                    images: &state.images,
-                    viewport: self.viewport,
-                    scroll,
-                    scale: 1.0,
-                    background: veyra_common::Color::WHITE,
-                };
-                paint_page(&config)
-            };
-            self.paint_cache = Some(canvas);
-            self.paint_scroll = scroll;
-            self.paint_viewport = self.viewport;
-            self.state.borrow_mut().dirty = false;
+            let dx = scroll.x - self.paint_scroll.x;
+            let dy = scroll.y - self.paint_scroll.y;
+            // Only a whole-pixel scroll can reuse painted pixels: glyphs and
+            // borders snap to the device grid, so an integer shift produces
+            // exactly the pixels a full repaint would.
+            if dx.fract() == 0.0
+                && dy.fract() == 0.0
+                && dx.abs() < self.viewport.w
+                && dy.abs() < self.viewport.h
+            {
+                self.paint_scrolled(dx as i32, dy as i32);
+                return self.paint_cache.as_ref().expect("paint cache");
+            }
         }
+        self.paint_full();
         self.paint_cache.as_ref().expect("paint cache")
+    }
+
+    /// Forces the next `paint` to rasterise the whole viewport. Tests and
+    /// screenshot tools use it to compare the incremental scroll path against
+    /// a ground-truth repaint.
+    pub fn invalidate_paint(&mut self) {
+        self.paint_cache = None;
+    }
+
+    fn paint_full(&mut self) {
+        self.ensure_layout();
+        // Paint is the last chance to load an image the page needs: CSS
+        // `background-image` sources and images script inserted after the
+        // last DOM scan never reach the earlier load pass.
+        if self.ensure_layout_images() {
+            self.paint_cache = None;
+        }
+        let scroll = self.state.borrow().scroll;
+        let layout = self.layout.as_ref().expect("layout");
+        let (canvas, background) = {
+            let state = self.state.borrow();
+            let config = PaintConfig {
+                tree: layout,
+                fonts: &self.fonts,
+                images: &state.images,
+                viewport: self.viewport,
+                scroll,
+                scale: 1.0,
+                background: veyra_common::Color::WHITE,
+            };
+            (
+                paint_page(&config),
+                page_background(config.tree, config.background),
+            )
+        };
+        self.paint_background = background;
+        self.paint_margin = ink_margin(layout);
+        self.paint_cache = Some(canvas);
+        self.paint_scroll = scroll;
+        self.paint_viewport = self.viewport;
+        self.state.borrow_mut().dirty = false;
+    }
+
+    /// Repaints only what a scroll exposed, over the pixels the previous frame
+    /// already painted.
+    ///
+    /// A full viewport repaint was the whole cost of scrolling a long page
+    /// (over 100 ms on a simple card grid). Shifting the painted canvas and
+    /// rasterising the newly exposed band is a memmove plus a fraction of the
+    /// pixels, and it is pixel-identical to a full repaint for an integer
+    /// scroll delta. `overflow`/`fixed` boxes are the two things that break
+    /// that assumption, so fixed boxes are painted separately in every region
+    /// that is rebuilt.
+    fn paint_scrolled(&mut self, dx: i32, dy: i32) {
+        let Some(mut canvas) = self.paint_cache.take() else {
+            self.paint_full();
+            return;
+        };
+        let scroll = self.state.borrow().scroll;
+        let bounds = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
+        // Content moves opposite to the scroll offset.
+        canvas.scroll_blit(-dx, -dy, self.paint_background);
+
+        let mut regions = exposed_regions(dx, dy, bounds.w, bounds.h);
+        let mut fixed = Vec::new();
+        if let Some(layout) = &self.layout {
+            if let Some(root) = &layout.root {
+                collect_fixed_rects(root, &mut fixed);
+            }
+        }
+        // Fixed content stays on screen while the document moves, so the blit
+        // dragged its pixels along with the content: repaint both where it
+        // belongs and the area it was dragged into, from the backdrop up.
+        for r in &fixed {
+            let moved = Rect::new(r.x - dx as f32, r.y - dy as f32, r.w, r.h);
+            let span = r.union(&moved);
+            regions.push(expand_rect(span, self.paint_margin + 16.0, &bounds));
+        }
+
+        if std::env::var_os("VEYRA_DEBUG_SCROLL").is_some() {
+            eprintln!("SCROLL dx={dx} dy={dy} scroll={scroll:?} regions={regions:?} fixed={fixed:?}");
+        }
+        if !regions.is_empty() {
+            let layout = self.layout.as_ref().expect("layout");
+            let state = self.state.borrow();
+            let config = PaintConfig {
+                tree: layout,
+                fonts: &self.fonts,
+                images: &state.images,
+                viewport: self.viewport,
+                scroll,
+                scale: 1.0,
+                background: veyra_common::Color::WHITE,
+            };
+            for region in regions {
+                if region.is_empty() {
+                    continue;
+                }
+                canvas.fill_rect(region, self.paint_background, bounds);
+                canvas = paint_region(&config, canvas, region, FixedMode::Skip);
+                if !fixed.is_empty() {
+                    canvas = paint_region(&config, canvas, region, FixedMode::Only);
+                }
+            }
+        }
+        self.paint_cache = Some(canvas);
+        self.paint_scroll = scroll;
+        self.paint_viewport = self.viewport;
     }
 
     pub fn screenshot_png(&mut self) -> Vec<u8> {
@@ -1127,6 +1366,18 @@ impl Page {
         }
         if self.state.borrow().dirty && !self.loading {
             self.rebuild();
+        }
+        // Pages that build their UI from script (every app) detach as many
+        // nodes as they attach; release the bookkeeping those nodes can no
+        // longer be reached through.
+        if self.state.borrow().garbage_hint > 0 {
+            self.state.borrow_mut().sweep_dead_references();
+        }
+        // A page whose handler throws on every frame must not grow the error
+        // list without bound.
+        if self.errors.len() > 200 {
+            let keep = self.errors.len() - 200;
+            self.errors.drain(..keep);
         }
     }
 

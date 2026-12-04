@@ -1,5 +1,6 @@
 //! Decoded image storage and sampling.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -103,16 +104,36 @@ fn decode_svg(bytes: &[u8]) -> Option<Image> {
     Some(img)
 }
 
-#[derive(Default)]
+/// Decoded images a page keeps at once. A feed that scrolls for an hour decodes
+/// every image it passes; without a ceiling the cache became the browser's
+/// largest allocation by far (a few hundred full-size photos is gigabytes).
+const IMAGE_BUDGET_BYTES: usize = 96 * 1024 * 1024;
+
 pub struct ImageCache {
     entries: HashMap<String, Arc<Image>>,
     failures: HashSet<String>,
     bytes: usize,
+    budget: usize,
+    tick: Cell<u64>,
+    used: RefCell<HashMap<String, u64>>,
+}
+
+impl Default for ImageCache {
+    fn default() -> Self {
+        ImageCache::new()
+    }
 }
 
 impl ImageCache {
     pub fn new() -> ImageCache {
-        ImageCache::default()
+        ImageCache {
+            entries: HashMap::new(),
+            failures: HashSet::new(),
+            bytes: 0,
+            budget: IMAGE_BUDGET_BYTES,
+            tick: Cell::new(0),
+            used: RefCell::new(HashMap::new()),
+        }
     }
 
     pub fn insert(&mut self, key: &str, image: Arc<Image>) {
@@ -120,6 +141,33 @@ impl ImageCache {
             self.bytes = self.bytes.saturating_sub(old.byte_len());
         }
         self.bytes += image.byte_len();
+        let tick = self.tick.get() + 1;
+        self.tick.set(tick);
+        self.used.borrow_mut().insert(key.to_string(), tick);
+        // A failed URL list is also unbounded on a page that keeps swapping
+        // image sources; keeping the most recent ones is enough to avoid
+        // retrying every relayout.
+        if self.failures.len() > 4096 {
+            self.failures.clear();
+        }
+        self.evict_to_budget();
+    }
+
+    fn evict_to_budget(&mut self) {
+        while self.bytes > self.budget && self.entries.len() > 1 {
+            let victim = {
+                let used = self.used.borrow();
+                self.entries
+                    .keys()
+                    .min_by_key(|k| used.get(*k).copied().unwrap_or(0))
+                    .cloned()
+            };
+            let Some(victim) = victim else { break };
+            if let Some(old) = self.entries.remove(&victim) {
+                self.bytes = self.bytes.saturating_sub(old.byte_len());
+            }
+            self.used.borrow_mut().remove(&victim);
+        }
     }
 
     /// Decodes and stores an image. Returns false when the format is not
@@ -138,11 +186,22 @@ impl ImageCache {
     }
 
     pub fn get(&self, url: &Url) -> Option<Arc<Image>> {
-        self.entries.get(&url.to_string()).cloned()
+        self.get_str(&url.to_string())
     }
 
     pub fn get_str(&self, key: &str) -> Option<Arc<Image>> {
-        self.entries.get(key).cloned()
+        let image = self.entries.get(key)?.clone();
+        let tick = self.tick.get() + 1;
+        self.tick.set(tick);
+        self.used.borrow_mut().insert(key.to_string(), tick);
+        Some(image)
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.failures.clear();
+        self.bytes = 0;
+        self.used.borrow_mut().clear();
     }
 
     pub fn failed(&self, key: &str) -> bool {

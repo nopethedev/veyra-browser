@@ -45,6 +45,11 @@ struct Shell {
     last_tick: Instant,
     /// Drives the indeterminate progress bar while a page loads.
     spinner: f32,
+    /// Reused across frames. Allocating a viewport-sized canvas and a `u32`
+    /// framebuffer on every frame churned ~8 MB per frame at 60 fps for exactly
+    /// the same bytes.
+    frame: Option<Canvas>,
+    buffer: Vec<u32>,
 }
 
 pub fn run(home: Option<String>) -> Result<(), String> {
@@ -76,6 +81,8 @@ pub fn run(home: Option<String>) -> Result<(), String> {
         last_size: (0, 0),
         last_tick: Instant::now(),
         spinner: 0.0,
+        frame: None,
+        buffer: Vec::new(),
     };
     shell.resize(1280, 820);
     while window.is_open() {
@@ -106,7 +113,7 @@ pub fn run(home: Option<String>) -> Result<(), String> {
             window.set_title(&format!("{} — Veyra", tab.title()));
         }
         let buffer = shell.render(w, h);
-        if let Err(e) = window.update_with_buffer(&buffer, w, h) {
+        if let Err(e) = window.update_with_buffer(buffer, w, h) {
             return Err(format!("framebuffer update failed: {e}"));
         }
     }
@@ -358,8 +365,11 @@ impl Shell {
         let _ = ch;
     }
 
-    fn render(&mut self, w: usize, h: usize) -> Vec<u32> {
-        let mut canvas = Canvas::new(w, h);
+    fn render(&mut self, w: usize, h: usize) -> &[u32] {
+        let mut canvas = match self.frame.take() {
+            Some(canvas) if canvas.width == w && canvas.height == h => canvas,
+            _ => Canvas::new(w, h),
+        };
         canvas.fill(BG);
         canvas.fill_rect(Rect::new(0.0, 0.0, w as f32, TAB_H), BG, Rect::new(0.0, 0.0, w as f32, h as f32));
         canvas.fill_rect(Rect::new(0.0, TAB_H, w as f32, TOOL_H), BG2, Rect::new(0.0, 0.0, w as f32, h as f32));
@@ -403,11 +413,9 @@ impl Shell {
             draw_text(&mut self.fonts, &mut canvas, &status, bg.x + 12.0, bg.y, bg.h, 12.0, false, FG, Rect::new(0.0, 0.0, w as f32, h as f32));
         }
 
-        let mut buffer = Vec::with_capacity(w * h);
-        for px in canvas.to_rgba_bytes().chunks_exact(4) {
-            buffer.push(((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32);
-        }
-        buffer
+        canvas.to_u32_buffer(&mut self.buffer);
+        self.frame = Some(canvas);
+        &self.buffer
     }
 
     fn draw_tabs(&mut self, canvas: &mut Canvas, w: usize) {

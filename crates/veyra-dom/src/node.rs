@@ -225,6 +225,25 @@ impl Document {
         false
     }
 
+    /// Drops every node and cached reference.
+    ///
+    /// A page that is being torn down can still be reachable from a leaked JS
+    /// object graph (the interpreter has no tracing collector); keeping the
+    /// whole arena alive for it would keep the page's DOM, attributes and text
+    /// in memory for the life of the process. Nothing can execute against a
+    /// finished page, so the contents are released instead.
+    pub fn reset(&mut self) {
+        self.nodes.clear();
+        self.nodes.shrink_to_fit();
+        self.shadow_roots.clear();
+        self.shadow_hosts.clear();
+        self.slot_assignments.clear();
+        self.html = None;
+        self.head = None;
+        self.body = None;
+        self.title.clear();
+    }
+
     pub fn is_in_document(&self, node: NodeId) -> bool {
         let mut cur = Some(node);
         while let Some(n) = cur {
