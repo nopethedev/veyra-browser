@@ -85,6 +85,15 @@ pub struct Request {
     pub top_level: bool,
     pub credentials: Credentials,
     pub cache_mode: CacheMode,
+    pub redirect: RedirectMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RedirectMode {
+    #[default]
+    Follow,
+    Manual,
+    Error,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -136,6 +145,11 @@ impl Request {
 
     pub fn cache_mode(mut self, mode: CacheMode) -> Request {
         self.cache_mode = mode;
+        self
+    }
+
+    pub fn redirect(mut self, mode: RedirectMode) -> Request {
+        self.redirect = mode;
         self
     }
 
@@ -649,16 +663,35 @@ impl Client {
             // ---- redirects ----------------------------------------------------
             if matches!(status, 301 | 302 | 303 | 307 | 308) {
                 if let Some(loc) = header_get(&resp_headers, "location") {
-                    let next = current.resolve(loc);
-                    if !redirects.contains(&next.to_string()) {
-                        redirects.push(next.to_string());
+                    match req.redirect {
+                        RedirectMode::Error => {
+                            return Err(NetError::Http(format!("redirect to {loc} not allowed")));
+                        }
+                        RedirectMode::Manual => {
+                            // Return the 3xx response itself; do not follow.
+                        }
+                        RedirectMode::Follow => {
+                            let next = current.resolve(loc);
+                            if next.host != current.host || next.scheme != current.scheme {
+                                // A redirect must not carry credentials to another
+                                // origin. Cookie handling stays in the jar.
+                                headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+                            }
+                            if !redirects.contains(&next.to_string()) {
+                                redirects.push(next.to_string());
+                            }
+                            if status == 303
+                                || ((status == 301 || status == 302)
+                                    && method != "GET"
+                                    && method != "HEAD")
+                            {
+                                method = "GET".to_string();
+                                body = None;
+                            }
+                            current = next;
+                            continue;
+                        }
                     }
-                    if status == 303 || ((status == 301 || status == 302) && method != "GET" && method != "HEAD") {
-                        method = "GET".to_string();
-                        body = None;
-                    }
-                    current = next;
-                    continue;
                 }
             }
 

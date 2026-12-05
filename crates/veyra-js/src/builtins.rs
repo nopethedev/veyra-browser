@@ -3222,6 +3222,8 @@ pub fn install(it: &mut Interp) {
         let mut method = "GET".to_string();
         let mut headers: Vec<(String, String)> = Vec::new();
         let mut body: Option<Vec<u8>> = None;
+        let mut redirect = "follow".to_string();
+        let mut signal: Option<Value> = None;
         if request_like {
             if let Ok(m) = it.get_member(input.clone(), "method") {
                 if let Some(m) = m.as_str() {
@@ -3254,6 +3256,16 @@ pub fn install(it: &mut Interp) {
         }
         if let Some(opts) = args.get(1).and_then(|v| v.as_object()) {
             let opts_value = Value::Object(opts.clone());
+            if let Ok(r) = it.get_member(opts_value.clone(), "redirect") {
+                if let Some(r) = r.as_str() {
+                    redirect = r.to_string();
+                }
+            }
+            if let Ok(s) = it.get_member(opts_value.clone(), "signal") {
+                if !s.is_nullish() {
+                    signal = Some(s);
+                }
+            }
             if let Ok(m) = it.get_member(opts_value.clone(), "method") {
                 if !m.is_undefined() {
                     method = it.to_string(&m)?.to_uppercase();
@@ -3279,8 +3291,24 @@ pub fn install(it: &mut Interp) {
                 body.as_ref().map(|b| b.len()).unwrap_or(0)
             );
         }
-        match it.host.fetch(&method, &url, &headers, body.as_deref()) {
+        if let Some(sig) = &signal {
+            if it.get_member(sig.clone(), "aborted").map(|v| v.truthy()).unwrap_or(false) {
+                let (p, d) = it.new_promise();
+                let err = it.make_error("AbortError", "The operation was aborted.");
+                it.reject_promise(&d, err);
+                return Ok(p);
+            }
+        }
+        match it.host.fetch(&method, &url, &headers, body.as_deref(), &redirect) {
             Ok(resp) => {
+                if let Some(sig) = &signal {
+                    if it.get_member(sig.clone(), "aborted").map(|v| v.truthy()).unwrap_or(false) {
+                        let (p, d) = it.new_promise();
+                        let err = it.make_error("AbortError", "The operation was aborted.");
+                        it.reject_promise(&d, err);
+                        return Ok(p);
+                    }
+                }
                 let response = make_response(it, resp);
                 let (p, d) = it.new_promise();
                 it.resolve_promise(&d, response);
@@ -5710,11 +5738,13 @@ fn make_response(it: &mut Interp, resp: crate::host::FetchResponse) -> Value {
     let clone_status = resp.status;
     let clone_url = resp.url.to_string();
     let clone_headers = resp.headers.clone();
+    let clone_redirected = resp.redirected;
     let raw = resp.bytes.clone();
     if let Some(o) = obj.as_object() {
         define(o, "status", Value::Number(resp.status as f64));
         define(o, "ok", Value::Bool(resp.status >= 200 && resp.status < 300));
         define(o, "url", Value::string(resp.url));
+        define(o, "redirected", Value::Bool(resp.redirected));
         define(o, "statusText", Value::string(String::new()));
         let headers = it.object();
         if let Some(h) = headers.as_object() {
@@ -5805,6 +5835,7 @@ fn make_response(it: &mut Interp, resp: crate::host::FetchResponse) -> Value {
                     headers: clone_headers.clone(),
                     body: clone_body.clone(),
                     bytes: raw.clone(),
+                    redirected: clone_redirected,
                 },
             ))
         }));

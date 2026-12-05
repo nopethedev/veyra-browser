@@ -90,6 +90,7 @@ impl Host for PageHost {
         url: &str,
         headers: &[(String, String)],
         body: Option<&[u8]>,
+        redirect: &str,
     ) -> Result<FetchResponse, String> {
         let url = &resolve_against(&self.base, url);
         let mut req = if method.eq_ignore_ascii_case("POST") {
@@ -98,6 +99,11 @@ impl Host for PageHost {
             Request::get(url)
         };
         req = req.kind(ResourceType::Fetch);
+        req = req.redirect(match redirect {
+            "manual" => veyra_net::RedirectMode::Manual,
+            "error" => veyra_net::RedirectMode::Error,
+            _ => veyra_net::RedirectMode::Follow,
+        });
         for (k, v) in headers {
             if k.eq_ignore_ascii_case("host")
                 || k.eq_ignore_ascii_case("content-length")
@@ -147,6 +153,7 @@ impl Host for PageHost {
             headers: resp.headers.clone(),
             body: String::from_utf8_lossy(&resp.body).to_string(),
             bytes: std::rc::Rc::new(resp.body.clone()),
+            redirected: !resp.redirects.is_empty(),
         })
     }
 

@@ -734,13 +734,14 @@
       }
     }
   }
-  FormData.prototype.append = function (k, v, filename) { this._entries.push([String(k), v instanceof G.Blob ? v : String(v)]); };
-  FormData.prototype.set = function (k, v) {
+  FormData.prototype.append = function (k, v, filename) { this._entries.push([String(k), v instanceof G.Blob ? v : String(v), filename === undefined ? undefined : String(filename)]); };
+  FormData.prototype.set = function (k, v, filename) {
     k = String(k);
     var at = -1;
     this._entries = this._entries.filter(function (e, i) { if (e[0] === k) { if (at < 0) at = i; return false; } return true; });
     var val = v instanceof G.Blob ? v : String(v);
-    if (at < 0) this._entries.push([k, val]); else this._entries.splice(at, 0, [k, val]);
+    var entry = [k, val, filename === undefined ? undefined : String(filename)];
+    if (at < 0) this._entries.push(entry); else this._entries.splice(at, 0, entry);
   };
   FormData.prototype.get = function (k) { for (var i = 0; i < this._entries.length; i++) if (this._entries[i][0] === String(k)) return this._entries[i][1]; return null; };
   FormData.prototype.getAll = function (k) { return this._entries.filter(function (e) { return e[0] === String(k); }).map(function (e) { return e[1]; }); };
@@ -840,6 +841,46 @@
     });
     if (typeof G.fetch === 'function' && typeof G.Response === 'function') {
       var nativeFetch = G.fetch;
+      var enc = new TextEncoder();
+      function abortError(reason) {
+        if (reason) return reason;
+        var e;
+        try { e = new DOMException('The operation was aborted.', 'AbortError'); }
+        catch (_) { e = new Error('The operation was aborted.'); e.name = 'AbortError'; }
+        return e;
+      }
+      function withType(headers, type) {
+        var o = {};
+        if (headers && typeof headers.forEach === 'function' && !Array.isArray(headers)) {
+          headers.forEach(function (v, k) { o[k] = v; });
+        } else if (Array.isArray(headers)) {
+          headers.forEach(function (h) { o[h[0]] = h[1]; });
+        } else if (headers) {
+          for (var k in headers) o[k] = headers[k];
+        }
+        o['Content-Type'] = type;
+        return o;
+      }
+      function multipart(fd) {
+        var boundary = '----VeyraFormBoundary' + Math.random().toString(36).slice(2, 14);
+        var parts = [];
+        (fd._entries || []).forEach(function (e) {
+          var v = e[1], isBlob = typeof Blob === 'function' && v instanceof Blob;
+          var head = '--' + boundary + '\r\nContent-Disposition: form-data; name="' +
+            String(e[0]).replace(/"/g, '%22') + '"';
+          if (isBlob) head += '; filename="' + String(e[2] || v.name || 'blob').replace(/"/g, '%22') +
+            '"\r\nContent-Type: ' + (v.type || 'application/octet-stream');
+          parts.push(enc.encode(head + '\r\n\r\n'));
+          parts.push(isBlob ? (v._bytes || new Uint8Array(0)) : enc.encode(String(v)));
+          parts.push(enc.encode('\r\n'));
+        });
+        parts.push(enc.encode('--' + boundary + '--\r\n'));
+        var total = 0;
+        parts.forEach(function (p) { total += p.length; });
+        var out = new Uint8Array(total), at = 0;
+        parts.forEach(function (p) { out.set(p, at); at += p.length; });
+        return { bytes: out, type: 'multipart/form-data; boundary=' + boundary };
+      }
       G.fetch = function fetch(input, init) {
         var url = typeof input === 'string' ? input : input && (input.href || input.url);
         if (typeof url === 'string' && url.slice(0, 5) === 'blob:') {
@@ -849,7 +890,30 @@
             return new Response(text, { status: 200, headers: { 'Content-Type': b.type, 'Content-Length': String(b.size) } });
           });
         }
-        return nativeFetch.apply(this, arguments);
+        init = init || {};
+        var signal = init.signal;
+        if (typeof FormData === 'function' && init.body instanceof FormData) {
+          var body = multipart(init.body);
+          init = Object.assign({}, init, { body: body.bytes, headers: withType(init.headers, body.type) });
+        }
+        if (signal && signal.aborted) return Promise.reject(abortError(signal.reason));
+        var p = nativeFetch.call(this, input, init);
+        if (!signal) return p;
+        return p.then(function (r) {
+          if (signal.aborted) throw abortError(signal.reason);
+          ['text', 'json', 'arrayBuffer', 'blob', 'bytes'].forEach(function (m) {
+            var fn = r[m];
+            if (typeof fn !== 'function') return;
+            r[m] = function () {
+              if (signal.aborted) return Promise.reject(abortError(signal.reason));
+              return fn.apply(r, arguments);
+            };
+          });
+          return r;
+        }, function (e) {
+          if (signal.aborted) throw abortError(signal.reason);
+          throw e;
+        });
       };
     }
   })();
@@ -1590,7 +1654,7 @@
       (body._entries || []).forEach(function (e) {
         var v = e[1], isBlob = typeof Blob === 'function' && v instanceof Blob;
         out += '--' + boundary + '\r\nContent-Disposition: form-data; name="' + String(e[0]).replace(/"/g, '%22') + '"';
-        if (isBlob) out += '; filename="' + String(v.name || 'blob').replace(/"/g, '%22') + '"\r\nContent-Type: ' + (v.type || 'application/octet-stream');
+        if (isBlob) out += '; filename="' + String(e[2] || v.name || 'blob').replace(/"/g, '%22') + '"\r\nContent-Type: ' + (v.type || 'application/octet-stream');
         out += '\r\n\r\n' + (isBlob ? new TextDecoder().decode(v._bytes) : String(v)) + '\r\n';
       });
       out += '--' + boundary + '--\r\n';

@@ -14,6 +14,7 @@ pub mod download;
 pub mod testserver;
 
 pub use client::{
+    RedirectMode,
     decode_body, guess_mime, CacheMode, Client, Credentials, NetEntry, NetError, NetStats, Request,
     ResourceType, Response,
 };

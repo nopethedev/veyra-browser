@@ -301,7 +301,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             Some(v) => Some(it.request_body_bytes(v)?),
             None => None,
         };
-        let resp = it.host.fetch(&method, &url, &headers, body.as_deref()).map_err(JsError::type_error)?;
+        let resp = it.host.fetch(&method, &url, &headers, body.as_deref(), "follow").map_err(JsError::type_error)?;
         let mut header_text = String::new();
         for (k, v) in &resp.headers {
             header_text.push_str(k);
@@ -691,7 +691,13 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
                 }
                 Ok(Value::Bool(true))
             }));
-            define(&o, "throwIfAborted", it.native("throwIfAborted", 0, |_it, _, _| {
+            define(&o, "throwIfAborted", it.native("throwIfAborted", 0, |it, this, _| {
+                if it.get_member(this.clone(), "aborted").map(|v| v.truthy()).unwrap_or(false) {
+                    let reason = it.get_member(this, "reason").ok()
+                        .filter(|v| !v.is_undefined())
+                        .unwrap_or_else(|| it.make_error("AbortError", "The operation was aborted."));
+                    return Err(JsError::throw(reason));
+                }
                 Ok(Value::Undefined)
             }));
         }
@@ -707,7 +713,9 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             define(co, "abort", it.native("abort", 1, move |it, _, args| {
                 if let Some(so) = signal_for_abort.as_object() {
                     define(so, "aborted", Value::Bool(true));
-                    define(so, "reason", args.first().cloned().unwrap_or(Value::Undefined));
+                    let reason = args.first().cloned()
+                        .unwrap_or_else(|| it.make_error("AbortError", "The operation was aborted."));
+                    define(so, "reason", reason);
                     if let Ok(onabort) = it.get_member(signal_for_abort.clone(), "onabort") {
                         if onabort.is_callable() {
                             let _ = it.call_value(&onabort, signal_for_abort.clone(), vec![Value::Undefined]);
@@ -733,9 +741,12 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             let proto = it.object();
             if let Some(po) = proto.as_object() {
                 define(po, "throwIfAborted", it.native("throwIfAborted", 0, |it, this, _| {
-                    let aborted = it.get_member(this, "aborted").map(|v| v.truthy()).unwrap_or(false);
+                    let aborted = it.get_member(this.clone(), "aborted").map(|v| v.truthy()).unwrap_or(false);
                     if aborted {
-                        return Err(JsError::throw(Value::string("AbortError")));
+                        let reason = it.get_member(this, "reason").ok()
+                            .filter(|v| !v.is_undefined())
+                            .unwrap_or_else(|| it.make_error("AbortError", "The operation was aborted."));
+                        return Err(JsError::throw(reason));
                     }
                     Ok(Value::Undefined)
                 }));
@@ -746,7 +757,9 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             define(so, "abort", it.native("abort", 1, move |it, _, args| {
                 let (signal, _) = make_signal(it, true);
                 if let Some(o) = signal.as_object() {
-                    define(o, "reason", args.first().cloned().unwrap_or(Value::Undefined));
+                    let reason = args.first().cloned()
+                        .unwrap_or_else(|| it.make_error("AbortError", "The operation was aborted."));
+                    define(o, "reason", reason);
                 }
                 Ok(signal)
             }));
@@ -2931,7 +2944,7 @@ fn make_xhr(it: &mut Interp) -> Value {
             Some(v) => Some(it.request_body_bytes(v)?),
             None => None,
         };
-        match it.host.fetch(&method, &url, &headers, body.as_deref()) {
+        match it.host.fetch(&method, &url, &headers, body.as_deref(), "follow") {
             Ok(resp) => {
                 if std::env::var_os("VEYRA_DEBUG_FETCH").is_some() {
                     eprintln!(

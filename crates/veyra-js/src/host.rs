@@ -10,6 +10,8 @@ pub struct FetchResponse {
     /// The raw body, for `arrayBuffer()`/`bytes()`: binary downloads
     /// (images, fonts, protobuf, wasm) must not pass through UTF-8.
     pub bytes: std::rc::Rc<Vec<u8>>,
+    /// True when redirects were followed to reach `url`.
+    pub redirected: bool,
 }
 
 /// Services provided by the embedding browser.
@@ -23,6 +25,7 @@ pub trait Host {
         url: &str,
         headers: &[(String, String)],
         body: Option<&[u8]>,
+        redirect: &str,
     ) -> Result<FetchResponse, String>;
     fn now_ms(&mut self) -> f64;
     fn random(&mut self) -> f64;
@@ -45,6 +48,7 @@ impl Host for NullHost {
         _url: &str,
         _headers: &[(String, String)],
         _body: Option<&[u8]>,
+        _redirect: &str,
     ) -> Result<FetchResponse, String> {
         Err("fetch is unavailable without a browser host".into())
     }
