@@ -749,6 +749,11 @@ impl DomState {
     }
 
     pub fn note_mutation(&mut self, m: Mutation) {
+        // Slot assignment is a function of the light children (including
+        // their `slot` attributes), the slots present in the shadow tree, and
+        // their `name` attributes. Recompute it before anything reads the
+        // flattened tree; layout, style scoping and assignedNodes all do.
+        self.doc.distribute_slots();
         if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() {
             eprintln!(
                 "[dirty] {} <{}> attr={:?} +{} -{}",

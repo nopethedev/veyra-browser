@@ -31,6 +31,36 @@ pub(crate) fn event_path(state: &DomState, target: NodeId, composed: bool) -> Ve
     chain
 }
 
+/// The tree `node` belongs to: the shadow root at the top of its parent
+/// chain, or `None` for the document tree.
+fn tree_root(doc: &veyra_dom::Document, node: NodeId) -> Option<NodeId> {
+    let mut cur = Some(node);
+    let mut last = node;
+    while let Some(n) = cur {
+        last = n;
+        cur = doc.parent(n);
+    }
+    if doc.is_shadow_root(last) {
+        Some(last)
+    } else {
+        None
+    }
+}
+
+/// The target an event reports to a listener on `relative`: nodes inside a
+/// shadow tree are retargeted to its host when the listener lives outside it.
+fn retargeted_target(doc: &veyra_dom::Document, target: NodeId, relative: NodeId) -> NodeId {
+    let mut t = target;
+    loop {
+        let Some(root) = tree_root(doc, t) else { return t };
+        let Some(host) = doc.host_of(root) else { return t };
+        if relative == host || doc.in_shadow_tree(relative, root) {
+            return t;
+        }
+        t = host;
+    }
+}
+
 /// Reads `addEventListener`'s third argument: a `useCapture` boolean or an
 /// options object (`capture`, `once`, `signal`).
 fn listener_options(it: &mut Interp, opt: Option<&Value>) -> (bool, bool, Option<Value>) {
@@ -447,8 +477,14 @@ pub fn dispatch_event_object(
             continue;
         }
         let current = wrap(it, state, node);
+        let seen_target = if node == WINDOW {
+            target
+        } else {
+            retargeted_target(&state.borrow().doc, target, node)
+        };
         if let Some(e) = event.as_object() {
             define(e, "currentTarget", current.clone());
+            define(e, "target", wrap(it, state, seen_target));
             define(e, "eventPhase", Value::Number(phase as f64));
         }
         // The event handler (`onclick`) sits in the listener list where it

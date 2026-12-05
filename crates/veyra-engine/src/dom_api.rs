@@ -925,6 +925,10 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             root.map(|r| wrap(it, st, r)).unwrap_or(Value::Null)
         })
     });
+    getter(it, obj, "assignedSlot", state, node, |it, st, n| {
+        let slot = st.borrow().doc.assigned_slot.get(&n).copied();
+        Ok(slot.map(|s| wrap(it, st, s)).unwrap_or(Value::Null))
+    });
     getter(it, obj, "mode", state, node, |_, st, n| {
         let mode = st.borrow().shadow_modes.get(&n).cloned().unwrap_or_else(|| "open".into());
         Ok(Value::string(mode))
@@ -936,6 +940,34 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             .ok()
             .and_then(|v| v.as_str().map(|s| s.to_string()))
             .unwrap_or_else(|| "open".into());
+        if mode != "open" && mode != "closed" {
+            return Err(JsError::type_error(
+                "Failed to execute 'attachShadow': mode must be 'open' or 'closed'.",
+            ));
+        }
+        // The spec only allows a fixed set of HTML elements and custom
+        // elements (a hyphen in the local name) to host a shadow tree.
+        let tag = st.borrow().doc.tag_name(n).to_string();
+        let allowed = matches!(
+            tag.as_str(),
+            "article" | "aside" | "blockquote" | "body" | "div" | "footer" | "h1"
+                | "h2" | "h3" | "h4" | "h5" | "h6" | "header" | "main" | "nav"
+                | "p" | "section" | "span"
+        ) || tag.contains('-');
+        if !allowed {
+            let err = it.object();
+            if let Some(o) = err.as_object().cloned() {
+                define(&o, "name", Value::string("NotSupportedError"));
+                define(
+                    &o,
+                    "message",
+                    Value::string(format!(
+                        "Failed to execute 'attachShadow' on 'Element': This element does not support shadow trees ({tag})."
+                    )),
+                );
+            }
+            return Err(JsError::throw(err));
+        }
         if st.borrow().doc.shadow_roots.contains_key(&n) {
             let err = it.object();
             if let Some(o) = err.as_object().cloned() {
