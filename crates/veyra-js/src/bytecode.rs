@@ -35,6 +35,10 @@ pub(crate) struct Chunk {
     consts: Vec<Value>,
     fns: Vec<Rc<FnNode>>,
     names: Vec<String>,
+    /// Function locals that live in the VM's own slot vector instead of the
+    /// environment. Empty for scripts and for bodies that need the environment
+    /// (closures, `arguments`, `eval`).
+    slot_names: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -44,6 +48,10 @@ enum Op {
     LoadThis,
     Load(u32),
     Store(u32),
+    LoadSlot(u32),
+    StoreSlot(u32),
+    DeclareSlot(u32),
+    UpdateSlot(u32, bool, bool),
     TypeOfName(u32),
     DeclareVar(u32),
     DeclareLexical(u32, bool),
@@ -94,6 +102,7 @@ pub(crate) fn compile_function(node: &Rc<FnNode>) -> Option<Rc<Chunk>> {
         return None;
     }
     let mut c = Compiler::new();
+    c.plan_slots(node);
     match &node.body {
         FnBody::Block(stmts) => {
             for stmt in stmts {
@@ -120,6 +129,9 @@ struct Compiler {
     name_ids: HashMap<String, u32>,
     /// (break jumps, continue jumps) for each enclosing loop.
     loops: Vec<(Vec<usize>, Vec<usize>)>,
+    /// Names resolved to VM slots, and their names in slot order.
+    slot_ids: HashMap<String, u32>,
+    slot_names: Vec<String>,
 }
 
 impl Compiler {
@@ -131,7 +143,47 @@ impl Compiler {
             names: Vec::new(),
             name_ids: HashMap::new(),
             loops: Vec::new(),
+            slot_ids: HashMap::new(),
+            slot_names: Vec::new(),
         }
+    }
+
+    fn slot(&self, name: &str) -> Option<u32> {
+        self.slot_ids.get(name).copied()
+    }
+
+    /// Parameters and function-scoped `var` declarations can live in slots.
+    /// Anything that could observe the environment (`arguments`, a nested
+    /// closure, direct `eval`) rejects the plan, because a slot is not the
+    /// binding those features read.
+    fn plan_slots(&mut self, node: &FnNode) {
+        for param in &node.params {
+            let Pattern::Ident(name) = param else {
+                return;
+            };
+            self.add_slot(name);
+        }
+        let FnBody::Block(stmts) = &node.body else {
+            return;
+        };
+        for stmt in stmts {
+            if let Stmt::Var { kind: VarKind::Var, decls } = unwrap_located(stmt) {
+                for (pattern, _) in decls {
+                    if let Pattern::Ident(name) = pattern {
+                        self.add_slot(name);
+                    }
+                }
+            }
+        }
+    }
+
+    fn add_slot(&mut self, name: &str) {
+        if self.slot_ids.contains_key(name) {
+            return;
+        }
+        let id = self.slot_names.len() as u32;
+        self.slot_names.push(name.to_string());
+        self.slot_ids.insert(name.to_string(), id);
     }
 
     fn finish(self) -> Chunk {
@@ -140,6 +192,7 @@ impl Compiler {
             consts: self.consts,
             fns: self.fns,
             names: self.names,
+            slot_names: self.slot_names,
         }
     }
 
@@ -243,7 +296,10 @@ impl Compiler {
                         Some(expr) => {
                             self.expr(expr)?;
                             match kind {
-                                VarKind::Var => self.ops.push(Op::DeclareVar(id)),
+                                VarKind::Var => match self.slot(name) {
+                                    Some(slot) => self.ops.push(Op::DeclareSlot(slot)),
+                                    None => self.ops.push(Op::DeclareVar(id)),
+                                },
                                 VarKind::Let => self.ops.push(Op::DeclareLexical(id, true)),
                                 VarKind::Const => self.ops.push(Op::DeclareLexical(id, false)),
                             }
@@ -413,8 +469,17 @@ impl Compiler {
             Expr::Undefined => self.ops.push(Op::Undefined),
             Expr::This => self.ops.push(Op::LoadThis),
             Expr::Ident(name) => {
-                let id = self.name(name);
-                self.ops.push(Op::Load(id));
+                if name == "arguments" && !self.slot_names.is_empty() {
+                    // `arguments` aliases parameters in sloppy mode; a slot
+                    // would not see that alias.
+                    return self.unsupported();
+                }
+                if let Some(slot) = self.slot(name) {
+                    self.ops.push(Op::LoadSlot(slot));
+                } else {
+                    let id = self.name(name);
+                    self.ops.push(Op::Load(id));
+                }
             }
             Expr::Array(items) => {
                 if items.len() > u16::MAX as usize {
@@ -450,6 +515,11 @@ impl Compiler {
                 }
             }
             Expr::Function(node) => {
+                // A closure captures the environment, and slotted locals are
+                // not put there; keep the whole body on the tree-walker.
+                if !self.slot_names.is_empty() {
+                    return self.unsupported();
+                }
                 let id = self.closure(node.clone());
                 self.ops.push(Op::Closure(id));
             }
@@ -472,8 +542,13 @@ impl Compiler {
             Expr::Unary(op, inner) => match op {
                 UnOp::Typeof => {
                     if let Expr::Ident(name) = inner.as_ref() {
-                        let id = self.name(name);
-                        self.ops.push(Op::TypeOfName(id));
+                        if let Some(slot) = self.slot(name) {
+                            self.ops.push(Op::LoadSlot(slot));
+                            self.ops.push(Op::Unary(UnOp::Typeof));
+                        } else {
+                            let id = self.name(name);
+                            self.ops.push(Op::TypeOfName(id));
+                        }
                     } else {
                         self.expr(inner)?;
                         self.ops.push(Op::Unary(UnOp::Typeof));
@@ -519,23 +594,41 @@ impl Compiler {
             }
             Expr::Assign(op, target, value) => match target.as_ref() {
                 Expr::Ident(name) => {
-                    let id = self.name(name);
+                    let slot = self.slot(name);
                     if *op == crate::ast::AssignOp::Assign {
                         self.expr(value)?;
                     } else {
                         let Some(bin) = assign_to_bin(*op) else {
                             return self.unsupported();
                         };
-                        if let Expr::Ident(source) = value.as_ref() {
-                            let source = self.name(source);
-                            self.ops.push(Op::LoadBinaryStore(id, source, bin));
-                            return Ok(());
+                        if slot.is_none() {
+                            if let Expr::Ident(source) = value.as_ref() {
+                                if self.slot(source).is_some() {
+                                    return self.unsupported();
+                                }
+                                let target_id = self.name(name);
+                                let source = self.name(source);
+                                self.ops.push(Op::LoadBinaryStore(target_id, source, bin));
+                                return Ok(());
+                            }
                         }
-                        self.ops.push(Op::Load(id));
+                        match slot {
+                            Some(id) => self.ops.push(Op::LoadSlot(id)),
+                            None => {
+                                let id = self.name(name);
+                                self.ops.push(Op::Load(id));
+                            }
+                        }
                         self.expr(value)?;
                         self.ops.push(Op::Binary(bin));
                     }
-                    self.ops.push(Op::Store(id));
+                    match slot {
+                        Some(id) => self.ops.push(Op::StoreSlot(id)),
+                        None => {
+                            let id = self.name(name);
+                            self.ops.push(Op::Store(id));
+                        }
+                    }
                 }
                 Expr::Member { object, property, computed: false, optional: false, .. } => {
                     let key = static_key(property).ok_or(())?;
@@ -557,10 +650,13 @@ impl Compiler {
                 _ => return self.unsupported(),
             },
             Expr::Update { inc, prefix, target } => match target.as_ref() {
-                Expr::Ident(name) => {
-                    let id = self.name(name);
-                    self.ops.push(Op::Update(id, *inc, *prefix));
-                }
+                Expr::Ident(name) => match self.slot(name) {
+                    Some(id) => self.ops.push(Op::UpdateSlot(id, *inc, *prefix)),
+                    None => {
+                        let id = self.name(name);
+                        self.ops.push(Op::Update(id, *inc, *prefix));
+                    }
+                },
                 _ => return self.unsupported(),
             },
             Expr::Member { object, property, computed: false, optional: false, .. } => {
@@ -592,6 +688,15 @@ impl Compiler {
                         self.ops.push(Op::CallMethod(id, args.len() as u16));
                     }
                     _ => {
+                        // Direct `eval` can read locals; slotted bodies keep
+                        // the tree-walker instead.
+                        if !self.slot_names.is_empty() {
+                            if let Expr::Ident(name) = callee.as_ref() {
+                                if name == "eval" || name == "Function" {
+                                    return self.unsupported();
+                                }
+                            }
+                        }
                         self.expr(callee)?;
                         for arg in args {
                             self.expr(arg)?;
@@ -666,6 +771,13 @@ pub(crate) fn run(
 ) -> Result<Option<Value>, JsError> {
     it.bytecode_runs += 1;
     let mut stack: Vec<Value> = Vec::with_capacity(16);
+    // Seed slots from the environment once: parameters and hoisted `var`s are
+    // already bound there before the body starts.
+    let mut locals: Vec<Value> = chunk
+        .slot_names
+        .iter()
+        .map(|name| lookup(env, name).unwrap_or(Value::Undefined))
+        .collect();
     let mut pc = 0usize;
     while pc < chunk.ops.len() {
         // Step accounting happens at back-edges and calls, not on every
@@ -823,6 +935,43 @@ pub(crate) fn run(
                 if !it.apply_binary(*op, left, right)?.truthy() {
                     pc = *target;
                 }
+            }
+            Op::LoadSlot(id) => stack.push(
+                locals
+                    .get(*id as usize)
+                    .cloned()
+                    .unwrap_or(Value::Undefined),
+            ),
+            Op::StoreSlot(id) => {
+                let value = stack.pop().unwrap_or(Value::Undefined);
+                if let Some(slot) = locals.get_mut(*id as usize) {
+                    *slot = value.clone();
+                }
+                stack.push(value);
+            }
+            Op::DeclareSlot(id) => {
+                let value = stack.pop().unwrap_or(Value::Undefined);
+                if let Some(slot) = locals.get_mut(*id as usize) {
+                    *slot = value;
+                }
+            }
+            Op::UpdateSlot(id, inc, prefix) => {
+                let old = locals
+                    .get(*id as usize)
+                    .cloned()
+                    .unwrap_or(Value::Undefined);
+                let new = if let Value::BigInt(n) = &old {
+                    let value = if *inc { n.checked_add(1) } else { n.checked_sub(1) }
+                        .ok_or_else(|| JsError::range_error("BigInt overflow"))?;
+                    Value::BigInt(value)
+                } else {
+                    let number = it.to_number_value(&old)?;
+                    Value::Number(if *inc { number + 1.0 } else { number - 1.0 })
+                };
+                if let Some(slot) = locals.get_mut(*id as usize) {
+                    *slot = new.clone();
+                }
+                stack.push(if *prefix { new } else { old });
             }
             Op::Update(id, inc, prefix) => {
                 let name = &chunk.names[*id as usize];
