@@ -98,7 +98,7 @@ fn mutation_observers_filter_and_run_as_microtasks() {
     // Chromium's result on the same page.
     let mut page = page_with(MUTATION_PAGE);
     assert_eq!(
-        eval(&mut page, "result"),
+        eval(&mut page, "log.join(',')"),
         "taken:1,TypeError,twiddle:characterData,attrs:attributes/class/a,all:characterData/x+childList+childList,promise"
     );
 }
