@@ -2831,7 +2831,7 @@
       if (idbCmpKeys(rec.records[i].key, key) === 0) { at = i; break; }
     }
     if (method === 'add' && at >= 0) {
-      idbFail('AbortError', 'A record with this key already exists.');
+      idbFail('ConstraintError', 'A record with this key already exists.');
     }
     var copy = structuredClone(value);
     if (at >= 0) rec.records[at].value = copy;

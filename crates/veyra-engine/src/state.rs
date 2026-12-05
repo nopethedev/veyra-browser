@@ -10,7 +10,9 @@ use veyra_css::StyleEngine;
 use veyra_dom::{Document, NodeId};
 use veyra_js::value::PromiseData;
 use veyra_js::Value;
-use veyra_paint::ImageCache;
+use veyra_paint::{Image, ImageCache};
+use veyra_paint::fonts::FontSystem;
+use std::sync::Arc;
 
 /// The event target that stands for `window` in listener lists and event
 /// paths: the last stop after the document, and the target of `load`,
@@ -61,6 +63,13 @@ pub struct DomState {
     pub doc: Document,
     pub styles: StyleEngine,
     pub images: ImageCache,
+    /// Canvas 2D text uses the same FontSystem as layout painting.
+    pub canvas_fonts: Option<Rc<FontSystem>>,
+    /// Backing pixels of script-drawn `<canvas>` elements, keyed by node.
+    pub canvas_images: HashMap<NodeId, Arc<Image>>,
+    /// The context object per canvas, so repeated `getContext('2d')` calls
+    /// return the same state.
+    pub canvas_contexts: HashMap<NodeId, Value>,
     pub base: Url,
     /// Author stylesheets fetched from `<link rel=stylesheet>`.
     pub net_css: Vec<String>,
@@ -223,6 +232,9 @@ impl DomState {
             doc,
             styles,
             images: ImageCache::new(),
+            canvas_fonts: None,
+            canvas_images: HashMap::new(),
+            canvas_contexts: HashMap::new(),
             base,
             net_css: Vec::new(),
             extra_css: Vec::new(),

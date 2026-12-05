@@ -63,8 +63,8 @@
     },
     {
       "name": "Canvas / WebGL / media",
-      "percent": 5,
-      "note": "raster-only Canvas2D stub: methods exist but nothing paints, and the testsite Canvas 2D check fails; no WebGL/WebGPU content API; page compositing runs on wgpu"
+      "percent": 28,
+      "note": "software-backed Canvas 2D paints per-canvas backing stores: paths, fills/strokes with caps/joins/miterLimit, transforms, linear/radial gradients, text, drawImage, image data and page compositing (11 pixel tests); missing clip, patterns, shadows, filters, compositing modes, toDataURL, and all WebGL/WebGPU and media playback"
     },
     {
       "name": "Performance",
@@ -73,8 +73,8 @@
     },
     {
       "name": "Site compatibility",
-      "percent": 62,
-      "note": "content sites no longer freeze on load or lag while scrolling; testsite now passes 149/150 checks (fetch, shadow slot distribution and retargeting, IndexedDB upgrades/stores/key ranges/transactions); Canvas 2D is the only failing check"
+      "percent": 65,
+      "note": "testsite passes 150/150 checks; screenshot diff vs Chromium is 5.80% at 1024x768 and 5.48% at 1440x900 (headless software path), so fonts/layout account for nearly all of the remaining difference; fetch, shadow DOM, IndexedDB (heap-only) and Canvas 2D now run"
     }
   ],
   "footnotes": [

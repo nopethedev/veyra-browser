@@ -280,8 +280,18 @@ The fixtures live in `tests/fixtures/`:
   same rasteriser draws SVG images such as favicons). SVG text is measured but not
   painted; filters, masks and SMIL animation are skipped.
 - **CSS animation/transition**: parsed and exposed to the JS API, not animated.
-- **`<canvas>` 2D**: no painting back-end.
-- **Iframes, workers, service workers, IndexedDB, WebSocket**: not implemented.
+- **`<canvas>` 2D**: software rasterisation into a per-canvas backing store with page
+  compositing: paths, fills and strokes (caps, joins, miterLimit), transforms,
+  linear/radial gradients, text, `drawImage`, `getImageData`/`putImageData` and
+  `createImageData`. Still missing: `clip`, patterns, shadows, filters, compositing
+  modes, `setLineDash`, `arcTo`, `ellipse`, `toDataURL`, and WebGL/WebGPU.
+- **IndexedDB**: implemented in page heap memory only, so a reload loses everything.
+  Supported: async `open`/upgrade, object stores, keyPath/autoIncrement, add/put/get/
+  getAll/delete/clear/count, `IDBKeyRange`, basic indexes, readonly/readwrite/
+  versionchange transactions. Not implemented: cursors, compound key paths, binary
+  keys, multiEntry/unique enforcement, getKey/getAllKeys, onblocked/versionchange/
+  close, and quota. A duplicate `add` reports `ConstraintError`.
+- **Iframes, workers, service workers, WebSocket**: not implemented.
 - **Fonts**: bundled DejaVu faces plus system CJK fallbacks; webfont files are parsed
   but not downloaded as font resources.
 - **Forms**: inputs, textareas, selects and buttons lay out and accept text; they do

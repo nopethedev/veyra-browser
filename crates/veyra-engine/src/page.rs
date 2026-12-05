@@ -674,6 +674,7 @@ impl Page {
         let state = Rc::new(RefCell::new(DomState::new(doc, opts.viewport)));
         state.borrow_mut().client = Some(client.clone());
         let fonts = Rc::new(FontSystem::new());
+        state.borrow_mut().canvas_fonts = Some(fonts.clone());
         {
             // `ch`/`ex` in a declaration are advances in the element's own font
             // stack, so the cascade asks the font system for them.
@@ -1464,6 +1465,7 @@ impl Page {
                 scale: 1.0,
                 background: veyra_common::Color::WHITE,
                 caret: caret_now,
+                canvases: Some(&state.canvas_images),
             };
             Arc::new(veyra_paint::record_page(&config))
         };
@@ -1502,6 +1504,7 @@ impl Page {
                 scale: 1.0,
                 background: veyra_common::Color::WHITE,
                 caret: caret_now,
+                canvases: Some(&state.canvas_images),
             };
             (
                 paint_page(&config),
@@ -1569,6 +1572,7 @@ impl Page {
                 scale: 1.0,
                 background: veyra_common::Color::WHITE,
                 caret: caret_now,
+                canvases: Some(&state.canvas_images),
             };
             for region in regions {
                 if region.is_empty() {

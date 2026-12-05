@@ -3,6 +3,7 @@
 
 pub mod bindings;
 pub mod browser;
+pub mod canvas_api;
 pub mod dom_api;
 pub mod event_api;
 pub mod page;

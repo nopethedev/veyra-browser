@@ -1935,7 +1935,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         });
     }
     if tag == "canvas" {
-        method(it, obj, "getContext", 1, state, node, |it, _, _, _| Ok(make_canvas_context(it)));
+        method(it, obj, "getContext", 1, state, node, |it, st, node, _| Ok(crate::canvas_api::make_canvas_context(it, st, node)));
         method(it, obj, "toDataURL", 0, state, node, |_, _, _, _| {
             Ok(Value::string("data:image/png;base64,"))
         });
@@ -1947,80 +1947,6 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             Ok(Value::Undefined)
         });
     }
-}
-
-/// A 2D canvas context with the drawing surface stubbed out. Applications can
-/// query it, measure text and run their drawing calls without crashing; the
-/// commands do not rasterize. Honest limitation: canvas pixels stay blank.
-fn make_canvas_context(it: &mut Interp) -> Value {
-    let obj = it.object();
-    if let Some(o) = obj.as_object() {
-        for (name, value) in [
-            ("fillStyle", "#000000"),
-            ("strokeStyle", "#000000"),
-            ("lineWidth", "1"),
-            ("font", "10px sans-serif"),
-            ("textAlign", "start"),
-            ("textBaseline", "alphabetic"),
-            ("globalAlpha", "1"),
-            ("globalCompositeOperation", "source-over"),
-        ] {
-            define(o, name, Value::string(value));
-        }
-        for name in [
-            "save", "restore", "scale", "rotate", "translate", "transform", "setTransform",
-            "resetTransform", "clearRect", "fillRect", "strokeRect", "beginPath", "closePath",
-            "moveTo", "lineTo", "bezierCurveTo", "quadraticCurveTo", "arc", "arcTo", "rect",
-            "ellipse", "fill", "stroke", "clip", "fillText", "strokeText", "drawImage",
-            "putImageData", "setLineDash", "createPattern", "drawFocusIfNeeded",
-        ] {
-            define(o, name, it.native(name, 0, |_, _, _| Ok(Value::Undefined)));
-        }
-        define(o, "measureText", it.native("measureText", 1, |it, _, args| {
-            let text = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
-            let width = text.chars().count() as f64 * 7.0;
-            let m = it.object();
-            if let Some(mo) = m.as_object() {
-                define(mo, "width", Value::Number(width));
-                define(mo, "actualBoundingBoxAscent", Value::Number(9.0));
-                define(mo, "actualBoundingBoxDescent", Value::Number(3.0));
-            }
-            Ok(m)
-        }));
-        define(o, "getImageData", it.native("getImageData", 4, |it, _, args| {
-            let w = arg(&args, 2).to_number().max(0.0) as usize;
-            let h = arg(&args, 3).to_number().max(0.0) as usize;
-            let data = it.array_from(vec![Value::Number(0.0); w.saturating_mul(h).saturating_mul(4).min(4_000_000)]);
-            let out = it.object();
-            if let Some(oo) = out.as_object() {
-                define(oo, "data", data);
-                define(oo, "width", Value::Number(w as f64));
-                define(oo, "height", Value::Number(h as f64));
-            }
-            Ok(out)
-        }));
-        define(o, "createImageData", it.native("createImageData", 2, |it, _, args| {
-            let w = arg(&args, 0).to_number().max(0.0) as usize;
-            let h = arg(&args, 1).to_number().max(0.0) as usize;
-            let data = it.array_from(vec![Value::Number(0.0); w.saturating_mul(h).saturating_mul(4).min(4_000_000)]);
-            let out = it.object();
-            if let Some(oo) = out.as_object() {
-                define(oo, "data", data);
-                define(oo, "width", Value::Number(w as f64));
-                define(oo, "height", Value::Number(h as f64));
-            }
-            Ok(out)
-        }));
-        define(o, "createLinearGradient", it.native("createLinearGradient", 4, |it, _, _| {
-            let g = it.object();
-            if let Some(go) = g.as_object() {
-                define(go, "addColorStop", it.native("addColorStop", 2, |_, _, _| Ok(Value::Undefined)));
-            }
-            Ok(g)
-        }));
-        define(o, "createRadialGradient", it.native("createRadialGradient", 6, |it, _, _| Ok(it.object())));
-    }
-    obj
 }
 
 pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomState>>, root: NodeId) {

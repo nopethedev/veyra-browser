@@ -28,6 +28,8 @@ pub struct PaintConfig<'a> {
     /// The focused text field's caret and selection anchor (character
     /// indices), drawn inside that field.
     pub caret: Option<(NodeId, usize, usize)>,
+    /// Backing pixels for script-drawn `<canvas>` elements, keyed by DOM node.
+    pub canvases: Option<&'a HashMap<NodeId, Arc<Image>>>,
 }
 
 impl<'a> PaintConfig<'a> {
@@ -46,6 +48,7 @@ impl<'a> PaintConfig<'a> {
             scale: 1.0,
             background: Color::rgb(255, 255, 255),
             caret: None,
+            canvases: None,
         }
     }
 }
@@ -159,6 +162,7 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
         fixed_mode: mode,
         caret: cfg.caret,
         root: cfg.tree.root.as_ref().map(|r| r as *const LayoutBox).unwrap_or(std::ptr::null()),
+        canvases: cfg.canvases,
     };
     if let Some(root) = &cfg.tree.root {
         painter.paint_box(root, false);
@@ -184,6 +188,7 @@ struct Painter<'a> {
     caret: Option<(NodeId, usize, usize)>,
     /// The root box, which is always a stacking context.
     root: *const LayoutBox,
+    canvases: Option<&'a HashMap<NodeId, Arc<Image>>>,
 }
 
 /// A box painted in its stacking context's positioned layers rather than
@@ -310,6 +315,16 @@ impl<'a> Painter<'a> {
                 let scaled = dst.w < img.width as f32 || dst.h < img.height as f32;
                 self.canvas
                     .draw_image_shared(&img, dst, clip, radius, b.style.opacity, scaled);
+            }
+        }
+
+        if let Some(node) = b.node {
+            if let Some(img) = self.canvases.and_then(|c| c.get(&node)) {
+                let dst = self.map(b.content);
+                let clip = self.clip_rect();
+                if dst.w >= 1.0 && dst.h >= 1.0 {
+                    self.canvas.draw_image_shared(img, dst, clip, b.style.border_radius * self.scale, b.style.opacity, true);
+                }
             }
         }
 
@@ -1435,6 +1450,7 @@ mod tests {
             scale: 1.0,
             background: Color::rgb(255, 255, 255),
             caret: None,
+            canvases: None,
         };
         paint_page(&cfg)
     }
@@ -1525,6 +1541,7 @@ mod tests {
             scale: 1.0,
             background: Color::rgb(255, 255, 255),
             caret: None,
+            canvases: None,
         };
         let c = paint_page(&cfg);
         let mut red = 0;

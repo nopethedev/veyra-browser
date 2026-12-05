@@ -221,7 +221,7 @@ fn duplicate_add_aborts_the_transaction_and_reports_its_error() {
         "JSON.stringify([window.__fail.requestError, window.__fail.log])",
     );
     assert_eq!(
-        out, r#"["AbortError",["first:success","second:error","tx:error","tx:abort"]]"#,
+        out, r#"["ConstraintError",["first:success","second:error","tx:error","tx:abort"]]"#,
         "failing add aborts instead of completing"
     );
 }
