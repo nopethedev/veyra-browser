@@ -2,6 +2,8 @@
 //! and doctypes, with raw-text handling for script/style and HTML character
 //! references.
 
+use crate::entities::ENTITIES;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Token {
     StartTag {
@@ -309,7 +311,7 @@ impl<'a> Tokenizer<'a> {
                             }
                             self.bump();
                         }
-                        value = decode_entities(&self.src[start..self.pos]);
+                        value = decode_attribute(&self.src[start..self.pos]);
                         if self.peek() == Some(q) {
                             self.pos += 1;
                         } else {
@@ -324,7 +326,7 @@ impl<'a> Tokenizer<'a> {
                             }
                             self.bump();
                         }
-                        value = decode_entities(&self.src[start..self.pos]);
+                        value = decode_attribute(&self.src[start..self.pos]);
                     }
                 }
             }
@@ -378,6 +380,20 @@ impl<'a> Tokenizer<'a> {
 
 /// Decodes HTML character references in text and attribute values.
 pub fn decode_entities(input: &str) -> String {
+    decode_references(input, false)
+}
+
+/// Decodes character references in an attribute value. A named reference
+/// without its `;` followed by `=` or an alphanumeric stays literal there
+/// (`?a=1&or=2` in a URL is not `?a=1∨=2`).
+pub fn decode_attribute(input: &str) -> String {
+    decode_references(input, true)
+}
+
+/// The HTML "character reference state": numeric references with the
+/// Windows-1252 fix-ups for C1 controls, and the longest named reference
+/// from the full WHATWG table, `;`-less legacy names included.
+fn decode_references(input: &str, attribute: bool) -> String {
     if !input.contains('&') {
         return input.to_string();
     }
@@ -393,215 +409,83 @@ pub fn decode_entities(input: &str) -> String {
             out.push_str(&input[start..i]);
             continue;
         }
-        // Numeric reference.
-        if let Some(rest) = input[i..].strip_prefix("&#") {
-            let (radix, skip) = if rest.starts_with(['x', 'X']) { (16, 1) } else { (10, 0) };
-            let digits: String = rest[skip..]
-                .chars()
-                .take_while(|c| c.is_ascii_hexdigit())
-                .collect();
-            if !digits.is_empty() {
-                if let Ok(mut code) = u32::from_str_radix(&digits, radix) {
-                    if (0xD800..0xE000).contains(&code) || code == 0 {
-                        code = 0xFFFD;
-                    }
-                    if let Some(ch) = char::from_u32(code) {
-                        out.push(ch);
-                        i += 2 + skip + digits.len();
-                        if bytes.get(i) == Some(&b';') {
-                            i += 1;
-                        }
-                        continue;
-                    }
-                }
+        if bytes.get(i + 1) == Some(&b'#') {
+            let hex = matches!(bytes.get(i + 2), Some(b'x' | b'X'));
+            let digits_start = i + if hex { 3 } else { 2 };
+            let mut j = digits_start;
+            while j < bytes.len()
+                && (if hex { bytes[j].is_ascii_hexdigit() } else { bytes[j].is_ascii_digit() })
+            {
+                j += 1;
             }
-        }
-        // Named reference (longest match first).
-        let semicolon = input[i + 1..].find(';').map(|p| i + 1 + p);
-        let mut matched = false;
-        if let Some(sc) = semicolon {
-            if sc > i + 1 && sc - (i + 1) <= 32 {
-                if let Some(ch) = named_entity(&input[i + 1..sc]) {
-                    out.push(ch);
-                    i = sc + 1;
-                    matched = true;
-                }
+            if j == digits_start {
+                // `&#` with no digits is not a reference.
+                out.push('&');
+                i += 1;
+                continue;
             }
-        }
-        if !matched {
-            // Legacy entities without a trailing semicolon.
-            let tail: String = input[i + 1..].chars().take(6).collect();
-            let char_count = tail.chars().count();
-            for len in (2..=char_count).rev() {
-                if let Some(ch) = named_entity(&tail.chars().take(len).collect::<String>()) {
-                    out.push(ch);
-                    i += 1 + len;
-                    matched = true;
-                    break;
-                }
+            let digits = &input[digits_start..j];
+            let code = u32::from_str_radix(digits, if hex { 16 } else { 10 }).unwrap_or(u32::MAX);
+            out.push(numeric_reference(code));
+            i = j;
+            if bytes.get(i) == Some(&b';') {
+                i += 1;
             }
+            continue;
         }
-        if !matched {
-            out.push('&');
-            i += 1;
+        // Named reference: the longest table entry that prefixes the input.
+        let mut j = i + 1;
+        while j < bytes.len() && j - (i + 1) < 32 && bytes[j].is_ascii_alphanumeric() {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b';' {
+            j += 1;
+        }
+        let mut matched = None;
+        let mut len = j - (i + 1);
+        while len > 0 {
+            let name = &input[i + 1..i + 1 + len];
+            if let Ok(idx) = ENTITIES.binary_search_by(|(k, _)| (*k).cmp(name)) {
+                matched = Some((len, ENTITIES[idx].1));
+                break;
+            }
+            len -= 1;
+        }
+        match matched {
+            Some((len, value)) => {
+                let next = bytes.get(i + 1 + len).copied();
+                let terminated = bytes[i + len] == b';';
+                if attribute && !terminated && matches!(next, Some(b'=') | Some(b'0'..=b'9') | Some(b'a'..=b'z') | Some(b'A'..=b'Z')) {
+                    out.push_str(&input[i..i + 1 + len]);
+                } else {
+                    out.push_str(value);
+                }
+                i += 1 + len;
+            }
+            None => {
+                out.push('&');
+                i += 1;
+            }
         }
     }
     out
 }
 
-fn named_entity(name: &str) -> Option<char> {
-    Some(match name {
-        "amp" => '&',
-        "lt" => '<',
-        "gt" => '>',
-        "quot" => '"',
-        "apos" => '\'',
-        "nbsp" => '\u{a0}',
-        "ensp" => '\u{2002}',
-        "emsp" => '\u{2003}',
-        "thinsp" => '\u{2009}',
-        "shy" => '\u{ad}',
-        "zwnj" => '\u{200c}',
-        "zwj" => '\u{200d}',
-        "copy" => '©',
-        "reg" => '®',
-        "trade" => '™',
-        "deg" => '°',
-        "plusmn" => '±',
-        "micro" => 'µ',
-        "para" => '¶',
-        "sect" => '§',
-        "middot" => '·',
-        "bull" => '•',
-        "hellip" => '…',
-        "mdash" => '—',
-        "ndash" => '–',
-        "lsquo" => '‘',
-        "rsquo" => '’',
-        "ldquo" => '“',
-        "rdquo" => '”',
-        "laquo" => '«',
-        "raquo" => '»',
-        "times" => '×',
-        "divide" => '÷',
-        "larr" => '←',
-        "rarr" => '→',
-        "uarr" => '↑',
-        "darr" => '↓',
-        "harr" => '↔',
-        "hearts" => '♥',
-        "euro" => '€',
-        "pound" => '£',
-        "yen" => '¥',
-        "cent" => '¢',
-        "curren" => '¤',
-        "brvbar" => '¦',
-        "uml" => '¨',
-        "ordf" => 'ª',
-        "ordm" => 'º',
-        "not" => '¬',
-        "macr" => '¯',
-        "acute" => '´',
-        "cedil" => '¸',
-        "sup1" => '¹',
-        "sup2" => '²',
-        "sup3" => '³',
-        "frac14" => '¼',
-        "frac12" => '½',
-        "frac34" => '¾',
-        "iquest" => '¿',
-        "agrave" => 'à',
-        "aacute" => 'á',
-        "acirc" => 'â',
-        "atilde" => 'ã',
-        "auml" => 'ä',
-        "aring" => 'å',
-        "aelig" => 'æ',
-        "ccedil" => 'ç',
-        "egrave" => 'è',
-        "eacute" => 'é',
-        "ecirc" => 'ê',
-        "euml" => 'ë',
-        "igrave" => 'ì',
-        "iacute" => 'í',
-        "icirc" => 'î',
-        "iuml" => 'ï',
-        "ntilde" => 'ñ',
-        "ograve" => 'ò',
-        "oacute" => 'ó',
-        "ocirc" => 'ô',
-        "otilde" => 'õ',
-        "ouml" => 'ö',
-        "oslash" => 'ø',
-        "ugrave" => 'ù',
-        "uacute" => 'ú',
-        "ucirc" => 'û',
-        "uuml" => 'ü',
-        "yacute" => 'ý',
-        "yuml" => 'ÿ',
-        "szlig" => 'ß',
-        "Alpha" => 'Α',
-        "Beta" => 'Β',
-        "Gamma" => 'Γ',
-        "Delta" => 'Δ',
-        "Omega" => 'Ω',
-        "alpha" => 'α',
-        "beta" => 'β',
-        "gamma" => 'γ',
-        "delta" => 'δ',
-        "pi" => 'π',
-        "sigma" => 'σ',
-        "omega" => 'ω',
-        "check" => '✓',
-        // Common named entities used by web pages.
-        "star" => '☆',
-        "starf" => '★',
-        "spades" => '♠',
-        "clubs" => '♣',
-        "diams" => '♦',
-        "loz" => '◊',
-        "frasl" => '⁄',
-        "sbquo" => '‚',
-        "bdquo" => '„',
-        "dagger" => '†',
-        "Dagger" => '‡',
-        "permil" => '‰',
-        "prime" => '′',
-        "Prime" => '″',
-        "lsaquo" => '‹',
-        "rsaquo" => '›',
-        "oline" => '‾',
-        "lrm" => '\u{200e}',
-        "rlm" => '\u{200f}',
-        "ne" => '≠',
-        "le" => '≤',
-        "ge" => '≥',
-        "asymp" => '≈',
-        "infin" => '∞',
-        "sum" => '∑',
-        "prod" => '∏',
-        "radic" => '√',
-        "int" => '∫',
-        "minus" => '−',
-        "lowast" => '∗',
-        "cap" => '∩',
-        "cup" => '∪',
-        "and" => '∧',
-        "or" => '∨',
-        "there4" => '∴',
-        "sim" => '∼',
-        "cong" => '≅',
-        "sub" => '⊂',
-        "sup" => '⊃',
-        "nsub" => '⊄',
-        "sube" => '⊆',
-        "supe" => '⊇',
-        "oplus" => '⊕',
-        "otimes" => '⊗',
-        "perp" => '⊥',
-        "sdot" => '⋅',
-        _ => return None,
-    })
+/// The code point a numeric character reference stands for.
+fn numeric_reference(code: u32) -> char {
+    const C1: [u32; 32] = [
+        0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D,
+        0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A,
+        0x0153, 0x9D, 0x017E, 0x0178,
+    ];
+    let code = match code {
+        0 => 0xFFFD,
+        0x80..=0x9F => C1[(code - 0x80) as usize],
+        0xD800..=0xDFFF => 0xFFFD,
+        c if c > 0x10FFFF => 0xFFFD,
+        c => c,
+    };
+    char::from_u32(code).unwrap_or('\u{FFFD}')
 }
 
 #[cfg(test)]
@@ -659,6 +543,13 @@ mod tests {
         assert_eq!(decode_entities("&#65;&#x42;&amp;"), "AB&");
         assert_eq!(decode_entities("&unknown;"), "&unknown;");
         assert_eq!(decode_entities("&amp"), "&");
+        // Full table, longest match, legacy names without `;`.
+        assert_eq!(decode_entities("&rsaquo;&check;&NotEqualTilde;&notit;"), "\u{203a}\u{2713}\u{2242}\u{338}\u{ac}it;");
+        assert_eq!(decode_entities("&#150;&#x110000;&#0;&#;"), "\u{2013}\u{fffd}\u{fffd}&#;");
+        // In attributes a `;`-less reference before `=`/alnum stays literal.
+        assert_eq!(decode_attribute("?a=1&or=2&copy=3&amp=4&lt;"), "?a=1&or=2&copy=3&amp=4<");
+        assert_eq!(decode_attribute("&copy x &notin"), "\u{a9} x &notin");
+        assert_eq!(decode_entities("&copy=3"), "\u{a9}=3");
         assert_eq!(decode_entities("&hellip;"), "…");
     }
 

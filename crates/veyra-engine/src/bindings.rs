@@ -260,6 +260,44 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         define(o, "prototype", it.object());
     }
     it.set_global("XMLHttpRequest", xhr_ctor);
+    // The transport under the prelude's XMLHttpRequest: one blocking HTTP
+    // exchange. `headers` is an array of [name, value] pairs; the result has
+    // status, final URL, raw header lines, the text and the raw bytes. A
+    // network failure throws.
+    let http = it.native("__veyraHttp", 4, |it, _, args| {
+        let method = it.to_string(&arg(&args, 0))?.to_string();
+        let url = it.to_string(&arg(&args, 1))?.to_string();
+        let mut headers = Vec::new();
+        for pair in array_values(&arg(&args, 2)).unwrap_or_default() {
+            let kv = array_values(&pair).unwrap_or_default();
+            if kv.len() == 2 {
+                headers.push((it.to_string(&kv[0])?.to_string(), it.to_string(&kv[1])?.to_string()));
+            }
+        }
+        let body = match args.get(3).filter(|v| !v.is_nullish()) {
+            Some(v) => Some(it.request_body_bytes(v)?),
+            None => None,
+        };
+        let resp = it.host.fetch(&method, &url, &headers, body.as_deref()).map_err(JsError::type_error)?;
+        let mut header_text = String::new();
+        for (k, v) in &resp.headers {
+            header_text.push_str(k);
+            header_text.push_str(": ");
+            header_text.push_str(v);
+            header_text.push_str("\r\n");
+        }
+        let bytes = veyra_js::typed::uint8_array(it, resp.bytes.as_ref().clone());
+        let out = it.object();
+        if let Some(o) = out.as_object() {
+            define(o, "status", Value::Number(resp.status as f64));
+            define(o, "url", Value::string(if resp.url.is_empty() { url } else { resp.url.clone() }));
+            define(o, "headers", Value::string(header_text));
+            define(o, "text", Value::string(resp.body));
+            define(o, "bytes", bytes);
+        }
+        Ok(out)
+    });
+    define_with(&it.global.clone(), "__veyraHttp", http, true, false, true);
 
     // Element/HTML* constructors. Pages feature-detect these and older
     // polyfills patch their prototypes, so the names must exist even though
@@ -734,44 +772,19 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     let g = it.global.clone();
     let st = state.clone();
     let add = it.native("addEventListener", 2, move |it, _, args| {
-        let event = it.to_string(&arg(&args, 0))?;
-        let cb = arg(&args, 1);
-        if cb.is_callable() {
-            let once = args
-                .get(2)
-                .and_then(|o| o.as_object().map(|_| it.get_member(o.clone(), "once").ok().map(|v| v.truthy())))
-                .flatten()
-                .unwrap_or(false);
-            st.borrow_mut()
-                .listeners
-                .push(Listener { node: root, event, callback: cb, once });
-        }
-        Ok(Value::Undefined)
+        event_api::add_listener(it, &st, crate::state::WINDOW, &args)
     });
     define(&g, "addEventListener", add.clone());
     let st = state.clone();
     let remove = it.native("removeEventListener", 2, move |it, _, args| {
-        let event = it.to_string(&arg(&args, 0))?;
-        let cb = arg(&args, 1);
-        st.borrow_mut()
-            .listeners
-            .retain(|l| !(l.node == root && l.event == event && strict(&l.callback, &cb)));
-        Ok(Value::Undefined)
+        event_api::remove_listener(it, &st, crate::state::WINDOW, &args)
     });
     define(&g, "removeEventListener", remove.clone());
     let st = state.clone();
     let dispatch = it.native("dispatchEvent", 1, move |it, _, args| {
-        let event_type = it
-            .get_member(arg(&args, 0), "type")
-            .ok()
-            .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .unwrap_or_else(|| "event".to_string());
-        // Bind the root first: a temporary borrow in the call arguments would
-        // stay alive for the whole dispatch, and a listener that registers
-        // another listener would then panic with "already borrowed" (GitHub's
-        // turbo:load handlers do exactly that).
-        let root = st.borrow().doc.root;
-        let prevented = event_api::dispatch_event(it, &st, root, &event_type)?;
+        // The page's own event object: listeners read its `detail`.
+        let prevented =
+            event_api::dispatch_event_object(it, &st, crate::state::WINDOW, "event", Some(arg(&args, 0)))?;
         Ok(Value::Bool(!prevented))
     });
     define(&g, "dispatchEvent", dispatch.clone());
@@ -818,7 +831,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         let ev2 = ev.clone();
         it.add_timer(
             it.native("__postMessage", 0, move |it, _, _| {
-                let _ = event_api::dispatch_event_object(it, &st2, root, "message", Some(ev2.clone()));
+                let _ = event_api::dispatch_event_object(it, &st2, crate::state::WINDOW, "message", Some(ev2.clone()));
                 Ok(Value::Undefined)
             }),
             0.0,
@@ -2081,6 +2094,9 @@ pub fn sync_shady_wrappers(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
 }
 
 pub fn wrap(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) -> Value {
+    if node == crate::state::WINDOW {
+        return Value::Object(it.global.clone());
+    }
     if let Some(v) = state.borrow().wrappers.get(&node) {
         return v.clone();
     }
@@ -2640,6 +2656,7 @@ pub(crate) fn set_attribute(state: &Rc<RefCell<DomState>>, node: NodeId, name: &
     let mut s = state.borrow_mut();
     if (name == "src" || name == "srcset") && s.doc.tag_name(node) == "img" {
         s.images_dirty = true;
+        s.script_images.insert(node);
     }
     let old = s.doc.attr(node, name).map(|v| v.to_string());
     s.doc.set_attr(node, name, value);

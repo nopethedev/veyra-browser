@@ -23,7 +23,8 @@ use veyra_paint::{
 };
 
 use crate::bindings;
-use crate::event_api::{dispatch_event, dispatch_event_object};
+use crate::event_api::{dispatch_event, dispatch_event_object, fire_event, report_exception};
+use crate::state::WINDOW;
 use crate::state::{DomState, Mutation};
 
 #[derive(Clone, Copy)]
@@ -218,6 +219,10 @@ pub struct Page {
     /// header, CSS modules) add links after load; the count tells `pump` when
     /// a new pass is needed.
     css_link_count: usize,
+    /// `images_settled` when image events were last looked for.
+    image_events_seen: u64,
+    /// Scroll position the last `scroll` event reported.
+    last_scroll_event: Point,
     script_texts: Vec<String>,
     scripts_enabled: bool,
     max_script_bytes: usize,
@@ -667,6 +672,8 @@ impl Page {
             pending_fonts: Vec::new(),
             faces_seen: HashSet::new(),
             css_link_count: 0,
+            image_events_seen: 0,
+            last_scroll_event: Point::new(0.0, 0.0),
             script_texts: Vec::new(),
             scripts_enabled: opts.scripts,
             max_script_bytes: opts.max_script_bytes,
@@ -860,10 +867,16 @@ impl Page {
     }
 
     pub fn resize(&mut self, viewport: Size) {
+        let changed = self.viewport != viewport;
         self.viewport = viewport;
         self.state.borrow_mut().viewport = viewport;
         self.rebuild();
         self.set_scroll(self.scroll());
+        if changed && !self.loading {
+            if let Err(e) = fire_event(&mut self.js, &self.state, WINDOW, "resize", false) {
+                self.errors.push(format!("resize: {e}"));
+            }
+        }
     }
 
     pub fn rebuild(&mut self) {
@@ -1917,6 +1930,8 @@ impl Page {
                 Ok(n) => n,
                 Err(e) => {
                     self.errors.push(format!("uncaught timer: {e} [stack: {}]", e.stack.join("; ")));
+                    let filename = self.url.to_string();
+                    report_exception(&mut self.js, &self.state, &e, &filename);
                     0
                 }
             };
@@ -1955,9 +1970,23 @@ impl Page {
         }
         // Images created or src-swapped by script (lazy loaders use
         // IntersectionObserver) are fetched after the JS turn settles.
-        if self.state.borrow().images_dirty {
+        let images_dirty = self.state.borrow().images_dirty;
+        if images_dirty {
             self.state.borrow_mut().images_dirty = false;
             self.load_images();
+        }
+        if images_dirty || self.state.borrow().images_settled != self.image_events_seen {
+            self.fire_image_events();
+        }
+        // The document scrolled since the last turn (the user, or script's
+        // `scrollTo`): one `scroll` event, which bubbles to the window.
+        let scroll = self.state.borrow().scroll;
+        if scroll != self.last_scroll_event && !self.loading {
+            self.last_scroll_event = scroll;
+            let root = self.state.borrow().doc.root;
+            if let Err(e) = fire_event(&mut self.js, &self.state, root, "scroll", true) {
+                self.errors.push(format!("scroll: {e}"));
+            }
         }
         if self.state.borrow().dirty && !self.loading {
             self.rebuild();
@@ -2060,6 +2089,71 @@ impl Page {
         self.fetch_images(urls, image_budget_ms());
     }
 
+    /// Fires `load` or `error` at `<img>` elements whose fetch settled since
+    /// the last look, once per source. Preloaders (`new Image()` with an
+    /// `onload`), lazy loaders, galleries and `img.decode()` wait on these.
+    /// Detached images script gave a source to are fetched here, since no
+    /// DOM scan sees them.
+    fn fire_image_events(&mut self) {
+        let detached: Vec<Url> = {
+            let s = self.state.borrow();
+            s.script_images
+                .iter()
+                .filter(|n| !s.doc.is_in_document(**n))
+                .filter_map(|n| s.doc.image_source(*n).map(|src| s.resolve(&src)))
+                .take(64)
+                .collect()
+        };
+        if !detached.is_empty() {
+            self.fetch_images(detached, image_budget_ms());
+        }
+        let due: Vec<(NodeId, &'static str)> = {
+            let mut s = self.state.borrow_mut();
+            let mut candidates: Vec<NodeId> = s
+                .doc
+                .elements_in_document_order()
+                .into_iter()
+                .filter(|n| s.doc.tag_name(*n) == "img")
+                .collect();
+            candidates.extend(s.script_images.iter().copied().filter(|n| !s.doc.is_in_document(*n)));
+            let mut due = Vec::new();
+            for n in candidates {
+                let Some(src) = s.doc.image_source(n) else { continue };
+                let key = s.resolve(&src).to_string();
+                if s.image_events.get(&n) == Some(&key) {
+                    continue;
+                }
+                let kind = if s.images.get_str(&key).is_some() {
+                    "load"
+                } else if s.images.failed(&key) {
+                    "error"
+                } else {
+                    continue;
+                };
+                // Images no script can observe are only marked: no wrapper,
+                // no listener and no `on…` attribute.
+                let observed = s.wrappers.contains_key(&n)
+                    || s.doc.attr(n, if kind == "load" { "onload" } else { "onerror" }).is_some()
+                    || s.listeners.iter().any(|l| l.event == kind && l.node != WINDOW);
+                s.image_events.insert(n, key);
+                s.script_images.remove(&n);
+                if observed {
+                    due.push((n, kind));
+                }
+            }
+            self.image_events_seen = s.images_settled;
+            due
+        };
+        for (node, kind) in due {
+            if let Err(e) = fire_event(&mut self.js, &self.state, node, kind, false) {
+                self.errors.push(format!("image {kind}: {e}"));
+            }
+        }
+        if let Err(e) = self.js.run_microtasks() {
+            self.errors.push(format!("uncaught: {e} [stack: {}]", e.stack.join("; ")));
+        }
+    }
+
     /// Fetches uncached images for at most `budget_ms` and reports how many
     /// were added, so the loader can move on once nothing more is reachable
     /// (a missing file must not keep the load spinning).
@@ -2138,6 +2232,7 @@ impl Page {
         let started = Instant::now();
         let debug_images = std::env::var_os("VEYRA_DEBUG_IMAGES").is_some();
         let mut added = 0usize;
+        let attempts_before = self.image_attempts.len();
         for url in urls {
             if started.elapsed().as_millis() >= budget_ms {
                 break;
@@ -2162,6 +2257,15 @@ impl Page {
                 let decoded = veyra_common::util::parse_data_url(&key).map(|d| d.bytes);
                 match decoded {
                     Some(bytes) if self.state.borrow_mut().images.insert_bytes(&key, bytes.as_slice()) => {}
+                    _ => self.state.borrow_mut().images.mark_failed(&key),
+                }
+                continue;
+            }
+            if url.scheme == "blob" {
+                match self.blob_url_bytes(&url) {
+                    Some(bytes) if self.state.borrow_mut().images.insert_bytes(&key, bytes.as_slice()) => {
+                        added += 1;
+                    }
                     _ => self.state.borrow_mut().images.mark_failed(&key),
                 }
                 continue;
@@ -2208,6 +2312,12 @@ impl Page {
                     self.state.borrow_mut().images.mark_failed(&key);
                 }
             }
+        }
+        // Every fetch attempted here settled (decoded or failed): let the
+        // next turn fire `load`/`error` on the elements waiting for it.
+        if self.image_attempts.len() != attempts_before {
+            let mut s = self.state.borrow_mut();
+            s.images_settled = s.images_settled.wrapping_add(1);
         }
         added
     }
@@ -2772,14 +2882,16 @@ impl Page {
                         Ok(source) => source,
                         Err(e) => {
                             self.errors.push(format!("script {url}: {e}"));
-                            let _ = dispatch_event(&mut self.js, &self.state, node, "error");
+                            let _ = fire_event(&mut self.js, &self.state, node, "error", false);
                             continue;
                         }
                     },
                     None => inline,
                 };
                 if source.trim().is_empty() {
-                    let _ = dispatch_event(&mut self.js, &self.state, node, "load");
+                    if src.is_some() {
+                        let _ = fire_event(&mut self.js, &self.state, node, "load", false);
+                    }
                     continue;
                 }
                 self.state.borrow_mut().current_script = Some(node);
@@ -2796,22 +2908,30 @@ impl Page {
                 let result = self.js.eval_script(&source);
                 self.js.current_source = prev_source;
                 self.state.borrow_mut().current_script = None;
+                // A script that fetched fine fires `load` even when it threw:
+                // the exception goes to `window.onerror`, and the element's
+                // `error` event means a failed fetch (bundlers reject the
+                // chunk on it).
                 match result {
                     Ok(_) => {
                         let _ = self.js.run_microtasks();
-                        let _ = dispatch_event(&mut self.js, &self.state, node, "load");
                     }
                     Err(e) => {
+                        let name = src.as_ref().map(|u| u.to_string()).unwrap_or_else(|| "inline".into());
                         self.errors.push(format!(
                             "script error [{}] {}: {} [stack: {}]{}",
-                            src.as_ref().map(|u| u.to_string()).unwrap_or_else(|| "inline".into()),
+                            name,
                             e.kind,
                             e.message,
                             e.stack.join("; "),
                             syntax_excerpt(&source, &e)
                         ));
-                        let _ = dispatch_event(&mut self.js, &self.state, node, "error");
+                        let filename = src.as_ref().map(|u| u.to_string()).unwrap_or_else(|| self.url.to_string());
+                        report_exception(&mut self.js, &self.state, &e, &filename);
                     }
+                }
+                if src.is_some() {
+                    let _ = fire_event(&mut self.js, &self.state, node, "load", false);
                 }
                 any = true;
             }
@@ -2823,8 +2943,21 @@ impl Page {
     /// decoded in place for a `data:` URL (Facebook and Instagram inline
     /// their bootstrap code that way, and the network client rejected the
     /// scheme).
+    /// Content of a `blob:` URL the page made with `URL.createObjectURL`.
+    fn blob_url_bytes(&mut self, url: &Url) -> Option<Vec<u8>> {
+        let lookup = self
+            .js
+            .get_member(Value::Object(self.js.global.clone()), "__veyraBlobBytes")
+            .ok()
+            .filter(|f| f.is_callable())?;
+        let bytes = self.js.call_value(&lookup, Value::Undefined, vec![Value::string(url.to_string())]).ok()?;
+        veyra_js::typed::view_of(&bytes).map(|v| v.byte_vec())
+    }
+
     fn fetch_script(&mut self, url: &Url) -> Result<String, String> {
-        let bytes = if url.scheme == "data" {
+        let bytes = if url.scheme == "blob" {
+            self.blob_url_bytes(url).ok_or_else(|| "revoked or unknown blob: URL".to_string())?
+        } else if url.scheme == "data" {
             veyra_common::util::parse_data_url(&url.to_string())
                 .map(|d| d.bytes)
                 .ok_or_else(|| "malformed data: URL".to_string())?
@@ -2968,6 +3101,8 @@ impl Page {
                         e.stack.join("; "),
                         source.chars().take(70).collect::<String>().replace('\n', " ")
                     ));
+                    let filename = src.as_ref().map(|u| u.to_string()).unwrap_or_else(|| self.url.to_string());
+                    report_exception(&mut self.js, &self.state, &e, &filename);
                 }
             }
             if self.js.output.len() > 0 {
@@ -2988,6 +3123,7 @@ impl Page {
             s.doc.ready_state = "interactive".into();
         }
         let root = self.state.borrow().doc.root;
+        let _ = fire_event(&mut self.js, &self.state, root, "readystatechange", false);
         if let Err(e) = dispatch_event(&mut self.js, &self.state, root, "DOMContentLoaded") {
             self.errors.push(format!("DOMContentLoaded: {e}"));
         }
@@ -3001,9 +3137,11 @@ impl Page {
             let mut s = self.state.borrow_mut();
             s.doc.ready_state = "complete".into();
         }
-        if let Err(e) = dispatch_event(&mut self.js, &self.state, root, "load") {
+        let _ = fire_event(&mut self.js, &self.state, root, "readystatechange", false);
+        if let Err(e) = fire_event(&mut self.js, &self.state, WINDOW, "load", false) {
             self.errors.push(format!("load: {e}"));
         }
+        let _ = fire_event(&mut self.js, &self.state, WINDOW, "pageshow", false);
         if trace { eprintln!("FINISH load ms={} steps={}", stage.elapsed().as_millis(), self.js.steps); stage = std::time::Instant::now(); }
         self.collect_stylesheets();
         self.harvest_css();

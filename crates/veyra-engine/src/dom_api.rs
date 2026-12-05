@@ -130,13 +130,13 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         });
         Ok(Value::Number(t.unwrap_or(1) as f64))
     });
-    getter(it, obj, "nodeName", state, node, |it, st, n| node_name(it, &st.borrow().doc, n));
-    getter(it, obj, "tagName", state, node, |it, st, n| node_name(it, &st.borrow().doc, n));
+    getter(it, obj, "nodeName", state, node, |it, st, n| node_name(it, &st.borrow(), n));
+    getter(it, obj, "tagName", state, node, |it, st, n| node_name(it, &st.borrow(), n));
     getter(it, obj, "localName", state, node, |_, st, n| {
         let s = st.borrow();
         let tag = s.doc.tag_name(n);
         if s.doc.is_element(n) && tag != "fragment" && tag != "#shadow-root" {
-            Ok(Value::string(tag.to_ascii_lowercase()))
+            Ok(Value::string(svg_name(&s, n).unwrap_or_else(|| tag.to_ascii_lowercase())))
         } else {
             Ok(Value::Null)
         }
@@ -1451,24 +1451,10 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         Ok(Value::Undefined)
     });
     method(it, obj, "addEventListener", 2, state, node, |it, st, n, args| {
-        let event = it.to_string(&arg(&args, 0))?;
-        let cb = arg(&args, 1);
-        if cb.is_callable() {
-            let mut once = false;
-            if let Some(Value::Object(o)) = args.get(2) {
-                once = it.get_member(Value::Object(o.clone()), "once").map(|v| v.truthy()).unwrap_or(false);
-            }
-            st.borrow_mut().listeners.push(Listener { node: n, event, callback: cb, once });
-        }
-        Ok(Value::Undefined)
+        crate::event_api::add_listener(it, st, n, &args)
     });
     method(it, obj, "removeEventListener", 2, state, node, |it, st, n, args| {
-        let event = it.to_string(&arg(&args, 0))?;
-        let cb = arg(&args, 1);
-        st.borrow_mut()
-            .listeners
-            .retain(|l| !(l.node == n && l.event == event && strict(&l.callback, &cb)));
-        Ok(Value::Undefined)
+        crate::event_api::remove_listener(it, st, n, &args)
     });
     method(it, obj, "dispatchEvent", 1, state, node, |it, st, n, args| {
         let ev = arg(&args, 0);
@@ -1873,9 +1859,14 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         Ok(wrapper)
     });
     method(it, obj, "createElementNS", 2, state, root, |it, st, _, args| {
+        let ns = arg(&args, 0);
+        let svg = ns.as_str().map(|n| n == "http://www.w3.org/2000/svg").unwrap_or(false);
         let tag = it.to_string(&arg(&args, 1))?;
         let local = tag.rsplit(':').next().unwrap_or(&tag).to_lowercase();
         let id = st.borrow_mut().doc.create_element(&local);
+        if svg {
+            st.borrow_mut().svg_nodes.insert(id);
+        }
         let wrapper = wrap(it, st, id);
         crate::bindings::upgrade_element(it, st, id);
         Ok(wrapper)
@@ -2700,9 +2691,39 @@ fn element_sibling(state: &DomState, node: NodeId, next: bool) -> Option<NodeId>
     }
 }
 
-fn node_name(_it: &mut Interp, doc: &Document, node: NodeId) -> Result<Value, JsError> {
+/// The qualified name of an element in the SVG namespace (`svg`,
+/// `linearGradient`), or None for an HTML element. Only HTML elements have
+/// upper-case `tagName`s; libraries compare `el.tagName === 'svg'`.
+fn svg_name(state: &DomState, node: NodeId) -> Option<String> {
+    let doc = &state.doc;
+    let tag = doc.tag_name(node);
+    let lower = tag.to_ascii_lowercase();
+    let in_svg = lower == "svg" || {
+        let mut cur = doc.parent(node);
+        let mut found = false;
+        while let Some(p) = cur {
+            let t = doc.tag_name(p).to_ascii_lowercase();
+            if t == "foreignobject" {
+                break;
+            }
+            if t == "svg" {
+                found = true;
+                break;
+            }
+            cur = doc.parent(p);
+        }
+        found || state.svg_nodes.contains(&node)
+    };
+    if !in_svg {
+        return None;
+    }
+    Some(veyra_dom::svg_camel_name(&lower).map(str::to_string).unwrap_or(lower))
+}
+
+fn node_name(_it: &mut Interp, state: &DomState, node: NodeId) -> Result<Value, JsError> {
+    let doc = &state.doc;
     let name = doc.node(node).map(|n| match &n.node_type {
-        NodeType::Element(tag) => tag.to_uppercase(),
+        NodeType::Element(tag) => svg_name(state, node).unwrap_or_else(|| tag.to_uppercase()),
         NodeType::Text(_) => "#text".into(),
         NodeType::Comment(_) => "#comment".into(),
         NodeType::Document => "#document".into(),
@@ -3024,16 +3045,20 @@ fn run_inline_script(it: &mut Interp, st: &Rc<RefCell<DomState>>, node: NodeId, 
     let prev_source = it.current_source.replace(name);
     let result = it.eval_script(source);
     it.current_source = prev_source;
-    let mut s = st.borrow_mut();
-    s.current_script = prev_script;
-    s.script_base = prev_base;
+    {
+        let mut s = st.borrow_mut();
+        s.current_script = prev_script;
+        s.script_base = prev_base;
+    }
     if let Err(e) = result {
-        s.script_errors.push(format!(
+        st.borrow_mut().script_errors.push(format!(
             "script error [inline, inserted] {}: {} [stack: {}]",
             e.kind,
             e.message,
             e.stack.join("; ")
         ));
+        let filename = st.borrow().doc.url.to_string();
+        crate::event_api::report_exception(it, st, &e, &filename);
     }
 }
 

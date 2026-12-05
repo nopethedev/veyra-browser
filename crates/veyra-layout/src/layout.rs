@@ -246,6 +246,7 @@ pub fn layout_document(
         suppress_auto_margins: false,
         fitting_buttons: Vec::new(),
         atomic_cache: HashMap::new(),
+        inline_cb_w: None,
         max_content_cache: HashMap::new(),
         min_content_cache: HashMap::new(),
         icb_w: viewport.w,
@@ -630,6 +631,9 @@ struct Engine<'a> {
     /// Per-pass memo of intrinsic measurements; the DOM and styles cannot
     /// change during one layout pass.
     atomic_cache: HashMap<(NodeId, u32, Option<u32>), (f32, f32)>,
+    /// Content width of the block container whose line boxes are being
+    /// built: what an atomic inline's percentage width resolves against.
+    inline_cb_w: Option<f32>,
     max_content_cache: HashMap<NodeId, f32>,
     min_content_cache: HashMap<NodeId, f32>,
     /// `VEYRA_DEBUG_GRID`: trace the placement of every grid with more than a
@@ -859,7 +863,11 @@ impl<'a> Engine<'a> {
 
         let is_replaced = matches!(kind, LayoutKind::Replaced);
         if is_replaced {
-            let (iw, ih) = self.replaced_size(node, &style, &tag, content_w);
+            let (iw, ih) = if tag == "svg" {
+                self.svg_size(node, &style, content_w, cb_height)
+            } else {
+                self.replaced_size(node, &style, &tag, content_w)
+            };
             content_h = explicit_h.unwrap_or(ih);
             if forced_w.is_none() && style.width.resolve(cb_width).is_none() {
                 content_w = self.clamp_width(&style, iw, cb_width);
@@ -1153,7 +1161,109 @@ impl<'a> Engine<'a> {
         .min(width.max(0.0).max(0.0) + 1000.0)
     }
 
+    /// The used content size of an outermost `<svg>`: CSS 2 §10.3.2 and
+    /// §10.6.2 sizing with the min/max constraint table of §10.4. Its
+    /// `width`/`height` attributes are presentation hints (the CSS size
+    /// unless a stylesheet declares one, `auto` included) and also its
+    /// intrinsic size; the intrinsic ratio is theirs, or the `viewBox`'s
+    /// when one is missing. So `<svg width=272 height=46 style="width:auto">`
+    /// is 272x46, and a `viewBox`-only icon fills its containing block.
+    fn svg_size(&self, node: NodeId, style: &ComputedStyle, cb_w: f32, cb_h: Option<f32>) -> (f32, f32) {
+        let attr_len = |name: &str| -> Option<Length> {
+            let v = self.doc.attr(node, name)?.trim();
+            if let Some(p) = v.strip_suffix('%') {
+                return p.trim().parse::<f32>().ok().map(Length::Percent);
+            }
+            v.trim_end_matches("px").trim().parse::<f32>().ok().filter(|n| *n >= 0.0).map(Length::Px)
+        };
+        let attr_w = attr_len("width");
+        let attr_h = attr_len("height");
+        let intrinsic_w = match attr_w {
+            Some(Length::Px(v)) => Some(v),
+            _ => None,
+        };
+        let intrinsic_h = match attr_h {
+            Some(Length::Px(v)) => Some(v),
+            _ => None,
+        };
+        let view_box = self
+            .doc
+            .attr(node, "viewBox")
+            .or_else(|| self.doc.attr(node, "viewbox"))
+            .and_then(|v| {
+                let n: Vec<f32> = v
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter_map(|t| t.trim().parse::<f32>().ok())
+                    .collect();
+                (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0).then(|| n[2] / n[3])
+            });
+        let ratio = match (intrinsic_w, intrinsic_h) {
+            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+            _ => view_box,
+        };
+        let css_w = if style.size_declared & 1 != 0 { style.width } else { attr_w.unwrap_or(style.width) };
+        let css_h = if style.size_declared & 2 != 0 { style.height } else { attr_h.unwrap_or(style.height) };
+        let used_w = css_w.resolve(cb_w);
+        // A percentage height needs a definite containing block height.
+        let used_h = match css_h {
+            Length::Px(_) => css_h.resolve(0.0),
+            Length::Auto | Length::MaxContent | Length::MinContent | Length::FitContent => None,
+            _ => cb_h.and_then(|h| css_h.resolve(h)),
+        };
+        let (mut w, mut h, w_auto, h_auto) = match (used_w, used_h) {
+            (Some(w), Some(h)) => (w, h, false, false),
+            (Some(w), None) => (w, ratio.map(|r| w / r).or(intrinsic_h).unwrap_or(150.0), false, true),
+            (None, Some(h)) => (ratio.map(|r| h * r).or(intrinsic_w).unwrap_or(300.0), h, true, false),
+            (None, None) => match (intrinsic_w, intrinsic_h, ratio) {
+                (Some(iw), Some(ih), _) => (iw, ih, true, true),
+                (Some(iw), None, Some(r)) => (iw, iw / r, true, true),
+                (None, Some(ih), Some(r)) => (ih * r, ih, true, true),
+                (Some(iw), None, None) => (iw, 150.0, true, true),
+                (None, Some(ih), None) => (300.0, ih, true, true),
+                // No size at all but a ratio: as wide as the containing block.
+                (None, None, Some(r)) => (cb_w.max(0.0), cb_w.max(0.0) / r, true, true),
+                (None, None, None) => (300.0, 150.0, true, true),
+            },
+        };
+        // Min/max constraints; an auto axis follows the other through the
+        // ratio (`width:auto; max-height:20px` on a 272x92 icon is 59x20).
+        // While measuring intrinsic sizes (`cb_w` 0) a percentage limit is
+        // indefinite and does not apply.
+        let clamp_w = |w: f32| -> f32 {
+            if cb_w > 0.0 {
+                return self.clamp_width(style, w, cb_w);
+            }
+            let fixed = |len: Length| match len {
+                Length::Px(v) => Some(v),
+                _ => None,
+            };
+            w.max(fixed(style.min_width).unwrap_or(0.0)).min(fixed(style.max_width).unwrap_or(f32::INFINITY))
+        };
+        let clamped_w = clamp_w(w);
+        if (clamped_w - w).abs() > 0.01 {
+            w = clamped_w;
+            if h_auto {
+                if let Some(r) = ratio {
+                    h = w / r;
+                }
+            }
+        }
+        let clamped_h = self.clamp_height(style, h, cb_h);
+        if (clamped_h - h).abs() > 0.01 {
+            h = clamped_h;
+            if w_auto {
+                if let Some(r) = ratio {
+                    w = clamp_w(h * r);
+                }
+            }
+        }
+        (w.max(0.0), h.max(0.0))
+    }
+
     fn replaced_size(&self, node: NodeId, style: &ComputedStyle, tag: &str, content_w: f32) -> (f32, f32) {
+        if tag == "svg" {
+            return self.svg_size(node, style, content_w, None);
+        }
         let mut w = style.width.resolve(content_w);
         let mut h = style.height.resolve(content_w);
         let attr_w = self.doc.attr(node, "width").and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
@@ -1899,9 +2009,11 @@ impl<'a> Engine<'a> {
         }
         let mut ancestors = Vec::new();
         let context_style = Rc::new(parent_style.clone());
+        let outer_cb_w = self.inline_cb_w.replace(content.w);
         for item in items {
             self.collect_inline(*item, &mut ancestors, &context_style, &mut tokens);
         }
+        self.inline_cb_w = outer_cb_w;
         let after_style = if with_pseudos { self.styles.pseudo_style_rc(parent_node, PseudoElement::After) } else { None };
         if let Some(after) = after_style {
             if after.content.is_some()
@@ -2417,12 +2529,13 @@ impl<'a> Engine<'a> {
                         ancestors: ancestors.clone(),
                         level: crate::bidi::base_level(style.direction),
                     });
-                } else if matches!(tag.as_str(), "img" | "video" | "canvas" | "iframe" | "input" | "select" | "textarea" | "button")
+                } else if matches!(tag.as_str(), "img" | "svg" | "video" | "canvas" | "iframe" | "input" | "select" | "textarea" | "button")
                     || style.display == Display::InlineBlock
                     || style.display == Display::InlineFlex
                     || style.display == Display::InlineGrid
                 {
-                    let (w, h) = self.measure_atomic(node, &style, self.containing_block().w);
+                    let cb_w = self.inline_cb_w.unwrap_or_else(|| self.containing_block().w);
+                    let (w, h) = self.measure_atomic(node, &style, cb_w);
                     out.push(InlineToken {
                         kind: TokenKind::Atomic { node },
                         text: String::new(),
@@ -2657,8 +2770,9 @@ impl<'a> Engine<'a> {
     ) -> (f32, f32) {
         let tag = self.doc.tag_name(node).to_string();
         if is_replaced_tag(&tag) {
-            let w = self.viewport.w;
-            let (iw, ih) = self.replaced_size(node, style, &tag, w);
+            // Percentages resolve against the containing block, not the
+            // viewport (`<svg style="width:50%">` in a 500px column is 250px).
+            let (iw, ih) = self.replaced_size(node, style, &tag, cb_width);
             return (iw, ih);
         }
         if is_form_control(&tag) && tag != "button" {
@@ -4123,7 +4237,7 @@ impl<'a> Engine<'a> {
             }
         });
         if !has_content
-            || matches!(tag, "img" | "video" | "canvas" | "iframe" | "input" | "select" | "textarea")
+            || matches!(tag, "img" | "svg" | "video" | "canvas" | "iframe" | "input" | "select" | "textarea")
         {
             return (token.height, 0.0);
         }

@@ -734,6 +734,9 @@ impl Document {
                 out.push('>');
             }
             Some(NodeType::Element(tag)) => {
+                // SVG's camel-case element names (`linearGradient`) are
+                // stored lower-case by the parser; serialize them as written.
+                let tag = svg_camel_name(tag).unwrap_or(tag);
                 out.push('<');
                 out.push_str(tag);
                 for (k, v) in self.attr_pairs(node) {
@@ -1047,4 +1050,18 @@ fn escape_serialized(s: &str, attribute: bool, out: &mut String) {
             _ => out.push(c),
         }
     }
+}
+
+/// The SVG element names whose case the HTML parser restores
+/// (`lineargradient` → `linearGradient`).
+pub fn svg_camel_name(name: &str) -> Option<&'static str> {
+    const NAMES: &[&str] = &[
+        "altGlyph", "altGlyphDef", "altGlyphItem", "animateColor", "animateMotion", "animateTransform", "clipPath",
+        "feBlend", "feColorMatrix", "feComponentTransfer", "feComposite", "feConvolveMatrix", "feDiffuseLighting",
+        "feDisplacementMap", "feDistantLight", "feDropShadow", "feFlood", "feFuncA", "feFuncB", "feFuncG", "feFuncR",
+        "feGaussianBlur", "feImage", "feMerge", "feMergeNode", "feMorphology", "feOffset", "fePointLight",
+        "feSpecularLighting", "feSpotLight", "feTile", "feTurbulence", "foreignObject", "glyphRef", "linearGradient",
+        "radialGradient", "textPath",
+    ];
+    NAMES.iter().copied().find(|n| n.eq_ignore_ascii_case(name))
 }

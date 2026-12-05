@@ -9,5 +9,5 @@ pub mod node;
 pub mod selector;
 
 pub use event::{Event, EventPhase, KeyEventData, MouseEventData};
-pub use node::{Document, Node, NodeId, NodeType};
+pub use node::{svg_camel_name, Document, Node, NodeId, NodeType};
 pub use selector::{matcher, matches_selector_list, Combinator, MatchContext, Selector, Specificity};

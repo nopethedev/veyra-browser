@@ -2767,6 +2767,10 @@ pub fn install(it: &mut Interp) {
             }
             Value::String(text) => {
                 let t = text.trim();
+                // StringToBigInt: an empty or all-whitespace string is 0n.
+                if t.is_empty() {
+                    return Ok(Value::BigInt(0));
+                }
                 let (negative, body) = match t.strip_prefix('-') {
                     Some(rest) => (true, rest),
                     None => (false, t.strip_prefix('+').unwrap_or(t)),
@@ -3050,14 +3054,33 @@ pub fn install(it: &mut Interp) {
     it.set_global("decodeURI", it.native("decodeURI", 1, |it, _, args| {
         Ok(Value::string(percent_decode(&it.to_string(&arg(&args, 0))?)))
     }));
+    // atob/btoa work on "binary strings": one character per byte (Latin-1),
+    // not UTF-8. Decoding a base64 image or key through UTF-8 turned every
+    // byte above 0x7F into U+FFFD.
     it.set_global("btoa", it.native("btoa", 1, |it, _, args| {
-        Ok(Value::string(base64_encode(it.to_string(&arg(&args, 0))?.as_bytes())))
+        let text = it.to_string(&arg(&args, 0))?;
+        let mut bytes = Vec::with_capacity(text.len());
+        for c in text.chars() {
+            if c as u32 > 0xFF {
+                return Err(dom_exception(
+                    it,
+                    "InvalidCharacterError",
+                    "Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range.",
+                ));
+            }
+            bytes.push(c as u32 as u8);
+        }
+        Ok(Value::string(base64_encode(&bytes)))
     }));
     it.set_global("atob", it.native("atob", 1, |it, _, args| {
         let s = it.to_string(&arg(&args, 0))?;
-        match base64_decode(&s) {
-            Some(bytes) => Ok(Value::string(String::from_utf8_lossy(&bytes).to_string())),
-            None => Err(JsError::type_error("invalid base64")),
+        match forgiving_base64_decode(&s) {
+            Some(bytes) => Ok(Value::string(bytes.iter().map(|&b| b as char).collect::<String>())),
+            None => Err(dom_exception(
+                it,
+                "InvalidCharacterError",
+                "Failed to execute 'atob' on 'Window': The string to be decoded is not correctly encoded.",
+            )),
         }
     }));
 
@@ -4120,6 +4143,11 @@ fn promise_data(this: &Value) -> Result<Rc<RefCell<PromiseData>>, JsError> {
 const MAX_ARRAY_LIKE: usize = 10_000_000;
 
 fn array_like_values(this: &Value) -> Option<Vec<Value>> {
+    // Typed arrays keep their elements in the buffer, not in properties:
+    // `fn.apply(null, bytes)`, `Array.prototype.slice.call(bytes)`.
+    if let Some(view) = crate::typed::view_of(this) {
+        return Some(view.values());
+    }
     match this {
         Value::String(s) => Some(s.chars().map(|c| Value::string(c.to_string())).collect()),
         Value::Object(o) => {
@@ -4506,6 +4534,57 @@ fn base64_encode(data: &[u8]) -> String {
         out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
     }
     out
+}
+
+/// A `DOMException` with the given name when the page defines one,
+/// otherwise an Error carrying that name.
+fn dom_exception(it: &mut Interp, name: &str, message: &str) -> JsError {
+    let ctor = it.get_member(Value::Object(it.global.clone()), "DOMException").unwrap_or(Value::Undefined);
+    if ctor.is_callable() {
+        if let Ok(v) = it.construct(&ctor, vec![Value::string(message), Value::string(name)]) {
+            return JsError::throw(v);
+        }
+    }
+    let mut e = JsError::type_error(message);
+    e.kind = "Error";
+    e
+}
+
+/// The WHATWG "forgiving-base64 decode": ASCII whitespace is ignored, the
+/// padding is optional, and anything else malformed is an error.
+fn forgiving_base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut data: Vec<u8> = s.bytes().filter(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\x0c' | b'\r')).collect();
+    if data.len() % 4 == 0 {
+        if data.ends_with(b"==") {
+            data.truncate(data.len() - 2);
+        } else if data.ends_with(b"=") {
+            data.truncate(data.len() - 1);
+        }
+    }
+    if data.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(data.len() * 3 / 4);
+    let mut buffer: u32 = 0;
+    let mut bits = 0;
+    for c in data {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 fn base64_decode(s: &str) -> Option<Vec<u8>> {

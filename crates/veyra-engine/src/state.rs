@@ -12,12 +12,18 @@ use veyra_js::value::PromiseData;
 use veyra_js::Value;
 use veyra_paint::ImageCache;
 
+/// The event target that stands for `window` in listener lists and event
+/// paths: the last stop after the document, and the target of `load`,
+/// `resize`, `message` and the other window events. Never a real node.
+pub const WINDOW: NodeId = NodeId(u32::MAX);
+
 #[derive(Clone)]
 pub struct Listener {
     pub node: NodeId,
     pub event: String,
     pub callback: Value,
     pub once: bool,
+    pub capture: bool,
 }
 
 #[derive(Clone)]
@@ -158,6 +164,18 @@ pub struct DomState {
     pub executed_scripts: HashSet<NodeId>,
     /// Errors from scripts executed synchronously inside DOM calls.
     pub script_errors: Vec<String>,
+    /// `<img>` elements whose `load`/`error` event already fired, with the
+    /// URL it fired for, so a later source swap fires again.
+    pub image_events: HashMap<NodeId, String>,
+    /// `<img>` elements whose source script set; detached ones (`new
+    /// Image()` preloaders) are fetched and kept alive until their event.
+    pub script_images: HashSet<NodeId>,
+    /// Bumped whenever an image fetch settles, to know when to look for
+    /// image events to fire.
+    pub images_settled: u64,
+    /// Elements `createElementNS` made in the SVG namespace: a detached
+    /// `<path>` has no `<svg>` ancestor to tell its namespace by.
+    pub svg_nodes: HashSet<NodeId>,
     /// Mutations since the last garbage sweep. A mutation can detach nodes
     /// without listing them (`innerHTML` replaces a subtree and reports no
     /// `removed` nodes), so every one of them is a hint that a sweep may have
@@ -231,6 +249,10 @@ impl DomState {
             pending_scripts: Vec::new(),
             executed_scripts: HashSet::new(),
             script_errors: Vec::new(),
+            image_events: HashMap::new(),
+            script_images: HashSet::new(),
+            images_settled: 0,
+            svg_nodes: HashSet::new(),
             garbage_hint: 0,
         }
     }
@@ -252,8 +274,9 @@ impl DomState {
         self.garbage_hint = 0;
         let root = self.doc.root;
         let doc = &self.doc;
+        let pending_images = &self.script_images;
         self.wrappers.retain(|node, value| {
-            if *node == root || doc.is_in_document(*node) {
+            if *node == root || doc.is_in_document(*node) || pending_images.contains(node) {
                 return true;
             }
             match value.as_object() {
@@ -264,12 +287,13 @@ impl DomState {
         let wrappers = &self.wrappers;
         let doc = &self.doc;
         let reachable = |node: &NodeId| {
-            *node == root || wrappers.contains_key(node) || doc.is_in_document(*node)
+            *node == root || *node == WINDOW || wrappers.contains_key(node) || doc.is_in_document(*node)
         };
         let before = self.listeners.len() + self.observers.len();
         self.listeners.retain(|l| reachable(&l.node));
         self.observers.retain(|o| reachable(&o.target));
         self.attribute_changes.retain(|(node, ..)| reachable(node));
+        self.image_events.retain(|node, _| reachable(node));
         before - (self.listeners.len() + self.observers.len())
     }
 

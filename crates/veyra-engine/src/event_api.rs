@@ -1,4 +1,5 @@
-//! Event dispatch (bubble phase) and browser default actions.
+//! Event dispatch (capture, target and bubble phases), listener
+//! registration and browser default actions.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -8,7 +9,7 @@ use veyra_js::{Interp, JsError, Value};
 use veyra_js::value::{define, define_accessor, own_prop};
 
 use crate::bindings::{arg, strict, wrap, wrappers};
-use crate::state::{DomState, Listener, Mutation};
+use crate::state::{DomState, Listener, Mutation, WINDOW};
 
 /// Returns the event path from `target` to the document, crossing shadow
 /// boundaries through their hosts when the event is composed.
@@ -28,6 +29,231 @@ pub(crate) fn event_path(state: &DomState, target: NodeId, composed: bool) -> Ve
         cur = state.doc.parent(n);
     }
     chain
+}
+
+/// Reads `addEventListener`'s third argument: a `useCapture` boolean or an
+/// options object (`capture`, `once`, `signal`).
+fn listener_options(it: &mut Interp, opt: Option<&Value>) -> (bool, bool, Option<Value>) {
+    match opt {
+        Some(o @ Value::Object(_)) => {
+            let capture = it.get_member(o.clone(), "capture").map(|v| v.truthy()).unwrap_or(false);
+            let once = it.get_member(o.clone(), "once").map(|v| v.truthy()).unwrap_or(false);
+            let signal = it.get_member(o.clone(), "signal").ok().filter(|s| s.is_object());
+            (capture, once, signal)
+        }
+        Some(v) => (v.truthy(), false, None),
+        None => (false, false, None),
+    }
+}
+
+/// `EventTarget.addEventListener` for a node or `WINDOW`. A listener is
+/// registered once per (type, callback, capture); `{ signal }` removes it
+/// when the signal aborts, and an already aborted signal adds nothing.
+pub fn add_listener(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId, args: &[Value]) -> Result<Value, JsError> {
+    let event = it.to_string(&arg(args, 0))?.to_string();
+    let callback = arg(args, 1);
+    // A function or an EventListener object (`{ handleEvent() {} }`).
+    if !callback.is_object() {
+        return Ok(Value::Undefined);
+    }
+    let (capture, once, signal) = listener_options(it, args.get(2));
+    if let Some(sig) = &signal {
+        if it.get_member(sig.clone(), "aborted").map(|v| v.truthy()).unwrap_or(false) {
+            return Ok(Value::Undefined);
+        }
+    }
+    {
+        let mut s = state.borrow_mut();
+        let exists = s
+            .listeners
+            .iter()
+            .any(|l| l.node == node && l.capture == capture && l.event == event && strict(&l.callback, &callback));
+        if exists {
+            return Ok(Value::Undefined);
+        }
+        s.listeners.push(Listener { node, event: event.clone(), callback: callback.clone(), once, capture });
+    }
+    if let Some(sig) = signal {
+        let st = state.clone();
+        let remover = it.native("", 0, move |_, _, _| {
+            st.borrow_mut().listeners.retain(|l| {
+                !(l.node == node && l.capture == capture && l.event == event && strict(&l.callback, &callback))
+            });
+            Ok(Value::Undefined)
+        });
+        let add = it.get_member(sig.clone(), "addEventListener").unwrap_or(Value::Undefined);
+        if add.is_callable() {
+            it.call_value(&add, sig, vec![Value::string("abort"), remover])?;
+        }
+    }
+    Ok(Value::Undefined)
+}
+
+/// `EventTarget.removeEventListener`: matches type, callback and capture.
+pub fn remove_listener(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId, args: &[Value]) -> Result<Value, JsError> {
+    let event = it.to_string(&arg(args, 0))?.to_string();
+    let callback = arg(args, 1);
+    let (capture, _, _) = listener_options(it, args.get(2));
+    state.borrow_mut().listeners.retain(|l| {
+        !(l.node == node && l.capture == capture && l.event == event && strict(&l.callback, &callback))
+    });
+    Ok(Value::Undefined)
+}
+
+/// Window events that a `<body>` content attribute handles (`<body
+/// onload>` is `window.onload`).
+const BODY_WINDOW_HANDLERS: &[&str] = &[
+    "onload", "onunload", "onbeforeunload", "onpagehide", "onpageshow", "onhashchange", "onpopstate",
+    "onmessage", "onresize", "onscroll", "onerror", "onfocus", "onblur", "ononline", "onoffline", "onstorage",
+];
+
+/// Compiles an `on…` content attribute (`<button onclick="go()">`) into
+/// the handler function the event handler IDL attribute would hold.
+fn attribute_handler(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId, key: &str) -> Option<Value> {
+    let source = {
+        let s = state.borrow();
+        let element = if node == WINDOW {
+            if !BODY_WINDOW_HANDLERS.contains(&key) {
+                return None;
+            }
+            s.doc.body()?
+        } else {
+            node
+        };
+        s.doc.attr(element, key)?.to_string()
+    };
+    let ctor = it.get_member(Value::Object(it.global.clone()), "Function").ok()?;
+    let args = if key == "onerror" && node == WINDOW {
+        vec![Value::string("event, source, lineno, colno, error"), Value::string(source)]
+    } else {
+        vec![Value::string("event"), Value::string(source)]
+    };
+    match it.call_value(&ctor, Value::Undefined, args) {
+        Ok(f) if f.is_callable() => Some(f),
+        Ok(_) => None,
+        Err(e) => {
+            it.output.push(format!("event handler error: {e}"));
+            None
+        }
+    }
+}
+
+/// Calls an event handler (`onclick`, `window.onerror`) the way the event
+/// handler processing algorithm does: `window.onerror` gets the error's
+/// parts and cancels by returning true; any other handler cancels by
+/// returning false.
+fn call_event_handler(
+    it: &mut Interp,
+    handler: &Value,
+    current: &Value,
+    event: &Value,
+    node: NodeId,
+    event_type: &str,
+    prevented: &Rc<Cell<bool>>,
+) {
+    let error_parts = node == WINDOW
+        && event_type == "error"
+        && event.as_object().map(|e| own_prop(e, "message").is_some()).unwrap_or(false);
+    let args = if error_parts {
+        ["message", "filename", "lineno", "colno", "error"]
+            .iter()
+            .map(|k| it.get_member(event.clone(), k).unwrap_or(Value::Undefined))
+            .collect()
+    } else {
+        vec![event.clone()]
+    };
+    let cancel = match it.call_value(handler, current.clone(), args) {
+        Ok(Value::Bool(true)) => error_parts,
+        Ok(Value::Bool(false)) => !error_parts && event_type != "beforeunload",
+        Ok(_) => false,
+        Err(e) => {
+            it.output.push(format!("event handler error: {e}"));
+            false
+        }
+    };
+    if cancel {
+        prevented.set(true);
+        if let Some(e) = event.as_object() {
+            define(e, "defaultPrevented", Value::Bool(true));
+        }
+    }
+}
+
+/// `globalThis[name].prototype`, so browser-made events are `instanceof`
+/// the page-visible constructor.
+fn global_proto(it: &mut Interp, name: &str) -> Option<veyra_js::value::ObjRef> {
+    let ctor = it.get_member(Value::Object(it.global.clone()), name).ok()?;
+    it.get_member(ctor, "prototype").ok()?.as_object().cloned()
+}
+
+/// Fires a plain event built by the browser (`load`, `scroll`,
+/// `readystatechange`): `bubbles` as the event's definition says, not
+/// cancelable.
+pub fn fire_event(
+    it: &mut Interp,
+    state: &Rc<RefCell<DomState>>,
+    target: NodeId,
+    event_type: &str,
+    bubbles: bool,
+) -> Result<bool, JsError> {
+    let event = it.object();
+    if let Some(e) = event.as_object() {
+        if let Some(proto) = global_proto(it, "Event") {
+            e.borrow_mut().proto = Some(proto);
+        }
+        define(e, "type", Value::string(event_type));
+        define(e, "bubbles", Value::Bool(bubbles));
+        define(e, "cancelable", Value::Bool(false));
+        define(e, "composed", Value::Bool(false));
+        define(e, "isTrusted", Value::Bool(true));
+    }
+    dispatch_event_object(it, state, target, event_type, Some(event))
+}
+
+/// Reports an uncaught exception the way a browser does: an `ErrorEvent`
+/// at the window, seen by `window.onerror` (called with message, source,
+/// line, column and error) and `addEventListener('error')`.
+pub fn report_exception(it: &mut Interp, state: &Rc<RefCell<DomState>>, error: &JsError, filename: &str) {
+    let event = it.object();
+    if let Some(e) = event.as_object() {
+        if let Some(proto) = global_proto(it, "ErrorEvent") {
+            e.borrow_mut().proto = Some(proto);
+        }
+        // The interpreter appends where it stopped (" at offset 5").
+        let text = match error.message.rfind(" at offset ") {
+            Some(i) if error.message[i + 11..].chars().all(|c| c.is_ascii_digit()) => &error.message[..i],
+            _ => error.message.as_str(),
+        };
+        let message = if text.is_empty() {
+            format!("Uncaught {}", error.kind)
+        } else {
+            format!("Uncaught {}: {}", error.kind, text)
+        };
+        // Errors the engine raised itself have no JS object yet: make the
+        // `TypeError`/`ReferenceError` instance a thrown one would be.
+        let thrown = match &error.value {
+            Some(v) => v.clone(),
+            None => {
+                let ctor = it.get_member(Value::Object(it.global.clone()), error.kind).unwrap_or(Value::Undefined);
+                if ctor.is_callable() {
+                    it.call_value(&ctor, Value::Undefined, vec![Value::string(text)]).unwrap_or(Value::Null)
+                } else {
+                    Value::Null
+                }
+            }
+        };
+        define(e, "type", Value::string("error"));
+        define(e, "message", Value::string(message));
+        define(e, "filename", Value::string(filename));
+        define(e, "lineno", Value::Number(error.line as f64));
+        define(e, "colno", Value::Number(1.0));
+        define(e, "error", thrown);
+        define(e, "bubbles", Value::Bool(false));
+        define(e, "cancelable", Value::Bool(true));
+        define(e, "composed", Value::Bool(false));
+        define(e, "isTrusted", Value::Bool(true));
+    }
+    let _ = dispatch_event_object(it, state, WINDOW, "error", Some(event));
 }
 
 pub fn dispatch_event(
@@ -77,20 +303,32 @@ pub fn dispatch_event_object(
         .unwrap_or(true);
     let chain = {
         let s = state.borrow();
-        event_path(&s, target, composed)
+        if target == WINDOW {
+            vec![WINDOW]
+        } else {
+            let mut chain = event_path(&s, target, composed);
+            // The document's parent in an event path is the window, except
+            // for `load` (an image's load never reaches `window.onload`).
+            if chain.last() == Some(&s.doc.root) && event_type != "load" {
+                chain.push(WINDOW);
+            }
+            chain
+        }
     };
-    let walk_chain = if bubbles { chain.clone() } else { vec![target] };
     let handlers: Vec<Listener> = {
         let s = state.borrow();
         s.listeners
             .iter()
-            .filter(|l| l.event == event_type && walk_chain.contains(&l.node))
+            .filter(|l| l.event == event_type && chain.contains(&l.node))
             .cloned()
             .collect()
     };
 
     let prevented = Rc::new(Cell::new(false));
+    // `stopPropagation` lets the current node's listeners finish;
+    // `stopImmediatePropagation` stops at once.
     let stopped = Rc::new(Cell::new(false));
+    let stopped_now = Rc::new(Cell::new(false));
     if let Some(e) = event.as_object() {
         define(e, "type", Value::string(event_type.clone()));
         define(e, "target", wrap(it, state, target));
@@ -99,8 +337,13 @@ pub fn dispatch_event_object(
             define(e, "timeStamp", Value::Number(it.now_ms()));
         }
         let p = prevented.clone();
-        define(e, "preventDefault", it.native("preventDefault", 0, move |_, _, _| {
+        define(e, "defaultPrevented", Value::Bool(false));
+        define(e, "preventDefault", it.native("preventDefault", 0, move |_, this, _| {
             p.set(true);
+            // Later listeners read `defaultPrevented` during the dispatch.
+            if let Some(o) = this.as_object() {
+                define(o, "defaultPrevented", Value::Bool(true));
+            }
             Ok(Value::Undefined)
         }));
         let sf = stopped.clone();
@@ -109,8 +352,10 @@ pub fn dispatch_event_object(
             Ok(Value::Undefined)
         }));
         let sf = stopped.clone();
+        let sn = stopped_now.clone();
         define(e, "stopImmediatePropagation", it.native("stopImmediatePropagation", 0, move |_, _, _| {
             sf.set(true);
+            sn.set(true);
             Ok(Value::Undefined)
         }));
         let st = state.clone();
@@ -160,48 +405,113 @@ pub fn dispatch_event_object(
         }
     }
 
-    for l in handlers {
+    // DOM dispatch: capture listeners from the root down to the target's
+    // parent, then every listener on the target (capturing ones first, as
+    // Chromium does), then, for a bubbling event, non-capturing listeners
+    // from the parent back up. A property handler (`onclick = …`, or the
+    // `onclick` attribute) runs with its node's non-capturing listeners.
+    let mut phases: Vec<(NodeId, u8)> = chain.iter().skip(1).rev().map(|&n| (n, 1u8)).collect();
+    phases.push((target, 2));
+    if bubbles {
+        phases.extend(chain.iter().skip(1).map(|&n| (n, 3u8)));
+    }
+    let key = format!("on{event_type}");
+    for (node, phase) in phases {
         if stopped.get() {
             break;
         }
+        let mut here: Vec<&Listener> = handlers
+            .iter()
+            .filter(|l| {
+                l.node == node
+                    && match phase {
+                        1 => l.capture,
+                        3 => !l.capture,
+                        _ => true,
+                    }
+            })
+            .collect();
+        if phase == 2 {
+            here.sort_by_key(|l| !l.capture);
+        }
+        // Only nodes script can observe need a wrapper: one with listeners,
+        // one script already touched (it may have an `on…` property), or one
+        // carrying an `on…` attribute.
+        let observable = !here.is_empty()
+            || (phase != 1
+                && (node == WINDOW || {
+                    let s = state.borrow();
+                    s.wrappers.contains_key(&node) || s.doc.attr(node, &key).is_some()
+                }));
+        if !observable {
+            continue;
+        }
+        let current = wrap(it, state, node);
         if let Some(e) = event.as_object() {
-            define(e, "currentTarget", wrap(it, state, l.node));
+            define(e, "currentTarget", current.clone());
+            define(e, "eventPhase", Value::Number(phase as f64));
         }
-        let this = wrap(it, state, l.node);
-        let result = it.call_value(&l.callback, this, vec![event.clone()]);
-        if l.once {
-            state.borrow_mut().listeners.retain(|x| {
-                !(x.node == l.node && strict(&x.callback, &l.callback) && x.event == event_type)
-            });
+        // The event handler (`onclick`) sits in the listener list where it
+        // was first set. A content attribute was set by the parser, before
+        // any script listener; a property set from script is taken to come
+        // after the node's listeners.
+        let mut late_handler = None;
+        let mut early_handler = None;
+        if phase != 1 {
+            let property = it.get_member(current.clone(), &key).unwrap_or(Value::Undefined);
+            if property.is_callable() {
+                late_handler = Some(property);
+            } else {
+                early_handler = attribute_handler(it, state, node, &key);
+            }
         }
-        if let Err(e) = result {
-            it.output.push(format!("event handler error: {e}"));
-        }
-    }
-    // Property handlers (`script.onload = …`, `img.onerror = …`) are part of
-    // the event path as well. Bundler chunk loading resolves its promise in a
-    // script's `onload`, so skipping these stalls every dynamic import and, in
-    // turn, hydration.
-    if !stopped.get() {
-        let key = format!("on{event_type}");
-        for node in walk_chain.clone() {
-            if stopped.get() {
+        for l in here {
+            if stopped_now.get() {
                 break;
             }
-            let target = wrap(it, state, node);
-            let handler = it
-                .get_member(target.clone(), &key)
-                .unwrap_or(Value::Undefined);
-            if handler.is_callable() {
-                if let Some(e) = event.as_object() {
-                    define(e, "currentTarget", target.clone());
-                }
-                let result = it.call_value(&handler, target, vec![event.clone()]);
-                if let Err(e) = result {
-                    it.output.push(format!("event handler error: {e}"));
+            // Capturing listeners on the target still run first.
+            if !l.capture {
+                if let Some(handler) = early_handler.take() {
+                    call_event_handler(it, &handler, &current, &event, node, &event_type, &prevented);
+                    if stopped_now.get() {
+                        break;
+                    }
                 }
             }
+            // A listener an earlier one removed does not run.
+            let live = state.borrow().listeners.iter().any(|x| {
+                x.node == l.node && x.capture == l.capture && x.event == l.event && strict(&x.callback, &l.callback)
+            });
+            if !live {
+                continue;
+            }
+            if l.once {
+                state.borrow_mut().listeners.retain(|x| {
+                    !(x.node == l.node && x.capture == l.capture && x.event == l.event && strict(&x.callback, &l.callback))
+                });
+            }
+            let (func, this) = if l.callback.is_callable() {
+                (l.callback.clone(), current.clone())
+            } else {
+                // An EventListener object: `{ handleEvent(e) { … } }`.
+                (it.get_member(l.callback.clone(), "handleEvent").unwrap_or(Value::Undefined), l.callback.clone())
+            };
+            if !func.is_callable() {
+                continue;
+            }
+            if let Err(e) = it.call_value(&func, this, vec![event.clone()]) {
+                it.output.push(format!("event handler error: {e}"));
+            }
         }
+        if let Some(handler) = early_handler.or(late_handler) {
+            if !stopped_now.get() {
+                call_event_handler(it, &handler, &current, &event, node, &event_type, &prevented);
+            }
+        }
+    }
+    if let Some(e) = event.as_object() {
+        define(e, "eventPhase", Value::Number(0.0));
+        define(e, "currentTarget", Value::Null);
     }
     if let Some(e) = event.as_object() {
         define(e, "defaultPrevented", Value::Bool(prevented.get()));
@@ -224,7 +534,7 @@ fn default_action(
     target: NodeId,
     event_type: &str,
 ) -> Result<(), JsError> {
-    if event_type != "click" {
+    if event_type != "click" || target == WINDOW {
         return Ok(());
     }
     let mut navigation = None;

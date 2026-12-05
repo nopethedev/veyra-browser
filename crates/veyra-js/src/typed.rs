@@ -981,23 +981,27 @@ fn construct(it: &mut Interp, kind: TaKind, args: &[Value], into: Option<ObjRef>
         make_view(it, kind, bytes, buf_obj, offset, length, into)
     } else {
         let values: Option<Vec<Value>> = match &first {
-            Value::Undefined | Value::Null => Some(Vec::new()),
-            Value::Number(n) => {
-                if *n < 0.0 || n.fract() != 0.0 && n.is_finite() {
+            Value::Undefined => Some(Vec::new()),
+            Value::Object(_) => match view_of(&first) {
+                Some(v) => Some(v.values()),
+                None => Some(it.iterate(&first).or_else(|_| array_like(it, &first))?),
+            },
+            _ => {
+                // ToIndex: any primitive length is truncated toward zero
+                // (`new Uint8Array(80.25)` has 80 elements, `"8"` has 8);
+                // only negative and infinite lengths throw.
+                let n = first.to_number();
+                let n = if n.is_nan() { 0.0 } else { n.trunc() };
+                if n < 0.0 || n > 9_007_199_254_740_991.0 {
                     return Err(JsError::range_error(format!("Invalid typed array length: {n}")));
                 }
-                let len = first.to_index();
+                let len = n as usize;
                 if len * s > MAX_BYTES {
                     return Err(JsError::range_error("Array buffer allocation failed"));
                 }
                 let (buf_obj, bytes) = new_buffer(it, vec![0u8; len * s]);
                 return Ok(make_view(it, kind, bytes, buf_obj, 0, len, into));
             }
-            Value::Object(_) => match view_of(&first) {
-                Some(v) => Some(v.values()),
-                None => Some(it.iterate(&first).or_else(|_| array_like(it, &first))?),
-            },
-            _ => Some(Vec::new()),
         };
         let values = values.unwrap_or_default();
         let (buf_obj, bytes) = new_buffer(it, vec![0u8; values.len() * s]);
