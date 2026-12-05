@@ -992,7 +992,51 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
             return false;
         }
     }
-    true
+    keyword_value_valid(&prop, &value)
+}
+
+/// For properties whose values are plain keywords, checks the value is one
+/// browsers accept, so `CSS.supports("display", "nonsense")` is false. Other
+/// properties are not validated here.
+fn keyword_value_valid(prop: &str, value: &str) -> bool {
+    if matches!(value, "inherit" | "initial" | "unset" | "revert" | "revert-layer") {
+        return true;
+    }
+    let single: &[&str] = match prop {
+        "position" => &["static", "relative", "absolute", "fixed", "sticky", "-webkit-sticky"],
+        "float" => &["none", "left", "right", "inline-start", "inline-end"],
+        "clear" => &["none", "left", "right", "both", "inline-start", "inline-end"],
+        "visibility" => &["visible", "hidden", "collapse"],
+        "box-sizing" => &["content-box", "border-box"],
+        "flex-direction" => &["row", "row-reverse", "column", "column-reverse"],
+        "flex-wrap" => &["nowrap", "wrap", "wrap-reverse"],
+        "pointer-events" => &[
+            "auto", "none", "visiblepainted", "visiblefill", "visiblestroke", "visible",
+            "painted", "fill", "stroke", "all", "bounding-box",
+        ],
+        "text-transform" => &["none", "capitalize", "uppercase", "lowercase", "full-width", "full-size-kana"],
+        "font-style" => &["normal", "italic", "oblique"],
+        "white-space" => &["normal", "nowrap", "pre", "pre-wrap", "pre-line", "break-spaces"],
+        "table-layout" => &["auto", "fixed"],
+        "border-collapse" => &["collapse", "separate"],
+        "resize" => &["none", "both", "horizontal", "vertical", "block", "inline"],
+        _ => {
+            if prop == "display" {
+                const DISPLAY: &[&str] = &[
+                    "none", "contents", "block", "inline", "inline-block", "flex", "inline-flex",
+                    "grid", "inline-grid", "flow", "flow-root", "table", "inline-table",
+                    "table-row", "table-cell", "table-row-group", "table-header-group",
+                    "table-footer-group", "table-column", "table-column-group", "table-caption",
+                    "list-item", "run-in", "ruby", "ruby-base", "ruby-text", "ruby-base-container",
+                    "ruby-text-container", "-webkit-box", "-webkit-inline-box", "math",
+                ];
+                let parts: Vec<&str> = value.split_whitespace().collect();
+                return !parts.is_empty() && parts.len() <= 3 && parts.iter().all(|p| DISPLAY.contains(p));
+            }
+            return true;
+        }
+    };
+    single.contains(&value)
 }
 
 fn strip_outer_parens(mut s: &str) -> &str {

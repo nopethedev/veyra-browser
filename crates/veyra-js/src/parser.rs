@@ -1280,13 +1280,13 @@ impl Parser {
                 } else {
                     expr = Expr::Member { object: Box::new(expr), property: Box::new(prop), computed: true, optional: false, offset };
                 }
-            } else if let Tok::Template { raw, exprs } = self.peek().clone() {
+            } else if let Tok::Template { raw, exprs, source } = self.peek().clone() {
                 if optional {
                     break;
                 }
                 self.bump();
                 let exprs = self.parse_template_exprs(exprs)?;
-                expr = Expr::TaggedTemplate { tag: Box::new(expr), raw, exprs };
+                expr = Expr::TaggedTemplate { tag: Box::new(expr), raw, exprs, source };
             } else if self.peek().is_punct("(") {
                 let args = self.parse_args()?;
                 if optional {
@@ -1439,7 +1439,7 @@ impl Parser {
                 self.bump();
                 Ok(Expr::Regex { source, flags })
             }
-            Tok::Template { raw, exprs } => {
+            Tok::Template { raw, exprs, .. } => {
                 self.bump();
                 let parsed = self.parse_template_exprs(exprs)?;
                 Ok(Expr::Template { raw, exprs: parsed })
@@ -1448,6 +1448,12 @@ impl Parser {
                 if self.peek_at(1).is_keyword("function") && name == "async" {
                     self.bump();
                     return self.parse_function_expr(true);
+                }
+                // Ergonomic brand check `#x in obj` (ES2022): private names
+                // are stored under their `#name` key, so it becomes a key test.
+                if name.starts_with('#') && self.peek_at(1).is_keyword("in") {
+                    self.bump();
+                    return Ok(Expr::String(name));
                 }
                 self.bump();
                 Ok(match name.as_str() {

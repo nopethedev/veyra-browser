@@ -176,7 +176,7 @@ pub enum Expr {
     Function(Rc<FnNode>),
     Class(Rc<ClassNode>),
     Template { raw: Vec<String>, exprs: Vec<Expr> },
-    TaggedTemplate { tag: Box<Expr>, raw: Vec<String>, exprs: Vec<Expr> },
+    TaggedTemplate { tag: Box<Expr>, raw: Vec<String>, exprs: Vec<Expr>, source: Vec<String> },
     Unary(UnOp, Box<Expr>),
     Update { inc: bool, prefix: bool, target: Box<Expr> },
     Binary(BinOp, Box<Expr>, Box<Expr>),

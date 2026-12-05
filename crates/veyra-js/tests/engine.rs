@@ -632,3 +632,49 @@ fn shutdown_frees_a_function_prototype_cycle() {
     drop(it);
     assert!(weak.upgrade().is_none(), "function/prototype cycle survived shutdown");
 }
+
+#[test]
+fn json_stringify_handles_replacer_indent_and_cycles() {
+    let out = eval(r#"
+        var a = { x: 1 }; a.self = a;
+        var cyc; try { JSON.stringify(a); } catch (e) { cyc = e instanceof TypeError; }
+        result = [
+            JSON.stringify({ a: [1, { b: 'x' }], d: undefined, e: [] }, null, 2),
+            JSON.stringify({ a: 1, b: 2, c: { a: 3, z: 4 } }, ['a', 'c']),
+            JSON.stringify({ n: 5, s: 'x' }, function (k, v) { return typeof v === 'number' ? v * 2 : v; }),
+            JSON.stringify([undefined, function () {}]),
+            String(JSON.stringify(undefined)),
+            JSON.stringify(new Number(3)),
+            JSON.stringify({ k: 1 }, null, '--'),
+            cyc
+        ].join('|');
+    "#);
+    assert_eq!(
+        out,
+        "{\n  \"a\": [\n    1,\n    {\n      \"b\": \"x\"\n    }\n  ],\n  \"e\": []\n}|{\"a\":1,\"c\":{\"a\":3}}|{\"n\":10,\"s\":\"x\"}|[null,null]|undefined|3|{\n--\"k\": 1\n}|true"
+    );
+}
+
+#[test]
+fn tagged_templates_see_raw_strings_and_private_brand_checks_work() {
+    let out = eval(r#"
+        function tag(s) { return s.raw.join('#') + '/' + s.join('#'); }
+        class C { #x = 1; static has(o) { return #x in o; } }
+        result = [tag`a\n${1}b\t`, String.raw`x\ty${2}z`, String.raw({ raw: ['p', 'q'] }, 9),
+                  C.has(new C()), C.has({})].join('|');
+    "#);
+    assert_eq!(out, "a\\n#b\\t/a\n#b\t|x\\ty2z|p9q|true|false");
+}
+
+#[test]
+fn error_names_come_from_the_prototype_chain() {
+    let out = eval(r#"
+        class V extends Error {}
+        V.prototype.name = 'V';
+        var t; try { null.x; } catch (e) { t = e.name; }
+        result = [String(new V('m')), new V('m').name, String(new TypeError('t')), t,
+                  Object.prototype.hasOwnProperty.call(new Error('x'), 'name'),
+                  new Error('').toString(), JSON.stringify(new Error('q'))].join('|');
+    "#);
+    assert_eq!(out, "V: m|V|TypeError: t|TypeError|false|Error|{}");
+}

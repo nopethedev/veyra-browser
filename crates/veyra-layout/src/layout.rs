@@ -4465,7 +4465,12 @@ impl<'a> Engine<'a> {
                 }
             }
             let span = span.min(ncols.saturating_sub(col0)).max(1);
-            let mut row_span = 1usize;
+            // Like columns, the row span can come from the start line
+            // (`grid-row: span 2`, which leaves the end at `auto`).
+            let mut row_span = match &cs.grid_row_start {
+                GridPlacement::Span(n) => (*n as usize).max(1),
+                _ => 1,
+            };
             if let GridPlacement::Span(n) = &cs.grid_row_end {
                 row_span = row_span.max(*n as usize);
             }

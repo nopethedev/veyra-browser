@@ -883,7 +883,12 @@ impl Interp {
         obj.borrow_mut().kind = ObjKind::Error { name: kind.to_string() };
         // Own but not enumerable: JSON.stringify(error) is "{}".
         define_with(&obj, "message", Value::string(message.to_string()), true, false, true);
-        define_with(&obj, "name", Value::string(kind.to_string()), true, false, true);
+        // Standard errors inherit `name` from their prototype as in browsers,
+        // so `class E extends Error {}` with `E.prototype.name = "E"` reports
+        // "E". Engine-made errors of other kinds carry it as an own property.
+        if !matches!(kind, "Error" | "TypeError" | "RangeError" | "SyntaxError" | "ReferenceError") {
+            define_with(&obj, "name", Value::string(kind.to_string()), true, false, true);
+        }
         let mut frames: Vec<String> = self.stack.iter().rev().map(|n| format!("    at {n}")).collect();
         if self.current_line > 0 {
             frames.push(format!("    at line {}", self.current_line));
@@ -3112,20 +3117,18 @@ impl Interp {
                         return Ok(format_date(ms));
                     }
                     "error" => {
-                        let (name, msg) = {
-                            let o = o.borrow();
-                            let name = match &o.kind {
-                                ObjKind::Error { name } => name.clone(),
-                                _ => "Error".into(),
-                            };
-                            let msg = o
-                                .props
-                                .get("message")
-                                .map(|p| self.to_string_primitive_of(&p.value))
-                                .unwrap_or_default();
-                            (name, msg)
-                        };
-                        return Ok(if msg.is_empty() { name } else { format!("{name}: {msg}") });
+                        // Read name and message through the prototype chain, so
+                        // subclasses that set `prototype.name` print it.
+                        let v = Value::Object(o.clone());
+                        let name = self.get_member(v.clone(), "name")?;
+                        let name = if name.is_undefined() { "Error".to_string() } else { self.to_string(&name)?.to_string() };
+                        let msg = self.get_member(v, "message")?;
+                        let msg = if msg.is_undefined() { String::new() } else { self.to_string(&msg)?.to_string() };
+                        return Ok(match (name.is_empty(), msg.is_empty()) {
+                            (true, _) => msg,
+                            (_, true) => name,
+                            _ => format!("{name}: {msg}"),
+                        });
                     }
                     "regexp" => {
                         let o = o.borrow();
@@ -4224,12 +4227,12 @@ impl Interp {
                 }
                 Ok(Value::string(out))
             }
-            Expr::TaggedTemplate { tag, raw, exprs } => {
+            Expr::TaggedTemplate { tag, raw, exprs, source } => {
                 let tag = self.eval_expr(tag, env)?;
                 let strings: Vec<Value> = raw.iter().map(|s| Value::string(s.clone())).collect();
                 let strings_value = self.array_from(strings);
                 let strings = strings_value.as_object().unwrap();
-                let raw_values: Vec<Value> = raw.iter().map(|s| Value::string(s.clone())).collect();
+                let raw_values: Vec<Value> = source.iter().map(|s| Value::string(s.clone())).collect();
                 let raw_array = self.array_from(raw_values);
                 strings.borrow_mut().props.insert("raw".into(), Prop::data(raw_array, false));
                 let mut args = vec![strings_value];
@@ -5545,14 +5548,91 @@ impl Interp {
     // ------------------------------------------------------------------
 
     pub fn json_stringify(&mut self, value: &Value) -> Result<String, JsError> {
-        let mut out = String::new();
-        self.json_serialize(value, &mut out)?;
-        Ok(out)
+        Ok(self.json_stringify_with(value, &Value::Undefined, &Value::Undefined)?.unwrap_or_default())
     }
 
-    fn json_serialize(&mut self, value: &Value, out: &mut String) -> Result<(), JsError> {
-        match value {
-            Value::Undefined => out.push_str("null"),
+    /// `JSON.stringify(value, replacer, space)` per spec: a replacer function
+    /// or allow-list array, indentation from a number or string, wrapper
+    /// objects unboxed, and a TypeError on cycles instead of a stack overflow.
+    /// Returns `None` when the result is `undefined`.
+    pub fn json_stringify_with(&mut self, value: &Value, replacer: &Value, space: &Value) -> Result<Option<String>, JsError> {
+        let mut space = space.clone();
+        if let Value::Object(o) = &space {
+            let unboxed = match &o.borrow().kind {
+                ObjKind::NumberObj(n) => Some(Value::Number(*n)),
+                ObjKind::StringObj(s) => Some(Value::string(s.clone())),
+                _ => None,
+            };
+            if let Some(u) = unboxed {
+                space = u;
+            }
+        }
+        let gap = match &space {
+            Value::Number(n) => " ".repeat(n.clamp(0.0, 10.0) as usize),
+            Value::String(s) => s.chars().take(10).collect(),
+            _ => String::new(),
+        };
+        let mut allow: Option<Vec<String>> = None;
+        let mut replacer_fn = None;
+        if replacer.is_callable() {
+            replacer_fn = Some(replacer.clone());
+        } else if let Some(items) = array_values(replacer) {
+            let mut keys: Vec<String> = Vec::new();
+            for item in items {
+                let boxed = match &item {
+                    Value::Object(o) => matches!(o.borrow().kind, ObjKind::NumberObj(_) | ObjKind::StringObj(_)),
+                    _ => false,
+                };
+                let key = match &item {
+                    Value::String(s) => s.to_string(),
+                    Value::Number(_) => self.to_string(&item)?,
+                    Value::Object(_) if boxed => self.to_string(&item)?,
+                    _ => continue,
+                };
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            allow = Some(keys);
+        }
+        let wrapper = new_object(Some(self.intrinsics.object_proto.clone()));
+        define(&wrapper, "", value.clone());
+        let mut ctx = JsonCtx { replacer: replacer_fn, allow, gap, indent: String::new(), stack: Vec::new() };
+        let mut out = String::new();
+        let wrote = self.json_property(&mut ctx, &Value::Object(wrapper), "", value.clone(), &mut out)?;
+        Ok(if wrote { Some(out) } else { None })
+    }
+
+    /// SerializeJSONProperty. Returns false when the value serializes to
+    /// `undefined` (functions, symbols, undefined), so callers skip the key.
+    fn json_property(&mut self, ctx: &mut JsonCtx, holder: &Value, key: &str, mut value: Value, out: &mut String) -> Result<bool, JsError> {
+        if matches!(value, Value::Object(_) | Value::BigInt(_)) {
+            if let Ok(f) = self.get_member(value.clone(), "toJSON") {
+                if f.is_callable() {
+                    value = self.call_value(&f, value.clone(), vec![Value::string(key)])?;
+                }
+            }
+        }
+        if let Some(r) = ctx.replacer.clone() {
+            value = self.call_value(&r, holder.clone(), vec![Value::string(key), value])?;
+        }
+        if let Value::Object(o) = &value {
+            let unboxed = match &o.borrow().kind {
+                ObjKind::NumberObj(n) => Some(Value::Number(*n)),
+                ObjKind::StringObj(s) => Some(Value::string(s.clone())),
+                ObjKind::BooleanObj(b) => Some(Value::Bool(*b)),
+                _ => None,
+            };
+            if let Some(u) = unboxed {
+                value = match u {
+                    Value::Number(_) => Value::Number(self.to_number_value(&value)?),
+                    Value::String(_) => Value::string(self.to_string(&value)?),
+                    other => other,
+                };
+            }
+        }
+        match &value {
+            Value::Undefined => return Ok(false),
             Value::Null => out.push_str("null"),
             Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Value::Number(n) => {
@@ -5562,71 +5642,97 @@ impl Interp {
                     out.push_str("null");
                 }
             }
-            Value::String(s) => out.push_str(&json_quote(s)),
+            Value::String(s) => {
+                if value.is_symbol() {
+                    return Ok(false);
+                }
+                out.push_str(&json_quote(s));
+            }
             Value::BigInt(_) => {
                 return Err(JsError::type_error("Do not know how to serialize a BigInt"));
             }
             Value::Object(o) => {
-                // `toJSON` wins over property enumeration (Date, URL, custom
-                // types); a method returning the same object is ignored to
-                // avoid recursing forever.
-                if let Ok(f) = self.get_member(value.clone(), "toJSON") {
-                    if f.is_callable() {
-                        let converted = self.call_value(&f, value.clone(), vec![])?;
-                        let same = match (&converted, value) {
-                            (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
-                            _ => false,
-                        };
-                        if !same {
-                            return self.json_serialize(&converted, out);
-                        }
-                    }
+                if value.is_callable() {
+                    return Ok(false);
                 }
-                let kind_tag = {
-                    let o = o.borrow();
-                    match &o.kind {
-                        ObjKind::Array(_) => "array",
-                        ObjKind::Function(_) => "skip",
-                        _ => "object",
-                    }
-                };
-                if kind_tag == "skip" {
-                    out.push_str("null");
-                    return Ok(());
+                if ctx.stack.iter().any(|x| Rc::ptr_eq(x, o)) {
+                    return Err(JsError::type_error("Converting circular structure to JSON"));
                 }
-                if kind_tag == "array" {
-                    let values = array_values(value).unwrap_or_default();
-                    out.push('[');
-                    for (i, v) in values.iter().enumerate() {
-                        if i > 0 {
-                            out.push(',');
-                        }
-                        self.json_serialize(v, out)?;
-                    }
-                    out.push(']');
+                ctx.stack.push(o.clone());
+                let stepback = ctx.indent.clone();
+                ctx.indent.push_str(&ctx.gap.clone());
+                let is_array = matches!(o.borrow().kind, ObjKind::Array(_));
+                let result = if is_array {
+                    self.json_array(ctx, &value, out)
                 } else {
-                    let keys = self.enumerable_own_keys(&o)?;
-                    out.push('{');
-                    let mut first = true;
-                    for k in keys {
-                        let v = match self.get_member(value.clone(), &k) {
-                            Ok(v) => v,
-                            Err(_) => continue,
-                        };
-                        if matches!(v, Value::Undefined) || v.is_callable() {
-                            continue;
-                        }
-                        if !first {
-                            out.push(',');
-                        }
-                        first = false;
-                        out.push_str(&json_quote(&k));
-                        out.push(':');
-                        self.json_serialize(&v, out)?;
-                    }
-                    out.push('}');
-                }
+                    self.json_object(ctx, o, &value, out)
+                };
+                ctx.indent = stepback;
+                ctx.stack.pop();
+                result?;
             }
+        }
+        Ok(true)
+    }
+
+    fn json_array(&mut self, ctx: &mut JsonCtx, value: &Value, out: &mut String) -> Result<(), JsError> {
+        let values = array_values(value).unwrap_or_default();
+        if values.is_empty() {
+            out.push_str("[]");
+            return Ok(());
+        }
+        out.push('[');
+        for (i, v) in values.into_iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            if !ctx.gap.is_empty() {
+                out.push('\n');
+                out.push_str(&ctx.indent);
+            }
+            let mut item = String::new();
+            if self.json_property(ctx, value, &i.to_string(), v, &mut item)? {
+                out.push_str(&item);
+            } else {
+                out.push_str("null");
+            }
+        }
+        if !ctx.gap.is_empty() {
+            out.push('\n');
+            out.push_str(&ctx.indent[..ctx.indent.len() - ctx.gap.len()]);
+        }
+        out.push(']');
+        Ok(())
+    }
+
+    fn json_object(&mut self, ctx: &mut JsonCtx, o: &ObjRef, value: &Value, out: &mut String) -> Result<(), JsError> {
+        let keys = match &ctx.allow {
+            Some(list) => list.clone(),
+            None => self.enumerable_own_keys(o)?,
+        };
+        let mut parts: Vec<String> = Vec::new();
+        for k in keys {
+            let v = self.get_member(value.clone(), &k)?;
+            let mut item = String::new();
+            if self.json_property(ctx, value, &k, v, &mut item)? {
+                let sep = if ctx.gap.is_empty() { ":" } else { ": " };
+                parts.push(format!("{}{}{}", json_quote(&k), sep, item));
+            }
+        }
+        if parts.is_empty() {
+            out.push_str("{}");
+        } else if ctx.gap.is_empty() {
+            out.push('{');
+            out.push_str(&parts.join(","));
+            out.push('}');
+        } else {
+            let outer = &ctx.indent[..ctx.indent.len() - ctx.gap.len()];
+            out.push_str("{\n");
+            out.push_str(&ctx.indent);
+            out.push_str(&parts.join(&format!(",\n{}", ctx.indent)));
+            out.push('\n');
+            out.push_str(outer);
+            out.push('}');
         }
         Ok(())
     }
@@ -6259,4 +6365,13 @@ fn graph_generator(
     seen_generators: &mut HashSet<usize>,
 ) {
     Walk { objects, envs, seen_objects, seen_envs, seen_promises, seen_generators }.generator(gen);
+}
+
+/// State for one `JSON.stringify` call.
+struct JsonCtx {
+    replacer: Option<Value>,
+    allow: Option<Vec<String>>,
+    gap: String,
+    indent: String,
+    stack: Vec<ObjRef>,
 }

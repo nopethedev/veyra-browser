@@ -375,3 +375,49 @@ fn class_list_supports_and_node_is_connected_match_the_spec() {
         "false,function,true,false,true,true,true"
     );
 }
+
+#[test]
+fn history_location_and_dom_mutation_helpers_follow_the_spec() {
+    let mut page = page_with("<!doctype html><style>p { color: red }</style><div id=host></div>");
+    assert_eq!(
+        eval(
+            &mut page,
+            r#"var before = location.pathname;
+            history.pushState({ s: 1 }, '', '?pushed=1#h');
+            var pushed = [location.search, location.hash, history.state.s, history.length];
+            history.replaceState(null, '', before);
+            var d = document.createElement('section');
+            d.innerHTML = '<div class=a><span></span></div>';
+            var span = d.querySelector('span');
+            var p = document.createElement('div'), a = document.createElement('a');
+            p.append(a); a.before('1', document.createElement('i')); a.after('2'); a.replaceWith('r', document.createElement('b'));
+            var sheet = document.querySelector('style').sheet;
+            var idx = sheet.insertRule('.zz { color: blue }', 0);
+            var clone = structuredClone({ m: new Map([[1, { x: 1 }]]), s: new Set([2]), r: /a/g });
+            var err; try { structuredClone(function () {}); } catch (e) { err = e.name; }
+            [pushed.join(), location.search, history.state, span.closest('.a') === d.firstChild, span.closest('nope'),
+             p.innerHTML, idx, sheet.cssRules.length, sheet.cssRules[0].selectorText,
+             clone.m.get(1).x, clone.s.has(2), clone.r.flags, err,
+             CSS.supports('display', 'grid'), CSS.supports('display', 'nonsense'), CSS.supports('position', 'sticky'),
+             typeof console.group, typeof console.time, typeof console.table].join('|')"#
+        ),
+        "?pushed=1,#h,1,2|||true||1<i></i>r<b></b>2|0|2|.zz|1|true|g|DataCloneError|true|false|true|function|function|function"
+    );
+}
+
+#[test]
+fn grid_row_span_from_the_start_line_is_honoured_by_auto_placement() {
+    let mut page = page_with(
+        "<!doctype html><style>body{margin:0}.g{display:grid;grid-template-columns:1fr 2fr 1fr;grid-template-rows:20px 20px;gap:4px;width:300px}\
+         .g div:first-child{grid-row:span 2}</style><div class=g><div></div><div></div><div></div><div></div><div></div></div>",
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            r#"Array.prototype.map.call(document.querySelectorAll('.g div'), function (d) {
+                var r = d.getBoundingClientRect(); return [r.x, r.y, r.height].map(Math.round).join(',');
+            }).join(' ')"#
+        ),
+        "0,0,44 77,0,20 227,0,20 77,24,20 227,24,20"
+    );
+}

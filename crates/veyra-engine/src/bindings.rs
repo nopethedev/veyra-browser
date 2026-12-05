@@ -972,10 +972,46 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
 
     let history = it.object();
     if let Some(h) = history.as_object() {
-        define(h, "length", Value::Number(1.0));
-        for name in ["pushState", "replaceState"] {
-            define(h, name, it.native(name, 2, |_, _, _| Ok(Value::Undefined)));
+        // Session history for the current document: pushState/replaceState
+        // change the document URL (same origin only) and the state object,
+        // and `length` counts pushed entries.
+        let hist_state = Rc::new(RefCell::new(Value::Null));
+        let hist_len = Rc::new(std::cell::Cell::new(1.0f64));
+        for (name, push) in [("pushState", true), ("replaceState", false)] {
+            let st = state.clone();
+            let hs = hist_state.clone();
+            let hl = hist_len.clone();
+            define(h, name, it.native(name, 2, move |it, _, args| {
+                let url_arg = arg(&args, 2);
+                if !matches!(url_arg, Value::Undefined | Value::Null) {
+                    let s = it.to_string(&url_arg)?;
+                    let target = st.borrow().resolve(&s);
+                    let current = st.borrow().base.clone();
+                    let same = target.scheme == current.scheme
+                        && target.host == current.host
+                        && target.port == current.port;
+                    if !same {
+                        let e = it.make_error("Error", &format!("{name}: cannot change the URL to another origin"));
+                        if let Some(o) = e.as_object() {
+                            define(o, "name", Value::string("SecurityError"));
+                        }
+                        return Err(JsError::throw(e));
+                    }
+                    st.borrow_mut().base = target;
+                }
+                *hs.borrow_mut() = arg(&args, 0);
+                if push {
+                    hl.set(hl.get() + 1.0);
+                }
+                Ok(Value::Undefined)
+            }));
         }
+        let hs = hist_state.clone();
+        let get_state = it.native("state", 0, move |_, _, _| Ok(hs.borrow().clone()));
+        define_accessor(h, "state", Some(get_state), None, true);
+        let hl = hist_len.clone();
+        let get_len = it.native("length", 0, move |_, _, _| Ok(Value::Number(hl.get())));
+        define_accessor(h, "length", Some(get_len), None, true);
         define(h, "back", it.native("back", 0, |_, _, _| Ok(Value::Undefined)));
         define(h, "forward", it.native("forward", 0, |_, _, _| Ok(Value::Undefined)));
         define(h, "go", it.native("go", 1, |_, _, _| Ok(Value::Undefined)));
@@ -2229,16 +2265,86 @@ pub fn wrap(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) -> Val
         let st = state.clone();
         let sheet = it.object();
         if let Some(sh) = sheet.as_object().cloned() {
+            // Rules added through CSSOM, with the index each was inserted at
+            // in the sheet's rule list. They render through `extra_css`;
+            // `cssRules` merges them with the element's own rules.
+            let inserted: Rc<RefCell<Vec<(usize, String)>>> = Rc::new(RefCell::new(Vec::new()));
+            fn merged(st: &Rc<RefCell<DomState>>, node: NodeId, inserted: &[(usize, String)]) -> Vec<String> {
+                let mut rules = split_css_rules(&st.borrow().doc.text_content(node));
+                for (idx, rule) in inserted {
+                    let at = (*idx).min(rules.len());
+                    rules.insert(at, rule.clone());
+                }
+                rules
+            }
             let st2 = st.clone();
+            let ins = inserted.clone();
             define(&sh, "insertRule", it.native("insertRule", 1, move |it, _, args| {
-                let rule = it.to_string(&arg(&args, 0))?;
+                let rule = it.to_string(&arg(&args, 0))?.trim().to_string();
+                let len = merged(&st2, node, &ins.borrow()).len();
+                let index = match args.get(1) {
+                    Some(v) if !v.is_undefined() => {
+                        let n = it.to_number_value(v)?;
+                        if !(n >= 0.0) || n as usize > len {
+                            let e = it.make_error("Error", "insertRule: index is out of range");
+                            if let Some(o) = e.as_object() {
+                                define(o, "name", Value::string("IndexSizeError"));
+                            }
+                            return Err(JsError::throw(e));
+                        }
+                        n as usize
+                    }
+                    _ => 0,
+                };
+                ins.borrow_mut().push((index, rule.clone()));
                 st2.borrow_mut().extra_css.push(rule);
                 st2.borrow_mut().mark_dirty();
-                Ok(Value::Number(0.0))
+                Ok(Value::Number(index as f64))
             }));
-            define(&sh, "deleteRule", it.native("deleteRule", 1, |_, _, _| Ok(Value::Undefined)));
-            define(&sh, "cssRules", it.array_from(vec![]));
+            let st2 = st.clone();
+            let ins = inserted.clone();
+            define(&sh, "deleteRule", it.native("deleteRule", 1, move |it, _, args| {
+                let index = it.to_number_value(&arg(&args, 0))?;
+                let rules = merged(&st2, node, &ins.borrow());
+                let Some(text) = rules.get(index.max(0.0) as usize).cloned() else {
+                    return Ok(Value::Undefined);
+                };
+                let mut list = ins.borrow_mut();
+                if let Some(pos) = list.iter().position(|(_, r)| *r == text) {
+                    list.remove(pos);
+                    let mut s = st2.borrow_mut();
+                    if let Some(p) = s.extra_css.iter().position(|r| *r == text) {
+                        s.extra_css.remove(p);
+                    }
+                    s.mark_dirty();
+                }
+                Ok(Value::Undefined)
+            }));
+            let st2 = st.clone();
+            let ins = inserted.clone();
+            let get_rules = it.native("cssRules", 0, move |it, _, _| {
+                let rules: Vec<Value> = merged(&st2, node, &ins.borrow())
+                    .into_iter()
+                    .map(|css_text| {
+                        let rule = it.object();
+                        if let Some(o) = rule.as_object() {
+                            if !css_text.starts_with('@') {
+                                if let Some((sel, _)) = css_text.split_once('{') {
+                                    define(o, "selectorText", Value::string(sel.trim()));
+                                }
+                                define(o, "type", Value::Number(1.0));
+                            }
+                            define(o, "cssText", Value::string(css_text));
+                        }
+                        rule
+                    })
+                    .collect();
+                Ok(it.array_from(rules))
+            });
+            define_accessor(&sh, "cssRules", Some(get_rules.clone()), None, true);
+            define_accessor(&sh, "rules", Some(get_rules), None, false);
             define(&sh, "disabled", Value::Bool(false));
+            define(&sh, "ownerNode", obj.clone());
         }
         define(&obj_ref, "sheet", sheet);
     }
@@ -2877,16 +2983,8 @@ pub(crate) fn make_selection(it: &mut Interp) -> Value {
 fn make_location(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> Value {
     let obj = it.object();
     let url = state.borrow().base.clone();
+    let _ = url;
     if let Some(o) = obj.as_object() {
-        let host = if let Some(port) = url.port {
-            format!("{}:{port}", url.host)
-        } else {
-            url.host.clone()
-        };
-        let origin = url
-            .origin()
-            .map(|o| format!("{}://{}", o.scheme, o.host))
-            .unwrap_or_default();
         let st_href = state.clone();
         let get_href = it.native("href", 0, move |_, _, _| {
             Ok(Value::string(st_href.borrow().base.to_string()))
@@ -2899,16 +2997,15 @@ fn make_location(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> Value {
             Ok(Value::Undefined)
         });
         define_accessor(o, "href", Some(get_href), Some(set_href), true);
-        for (name, value) in [
-            ("protocol", format!("{}:", url.scheme)),
-            ("host", host),
-            ("hostname", url.host.clone()),
-            ("pathname", url.path.clone()),
-            ("search", url.query.as_ref().map(|q| format!("?{q}")).unwrap_or_default()),
-            ("hash", url.fragment.as_ref().map(|f| format!("#{f}")).unwrap_or_default()),
-            ("origin", origin),
-        ] {
-            define(o, name, Value::string(value));
+        // The other fields are live views of the document URL, so
+        // history.pushState / replaceState and fragment changes show up in
+        // `location` the way they do in browsers.
+        for name in ["protocol", "host", "hostname", "port", "pathname", "search", "hash", "origin"] {
+            let st = state.clone();
+            let getter = it.native(name, 0, move |_, _, _| {
+                Ok(Value::string(location_field(&st.borrow().base, name)))
+            });
+            define_accessor(o, name, Some(getter), None, true);
         }
         let st = state.clone();
         define(o, "assign", it.native("assign", 1, move |it, _, args| {
@@ -2935,6 +3032,35 @@ fn make_location(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> Value {
         }));
     }
     obj
+}
+
+/// One component of a URL, serialized the way `Location` and `URL` expose it.
+fn location_field(url: &veyra_common::Url, name: &str) -> String {
+    let default_port = matches!(
+        (url.scheme.as_str(), url.port),
+        ("http", Some(80)) | ("https", Some(443)) | ("ws", Some(80)) | ("wss", Some(443))
+    );
+    let port = if default_port { None } else { url.port };
+    match name {
+        "protocol" => format!("{}:", url.scheme),
+        "host" => match port {
+            Some(p) => format!("{}:{p}", url.host),
+            None => url.host.clone(),
+        },
+        "hostname" => url.host.clone(),
+        "port" => port.map(|p| p.to_string()).unwrap_or_default(),
+        "pathname" => url.path.clone(),
+        "search" => url.query.as_ref().filter(|q| !q.is_empty()).map(|q| format!("?{q}")).unwrap_or_default(),
+        "hash" => url.fragment.as_ref().filter(|f| !f.is_empty()).map(|f| format!("#{f}")).unwrap_or_default(),
+        "origin" => {
+            if url.host.is_empty() {
+                "null".to_string()
+            } else {
+                format!("{}://{}", url.scheme, location_field(url, "host"))
+            }
+        }
+        _ => String::new(),
+    }
 }
 
 /// Splits a stylesheet into its top-level rules so CSSOM edits can insert and

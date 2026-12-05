@@ -1536,19 +1536,27 @@ pub fn install(it: &mut Interp) {
     if let Some(o) = string_ctor.as_object() {
         define(o, "prototype", Value::Object(string_proto.clone()));
         define(o, "raw", it.native("raw", 1, |it, _, args| {
+            // String.raw reads the call site's `raw` strings (any array-like),
+            // interleaving the substitutions.
             let strings = args.first().cloned().unwrap_or(Value::Undefined);
-            let values = match &strings {
-                Value::Object(o) => match &o.borrow().kind {
-                    ObjKind::Array(v) => v.clone(),
-                    _ => Vec::new(),
-                },
-                _ => Vec::new(),
-            };
+            if strings.is_nullish() {
+                return Err(JsError::type_error("String.raw: first argument must be an object"));
+            }
+            let raw = it.get_member(strings, "raw")?;
+            if raw.is_nullish() {
+                return Err(JsError::type_error("String.raw: raw strings are missing"));
+            }
+            let len = it.get_member(raw.clone(), "length")?;
+            let len = it.to_number_value(&len)?;
+            let len = if len.is_finite() && len > 0.0 { len as usize } else { 0 };
             let mut out = String::new();
-            for (i, part) in values.iter().enumerate() {
-                out.push_str(&it.to_string(part)?);
-                if let Some(v) = args.get(i + 1) {
-                    out.push_str(&it.to_string(v)?);
+            for i in 0..len {
+                let part = it.get_member(raw.clone(), &i.to_string())?;
+                out.push_str(&it.to_string(&part)?);
+                if i + 1 < len {
+                    if let Some(v) = args.get(i + 1) {
+                        out.push_str(&it.to_string(v)?);
+                    }
                 }
             }
             Ok(Value::string(out))
@@ -1762,11 +1770,10 @@ pub fn install(it: &mut Interp) {
     let json_obj = it.object();
     if let Some(j) = json_obj.as_object() {
         define(j, "stringify", it.native("stringify", 1, |it, _, args| {
-            let v = arg(&args, 0);
-            if v.is_callable() || v.is_undefined() {
-                return Ok(Value::Undefined);
+            match it.json_stringify_with(&arg(&args, 0), &arg(&args, 1), &arg(&args, 2))? {
+                Some(s) => Ok(Value::string(s)),
+                None => Ok(Value::Undefined),
             }
-            Ok(Value::string(it.json_stringify(&v)?))
         }));
         define(j, "parse", it.native("parse", 2, |it, _, args| {
             let s = it.to_string(&arg(&args, 0))?;
@@ -1840,7 +1847,22 @@ pub fn install(it: &mut Interp) {
         define(&proto, "constructor", ctor.clone());
         define(&proto, "name", Value::string(name));
         define(&proto, "message", Value::string(""));
-        method!(proto, "toString", 0, |it, this, _| Ok(Value::string(it.to_string(&this)?)));
+        // Error.prototype.toString: `name: message`, reading both through the
+        // prototype chain so subclasses that set `prototype.name` show it.
+        method!(proto, "toString", 0, |it, this, _| {
+            if !this.is_object() {
+                return Err(JsError::type_error("Error.prototype.toString called on non-object"));
+            }
+            let name = it.get_member(this.clone(), "name")?;
+            let name = if name.is_undefined() { "Error".to_string() } else { it.to_string(&name)?.to_string() };
+            let msg = it.get_member(this.clone(), "message")?;
+            let msg = if msg.is_undefined() { String::new() } else { it.to_string(&msg)?.to_string() };
+            Ok(Value::string(match (name.is_empty(), msg.is_empty()) {
+                (true, _) => msg,
+                (_, true) => name,
+                _ => format!("{name}: {msg}"),
+            }))
+        });
         if let Some(o) = ctor.as_object() {
             define(o, "prototype", Value::Object(proto.clone()));
         }
@@ -4152,8 +4174,18 @@ pub fn install(it: &mut Interp) {
     it.set_global("MessageChannel", it.native("MessageChannel", 0, |it, _, _| Ok(make_message_channel(it))));
 
     it.set_global("requestIdleCallback", it.native("requestIdleCallback", 1, |it, _, args| {
+        // The callback gets an IdleDeadline; scripts call
+        // `deadline.timeRemaining()` unguarded.
         let cb = arg(&args, 0);
-        let id = it.add_timer(cb, 1.0, false, vec![Value::Undefined]);
+        let started = it.host.now_ms();
+        let deadline = it.object();
+        if let Some(o) = deadline.as_object() {
+            define(o, "didTimeout", Value::Bool(false));
+            define(o, "timeRemaining", it.native("timeRemaining", 0, move |it, _, _| {
+                Ok(Value::Number((50.0 - (it.host.now_ms() - started)).max(0.0)))
+            }));
+        }
+        let id = it.add_timer(cb, 1.0, false, vec![deadline]);
         Ok(Value::Number(id))
     }));
     it.set_global("cancelIdleCallback", it.native("cancelIdleCallback", 1, |it, _, args| {

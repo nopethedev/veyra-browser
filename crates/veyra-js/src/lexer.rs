@@ -10,7 +10,7 @@ pub enum Tok {
     Num(f64),
     BigInt(i128),
     Str(String),
-    Template { raw: Vec<String>, exprs: Vec<(usize, String)> },
+    Template { raw: Vec<String>, exprs: Vec<(usize, String)>, source: Vec<String> },
     Regex { source: String, flags: String },
     Punct(String),
     Keyword(String),
@@ -549,12 +549,20 @@ impl<'a> Lexer<'a> {
         let mut raw = Vec::new();
         let mut exprs = Vec::new();
         let mut current = String::new();
+        // The uncooked source of each segment, for `strings.raw` in tagged
+        // templates (String.raw, GraphQL/CSS-in-JS tags). CRLF becomes LF.
+        let mut source = Vec::new();
+        let mut seg_start = self.pos;
+        let seg_text = |lx: &Self, start: usize| -> String {
+            String::from_utf8_lossy(&lx.src[start..lx.pos]).replace("\r\n", "\n").replace('\r', "\n")
+        };
         loop {
             let c = self.peek();
             if c == 0 {
                 return self.err("unterminated template literal");
             }
             if c == b'`' {
+                source.push(seg_text(self, seg_start));
                 self.bump();
                 raw.push(current);
                 break;
@@ -565,12 +573,14 @@ impl<'a> Lexer<'a> {
                 continue;
             }
             if c == b'$' && self.peek_at(1) == b'{' {
+                source.push(seg_text(self, seg_start));
                 self.bump();
                 self.bump();
                 raw.push(std::mem::take(&mut current));
                 let base = self.pos;
                 let expr = self.read_template_expr()?;
                 exprs.push((base, expr));
+                seg_start = self.pos;
                 continue;
             }
             if c < 0x80 {
@@ -586,7 +596,7 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
-        Ok(Tok::Template { raw, exprs })
+        Ok(Tok::Template { raw, exprs, source })
     }
 
     fn read_template_expr(&mut self) -> Result<String, LexError> {
@@ -822,7 +832,7 @@ mod tests {
     fn lexes_templates_and_regex() {
         let toks = tokenize("`a${x + 1}b${`n${y}`}`; const r = /ab+c/gi; x / y").unwrap();
         match &toks[0].kind {
-            Tok::Template { raw, exprs } => {
+            Tok::Template { raw, exprs, .. } => {
                 assert_eq!(raw.len(), 3);
                 assert_eq!(exprs.len(), 2);
                 assert_eq!(exprs[0].1, "x + 1");

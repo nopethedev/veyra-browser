@@ -2374,3 +2374,124 @@
     Object.defineProperty(SP, name, { value: wrapped, writable: true, configurable: true, enumerable: false });
   });
 })();
+
+// console.group / table / time / count / assert / trace / dir: pages and
+// libraries call these unguarded, so a missing one throws mid-script.
+(function () {
+  'use strict';
+  var c = globalThis.console;
+  if (!c) return;
+  var log = typeof c.log === 'function' ? c.log : function () {};
+  var timers = Object.create(null), counts = Object.create(null);
+  var label = function (l) { return l === undefined ? 'default' : String(l); };
+  var add = function (name, fn) {
+    if (typeof c[name] !== 'function') Object.defineProperty(c, name, { value: fn, writable: true, configurable: true, enumerable: true });
+  };
+  add('group', function () { if (arguments.length) log.apply(c, arguments); });
+  add('groupCollapsed', function () { if (arguments.length) log.apply(c, arguments); });
+  add('groupEnd', function () {});
+  add('table', function (data) { log.call(c, data); });
+  add('dir', function (v) { log.call(c, v); });
+  add('dirxml', function (v) { log.call(c, v); });
+  add('trace', function () { log.apply(c, ['Trace:'].concat([].slice.call(arguments))); });
+  add('assert', function (cond) { if (!cond) (c.error || log).apply(c, ['Assertion failed:'].concat([].slice.call(arguments, 1))); });
+  add('count', function (l) { l = label(l); counts[l] = (counts[l] || 0) + 1; log.call(c, l + ': ' + counts[l]); });
+  add('countReset', function (l) { counts[label(l)] = 0; });
+  add('time', function (l) { timers[label(l)] = performance.now(); });
+  add('timeLog', function (l) { l = label(l); if (l in timers) log.call(c, l + ': ' + (performance.now() - timers[l]) + ' ms'); });
+  add('timeEnd', function (l) { l = label(l); if (l in timers) { log.call(c, l + ': ' + (performance.now() - timers[l]) + ' ms'); delete timers[l]; } });
+  add('timeStamp', function () {});
+  add('profile', function () {});
+  add('profileEnd', function () {});
+})();
+
+// structuredClone per the HTML structured clone algorithm: Map, Set, RegExp,
+// Date, boxed primitives, ArrayBuffer and typed arrays, Error, and cycles /
+// shared references. Functions, symbols, promises and DOM nodes throw a
+// DataCloneError.
+(function () {
+  'use strict';
+  function fail(what) {
+    var msg = what + ' could not be cloned.';
+    if (typeof DOMException === 'function') {
+      try { return new DOMException(msg, 'DataCloneError'); } catch (e) {}
+    }
+    var err = new TypeError(msg);
+    err.name = 'DataCloneError';
+    return err;
+  }
+  ['EvalError', 'URIError', 'AggregateError'].forEach(function (n) {
+    if (typeof globalThis[n] === 'function') return;
+    var C = { [n]: class extends Error {} }[n];
+    if (n === 'AggregateError') {
+      C = { [n]: class extends Error { constructor(errors, message) { super(message); this.errors = Array.from(errors || []); } } }[n];
+    }
+    Object.defineProperty(C.prototype, 'name', { value: n, writable: true, configurable: true, enumerable: false });
+    Object.defineProperty(globalThis, n, { value: C, writable: true, configurable: true, enumerable: false });
+  });
+  var ERRORS = {};
+  ['Error', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError'].forEach(function (n) {
+    if (typeof globalThis[n] === 'function') ERRORS[n] = globalThis[n];
+  });
+  function clone(v, memo) {
+    var t = typeof v;
+    if (t === 'function') throw fail('function');
+    if (t === 'symbol') throw fail('Symbol()');
+    if (v === null || t !== 'object') return v;
+    if (memo.has(v)) return memo.get(v);
+    var out, i, k;
+    if (Array.isArray(v)) {
+      out = new Array(v.length);
+      memo.set(v, out);
+      for (i = 0; i < v.length; i++) if (i in v) out[i] = clone(v[i], memo);
+      return out;
+    }
+    if (v instanceof Date) out = new Date(v.getTime());
+    else if (v instanceof RegExp) out = new RegExp(v.source, v.flags);
+    else if (v instanceof Boolean || v instanceof Number || v instanceof String) out = Object(v.valueOf());
+    else if (typeof ArrayBuffer === 'function' && v instanceof ArrayBuffer) out = v.slice(0);
+    else if (typeof ArrayBuffer === 'function' && ArrayBuffer.isView && ArrayBuffer.isView(v)) {
+      var buf = clone(v.buffer, memo);
+      out = v instanceof DataView ? new DataView(buf, v.byteOffset, v.byteLength)
+        : new v.constructor(buf, v.byteOffset, v.length);
+    } else if (v instanceof Map) {
+      out = new Map();
+      memo.set(v, out);
+      v.forEach(function (val, key) { out.set(clone(key, memo), clone(val, memo)); });
+      return out;
+    } else if (v instanceof Set) {
+      out = new Set();
+      memo.set(v, out);
+      v.forEach(function (val) { out.add(clone(val, memo)); });
+      return out;
+    } else if (v instanceof Error) {
+      var Ctor = ERRORS[v.name] || Error;
+      out = new Ctor(v.message);
+      if ('cause' in v) out.cause = clone(v.cause, memo);
+      if (typeof v.stack === 'string') out.stack = v.stack;
+    } else if (typeof Blob === 'function' && v instanceof Blob) out = v;
+    else if ((typeof Promise === 'function' && v instanceof Promise) ||
+             (typeof WeakMap === 'function' && v instanceof WeakMap) ||
+             (typeof WeakSet === 'function' && v instanceof WeakSet) ||
+             (typeof Node === 'function' && v instanceof Node) ||
+             (typeof Window === 'function' && v instanceof Window) || v === globalThis) {
+      throw fail(Object.prototype.toString.call(v).slice(8, -1));
+    } else {
+      out = {};
+      memo.set(v, out);
+      var keys = Object.keys(v);
+      for (i = 0; i < keys.length; i++) { k = keys[i]; out[k] = clone(v[k], memo); }
+      return out;
+    }
+    memo.set(v, out);
+    return out;
+  }
+  var impl = { structuredClone: function (value) {
+    if (arguments.length === 0) throw new TypeError("Failed to execute 'structuredClone': 1 argument required, but only 0 present.");
+    return clone(value, new Map());
+  } }.structuredClone;
+  // Assign the binding too: native globals live in the global environment,
+  // which identifier lookups consult before window properties.
+  structuredClone = impl;
+  Object.defineProperty(globalThis, 'structuredClone', { value: impl, writable: true, configurable: true, enumerable: true });
+})();

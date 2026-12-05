@@ -1555,36 +1555,59 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         crate::bindings::disconnect_subtree(it, st, n);
         Ok(Value::Undefined)
     });
+    // ChildNode.replaceWith / before / after take any mix of nodes and
+    // strings (strings become text nodes), inserted in argument order.
     method(it, obj, "replaceWith", 1, state, node, |it, st, n, args| {
-        let replacement = node_of(it, &arg(&args, 0))?;
+        let nodes = nodes_from_args(it, st, &args)?;
         let mut s = st.borrow_mut();
         if let Some(parent) = s.doc.parent(n) {
-            s.doc.replace_child(parent, replacement, n);
-            s.note_mutation(Mutation { kind: "childList", target: parent, added: vec![replacement], removed: vec![n], attribute: None });
+            for &x in &nodes {
+                if x != n {
+                    s.doc.insert_before(parent, x, Some(n));
+                }
+            }
+            if !nodes.contains(&n) {
+                s.doc.remove(n);
+            }
+            s.note_mutation(Mutation { kind: "childList", target: parent, added: nodes, removed: vec![n], attribute: None });
         }
         Ok(Value::Undefined)
     });
     method(it, obj, "before", 1, state, node, |it, st, n, args| {
-        let v = arg(&args, 0);
-        let sibling_node = node_of(it, &v)?;
+        let nodes = nodes_from_args(it, st, &args)?;
         let mut s = st.borrow_mut();
         if let Some(parent) = s.doc.parent(n) {
-            s.doc.insert_before(parent, sibling_node, Some(n));
-            s.note_mutation(Mutation { kind: "childList", target: parent, added: vec![sibling_node], removed: vec![], attribute: None });
+            for &x in &nodes {
+                if x != n {
+                    s.doc.insert_before(parent, x, Some(n));
+                }
+            }
+            s.note_mutation(Mutation { kind: "childList", target: parent, added: nodes, removed: vec![], attribute: None });
         }
         Ok(Value::Undefined)
     });
     method(it, obj, "after", 1, state, node, |it, st, n, args| {
-        let v = arg(&args, 0);
-        let sibling_node = node_of(it, &v)?;
+        let nodes = nodes_from_args(it, st, &args)?;
         let mut s = st.borrow_mut();
         if let Some(parent) = s.doc.parent(n) {
-            let next = sibling(&s.doc, n, true);
-            match next {
-                Some(next) => s.doc.insert_before(parent, sibling_node, Some(next)),
-                None => s.doc.append(parent, sibling_node),
+            // The first following sibling that is not itself being moved.
+            let mut next = sibling(&s.doc, n, true);
+            while let Some(x) = next {
+                if !nodes.contains(&x) {
+                    break;
+                }
+                next = sibling(&s.doc, x, true);
             }
-            s.note_mutation(Mutation { kind: "childList", target: parent, added: vec![sibling_node], removed: vec![], attribute: None });
+            for &x in &nodes {
+                if x == n {
+                    continue;
+                }
+                match next {
+                    Some(next) => s.doc.insert_before(parent, x, Some(next)),
+                    None => s.doc.append(parent, x),
+                }
+            }
+            s.note_mutation(Mutation { kind: "childList", target: parent, added: nodes, removed: vec![], attribute: None });
         }
         Ok(Value::Undefined)
     });
@@ -1622,11 +1645,16 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         Ok(crate::bindings::collection(it, st, nodes, "NodeList"))
     });
     method(it, obj, "closest", 1, state, node, |it, st, n, args| {
+        // Tests each ancestor element directly, so detached subtrees work and
+        // a call does not walk the whole document.
         let sel = it.to_string(&arg(&args, 0))?;
-        let matches = st.borrow().doc.query_selector_all(st.borrow().doc.root, &sel);
         let mut cur = Some(n);
         while let Some(c) = cur {
-            if matches.contains(&c) {
+            let hit = {
+                let s = st.borrow();
+                s.doc.is_element(c) && s.doc.matches(c, &sel)
+            };
+            if hit {
                 return Ok(wrap(it, st, c));
             }
             cur = st.borrow().doc.parent(c);
@@ -3268,4 +3296,22 @@ pub(crate) fn option_value(doc: &Document, option: NodeId) -> String {
         Some(v) => v.to_string(),
         None => doc.text_content(option).split_ascii_whitespace().collect::<Vec<_>>().join(" "),
     }
+}
+
+/// Converts ChildNode/ParentNode method arguments to nodes: node wrappers are
+/// used as they are, anything else becomes a new text node.
+fn nodes_from_args(it: &mut Interp, st: &Rc<RefCell<DomState>>, args: &[Value]) -> Result<Vec<NodeId>, JsError> {
+    let mut out = Vec::with_capacity(args.len());
+    for v in args {
+        if v.is_object() {
+            if let Ok(id) = node_of(it, v) {
+                out.push(id);
+                continue;
+            }
+        }
+        let text = it.to_string(v)?.to_string();
+        let t = st.borrow_mut().doc.alloc(NodeType::Text(text));
+        out.push(t);
+    }
+    Ok(out)
 }
