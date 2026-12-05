@@ -1,8 +1,8 @@
 name: Build alpha binaries (Linux, Windows, macOS)
 
 # Veyra is in alpha: every push to main and every tag builds the three desktop
-# binaries so testers always have something to run. Tags also publish them as a
-# GitHub pre-release.
+# binaries so testers always have something to run, and publishes them as the
+# GitHub pre-release v<Cargo.toml version> (created on first push, refreshed after).
 on:
   push:
     branches: [main]
@@ -136,7 +136,9 @@ jobs:
 
   release:
     name: Publish pre-release
-    if: startsWith(github.ref, 'refs/tags/')
+    # Tags publish their own release; pushes to main publish (or refresh) the
+    # release named after the Cargo.toml version, so no manual tagging is needed.
+    if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -152,21 +154,23 @@ jobs:
         with:
           path: src
 
-      # A tag like v0.1.0-alpha.1 must match the workspace version, so the
-      # binary's `veyra version` agrees with the release it ships in.
-      - name: Check the tag matches Cargo.toml
+      # The release is named v<Cargo.toml version>. A pushed tag must match it,
+      # so the binary's `veyra version` agrees with the release it ships in.
+      - name: Work out the release tag
+        id: tag
         run: |
           set -euo pipefail
-          want="$(grep -m1 '^version = ' src/Cargo.toml | cut -d'"' -f2)"
-          if [ "v$want" != "${{ github.ref_name }}" ]; then
+          want="v$(grep -m1 '^version = ' src/Cargo.toml | cut -d'"' -f2)"
+          if [ "${{ github.ref_type }}" = "tag" ] && [ "$want" != "${{ github.ref_name }}" ]; then
             echo "::error::Tag ${{ github.ref_name }} does not match Cargo.toml version $want"
             exit 1
           fi
+          echo "tag=$want" >> "$GITHUB_OUTPUT"
 
       - name: Create the alpha release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ steps.tag.outputs.tag }}
         run: |
           set -euo pipefail
           ls -l dist
@@ -177,8 +181,10 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --clobber
           else
+            # --target creates the tag at this commit when it does not exist yet.
             gh release create "$TAG" dist/* \
               --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
               --title "Veyra $TAG" \
               --prerelease \
               --generate-notes \
