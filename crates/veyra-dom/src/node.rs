@@ -81,6 +81,10 @@ pub struct Document {
     /// `slot_assignments`), so style matching can ask "which slot is this
     /// node in" without scanning every slot on the page per element.
     pub assigned_slot: HashMap<NodeId, NodeId>,
+    /// `<template>` -> its content DocumentFragment. A template element has
+    /// no children of its own: what the parser reads between its tags
+    /// lives in this inert fragment, out of reach of queries and scripts.
+    pub template_contents: HashMap<NodeId, NodeId>,
 }
 
 impl Document {
@@ -99,6 +103,7 @@ impl Document {
             body: None,
             shadow_roots: HashMap::new(),
             shadow_hosts: HashMap::new(),
+            template_contents: HashMap::new(),
             slot_assignments: HashMap::new(),
             assigned_slot: HashMap::new(),
         };
@@ -694,10 +699,53 @@ impl Document {
 
     pub fn inner_html(&self, node: NodeId) -> String {
         let mut out = String::new();
-        for c in self.children(node) {
+        for c in self.children(self.serialized_children_of(node)) {
             self.serialize(*c, &mut out);
         }
         out
+    }
+
+    /// Whose children serialize as `node`'s: a template's content fragment.
+    fn serialized_children_of(&self, node: NodeId) -> NodeId {
+        self.template_contents.get(&node).copied().unwrap_or(node)
+    }
+
+    /// The content fragment of a `<template>`, created empty when missing.
+    pub fn template_content(&mut self, template: NodeId) -> NodeId {
+        if let Some(f) = self.template_contents.get(&template) {
+            return *f;
+        }
+        let frag = self.create_element("fragment");
+        self.template_contents.insert(template, frag);
+        frag
+    }
+
+    /// Moves the children the parser put inside each `<template>` under
+    /// `root` (shadow trees and nested templates included) into the
+    /// template's content fragment.
+    pub fn adopt_template_contents(&mut self, root: NodeId) {
+        let mut stack = vec![root];
+        let mut guard = 0usize;
+        while let Some(n) = stack.pop() {
+            guard += 1;
+            if guard > 5_000_000 {
+                break;
+            }
+            if self.tag_name(n) == "template" && !self.children(n).is_empty() {
+                let content = self.template_content(n);
+                for kid in self.children(n).to_vec() {
+                    self.detach(kid);
+                    self.append(content, kid);
+                }
+            }
+            if let Some(content) = self.template_contents.get(&n).copied() {
+                stack.push(content);
+            }
+            if let Some(shadow) = self.shadow_roots.get(&n).copied() {
+                stack.push(shadow);
+            }
+            stack.extend(self.children(n).iter().rev().copied());
+        }
     }
 
     pub fn outer_html(&self, node: NodeId) -> String {
@@ -750,7 +798,7 @@ impl Document {
                 if is_void_element(tag) {
                     return;
                 }
-                for c in self.children(node) {
+                for c in self.children(self.serialized_children_of(node)) {
                     self.serialize(*c, out);
                 }
                 out.push_str("</");

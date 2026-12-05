@@ -456,6 +456,8 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             }
             let (nodes, connected) = {
                 let mut s = st.borrow_mut();
+                // `template.innerHTML = …` fills the template's content.
+                let n = if s.doc.tag_name(n) == "template" { s.doc.template_content(n) } else { n };
                 for c in s.doc.children(n).to_vec() {
                     s.doc.remove(c);
                 }
@@ -782,20 +784,9 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             }
             return Ok(Value::Undefined);
         }
-        let frag = {
-            let mut s = st.borrow_mut();
-            if let Some(frag) = s.template_contents.get(&n).copied() {
-                frag
-            } else {
-                let frag = s.doc.create_element("fragment");
-                for child in s.doc.children(n).to_vec() {
-                    let copy = clone_dom(&mut s.doc, child, true);
-                    s.doc.append(frag, copy);
-                }
-                s.template_contents.insert(n, frag);
-                frag
-            }
-        };
+        // The parser already moved the template's markup into the fragment;
+        // a template made by script starts with an empty one.
+        let frag = st.borrow_mut().doc.template_content(n);
         Ok(wrap(it, st, frag))
     });
     getter(it, obj, "shadowRoot", state, node, |it, st, n| {
@@ -2647,6 +2638,14 @@ fn clone_dom(doc: &mut Document, node: NodeId, deep: bool) -> NodeId {
         for child in doc.children(node).to_vec() {
             let child = clone_dom(doc, child, true);
             doc.append(new_node, child);
+        }
+        // A cloned template carries a copy of its content.
+        if let Some(content) = doc.template_contents.get(&node).copied() {
+            let target = doc.template_content(new_node);
+            for child in doc.children(content).to_vec() {
+                let child = clone_dom(doc, child, true);
+                doc.append(target, child);
+            }
         }
     }
     new_node

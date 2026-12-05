@@ -235,3 +235,25 @@ try { new SVGPathElement() } catch(e) { r.push(e.name) }
 window.result=r.join(',');
 </script>
 "##;
+
+#[test]
+fn template_contents_are_inert_and_separate() {
+    // Chromium's values, except `content.ownerDocument` (an inert document
+    // there, the page's document here).
+    let mut page = page_with(TEMPLATE_PAGE);
+    assert_eq!(
+        eval(&mut page, "result"),
+        r#"[0,2,0,0,1,"<slot name=\"a\"></slot><p class=\"inner\">x<img src=\"nope.png\"></p>",92,true,true,null,2,2,0,2,"<b>1</b><i>2</i>",2,0,false,0]"#
+    );
+}
+
+const TEMPLATE_PAGE: &str = r##"<!doctype html><body><div id=host><template id=t><slot name=a></slot><p class=inner>x<img src="nope.png"></p></template></div><script>
+var t=document.getElementById('t'), r=[];
+r.push(t.childNodes.length, t.content.childNodes.length, document.querySelectorAll('slot').length, document.querySelectorAll('.inner').length, t.content.querySelectorAll('.inner').length, t.innerHTML, document.getElementById('host').innerHTML.length, t.content.ownerDocument === document, t.content.firstChild.parentNode === t.content, t.firstChild);
+var clone=document.importNode(t.content, true); r.push(clone.childNodes.length, t.content.childNodes.length);
+var t2=document.createElement('template'); t2.innerHTML='<b>1</b><i>2</i>'; r.push(t2.childNodes.length, t2.content.childNodes.length, t2.innerHTML);
+var c=t.cloneNode(true); r.push(c.content.childNodes.length, c.childNodes.length);
+document.body.appendChild(document.createElement('div')).innerHTML='<template><span id=ghost></span></template>'; r.push(!!document.getElementById('ghost'), document.querySelectorAll('#ghost').length);
+window.result=JSON.stringify(r);
+</script>
+"##;

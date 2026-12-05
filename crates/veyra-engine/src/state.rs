@@ -153,10 +153,6 @@ pub struct DomState {
     /// slot yet (ShadyDOM clears light DOM before it appends the template).
     /// They are re-inserted into the matching slot once it exists.
     pub pending_slotted: HashMap<NodeId, Vec<NodeId>>,
-    /// Stable DocumentFragment backing each template's `content`. Polymer
-    /// mutates this fragment while parsing and stamps it later, so returning a
-    /// fresh clone on every read breaks its nodeInfoList paths.
-    pub template_contents: HashMap<NodeId, NodeId>,
     /// Explicit `node.host` assignments (ShadyDOM's ShadowRoot shim stores its
     /// host as a plain property on the upgraded fragment).
     pub host_overrides: HashMap<NodeId, NodeId>,
@@ -248,7 +244,6 @@ impl DomState {
             element_protos: HashMap::new(),
             svg_element_protos: HashMap::new(),
             pending_slotted: HashMap::new(),
-            template_contents: HashMap::new(),
             host_overrides: HashMap::new(),
             pending_scripts: Vec::new(),
             executed_scripts: HashSet::new(),

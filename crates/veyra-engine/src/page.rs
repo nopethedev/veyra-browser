@@ -518,7 +518,6 @@ impl Drop for Page {
             s.custom_elements.clear();
             s.custom_element_waiters.clear();
             s.pending_slotted.clear();
-            s.template_contents.clear();
             s.host_overrides.clear();
             s.mutations.clear();
             s.pending_scripts.clear();

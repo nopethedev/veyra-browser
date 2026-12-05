@@ -76,6 +76,8 @@ pub fn parse_document(html: &str, base_url: Url) -> (Document, ParserStats) {
     builder.run(html);
     let mut stats = builder.stats;
     attach_declarative_shadow_roots(&mut doc);
+    let root = doc.root;
+    doc.adopt_template_contents(root);
     stats.bytes = html.len();
     stats.parse_ms = started.elapsed().as_millis() as u64;
     doc.base_url = doc.effective_base();
@@ -113,6 +115,7 @@ pub fn parse_fragment(doc: &mut Document, context: NodeId, html: &str) -> Vec<No
     builder.fragment_root = Some(container);
     builder.open.push(container);
     builder.run(html);
+    builder.doc.adopt_template_contents(container);
     builder.doc.children(container).to_vec()
 }
 

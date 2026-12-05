@@ -2135,56 +2135,11 @@ fn copy_shady_props(it: &mut Interp, obj: &ObjRef) {
         }
         define_accessor(obj, name, proto_prop.get, proto_prop.set, false);
     }
-    if own_prop(obj, "__shady_native_attachShadow").is_some() {
-        let bridge = it.native("__shady_attachShadow", 1, move |it, this, args| {
-            let init = args.first().cloned().unwrap_or(Value::Undefined);
-            // ShadyDOM's logical tree is the element's own light tree: stamped
-            // nodes live under the host, `root.childNodes` *is* the host's
-            // child list, and there is no native shadow root (Chrome behaves
-            // this way). Return a root object backed by the host so all DOM
-            // operations on it land in the host's children, then move the
-            // upgrade fragment's nodes there.
-            let root = it.object();
-            if let Some(root_obj) = root.as_object().cloned() {
-                if let Some(host_obj) = this.as_object() {
-                    root_obj.borrow_mut().proto = Some(host_obj.clone());
-                }
-                define(&root_obj, "host", this.clone());
-                define(&root_obj, "nodeType", Value::Number(11.0));
-                define(&root_obj, "nodeName", Value::string("#document-fragment"));
-                define(&root_obj, "localName", Value::string("#document-fragment"));
-                define(&root_obj, "mode", Value::string("open"));
-                define(&root_obj, "parentNode", Value::Null);
-                let self_root = root.clone();
-                define(
-                    &root_obj,
-                    "getRootNode",
-                    it.native("getRootNode", 0, move |_, _, _| Ok(self_root.clone())),
-                );
-            }
-            let fragment = it.get_member(init, "shadyUpgradeFragment").ok();
-            if let Some(Value::Object(_)) = fragment.as_ref() {
-                let append = it.get_member(this.clone(), "__shady_native_appendChild")?;
-                if append.is_callable() {
-                    let host = this.clone();
-                    let _ = it.call_value(&append, host, vec![fragment.unwrap()]);
-                }
-            }
-            if let Some(host) = this.as_object() {
-                if let Some(shady) = host
-                    .borrow()
-                    .props
-                    .get("__shady")
-                    .and_then(|p| p.value.as_object().cloned())
-                {
-                    define(&shady, "Xb", root.clone());
-                    define(&shady, "root", root.clone());
-                }
-            }
-            Ok(root)
-        });
-        define_with(obj, "__shady_attachShadow", bridge, true, false, true);
-    }
+    // ShadyDOM's own attachShadow runs: it builds a ShadyRoot and composes
+    // the host's light children into its slots. A shortcut that made the
+    // root an alias of the host left every component's light and shadow
+    // children side by side, undistributed (YouTube's drawer covered the
+    // whole page).
     define_with(obj, "__veyra_shady_synced", Value::Bool(true), true, false, true);
 }
 
