@@ -1085,10 +1085,27 @@ impl Parser {
         Ok(left)
     }
 
+    /// Parses an expression where `in` is the operator again: inside
+    /// brackets, parentheses, arguments and the middle of `?:`, even within
+    /// a `for (…;` head (`for ((a = "k" in o), i = 0; …)`).
+    fn parse_expr_in(&mut self) -> Result<Expr, ParseError> {
+        let saved = std::mem::replace(&mut self.no_in, false);
+        let r = self.parse_expr();
+        self.no_in = saved;
+        r
+    }
+
+    fn parse_assign_in(&mut self) -> Result<Expr, ParseError> {
+        let saved = std::mem::replace(&mut self.no_in, false);
+        let r = self.parse_assign();
+        self.no_in = saved;
+        r
+    }
+
     fn parse_conditional(&mut self) -> Result<Expr, ParseError> {
         let test = self.parse_binary(0)?;
         if self.eat_punct("?") {
-            let cons = self.parse_assign()?;
+            let cons = self.parse_assign_in()?;
             self.expect_punct(":")?;
             let alt = self.parse_assign()?;
             return Ok(Expr::Conditional(Box::new(test), Box::new(cons), Box::new(alt)));
@@ -1230,7 +1247,7 @@ impl Parser {
                     let args = self.parse_args()?;
                     ops.push(ChainOp::Call { args, optional: true });
                 } else if self.eat_punct("[") {
-                    let prop = self.parse_expr()?;
+                    let prop = self.parse_expr_in()?;
                     self.expect_punct("]")?;
                     ops.push(ChainOp::Member {
                         property: Box::new(prop),
@@ -1249,7 +1266,7 @@ impl Parser {
                 }
             } else if self.eat_punct("[") {
                 let offset = self.offset();
-                let prop = self.parse_expr()?;
+                let prop = self.parse_expr_in()?;
                 self.expect_punct("]")?;
                 if optional {
                     ops.push(ChainOp::Member { property: Box::new(prop), computed: true, optional: false, offset });
@@ -1326,7 +1343,7 @@ impl Parser {
                     };
                 } else if self.eat_punct("[") {
                     let offset = self.offset();
-                    let prop = self.parse_expr()?;
+                    let prop = self.parse_expr_in()?;
                     self.expect_punct("]")?;
                     callee = Expr::Member {
                         object: Box::new(callee),
@@ -1346,6 +1363,13 @@ impl Parser {
     }
 
     fn parse_args(&mut self) -> Result<Vec<Expr>, ParseError> {
+        let saved = std::mem::replace(&mut self.no_in, false);
+        let r = self.parse_args_inner();
+        self.no_in = saved;
+        r
+    }
+
+    fn parse_args_inner(&mut self) -> Result<Vec<Expr>, ParseError> {
         self.expect_punct("(")?;
         let mut args = Vec::new();
         while !self.peek().is_punct(")") {
@@ -1381,6 +1405,15 @@ impl Parser {
     }
 
     fn parse_primary(&mut self) -> Result<Expr, ParseError> {
+        // Parenthesised expressions, array and object literals, functions and
+        // templates all allow `in` again.
+        let saved = std::mem::replace(&mut self.no_in, false);
+        let r = self.parse_primary_inner();
+        self.no_in = saved;
+        r
+    }
+
+    fn parse_primary_inner(&mut self) -> Result<Expr, ParseError> {
         let line = self.line();
         match self.peek().clone() {
             Tok::Num(n) => {
@@ -1735,6 +1768,23 @@ fn number_key(n: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_operator_allowed_in_nested_for_init() {
+        // `in` is only excluded at the top level of a for-init expression.
+        for src in [
+            "for ((e = !(\"v\" in document) || x, n = 0); n < 1; n++) {}",
+            "for (var i = (\"a\" in o) ? 1 : 0; i < 2; i++) {}",
+            "for (x = f(\"a\" in o); x; ) {}",
+            "for (x = o[\"a\" in o]; x; ) {}",
+            "for (x = [\"a\" in o]; x; ) {}",
+            "for (x = c ? \"a\" in o : 0; x; ) {}",
+            "for (var k in o) {}",
+            "for (k in o) {}",
+        ] {
+            assert!(parse_program(src).is_ok(), "{src}");
+        }
+    }
 
     /// Module-level statements carry their source line, like block bodies do.
     fn bare(s: &Stmt) -> &Stmt {

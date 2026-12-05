@@ -50,11 +50,15 @@ pub struct Intrinsics {
     pub map_proto: ObjRef,
     pub set_proto: ObjRef,
     pub promise_proto: ObjRef,
+    /// `Symbol.prototype` and `BigInt.prototype`: what member access on a
+    /// symbol or bigint primitive reads (`sym.description`, `n.toString(2)`).
+    pub symbol_proto: ObjRef,
+    pub bigint_proto: ObjRef,
 }
 
 impl Intrinsics {
     /// Every built-in prototype, for teardown.
-    pub fn protos(&self) -> [&ObjRef; 16] {
+    pub fn protos(&self) -> [&ObjRef; 18] {
         [
             &self.object_proto,
             &self.function_proto,
@@ -72,6 +76,8 @@ impl Intrinsics {
             &self.map_proto,
             &self.set_proto,
             &self.promise_proto,
+            &self.symbol_proto,
+            &self.bigint_proto,
         ]
     }
 }
@@ -209,6 +215,8 @@ impl Interp {
         let map_proto = plain(&object_proto);
         let set_proto = plain(&object_proto);
         let promise_proto = plain(&object_proto);
+        let symbol_proto = plain(&object_proto);
+        let bigint_proto = plain(&object_proto);
 
         let intrinsics = Intrinsics {
             object_proto: object_proto.clone(),
@@ -227,6 +235,8 @@ impl Interp {
             map_proto,
             set_proto,
             promise_proto,
+            symbol_proto,
+            bigint_proto,
         };
         let global = new_object(Some(object_proto));
         let global_env = Rc::new(RefCell::new(Env {
@@ -1842,6 +1852,29 @@ impl Interp {
         Ok(Completion::Normal)
     }
 
+    /// A loop body inside a generator. A body without braces runs like a
+    /// one-statement block: each iteration is a fresh statement instance,
+    /// so its `yield` suspends again instead of replaying the value sent to
+    /// the previous iteration's (`while (true) yield i++` looped forever).
+    fn gen_exec_body(
+        &mut self,
+        body: &Stmt,
+        env: &EnvRef,
+        resume: Option<GenResume>,
+        depth: usize,
+    ) -> Result<Completion, JsError> {
+        let is_block = match body {
+            Stmt::Block(_) => true,
+            Stmt::Located { stmt, .. } => matches!(**stmt, Stmt::Block(_)),
+            _ => false,
+        };
+        if is_block {
+            self.gen_exec_stmt(body, env, resume, depth)
+        } else {
+            self.gen_exec_stmts(std::slice::from_ref(body), env, depth + 1, resume)
+        }
+    }
+
     fn gen_exec_stmt(
         &mut self,
         stmt: &Stmt,
@@ -1912,7 +1945,7 @@ impl Interp {
                 let mut completion = None;
                 let mut failure: Option<JsError> = None;
                 if section == 0 {
-                    match self.gen_exec_stmt(body, env, child.clone(), depth + 1) {
+                    match self.gen_exec_body(body, env, child.clone(), depth + 1) {
                         Ok(c) => completion = Some(c),
                         Err(e) => failure = Some(e),
                     }
@@ -2022,7 +2055,7 @@ impl Interp {
                         }
                         cur_env = iter_env;
                     }
-                    match self.gen_exec_stmt(body, &cur_env, resume_child.take(), depth + 1)? {
+                    match self.gen_exec_body(body, &cur_env, resume_child.take(), depth + 1)? {
                         Completion::Normal => {}
                         Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => {
                             break
@@ -2062,7 +2095,7 @@ impl Interp {
                             break;
                         }
                     }
-                    match self.gen_exec_stmt(body, &use_env, resume_child.take(), depth + 1)? {
+                    match self.gen_exec_body(body, &use_env, resume_child.take(), depth + 1)? {
                         Completion::Normal => {}
                         Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => {
                             break
@@ -2087,7 +2120,7 @@ impl Interp {
                     } else if !self.eval_expr(test, env)?.truthy() {
                         break;
                     }
-                    match self.gen_exec_stmt(body, env, resume_child.take(), depth + 1)? {
+                    match self.gen_exec_body(body, env, resume_child.take(), depth + 1)? {
                         Completion::Normal => {}
                         Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => {
                             break
@@ -2106,7 +2139,7 @@ impl Interp {
                 let label = self.loop_label.take();
                 let mut first = resume.is_some();
                 loop {
-                    match self.gen_exec_stmt(body, env, if first { child.clone() } else { None }, depth + 1)? {
+                    match self.gen_exec_body(body, env, if first { child.clone() } else { None }, depth + 1)? {
                         Completion::Normal => {}
                         Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => {
                             break
@@ -2185,7 +2218,20 @@ impl Interp {
                 let result = self.call_value(ctor, this, args);
                 self.constructing = saved;
                 let result = result?;
-                if result.is_object() {
+                if let Value::Object(made) = &result {
+                    // A native that builds a fresh plain object (`new URL()`,
+                    // `new MutationObserver()`) still makes an instance of
+                    // its constructor: `instanceof` and patches to
+                    // `X.prototype` must see it.
+                    let object_proto = &self.intrinsics.object_proto;
+                    if !Rc::ptr_eq(&proto, object_proto) {
+                        let mut m = made.borrow_mut();
+                        let plain = matches!(m.kind, ObjKind::Ordinary)
+                            && m.proto.as_ref().map(|p| Rc::ptr_eq(p, object_proto)).unwrap_or(false);
+                        if plain {
+                            m.proto = Some(proto.clone());
+                        }
+                    }
                     Ok(result)
                 } else {
                     Ok(Value::Object(instance))
@@ -2284,6 +2330,9 @@ impl Interp {
                 )))
             }
             Value::Object(o) => self.get_from_object(o, key, &base),
+            Value::String(s) if s.starts_with("@@symbol:") => {
+                self.get_from_object(&self.intrinsics.symbol_proto.clone(), key, &base)
+            }
             Value::String(s) => {
                 if key == "length" {
                     return Ok(Value::Number(s.chars().count() as f64));
@@ -2302,7 +2351,7 @@ impl Interp {
                 self.get_from_object(&self.intrinsics.boolean_proto.clone(), key, &base)
             }
             Value::BigInt(_) => {
-                self.get_from_object(&self.intrinsics.object_proto.clone(), key, &base)
+                self.get_from_object(&self.intrinsics.bigint_proto.clone(), key, &base)
             }
         }
     }
@@ -3358,6 +3407,11 @@ impl Interp {
                 }
                 Ok(Completion::Normal)
             }
+            Stmt::ForIn { left, right, body, of: true } => {
+                let label = self.loop_label.take();
+                let subject = self.eval_expr(right, env)?;
+                self.exec_for_of(left, body, env, subject, label)
+            }
             Stmt::ForIn { left, right, body, of } => {
                 let label = self.loop_label.take();
                 let subject = self.eval_expr(right, env)?;
@@ -4297,6 +4351,18 @@ impl Interp {
             let ctor = right
                 .as_object()
                 .ok_or_else(|| JsError::type_error("right-hand side of 'instanceof' is not callable"))?;
+            // `InstanceofOperator`: a `[Symbol.hasInstance]` method decides
+            // (custom brand checks, mixin libraries).
+            if let Some((_, prop)) = find_prop(ctor, "@@symbol:Symbol.hasInstance") {
+                let method = match prop.get {
+                    Some(getter) => self.call_value(&getter, right.clone(), vec![])?,
+                    None => prop.value.clone(),
+                };
+                if method.is_callable() {
+                    let r = self.call_value(&method, right.clone(), vec![left])?;
+                    return Ok(Value::Bool(r.truthy()));
+                }
+            }
             // `OrdinaryHasInstance` requires an object `prototype`; a
             // constructor without one makes the expression false rather than
             // failing the whole script, so a missing prototype on a host
@@ -4568,7 +4634,7 @@ impl Interp {
             }
             Pattern::Rest(inner) => self.bind_declare(inner, value, env, mutable),
             Pattern::Array { items, rest } => {
-                let values = self.iterate(&value).unwrap_or_default();
+                let values = self.destructure_values(&value, items.len(), rest.is_some())?;
                 for (i, item) in items.iter().enumerate() {
                     if let Some(p) = item {
                         let v = values.get(i).cloned().unwrap_or(Value::Undefined);
@@ -4614,6 +4680,174 @@ impl Interp {
         }
     }
 
+    /// One `for…of` iteration: binds `item` and runs the body.
+    fn for_of_step(
+        &mut self,
+        left: &ForLeft,
+        body: &Stmt,
+        env: &EnvRef,
+        item: Value,
+        label: &Option<String>,
+    ) -> Result<Option<Completion>, JsError> {
+        let iter_env = Env::new_block(env.clone());
+        match left {
+            ForLeft::Var(kind, pat) => match kind {
+                VarKind::Var => self.bind_pattern(pat, item, &iter_env, false)?,
+                VarKind::Let => self.bind_declare(pat, item, &iter_env, true)?,
+                VarKind::Const => self.bind_declare(pat, item, &iter_env, false)?,
+            },
+            ForLeft::Pat(pat) => self.bind_pattern(pat, item, &iter_env, false)?,
+        }
+        Ok(match self.exec_stmt(body, &iter_env)? {
+            Completion::Normal => None,
+            Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => Some(Completion::Normal),
+            Completion::Continue(l) if l.is_none() || l.as_deref() == label.as_deref() => None,
+            other => Some(other),
+        })
+    }
+
+    /// `for (x of subject)`. Arrays are walked live (items pushed during
+    /// the loop are visited); other built-in collections are snapshotted;
+    /// anything else goes through the iterator protocol one `next()` at a
+    /// time, and leaving the loop early (`break`, `return`, a throw) calls
+    /// the iterator's `return()`. Draining the iterator first hung on
+    /// infinite generators and never closed them.
+    fn exec_for_of(
+        &mut self,
+        left: &ForLeft,
+        body: &Stmt,
+        env: &EnvRef,
+        subject: Value,
+        label: Option<String>,
+    ) -> Result<Completion, JsError> {
+        enum Kind {
+            Array,
+            Snapshot,
+            Protocol,
+        }
+        let kind = match &subject {
+            Value::String(_) => Kind::Snapshot,
+            Value::Object(o) => match &o.borrow().kind {
+                ObjKind::Array(_) => Kind::Array,
+                ObjKind::TypedArray(_) | ObjKind::Set(_) | ObjKind::Map(_) | ObjKind::Arguments => Kind::Snapshot,
+                _ => Kind::Protocol,
+            },
+            _ => Kind::Protocol,
+        };
+        match kind {
+            Kind::Array => {
+                let mut i = 0usize;
+                loop {
+                    let len = match &subject {
+                        Value::Object(o) => match &o.borrow().kind {
+                            ObjKind::Array(v) => v.len(),
+                            _ => 0,
+                        },
+                        _ => 0,
+                    };
+                    if i >= len {
+                        break;
+                    }
+                    let item = self.get_member_index(&subject, i)?;
+                    i += 1;
+                    if let Some(c) = self.for_of_step(left, body, env, item, &label)? {
+                        return Ok(c);
+                    }
+                }
+                Ok(Completion::Normal)
+            }
+            Kind::Snapshot => {
+                for item in self.iterate(&subject)? {
+                    if let Some(c) = self.for_of_step(left, body, env, item, &label)? {
+                        return Ok(c);
+                    }
+                }
+                Ok(Completion::Normal)
+            }
+            Kind::Protocol => {
+                let method = self.get_member(subject.clone(), "@@symbol:Symbol.iterator")?;
+                if !method.is_callable() {
+                    return Err(JsError::type_error(format!("{} is not iterable", iterable_name(&subject))));
+                }
+                let iter = self.call_value(&method, subject.clone(), Vec::new())?;
+                if !iter.is_object() {
+                    return Err(JsError::type_error("Result of the Symbol.iterator method is not an object"));
+                }
+                let next = self.get_member(iter.clone(), "next")?;
+                loop {
+                    let step = self.call_value(&next, iter.clone(), Vec::new())?;
+                    if !step.is_object() {
+                        return Err(JsError::type_error("Iterator result is not an object"));
+                    }
+                    if self.get_member(step.clone(), "done")?.truthy() {
+                        return Ok(Completion::Normal);
+                    }
+                    let item = self.get_member(step, "value")?;
+                    match self.for_of_step(left, body, env, item, &label) {
+                        Ok(None) => {}
+                        Ok(Some(c)) => {
+                            self.close_iterator(&iter)?;
+                            return Ok(c);
+                        }
+                        Err(e) => {
+                            // The throw wins over anything `return()` does.
+                            let _ = self.close_iterator(&iter);
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// IteratorClose: calls `iterator.return()` when it has one.
+    pub fn close_iterator(&mut self, iter: &Value) -> Result<(), JsError> {
+        let ret = self.get_member(iter.clone(), "return")?;
+        if ret.is_callable() {
+            self.call_value(&ret, iter.clone(), Vec::new())?;
+        }
+        Ok(())
+    }
+
+    /// The values an array pattern binds: `count` of them, or all of them
+    /// with a rest element. A generic iterator is pulled only that far and
+    /// then closed, so `const [first] = infiniteGenerator()` terminates.
+    fn destructure_values(&mut self, value: &Value, count: usize, rest: bool) -> Result<Vec<Value>, JsError> {
+        let builtin = match value {
+            Value::String(_) => true,
+            Value::Object(o) => matches!(
+                o.borrow().kind,
+                ObjKind::Array(_) | ObjKind::TypedArray(_) | ObjKind::Set(_) | ObjKind::Map(_) | ObjKind::Arguments
+            ),
+            _ => false,
+        };
+        if builtin {
+            return self.iterate(value);
+        }
+        if value.is_nullish() {
+            return Err(JsError::type_error(format!("{} is not iterable", iterable_name(value))));
+        }
+        let method = self.get_member(value.clone(), "@@symbol:Symbol.iterator")?;
+        if !method.is_callable() {
+            return Err(JsError::type_error("object is not iterable"));
+        }
+        let iter = self.call_value(&method, value.clone(), Vec::new())?;
+        let next = self.get_member(iter.clone(), "next")?;
+        let mut out = Vec::new();
+        while rest || out.len() < count {
+            let step = self.call_value(&next, iter.clone(), Vec::new())?;
+            if self.get_member(step.clone(), "done")?.truthy() {
+                return Ok(out);
+            }
+            out.push(self.get_member(step, "value")?);
+            if out.len() > 10_000_000 {
+                return Err(JsError::range_error("iterator produced too many values"));
+            }
+        }
+        self.close_iterator(&iter)?;
+        Ok(out)
+    }
+
     fn bind_pattern(&mut self, pat: &Pattern, value: Value, env: &EnvRef, declare: bool) -> Result<(), JsError> {
         if declare {
             return self.bind_declare(pat, value, env, true);
@@ -4635,7 +4869,7 @@ impl Interp {
             }
             Pattern::Rest(inner) => self.bind_pattern(inner, value, env, false),
             Pattern::Array { items, rest } => {
-                let values = self.iterate(&value).unwrap_or_default();
+                let values = self.destructure_values(&value, items.len(), rest.is_some())?;
                 for (i, item) in items.iter().enumerate() {
                     if let Some(p) = item {
                         let v = values.get(i).cloned().unwrap_or(Value::Undefined);
@@ -4700,7 +4934,8 @@ impl Interp {
     fn assign_pattern_expr(&mut self, target: &Expr, value: Value, env: &EnvRef) -> Result<(), JsError> {
         match target {
             Expr::Array(items) => {
-                let values = self.iterate(&value)?;
+                let has_rest = items.iter().any(|i| matches!(i, Some(Expr::Spread(_))));
+                let values = self.destructure_values(&value, items.len(), has_rest)?;
                 let mut i = 0;
                 for item in items {
                     match item {
@@ -5237,5 +5472,18 @@ mod tests {
         .expect("generator completion failed");
         let value = it.get_global("result").and_then(|v| it.to_string(&v).ok());
         assert_eq!(value.as_deref(), Some("caught:boom|9|true|ran"));
+    }
+}
+
+/// How "x is not iterable" names a value.
+fn iterable_name(v: &Value) -> &'static str {
+    match v {
+        Value::Undefined => "undefined",
+        Value::Null => "null",
+        Value::Number(_) => "number",
+        Value::Bool(_) => "boolean",
+        Value::BigInt(_) => "bigint",
+        Value::String(_) => "string",
+        Value::Object(_) => "object",
     }
 }

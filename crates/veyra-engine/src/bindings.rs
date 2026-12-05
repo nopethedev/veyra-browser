@@ -2162,6 +2162,48 @@ pub(crate) fn wrappers(
     it.array_from(values)
 }
 
+/// A static `NodeList`/`HTMLCollection`: an array of wrappers (so array
+/// code keeps working) whose prototype is the named interface's, which adds
+/// `item()`/`namedItem()` and makes `instanceof NodeList` true.
+pub(crate) fn collection(
+    it: &mut Interp,
+    state: &Rc<RefCell<DomState>>,
+    nodes: impl IntoIterator<Item = NodeId>,
+    interface: &str,
+) -> Value {
+    let list = wrappers(it, state, nodes);
+    let ctor = it.get_member(Value::Object(it.global.clone()), interface).unwrap_or(Value::Undefined);
+    if ctor.is_callable() {
+        if let Ok(Value::Object(proto)) = it.get_member(ctor, "prototype") {
+            if let Some(o) = list.as_object() {
+                o.borrow_mut().proto = Some(proto);
+            }
+        }
+    }
+    list
+}
+
+/// A selector matching elements that carry every class in `names`
+/// (`getElementsByClassName("a b")`), with each class escaped so Tailwind's
+/// `md:flex` stays a class name. None when `names` lists no class.
+pub(crate) fn class_selector(names: &str) -> Option<String> {
+    let mut sel = String::new();
+    for class in names.split_ascii_whitespace() {
+        sel.push('.');
+        for (i, c) in class.chars().enumerate() {
+            if c.is_ascii_alphabetic() || c == '_' || c == '-' || !c.is_ascii() || (i > 0 && c.is_ascii_digit()) {
+                sel.push(c);
+            } else if c.is_ascii_digit() {
+                sel.push_str(&format!("\\{:x} ", c as u32));
+            } else {
+                sel.push('\\');
+                sel.push(c);
+            }
+        }
+    }
+    (!sel.is_empty()).then_some(sel)
+}
+
 /// Every element in the document, including shadow trees.
 pub(crate) fn collect_elements(doc: &Document) -> Vec<NodeId> {
     let mut out = Vec::new();

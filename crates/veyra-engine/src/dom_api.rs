@@ -301,6 +301,86 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             },
         );
     }
+    if tag == "input" || tag == "textarea" {
+        // Text selection of a field, in characters, backed by the caret the
+        // editor keeps (`carets` holds caret and anchor).
+        fn field_len(s: &DomState, n: NodeId) -> usize {
+            s.form_values
+                .get(&n)
+                .cloned()
+                .unwrap_or_else(|| {
+                    if s.doc.tag_name(n) == "textarea" {
+                        s.doc.text_content(n)
+                    } else {
+                        s.doc.attr(n, "value").unwrap_or("").to_string()
+                    }
+                })
+                .chars()
+                .count()
+        }
+        fn selection(s: &DomState, n: NodeId) -> (usize, usize) {
+            let len = field_len(s, n);
+            match s.carets.get(&n) {
+                Some((caret, anchor)) => ((*caret.min(anchor)).min(len), (*caret.max(anchor)).min(len)),
+                None => (len, len),
+            }
+        }
+        fn set_selection(s: &mut DomState, n: NodeId, start: usize, end: usize, backward: bool) {
+            let len = field_len(s, n);
+            let end = end.min(len);
+            let start = start.min(end);
+            s.carets.insert(n, if backward { (start, end) } else { (end, start) });
+            s.mark_node_dirty(n);
+        }
+        getset(
+            it,
+            obj,
+            "selectionStart",
+            state,
+            node,
+            |_, st, n| Ok(Value::Number(selection(&st.borrow(), n).0 as f64)),
+            |it, st, n, v| {
+                let start = it.to_number_value(&v)?.max(0.0) as usize;
+                let mut s = st.borrow_mut();
+                let (_, end) = selection(&s, n);
+                set_selection(&mut s, n, start, end.max(start), false);
+                Ok(())
+            },
+        );
+        getset(
+            it,
+            obj,
+            "selectionEnd",
+            state,
+            node,
+            |_, st, n| Ok(Value::Number(selection(&st.borrow(), n).1 as f64)),
+            |it, st, n, v| {
+                let end = it.to_number_value(&v)?.max(0.0) as usize;
+                let mut s = st.borrow_mut();
+                let (start, _) = selection(&s, n);
+                set_selection(&mut s, n, start.min(end), end, false);
+                Ok(())
+            },
+        );
+        getter(it, obj, "selectionDirection", state, node, |_, st, n| {
+            let s = st.borrow();
+            let backward = s.carets.get(&n).map(|(c, a)| c < a).unwrap_or(false);
+            Ok(Value::string(if backward { "backward" } else { "forward" }))
+        });
+        method(it, obj, "setSelectionRange", 3, state, node, |it, st, n, args| {
+            let start = it.to_number_value(&arg(&args, 0))?.max(0.0) as usize;
+            let end = it.to_number_value(&arg(&args, 1))?.max(0.0) as usize;
+            let backward = arg(&args, 2).as_str() == Some("backward");
+            set_selection(&mut st.borrow_mut(), n, start, end, backward);
+            Ok(Value::Undefined)
+        });
+        method(it, obj, "select", 0, state, node, |_, st, n, _| {
+            let mut s = st.borrow_mut();
+            let len = field_len(&s, n);
+            set_selection(&mut s, n, 0, len, false);
+            Ok(Value::Undefined)
+        });
+    }
     if tag == "img" {
         // Decoded size of the image, or 0 until it has loaded. Libraries
         // (lazy loaders, lightboxes, MDN's ad component) branch on these, and
@@ -542,8 +622,26 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         node,
         |_, st, n| {
             let s = st.borrow();
-            if s.doc.tag_name(n) == "textarea" {
-                return Ok(Value::string(s.doc.text_content(n)));
+            match s.doc.tag_name(n) {
+                "textarea" => {
+                    if let Some(v) = s.form_values.get(&n) {
+                        return Ok(Value::string(v.clone()));
+                    }
+                    return Ok(Value::string(s.doc.text_content(n)));
+                }
+                // A select's value is its selected option's: the first
+                // `selected` one, else (single select) the first option.
+                "select" => {
+                    let options = select_options(&s.doc, n);
+                    let chosen = options
+                        .iter()
+                        .copied()
+                        .find(|o| s.doc.attr(*o, "selected").is_some())
+                        .or_else(|| if s.doc.attr(n, "multiple").is_some() { None } else { options.first().copied() });
+                    return Ok(Value::string(chosen.map(|o| option_value(&s.doc, o)).unwrap_or_default()));
+                }
+                "option" => return Ok(Value::string(option_value(&s.doc, n))),
+                _ => {}
             }
             Ok(Value::string(
                 s.form_values
@@ -556,12 +654,34 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         |it, st, n, v| {
             let text = it.to_string(&v)?;
             let mut s = st.borrow_mut();
-            s.form_values.insert(n, text.clone());
-            if s.doc.tag_name(n) == "textarea" {
-                s.doc.set_text_content(n, &text);
-            } else {
-                s.doc.set_attr(n, "value", &text);
+            match s.doc.tag_name(n).to_string().as_str() {
+                "select" => {
+                    // Selects the first option with that value (none if no
+                    // option matches), as `select.value = …` does.
+                    let options = select_options(&s.doc, n);
+                    let target = options.iter().copied().find(|o| option_value(&s.doc, *o) == text);
+                    for o in options {
+                        if Some(o) == target {
+                            s.doc.set_attr(o, "selected", "");
+                        } else {
+                            s.doc.remove_attr(o, "selected");
+                        }
+                    }
+                    s.mark_sibling_scope_dirty(n);
+                    return Ok(());
+                }
+                "textarea" => {
+                    s.form_values.insert(n, text.clone());
+                    s.doc.set_text_content(n, &text);
+                }
+                _ => {
+                    s.form_values.insert(n, text.clone());
+                    s.doc.set_attr(n, "value", &text);
+                }
             }
+            // Setting the value from script puts the caret at the end.
+            let len = text.chars().count();
+            s.carets.insert(n, (len, len));
             s.mark_sibling_scope_dirty(n);
             Ok(())
         },
@@ -642,11 +762,11 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     );
     getter(it, obj, "children", state, node, |it, st, n| {
         let children = st.borrow().element_children(n);
-        Ok(wrappers(it, st, children))
+        Ok(crate::bindings::collection(it, st, children, "HTMLCollection"))
     });
     getter(it, obj, "childNodes", state, node, |it, st, n| {
         let children = st.borrow().doc.children(n).to_vec();
-        Ok(wrappers(it, st, children))
+        Ok(crate::bindings::collection(it, st, children, "NodeList"))
     });
     getter(it, obj, "content", state, node, |it, st, n| {
         // A template's content is a real DocumentFragment holding inert
@@ -1481,7 +1601,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     method(it, obj, "querySelectorAll", 1, state, node, |it, st, n, args| {
         let sel = it.to_string(&arg(&args, 0))?;
         let nodes = st.borrow().doc.query_selector_all(n, &sel);
-        Ok(wrappers(it, st, nodes))
+        Ok(crate::bindings::collection(it, st, nodes, "NodeList"))
     });
     method(it, obj, "closest", 1, state, node, |it, st, n, args| {
         let sel = it.to_string(&arg(&args, 0))?;
@@ -1608,13 +1728,15 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     method(it, obj, "getElementsByTagName", 1, state, node, |it, st, n, args| {
         let tag = it.to_string(&arg(&args, 0))?.to_lowercase();
         let tags = st.borrow().doc.query_selector_all(n, &tag);
-        Ok(wrappers(it, st, tags))
+        Ok(crate::bindings::collection(it, st, tags, "HTMLCollection"))
     });
     method(it, obj, "getElementsByClassName", 1, state, node, |it, st, n, args| {
         let class = it.to_string(&arg(&args, 0))?;
-        let sel = format!(".{}", class.split_whitespace().next().unwrap_or(""));
-        let nodes = st.borrow().doc.query_selector_all(n, &sel);
-        Ok(wrappers(it, st, nodes))
+        let nodes = match crate::bindings::class_selector(&class) {
+            Some(sel) => st.borrow().doc.query_selector_all(n, &sel),
+            None => Vec::new(),
+        };
+        Ok(crate::bindings::collection(it, st, nodes, "HTMLCollection"))
     });
     method(it, obj, "focus", 0, state, node, |_, st, n, _| {
         st.borrow_mut().focused = Some(n);
@@ -1829,13 +1951,15 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
     method(it, obj, "getElementsByTagName", 1, state, root, |it, st, _, args| {
         let tag = it.to_string(&arg(&args, 0))?.to_lowercase();
         let nodes = st.borrow().doc.query_selector_all(st.borrow().doc.root, &tag);
-        Ok(wrappers(it, st, nodes))
+        Ok(crate::bindings::collection(it, st, nodes, "HTMLCollection"))
     });
     method(it, obj, "getElementsByClassName", 1, state, root, |it, st, _, args| {
         let class = it.to_string(&arg(&args, 0))?;
-        let sel = format!(".{}", class.split_whitespace().next().unwrap_or(""));
-        let nodes = st.borrow().doc.query_selector_all(st.borrow().doc.root, &sel);
-        Ok(wrappers(it, st, nodes))
+        let nodes = match crate::bindings::class_selector(&class) {
+            Some(sel) => st.borrow().doc.query_selector_all(st.borrow().doc.root, &sel),
+            None => Vec::new(),
+        };
+        Ok(crate::bindings::collection(it, st, nodes, "HTMLCollection"))
     });
     // `document.getElementsByName` matches any element carrying that `name`
     // attribute, in document order. Attribute comparison is done directly so
@@ -1849,7 +1973,7 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
                 .filter(|n| s.doc.attr(*n, "name").map(|v| v == name).unwrap_or(false))
                 .collect()
         };
-        Ok(wrappers(it, st, nodes))
+        Ok(crate::bindings::collection(it, st, nodes, "NodeList"))
     });
     method(it, obj, "createElement", 1, state, root, |it, st, _, args| {
         let tag = it.to_string(&arg(&args, 0))?.to_lowercase();
@@ -2865,7 +2989,7 @@ pub fn install_prototype_methods(it: &mut Interp, state: &Rc<RefCell<DomState>>)
                 let root = node_of(it, &this)?;
                 let sel = it.to_string(&arg(&args, 0))?;
                 let nodes = st.borrow().doc.query_selector_all(root, &sel);
-                Ok(wrappers(it, &st, nodes))
+                Ok(crate::bindings::collection(it, &st, nodes, "NodeList"))
             }
         }));
         define(&obj, "matches", it.native("matches", 1, {
@@ -2917,7 +3041,7 @@ pub fn install_prototype_methods(it: &mut Interp, state: &Rc<RefCell<DomState>>)
                 let root = node_of(it, &this)?;
                 let sel = it.to_string(&arg(&args, 0))?;
                 let nodes = st.borrow().doc.query_selector_all(root, &sel);
-                Ok(wrappers(it, &st, nodes))
+                Ok(crate::bindings::collection(it, &st, nodes, "NodeList"))
             }
         }));
     }
@@ -3086,5 +3210,28 @@ fn script_children_changed(it: &mut Interp, st: &Rc<RefCell<DomState>>, node: No
     };
     if run {
         scripts_connected(it, st, node);
+    }
+}
+
+/// The `<option>`s a `<select>` owns: its option children and those of its
+/// `<optgroup>` children, in tree order.
+pub(crate) fn select_options(doc: &Document, select: NodeId) -> Vec<NodeId> {
+    let mut out = Vec::new();
+    for &c in doc.children(select) {
+        match doc.tag_name(c) {
+            "option" => out.push(c),
+            "optgroup" => out.extend(doc.children(c).iter().copied().filter(|g| doc.tag_name(*g) == "option")),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// An option's value: its `value` attribute, else its text with white space
+/// stripped and collapsed.
+pub(crate) fn option_value(doc: &Document, option: NodeId) -> String {
+    match doc.attr(option, "value") {
+        Some(v) => v.to_string(),
+        None => doc.text_content(option).split_ascii_whitespace().collect::<Vec<_>>().join(" "),
     }
 }

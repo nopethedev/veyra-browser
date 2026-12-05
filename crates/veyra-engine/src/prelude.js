@@ -1671,3 +1671,601 @@
   G.XMLHttpRequestEventTarget = XMLHttpRequestEventTarget;
   G.XMLHttpRequestUpload = XMLHttpRequestUpload;
 })();
+
+// ---- Constructor prototypes ----------------------------------------------
+// Every constructor has a `prototype` object. Several native ones had none,
+// so `MutationObserver.prototype.observe = …` (performance and analytics
+// wrappers) threw, `'searchParams' in URL.prototype` (URL polyfills' feature
+// test) threw, and `x instanceof URL` was false. Instances made by the
+// engine now inherit from these; `Image`/`Audio` share their element
+// interface's prototype, as in browsers.
+(function () {
+  'use strict';
+  var G = globalThis;
+  function give(name, proto) {
+    var C = G[name];
+    if (typeof C !== 'function') return;
+    if (C.prototype && (typeof C.prototype === 'object' || typeof C.prototype === 'function')) return;
+    var P = proto || {};
+    try { Object.defineProperty(C, 'prototype', { value: P, writable: false, enumerable: false, configurable: false }); }
+    catch (e) { return; }
+    if (!proto) {
+      Object.defineProperty(P, 'constructor', { value: C, writable: true, configurable: true, enumerable: false });
+      try { Object.defineProperty(P, Symbol.toStringTag, { value: name, configurable: true }); } catch (e) {}
+    }
+  }
+  give('Image', G.HTMLImageElement && HTMLImageElement.prototype);
+  give('Audio', G.HTMLAudioElement && HTMLAudioElement.prototype);
+  ['URL', 'Headers', 'Response', 'Request', 'Worker', 'MessagePort', 'MessageChannel', 'CSSStyleSheet',
+   'AbortController', 'PerformanceObserver', 'MutationObserver', 'IntersectionObserver', 'ResizeObserver'
+  ].forEach(function (n) { give(n); });
+  // Members feature tests look for on the prototype.
+  if (G.URL && URL.prototype && !('searchParams' in URL.prototype)) {
+    ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'searchParams', 'hash']
+      .forEach(function (k) {
+        Object.defineProperty(URL.prototype, k, { get: function () { return undefined; }, configurable: true, enumerable: true });
+      });
+  }
+  if (G.URL && URL.prototype) {
+    if (!Object.prototype.hasOwnProperty.call(URL.prototype, 'toString')) {
+      Object.defineProperty(URL.prototype, 'toString', { value: function () { return String(this.href); }, writable: true, configurable: true });
+    }
+    if (!Object.prototype.hasOwnProperty.call(URL.prototype, 'toJSON')) {
+      Object.defineProperty(URL.prototype, 'toJSON', { value: function () { return String(this.href); }, writable: true, configurable: true });
+    }
+  }
+  if (typeof PerformanceObserver === 'function' && !PerformanceObserver.supportedEntryTypes) {
+    try { Object.defineProperty(PerformanceObserver, 'supportedEntryTypes', { value: Object.freeze(['mark', 'measure', 'navigation', 'resource', 'paint']), configurable: true }); } catch (e) {}
+  }
+})();
+
+// ---- Interface objects ---------------------------------------------------
+// The names pages test with `instanceof` or patch through `X.prototype`:
+// DOM collections, and the interfaces of the window's singletons. Calling
+// them throws "Illegal constructor", as in browsers.
+(function () {
+  'use strict';
+  var G = globalThis;
+  function iface(name, parent) {
+    if (typeof G[name] === 'function') return G[name];
+    var C = function () { throw new TypeError('Illegal constructor'); };
+    try { Object.defineProperty(C, 'name', { value: name }); } catch (e) {}
+    var P = Object.create(parent || Object.prototype);
+    Object.defineProperty(P, 'constructor', { value: C, writable: true, configurable: true });
+    try { Object.defineProperty(P, Symbol.toStringTag, { value: name, configurable: true }); } catch (e) {}
+    C.prototype = P;
+    Object.defineProperty(G, name, { value: C, writable: true, configurable: true, enumerable: false });
+    return C;
+  }
+  // Static collections are arrays underneath; their interface adds the
+  // DOM methods and the type.
+  var NL = iface('NodeList', Array.prototype);
+  NL.prototype.item = function (i) { i = Number(i) >>> 0; return i < this.length ? this[i] : null; };
+  var HC = iface('HTMLCollection', Array.prototype);
+  HC.prototype.item = NL.prototype.item;
+  HC.prototype.namedItem = function (name) {
+    name = String(name);
+    if (!name) return null;
+    for (var i = 0; i < this.length; i++) if (this[i].id === name) return this[i];
+    for (var j = 0; j < this.length; j++) {
+      var el = this[j];
+      if (el.getAttribute && el.getAttribute('name') === name) return el;
+    }
+    return null;
+  };
+  iface('RadioNodeList', NL.prototype);
+  iface('HTMLFormControlsCollection', HC.prototype);
+  iface('HTMLOptionsCollection', HC.prototype);
+
+  // Singletons get their interface's prototype under their own members.
+  function adopt(name, obj) {
+    var C = iface(name);
+    if (!obj || typeof obj !== 'object') return;
+    try {
+      if (Object.getPrototypeOf(obj) === Object.prototype) Object.setPrototypeOf(obj, C.prototype);
+    } catch (e) {}
+  }
+  adopt('Location', G.location);
+  adopt('History', G.history);
+  adopt('Navigator', G.navigator);
+  adopt('Screen', G.screen);
+  adopt('Crypto', G.crypto);
+  adopt('Performance', G.performance);
+  adopt('VisualViewport', G.visualViewport);
+  adopt('CustomElementRegistry', G.customElements);
+  adopt('Clipboard', G.navigator && navigator.clipboard);
+  adopt('Permissions', G.navigator && navigator.permissions);
+  adopt('Geolocation', G.navigator && navigator.geolocation);
+  iface('SubtleCrypto');
+  iface('PerformanceEntry');
+  iface('PerformanceMark', G.PerformanceEntry.prototype);
+  iface('PerformanceMeasure', G.PerformanceEntry.prototype);
+  iface('DOMTokenList');
+  iface('NamedNodeMap');
+  iface('Attr', G.Node && Node.prototype);
+  iface('ValidityState');
+  iface('DataTransfer');
+  iface('FileList');
+  iface('TreeWalker');
+  iface('NodeIterator');
+  iface('StaticRange');
+  iface('ScreenOrientation');
+  if (G.SVGElement && G.SVGElement.prototype) {
+    var SG = iface('SVGGraphicsElement', SVGElement.prototype);
+    iface('SVGSVGElement', SG.prototype);
+  }
+
+  // Storage: the methods move to Storage.prototype, so consent managers
+  // that wrap `Storage.prototype.setItem` intercept every write, and
+  // `localStorage instanceof Storage` holds.
+  var ST = iface('Storage');
+  var backing = new WeakMap();
+  ['getItem', 'setItem', 'removeItem', 'clear', 'key'].forEach(function (m) {
+    ST.prototype[m] = function () {
+      var b = backing.get(this);
+      if (!b) throw new TypeError('Illegal invocation');
+      return b[m].apply(this, arguments);
+    };
+  });
+  Object.defineProperty(ST.prototype, 'length', {
+    get: function () { var b = backing.get(this); return b ? b.length() : 0; }, configurable: true, enumerable: true
+  });
+  ['localStorage', 'sessionStorage'].forEach(function (name) {
+    var s;
+    try { s = G[name]; } catch (e) { return; }
+    if (!s || typeof s !== 'object' || backing.has(s)) return;
+    var own = {};
+    ['getItem', 'setItem', 'removeItem', 'clear', 'key'].forEach(function (m) {
+      if (typeof s[m] === 'function') own[m] = s[m];
+    });
+    if (!own.getItem) return;
+    var lengthDesc = Object.getOwnPropertyDescriptor(s, 'length');
+    own.length = function () {
+      if (lengthDesc && lengthDesc.get) return lengthDesc.get.call(s);
+      return typeof s.length === 'number' ? s.length : 0;
+    };
+    backing.set(s, own);
+    try {
+      ['getItem', 'setItem', 'removeItem', 'clear', 'key'].forEach(function (m) { delete s[m]; });
+      Object.setPrototypeOf(s, ST.prototype);
+      if (lengthDesc && lengthDesc.configurable) delete s.length;
+    } catch (e) {}
+  });
+
+  if (typeof G.AggregateError !== 'function') {
+    var AE = function AggregateError(errors, message) {
+      if (!(this instanceof AE)) return new AE(errors, message);
+      var e = new Error(message === undefined ? '' : message);
+      Object.setPrototypeOf(e, AE.prototype);
+      Object.defineProperty(e, 'errors', { value: Array.from(errors || []), writable: true, configurable: true });
+      return e;
+    };
+    AE.prototype = Object.create(Error.prototype, {
+      constructor: { value: AE, writable: true, configurable: true },
+      name: { value: 'AggregateError', writable: true, configurable: true },
+      message: { value: '', writable: true, configurable: true }
+    });
+    Object.defineProperty(G, 'AggregateError', { value: AE, writable: true, configurable: true });
+  }
+})();
+
+// ---- Forms, tables and other element interfaces -----------------------------
+// IDL members of the HTML spec the native wrappers lack, on the interface
+// prototypes: control types, select/option state, form ownership and
+// `elements`, labels, constraint validation, table and row APIs, relList.
+(function () {
+  'use strict';
+  var G = globalThis;
+  function P(name) { return G[name] && G[name].prototype; }
+  function acc(proto, name, get, set) {
+    if (!proto || Object.prototype.hasOwnProperty.call(proto, name)) return;
+    Object.defineProperty(proto, name, { get: get, set: set, configurable: true, enumerable: true });
+  }
+  function method(proto, name, fn) {
+    if (!proto || Object.prototype.hasOwnProperty.call(proto, name)) return;
+    Object.defineProperty(proto, name, { value: fn, writable: true, configurable: true });
+  }
+  function reflect(proto, prop, attr) {
+    acc(proto, prop, function () { var v = this.getAttribute(attr); return v === null ? '' : v; },
+      function (v) { this.setAttribute(attr, String(v)); });
+  }
+  function collection(items, iface) {
+    var C = G[iface] || G.HTMLCollection;
+    var list = Array.prototype.slice.call(items);
+    if (C && C.prototype) Object.setPrototypeOf(list, C.prototype);
+    return list;
+  }
+  var INPUT_TYPES = ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'week', 'time',
+    'datetime-local', 'number', 'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'];
+  var LISTED = 'button,fieldset,input,object,output,select,textarea';
+  var LABELABLE = { button: 1, input: 1, meter: 1, output: 1, progress: 1, select: 1, textarea: 1 };
+
+  var IN = P('HTMLInputElement'), SE = P('HTMLSelectElement'), OP = P('HTMLOptionElement'), TA = P('HTMLTextAreaElement'),
+    BU = P('HTMLButtonElement'), FO = P('HTMLFormElement'), LA = P('HTMLLabelElement'), FS = P('HTMLFieldSetElement'),
+    OU = P('HTMLOutputElement'), OB = P('HTMLObjectElement');
+
+  acc(IN, 'type', function () {
+    var t = (this.getAttribute('type') || '').toLowerCase();
+    return INPUT_TYPES.indexOf(t) >= 0 ? t : 'text';
+  }, function (v) { this.setAttribute('type', String(v)); });
+
+  // Form owner: the `form` attribute's form, else the nearest ancestor form.
+  function formOwner() {
+    var id = this.getAttribute && this.getAttribute('form');
+    if (id !== null && id !== undefined) {
+      var f = this.ownerDocument && this.ownerDocument.getElementById(id);
+      return f && f.tagName === 'FORM' ? f : null;
+    }
+    var p = this.parentElement;
+    while (p && p.tagName !== 'FORM') p = p.parentElement;
+    return p || null;
+  }
+  [IN, SE, TA, BU, FS, OU, OB].forEach(function (p) { acc(p, 'form', formOwner); });
+  acc(OP, 'form', function () { var s = this.closest && this.closest('select'); return s ? s.form : null; });
+  acc(P('HTMLLegendElement'), 'form', function () { var f = this.parentElement; return f && f.tagName === 'FIELDSET' ? f.form : null; });
+
+  function labelsOf() {
+    var out = [], id = this.id;
+    var doc = this.ownerDocument || document;
+    var all = doc.getElementsByTagName('label');
+    for (var i = 0; i < all.length; i++) if (all[i].control === this) out.push(all[i]);
+    return collection(out, 'NodeList');
+  }
+  [IN, SE, TA, BU, OU, P('HTMLMeterElement'), P('HTMLProgressElement')].forEach(function (p) { acc(p, 'labels', labelsOf); });
+  acc(LA, 'control', function () {
+    var f = this.getAttribute('for');
+    if (f !== null) {
+      var el = (this.ownerDocument || document).getElementById(f);
+      return el && LABELABLE[el.tagName.toLowerCase()] && !(el.tagName === 'INPUT' && el.type === 'hidden') ? el : null;
+    }
+    var found = this.querySelector('button,input:not([type=hidden]),meter,output,progress,select,textarea');
+    return found || null;
+  });
+  acc(LA, 'form', function () { var c = this.control; return c ? c.form : null; });
+
+  // <select> and <option>.
+  function options(sel) {
+    var out = [];
+    for (var c = sel.firstElementChild; c; c = c.nextElementSibling) {
+      if (c.tagName === 'OPTION') out.push(c);
+      else if (c.tagName === 'OPTGROUP') for (var g = c.firstElementChild; g; g = g.nextElementSibling) if (g.tagName === 'OPTION') out.push(g);
+    }
+    return out;
+  }
+  function ownerSelect(opt) {
+    var p = opt.parentElement;
+    if (p && p.tagName === 'OPTGROUP') p = p.parentElement;
+    return p && p.tagName === 'SELECT' ? p : null;
+  }
+  function selectedIndexOf(sel) {
+    var opts = options(sel);
+    for (var i = 0; i < opts.length; i++) if (opts[i].hasAttribute('selected')) return i;
+    return sel.multiple || !opts.length ? -1 : 0;
+  }
+  acc(SE, 'options', function () {
+    var list = collection(options(this), 'HTMLOptionsCollection');
+    var sel = this;
+    Object.defineProperty(list, 'selectedIndex', { get: function () { return sel.selectedIndex; }, set: function (v) { sel.selectedIndex = v; } });
+    list.add = function (o, b) { sel.add(o, b); };
+    list.remove = function (i) { var o = options(sel)[i]; if (o) o.remove(); };
+    return list;
+  });
+  acc(SE, 'length', function () { return options(this).length; }, function (n) {
+    var opts = options(this);
+    for (var i = opts.length - 1; i >= n; i--) opts[i].remove();
+    for (var j = opts.length; j < n; j++) this.appendChild(document.createElement('option'));
+  });
+  acc(SE, 'type', function () { return this.multiple ? 'select-multiple' : 'select-one'; });
+  acc(SE, 'multiple', function () { return this.hasAttribute('multiple'); }, function (v) { if (v) this.setAttribute('multiple', ''); else this.removeAttribute('multiple'); });
+  acc(SE, 'selectedIndex', function () { return selectedIndexOf(this); }, function (v) {
+    var opts = options(this);
+    v = Number(v);
+    for (var i = 0; i < opts.length; i++) {
+      if (i === v) opts[i].setAttribute('selected', ''); else opts[i].removeAttribute('selected');
+    }
+  });
+  acc(SE, 'selectedOptions', function () {
+    var sel = this, idx = selectedIndexOf(this);
+    var opts = options(this).filter(function (o, i) { return sel.multiple ? o.hasAttribute('selected') : i === idx; });
+    return collection(opts, 'HTMLCollection');
+  });
+  method(SE, 'item', function (i) { return options(this)[i] || null; });
+  method(SE, 'namedItem', function (n) { return this.options.namedItem(n); });
+  method(SE, 'add', function (el, before) {
+    if (typeof before === 'number') before = options(this)[before] || null;
+    if (before && before.parentNode) before.parentNode.insertBefore(el, before);
+    else this.appendChild(el);
+  });
+  acc(OP, 'selected', function () {
+    var sel = ownerSelect(this);
+    if (!sel) return this.hasAttribute('selected');
+    return sel.multiple ? this.hasAttribute('selected') : options(sel)[selectedIndexOf(sel)] === this;
+  }, function (v) {
+    var sel = ownerSelect(this);
+    if (v && sel && !sel.multiple) options(sel).forEach(function (o) { o.removeAttribute('selected'); });
+    if (v) this.setAttribute('selected', ''); else this.removeAttribute('selected');
+  });
+  acc(OP, 'defaultSelected', function () { return this.hasAttribute('selected'); }, function (v) { if (v) this.setAttribute('selected', ''); else this.removeAttribute('selected'); });
+  acc(OP, 'text', function () { return String(this.textContent).replace(/[\t\n\f\r ]+/g, ' ').trim(); }, function (v) { this.textContent = v; });
+  acc(OP, 'label', function () { var l = this.getAttribute('label'); return l !== null ? l : this.text; }, function (v) { this.setAttribute('label', v); });
+  acc(OP, 'index', function () { var sel = ownerSelect(this); return sel ? options(sel).indexOf(this) : 0; });
+  if (G.HTMLOptionElement && typeof G.Option !== 'function') {
+    G.Option = function Option(text, value, defaultSelected, selected) {
+      var o = document.createElement('option');
+      if (text !== undefined) o.text = String(text);
+      if (value !== undefined) o.value = String(value);
+      if (defaultSelected) o.setAttribute('selected', '');
+      return o;
+    };
+    G.Option.prototype = OP;
+  }
+
+  // <form>.
+  acc(FO, 'elements', function () {
+    var form = this, doc = this.ownerDocument || document;
+    var els = Array.prototype.filter.call(doc.querySelectorAll(LISTED), function (el) {
+      return el.form === form && !(el.tagName === 'INPUT' && el.type === 'image');
+    });
+    var list = collection(els, 'HTMLFormControlsCollection');
+    els.forEach(function (el) {
+      [el.id, el.getAttribute('name')].forEach(function (k) {
+        if (k && !(k in list)) Object.defineProperty(list, k, { value: el, configurable: true });
+      });
+    });
+    return list;
+  });
+  acc(FO, 'length', function () { return this.elements.length; });
+  acc(FS, 'elements', function () {
+    return collection(this.querySelectorAll(LISTED), 'HTMLCollection');
+  });
+  acc(FS, 'type', function () { return 'fieldset'; });
+  acc(OU, 'type', function () { return 'output'; });
+  reflect(OU, 'name', 'name');
+  acc(OU, 'htmlFor', function () { return this.getAttribute('for') || ''; });
+  acc(OU, 'value', function () { return this.textContent; }, function (v) { this.textContent = v; });
+  acc(TA, 'textLength', function () { return String(this.value).length; });
+  acc(TA, 'type', function () { return 'textarea'; });
+  reflect(P('HTMLScriptElement'), 'type', 'type');
+  reflect(P('HTMLStyleElement'), 'type', 'type');
+  reflect(P('HTMLLinkElement'), 'sizes', 'sizes');
+  reflect(P('HTMLDetailsElement'), 'name', 'name');
+  reflect(P('HTMLHtmlElement'), 'version', 'version');
+  ['text', 'link', 'vLink', 'aLink', 'bgColor', 'background'].forEach(function (k) {
+    reflect(P('HTMLBodyElement'), k, k.toLowerCase());
+  });
+  acc(P('HTMLProgressElement'), 'position', function () {
+    return this.hasAttribute('value') ? Math.min(1, Number(this.getAttribute('value')) / (Number(this.getAttribute('max')) || 1)) : -1;
+  });
+  var dialogReturn = new WeakMap();
+  acc(P('HTMLDialogElement'), 'returnValue', function () { return dialogReturn.get(this) || ''; }, function (v) { dialogReturn.set(this, String(v)); });
+
+  // Token lists for rel and sandbox: what `relList.supports('modulepreload')`
+  // feature tests (Vite's preload polyfill) ask.
+  var REL = ['alternate', 'dns-prefetch', 'icon', 'manifest', 'modulepreload', 'next', 'pingback', 'preconnect',
+    'prefetch', 'preload', 'search', 'stylesheet', 'canonical', 'author', 'license', 'prev', 'nofollow', 'noopener',
+    'noreferrer', 'opener', 'help', 'bookmark', 'external', 'tag', 'expect', 'compression-dictionary'];
+  var SANDBOX = ['allow-downloads', 'allow-forms', 'allow-modals', 'allow-orientation-lock', 'allow-pointer-lock',
+    'allow-popups', 'allow-popups-to-escape-sandbox', 'allow-presentation', 'allow-same-origin', 'allow-scripts',
+    'allow-top-navigation', 'allow-top-navigation-by-user-activation', 'allow-storage-access-by-user-activation'];
+  function tokenList(el, attr, supported) {
+    function get() { return String(el.getAttribute(attr) || '').split(/[\t\n\f\r ]+/).filter(Boolean); }
+    function put(t) { el.setAttribute(attr, t.join(' ')); }
+    var list = {
+      get length() { return get().length; },
+      get value() { return el.getAttribute(attr) || ''; },
+      set value(v) { el.setAttribute(attr, v); },
+      item: function (i) { var t = get(); return i < t.length ? t[i] : null; },
+      contains: function (t) { return get().indexOf(String(t)) >= 0; },
+      add: function () { var t = get(); for (var i = 0; i < arguments.length; i++) if (t.indexOf(arguments[i]) < 0) t.push(String(arguments[i])); put(t); },
+      remove: function () { var a = arguments; put(get().filter(function (x) { return Array.prototype.indexOf.call(a, x) < 0; })); },
+      toggle: function (t, force) { var has = this.contains(t); if (has && force !== true) { this.remove(t); return false; } if (!has && force !== false) { this.add(t); return true; } return has; },
+      replace: function (a, b) { var t = get(), i = t.indexOf(a); if (i < 0) return false; t[i] = b; put(t); return true; },
+      supports: function (t) { return supported.indexOf(String(t).toLowerCase()) >= 0; },
+      forEach: function (f, self) { get().forEach(f, self); },
+      toString: function () { return this.value; }
+    };
+    list[Symbol.iterator] = function () { return get()[Symbol.iterator](); };
+    if (G.DOMTokenList) Object.setPrototypeOf(list, Object.assign(Object.create(G.DOMTokenList.prototype), {}));
+    return list;
+  }
+  [P('HTMLLinkElement'), P('HTMLAnchorElement'), P('HTMLAreaElement'), P('HTMLFormElement')].forEach(function (p) {
+    acc(p, 'relList', function () { return tokenList(this, 'rel', REL); });
+  });
+  acc(P('HTMLIFrameElement'), 'sandbox', function () { return tokenList(this, 'sandbox', SANDBOX); });
+
+  // Images report their rendered size, else the attribute or natural size.
+  var IMG = P('HTMLImageElement');
+  ['width', 'height'].forEach(function (k) {
+    acc(IMG, k, function () {
+      var r = this.isConnected ? this.getBoundingClientRect() : null;
+      if (r && r[k] > 0) return Math.round(r[k]);
+      var a = parseInt(this.getAttribute(k), 10);
+      if (a >= 0) return a;
+      return k === 'width' ? this.naturalWidth || 0 : this.naturalHeight || 0;
+    }, function (v) { this.setAttribute(k, String(v >>> 0)); });
+  });
+
+  // Media elements: no playback, so no buffered or played time ranges.
+  function TimeRanges() {}
+  TimeRanges.prototype = { length: 0, start: function () { throw domErr('IndexSizeError'); }, end: function () { throw domErr('IndexSizeError'); } };
+  function domErr(n) { try { return new DOMException('Index out of range', n); } catch (e) { return new Error(n); } }
+  var ME = P('HTMLMediaElement'), VI = P('HTMLVideoElement');
+  [ME, VI].forEach(function (p) {
+    acc(p, 'buffered', function () { return new TimeRanges(); });
+    acc(p, 'played', function () { return new TimeRanges(); });
+    acc(p, 'seekable', function () { return new TimeRanges(); });
+    acc(p, 'textTracks', function () {
+      var l = []; l.addEventListener = l.removeEventListener = function () {}; l.getTrackById = function () { return null; };
+      return l;
+    });
+  });
+  acc(VI, 'videoWidth', function () { return 0; });
+  acc(VI, 'videoHeight', function () { return 0; });
+  acc(VI, 'poster', function () { var v = this.getAttribute('poster'); return v ? new URL(v, document.baseURI).href : ''; }, function (v) { this.setAttribute('poster', v); });
+  acc(VI, 'playsInline', function () { return this.hasAttribute('playsinline'); }, function (v) { if (v) this.setAttribute('playsinline', ''); else this.removeAttribute('playsinline'); });
+
+  // Tables.
+  var TB = P('HTMLTableElement'), TS = P('HTMLTableSectionElement'), TR = P('HTMLTableRowElement'), TC = P('HTMLTableCellElement');
+  function kids(el, tag) {
+    var out = [];
+    for (var c = el.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === tag) out.push(c);
+    return out;
+  }
+  function tableRows(t) {
+    var head = kids(t, 'THEAD'), foot = kids(t, 'TFOOT'), rows = [];
+    head.slice(0, 1).forEach(function (s) { rows = rows.concat(kids(s, 'TR')); });
+    for (var c = t.firstElementChild; c; c = c.nextElementSibling) {
+      if (c.tagName === 'TR') rows.push(c);
+      else if (c.tagName === 'TBODY') rows = rows.concat(kids(c, 'TR'));
+    }
+    foot.slice(0, 1).forEach(function (s) { rows = rows.concat(kids(s, 'TR')); });
+    return rows;
+  }
+  acc(TB, 'rows', function () { return collection(tableRows(this), 'HTMLCollection'); });
+  acc(TB, 'tBodies', function () { return collection(kids(this, 'TBODY'), 'HTMLCollection'); });
+  acc(TB, 'tHead', function () { return kids(this, 'THEAD')[0] || null; });
+  acc(TB, 'tFoot', function () { return kids(this, 'TFOOT')[0] || null; });
+  acc(TB, 'caption', function () { return kids(this, 'CAPTION')[0] || null; });
+  method(TB, 'createTBody', function () { var b = document.createElement('tbody'); var last = kids(this, 'TBODY').pop(); this.insertBefore(b, last ? last.nextSibling : null); return b; });
+  method(TB, 'createTHead', function () { var h = this.tHead; if (h) return h; h = document.createElement('thead'); this.insertBefore(h, this.firstElementChild); return h; });
+  method(TB, 'createTFoot', function () { var f = this.tFoot; if (f) return f; f = document.createElement('tfoot'); this.appendChild(f); return f; });
+  method(TB, 'createCaption', function () { var c = this.caption; if (c) return c; c = document.createElement('caption'); this.insertBefore(c, this.firstChild); return c; });
+  method(TB, 'deleteCaption', function () { var c = this.caption; if (c) c.remove(); });
+  method(TB, 'deleteTHead', function () { var c = this.tHead; if (c) c.remove(); });
+  method(TB, 'deleteTFoot', function () { var c = this.tFoot; if (c) c.remove(); });
+  function insertRowInto(container, rows, index, appendTo) {
+    var tr = document.createElement('tr');
+    if (index === undefined || index === -1 || index === rows.length) appendTo.appendChild(tr);
+    else if (index < -1 || index > rows.length) throw domErr('IndexSizeError');
+    else rows[index].parentNode.insertBefore(tr, rows[index]);
+    return tr;
+  }
+  method(TB, 'insertRow', function (i) {
+    var rows = tableRows(this);
+    var body = kids(this, 'TBODY').pop();
+    if (!body && !rows.length) { body = document.createElement('tbody'); this.appendChild(body); }
+    return insertRowInto(this, rows, i, body || rows[rows.length - 1].parentNode);
+  });
+  method(TB, 'deleteRow', function (i) { var rows = tableRows(this); var r = rows[i === -1 ? rows.length - 1 : i]; if (r) r.remove(); });
+  acc(TS, 'rows', function () { return collection(kids(this, 'TR'), 'HTMLCollection'); });
+  method(TS, 'insertRow', function (i) { return insertRowInto(this, kids(this, 'TR'), i, this); });
+  method(TS, 'deleteRow', function (i) { var rows = kids(this, 'TR'); var r = rows[i === -1 ? rows.length - 1 : i]; if (r) r.remove(); });
+  function cells(tr) { return Array.prototype.filter.call(tr.children, function (c) { return c.tagName === 'TD' || c.tagName === 'TH'; }); }
+  acc(TR, 'cells', function () { return collection(cells(this), 'HTMLCollection'); });
+  acc(TR, 'rowIndex', function () {
+    var t = this.closest && this.closest('table');
+    return t ? tableRows(t).indexOf(this) : -1;
+  });
+  acc(TR, 'sectionRowIndex', function () { var p = this.parentElement; return p ? kids(p, 'TR').indexOf(this) : -1; });
+  method(TR, 'insertCell', function (i) {
+    var td = document.createElement('td'), c = cells(this);
+    if (i === undefined || i === -1 || i === c.length) this.appendChild(td);
+    else if (i < -1 || i > c.length) throw domErr('IndexSizeError');
+    else this.insertBefore(td, c[i]);
+    return td;
+  });
+  method(TR, 'deleteCell', function (i) { var c = cells(this); var x = c[i === -1 ? c.length - 1 : i]; if (x) x.remove(); });
+  acc(TC, 'cellIndex', function () { var p = this.parentElement; return p && p.tagName === 'TR' ? cells(p).indexOf(this) : -1; });
+
+  // Constraint validation.
+  var custom = new WeakMap();
+  var EMAIL = /^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+  function barred(el) {
+    if (el.disabled || el.hasAttribute('readonly') && el.tagName !== 'SELECT') return true;
+    if (el.tagName === 'INPUT' && /^(hidden|reset|button|submit|image)$/.test(el.type)) return el.type !== 'submit' && el.type !== 'image' ? true : true;
+    if (el.tagName === 'BUTTON' && el.type !== 'submit') return true;
+    return !!(el.closest && el.closest('datalist'));
+  }
+  function validity(el) {
+    var v = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false,
+      rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: !!custom.get(el), valid: true };
+    if (!barred(el)) {
+      var value = el.tagName === 'SELECT' ? el.value : String(el.value == null ? '' : el.value);
+      var type = el.tagName === 'INPUT' ? el.type : '';
+      if (el.hasAttribute('required')) {
+        if (type === 'checkbox') v.valueMissing = !el.checked;
+        else if (type === 'radio') {
+          var name = el.name, group = name && el.form ? el.form.querySelectorAll('input[type=radio]') : [el];
+          v.valueMissing = !Array.prototype.some.call(group, function (r) { return (r === el || r.name === name) && r.checked; });
+        } else v.valueMissing = value === '';
+      }
+      if (value !== '' && el.tagName !== 'SELECT') {
+        if (type === 'email') v.typeMismatch = !(el.multiple ? value.split(',') : [value]).every(function (x) { return EMAIL.test(x.trim()); });
+        if (type === 'url') { try { new URL(value); } catch (e) { v.typeMismatch = true; } }
+        var pattern = el.getAttribute('pattern');
+        if (pattern !== null && /^(text|search|tel|url|email|password)$/.test(type)) {
+          try { v.patternMismatch = !new RegExp('^(?:' + pattern + ')$', 'v').test(value); }
+          catch (e) { try { v.patternMismatch = !new RegExp('^(?:' + pattern + ')$').test(value); } catch (e2) {} }
+        }
+        var max = parseInt(el.getAttribute('maxlength'), 10), min = parseInt(el.getAttribute('minlength'), 10);
+        if (max >= 0 && value.length > max) v.tooLong = true;
+        if (min >= 0 && value.length < min) v.tooShort = true;
+        if (type === 'number' || type === 'range') {
+          var n = Number(value);
+          if (isNaN(n)) v.badInput = true;
+          else {
+            if (el.hasAttribute('min') && n < Number(el.getAttribute('min'))) v.rangeUnderflow = true;
+            if (el.hasAttribute('max') && n > Number(el.getAttribute('max'))) v.rangeOverflow = true;
+          }
+        }
+      }
+    }
+    for (var k in v) if (k !== 'valid' && v[k]) v.valid = false;
+    if (G.ValidityState) Object.setPrototypeOf(v, ValidityState.prototype);
+    return v;
+  }
+  function message(el, v) {
+    if (custom.get(el)) return custom.get(el);
+    if (v.valueMissing) return el.type === 'checkbox' ? 'Please check this box if you want to proceed.' : el.tagName === 'SELECT' ? 'Please select an item in the list.' : 'Please fill out this field.';
+    if (v.typeMismatch) return el.type === 'email' ? "Please include an '@' in the email address." : 'Please enter a URL.';
+    if (v.patternMismatch) return 'Please match the requested format.';
+    if (v.tooLong || v.tooShort) return 'Please lengthen or shorten this text.';
+    if (v.rangeUnderflow) return 'Value must be greater than or equal to ' + el.getAttribute('min') + '.';
+    if (v.rangeOverflow) return 'Value must be less than or equal to ' + el.getAttribute('max') + '.';
+    if (v.badInput) return 'Please enter a number.';
+    return '';
+  }
+  function check(el) {
+    if (validity(el).valid) return true;
+    var ev;
+    try { ev = new Event('invalid', { cancelable: true }); } catch (e) { ev = document.createEvent('Event'); ev.initEvent('invalid', false, true); }
+    el.dispatchEvent(ev);
+    return false;
+  }
+  [IN, SE, TA, BU, OU, FS, OB].forEach(function (p) {
+    acc(p, 'validity', function () { return validity(this); });
+    acc(p, 'willValidate', function () { return !barred(this) && this.tagName !== 'FIELDSET' && this.tagName !== 'OUTPUT' && this.tagName !== 'OBJECT'; });
+    acc(p, 'validationMessage', function () { return barred(this) ? '' : message(this, validity(this)); });
+    method(p, 'checkValidity', function () { return check(this); });
+    method(p, 'reportValidity', function () { return check(this); });
+    method(p, 'setCustomValidity', function (m) { custom.set(this, String(m)); });
+  });
+  method(FO, 'checkValidity', function () {
+    var ok = true;
+    Array.prototype.forEach.call(this.elements, function (el) { if (el.checkValidity && !el.checkValidity()) ok = false; });
+    return ok;
+  });
+  method(FO, 'reportValidity', function () { return this.checkValidity(); });
+  method(FO, 'requestSubmit', function (submitter) {
+    if (!this.hasAttribute('novalidate') && !(submitter && submitter.hasAttribute && submitter.hasAttribute('formnovalidate')) && !this.checkValidity()) return;
+    var ev;
+    try { ev = new Event('submit', { bubbles: true, cancelable: true }); } catch (e) { ev = document.createEvent('Event'); ev.initEvent('submit', true, true); }
+    try { Object.defineProperty(ev, 'submitter', { value: submitter || null }); } catch (e) {}
+    if (this.dispatchEvent(ev) && typeof this.submit === 'function') this.submit();
+  });
+  acc(IN, 'valueAsNumber', function () {
+    var t = this.type, v = this.value;
+    if (t === 'number' || t === 'range') return v === '' ? NaN : Number(v);
+    if (t === 'date' || t === 'datetime-local' || t === 'month' || t === 'week' || t === 'time') { var d = Date.parse(t === 'time' ? '1970-01-01T' + v + 'Z' : v); return isNaN(d) ? NaN : d; }
+    return NaN;
+  }, function (n) { this.value = isNaN(n) ? '' : String(n); });
+  var indeterminate = new WeakMap();
+  acc(IN, 'indeterminate', function () { return !!indeterminate.get(this); }, function (v) { indeterminate.set(this, !!v); });
+  acc(IN, 'files', function () {
+    if (this.type !== 'file') return null;
+    var l = []; l.item = function (i) { return this[i] || null; };
+    if (G.FileList) Object.setPrototypeOf(l, Object.assign(Object.create(FileList.prototype), { item: l.item, length: 0 }));
+    return l;
+  });
+  acc(BU, 'labels', labelsOf);
+})();

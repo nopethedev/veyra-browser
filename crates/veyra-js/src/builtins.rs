@@ -1006,14 +1006,64 @@ pub fn install(it: &mut Interp) {
     array_static!("of", 0, |it, _, args| Ok(it.array_from(args)));
     array_static!("from", 2, |it, _, args| {
         let v = arg(&args, 0);
-        let values = it.iterate(&v).or_else(|_| {
-            array_like_values(&v).ok_or_else(|| JsError::type_error("value is not iterable"))
-        })?;
-        if let Some(map) = args.get(1).filter(|m| m.is_callable()) {
-            let map = map.clone();
+        let map = args.get(1).filter(|m| m.is_callable()).cloned();
+        let this_arg = arg(&args, 2);
+        // A generic iterable is stepped one value at a time, and closed
+        // (`return()`) if the map function throws: core-js tests exactly
+        // this before trusting the native collections.
+        let builtin = match &v {
+            Value::String(_) => true,
+            Value::Object(o) => matches!(
+                o.borrow().kind,
+                ObjKind::Array(_) | ObjKind::TypedArray(_) | ObjKind::Set(_) | ObjKind::Map(_) | ObjKind::Arguments
+            ),
+            _ => false,
+        };
+        let method = if builtin || v.is_nullish() {
+            Value::Undefined
+        } else {
+            it.get_member(v.clone(), "@@symbol:Symbol.iterator")?
+        };
+        if method.is_callable() {
+            let iter = it.call_value(&method, v.clone(), Vec::new())?;
+            let next = it.get_member(iter.clone(), "next")?;
+            let mut out = Vec::new();
+            loop {
+                let step = it.call_value(&next, iter.clone(), Vec::new())?;
+                if it.get_member(step.clone(), "done")?.truthy() {
+                    break;
+                }
+                let value = it.get_member(step, "value")?;
+                let value = match &map {
+                    Some(f) => match it.call_value(f, this_arg.clone(), vec![value, Value::Number(out.len() as f64)]) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let _ = it.close_iterator(&iter);
+                            return Err(e);
+                        }
+                    },
+                    None => value,
+                };
+                out.push(value);
+                if out.len() > 50_000_000 {
+                    return Err(JsError::range_error("Invalid array length"));
+                }
+            }
+            return Ok(it.array_from(out));
+        }
+        let values = if builtin {
+            it.iterate(&v)?
+        } else if v.is_nullish() {
+            return Err(JsError::type_error("Cannot convert undefined or null to object"));
+        } else {
+            // An array-like; anything without a length (`Array.from({})`,
+            // `Array.from(5)`) is empty.
+            array_like_values(&v).unwrap_or_default()
+        };
+        if let Some(map) = map {
             let mut out = Vec::new();
             for (i, value) in values.into_iter().enumerate() {
-                out.push(it.call_value(&map, Value::Undefined, vec![value, Value::Number(i as f64)])?);
+                out.push(it.call_value(&map, this_arg.clone(), vec![value, Value::Number(i as f64)])?);
             }
             Ok(it.array_from(out))
         } else {
@@ -1380,6 +1430,23 @@ pub fn install(it: &mut Interp) {
             define(o, name, Value::string(format!("@@symbol:Symbol.{name}")));
         }
     }
+    {
+        let proto = it.intrinsics.symbol_proto.clone();
+        define(&proto, "toString", it.native("toString", 0, |_, this, _| {
+            Ok(Value::string(format!("Symbol({})", symbol_description(&this).unwrap_or_default())))
+        }));
+        define(&proto, "valueOf", it.native("valueOf", 0, |_, this, _| Ok(this)));
+        define(&proto, "@@symbol:Symbol.toPrimitive", it.native("[Symbol.toPrimitive]", 1, |_, this, _| Ok(this)));
+        define(&proto, "@@symbol:Symbol.toStringTag", Value::string("Symbol"));
+        let getter = it.native("description", 0, |_, this, _| {
+            Ok(symbol_description(&this).map(Value::string).unwrap_or(Value::Undefined))
+        });
+        crate::value::define_accessor(&proto, "description", Some(getter), None, false);
+        define(&proto, "constructor", symbol_ctor.clone());
+        if let Some(o) = symbol_ctor.as_object() {
+            define(o, "prototype", Value::Object(proto));
+        }
+    }
     it.set_global("Symbol", symbol_ctor);
 
     let proxy_ctor = it.native("Proxy", 2, |it, _, args| {
@@ -1425,6 +1492,9 @@ pub fn install(it: &mut Interp) {
     let string_ctor = it.native("String", 1, |it, this, args| {
         let s = if args.is_empty() {
             String::new()
+        } else if args[0].is_symbol() && !it.constructing {
+            // `String(sym)` is the one implicit-free symbol conversion.
+            format!("Symbol({})", symbol_description(&args[0]).unwrap_or_default())
         } else {
             it.to_string(&args[0])?
         };
@@ -2749,7 +2819,7 @@ pub fn install(it: &mut Interp) {
     it.set_global("Array", array_ctor);
     it.set_global("String", string_ctor);
     it.set_global("Number", number_ctor);
-    it.set_global("BigInt", it.native("BigInt", 1, |_, _, args| {
+    let bigint_ctor = it.native("BigInt", 1, |_, _, args| {
         let v = arg(&args, 0);
         match &v {
             Value::BigInt(n) => Ok(Value::BigInt(*n)),
@@ -2798,7 +2868,37 @@ pub fn install(it: &mut Interp) {
             }
             _ => Err(JsError::type_error("Cannot convert value to a BigInt")),
         }
-    }));
+    });
+    {
+        let proto = it.intrinsics.bigint_proto.clone();
+        define(&proto, "toString", it.native("toString", 0, |it, this, args| {
+            let n = match this {
+                Value::BigInt(n) => n,
+                _ => return Err(JsError::type_error("BigInt.prototype.toString requires that 'this' be a BigInt")),
+            };
+            let radix = match args.first() {
+                Some(v) if !v.is_undefined() => it.to_number_value(v)? as u32,
+                _ => 10,
+            };
+            if !(2..=36).contains(&radix) {
+                return Err(JsError::range_error("toString() radix must be between 2 and 36"));
+            }
+            Ok(Value::string(bigint_to_radix(n, radix)))
+        }));
+        define(&proto, "toLocaleString", it.native("toLocaleString", 0, |_, this, _| {
+            Ok(Value::string(match this {
+                Value::BigInt(n) => n.to_string(),
+                _ => String::new(),
+            }))
+        }));
+        define(&proto, "valueOf", it.native("valueOf", 0, |_, this, _| Ok(this)));
+        define(&proto, "@@symbol:Symbol.toStringTag", Value::string("BigInt"));
+        define(&proto, "constructor", bigint_ctor.clone());
+        if let Some(o) = bigint_ctor.as_object() {
+            define(o, "prototype", Value::Object(proto));
+        }
+    }
+    it.set_global("BigInt", bigint_ctor);
     it.set_global("Boolean", boolean_ctor);
     it.set_global("globalThis", Value::Object(it.global.clone()));
     it.set_global("undefined", Value::Undefined);
@@ -5362,4 +5462,42 @@ fn install_eval(it: &mut Interp) {
         it.eval_source(text)
     });
     it.set_global("eval", eval_fn);
+}
+
+/// The description of a symbol value (`@@symbol:<desc>:<id>`,
+/// `@@symbol:for:<key>` or a well-known `@@symbol:Symbol.<name>`).
+fn symbol_description(v: &Value) -> Option<String> {
+    let s = v.as_str()?;
+    let body = s.strip_prefix("@@symbol:")?;
+    if body.starts_with("Symbol.") {
+        return Some(body.to_string());
+    }
+    if let Some(key) = body.strip_prefix("for:") {
+        return Some(key.to_string());
+    }
+    Some(match body.rfind(':') {
+        Some(i) => body[..i].to_string(),
+        None => body.to_string(),
+    })
+}
+
+/// A bigint in the given radix, lower-case digits, `-` for negatives.
+fn bigint_to_radix(n: i128, radix: u32) -> String {
+    if radix == 10 {
+        return n.to_string();
+    }
+    let negative = n < 0;
+    let mut m = n.unsigned_abs();
+    if m == 0 {
+        return "0".into();
+    }
+    let mut digits = Vec::new();
+    while m > 0 {
+        digits.push(std::char::from_digit((m % radix as u128) as u32, radix).unwrap_or('0'));
+        m /= radix as u128;
+    }
+    if negative {
+        digits.push('-');
+    }
+    digits.iter().rev().collect()
 }
