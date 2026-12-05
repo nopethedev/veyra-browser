@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Veyra API test page</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%235b4dff'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="top">
+  <div class="wrap" style="padding-top:0;padding-bottom:0">
+    <h1>Veyra API test page</h1>
+    <p>Runs automated checks of the JavaScript, DOM and Web APIs, plus forms, CSS, images and network features to try by hand. Open it in Veyra and in another browser to compare.</p>
+    <nav class="jump">
+      <a href="#auto">Automated tests</a><a href="#forms">Forms</a><a href="#css">CSS</a>
+      <a href="#media">Images &amp; SVG</a><a href="#interactive">Interactive</a><a href="#network">Network</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <noscript><div class="card" style="border-color:#d64545"><b>JavaScript is off</b>, so the automated tests can't run.</div></noscript>
+
+  <section id="auto">
+    <div class="summary">
+      <div class="stat pass"><b id="n-pass">0</b><span>passed</span></div>
+      <div class="stat fail"><b id="n-fail">0</b><span>failed / errors</span></div>
+      <div class="stat"><b id="n-total">0</b><span>tests run</span></div>
+      <div class="stat"><b id="n-score">0%</b><span>score</span></div>
+    </div>
+    <div class="bar"><i id="score-bar"></i></div>
+    <p class="muted" id="status">Waiting for scripts…</p>
+    <p class="muted" style="font-size:13px">User agent: <code id="ua"></code></p>
+
+    <div class="card">
+      <h2>Automated tests <span class="pill" id="filter-label">all</span></h2>
+      <div class="row" style="margin-bottom:10px">
+        <button class="ghost" id="show-all" type="button">Show all</button>
+        <button class="ghost" id="show-failed" type="button">Only failures</button>
+        <button id="rerun" type="button">Run again</button>
+      </div>
+      <table id="results">
+        <thead><tr><th>Test</th><td class="res">Result</td><td class="msg">Details</td></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="forms" class="card">
+    <h2>Forms</h2>
+    <p class="muted">Each form posts to the server's <code>/echo</code> page, which shows exactly what arrived.</p>
+
+    <h3>GET form (query string)</h3>
+    <form class="grid" action="/echo" method="get" id="form-get">
+      <label for="g-q">Search</label><input type="search" id="g-q" name="q" value="veyra browser" placeholder="Search…">
+      <label for="g-lang">Language</label>
+      <select id="g-lang" name="lang"><option value="en" selected>English</option><option value="fr">Français</option><option value="ja">日本語</option></select>
+      <div class="actions"><input type="submit" value="Submit GET"></div>
+    </form>
+
+    <h3>POST form (urlencoded, every input type)</h3>
+    <form class="grid" action="/echo" method="post" id="form-post">
+      <label for="p-name">Name (required)</label><input type="text" id="p-name" name="name" required placeholder="Ada Lovelace">
+      <label for="p-email">Email</label><input type="email" id="p-email" name="email" value="ada@example.com">
+      <label for="p-pass">Password</label><input type="password" id="p-pass" name="password" value="hunter2">
+      <label for="p-num">Number (1–10)</label><input type="number" id="p-num" name="number" min="1" max="10" value="7">
+      <label for="p-url">URL</label><input type="url" id="p-url" name="url" value="https://example.com/">
+      <label for="p-tel">Phone (pattern)</label><input type="tel" id="p-tel" name="tel" pattern="[0-9]{3}-[0-9]{4}" value="555-0123">
+      <label for="p-date">Date</label><input type="date" id="p-date" name="date" value="2026-12-05">
+      <label for="p-time">Time</label><input type="time" id="p-time" name="time" value="13:37">
+      <label for="p-range">Range</label><div class="row"><input type="range" id="p-range" name="range" min="0" max="100" value="40"><output id="p-range-out">40</output></div>
+      <label for="p-color">Color</label><input type="color" id="p-color" name="color" value="#5b4dff">
+      <label>Checkboxes</label>
+      <div class="row">
+        <label><input type="checkbox" name="features" value="html" checked> HTML</label>
+        <label><input type="checkbox" name="features" value="css" checked> CSS</label>
+        <label><input type="checkbox" name="features" value="js"> JS</label>
+      </div>
+      <label>Radio</label>
+      <div class="row">
+        <label><input type="radio" name="plan" value="free" checked> Free</label>
+        <label><input type="radio" name="plan" value="pro"> Pro</label>
+      </div>
+      <label for="p-multi">Multi-select</label>
+      <select id="p-multi" name="multi" multiple size="3"><option selected>alpha</option><option>beta</option><option selected>gamma</option></select>
+      <label for="p-text">Textarea</label><textarea id="p-text" name="message">Hello from a textarea.
+Second line, with unicode: café ✓ 🚀</textarea>
+      <label for="p-disabled">Disabled (not sent)</label><input type="text" id="p-disabled" name="disabled_field" value="should not be sent" disabled>
+      <label for="p-ro">Read-only (sent)</label><input type="text" id="p-ro" name="readonly_field" value="read only" readonly>
+      <input type="hidden" name="hidden_field" value="hidden value">
+      <div class="actions"><input type="submit" value="Submit POST"><input type="reset" value="Reset"><button type="submit" name="which_button" value="second">Submit with named button</button></div>
+    </form>
+    <div id="form-live" class="muted">Live: change any field above to see <code>input</code>/<code>change</code> events here.</div>
+
+    <h3>Multipart form (file upload)</h3>
+    <form class="grid" action="/echo" method="post" enctype="multipart/form-data">
+      <label for="m-title">Title</label><input type="text" id="m-title" name="title" value="multipart test">
+      <label for="m-file">File</label><input type="file" id="m-file" name="upload">
+      <div class="actions"><input type="submit" value="Upload"></div>
+    </form>
+
+    <h3>JavaScript-handled form (fetch + FormData, no page load)</h3>
+    <form class="grid" id="form-js">
+      <label for="j-msg">Message</label><input type="text" id="j-msg" name="msg" value="sent with fetch()" required minlength="3">
+      <div class="actions"><button type="submit">Send with fetch</button></div>
+    </form>
+    <pre id="form-js-out">(response appears here)</pre>
+  </section>
+
+  <section id="css" class="card">
+    <h2>CSS rendering</h2>
+    <p class="muted">Visual checks. Each box should look like its label says.</p>
+    <div class="vgrid">
+      <div class="vt"><span class="label">Flexbox: 3 bars, middle twice as wide</span><div class="flex-demo"><div></div><div></div><div></div></div></div>
+      <div class="vt"><span class="label">Grid: green spans 2 rows</span><div class="grid-demo"><div></div><div></div><div></div><div></div><div></div></div></div>
+      <div class="vt"><span class="label">Linear gradient: red → orange</span><div class="grad-lin"></div></div>
+      <div class="vt"><span class="label">Radial gradient: white spot, top-left</span><div class="grad-rad"></div></div>
+      <div class="vt"><span class="label">Box shadow below the card</span><div class="shadow"></div></div>
+      <div class="vt"><span class="label">Uneven border-radius (leaf shape)</span><div class="radius"></div></div>
+      <div class="vt"><span class="label">Transform: rotated 15° and shifted</span><div class="transform"></div></div>
+      <div class="vt"><span class="label">Opacity 0.35: light gray</span><div class="opacity"></div></div>
+      <div class="vt"><span class="label">calc(100% - 40px) bar</span><div class="calc"></div></div>
+      <div class="vt"><span class="label">Custom property: pink bar</span><div class="vars"></div></div>
+      <div class="vt"><span class="label">::before / ::after</span><div class="pseudo">middle</div></div>
+      <div class="vt"><span class="label">text-overflow: ellipsis</span><div class="ellipsis">This sentence is far too long to fit inside the box.</div></div>
+      <div class="vt"><span class="label">Gradient text (background-clip)</span><div class="clip-text">Gradient</div></div>
+      <div class="vt"><span class="label">Floats: 3 squares in a row</span><div class="float-demo"><div class="f"></div><div class="f"></div><div class="f"></div></div></div>
+      <div class="vt"><span class="label">Media query: green means it matched</span><div class="mq"></div></div>
+      <div class="vt"><span class="label">:hover (move the mouse over me)</span><div class="hover-demo">Hover turns me purple</div></div>
+      <div class="vt"><span class="label">position: absolute, bottom-right</span><div class="pos-wrap"><div class="pos-abs"></div></div></div>
+      <div class="vt"><span class="label">Border styles: solid dashed dotted double</span><div class="border-styles"><span style="border-style:solid"></span><span style="border-style:dashed"></span><span style="border-style:dotted"></span><span style="border-style:double"></span></div></div>
+      <div class="vt"><span class="label">Outline with offset</span><div class="outline-demo">outlined</div></div>
+      <div class="vt"><span class="label">position: sticky header (scroll the box)</span><div class="sticky-wrap"><div class="sticky-head">Sticky header</div><p style="margin:4px 6px">One</p><p style="margin:4px 6px">Two</p><p style="margin:4px 6px">Three</p><p style="margin:4px 6px">Four</p></div></div>
+      <div class="vt"><span class="label">Serif italic, wavy underline</span><div class="writing">Typography</div></div>
+      <div class="vt"><span class="label">Table with colspan</span>
+        <table style="font-size:12px"><tr><th>A</th><th>B</th><th>C</th></tr><tr><td colspan="2" style="background:#ece9ff">spans 2</td><td>3</td></tr></table></div>
+    </div>
+  </section>
+
+  <section id="media" class="card">
+    <h2>Images &amp; SVG</h2>
+    <div class="media-row">
+      <figure><img src="/img/pixel.png" class="pixelated" alt="2x2 PNG"><figcaption>PNG, scaled (4 colors)</figcaption></figure>
+      <figure><img src="/img/arrow.gif" width="20" height="20" alt="GIF arrow"><figcaption>GIF arrow</figcaption></figure>
+      <figure><div class="bg-img"></div><figcaption>CSS background GIF</figcaption></figure>
+      <figure><img src="/logo.svg" width="48" height="48" alt="SVG logo"><figcaption>SVG via &lt;img&gt;</figcaption></figure>
+      <figure>
+        <svg width="90" height="48" viewBox="0 0 90 48" xmlns="http://www.w3.org/2000/svg">
+          <rect x="2" y="2" width="40" height="44" rx="6" fill="#5b4dff"/>
+          <circle cx="66" cy="24" r="20" fill="none" stroke="#1f9d55" stroke-width="5"/>
+          <path d="M8 38 L22 10 L36 38 Z" fill="#fff"/>
+        </svg>
+        <figcaption>Inline SVG shapes</figcaption>
+      </figure>
+      <figure><img src="/img/pixel.png" class="fit" alt="object-fit"><figcaption>object-fit: cover</figcaption></figure>
+      <figure><img src="/img/missing.png" width="48" height="48" alt="broken" id="broken-img"><figcaption>Broken image (alt)</figcaption></figure>
+    </div>
+  </section>
+
+  <section id="interactive" class="card">
+    <h2>Interactive</h2>
+    <div class="row">
+      <button id="dec" type="button" class="ghost">−</button><span class="counter" id="count">0</span><button id="inc" type="button">+</button>
+      <span class="muted">Click events and DOM updates</span>
+    </div>
+    <h3>Typing</h3>
+    <input type="text" id="mirror-in" placeholder="Type here…" style="max-width:320px">
+    <p>Mirror: <b id="mirror-out"></b> <span class="muted" id="mirror-len"></span></p>
+    <h3>Event log (keyboard, mouse, focus)</h3>
+    <div class="log" id="log" tabindex="0"></div>
+    <h3>Tabs (classList)</h3>
+    <div class="tabs row"><button type="button" class="on" data-tab="t1">One</button><button type="button" data-tab="t2">Two</button><button type="button" data-tab="t3">Three</button></div>
+    <div class="tab-panel on" id="t1">First panel.</div><div class="tab-panel" id="t2">Second panel.</div><div class="tab-panel" id="t3">Third panel.</div>
+    <h3>details / summary</h3>
+    <details><summary>Click to expand</summary><p>Hidden content shown by &lt;details&gt;.</p></details>
+    <h3>Modal (position: fixed)</h3>
+    <button type="button" id="open-modal">Open modal</button>
+    <div class="modal-backdrop" id="modal"><div class="modal"><h3 style="margin-top:0">Modal</h3><p>Fixed overlay with a flex-centered box.</p><button type="button" id="close-modal">Close</button></div></div>
+    <h3>Timers</h3>
+    <p>Clock (setInterval): <b id="clock">–</b> &nbsp; Animation frames counted: <b id="frames">0</b></p>
+  </section>
+
+  <section id="network" class="card">
+    <h2>Network</h2>
+    <p class="muted">Links to try by hand. The automated tests above also call most of these with fetch and XHR.</p>
+    <ul>
+      <li><a href="/api/json?from=link">/api/json</a>: a plain JSON response</li>
+      <li><a href="/api/redirect/3">/api/redirect/3</a>: a 3-hop 301/302 chain that ends at JSON</li>
+      <li><a href="/api/set-cookie">/api/set-cookie</a>, then <a href="/api/cookies">/api/cookies</a>: cookies set by the server</li>
+      <li><a href="/api/gzip">/api/gzip</a> and <a href="/api/deflate">/api/deflate</a>: compressed bodies</li>
+      <li><a href="/api/chunked">/api/chunked</a>: a chunked transfer</li>
+      <li><a href="/api/slow?ms=1500">/api/slow?ms=1500</a>: a slow response</li>
+      <li><a href="/api/headers">/api/headers</a>: the request headers this browser sends</li>
+      <li><a href="/api/status/404">/api/status/404</a> and <a href="/nope">/nope</a>: error pages</li>
+      <li><a href="/echo?a=1&amp;b=two&amp;emoji=%F0%9F%9A%80">/echo?a=1&amp;b=two&amp;emoji=🚀</a>: query string parsing</li>
+      <li><a href="#css">#css</a>: in-page fragment navigation</li>
+    </ul>
+  </section>
+
+  <footer>Veyra test site. All tests run on this page; nothing is sent anywhere except this server.</footer>
+</main>
+
+<script src="/tests.js"></script>
+<script src="/interactive.js" defer></script>
+</body>
+</html>
