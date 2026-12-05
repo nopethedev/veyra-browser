@@ -519,9 +519,18 @@
     getter(D, 'embeds', function () { return D.querySelectorAll('embed'); });
     getter(D, 'plugins', function () { return D.querySelectorAll('embed'); });
     getter(D, 'anchors', function () { return D.querySelectorAll('a[name]'); });
+    // The document's real DocumentType node.
     getter(D, 'doctype', function () {
-      return D.compatMode === 'BackCompat' ? null : { nodeType: 10, name: 'html', publicId: '', systemId: '', nodeName: 'html' };
+      var kids = D.childNodes;
+      for (var i = 0; i < kids.length; i++) if (kids[i].nodeType === 10) return kids[i];
+      return null;
     });
+    if (G.DocumentType && DocumentType.prototype) {
+      var DTP = DocumentType.prototype;
+      getter(DTP, 'name', function () { return String(this.nodeName || '').toLowerCase(); });
+      getter(DTP, 'publicId', function () { return ''; });
+      getter(DTP, 'systemId', function () { return ''; });
+    }
     getter(D, 'lastModified', function () {
       var d = new Date(), p = function (n) { return (n < 10 ? '0' : '') + n; };
       return p(d.getMonth() + 1) + '/' + p(d.getDate()) + '/' + d.getFullYear() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
@@ -2268,4 +2277,61 @@
     return l;
   });
   acc(BU, 'labels', labelsOf);
+})();
+
+// ---- DOMStringMap ---------------------------------------------------------
+// `element.dataset` is live: reads, writes, `delete`, `in` and Object.keys
+// all go to the element's data-* attributes.
+(function () {
+  'use strict';
+  var G = globalThis;
+  if (typeof Proxy !== 'function') return;
+  var DSM = G.DOMStringMap;
+  if (typeof DSM !== 'function') {
+    DSM = function DOMStringMap() { throw new TypeError('Illegal constructor'); };
+    Object.defineProperty(G, 'DOMStringMap', { value: DSM, writable: true, configurable: true });
+  }
+  function attrName(key) {
+    return 'data-' + key.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); });
+  }
+  function propName(attr) {
+    return attr.slice(5).replace(/-([a-z])/g, function (_, c) { return c.toUpperCase(); });
+  }
+  function keys(el) {
+    var out = [], attrs = el.attributes;
+    for (var i = 0; i < attrs.length; i++) {
+      var n = attrs[i].name;
+      if (n.slice(0, 5) === 'data-' && !/-[A-Z]/.test(n)) out.push(propName(n));
+    }
+    return out;
+  }
+  var cache = new WeakMap();
+  Object.defineProperty(G, '__veyraDataset', {
+    value: function (el) {
+      var map = cache.get(el);
+      if (map) return map;
+      var base = Object.create(DSM.prototype);
+      map = new Proxy(base, {
+        get: function (t, k) {
+          if (typeof k === 'string' && el.hasAttribute(attrName(k))) return el.getAttribute(attrName(k));
+          return t[k];
+        },
+        set: function (t, k, v) {
+          if (typeof k !== 'string') { t[k] = v; return true; }
+          if (/-[a-z]/.test(k)) throw new DOMException("'" + k + "' is not a valid property name.", 'SyntaxError');
+          el.setAttribute(attrName(k), String(v));
+          return true;
+        },
+        has: function (t, k) { return typeof k === 'string' && el.hasAttribute(attrName(k)) || k in t; },
+        deleteProperty: function (t, k) { if (typeof k === 'string') el.removeAttribute(attrName(k)); return true; },
+        ownKeys: function () { return keys(el); },
+        getOwnPropertyDescriptor: function (t, k) {
+          if (typeof k !== 'string' || !el.hasAttribute(attrName(k))) return undefined;
+          return { value: el.getAttribute(attrName(k)), writable: true, enumerable: true, configurable: true };
+        }
+      });
+      cache.set(el, map);
+      return map;
+    }
+  });
 })();

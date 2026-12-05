@@ -1134,7 +1134,18 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     });
     getter(it, obj, "classList", state, node, |it, st, n| Ok(crate::style_api::make_class_list(it, st, n)));
     getter(it, obj, "style", state, node, |it, st, n| Ok(crate::style_api::make_style(it, st, n)));
-    getter(it, obj, "dataset", state, node, |it, st, n| Ok(crate::style_api::make_dataset(it, st, n)));
+    getter(it, obj, "dataset", state, node, |it, st, n| {
+        // A live DOMStringMap over the data-* attributes (the prelude's
+        // Proxy): `el.dataset.state = "open"` must reach the attribute.
+        let factory = it
+            .get_member(Value::Object(it.global.clone()), "__veyraDataset")
+            .unwrap_or(Value::Undefined);
+        if factory.is_callable() {
+            let el = wrap(it, st, n);
+            return it.call_value(&factory, Value::Undefined, vec![el]);
+        }
+        Ok(crate::style_api::make_dataset(it, st, n))
+    });
     getter(it, obj, "attributes", state, node, |it, st, n| {
         let attrs = st.borrow().doc.attr_pairs(n).to_vec();
         let mut out = Vec::new();
@@ -1921,7 +1932,7 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         // took the rest of a font-loading bootstrap with it. The set is empty
         // (no face objects are exposed yet), so it yields nothing, exactly
         // what `size === 0` already reports.
-        let empty = it.native("values", 0, |it, _, _| Ok(it.array_from(vec![])));
+        let empty = it.native("values", 0, |it, _, _| crate::bindings::array_iterator(it, vec![]));
         define(&f, "values", empty.clone());
         define(&f, "keys", empty.clone());
         define(&f, "entries", empty.clone());

@@ -405,7 +405,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             s.interface_protos.insert(name.to_string(), proto.clone());
             // Prefer the specific HTML*Element prototype for each tag; generic
             // Element/HTMLElement entries above must not win this lookup.
-            if name.starts_with("HTML") && name != "HTMLUnknownElement" {
+            if name.starts_with("HTML") && name != "HTMLUnknownElement" && name != "HTMLElement" {
                 s.element_protos.entry(tag.to_string()).or_insert(proto.clone());
             }
         }
@@ -446,6 +446,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         "CharacterData",
         "CDATASection",
         "ProcessingInstruction",
+        "DocumentType",
         "HTMLSlotElement",
         "ShadowRoot",
         "Window",
@@ -1709,6 +1710,7 @@ fn install_dom_prototypes(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
         ("Comment", "CharacterData"),
         ("CDATASection", "Text"),
         ("ProcessingInstruction", "CharacterData"),
+        ("DocumentType", "Node"),
     ];
     for (child, parent) in links {
         let (child, parent) = {
@@ -1749,6 +1751,7 @@ fn install_dom_prototypes(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
             c.borrow_mut().proto = Some(p);
         }
     }
+    install_svg_interfaces(it, &state);
     let forward = |it: &mut Interp, name: &'static str, proto: Option<Value>| {
         if let Some(Value::Object(proto)) = proto {
             // If the wrapper has no method of its own, member lookup finds this
@@ -1905,6 +1908,110 @@ fn install_dom_prototypes(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
 }
 
 /// Picks the standard prototype for a node wrapper based on its DOM type.
+/// The SVG element interfaces, each inheriting from its spec parent, with
+/// the local names whose elements use them. Elements of the SVG namespace
+/// get these prototypes (`path instanceof SVGPathElement`, and not
+/// `instanceof HTMLElement`); calling one throws "Illegal constructor".
+fn install_svg_interfaces(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
+    const SVG: &[(&str, &str, &[&str])] = &[
+        ("SVGGraphicsElement", "SVGElement", &[]),
+        ("SVGGeometryElement", "SVGGraphicsElement", &[]),
+        ("SVGTextContentElement", "SVGGraphicsElement", &[]),
+        ("SVGTextPositioningElement", "SVGTextContentElement", &[]),
+        ("SVGGradientElement", "SVGElement", &[]),
+        ("SVGSVGElement", "SVGGraphicsElement", &["svg"]),
+        ("SVGGElement", "SVGGraphicsElement", &["g"]),
+        ("SVGDefsElement", "SVGGraphicsElement", &["defs"]),
+        ("SVGUseElement", "SVGGraphicsElement", &["use"]),
+        ("SVGImageElement", "SVGGraphicsElement", &["image"]),
+        ("SVGAElement", "SVGGraphicsElement", &["a"]),
+        ("SVGSwitchElement", "SVGGraphicsElement", &["switch"]),
+        ("SVGForeignObjectElement", "SVGGraphicsElement", &["foreignobject"]),
+        ("SVGPathElement", "SVGGeometryElement", &["path"]),
+        ("SVGRectElement", "SVGGeometryElement", &["rect"]),
+        ("SVGCircleElement", "SVGGeometryElement", &["circle"]),
+        ("SVGEllipseElement", "SVGGeometryElement", &["ellipse"]),
+        ("SVGLineElement", "SVGGeometryElement", &["line"]),
+        ("SVGPolylineElement", "SVGGeometryElement", &["polyline"]),
+        ("SVGPolygonElement", "SVGGeometryElement", &["polygon"]),
+        ("SVGTextElement", "SVGTextPositioningElement", &["text"]),
+        ("SVGTSpanElement", "SVGTextPositioningElement", &["tspan"]),
+        ("SVGTextPathElement", "SVGTextContentElement", &["textpath"]),
+        ("SVGSymbolElement", "SVGElement", &["symbol"]),
+        ("SVGClipPathElement", "SVGElement", &["clippath"]),
+        ("SVGMaskElement", "SVGElement", &["mask"]),
+        ("SVGPatternElement", "SVGElement", &["pattern"]),
+        ("SVGMarkerElement", "SVGElement", &["marker"]),
+        ("SVGLinearGradientElement", "SVGGradientElement", &["lineargradient"]),
+        ("SVGRadialGradientElement", "SVGGradientElement", &["radialgradient"]),
+        ("SVGStopElement", "SVGElement", &["stop"]),
+        ("SVGFilterElement", "SVGElement", &["filter"]),
+        ("SVGTitleElement", "SVGElement", &["title"]),
+        ("SVGDescElement", "SVGElement", &["desc"]),
+        ("SVGMetadataElement", "SVGElement", &["metadata"]),
+        ("SVGStyleElement", "SVGElement", &["style"]),
+        ("SVGScriptElement", "SVGElement", &["script"]),
+        ("SVGViewElement", "SVGElement", &["view"]),
+        ("SVGAnimateElement", "SVGElement", &["animate"]),
+        ("SVGAnimateTransformElement", "SVGElement", &["animatetransform"]),
+        ("SVGAnimateMotionElement", "SVGElement", &["animatemotion"]),
+        ("SVGSetElement", "SVGElement", &["set"]),
+    ];
+    let svg_element = state.borrow().interface_protos.get("SVGElement").cloned();
+    if svg_element.is_none() {
+        return;
+    }
+    for (name, parent, tags) in SVG {
+        let parent_proto = state.borrow().interface_protos.get(*parent).cloned();
+        let proto = it.object();
+        if let (Some(p), Some(Value::Object(parent_proto))) = (proto.as_object(), parent_proto) {
+            p.borrow_mut().proto = Some(parent_proto);
+        }
+        let ctor = it.native(name, 0, |_, _, _| Err(JsError::type_error("Illegal constructor")));
+        if let (Some(c), Some(p)) = (ctor.as_object(), proto.as_object()) {
+            define(c, "prototype", proto.clone());
+            define(p, "constructor", ctor.clone());
+            define(p, "@@symbol:Symbol.toStringTag", Value::string(*name));
+        }
+        {
+            let mut s = state.borrow_mut();
+            s.interface_protos.insert(name.to_string(), proto.clone());
+            for tag in *tags {
+                s.svg_element_protos.insert(tag.to_string(), proto.clone());
+            }
+        }
+        it.set_global(name, ctor);
+    }
+    // `svg` elements were mapped to SVGElement by the HTML table.
+    let svg_svg = state.borrow().interface_protos.get("SVGSVGElement").cloned();
+    if let Some(p) = svg_svg {
+        state.borrow_mut().element_protos.insert("svg".into(), p);
+    }
+}
+
+/// Whether an element is in the SVG namespace: an `<svg>`, a descendant of
+/// one (not inside `<foreignObject>`), or made by `createElementNS`.
+pub(crate) fn in_svg_namespace(s: &DomState, node: NodeId) -> bool {
+    if s.svg_nodes.contains(&node) {
+        return true;
+    }
+    if s.doc.tag_name(node).eq_ignore_ascii_case("svg") {
+        return true;
+    }
+    let mut cur = s.doc.parent(node);
+    while let Some(p) = cur {
+        let t = s.doc.tag_name(p);
+        if t.eq_ignore_ascii_case("foreignobject") {
+            return false;
+        }
+        if t.eq_ignore_ascii_case("svg") {
+            return true;
+        }
+        cur = s.doc.parent(p);
+    }
+    false
+}
+
 fn wrapper_proto(state: &Rc<RefCell<DomState>>, node: NodeId) -> Option<Value> {
     let s = state.borrow();
     if s.doc.is_shadow_root(node) {
@@ -1913,7 +2020,7 @@ fn wrapper_proto(state: &Rc<RefCell<DomState>>, node: NodeId) -> Option<Value> {
     let n = s.doc.node(node)?;
     let key = match &n.node_type {
         NodeType::Document => "HTMLDocument",
-        NodeType::Doctype(_) => "Node",
+        NodeType::Doctype(_) => "DocumentType",
         NodeType::Text(_) => "Text",
         NodeType::Comment(_) => "Comment",
         NodeType::Element(tag) => {
@@ -1923,6 +2030,11 @@ fn wrapper_proto(state: &Rc<RefCell<DomState>>, node: NodeId) -> Option<Value> {
             } else if tag == "fragment" {
                 "DocumentFragment"
             } else {
+                if in_svg_namespace(&s, node) {
+                    if let Some(p) = s.svg_element_protos.get(&tag).or_else(|| s.interface_protos.get("SVGElement")) {
+                        return Some(p.clone());
+                    }
+                }
                 return s
                     .element_protos
                     .get(&tag)
@@ -2160,6 +2272,14 @@ pub(crate) fn wrappers(
         values.push(wrap(it, state, n));
     }
     it.array_from(values)
+}
+
+/// An iterator over `values` (an Array Iterator), for `[Symbol.iterator]`
+/// and `values()` methods: callers step it with `next()`.
+pub(crate) fn array_iterator(it: &mut Interp, values: Vec<Value>) -> Result<Value, JsError> {
+    let array = it.array_from(values);
+    let method = it.get_member(array.clone(), "@@symbol:Symbol.iterator")?;
+    it.call_value(&method, array, Vec::new())
 }
 
 /// A static `NodeList`/`HTMLCollection`: an array of wrappers (so array

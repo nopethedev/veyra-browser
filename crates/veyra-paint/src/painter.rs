@@ -148,6 +148,7 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
         svg_cache: HashMap::new(),
         fixed_mode: mode,
         caret: cfg.caret,
+        root: cfg.tree.root.as_ref().map(|r| r as *const LayoutBox).unwrap_or(std::ptr::null()),
     };
     if let Some(root) = &cfg.tree.root {
         painter.paint_box(root, false);
@@ -171,6 +172,31 @@ struct Painter<'a> {
     svg_cache: HashMap<(usize, u32, u32, u32), Arc<Image>>,
     fixed_mode: FixedMode,
     caret: Option<(NodeId, usize, usize)>,
+    /// The root box, which is always a stacking context.
+    root: *const LayoutBox,
+}
+
+/// A box painted in its stacking context's positioned layers rather than
+/// where it sits in the tree, with the overflow clips of its ancestors
+/// between that stacking context and itself (page coordinates).
+struct Hoisted<'b> {
+    b: &'b LayoutBox,
+    clips: Vec<Rect>,
+}
+
+/// Painted in a positioned layer: positioned boxes, and boxes that paint
+/// as if positioned (opacity below 1, transforms).
+fn is_layered(b: &LayoutBox) -> bool {
+    b.style.position != Position::Static || b.style.opacity < 0.999 || b.style.transform.is_some()
+}
+
+/// The z-index a layered box is ordered by (`auto` sorts with 0).
+fn layer_z(b: &LayoutBox) -> i32 {
+    if b.style.position != Position::Static && !b.style.z_index_auto {
+        b.style.z_index
+    } else {
+        0
+    }
 }
 
 impl<'a> Painter<'a> {
@@ -204,8 +230,17 @@ impl<'a> Painter<'a> {
             // is already the intersection with the visible canvas.
             FixedMode::Only => {
                 if b.style.position != Position::Fixed {
-                    for c in &b.children {
-                        self.paint_box(c, false);
+                    // Only the root starts the search: fixed boxes are
+                    // painted in z-index order, each with its whole subtree.
+                    if std::ptr::eq(b, self.root) {
+                        let mut fixed = Vec::new();
+                        collect_fixed(b, &mut fixed);
+                        fixed.sort_by_key(|f| layer_z(f));
+                        for f in fixed {
+                            self.fixed_mode = FixedMode::Include;
+                            self.paint_box(f, false);
+                            self.fixed_mode = FixedMode::Only;
+                        }
                     }
                     return;
                 }
@@ -281,17 +316,11 @@ impl<'a> Painter<'a> {
             }
         }
 
-        self.paint_children(b);
-
-        if let Some(node) = b.node {
-            let frags = self.texts.get(&Some(node)).cloned().unwrap_or_default();
-            if b.style.background_clip == BackgroundClip::Text && has_background(b) {
-                self.paint_clipped_text(b, &frags);
-            } else {
-                for t in frags {
-                    self.paint_text(t);
-                }
-            }
+        if self.is_stacking_context(b) {
+            self.paint_stacking_context(b);
+        } else {
+            self.paint_flow_children(b);
+            self.paint_own_text(b);
         }
 
         if b.clip {
@@ -330,34 +359,69 @@ impl<'a> Painter<'a> {
         Some(img)
     }
 
-    fn paint_children(&mut self, b: &LayoutBox) {
-        let mut negative = Vec::new();
-        let mut normal = Vec::new();
-        let mut positive = Vec::new();
-        for c in &b.children {
-            match c.style.position {
-                Position::Static => normal.push(c),
-                Position::Relative | Position::Sticky if c.style.z_index == 0 => normal.push(c),
-                _ => {
-                    if c.style.z_index < 0 {
-                        negative.push(c);
-                    } else {
-                        positive.push(c);
-                    }
+    fn paint_own_text(&mut self, b: &LayoutBox) {
+        if let Some(node) = b.node {
+            let frags = self.texts.get(&Some(node)).cloned().unwrap_or_default();
+            if b.style.background_clip == BackgroundClip::Text && has_background(b) {
+                self.paint_clipped_text(b, &frags);
+            } else {
+                for t in frags {
+                    self.paint_text(t);
                 }
             }
         }
-        negative.sort_by_key(|c| c.style.z_index);
-        positive.sort_by_key(|c| c.style.z_index);
-        for c in negative {
-            self.paint_box(c, false);
+    }
+
+    /// Stacking contexts: the root, positioned boxes with a z-index, fixed
+    /// and sticky boxes, and boxes with opacity or a transform.
+    fn is_stacking_context(&self, b: &LayoutBox) -> bool {
+        std::ptr::eq(b, self.root)
+            || matches!(b.style.position, Position::Fixed | Position::Sticky)
+            || (b.style.position != Position::Static && !b.style.z_index_auto)
+            || b.style.opacity < 0.999
+            || b.style.transform.is_some()
+    }
+
+    /// The in-flow children; layered ones belong to the stacking context.
+    fn paint_flow_children(&mut self, b: &LayoutBox) {
+        for c in &b.children {
+            if !is_layered(c) {
+                self.paint_box(c, false);
+            }
         }
-        for c in normal {
-            self.paint_box(c, false);
+    }
+
+    /// CSS 2 Appendix E within one stacking context: layered descendants
+    /// with negative z-index, then the in-flow content, then layered
+    /// descendants with z-index auto/0 in tree order, then positive z-index.
+    /// Positioned boxes are gathered from the whole context, not only from
+    /// siblings, so a `z-index: 3` search box nested in an early wrapper
+    /// still paints over a later `position: fixed` photo.
+    fn paint_stacking_context(&mut self, b: &LayoutBox) {
+        let mut layers = Vec::new();
+        collect_layers(b, &mut Vec::new(), &mut layers);
+        let (mut negative, rest): (Vec<_>, Vec<_>) = layers.into_iter().partition(|h| layer_z(h.b) < 0);
+        let (zero, mut positive): (Vec<_>, Vec<_>) = rest.into_iter().partition(|h| layer_z(h.b) == 0);
+        negative.sort_by_key(|h| layer_z(h.b));
+        positive.sort_by_key(|h| layer_z(h.b));
+        for h in &negative {
+            self.paint_hoisted(h);
         }
-        for c in positive {
-            self.paint_box(c, false);
+        self.paint_flow_children(b);
+        self.paint_own_text(b);
+        for h in zero.iter().chain(positive.iter()) {
+            self.paint_hoisted(h);
         }
+    }
+
+    fn paint_hoisted(&mut self, h: &Hoisted) {
+        let depth = self.clip.len();
+        for r in &h.clips {
+            let mapped = self.map(*r).intersection(&self.clip_rect());
+            self.clip.push(mapped);
+        }
+        self.paint_box(h.b, false);
+        self.clip.truncate(depth);
     }
 
     fn paint_shadows(&mut self, b: &LayoutBox) {
@@ -1420,5 +1484,43 @@ mod tests {
             red > 20 && blue > 20,
             "gradient should show through the text: red {red}, blue {blue}"
         );
+    }
+}
+
+/// Layered descendants of a stacking context in tree order, not looking
+/// inside nested stacking contexts (they paint their own), each with the
+/// overflow clips between the context and itself.
+fn collect_layers<'b>(b: &'b LayoutBox, clips: &mut Vec<Rect>, out: &mut Vec<Hoisted<'b>>) {
+    for c in &b.children {
+        if is_layered(c) {
+            out.push(Hoisted { b: c, clips: clips.clone() });
+            let nested_context = matches!(c.style.position, Position::Fixed | Position::Sticky)
+                || (c.style.position != Position::Static && !c.style.z_index_auto)
+                || c.style.opacity < 0.999
+                || c.style.transform.is_some();
+            if nested_context {
+                continue;
+            }
+        }
+        // A positioned box with z-index auto is not a stacking context: its
+        // positioned descendants still belong to this one.
+        if c.clip {
+            clips.push(c.padding_box());
+            collect_layers(c, clips, out);
+            clips.pop();
+        } else {
+            collect_layers(c, clips, out);
+        }
+    }
+}
+
+/// The outermost fixed boxes, in tree order.
+fn collect_fixed<'b>(b: &'b LayoutBox, out: &mut Vec<&'b LayoutBox>) {
+    for c in &b.children {
+        if c.style.position == Position::Fixed {
+            out.push(c);
+        } else {
+            collect_fixed(c, out);
+        }
     }
 }

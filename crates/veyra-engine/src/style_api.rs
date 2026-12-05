@@ -118,7 +118,7 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
             .into_iter()
             .map(Value::string)
             .collect();
-        Ok(it.array_from(values))
+        crate::bindings::array_iterator(it, values)
     });
     define(&o, "@@symbol:Symbol.iterator", iter);
     obj
@@ -140,11 +140,21 @@ pub fn make_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) 
     let obj = it.object();
     let o = obj.as_object().unwrap().clone();
     let st = state.clone();
-    method(it, &o, "setProperty", 2, &st, node, |it, st, n, args| {
+    method(it, &o, "setProperty", 3, &st, node, |it, st, n, args| {
         let name = it.to_string(&arg(&args, 0))?;
-        let value = it.to_string(&arg(&args, 1))?;
+        let value = if arg(&args, 1).is_nullish() { String::new() } else { it.to_string(&arg(&args, 1))? };
+        // `setProperty(name, value, "important")` is how scripts beat an
+        // `!important` stylesheet rule (hiding banners, overlays).
+        let important = args.get(2).and_then(|v| v.as_str()).map(|p| p.eq_ignore_ascii_case("important")).unwrap_or(false);
+        let value = if important && !value.trim().is_empty() { format!("{} !important", value.trim()) } else { value };
         set_inline_style(st, n, &name, &value);
         Ok(Value::Undefined)
+    });
+    let st = state.clone();
+    method(it, &o, "getPropertyPriority", 1, &st, node, |it, st, n, args| {
+        let name = it.to_string(&arg(&args, 0))?;
+        let raw = raw_inline_style(&st.borrow(), n, &name).unwrap_or_default();
+        Ok(Value::string(if strip_important(&raw).1 { "important" } else { "" }))
     });
     let st = state.clone();
     method(it, &o, "getPropertyValue", 1, &st, node, |it, st, n, args| {
@@ -197,11 +207,7 @@ pub fn make_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) 
 fn set_inline_style(state: &Rc<RefCell<DomState>>, node: NodeId, prop: &str, value: &str) {
     let mut s = state.borrow_mut();
     let attr = s.doc.attr(node, "style").unwrap_or("").to_string();
-    let mut decls: Vec<(String, String)> = attr
-        .split(';')
-        .filter_map(|d| d.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
-        .filter(|(k, _)| !k.is_empty())
-        .collect();
+    let mut decls = split_declarations(&attr);
     if let Some(entry) = decls.iter_mut().find(|(k, _)| k == prop) {
         if value.is_empty() {
             decls.retain(|(k, _)| k != prop);
@@ -211,22 +217,86 @@ fn set_inline_style(state: &Rc<RefCell<DomState>>, node: NodeId, prop: &str, val
     } else if !value.is_empty() {
         decls.push((prop.to_string(), value.to_string()));
     }
-    let text = decls.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("; ");
-    s.doc.set_attr(node, "style", &text);
+    s.doc.set_attr(node, "style", &serialize_declarations(&decls));
     s.mark_node_dirty(node);
 }
 
-fn get_inline_style(state: &DomState, node: NodeId, prop: &str) -> Option<String> {
-    let attr = state.doc.attr(node, "style")?;
-    let mut found = None;
-    for d in attr.split(';') {
-        if let Some((k, v)) = d.split_once(':') {
-            if k.trim() == prop {
-                found = Some(v.trim().to_string());
+/// `color: red; margin-top: 3px;`, the way Chromium writes a style
+/// attribute back.
+fn serialize_declarations(decls: &[(String, String)]) -> String {
+    decls.iter().map(|(k, v)| format!("{k}: {v};")).collect::<Vec<_>>().join(" ")
+}
+
+/// Splits a declaration block on the `;`s that end declarations: not those
+/// inside quotes, parentheses (`url("data:image/png;base64,…")`) or after
+/// a backslash.
+pub(crate) fn split_declarations(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut push = |piece: &str, out: &mut Vec<(String, String)>| {
+        if let Some((k, v)) = piece.split_once(':') {
+            let k = k.trim();
+            if !k.is_empty() {
+                out.push((k.to_ascii_lowercase_if_property(), v.trim().to_string()));
             }
         }
+    };
+    for (i, c) in text.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '"' | '\'' => match quote {
+                Some(q) if q == c => quote = None,
+                None => quote = Some(c),
+                _ => {}
+            },
+            '(' if quote.is_none() => depth += 1,
+            ')' if quote.is_none() => depth = (depth - 1).max(0),
+            ';' if quote.is_none() && depth == 0 => {
+                push(&text[start..i], &mut out);
+                start = i + 1;
+            }
+            _ => {}
+        }
     }
-    found
+    push(&text[start..], &mut out);
+    out
+}
+
+trait PropertyName {
+    fn to_ascii_lowercase_if_property(&self) -> String;
+}
+impl PropertyName for str {
+    /// Property names are case-insensitive; custom properties (`--x`) are not.
+    fn to_ascii_lowercase_if_property(&self) -> String {
+        if self.starts_with("--") { self.to_string() } else { self.to_ascii_lowercase() }
+    }
+}
+
+/// A declared value without its `!important`, and whether it had one.
+fn strip_important(value: &str) -> (String, bool) {
+    let v = value.trim_end();
+    if let Some(i) = v.to_ascii_lowercase().rfind("!important") {
+        if v[i + 10..].trim().is_empty() {
+            return (v[..i].trim_end().to_string(), true);
+        }
+    }
+    (v.to_string(), false)
+}
+
+fn raw_inline_style(state: &DomState, node: NodeId, prop: &str) -> Option<String> {
+    let attr = state.doc.attr(node, "style")?;
+    split_declarations(attr).into_iter().rev().find(|(k, _)| k == prop).map(|(_, v)| v)
+}
+
+fn get_inline_style(state: &DomState, node: NodeId, prop: &str) -> Option<String> {
+    raw_inline_style(state, node, prop).map(|v| strip_important(&v).0)
 }
 
 pub fn make_dataset(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) -> Value {

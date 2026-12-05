@@ -157,3 +157,81 @@ r.push(document.createElement('link').relList.supports('modulepreload'), new Opt
 window.result=r.join(',');
 </script>
 "##;
+
+#[test]
+fn proxies_honour_their_traps() {
+    // Expected values recorded from Chromium on the same page.
+    let mut page = page_with(PROXY_PAGE);
+    assert_eq!(
+        eval(&mut page, "result"),
+        r#"["b"] | 2 | true | false | {"b":"2"} | [["b","2"]] | true | {"b":"2"} | b | ["x","y"] | true | true | false | function | 30 | 2 | 3 | true | ITER,ITER | ["1","b","a","Symbol(Symbol.iterator)"] | color: red; margin-top: 3px;"#
+    );
+}
+
+#[test]
+fn dataset_is_live_and_inline_styles_keep_their_values() {
+    let mut page = page_with(DATASET_PAGE);
+    assert_eq!(
+        eval(&mut page, "result"),
+        r#"1 | ["fooBar","x"] | true | false | true | open | true | false | {"fooBar":"1","state":"open"} | {"fooBar":"1","state":"open"} | undefined | fooBar,state | background-image: url("data:image/png;base64,AAA="); color: red; display: none !important; | none | important | url("data:image/png;base64,AAA=")"#
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            r#"var h = new Headers({ 'X-B': '1', a: '2' }); h.append('x-b', '3');
+            JSON.stringify([Array.from(h), h.get('x-b'), h instanceof Headers, typeof h.entries().next])"#
+        ),
+        r#"[[["a","2"],["x-b","1, 3"]],"1, 3",true,"function"]"#
+    );
+}
+
+const PROXY_PAGE: &str = r##"<!doctype html><body><script>
+var r=[];
+var store={a:"1"};
+var p=new Proxy({}, {get:function(t,k){return typeof k==="string"&&k in store?store[k]:t[k]}, set:function(t,k,v){store[k]=String(v); return true}, has:function(t,k){return k in store}, deleteProperty:function(t,k){delete store[k]; return true}, ownKeys:function(){return Object.keys(store)}, getOwnPropertyDescriptor:function(t,k){return k in store?{value:store[k],writable:true,enumerable:true,configurable:true}:undefined}});
+p.b=2; delete p.a;
+r.push(JSON.stringify(Object.keys(p)), p.b, "b" in p, "a" in p, JSON.stringify(p), JSON.stringify(Object.entries(p)), p.hasOwnProperty("b"), JSON.stringify({...p}));
+var keys=[]; for (var k in p) keys.push(k); r.push(keys.join());
+var t={x:1}; var plain=new Proxy(t,{}); t.y=2; r.push(JSON.stringify(Object.keys(plain)), "y" in plain, delete plain.x, "x" in t);
+var calls=[]; var fp=new Proxy(function(a,b){return a+b}, {apply:function(f,th,args){calls.push(args.length); return f.apply(th,args)*10}});
+r.push(typeof fp, fp(1,2), calls.join());
+function C(v){this.v=v} var cp=new Proxy(C,{}); r.push(new cp(3).v, new cp(4) instanceof C);
+var track=[]; var reactive=new Proxy({n:1,m:2},{get:function(t,k,rc){if(typeof k==="string")track.push(k); return Reflect.get(t,k,rc)}, ownKeys:function(t){track.push("ITER"); return Reflect.ownKeys(t)}});
+Object.keys(reactive); for (var kk in reactive) {} r.push(track.join());
+r.push(JSON.stringify(Reflect.ownKeys({b:1,a:2,1:3,[Symbol.iterator]:0}).map(String)));
+var st=document.createElement("div"); Object.assign(st.style,{color:"red",marginTop:"3px"}); r.push(st.getAttribute("style"));
+window.result=r.join(" | ");
+</script>
+"##;
+const DATASET_PAGE: &str = r##"<!doctype html><body><div id=d data-foo-bar="1" data-x="y"></div><script>
+var d=document.getElementById('d'), r=[];
+r.push(d.dataset.fooBar, JSON.stringify(Object.keys(d.dataset)), 'x' in d.dataset, 'nope' in d.dataset, d.dataset === d.dataset);
+d.dataset.state='open'; r.push(d.getAttribute('data-state'), d.matches('[data-state=open]'));
+delete d.dataset.x; r.push(d.hasAttribute('data-x'), JSON.stringify(Object.assign({}, d.dataset)), JSON.stringify(d.dataset), String(d.dataset.missing));
+var ks=[]; for (var k in d.dataset) ks.push(k); r.push(ks.join());
+var s=document.createElement('div'); s.style.backgroundImage='url("data:image/png;base64,AAA=")'; s.style.color='red'; s.style.setProperty('display','none','important');
+r.push(s.getAttribute('style'), s.style.getPropertyValue('display'), s.style.getPropertyPriority('display'), s.style.backgroundImage);
+window.result=r.join(' | ');
+</script>
+"##;
+
+#[test]
+fn svg_and_doctype_nodes_have_their_interfaces() {
+    let mut page = page_with(SVG_PROTO_PAGE);
+    assert_eq!(
+        eval(&mut page, "result"),
+        "true,true,false,true,true,true,true,false,true,true,true,false,true,true,[object SVGPathElement],true,html,10,TypeError"
+    );
+    assert_eq!(eval(&mut page, "String(document.createElement('div') instanceof HTMLDivElement)"), "true");
+}
+
+const SVG_PROTO_PAGE: &str = r##"<!doctype html><body><svg id=s><g id=g><path id=p d="M0 0"/></g><a id=sa></a><foreignObject><div id=fd></div></foreignObject></svg><a id=ha></a>
+<script>
+var r=[], $=function(i){return document.getElementById(i)};
+var np=document.createElementNS('http://www.w3.org/2000/svg','circle');
+r.push($('s') instanceof SVGSVGElement, $('s') instanceof SVGElement, $('s') instanceof HTMLElement, $('g') instanceof SVGGElement, $('p') instanceof SVGPathElement, $('p') instanceof SVGGeometryElement, $('p') instanceof SVGGraphicsElement, $('p') instanceof HTMLElement, $('p') instanceof Element, $('sa') instanceof SVGAElement, $('ha') instanceof HTMLAnchorElement, $('ha') instanceof SVGElement, $('fd') instanceof HTMLDivElement, np instanceof SVGCircleElement, Object.prototype.toString.call($('p')));
+var dt=document.doctype; r.push(dt instanceof DocumentType, dt && dt.name, dt && dt.nodeType);
+try { new SVGPathElement() } catch(e) { r.push(e.name) }
+window.result=r.join(',');
+</script>
+"##;

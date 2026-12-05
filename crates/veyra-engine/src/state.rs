@@ -146,6 +146,9 @@ pub struct DomState {
     pub interface_protos: HashMap<String, Value>,
     /// Element wrapper prototype by lowercase tag name.
     pub element_protos: HashMap<String, Value>,
+    /// Prototypes of SVG-namespace elements by local name (`path` is an
+    /// SVGPathElement, while an HTML-namespace `a` stays HTMLAnchorElement).
+    pub svg_element_protos: HashMap<String, Value>,
     /// Slotted light-DOM children detached while their host had no stamped
     /// slot yet (ShadyDOM clears light DOM before it appends the template).
     /// They are re-inserted into the matching slot once it exists.
@@ -243,6 +246,7 @@ impl DomState {
             shadow_modes: HashMap::new(),
             interface_protos: HashMap::new(),
             element_protos: HashMap::new(),
+            svg_element_protos: HashMap::new(),
             pending_slotted: HashMap::new(),
             template_contents: HashMap::new(),
             host_overrides: HashMap::new(),

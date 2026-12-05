@@ -108,6 +108,9 @@ pub fn install(it: &mut Interp) {
     method!(object_proto, "hasOwnProperty", 1, |it, this, args| {
         let key = it.to_property_key(&arg(&args, 0))?;
         let obj = to_object(it, &this)?;
+        if let Some(d) = it.proxy_own_descriptor(&obj, &key)? {
+            return Ok(Value::Bool(d.is_object()));
+        }
         Ok(Value::Bool(own_prop(&obj, &key).is_some()))
     });
     method!(object_proto, "propertyIsEnumerable", 1, |it, this, args| {
@@ -158,26 +161,24 @@ pub fn install(it: &mut Interp) {
         }};
     }
     object_static!("keys", 1, |it, _, args| {
-        let obj = arg(&args, 0);
-        let keys = obj
-            .as_object()
-            .map(|o| own_keys(o).into_iter().map(Value::string).collect())
-            .unwrap_or_default();
+        let keys = match arg(&args, 0).as_object() {
+            Some(o) => it.enumerable_own_keys(o)?.into_iter().map(Value::string).collect(),
+            None => Vec::new(),
+        };
         Ok(it.array_from(keys))
     });
     object_static!("values", 1, |it, _, args| {
-        let obj = arg(&args, 0);
-        let values = obj
-            .as_object()
-            .map(|o| own_key_values(o).into_iter().map(|(_, v)| v).collect())
-            .unwrap_or_default();
+        let values = match arg(&args, 0).as_object() {
+            Some(o) => it.enumerable_own_entries(o)?.into_iter().map(|(_, v)| v).collect(),
+            None => Vec::new(),
+        };
         Ok(it.array_from(values))
     });
     object_static!("entries", 1, |it, _, args| {
         let obj = arg(&args, 0);
         let mut out = Vec::new();
         if let Some(o) = obj.as_object() {
-            for (k, v) in own_key_values(o) {
+            for (k, v) in it.enumerable_own_entries(o)? {
                 out.push(it.array_from(vec![Value::string(k), v]));
             }
         }
@@ -190,8 +191,10 @@ pub fn install(it: &mut Interp) {
             if let Some(so) = src.as_object() {
                 // Sources are read through [[Get]], so accessor properties
                 // contribute their current value.
+                // …and written through [[Set]]: setters run (`Object.assign(
+                // el.style, { color })`) and a proxy target sees its `set` trap.
                 for (k, v) in it.spread_values(so)? {
-                    define(&tobj, &k, v);
+                    it.set_member(Value::Object(tobj.clone()), &k, v)?;
                 }
             }
         }
@@ -251,6 +254,9 @@ pub fn install(it: &mut Interp) {
     object_static!("getOwnPropertyDescriptor", 2, |it, _, args| {
         let obj = to_object(it, &arg(&args, 0))?;
         let key = it.to_property_key(&arg(&args, 1))?;
+        if let Some(d) = it.proxy_own_descriptor(&obj, &key)? {
+            return Ok(d);
+        }
         let prop = match own_prop(&obj, &key) {
             Some(p) => p,
             None => return Ok(Value::Undefined),
@@ -1024,8 +1030,17 @@ pub fn install(it: &mut Interp) {
         } else {
             it.get_member(v.clone(), "@@symbol:Symbol.iterator")?
         };
-        if method.is_callable() {
+        let from_iterator = if method.is_callable() {
             let iter = it.call_value(&method, v.clone(), Vec::new())?;
+            match array_values(&iter) {
+                Some(values) => Err(values),
+                None => Ok(iter),
+            }
+        } else {
+            Err(Vec::new())
+        };
+        if let (true, Ok(iter)) = (method.is_callable(), &from_iterator) {
+            let iter = iter.clone();
             let next = it.get_member(iter.clone(), "next")?;
             let mut out = Vec::new();
             loop {
@@ -1051,7 +1066,9 @@ pub fn install(it: &mut Interp) {
             }
             return Ok(it.array_from(out));
         }
-        let values = if builtin {
+        let values = if let (true, Err(values)) = (method.is_callable(), from_iterator) {
+            values
+        } else if builtin {
             it.iterate(&v)?
         } else if v.is_nullish() {
             return Err(JsError::type_error("Cannot convert undefined or null to object"));
@@ -1460,10 +1477,40 @@ pub fn install(it: &mut Interp) {
             .and_then(|v| v.as_object())
             .cloned()
             .ok_or_else(|| JsError::type_error("Proxy handler must be an object"))?;
-        let obj = new_object(target.borrow().proto.clone());
+        // A proxy of a function is callable and constructible: `apply` and
+        // `construct` traps, else the target itself.
+        let callable = matches!(target.borrow().kind, ObjKind::Function(_));
+        let obj = if callable {
+            let (t, h) = (target.clone(), handler.clone());
+            let f = it.native("proxy", 0, move |it, this, args| {
+                if it.constructing {
+                    return match it.proxy_trap(&h, "construct")? {
+                        Some(trap) => {
+                            let list = it.array_from(args);
+                            it.call_value(&trap, Value::Object(h.clone()), vec![Value::Object(t.clone()), list, Value::Object(t.clone())])
+                        }
+                        None => it.construct(&Value::Object(t.clone()), args),
+                    };
+                }
+                match it.proxy_trap(&h, "apply")? {
+                    Some(trap) => {
+                        let list = it.array_from(args);
+                        it.call_value(&trap, Value::Object(h.clone()), vec![Value::Object(t.clone()), this, list])
+                    }
+                    None => it.call_value(&Value::Object(t.clone()), this, args),
+                }
+            });
+            let o = f.as_object().cloned().ok_or_else(|| JsError::type_error("Proxy"))?;
+            o.borrow_mut().proto = target.borrow().proto.clone();
+            o
+        } else {
+            new_object(target.borrow().proto.clone())
+        };
         {
             let mut o = obj.borrow_mut();
-            o.props = target.borrow().props.clone();
+            if !callable {
+                o.props = target.borrow().props.clone();
+            }
             o.proxy = Some((target, handler));
         }
         Ok(Value::Object(obj))
@@ -2723,22 +2770,57 @@ pub fn install(it: &mut Interp) {
         define(&r, "has", it.native("has", 2, |it, _, args| {
             let target = arg(&args, 0);
             let key = it.to_property_key(&arg(&args, 1))?;
-            Ok(Value::Bool(target.as_object().map(|o| has_property(&o, &key)).unwrap_or(false)))
+            match target.as_object() {
+                Some(o) => Ok(Value::Bool(it.has_property_of(&o.clone(), &key)?)),
+                None => Err(JsError::type_error("Reflect.has called on non-object")),
+            }
         }));
         define(&r, "deleteProperty", it.native("deleteProperty", 2, |it, _, args| {
             let target = arg(&args, 0);
             let key = it.to_property_key(&arg(&args, 1))?;
-            Ok(Value::Bool(match target.as_object() {
-                Some(o) => delete_prop(&o, &key),
-                None => false,
-            }))
+            Ok(Value::Bool(it.delete_member(&target, &key)))
         }));
+        // Every own key, enumerable or not, symbols last; a proxy answers
+        // through its `ownKeys` trap.
         define(&r, "ownKeys", it.native("ownKeys", 1, |it, _, args| {
-            let keys = arg(&args, 0)
-                .as_object()
-                .map(|o| own_keys(&o).into_iter().map(Value::string).collect())
-                .unwrap_or_default();
-            Ok(it.array_from(keys))
+            let Some(o) = arg(&args, 0).as_object().cloned() else {
+                return Err(JsError::type_error("Reflect.ownKeys called on non-object"));
+            };
+            let proxy = o.borrow().proxy.clone();
+            if let Some((target, handler)) = proxy {
+                if let Some(trap) = it.proxy_trap(&handler, "ownKeys")? {
+                    return it.call_value(&trap, Value::Object(handler), vec![Value::Object(target)]);
+                }
+                let inner = it.get_member(Value::Object(it.global.clone()), "Reflect")?;
+                let f = it.get_member(inner, "ownKeys")?;
+                return it.call_value(&f, Value::Undefined, vec![Value::Object(target)]);
+            }
+            let mut keys: Vec<String> = Vec::new();
+            match &o.borrow().kind {
+                ObjKind::Array(v) => keys.extend((0..v.len()).map(|i| i.to_string())),
+                ObjKind::StringObj(st) => keys.extend((0..st.chars().count()).map(|i| i.to_string())),
+                _ => {}
+            }
+            let mut indices: Vec<(usize, String)> = Vec::new();
+            let mut strings = Vec::new();
+            let mut symbols = Vec::new();
+            for k in o.borrow().props.keys() {
+                if keys.contains(k) {
+                    continue;
+                }
+                if k.starts_with("@@symbol:") {
+                    symbols.push(k.clone());
+                } else if let Some(i) = crate::value::parse_index(k) {
+                    indices.push((i, k.clone()));
+                } else {
+                    strings.push(k.clone());
+                }
+            }
+            indices.sort_by_key(|(i, _)| *i);
+            keys.extend(indices.into_iter().map(|(_, k)| k));
+            keys.extend(strings);
+            keys.extend(symbols);
+            Ok(it.array_from(keys.into_iter().map(Value::string).collect()))
         }));
         define(&r, "getPrototypeOf", it.native("getPrototypeOf", 1, |_, _, args| {
             Ok(arg(&args, 0)
@@ -3879,7 +3961,13 @@ pub fn install(it: &mut Interp) {
         Ok(obj)
     });
     if let Some(o) = headers_ctor.as_object().cloned() {
-        define_headers_api(it, &o);
+        // The methods live on Headers.prototype, where `new Headers()`
+        // instances find them.
+        let proto = new_object(Some(it.intrinsics.object_proto.clone()));
+        define_headers_api(it, &proto);
+        define(&proto, "constructor", headers_ctor.clone());
+        define(&proto, "@@symbol:Symbol.toStringTag", Value::string("Headers"));
+        define(&o, "prototype", Value::Object(proto));
     }
     it.set_global("Headers", headers_ctor.clone());
 
@@ -5191,7 +5279,16 @@ fn header_init_pairs(it: &mut Interp, init: Option<Value>) -> Result<Vec<(String
 fn make_headers(it: &mut Interp, init: Option<Value>) -> Value {
     let obj = it.object();
     if let Some(o) = obj.as_object().cloned() {
-        define_headers_api(it, &o);
+        // A response's headers are a Headers instance.
+        let proto = it
+            .get_member(Value::Object(it.global.clone()), "Headers")
+            .and_then(|c| it.get_member(c, "prototype"))
+            .ok()
+            .and_then(|p| p.as_object().cloned());
+        match proto {
+            Some(p) => o.borrow_mut().proto = Some(p),
+            None => define_headers_api(it, &o),
+        }
         let entries = header_init_pairs(it, init).unwrap_or_default();
         set_params_entries(it, &obj, &entries);
     }
@@ -5200,9 +5297,14 @@ fn make_headers(it: &mut Interp, init: Option<Value>) -> Value {
 
 fn define_headers_api(it: &mut Interp, o: &ObjRef) {
     define(o, "get", it.native("get", 1, |it, this, args| {
+        // Every value of the name, joined by ", ".
         let name = it.to_string(&arg(&args, 0))?.to_lowercase();
-        let entries = params_entries(it, &this);
-        Ok(entries.into_iter().find(|(k, _)| k.to_lowercase() == name).map(|(_, v)| Value::string(v)).unwrap_or(Value::Null))
+        let values: Vec<String> = params_entries(it, &this)
+            .into_iter()
+            .filter(|(k, _)| k.to_lowercase() == name)
+            .map(|(_, v)| v)
+            .collect();
+        Ok(if values.is_empty() { Value::Null } else { Value::string(values.join(", ")) })
     }));
     define(o, "has", it.native("has", 1, |it, this, args| {
         let name = it.to_string(&arg(&args, 0))?.to_lowercase();
@@ -5241,17 +5343,51 @@ fn define_headers_api(it: &mut Interp, o: &ObjRef) {
         }
         Ok(Value::Undefined)
     }));
-    define(o, "entries", it.native("entries", 0, |it, this, _| {
-        let entries = params_entries(it, &this);
-        Ok(it.array_from(entries.into_iter().map(|(k, v)| it.array_from(vec![Value::string(k), Value::string(v)])).collect()))
-    }));
+    // Iteration yields lower-cased names in sorted order with the values of
+    // a repeated name joined by ", " (set-cookie stays separate), as an
+    // iterator: `headers.entries().next()`, `for (const [k, v] of headers)`.
+    fn sorted_pairs(it: &mut Interp, this: &Value) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (k, v) in params_entries(it, this) {
+            let k = k.to_ascii_lowercase();
+            match out.iter_mut().find(|(n, _)| *n == k && k != "set-cookie") {
+                Some((_, existing)) => {
+                    existing.push_str(", ");
+                    existing.push_str(&v);
+                }
+                None => out.push((k, v)),
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+    fn iterator(it: &mut Interp, values: Vec<Value>) -> Result<Value, JsError> {
+        let array = it.array_from(values);
+        let method = it.get_member(array.clone(), "@@symbol:Symbol.iterator")?;
+        it.call_value(&method, array, Vec::new())
+    }
+    let entries = it.native("entries", 0, |it, this, _| {
+        let pairs = sorted_pairs(it, &this);
+        let values = pairs.into_iter().map(|(k, v)| it.array_from(vec![Value::string(k), Value::string(v)])).collect();
+        iterator(it, values)
+    });
+    define(o, "entries", entries.clone());
+    define(o, "@@symbol:Symbol.iterator", entries);
     define(o, "keys", it.native("keys", 0, |it, this, _| {
-        let entries = params_entries(it, &this);
-        Ok(it.array_from(entries.into_iter().map(|(k, _)| Value::string(k)).collect()))
+        let values = sorted_pairs(it, &this).into_iter().map(|(k, _)| Value::string(k)).collect();
+        iterator(it, values)
     }));
     define(o, "values", it.native("values", 0, |it, this, _| {
-        let entries = params_entries(it, &this);
-        Ok(it.array_from(entries.into_iter().map(|(_, v)| Value::string(v)).collect()))
+        let values = sorted_pairs(it, &this).into_iter().map(|(_, v)| Value::string(v)).collect();
+        iterator(it, values)
+    }));
+    define(o, "getSetCookie", it.native("getSetCookie", 0, |it, this, _| {
+        let values = params_entries(it, &this)
+            .into_iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+            .map(|(_, v)| Value::string(v))
+            .collect();
+        Ok(it.array_from(values))
     }));
 }
 

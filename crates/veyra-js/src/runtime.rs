@@ -2574,8 +2574,133 @@ impl Interp {
 
     pub fn delete_member(&mut self, base: &Value, key: &str) -> bool {
         match base.as_object() {
-            Some(o) => delete_prop(o, key),
+            Some(o) => {
+                let proxy = o.borrow().proxy.clone();
+                if let Some((target, handler)) = proxy {
+                    return match self.proxy_trap(&handler, "deleteProperty") {
+                        Ok(Some(trap)) => self
+                            .call_value(&trap, Value::Object(handler), vec![Value::Object(target), Value::string(key)])
+                            .map(|v| v.truthy())
+                            .unwrap_or(false),
+                        _ => {
+                            // Keep the proxy's own snapshot in step.
+                            delete_prop(o, key);
+                            delete_prop(&target, key)
+                        }
+                    };
+                }
+                delete_prop(o, key)
+            }
             None => true,
+        }
+    }
+
+    /// A handler's trap, when it defines one.
+    pub fn proxy_trap(&mut self, handler: &ObjRef, name: &str) -> Result<Option<Value>, JsError> {
+        let trap = self.get_from_object(handler, name, &Value::Object(handler.clone()))?;
+        Ok(trap.is_callable().then_some(trap))
+    }
+
+    /// The own enumerable string keys of `obj` (Object.keys, for-in, JSON,
+    /// spread). A proxy answers through its `ownKeys` and
+    /// `getOwnPropertyDescriptor` traps, else from its target as it is now.
+    pub fn enumerable_own_keys(&mut self, obj: &ObjRef) -> Result<Vec<String>, JsError> {
+        let proxy = obj.borrow().proxy.clone();
+        let Some((target, handler)) = proxy else {
+            return Ok(own_keys(obj));
+        };
+        let Some(trap) = self.proxy_trap(&handler, "ownKeys")? else {
+            return self.enumerable_own_keys(&target);
+        };
+        let listed = self.call_value(&trap, Value::Object(handler.clone()), vec![Value::Object(target.clone())])?;
+        let keys: Vec<String> = array_values(&listed)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .filter(|k| !k.starts_with("@@symbol:"))
+            .collect();
+        let describe = self.proxy_trap(&handler, "getOwnPropertyDescriptor")?;
+        let mut out = Vec::with_capacity(keys.len());
+        for k in keys {
+            let enumerable = match &describe {
+                Some(trap) => {
+                    let d = self.call_value(
+                        trap,
+                        Value::Object(handler.clone()),
+                        vec![Value::Object(target.clone()), Value::string(k.clone())],
+                    )?;
+                    d.is_object() && self.get_member(d, "enumerable")?.truthy()
+                }
+                None => own_prop(&target, &k).map(|p| p.enumerable).unwrap_or(false),
+            };
+            if enumerable {
+                out.push(k);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Own enumerable keys with their values; a proxy's values come
+    /// through its `get` trap.
+    pub fn enumerable_own_entries(&mut self, obj: &ObjRef) -> Result<Vec<(String, Value)>, JsError> {
+        if obj.borrow().proxy.is_none() {
+            return Ok(own_key_values(obj));
+        }
+        let keys = self.enumerable_own_keys(obj)?;
+        let mut out = Vec::with_capacity(keys.len());
+        for k in keys {
+            let v = self.get_member(Value::Object(obj.clone()), &k)?;
+            out.push((k, v));
+        }
+        Ok(out)
+    }
+
+    /// `key in obj`, through a proxy's `has` trap.
+    pub fn has_property_of(&mut self, obj: &ObjRef, key: &str) -> Result<bool, JsError> {
+        let proxy = obj.borrow().proxy.clone();
+        match proxy {
+            Some((target, handler)) => match self.proxy_trap(&handler, "has")? {
+                Some(trap) => Ok(self
+                    .call_value(&trap, Value::Object(handler), vec![Value::Object(target), Value::string(key)])?
+                    .truthy()),
+                None => self.has_property_of(&target, key),
+            },
+            None => Ok(has_property(obj, key)),
+        }
+    }
+
+    /// [[GetOwnProperty]] as a descriptor object (or undefined), through a
+    /// proxy's `getOwnPropertyDescriptor` trap.
+    pub fn proxy_own_descriptor(&mut self, obj: &ObjRef, key: &str) -> Result<Option<Value>, JsError> {
+        let proxy = obj.borrow().proxy.clone();
+        let Some((target, handler)) = proxy else { return Ok(None) };
+        match self.proxy_trap(&handler, "getOwnPropertyDescriptor")? {
+            Some(trap) => Ok(Some(self.call_value(
+                &trap,
+                Value::Object(handler),
+                vec![Value::Object(target), Value::string(key)],
+            )?)),
+            None => Ok(Some(match own_prop(&target, key) {
+                Some(p) => {
+                    let d = self.object();
+                    if let Some(o) = d.as_object() {
+                        match (&p.get, &p.set) {
+                            (None, None) => {
+                                define(o, "value", p.value.clone());
+                                define(o, "writable", Value::Bool(p.writable));
+                            }
+                            _ => {
+                                define(o, "get", p.get.clone().unwrap_or(Value::Undefined));
+                                define(o, "set", p.set.clone().unwrap_or(Value::Undefined));
+                            }
+                        }
+                        define(o, "enumerable", Value::Bool(p.enumerable));
+                        define(o, "configurable", Value::Bool(p.configurable));
+                    }
+                    d
+                }
+                None => Value::Undefined,
+            })),
         }
     }
 
@@ -2826,11 +2951,14 @@ impl Interp {
         }
     }
 
-    pub fn enumerable_keys(&self, value: &Value) -> Vec<String> {
+    pub fn enumerable_keys(&mut self, value: &Value) -> Vec<String> {
         let obj = match value.as_object() {
             Some(o) => o.clone(),
             None => return Vec::new(),
         };
+        if obj.borrow().proxy.is_some() {
+            return self.enumerable_own_keys(&obj).unwrap_or_default();
+        }
         // Built-in prototype methods are represented with enumerable flags
         // that differ from ECMAScript's non-enumerable defaults, so for-in
         // over own enumerable properties only avoids leaking methods such as
@@ -4343,7 +4471,7 @@ impl Interp {
             let obj = obj
                 .as_object()
                 .ok_or_else(|| JsError::type_error("right-hand side of 'in' is not an object"))?;
-            return Ok(Value::Bool(has_property(obj, &key)));
+            return Ok(Value::Bool(self.has_property_of(&obj.clone(), &key)?));
         }
         if op == BinOp::Instanceof {
             let left = self.eval_expr(a, env)?;
@@ -4773,6 +4901,16 @@ impl Interp {
                 if !iter.is_object() {
                     return Err(JsError::type_error("Result of the Symbol.iterator method is not an object"));
                 }
+                // Tolerate host code whose `[Symbol.iterator]` hands back an
+                // array instead of an iterator.
+                if let Some(values) = array_values(&iter) {
+                    for item in values {
+                        if let Some(c) = self.for_of_step(left, body, env, item, &label)? {
+                            return Ok(c);
+                        }
+                    }
+                    return Ok(Completion::Normal);
+                }
                 let next = self.get_member(iter.clone(), "next")?;
                 loop {
                     let step = self.call_value(&next, iter.clone(), Vec::new())?;
@@ -4832,6 +4970,9 @@ impl Interp {
             return Err(JsError::type_error("object is not iterable"));
         }
         let iter = self.call_value(&method, value.clone(), Vec::new())?;
+        if let Some(values) = array_values(&iter) {
+            return Ok(values);
+        }
         let next = self.get_member(iter.clone(), "next")?;
         let mut out = Vec::new();
         while rest || out.len() < count {
@@ -5060,7 +5201,7 @@ impl Interp {
                     }
                     out.push(']');
                 } else {
-                    let keys = own_keys(&o);
+                    let keys = self.enumerable_own_keys(&o)?;
                     out.push('{');
                     let mut first = true;
                     for k in keys {
@@ -5120,6 +5261,9 @@ impl Interp {
     /// Own enumerable values with accessors evaluated, matching
     /// CopyDataProperties (`Object.assign`, object spread).
     pub fn spread_values(&mut self, obj: &ObjRef) -> Result<Vec<(String, Value)>, JsError> {
+        if obj.borrow().proxy.is_some() {
+            return self.enumerable_own_entries(obj);
+        }
         let keys = own_keys(obj);
         let mut out = Vec::with_capacity(keys.len());
         for key in keys {
