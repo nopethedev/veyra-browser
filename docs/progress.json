@@ -1,0 +1,20 @@
+{
+  "title": "Veyra vs. a full browser engine (rough estimates)",
+  "areas": [
+    { "name": "HTML parser", "percent": 85, "note": "spec tokenizer, tree builder, all 2,231 entities, templates, declarative shadow DOM" },
+    { "name": "CSS parser", "percent": 80, "note": "syntax, at-rules, custom properties, calc(), media/container queries" },
+    { "name": "Selectors & cascade", "percent": 80, "note": ":is/:where/:has, :host, layers, specificity, inheritance" },
+    { "name": "Layout", "percent": 65, "note": "block, inline, floats, flex, grid, tables, positioning; 104/110 conformance cases" },
+    { "name": "Painting", "percent": 55, "note": "stacking contexts, gradients, shadows, images; no mask-image, no SVG text" },
+    { "name": "Text & fonts", "percent": 55, "note": "web fonts, shaping basics, RTL; gaps in metrics and kerning" },
+    { "name": "SVG", "percent": 30, "note": "shapes, paths, sizing; text and filters missing" },
+    { "name": "JS parser", "percent": 85, "note": "ES2022 syntax, modules, classes, generators, async, Unicode identifiers" },
+    { "name": "JS runtime", "percent": 70, "note": "Proxy, iterators, RegExp, typed arrays; BigInt and Intl are partial" },
+    { "name": "DOM APIs", "percent": 65, "note": "nodes, events, observers, forms, selection, shadow DOM" },
+    { "name": "Web APIs", "percent": 50, "note": "fetch, XHR, Blob, storage, timers; no ReadableStream or workers" },
+    { "name": "Networking", "percent": 60, "note": "HTTP/1.1 over TLS, cookies, cache, gzip; no HTTP/2 or WebSocket" },
+    { "name": "Canvas / WebGL / media", "percent": 5, "note": "not implemented" },
+    { "name": "Performance", "percent": 20, "note": "tree-walking interpreter; heavy sites take minutes" },
+    { "name": "Site compatibility", "percent": 35, "note": "simple and content sites render; big app-style sites often do not" }
+  ]
+}

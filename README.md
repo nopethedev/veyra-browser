@@ -5,7 +5,10 @@ HTML parser, CSS engine, layout engine, rasterizer and JavaScript interpreter �
 Chromium, Gecko, WebKit, Servo, Electron, Tauri, CEF, V8, SpiderMonkey or QuickJS
 anywhere in the dependency tree. Everything written from scratch.
 
-The whole engine is about 28,000 lines of Rust across ten crates plus a CLI/window shell.
+The whole engine is about 65,000 lines of Rust across ten crates plus a CLI/window shell.
+
+**Current version: `0.1.0-alpha.1`.** Download builds for Linux, Windows and macOS from
+[Releases](https://github.com/nopethedev/veyra-browser/releases).
 
 ```
 ┌──────────── veyra-shell (minifb window, tabs, chrome, shortcuts)
@@ -19,6 +22,32 @@ The whole engine is about 28,000 lines of Rust across ten crates plus a CLI/wind
 └──────────── veyra-common (colors, geometry, URLs, JSON)
 ```
 
+## Progress
+
+How far each part of the engine is from a production browser. These are honest rough
+estimates, not test-suite scores. Edit `docs/progress.json` and run
+`node scripts/progress_grid.mjs` to redraw the grid.
+
+![Progress grid](docs/progress.svg)
+
+## Comparisons (Chromium left, Veyra right)
+
+Headless screenshots taken 2026-12-05 at 1280×800. The good and the bad are both shown.
+
+| Site | How close |
+| --- | --- |
+| Wikipedia | Close: article, sidebar, contents and appearance panel all render; spacing and fonts differ |
+| Google | Search box, buttons and footer render; Google serves Veyra a slightly different page |
+| Hacker News | Full list renders; vote arrows are missing and fallback fonts drop some word spaces |
+| w3schools | Top bar and subject row render; hero is replaced by a section meant to be hidden; footer columns overlap |
+| GitHub | Header and banner render; the hero section does not appear yet |
+
+![Wikipedia](docs/comparisons/wikipedia.png)
+![Google](docs/comparisons/google.png)
+![Hacker News](docs/comparisons/hackernews.png)
+![w3schools](docs/comparisons/w3schools.png)
+![GitHub](docs/comparisons/github.png)
+
 ## Current status
 
 | Area | Status |
@@ -27,7 +56,7 @@ The whole engine is about 28,000 lines of Rust across ten crates plus a CLI/wind
 | Windows build | **Built and smoke-tested by CI** — every push produces `veyra-windows-x86_64.exe` on a Windows runner (Actions → the run → Artifacts). The copies in `dist/` are older local cross-builds; CI does not refresh them. |
 | Real HTTPS pages | **Working** — rustls + webpki roots, redirects, gzip/deflate, chunked encoding, cookies, disk cache |
 | Modern CSS (compiled) | **Mostly working** — flexbox, grid, gradients, custom properties, `calc()`, shadows, transforms, `background-clip: text`, media queries (including range syntax), `light-dark()`/`color-scheme`, `scrollbar-gutter: stable` |
-| Layout conformance | **91/91 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, tables, positioning, element metrics, media-query ranges (`scripts/layout_conformance.mjs`) |
+| Layout conformance | **104/110 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, tables, positioning, element metrics, media-query ranges (`scripts/layout_conformance.mjs`) |
 | Tailwind (compiled stylesheet / CDN CSS) | **Working** — verified with Tailwind v2 CDN and Tailwind v4 precompiled output |
 | Tailwind Play CDN (runtime JIT compiler) | **Working** — the unpatched CDN compiles its stylesheet inside Veyra and the page renders styled, with no script errors |
 | JavaScript | **Substantial subset** — ES5.1 plus much of ES2015–ES2022 syntax and builtins. See limits below. |
@@ -182,7 +211,7 @@ node scripts/layout_conformance.mjs margin flex     # one or more groups
 Fixtures are written to `tests/conformance/` and results to
 `artifacts/layout-conformance.json`. Every case compares `getBoundingClientRect`
 and `clientWidth`/`clientHeight`/`scrollWidth`/`scrollHeight` for each sampled
-element against Chromium. The current result is **91/91 cases matching
+element against Chromium. The current result is **104/110 cases matching
 Chromium**.
 
 `scripts/compare_sites.mjs` renders eleven real sites in Playwright Chromium and in

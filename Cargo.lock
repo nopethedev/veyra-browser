@@ -1100,7 +1100,7 @@ checksum = "579a42fc0b8e0c63b76519a339be31bed574929511fa53c1a3acae26eb258f29"
 
 [[package]]
 name = "veyra"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "png 0.17.16",
  "veyra-common",
@@ -1117,11 +1117,11 @@ dependencies = [
 
 [[package]]
 name = "veyra-common"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "veyra-css"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "veyra-common",
  "veyra-dom",
@@ -1130,14 +1130,14 @@ dependencies = [
 
 [[package]]
 name = "veyra-dom"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "veyra-common",
 ]
 
 [[package]]
 name = "veyra-engine"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "veyra-common",
  "veyra-css",
@@ -1151,7 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-html"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "veyra-common",
  "veyra-dom",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-js"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "indexmap",
  "regress",
@@ -1169,7 +1169,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-layout"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "veyra-common",
  "veyra-css",
@@ -1179,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-net"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "flate2",
  "rustls",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-paint"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "fontdue",
  "image",
@@ -1205,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-shell"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "arboard",
  "minifb",

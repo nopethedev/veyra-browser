@@ -148,6 +148,21 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - uses: actions/checkout@v4
+        with:
+          path: src
+
+      # A tag like v0.1.0-alpha.1 must match the workspace version, so the
+      # binary's `veyra version` agrees with the release it ships in.
+      - name: Check the tag matches Cargo.toml
+        run: |
+          set -euo pipefail
+          want="$(grep -m1 '^version = ' src/Cargo.toml | cut -d'"' -f2)"
+          if [ "v$want" != "${{ github.ref_name }}" ]; then
+            echo "::error::Tag ${{ github.ref_name }} does not match Cargo.toml version $want"
+            exit 1
+          fi
+
       - name: Create the alpha release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -164,7 +179,10 @@ jobs:
           else
             gh release create "$TAG" dist/* \
               --repo "$GITHUB_REPOSITORY" \
-              --title "Veyra $TAG (alpha)" \
+              --title "Veyra $TAG" \
               --prerelease \
-              --notes "Alpha build of Veyra $TAG. Expect rough edges: this is an independent engine under active development, not a finished browser."
+              --generate-notes \
+              --notes "Alpha build of Veyra $TAG. Expect rough edges: this is an independent engine under active development, not a finished browser.
+
+          Downloads: Linux (x86_64, arm64), Windows (x86_64) and macOS (arm64, x86_64). Unpack and run \`veyra\` (or \`veyra.exe\`). See the README for the progress grid and comparisons."
           fi
