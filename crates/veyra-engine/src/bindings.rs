@@ -874,19 +874,22 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         }
         Ok(obj)
     }));
-    define(&g, "requestAnimationFrame", it.native("requestAnimationFrame", 1, |it, _, args| {
+    // `set_global`, not `define`: a global function must be the same value
+    // through the identifier and through `window`, and only `set_global`
+    // updates the global environment's binding too.
+    it.set_global("requestAnimationFrame", it.native("requestAnimationFrame", 1, |it, _, args| {
         let cb = arg(&args, 0);
         let now = it.now_ms();
         Ok(Value::Number(it.add_timer(cb, 16.0, false, vec![Value::Number(now + 16.0)])))
     }));
-    define(&g, "cancelAnimationFrame", it.native("cancelAnimationFrame", 1, |it, _, args| {
+    it.set_global("cancelAnimationFrame", it.native("cancelAnimationFrame", 1, |it, _, args| {
         it.clear_timer(arg(&args, 0).to_number());
         Ok(Value::Undefined)
     }));
     // `requestIdleCallback` hands the callback an IdleDeadline. Wikipedia's
     // reader scripts read `deadline.timeRemaining()` and threw on every idle
     // callback when the argument was missing.
-    define(&g, "requestIdleCallback", it.native("requestIdleCallback", 1, |it, _, args| {
+    it.set_global("requestIdleCallback", it.native("requestIdleCallback", 1, |it, _, args| {
         let cb = arg(&args, 0);
         let started = it.now_ms();
         let deadline = it.object();
@@ -902,7 +905,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         }
         Ok(Value::Number(it.add_timer(cb, 1.0, false, vec![deadline])))
     }));
-    define(&g, "cancelIdleCallback", it.native("cancelIdleCallback", 1, |it, _, args| {
+    it.set_global("cancelIdleCallback", it.native("cancelIdleCallback", 1, |it, _, args| {
         it.clear_timer(arg(&args, 0).to_number());
         Ok(Value::Undefined)
     }));

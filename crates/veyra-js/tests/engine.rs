@@ -89,6 +89,21 @@ fn bytecode_matches_the_tree_walker() {
 }
 
 #[test]
+fn idle_callback_gets_a_deadline() {
+    let mut it = Interp::new(Box::new(NullHost::default()));
+    it.eval_script(
+        "requestIdleCallback(function (d) { result = d && typeof d.timeRemaining === 'function' ? 'ok' : 'missing'; });",
+    )
+    .unwrap();
+    it.run_due_timers(1000.0).expect("idle timer runs");
+    let out = it
+        .get_global("result")
+        .map(|v| it.to_string(&v).unwrap())
+        .unwrap_or_default();
+    assert_eq!(out, "ok");
+}
+
+#[test]
 fn unsupported_syntax_falls_back_to_the_tree_walker() {
     let out = eval(r#"
         var log = [];

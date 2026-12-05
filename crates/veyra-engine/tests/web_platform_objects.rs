@@ -37,6 +37,24 @@ fn collections_are_node_lists_and_html_collections() {
 }
 
 #[test]
+fn idle_callbacks_are_the_same_function_and_get_a_deadline() {
+    let mut page = page_with("<!doctype html><p>x</p>");
+    // A global function must be the same value through the identifier and
+    // through `window`; the identifier path used to be a different function
+    // that scheduled the callback with no deadline at all.
+    assert_eq!(
+        eval(&mut page, "window.requestIdleCallback === requestIdleCallback"),
+        "true"
+    );
+    eval(
+        &mut page,
+        "requestIdleCallback(function (d) { window.__idle = d && typeof d.timeRemaining === 'function' ? 'ok' : 'missing'; });",
+    );
+    page.run_event_loop_for(100);
+    assert_eq!(eval(&mut page, "window.__idle"), "ok");
+}
+
+#[test]
 fn constructors_have_prototypes_and_instances_inherit() {
     let mut page = page_with("<!doctype html><p>x</p>");
     assert_eq!(
