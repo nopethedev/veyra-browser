@@ -76,6 +76,8 @@ pub enum PseudoClass {
     NthLastOfType(i32, i32),
     Root,
     Host(Option<Vec<Selector>>),
+    /// The element or a descendant (across shadow boundaries) has focus.
+    FocusWithin,
     Empty,
     Not(Vec<Selector>),
     Is(Vec<Selector>),
@@ -202,7 +204,7 @@ impl Selector {
                 matches!(
                     s,
                     SimpleSelector::PseudoClass(p)
-                        if matches!(**p, PseudoClass::Hover | PseudoClass::Active | PseudoClass::Focus | PseudoClass::Visited)
+                        if matches!(**p, PseudoClass::Hover | PseudoClass::Active | PseudoClass::Focus | PseudoClass::FocusWithin | PseudoClass::Visited)
                 )
             })
         })
@@ -538,7 +540,8 @@ impl<'a> SelectorParser<'a> {
             "enabled" => PseudoClass::Enabled,
             "required" => PseudoClass::Required,
             "optional" => PseudoClass::Optional,
-            "focus" | "focus-visible" | "focus-within" => PseudoClass::Focus,
+            "focus" | "focus-visible" => PseudoClass::Focus,
+            "focus-within" => PseudoClass::FocusWithin,
             "hover" => PseudoClass::Hover,
             "active" => PseudoClass::Active,
             "target" => PseudoClass::Target,
@@ -668,17 +671,17 @@ fn match_from(doc: &Document, node: NodeId, sel: &Selector, idx: usize, ctx: &Ma
         return true;
     }
     match sel.combinators[idx - 1] {
-        Combinator::Child => match doc.parent(node) {
+        Combinator::Child => match match_parent(doc, node, ctx) {
             Some(p) => match_from(doc, p, sel, idx - 1, ctx),
             None => false,
         },
         Combinator::Descendant => {
-            let mut cur = doc.parent(node);
+            let mut cur = match_parent(doc, node, ctx);
             while let Some(p) = cur {
                 if match_from(doc, p, sel, idx - 1, ctx) {
                     return true;
                 }
-                cur = doc.parent(p);
+                cur = match_parent(doc, p, ctx);
             }
             false
         }
@@ -699,7 +702,40 @@ fn match_from(doc: &Document, node: NodeId, sel: &Selector, idx: usize, ctx: &Ma
     }
 }
 
+/// The parent for combinator matching. Inside the shadow tree a style
+/// sheet is scoped to, the shadow root's place is taken by its host, which
+/// is the top of the tree (`:host .item`, `:host > slot`); nothing outside
+/// the host is reachable.
+fn match_parent(doc: &Document, node: NodeId, ctx: &MatchContext) -> Option<NodeId> {
+    if let Some(root) = ctx.scope {
+        if doc.is_shadow_root(root) {
+            if doc.host_of(root) == Some(node) {
+                return None;
+            }
+            let p = doc.parent(node)?;
+            if p == root {
+                return doc.host_of(root);
+            }
+            return Some(p);
+        }
+    }
+    doc.parent(node)
+}
+
 fn matches_compound(doc: &Document, node: NodeId, compound: &CompoundSelector, ctx: &MatchContext) -> bool {
+    // Seen from its shadow tree, the host is featureless: only a compound
+    // with `:host` can match it.
+    if let Some(root) = ctx.scope {
+        if doc.is_shadow_root(root) && doc.host_of(root) == Some(node) {
+            let has_host = compound
+                .simples
+                .iter()
+                .any(|s| matches!(s, SimpleSelector::PseudoClass(p) if matches!(**p, PseudoClass::Host(_))));
+            if !has_host {
+                return false;
+            }
+        }
+    }
     compound.simples.iter().all(|s| matches_simple(doc, node, s, ctx))
 }
 
@@ -892,6 +928,21 @@ fn matches_pseudo(doc: &Document, node: NodeId, pseudo: &PseudoClass, ctx: &Matc
         PseudoClass::Required => doc.attr(node, "required").is_some(),
         PseudoClass::Optional => is_form_control(doc.tag_name(node)) && doc.attr(node, "required").is_none(),
         PseudoClass::Focus => ctx.focus == Some(node),
+        PseudoClass::FocusWithin => {
+            let mut cur = ctx.focus;
+            let mut depth = 0;
+            while let Some(n) = cur {
+                if n == node {
+                    return true;
+                }
+                cur = doc.parent(n).or_else(|| doc.host_of(n));
+                depth += 1;
+                if depth > 512 {
+                    break;
+                }
+            }
+            false
+        }
         PseudoClass::Hover => ctx.hover == Some(node),
         PseudoClass::Active => ctx.active == Some(node),
         PseudoClass::Target => {
@@ -903,7 +954,10 @@ fn matches_pseudo(doc: &Document, node: NodeId, pseudo: &PseudoClass, ctx: &Matc
             if host != Some(node) {
                 false
             } else if let Some(list) = list {
-                list.iter().any(|sel| matcher(doc, node, sel, ctx))
+                // The argument tests the host as an ordinary element in its
+                // own tree (`:host([loaded])`, `:host(:not(.open))`).
+                let outer = MatchContext { scope: None, ..ctx.clone() };
+                list.iter().any(|sel| matcher(doc, node, sel, &outer))
             } else {
                 true
             }
