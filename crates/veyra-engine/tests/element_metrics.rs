@@ -243,3 +243,38 @@ fn get_animations_reports_no_running_animations() {
     );
     assert_eq!(out, "[true,0,0]");
 }
+
+#[test]
+fn auto_table_pins_fixed_columns_and_break_all_does_not_eat_the_table() {
+    // The testsite results table: `table { width:100% }`, a 70px result
+    // column, and a monospace details column with `word-break: break-all`.
+    // Chromium pins the 70px column and gives the remaining width to the
+    // auto-width text column; Veyra used to share surplus with the break-all
+    // column and squeeze the first column from 770.9px to 398.7px.
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            document.body.innerHTML =
+                '<table id="t" style="width:600px;border-collapse:collapse;table-layout:auto">' +
+                '<tr><td id="a">Test column</td>' +
+                '<td id="b" style="width:70px">Result</td>' +
+                '<td id="c" style="word-break:break-all;font-family:monospace">' +
+                'a-fairly-long-details-string-without-any-spaces-that-can-break-anywhere' +
+                '</td></tr></table>';
+            document.body.getBoundingClientRect();
+            const w = (id) => document.getElementById(id).getBoundingClientRect().width;
+            // Exact pixel widths depend on the fallback font, so assert the
+            // distribution policy: the fixed column stays 70px, the auto text
+            // column keeps the bulk of the table, and the columns add up.
+            return JSON.stringify([
+                Math.round(w('b')) === 70,
+                w('a') > 400,
+                Math.round(w('a') + w('b') + w('c')) === 600,
+            ]);
+        })();
+        "#,
+    );
+    assert_eq!(out, "[true,true,true]", "table column distribution");
+}

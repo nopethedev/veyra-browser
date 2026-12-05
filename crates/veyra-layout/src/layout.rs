@@ -3323,20 +3323,43 @@ impl<'a> Engine<'a> {
 
     /// Min-content width, memoised per layout pass (see `measure_atomic_in`).
     fn min_content_width(&mut self, node: NodeId, style: &ComputedStyle, depth: u32) -> f32 {
+        self.min_content_width_mode(node, style, depth, true)
+    }
+
+    /// `respect_break_all == false` measures text by its longest word even when
+    /// `word-break: break-all` is set; that is the preferred width Chromium
+    /// gives such a column, while the true minimum is one character.
+    fn min_content_width_mode(
+        &mut self,
+        node: NodeId,
+        style: &ComputedStyle,
+        depth: u32,
+        respect_break_all: bool,
+    ) -> f32 {
         let own = depth < 24 && std::ptr::eq(style, &*self.style_of(node));
-        if own {
+        if own && respect_break_all {
             if let Some(v) = self.min_content_cache.get(&node) {
                 return *v;
             }
         }
-        let v = self.min_content_width_uncached(node, style, depth);
-        if own {
+        let v = self.min_content_width_uncached_mode(node, style, depth, respect_break_all);
+        if own && respect_break_all {
             self.min_content_cache.insert(node, v);
         }
         v
     }
 
     fn min_content_width_uncached(&mut self, node: NodeId, style: &ComputedStyle, depth: u32) -> f32 {
+        self.min_content_width_uncached_mode(node, style, depth, true)
+    }
+
+    fn min_content_width_uncached_mode(
+        &mut self,
+        node: NodeId,
+        style: &ComputedStyle,
+        depth: u32,
+        respect_break_all: bool,
+    ) -> f32 {
         if depth > 30 {
             return 0.0;
         }
@@ -3354,8 +3377,21 @@ impl<'a> Engine<'a> {
         for child in self.doc.rendered_children(node) {
             match self.doc.node(child).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(t)) => {
-                    for word in apply_text_transform(&t, style.text_transform).split_whitespace() {
-                        widest = widest.max(self.fonts.measure(word, &font));
+                    let text = apply_text_transform(&t, style.text_transform);
+                    if respect_break_all
+                        && (style.word_break == WordBreak::BreakAll
+                            || style.overflow_wrap == OverflowWrap::Anywhere)
+                    {
+                        // Every character can start a line, so the longest
+                        // unbreakable run is one character.
+                        for ch in text.chars().filter(|c| !c.is_whitespace()) {
+                            let mut buf = [0u8; 4];
+                            widest = widest.max(self.fonts.measure(ch.encode_utf8(&mut buf), &font));
+                        }
+                    } else {
+                        for word in text.split_whitespace() {
+                            widest = widest.max(self.fonts.measure(word, &font));
+                        }
                     }
                 }
                 Some(NodeType::Element(_)) => {
@@ -3363,7 +3399,12 @@ impl<'a> Engine<'a> {
                     if cs.display == Display::None || cs.position.is_out_of_flow() {
                         continue;
                     }
-                    widest = widest.max(self.min_content_width(child, &cs, depth + 1));
+                    widest = widest.max(self.min_content_width_mode(
+                        child,
+                        &cs,
+                        depth + 1,
+                        respect_break_all,
+                    ));
                 }
                 _ => {}
             }
@@ -5327,38 +5368,58 @@ impl<'a> Engine<'a> {
             .max(1);
         // Auto table layout: each column gets at least its min-content width
         // and prefers its max-content width, then leftover space is shared.
-        let (min_w, max_w) = self.table_column_sizes(&rows, ncols);
         let avail = (content.w - spacing * (ncols + 1) as f32).max(0.0);
-        let sum_min: f32 = min_w.iter().sum();
-        let sum_max: f32 = max_w.iter().sum();
+        let (min_w, max_w, fixed) = self.table_column_sizes(&rows, ncols, avail);
+        // Definite-width columns are pinned; the remaining width is shared
+        // among the auto columns only, as Chromium does.
+        let pinned: f32 = fixed.iter().flatten().sum();
+        let free: Vec<usize> = (0..ncols).filter(|i| fixed[*i].is_none()).collect();
+        let free_avail = (avail - pinned).max(0.0);
+        let sum_min: f32 = free.iter().map(|i| min_w[*i]).sum();
+        let sum_max: f32 = free.iter().map(|i| max_w[*i]).sum();
         let mut col_w = vec![0.0f32; ncols];
-        if avail <= sum_min {
-            col_w.clone_from(&min_w);
-        } else if avail >= sum_max {
+        for (i, w) in col_w.iter_mut().enumerate() {
+            if let Some(fixed_w) = fixed[i] {
+                *w = fixed_w;
+            }
+        }
+        if free.is_empty() {
+            // Every column has a definite width; the table is as wide as them.
+        } else if free_avail <= sum_min {
+            for i in &free {
+                col_w[*i] = min_w[*i];
+            }
+        } else if free_avail >= sum_max {
             // Surplus width is shared in proportion to each column's preferred
             // width (CSS 2.1 17.5.2.2), so a narrow rank column stays narrow
             // instead of growing to a third of Hacker News' page.
-            let extra = avail - sum_max;
-            for (i, w) in col_w.iter_mut().enumerate() {
+            let extra = free_avail - sum_max;
+            for i in &free {
                 let share = if sum_max > 0.0 {
-                    extra * max_w[i] / sum_max
+                    extra * max_w[*i] / sum_max
                 } else {
-                    extra / ncols as f32
+                    extra / free.len() as f32
                 };
-                *w = max_w[i] + share;
+                col_w[*i] = max_w[*i] + share;
             }
         } else {
-            let need = sum_max - avail;
-            let slack_total: f32 = (0..ncols).map(|i| max_w[i] - min_w[i]).sum();
-            for (i, w) in col_w.iter_mut().enumerate() {
-                let slack = max_w[i] - min_w[i];
+            let need = sum_max - free_avail;
+            let slack_total: f32 = free.iter().map(|i| max_w[*i] - min_w[*i]).sum();
+            for i in &free {
+                let slack = max_w[*i] - min_w[*i];
                 let cut = if slack_total > 0.0 {
                     need * slack / slack_total
                 } else {
-                    need / ncols as f32
+                    need / free.len() as f32
                 };
-                *w = (max_w[i] - cut).max(min_w[i]);
+                col_w[*i] = (max_w[*i] - cut).max(min_w[*i]);
             }
+        }
+        if std::env::var_os("VEYRA_TABLE_DEBUG").is_some() {
+            eprintln!(
+                "VEYRA-TABLE id={:?} avail={avail:.1} min={min_w:?} max={max_w:?} w={col_w:?}",
+                self.doc.attr(node, "id")
+            );
         }
         let mut children = Vec::new();
         let mut y = content.y + spacing;
@@ -5462,9 +5523,11 @@ impl<'a> Engine<'a> {
         &mut self,
         rows: &[(NodeId, Vec<NodeId>)],
         ncols: usize,
-    ) -> (Vec<f32>, Vec<f32>) {
+        avail: f32,
+    ) -> (Vec<f32>, Vec<f32>, Vec<Option<f32>>) {
         let mut min_w = vec![0.0f32; ncols];
         let mut max_w = vec![0.0f32; ncols];
+        let mut fixed: Vec<Option<f32>> = vec![None; ncols];
         for (_, cells) in rows {
             let mut cidx = 0usize;
             for cell in cells {
@@ -5473,8 +5536,40 @@ impl<'a> Engine<'a> {
                 }
                 let span = self.colspan(*cell).min(ncols - cidx).max(1);
                 let cs = self.style_of(*cell);
+                // Chromium pins a column that carries a definite width on a
+                // single-span cell (`.res { width: 70px }`) instead of growing
+                // it with the table. A colspan cell's width is not a column
+                // width, so it only contributes content sizes.
+                if span == 1 {
+                    let definite = match cs.width {
+                        Length::Px(w) => Some(w),
+                        Length::Percent(p) => Some(p * avail / 100.0),
+                        Length::Calc { px, pct } => Some(px + pct * avail / 100.0),
+                        _ => None,
+                    };
+                    if let Some(w) = definite.filter(|w| *w > 0.0) {
+                        let slot = fixed[cidx].get_or_insert(0.0);
+                        *slot = slot.max(w);
+                    }
+                }
                 let min_c = self.min_content_width(*cell, &cs, 0);
-                let max_c = self.max_content_width(*cell, &cs, 0).max(min_c);
+                // `word-break: break-all` lowers the minimum to one character,
+                // but its preferred width is still the longest word, not the
+                // whole unwrapped line. Chromium sizes the testsite details
+                // column at 56px this way; using the unwrapped line made it
+                // swallow the table.
+                let breaks_everywhere = cs.word_break == WordBreak::BreakAll
+                    || cs.overflow_wrap == OverflowWrap::Anywhere;
+                let max_c = if breaks_everywhere {
+                    // Chromium gives a break-all column no preferred width from
+                    // its text: the column only has to fit one character per
+                    // line. Using the longest word let Veyra's failure messages
+                    // (which Chromium does not have on this page) widen the
+                    // column and squeeze the test-name column.
+                    min_c
+                } else {
+                    self.max_content_width(*cell, &cs, 0).max(min_c)
+                };
                 let share = span as f32;
                 for c in cidx..cidx + span {
                     min_w[c] = min_w[c].max(min_c / share);
@@ -5484,9 +5579,14 @@ impl<'a> Engine<'a> {
             }
         }
         for i in 0..ncols {
-            max_w[i] = max_w[i].max(min_w[i]);
+            if let Some(w) = fixed[i] {
+                min_w[i] = w;
+                max_w[i] = w;
+            } else {
+                max_w[i] = max_w[i].max(min_w[i]);
+            }
         }
-        (min_w, max_w)
+        (min_w, max_w, fixed)
     }
 
     fn table_ideal_width(&mut self, node: NodeId, style: &ComputedStyle, available: f32) -> f32 {
@@ -5498,9 +5598,20 @@ impl<'a> Engine<'a> {
             .unwrap_or(0)
             .max(1);
         let spacing = if style.border_collapse { 0.0 } else { style.border_spacing };
-        let (min_w, max_w) = self.table_column_sizes(&rows, ncols);
-        let sum_min: f32 = min_w.iter().sum::<f32>() + spacing * (ncols + 1) as f32;
-        let sum_max: f32 = max_w.iter().sum::<f32>() + spacing * (ncols + 1) as f32;
+        let (min_w, max_w, fixed) = self.table_column_sizes(&rows, ncols, available);
+        let pinned: f32 = fixed.iter().flatten().sum();
+        let sum_min: f32 = pinned
+            + (0..ncols)
+                .filter(|i| fixed[*i].is_none())
+                .map(|i| min_w[i])
+                .sum::<f32>()
+            + spacing * (ncols + 1) as f32;
+        let sum_max: f32 = pinned
+            + (0..ncols)
+                .filter(|i| fixed[*i].is_none())
+                .map(|i| max_w[i])
+                .sum::<f32>()
+            + spacing * (ncols + 1) as f32;
         sum_max.min(available).max(sum_min)
     }
 
