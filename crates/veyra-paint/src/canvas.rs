@@ -4,6 +4,42 @@
 use veyra_common::{Color, Rect};
 use veyra_css::values::GradientStop;
 
+/// Writes opaque RGBA pixels for a whole span. On x86-64 SSE2 stores 16 bytes
+/// at a time; the scalar fallback is shaped so the compiler can vectorise it.
+#[inline]
+fn fill_span(pixels: &mut [u8], color: Color) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::is_x86_feature_detected!("sse2") {
+            // SAFETY: SSE2 is present (checked above), and the loop bounds keep
+            // the 16-byte stores inside `pixels`.
+            unsafe { fill_span_sse2(pixels, color) };
+            return;
+        }
+    }
+    let px = [color.r, color.g, color.b, 255];
+    for chunk in pixels.chunks_exact_mut(4) {
+        chunk.copy_from_slice(&px);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn fill_span_sse2(pixels: &mut [u8], color: Color) {
+    use std::arch::x86_64::*;
+    let pattern = u32::from_le_bytes([color.r, color.g, color.b, 255]) as i32;
+    let value = _mm_set1_epi32(pattern);
+    let mut offset = 0;
+    while offset + 16 <= pixels.len() {
+        _mm_storeu_si128(pixels.as_mut_ptr().add(offset) as *mut __m128i, value);
+        offset += 16;
+    }
+    let px = [color.r, color.g, color.b, 255];
+    for chunk in pixels[offset..].chunks_exact_mut(4) {
+        chunk.copy_from_slice(&px);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Canvas {
     pub width: usize,
@@ -33,6 +69,10 @@ impl Canvas {
     }
 
     pub fn fill(&mut self, color: Color) {
+        if color.a == 255 {
+            fill_span(&mut self.pixels, color);
+            return;
+        }
         for px in self.pixels.chunks_exact_mut(4) {
             px[0] = color.r;
             px[1] = color.g;
@@ -122,6 +162,32 @@ impl Canvas {
             let py = Rect::new(r.x, y as f32, r.w, 1.0);
             let cov_y = overlap(py.y, py.bottom(), y as f32, y as f32 + 1.0);
             if cov_y <= 0.0 {
+                continue;
+            }
+            // Backgrounds and borders are opaque axis-aligned boxes. Their
+            // fully covered middle span can be one hardware-accelerated store
+            // per 16 bytes instead of two float coverage checks and an alpha
+            // blend per pixel; only the fractional edges need the slow path.
+            if color.a == 255 && cov_y >= 1.0 {
+                let solid_start = (py.x.ceil() as i32).max(x0);
+                let solid_end = (py.right().floor() as i32).min(x1);
+                for x in x0..solid_start {
+                    let cov_x = overlap(py.x, py.right(), x as f32, x as f32 + 1.0);
+                    if cov_x > 0.0 {
+                        self.blend(x, y, color, cov_x);
+                    }
+                }
+                if solid_start < solid_end {
+                    let start = (y as usize * self.width + solid_start as usize) * 4;
+                    let end = (y as usize * self.width + solid_end as usize) * 4;
+                    fill_span(&mut self.pixels[start..end], color);
+                }
+                for x in solid_end..x1 {
+                    let cov_x = overlap(py.x, py.right(), x as f32, x as f32 + 1.0);
+                    if cov_x > 0.0 {
+                        self.blend(x, y, color, cov_x);
+                    }
+                }
                 continue;
             }
             for x in x0..x1 {
@@ -644,6 +710,28 @@ mod tests {
         d.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::rgba(0, 0, 0, 128), d.bounds());
         let mid = d.get(5, 5);
         assert!(mid.r > 120 && mid.r < 135);
+    }
+
+    #[test]
+    fn opaque_fractional_rect_keeps_edge_coverage() {
+        // The opaque fast path writes the solid middle span in bulk; fractional
+        // edges still go through `blend` and must match a pixel-by-pixel pass.
+        let mut fast = Canvas::new(8, 6);
+        fast.fill(Color::WHITE);
+        let mut reference = fast.clone();
+        let r = Rect::new(1.5, 1.25, 5.0, 3.5);
+        let color = Color::rgb(20, 40, 200);
+        fast.fill_rect(r, color, fast.bounds());
+        let (x0, y0, x1, y1) = fast.coverage_rect(r);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                // `fill_rect` walks whole rows between its floored/ceiled
+                // bounds, so only horizontal fractional coverage is applied.
+                let cov_x = overlap(r.x, r.right(), x as f32, x as f32 + 1.0);
+                reference.blend(x, y, color, cov_x);
+            }
+        }
+        assert_eq!(fast.pixels, reference.pixels);
     }
 
     #[test]
