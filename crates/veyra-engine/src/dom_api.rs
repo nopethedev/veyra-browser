@@ -29,6 +29,10 @@ fn set_character_data(
     if !character_data {
         return Ok(());
     }
+    s.next_old_value = match s.doc.node(node).map(|n| &n.node_type) {
+        Some(NodeType::Text(t)) | Some(NodeType::Comment(t)) => Some(t.clone()),
+        _ => None,
+    };
     s.doc.set_text_content(node, text);
     s.note_mutation(Mutation {
         kind: "characterData",
@@ -428,10 +432,22 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         |_, st, n| Ok(Value::string(st.borrow().doc.text_content(n))),
         |it, st, n, v| {
             let text = if matches!(v, Value::Null) { String::new() } else { it.to_string(&v)? };
+            // On a Text or Comment node this changes its data.
+            let character_data = matches!(
+                st.borrow().doc.node(n).map(|x| &x.node_type),
+                Some(NodeType::Text(_)) | Some(NodeType::Comment(_))
+            );
+            if character_data {
+                return set_character_data(st, n, &text);
+            }
             {
                 let mut s = st.borrow_mut();
+                let removed = s.doc.children(n).to_vec();
                 s.doc.set_text_content(n, &text);
-                s.note_mutation(Mutation { kind: "childList", target: n, added: vec![], removed: vec![], attribute: None });
+                let added = s.doc.children(n).to_vec();
+                if !removed.is_empty() || !added.is_empty() {
+                    s.note_mutation(Mutation { kind: "childList", target: n, added, removed, attribute: None });
+                }
             }
             script_children_changed(it, st, n);
             Ok(())

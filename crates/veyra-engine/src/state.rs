@@ -36,6 +36,16 @@ pub struct Observer {
     pub child_list: bool,
     pub attributes: bool,
     pub character_data: bool,
+    pub attribute_filter: Option<Vec<String>>,
+    pub attribute_old_value: bool,
+    pub character_data_old_value: bool,
+}
+
+/// A mutation record waiting for its observer's callback.
+#[derive(Clone)]
+pub struct QueuedRecord {
+    pub mutation: Mutation,
+    pub old_value: Option<String>,
 }
 
 #[derive(Clone)]
@@ -60,7 +70,6 @@ pub struct DomState {
     pub wrappers: HashMap<NodeId, Value>,
     pub listeners: Vec<Listener>,
     pub observers: Vec<Observer>,
-    pub mutations: Vec<Mutation>,
     pub next_observer: u64,
     pub dirty: bool,
     /// Bumped by every DOM/CSSOM mutation, and the sequence number of the DOM
@@ -172,6 +181,16 @@ pub struct DomState {
     /// Bumped whenever an image fetch settles, to know when to look for
     /// image events to fire.
     pub images_settled: u64,
+    /// Records queued per MutationObserver (by observer id), filtered by
+    /// the options each one observes with.
+    pub observer_queues: HashMap<u64, Vec<QueuedRecord>>,
+    /// The value an attribute or character data had before the change being
+    /// reported (set by the writer right before `note_mutation`).
+    pub next_old_value: Option<String>,
+    /// Records are waiting for the next microtask checkpoint.
+    pub mutation_delivery_pending: bool,
+    /// The delivery microtask is already queued.
+    pub mutation_microtask_queued: bool,
     /// Elements `createElementNS` made in the SVG namespace: a detached
     /// `<path>` has no `<svg>` ancestor to tell its namespace by.
     pub svg_nodes: HashSet<NodeId>,
@@ -200,7 +219,6 @@ impl DomState {
             constructing_element: None,
             listeners: Vec::new(),
             observers: Vec::new(),
-            mutations: Vec::new(),
             next_observer: 1,
             dirty: true,
             mutation_seq: 1,
@@ -251,6 +269,10 @@ impl DomState {
             image_events: HashMap::new(),
             script_images: HashSet::new(),
             images_settled: 0,
+            observer_queues: HashMap::new(),
+            next_old_value: None,
+            mutation_delivery_pending: false,
+            mutation_microtask_queued: false,
             svg_nodes: HashSet::new(),
             garbage_hint: 0,
         }
@@ -613,8 +635,67 @@ impl DomState {
             self.full_restyle = true;
         }
         self.garbage_hint = self.garbage_hint.saturating_add(1 + m.removed.len());
-        if self.mutations.len() < 2000 && !self.observers.is_empty() {
-            self.mutations.push(m);
+        let old_value = self.next_old_value.take();
+        if !self.observers.is_empty() {
+            self.queue_mutation_record(m, old_value);
+        }
+    }
+
+    /// Queues `m` for every observer interested in it: the target or (with
+    /// `subtree`) an ancestor is observed, with the record's type enabled,
+    /// and an attribute name in `attributeFilter` when there is one.
+    fn queue_mutation_record(&mut self, m: Mutation, old_value: Option<String>) {
+        let mut ancestors = Vec::new();
+        let mut cur = self.doc.parent(m.target);
+        while let Some(p) = cur {
+            ancestors.push(p);
+            if ancestors.len() > 4096 {
+                break;
+            }
+            cur = self.doc.parent(p).or_else(|| self.doc.host_of(p));
+        }
+        let mut seen: Vec<u64> = Vec::new();
+        let mut queued = false;
+        for obs in &self.observers {
+            if seen.contains(&obs.id) {
+                continue;
+            }
+            let on_target = obs.target == m.target || (obs.subtree && ancestors.contains(&obs.target));
+            if !on_target {
+                continue;
+            }
+            let wanted = match m.kind {
+                "childList" => obs.child_list,
+                "attributes" => {
+                    obs.attributes
+                        && match (&obs.attribute_filter, &m.attribute) {
+                            (Some(filter), Some(name)) => filter.iter().any(|f| f == name),
+                            _ => true,
+                        }
+                }
+                "characterData" => obs.character_data,
+                _ => false,
+            };
+            if !wanted {
+                continue;
+            }
+            let keep_old = match m.kind {
+                "attributes" => obs.attribute_old_value,
+                "characterData" => obs.character_data_old_value,
+                _ => false,
+            };
+            seen.push(obs.id);
+            let queue = self.observer_queues.entry(obs.id).or_default();
+            if queue.len() < 10_000 {
+                queue.push(QueuedRecord {
+                    mutation: m.clone(),
+                    old_value: if keep_old { old_value.clone() } else { None },
+                });
+                queued = true;
+            }
+        }
+        if queued {
+            self.mutation_delivery_pending = true;
         }
     }
 

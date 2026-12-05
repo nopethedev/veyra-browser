@@ -519,7 +519,7 @@ impl Drop for Page {
             s.custom_element_waiters.clear();
             s.pending_slotted.clear();
             s.host_overrides.clear();
-            s.mutations.clear();
+            s.observer_queues.clear();
             s.pending_scripts.clear();
             s.executed_scripts.clear();
             s.adopted_sheets.clear();
@@ -645,6 +645,10 @@ impl Page {
         let mut js = Interp::new(Box::new(host));
         js.set_now(0.0);
         bindings::install(&mut js, state.clone());
+        {
+            let st = state.clone();
+            js.checkpoint_hook = Some(Rc::new(move |it: &mut Interp| crate::event_api::deliver_mutation_records(it, &st)));
+        }
         // Standard APIs written in JS over the native bindings (see the file).
         let prelude_error = js.eval_script(PRELUDE_JS).err().map(|e| format!("prelude: {e}"));
 
@@ -2005,47 +2009,13 @@ impl Page {
     }
 
     fn flush_observers(&mut self) -> bool {
-        let (observers, mutations) = {
-            let mut s = self.state.borrow_mut();
-            if s.mutations.is_empty() || s.observers.is_empty() {
-                return false;
-            }
-            (s.observers.clone(), std::mem::take(&mut s.mutations))
-        };
-        let mut any = false;
-        for obs in observers {
-            let relevant: Vec<Mutation> = mutations
-                .iter()
-                .filter(|m| {
-                    if m.target == obs.target {
-                        return true;
-                    }
-                    if obs.subtree {
-                        let s = self.state.borrow();
-                        let mut cur = Some(m.target);
-                        while let Some(c) = cur {
-                            if c == obs.target {
-                                return true;
-                            }
-                            cur = s.doc.parent(c);
-                        }
-                    }
-                    false
-                })
-                .cloned()
-                .collect();
-            if relevant.is_empty() {
-                continue;
-            }
-            let arr = crate::event_api::records_to_array(&mut self.js, &self.state, &relevant);
-            let this = obs.owner.clone().unwrap_or(veyra_js::Value::Undefined);
-            let result = self.js.call_value(&obs.callback, this.clone(), vec![arr, this]);
-            if let Err(e) = result {
+        match crate::event_api::deliver_mutation_records(&mut self.js, &self.state) {
+            Ok(ran) => ran,
+            Err(e) => {
                 self.errors.push(format!("MutationObserver: {e} [{}]", e.stack.join("; ")));
+                false
             }
-            any = true;
         }
-        any
     }
 
     /// Every `<link rel=stylesheet>` in document order, with its media query.

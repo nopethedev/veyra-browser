@@ -116,6 +116,10 @@ pub struct Interp {
     pub intrinsics: Intrinsics,
     pub host: Box<dyn Host>,
     pub microtasks: VecDeque<Job>,
+    /// Called when the microtask queue drains; returns true when it ran
+    /// script (the embedder's mutation observer delivery), in which case the
+    /// queue is drained again.
+    pub checkpoint_hook: Option<Rc<dyn Fn(&mut Interp) -> Result<bool, JsError>>>,
     pub timers: Vec<Timer>,
     pub next_timer: f64,
     pub depth: usize,
@@ -253,6 +257,7 @@ impl Interp {
             intrinsics,
             host,
             microtasks: VecDeque::new(),
+            checkpoint_hook: None,
             timers: Vec::new(),
             next_timer: 1.0,
             depth: 0,
@@ -646,9 +651,22 @@ impl Interp {
     pub fn run_microtasks(&mut self) -> Result<(), JsError> {
         self.begin_turn();
         let mut count = 0;
-        while let Some(job) = self.microtasks.pop_front() {
-            job(self)?;
-            self.check_turn()?;
+        loop {
+            while let Some(job) = self.microtasks.pop_front() {
+                job(self)?;
+                self.check_turn()?;
+                count += 1;
+                if count > 100_000 {
+                    return Err(JsError::range_error("microtask loop exceeded limit"));
+                }
+            }
+            // Mutation observers are notified at the microtask checkpoint,
+            // before the next task (Polymer and ShadyDOM schedule their
+            // work through exactly this).
+            let Some(hook) = self.checkpoint_hook.clone() else { break };
+            if !hook(self)? {
+                break;
+            }
             count += 1;
             if count > 100_000 {
                 return Err(JsError::range_error("microtask loop exceeded limit"));

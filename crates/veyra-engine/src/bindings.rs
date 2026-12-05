@@ -1308,14 +1308,41 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         define(&o, "observe", it.native("observe", 1, move |it, _, args| {
             let target = node_of(it, &arg(&args, 0))?;
             let opts = arg(&args, 1);
-            let flag = |it: &mut Interp, name: &str| -> bool {
-                it.get_member(opts.clone(), name).map(|v| v.truthy()).unwrap_or(false)
+            let get = |it: &mut Interp, name: &str| -> Value {
+                if opts.is_object() {
+                    it.get_member(opts.clone(), name).unwrap_or(Value::Undefined)
+                } else {
+                    Value::Undefined
+                }
             };
-            let subtree = flag(it, "subtree");
-            let child_list = flag(it, "childList");
-            let attributes = flag(it, "attributes");
-            let character_data = flag(it, "characterData");
-            st2.borrow_mut().observers.push(Observer {
+            let subtree = get(it, "subtree").truthy();
+            let child_list = get(it, "childList").truthy();
+            let filter_value = get(it, "attributeFilter");
+            let attribute_filter = match array_values(&filter_value) {
+                Some(list) => Some(list.iter().map(|v| it.to_string(v).map(|s| s.to_string())).collect::<Result<Vec<_>, _>>()?),
+                None => None,
+            };
+            let attribute_old_value = get(it, "attributeOldValue").truthy();
+            let character_data_old_value = get(it, "characterDataOldValue").truthy();
+            // `attributes`/`characterData` default to true when an option
+            // that only makes sense with them is given.
+            let attributes = match get(it, "attributes") {
+                Value::Undefined => attribute_filter.is_some() || attribute_old_value,
+                v => v.truthy(),
+            };
+            let character_data = match get(it, "characterData") {
+                Value::Undefined => character_data_old_value,
+                v => v.truthy(),
+            };
+            if !child_list && !attributes && !character_data {
+                return Err(JsError::type_error(
+                    "Failed to execute 'observe' on 'MutationObserver': The options object must set at least one of 'attributes', 'characterData', or 'childList' to true.",
+                ));
+            }
+            let mut s = st2.borrow_mut();
+            // Observing the same node again replaces the options.
+            s.observers.retain(|x| !(x.id == id && x.target == target));
+            s.observers.push(Observer {
                 id,
                 target,
                 callback: cb.clone(),
@@ -1324,18 +1351,22 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
                 child_list,
                 attributes,
                 character_data,
+                attribute_filter,
+                attribute_old_value,
+                character_data_old_value,
             });
             Ok(Value::Undefined)
         }));
         let st3 = st.clone();
         define(&o, "disconnect", it.native("disconnect", 0, move |_, _, _| {
-            st3.borrow_mut().observers.retain(|x| x.id != id);
+            let mut s = st3.borrow_mut();
+            s.observers.retain(|x| x.id != id);
+            s.observer_queues.remove(&id);
             Ok(Value::Undefined)
         }));
         let st4 = st.clone();
         define(&o, "takeRecords", it.native("takeRecords", 0, move |it, _, _| {
-            let mut s = st4.borrow_mut();
-            let records = std::mem::take(&mut s.mutations);
+            let records = st4.borrow_mut().observer_queues.remove(&id).unwrap_or_default();
             Ok(event_api::records_to_array(it, &st4, &records))
         }));
         Ok(obj)
@@ -2605,6 +2636,28 @@ pub(crate) fn strict(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// Queues the MutationObserver microtask when a DOM call produced records
+/// and none is queued yet, so observers run in microtask order: before a
+/// promise reaction queued after the change, as in browsers.
+pub(crate) fn queue_mutation_delivery(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
+    let queue = {
+        let mut s = state.borrow_mut();
+        if s.mutation_delivery_pending && !s.mutation_microtask_queued {
+            s.mutation_microtask_queued = true;
+            true
+        } else {
+            false
+        }
+    };
+    if queue {
+        let st = state.clone();
+        it.microtasks.push_back(Box::new(move |it: &mut Interp| {
+            st.borrow_mut().mutation_microtask_queued = false;
+            event_api::deliver_mutation_records(it, &st).map(|_| ())
+        }));
+    }
+}
+
 pub(crate) fn getter<F>(it: &mut Interp, obj: &ObjRef, name: &str, state: &Rc<RefCell<DomState>>, node: NodeId, f: F)
 where
     F: Fn(&mut Interp, &Rc<RefCell<DomState>>, NodeId) -> Result<Value, JsError> + 'static,
@@ -2629,7 +2682,11 @@ pub(crate) fn getset<F, S>(
     let st = state.clone();
     let g = it.native(name, 0, move |it, _, _| get(it, &st, node));
     let st = state.clone();
-    let s = it.native(name, 1, move |it, _, args| set(it, &st, node, arg(&args, 0)).map(|_| Value::Undefined));
+    let s = it.native(name, 1, move |it, _, args| {
+        let r = set(it, &st, node, arg(&args, 0)).map(|_| Value::Undefined);
+        queue_mutation_delivery(it, &st);
+        r
+    });
     define_accessor(obj, name, Some(g), Some(s), false);
 }
 
@@ -2645,7 +2702,11 @@ pub(crate) fn method<F>(
     F: Fn(&mut Interp, &Rc<RefCell<DomState>>, NodeId, Vec<Value>) -> Result<Value, JsError> + 'static,
 {
     let st = state.clone();
-    let fun = it.native(name, len, move |it, _, args| f(it, &st, node, args));
+    let fun = it.native(name, len, move |it, _, args| {
+        let r = f(it, &st, node, args);
+        queue_mutation_delivery(it, &st);
+        r
+    });
     define_with(obj, &format!("__shady_native_{name}"), fun.clone(), true, false, true);
     define(obj, name, fun);
 }
@@ -2776,6 +2837,7 @@ pub(crate) fn set_attribute(state: &Rc<RefCell<DomState>>, node: NodeId, name: &
         s.script_images.insert(node);
     }
     let old = s.doc.attr(node, name).map(|v| v.to_string());
+    s.next_old_value = old.clone();
     s.doc.set_attr(node, name, value);
     if s
         .observed_attributes

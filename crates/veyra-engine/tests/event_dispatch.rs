@@ -92,3 +92,32 @@ fn uncaught_errors_reach_window_onerror() {
     assert!(seen.contains("listener:Uncaught TypeError"), "{seen}");
     assert!(seen.ends_with("next-script-ran"), "{seen}");
 }
+
+#[test]
+fn mutation_observers_filter_and_run_as_microtasks() {
+    // Chromium's result on the same page.
+    let mut page = page_with(MUTATION_PAGE);
+    assert_eq!(
+        eval(&mut page, "result"),
+        "taken:1,TypeError,twiddle:characterData,attrs:attributes/class/a,all:characterData/x+childList+childList,promise"
+    );
+}
+
+const MUTATION_PAGE: &str = r##"<!doctype html><body><div id=d class=a>x</div><script>
+var log=[];
+var d=document.getElementById('d');
+var t=document.createTextNode('');
+new MutationObserver(function(recs){ log.push('twiddle:'+recs[0].type) }).observe(t, {characterData:true});
+t.textContent='1';
+Promise.resolve().then(function(){ log.push('promise') });
+var attrOnly=new MutationObserver(function(recs){ log.push('attrs:'+recs.map(function(r){return r.type+'/'+r.attributeName+'/'+r.oldValue}).join('+')) });
+attrOnly.observe(d, {attributeFilter:['class'], attributeOldValue:true});
+var all=new MutationObserver(function(recs){ log.push('all:'+recs.map(function(r){return r.type+(r.type==='characterData'?'/'+r.oldValue:'')}).join('+')) });
+all.observe(d, {childList:true, subtree:true, characterData:true, characterDataOldValue:true});
+d.firstChild.data='y'; d.setAttribute('title','t'); d.className='b'; d.appendChild(document.createElement('i'));
+var tk=new MutationObserver(function(){ log.push('should-not-run') }); tk.observe(d,{attributes:true}); d.setAttribute('k','v'); log.push('taken:'+tk.takeRecords().length);
+try { new MutationObserver(function(){}).observe(d, {}) } catch(e) { log.push(e.name) }
+d.textContent='z';
+setTimeout(function(){ window.result=log.join(',') }, 50);
+</script>
+"##;

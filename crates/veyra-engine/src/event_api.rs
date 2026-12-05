@@ -9,7 +9,7 @@ use veyra_js::{Interp, JsError, Value};
 use veyra_js::value::{define, define_accessor, own_prop};
 
 use crate::bindings::{arg, strict, wrap, wrappers};
-use crate::state::{DomState, Listener, Mutation, WINDOW};
+use crate::state::{DomState, Listener, Mutation, QueuedRecord, WINDOW};
 
 /// Returns the event path from `target` to the document, crossing shadow
 /// boundaries through their hosts when the event is composed.
@@ -749,15 +749,60 @@ fn closest_tag(state: &DomState, node: NodeId, tag: &str) -> Option<NodeId> {
     None
 }
 
+/// Calls each MutationObserver with the records queued for it since the
+/// last checkpoint, in the order the observers were created. Returns true
+/// when a callback ran. A throwing callback is reported to `window.onerror`
+/// and the others still run.
+pub fn deliver_mutation_records(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> Result<bool, JsError> {
+    let batches = {
+        let mut s = state.borrow_mut();
+        if !s.mutation_delivery_pending {
+            return Ok(false);
+        }
+        s.mutation_delivery_pending = false;
+        let mut order: Vec<(u64, Value, Option<Value>)> = Vec::new();
+        for obs in &s.observers {
+            if !order.iter().any(|(id, _, _)| *id == obs.id) {
+                order.push((obs.id, obs.callback.clone(), obs.owner.clone()));
+            }
+        }
+        let mut batches = Vec::new();
+        for (id, callback, owner) in order {
+            if let Some(records) = s.observer_queues.remove(&id) {
+                if !records.is_empty() {
+                    batches.push((callback, owner, records));
+                }
+            }
+        }
+        s.observer_queues.clear();
+        batches
+    };
+    let ran = !batches.is_empty();
+    for (callback, owner, records) in batches {
+        let list = records_to_array(it, state, &records);
+        let this = owner.unwrap_or(Value::Undefined);
+        if let Err(e) = it.call_value(&callback, this.clone(), vec![list, this]) {
+            let filename = state.borrow().doc.url.to_string();
+            report_exception(it, state, &e, &filename);
+        }
+    }
+    Ok(ran)
+}
+
 pub fn records_to_array(
     it: &mut Interp,
     state: &Rc<RefCell<DomState>>,
-    records: &[Mutation],
+    records: &[QueuedRecord],
 ) -> Value {
     let mut out = Vec::new();
-    for m in records {
+    for record in records {
+        let m: &Mutation = &record.mutation;
         let obj = it.object();
         if let Some(o) = obj.as_object() {
+            define(o, "oldValue", record.old_value.clone().map(Value::string).unwrap_or(Value::Null));
+            define(o, "attributeNamespace", Value::Null);
+            define(o, "previousSibling", Value::Null);
+            define(o, "nextSibling", Value::Null);
             define(o, "type", Value::string(m.kind));
             define(o, "target", wrap(it, state, m.target));
             let added: Vec<Value> = m.added.iter().map(|n| wrap(it, state, *n)).collect();
