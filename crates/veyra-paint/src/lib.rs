@@ -3,6 +3,7 @@
 
 mod arabic_tables;
 pub mod canvas;
+pub mod display_list;
 pub mod fonts;
 pub mod images;
 pub mod painter;
@@ -10,6 +11,7 @@ pub mod shape;
 pub mod svg;
 
 pub use canvas::Canvas;
+pub use display_list::{DisplayList, DrawOp, LayerSource};
 pub use fonts::{FontSystem, Glyph};
 pub use images::{Image, ImageCache};
-pub use painter::{page_background, paint_page, paint_region, FixedMode, PaintConfig};
+pub use painter::{page_background, paint_page, paint_region, record_page, FixedMode, PaintConfig};

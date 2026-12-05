@@ -1,8 +1,14 @@
 //! A software RGBA rasteriser with anti-aliased rectangles, rounded corners,
 //! gradients, images, text glyph blitting and damage diffing.
 
+use std::sync::Arc;
+
 use veyra_common::{Color, Rect};
 use veyra_css::values::GradientStop;
+
+use crate::display_list::{DisplayList, DrawOp, LayerSource};
+use crate::fonts::Glyph;
+use crate::images::Image;
 
 /// Writes opaque RGBA pixels for a whole span. On x86-64 SSE2 stores 16 bytes
 /// at a time; the scalar fallback is shaped so the compiler can vectorise it.
@@ -45,6 +51,9 @@ pub struct Canvas {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<u8>,
+    /// Set on a recording canvas: drawing appends operations here and
+    /// `pixels` stays empty (see `display_list`).
+    pub rec: Option<Vec<DrawOp>>,
 }
 
 impl Canvas {
@@ -55,7 +64,78 @@ impl Canvas {
             width,
             height,
             pixels: vec![255; width * height * 4],
+            rec: None,
         }
+    }
+
+    /// A canvas that records drawing operations instead of rasterising them.
+    /// `opaque` starts it white like `new`; otherwise it starts transparent.
+    pub fn recording(width: usize, height: usize, opaque: bool) -> Canvas {
+        let mut ops = Vec::new();
+        if opaque {
+            ops.push(DrawOp::Fill(Color::WHITE));
+        }
+        Canvas { width: width.max(1), height: height.max(1), pixels: Vec::new(), rec: Some(ops) }
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.rec.is_some()
+    }
+
+    /// A transparent canvas for an offscreen layer: recording when this one
+    /// records, so a layer's contents reach the GPU as operations too.
+    pub fn new_layer(&self, width: usize, height: usize) -> Canvas {
+        if self.is_recording() {
+            Canvas::recording(width, height, false)
+        } else {
+            Canvas::transparent(width, height)
+        }
+    }
+
+    /// The operations a recording canvas collected.
+    pub fn into_display_list(self) -> DisplayList {
+        DisplayList { width: self.width, height: self.height, ops: self.rec.unwrap_or_default() }
+    }
+
+    /// This canvas's contents as a layer source: its operations when it
+    /// records, otherwise a copy of its pixels.
+    fn layer_source(&self) -> LayerSource {
+        match &self.rec {
+            Some(ops) => LayerSource::List(Arc::new(DisplayList { width: self.width, height: self.height, ops: ops.clone() })),
+            None => LayerSource::Pixels(Arc::new(Image::from_rgba(self.width, self.height, self.pixels.clone()))),
+        }
+    }
+
+    /// Draws a shared image; a recording canvas keeps a handle instead of
+    /// copying the pixels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_image_shared(&mut self, img: &Arc<Image>, dst: Rect, clip: Rect, radius: f32, opacity: f32, smooth: bool) {
+        if let Some(ops) = self.rec.as_mut() {
+            if dst.intersection(&clip).is_empty() || img.width == 0 || img.height == 0 || opacity <= 0.0 {
+                return;
+            }
+            let radius = radius.min(dst.w / 2.0).min(dst.h / 2.0);
+            ops.push(DrawOp::Image { image: img.clone(), dst, clip, radius, opacity, smooth });
+            return;
+        }
+        self.draw_image(img, dst, clip, radius, opacity, smooth);
+    }
+
+    /// Draws a shared glyph at integer pixel position `(x, y)`.
+    pub fn draw_glyph(&mut self, g: &Arc<Glyph>, x: i32, y: i32, color: Color, clip: Rect, opacity: f32) {
+        if let Some(ops) = self.rec.as_mut() {
+            if g.width == 0 || g.height == 0 || color.a == 0 || opacity <= 0.0 {
+                return;
+            }
+            let gx1 = x.saturating_add(g.width as i32);
+            let gy1 = y.saturating_add(g.height as i32);
+            if gx1 <= clip.x as i32 || x >= clip.right() as i32 || gy1 <= clip.y as i32 || y >= clip.bottom() as i32 {
+                return;
+            }
+            ops.push(DrawOp::Glyph { glyph: g.clone(), x, y, color, clip, opacity });
+            return;
+        }
+        self.blit_glyph(&g.bitmap, g.width, g.height, x, y, color, clip, opacity);
     }
 
     pub fn transparent(width: usize, height: usize) -> Canvas {
@@ -65,10 +145,16 @@ impl Canvas {
             width,
             height,
             pixels: vec![0; width * height * 4],
+            rec: None,
         }
     }
 
     pub fn fill(&mut self, color: Color) {
+        if let Some(ops) = self.rec.as_mut() {
+            ops.clear();
+            ops.push(DrawOp::Fill(color));
+            return;
+        }
         if color.a == 255 {
             fill_span(&mut self.pixels, color);
             return;
@@ -88,6 +174,14 @@ impl Canvas {
     #[inline]
     pub fn blend(&mut self, x: i32, y: i32, color: Color, coverage: f32) {
         if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return;
+        }
+        if let Some(ops) = self.rec.as_mut() {
+            let a = (color.a as f32 * coverage.clamp(0.0, 1.0)).round() as u8;
+            if a > 0 {
+                let c = Color::rgba(color.r, color.g, color.b, a);
+                ops.push(DrawOp::Rect { r: Rect::new(x as f32, y as f32, 1.0, 1.0), color: c });
+            }
             return;
         }
         let a = (color.a as f32 / 255.0) * coverage.clamp(0.0, 1.0);
@@ -135,7 +229,7 @@ impl Canvas {
 
     #[inline]
     pub fn get(&self, x: usize, y: usize) -> Color {
-        if x >= self.width || y >= self.height {
+        if x >= self.width || y >= self.height || self.rec.is_some() {
             return Color::TRANSPARENT;
         }
         let i = (y * self.width + x) * 4;
@@ -155,6 +249,10 @@ impl Canvas {
     pub fn fill_rect(&mut self, r: Rect, color: Color, clip: Rect) {
         let r = r.intersection(&clip);
         if r.is_empty() || color.a == 0 {
+            return;
+        }
+        if let Some(ops) = self.rec.as_mut() {
+            ops.push(DrawOp::Rect { r, color });
             return;
         }
         let (x0, y0, x1, y1) = self.coverage_rect(r);
@@ -214,6 +312,10 @@ impl Canvas {
         // being repainted, or an incremental repaint of a band would show a
         // different edge than a full repaint.
         let radius = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
+        if let Some(ops) = self.rec.as_mut() {
+            ops.push(DrawOp::RoundRect { r, radius, color, clip });
+            return;
+        }
         let rect = r;
         let (x0, y0, x1, y1) = self.coverage_rect(area);
         // Only the four corner squares can have fractional coverage. Most of a
@@ -267,6 +369,10 @@ impl Canvas {
             return;
         }
         let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
+        if let Some(ops) = self.rec.as_mut() {
+            ops.push(DrawOp::StrokeRoundRect { r, radius, width, color, clip });
+            return;
+        }
         // Iterate the clipped area, not the whole box: the geometry above stays
         // the box's, but a caller painting a region must not write outside it.
         let (x0, y0, x1, y1) = self.coverage_rect(r.intersection(&clip));
@@ -318,6 +424,10 @@ impl Canvas {
         if b.is_empty() {
             return;
         }
+        if let Some(ops) = self.rec.as_mut() {
+            ops.push(DrawOp::Circle { cx, cy, radius, color, clip });
+            return;
+        }
         for y in (b.y.floor() as i32)..(b.bottom().ceil() as i32) {
             for x in (b.x.floor() as i32)..(b.right().ceil() as i32) {
                 let dx = x as f32 + 0.5 - cx;
@@ -335,6 +445,10 @@ impl Canvas {
         let (dx, dy) = (x1 - x0, y1 - y0);
         let len2 = dx * dx + dy * dy;
         if len2 < 0.0001 || color.a == 0 {
+            return;
+        }
+        if let Some(ops) = self.rec.as_mut() {
+            ops.push(DrawOp::Line { x0, y0, x1, y1, width, color, clip });
             return;
         }
         let pad = width / 2.0 + 1.0;
@@ -398,6 +512,10 @@ impl Canvas {
             sorted[last].0 = 1.0;
         }
         let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
+        if let Some(ops) = self.rec.as_mut() {
+            ops.push(DrawOp::Gradient { r, angle_deg, stops: sorted.into(), clip, radius });
+            return;
+        }
         for y in (area.y.floor() as i32)..(area.bottom().ceil() as i32) {
             for x in (area.x.floor() as i32)..(area.right().ceil() as i32) {
                 let cov = if radius > 0.5 {
@@ -431,6 +549,11 @@ impl Canvas {
     ) {
         let area = dst.intersection(&clip);
         if area.is_empty() || img.width == 0 || img.height == 0 {
+            return;
+        }
+        if self.rec.is_some() {
+            // Callers with a shared handle use `draw_image_shared`.
+            self.draw_image_shared(&Arc::new(img.clone()), dst, clip, radius, opacity, smooth);
             return;
         }
         let radius = radius.min(dst.w / 2.0).min(dst.h / 2.0);
@@ -479,6 +602,11 @@ impl Canvas {
         if gw == 0 || gh == 0 {
             return;
         }
+        if self.rec.is_some() {
+            let glyph = Arc::new(Glyph { width: gw, height: gh, xmin: 0, ymin: 0, advance: 0.0, bitmap: bitmap[..gw * gh].to_vec() });
+            self.draw_glyph(&glyph, x, y, color, clip, opacity);
+            return;
+        }
         for gy in 0..gh {
             let py = y.saturating_add(gy as i32);
             if py < clip.y as i32 || py >= clip.bottom() as i32 {
@@ -501,6 +629,16 @@ impl Canvas {
     pub fn composite(&mut self, other: &Canvas, dst: Rect, opacity: f32, clip: Rect) {
         let area = dst.intersection(&clip);
         if area.is_empty() {
+            return;
+        }
+        if self.rec.is_some() {
+            if opacity <= 0.0 {
+                return;
+            }
+            let source = other.layer_source();
+            if let Some(ops) = self.rec.as_mut() {
+                ops.push(DrawOp::Layer { source, width: other.width, height: other.height, dst, opacity, clip });
+            }
             return;
         }
         // The shell composites a page canvas at its native size and integer
@@ -549,6 +687,29 @@ impl Canvas {
         }
     }
 
+    /// Composites a recorded display list (another page, say) at `dst`.
+    pub fn composite_list(&mut self, list: Arc<DisplayList>, dst: Rect, opacity: f32, clip: Rect) {
+        if dst.intersection(&clip).is_empty() || opacity <= 0.0 {
+            return;
+        }
+        let (width, height) = (list.width, list.height);
+        if let Some(ops) = self.rec.as_mut() {
+            ops.push(DrawOp::Layer { source: LayerSource::List(list), width, height, dst, opacity, clip });
+        }
+    }
+
+    /// Records `layer` drawn through `map` (device pixel centre to layer
+    /// pixel) into `area`; see `DrawOp::TransformedLayer`.
+    pub fn record_transformed_layer(&mut self, layer: &Canvas, map: [f32; 6], area: Rect, opacity: f32) {
+        if opacity <= 0.0 || area.is_empty() {
+            return;
+        }
+        let source = layer.layer_source();
+        if let Some(ops) = self.rec.as_mut() {
+            ops.push(DrawOp::TransformedLayer { source, width: layer.width, height: layer.height, map, area, opacity });
+        }
+    }
+
     pub fn to_rgba_bytes(&self) -> &[u8] {
         &self.pixels
     }
@@ -556,6 +717,9 @@ impl Canvas {
     /// True when every pixel is fully opaque, which lets a 1:1 composite copy
     /// bytes instead of blending each one.
     pub fn is_opaque(&self) -> bool {
+        if self.rec.is_some() {
+            return false;
+        }
         self.pixels.chunks_exact(4).all(|px| px[3] == 255)
     }
 
@@ -712,7 +876,8 @@ fn rounded_sdf(px: f32, py: f32, r: Rect, radius: f32) -> f32 {
     outside + inside - radius
 }
 
-fn sample_stops(stops: &[(f32, Color)], t: f32) -> Color {
+/// Colour of a sorted gradient ramp at `t` (0..=1), as `fill_gradient` draws it.
+pub fn sample_stops(stops: &[(f32, Color)], t: f32) -> Color {
     if stops.is_empty() {
         return Color::TRANSPARENT;
     }

@@ -1621,6 +1621,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "veyra-gpu"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "pollster",
+ "raw-window-handle",
+ "veyra-common",
+ "veyra-engine",
+ "veyra-paint",
+ "wgpu",
+]
+
+[[package]]
 name = "veyra-html"
 version = "0.1.0-alpha.2"
 dependencies = [
@@ -1680,13 +1692,11 @@ version = "0.1.0-alpha.2"
 dependencies = [
  "arboard",
  "minifb",
- "pollster",
- "raw-window-handle",
  "veyra-common",
  "veyra-engine",
+ "veyra-gpu",
  "veyra-layout",
  "veyra-paint",
- "wgpu",
 ]
 
 [[package]]

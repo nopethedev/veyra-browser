@@ -11,7 +11,7 @@ The whole engine is about 65,000 lines of Rust across ten crates plus a CLI/wind
 [Releases](https://github.com/nopethedev/veyra-browser/releases).
 
 ```
-┌──────────── veyra-shell (minifb window + wgpu presentation, tabs, chrome, shortcuts)
+┌──────────── veyra-shell (minifb window, tabs, chrome, shortcuts) + veyra-gpu (wgpu renderer)
 │  ┌───────── veyra-engine (page lifecycle, DOM bindings, events, fetch/cookies)
 │  │  ┌────── veyra-js (own lexer → parser → interpreter → builtins)
 │  │  ├────── veyra-html → veyra-dom (tokenizer, tree construction, selectors)
@@ -61,7 +61,7 @@ Headless screenshots taken 2026-12-05 at 1280×800. The good and the bad are bot
 | Tailwind Play CDN (runtime JIT compiler) | **Working** — the unpatched CDN compiles its stylesheet inside Veyra and the page renders styled, with no script errors |
 | JavaScript | **Substantial subset** — ES5.1 plus much of ES2015–ES2022 syntax and builtins. See limits below. |
 | Three.js / WebGL | **Not supported** — no WebGL/WebGPU context, so Three.js demos cannot run. Static threejs.org pages render. |
-| GUI window | **Working, GPU-presented** — frames reach the screen through `wgpu` (Direct3D 12 on Windows, Vulkan/OpenGL on Linux). Verified here on a virtual X display with a software Vulkan driver: page load, wheel scrolling, fixed boxes. Page painting itself is still done on the CPU. `VEYRA_RENDERER=cpu` uses the old CPU copy; macOS uses it by default until GPU presentation is verified there |
+| GUI window | **Working, GPU-rendered** — the painter records each frame (page and browser chrome) as a display list, and `wgpu` draws it on the GPU (Direct3D 12 on Windows, Vulkan/OpenGL on Linux): rectangles, rounded boxes and borders with signed-distance anti-aliasing, glyphs from an atlas, images, gradients, opacity and transform layers. Output matches the software rasteriser to within 2/255 per channel on test pages and real sites (`cargo run --release -p veyra-gpu --example gpucompare -- <url>`). Verified here on a virtual X display with a software Vulkan driver. `VEYRA_RENDERER=cpu` uses the software rasteriser; macOS uses it by default until verified there |
 | Android | **Cross-check blocked** — the Rust target is installed, but there is no NDK/SDK here (`ring` needs `aarch64-linux-android-clang`) and the GUI shell's `minifb` backend is X11-only, so no APK can be produced in this environment |
 
 ## Quick start
@@ -345,7 +345,8 @@ crates/veyra-layout/     box tree, flex/grid, fonts, text layout
 crates/veyra-paint/      software rasterizer, gradients, images
 crates/veyra-js/         lexer, parser, interpreter, builtins
 crates/veyra-engine/     page lifecycle, DOM/JS bindings, timers, fetch
-crates/veyra-shell/      minifb window, wgpu presenter, tabs, bookmarks, history, shortcuts
+crates/veyra-gpu/        wgpu display-list renderer and window presenter
+crates/veyra-shell/      minifb window, tabs, bookmarks, history, shortcuts
 tests/fixtures/          HTML fixtures used for manual/automatic checks
 artifacts/               headless screenshots referenced above
 dist/                    older prebuilt Windows executables (not rebuilt by CI)
@@ -355,7 +356,7 @@ dist/                    older prebuilt Windows executables (not rebuilt by CI)
 
 `rustls`/`webpki-roots` (TLS and trust anchors), `flate2` (gzip), `regress`
 (ECMAScript regex grammar), `fontdue` (glyph rasterization), `image`/`png`
-(decode/encode), `minifb` (windowing and input), `wgpu` (GPU presentation of finished frames). None of these is
+(decode/encode), `minifb` (windowing and input), `wgpu` (GPU access; Veyra's own shaders draw its display lists). None of these is
 a browser engine or a JavaScript engine; all parsing, styling, layout, painting and
 script execution are Veyra's own code.
 

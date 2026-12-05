@@ -241,6 +241,11 @@ pub struct Page {
     /// single biggest source of UI lag on complex sites, so the shell reuses
     /// this until the document, scroll position or viewport changes.
     paint_cache: Option<Canvas>,
+    /// Bumped whenever the painted pixels may change (with `paint_cache`).
+    layout_generation: u64,
+    /// The last recorded display list and what it was recorded for.
+    #[allow(clippy::type_complexity)]
+    recorded: Option<((u32, u32, u32, u32, u64), Option<(veyra_dom::NodeId, usize, usize)>, Arc<veyra_paint::DisplayList>)>,
     paint_scroll: Point,
     paint_viewport: Size,
     /// Colour the canvas is cleared to before painting, kept so a scrolled
@@ -615,6 +620,7 @@ impl Drop for Page {
         self.pending_fonts.clear();
         self.script_texts.clear();
         self.paint_cache = None;
+        self.layout_generation += 1;
         self.layout = None;
         LIVE_PAGES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -752,6 +758,8 @@ impl Page {
             edge_namespaces: HashMap::new(),
             import_map: HashMap::new(),
             paint_cache: None,
+            layout_generation: 0,
+            recorded: None,
             paint_scroll: Point::new(-1.0, -1.0),
             paint_viewport: Size::new(0.0, 0.0),
             paint_background: veyra_common::Color::WHITE,
@@ -1136,6 +1144,7 @@ impl Page {
         // The document changed under the painted bitmap; an idle shell that
         // reused it would skip the frame that shows the new layout.
         self.paint_cache = None;
+        self.layout_generation += 1;
     }
 
     pub fn ensure_layout(&mut self) {
@@ -1220,6 +1229,7 @@ impl Page {
         s.boxes_epoch = s.geom_epoch;
         drop(s);
         self.paint_cache = None;
+        self.layout_generation += 1;
         true
     }
 
@@ -1367,11 +1377,25 @@ impl Page {
     /// converting the framebuffer at 60 fps forever.
     pub fn needs_paint(&self) -> bool {
         let state = self.state.borrow();
-        state.dirty
-            || self.paint_cache.is_none()
-            || self.paint_viewport != self.viewport
-            || self.paint_scroll != state.scroll
-            || self.focused_caret() != self.painted_caret
+        if state.dirty {
+            return true;
+        }
+        let caret = self.focused_caret();
+        let bitmap_current = self.paint_cache.is_some()
+            && self.paint_viewport == self.viewport
+            && self.paint_scroll == state.scroll
+            && caret == self.painted_caret;
+        // A GPU shell paints from the recorded display list instead.
+        let list_current = self
+            .recorded
+            .as_ref()
+            .map(|(key, recorded_caret, _)| *key == self.record_key(state.scroll) && *recorded_caret == caret)
+            .unwrap_or(false);
+        !(bitmap_current || list_current)
+    }
+
+    fn record_key(&self, scroll: Point) -> (u32, u32, u32, u32, u64) {
+        (scroll.x.to_bits(), scroll.y.to_bits(), self.viewport.w.to_bits(), self.viewport.h.to_bits(), self.layout_generation)
     }
 
     pub fn paint(&mut self) -> &Canvas {
@@ -1380,6 +1404,7 @@ impl Page {
         // A caret that moved (or a value edited in place) only needs pixels.
         if self.paint_cache.is_some() && self.focused_caret() != self.painted_caret {
             self.paint_cache = None;
+        self.layout_generation += 1;
         }
         if self.paint_cache.is_some() && !dirty && self.paint_viewport == self.viewport {
             if self.paint_scroll == scroll {
@@ -1403,11 +1428,48 @@ impl Page {
         self.paint_cache.as_ref().expect("paint cache")
     }
 
+    /// The viewport as a display list for a GPU renderer: the same document,
+    /// scroll offset, images and caret `paint` rasterises, recorded as
+    /// drawing operations. Cached until any of those change.
+    pub fn display_list(&mut self) -> Arc<veyra_paint::DisplayList> {
+        self.ensure_layout();
+        if self.ensure_layout_images() {
+            self.paint_cache = None;
+            self.layout_generation += 1;
+        }
+        let scroll = self.state.borrow().scroll;
+        let caret_now = self.focused_caret();
+        let key = self.record_key(scroll);
+        if let Some((cached_key, caret, list)) = &self.recorded {
+            if *cached_key == key && *caret == caret_now {
+                return list.clone();
+            }
+        }
+        let layout = self.layout.as_ref().expect("layout");
+        let list = {
+            let state = self.state.borrow();
+            let config = PaintConfig {
+                tree: layout,
+                fonts: &self.fonts,
+                images: &state.images,
+                viewport: self.viewport,
+                scroll,
+                scale: 1.0,
+                background: veyra_common::Color::WHITE,
+                caret: caret_now,
+            };
+            Arc::new(veyra_paint::record_page(&config))
+        };
+        self.recorded = Some((key, caret_now, list.clone()));
+        list
+    }
+
     /// Forces the next `paint` to rasterise the whole viewport. Tests and
     /// screenshot tools use it to compare the incremental scroll path against
     /// a ground-truth repaint.
     pub fn invalidate_paint(&mut self) {
         self.paint_cache = None;
+        self.layout_generation += 1;
     }
 
     fn paint_full(&mut self) {
@@ -1417,6 +1479,7 @@ impl Page {
         // last DOM scan never reach the earlier load pass.
         if self.ensure_layout_images() {
             self.paint_cache = None;
+        self.layout_generation += 1;
         }
         let scroll = self.state.borrow().scroll;
         let caret_now = self.focused_caret();
@@ -1636,6 +1699,7 @@ impl Page {
                 let _ = self.dispatch_simple(n, "focusin");
             }
             self.paint_cache = None;
+        self.layout_generation += 1;
         }
         let Some(node) = focusable else { return };
         if self.editable_focus() != Some(node) {
@@ -1645,6 +1709,7 @@ impl Page {
         if let Some(c) = caret {
             self.state.borrow_mut().carets.insert(node, (c, c));
             self.paint_cache = None;
+        self.layout_generation += 1;
         }
     }
 
@@ -1885,6 +1950,7 @@ impl Page {
                 }
             }
             self.paint_cache = None;
+        self.layout_generation += 1;
         }
         if changed {
             let ev = self.js.object();
@@ -2538,6 +2604,7 @@ impl Page {
                                 self.state.borrow_mut().images.mark_failed(&key);
                             } else {
                                 self.paint_cache = None;
+        self.layout_generation += 1;
                             }
                         }
                         Err(e) => {

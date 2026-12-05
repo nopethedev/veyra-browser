@@ -121,6 +121,18 @@ pub fn paint_page(cfg: &PaintConfig) -> Canvas {
     paint_region(cfg, canvas, bounds, FixedMode::Include)
 }
 
+/// Records the page as a display list for a GPU renderer: the same walk as
+/// `paint_page`, with drawing operations collected instead of rasterised.
+pub fn record_page(cfg: &PaintConfig) -> crate::DisplayList {
+    let scale = cfg.scale.clamp(0.25, 4.0);
+    let width = (cfg.viewport.w * scale).ceil().max(1.0) as usize;
+    let height = (cfg.viewport.h * scale).ceil().max(1.0) as usize;
+    let mut canvas = Canvas::recording(width, height, true);
+    canvas.fill(page_background(cfg.tree, cfg.background));
+    let bounds = canvas.bounds();
+    paint_region(cfg, canvas, bounds, FixedMode::Include).into_display_list()
+}
+
 /// Paints the document into an existing canvas, clipped to `clip`.
 ///
 /// Scrolling reuses the previously painted pixels and has to repaint only the
@@ -297,7 +309,7 @@ impl<'a> Painter<'a> {
                 let clip = self.clip_rect();
                 let scaled = dst.w < img.width as f32 || dst.h < img.height as f32;
                 self.canvas
-                    .draw_image(&img, dst, clip, radius, b.style.opacity, scaled);
+                    .draw_image_shared(&img, dst, clip, radius, b.style.opacity, scaled);
             }
         }
 
@@ -309,7 +321,7 @@ impl<'a> Painter<'a> {
                     let clip = self.clip_rect();
                     let radius = b.style.border_radius * self.scale;
                     self.canvas
-                        .draw_image(&img, dst, clip, radius, b.style.opacity, true);
+                        .draw_image_shared(&img, dst, clip, radius, b.style.opacity, true);
                 }
             }
         }
@@ -496,7 +508,7 @@ impl<'a> Painter<'a> {
     fn paint_background_image(
         &mut self,
         b: &LayoutBox,
-        img: &Image,
+        img: &Arc<Image>,
         radius: f32,
         size: BackgroundSize,
         repeat: BackgroundRepeat,
@@ -563,7 +575,7 @@ impl<'a> Painter<'a> {
             let dst = self.map(Rect::new(b.rect.x + px, b.rect.y + py, iw, ih));
             let clip = self.clip_rect();
             self.canvas
-                .draw_image(img, dst, clip, radius, 1.0, true);
+                .draw_image_shared(img, dst, clip, radius, 1.0, true);
             return;
         }
         let mut tiles = 0;
@@ -572,7 +584,7 @@ impl<'a> Painter<'a> {
             let mut x = px;
             while x < avail_w && tiles < 400 {
                 let dst = self.map(Rect::new(b.rect.x + x, b.rect.y + y, iw, ih));
-                self.canvas.draw_image(img, dst, box_clip, 0.0, 1.0, true);
+                self.canvas.draw_image_shared(img, dst, box_clip, 0.0, 1.0, true);
                 tiles += 1;
                 if !repeat_x {
                     break;
@@ -746,6 +758,26 @@ impl<'a> Painter<'a> {
         // 3. Composite: background colour where the glyphs are.
         let ox = area.x.floor() as i32;
         let oy = area.y.floor() as i32;
+        if self.canvas.is_recording() {
+            // Masking needs both pixel buffers, so it stays on the CPU; the
+            // result joins the recording as one layer of pixels.
+            let mut island = Canvas::transparent(pw, ph);
+            for y in 0..ph {
+                for x in 0..pw {
+                    let m = mask.get(x, y);
+                    let c = bg.get(x, y);
+                    if m.a == 0 || c.a == 0 {
+                        continue;
+                    }
+                    let alpha = ((c.a as u32 * m.a as u32) / 255) as u8;
+                    island.blend(x as i32, y as i32, Color::rgba(c.r, c.g, c.b, alpha), 1.0);
+                }
+            }
+            let dst = Rect::new(ox as f32, oy as f32, pw as f32, ph as f32);
+            let bounds = self.canvas.bounds();
+            self.canvas.composite(&island, dst, 1.0, bounds);
+            return;
+        }
         for y in 0..ph {
             for x in 0..pw {
                 let m = mask.get(x, y);
@@ -848,7 +880,7 @@ impl<'a> Painter<'a> {
                 let gx = (pen + g.xmin as f32).round() as i32;
                 let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
                 self.canvas
-                    .blit_glyph(&g.bitmap, g.width, g.height, gx, gy, color, clip, opacity);
+                    .draw_glyph(&g, gx, gy, color, clip, opacity);
             }
             return;
         }
@@ -872,7 +904,7 @@ impl<'a> Painter<'a> {
             let gx = (pen + g.xmin as f32).round() as i32;
             let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
             self.canvas
-                .blit_glyph(&g.bitmap, g.width, g.height, gx, gy, color, clip, opacity);
+                .draw_glyph(&g, gx, gy, color, clip, opacity);
             pen += match &shaped {
                 Some(adv) => adv.get(i).copied().unwrap_or(g.advance),
                 None => g.advance.round() + spec.letter_spacing,
@@ -1183,7 +1215,7 @@ impl<'a> Painter<'a> {
             let gx = (pen + g.xmin as f32).round() as i32;
             let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
             self.canvas
-                .blit_glyph(&g.bitmap, g.width, g.height, gx, gy, color, clip, opacity);
+                .draw_glyph(&g, gx, gy, color, clip, opacity);
             pen += match &shaped {
                 Some(adv) => adv.get(i).copied().unwrap_or(g.advance),
                 None => g.advance.round() + spec.letter_spacing,
@@ -1207,7 +1239,8 @@ impl<'a> Painter<'a> {
             return;
         }
 
-        let saved_canvas = std::mem::replace(&mut self.canvas, Canvas::transparent(pw, ph));
+        let layer_canvas = self.canvas.new_layer(pw, ph);
+        let saved_canvas = std::mem::replace(&mut self.canvas, layer_canvas);
         let saved_offset = self.offset;
         let saved_scroll = self.scroll;
         let saved_clip =
@@ -1312,6 +1345,21 @@ impl<'a> Painter<'a> {
             .intersection(&clip)
             .intersection(&self.canvas.bounds());
         if area.is_empty() {
+            return;
+        }
+        if self.canvas.is_recording() {
+            // The per-pixel mapping below is affine, so it is recorded as
+            // coefficients: evaluate it at three points.
+            let (ox, oy, sx, sy, bx, by) = (self.offset.x, self.offset.y, self.scroll.x, self.scroll.y, bounds.x, bounds.y);
+            let to_layer = |px: f32, py: f32| {
+                let (qx, qy) = inv.apply(px / scale - ox + sx, py / scale - oy + sy);
+                ((qx - bx) * scale, (qy - by) * scale)
+            };
+            let (u0, v0) = to_layer(0.0, 0.0);
+            let (u1, v1) = to_layer(1.0, 0.0);
+            let (u2, v2) = to_layer(0.0, 1.0);
+            let map = [u1 - u0, u2 - u0, u0, v1 - v0, v2 - v0, v0];
+            self.canvas.record_transformed_layer(layer, map, area, opacity);
             return;
         }
         for y in (area.y.floor() as i32)..(area.bottom().ceil() as i32) {

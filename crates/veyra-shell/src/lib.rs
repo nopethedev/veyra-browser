@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
 
-mod gpu;
+use veyra_gpu as gpu;
 use veyra_common::{Color, EditCommand, Rect, Size, TextEdit};
 use veyra_engine::{Browser, KeyInput, Page};
 use veyra_paint::{Canvas, FontSystem};
@@ -167,12 +167,21 @@ pub fn run(home: Option<String>) -> Result<(), String> {
         let loading = shell.browser.is_loading();
         let page_changed = shell.active_page_needs_paint();
         if shell.pending_render || loading || page_changed {
+            // With a GPU the frame is recorded and painted there; otherwise it
+            // is rasterised on the CPU into `shell.buffer`.
+            let gpu_frame = presenter.is_some();
+            let mut recorded = None;
             let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                shell.render(w, h);
+                if gpu_frame {
+                    recorded = Some(shell.render_list(w, h));
+                } else {
+                    shell.render(w, h);
+                }
             }));
             if let Err(payload) = painted {
                 shell.browser.recover_from_panic(&panic_message(&payload));
                 shell.frame = None;
+                recorded = None;
                 shell.render(w, h);
             }
             if loading {
@@ -182,7 +191,11 @@ pub fn run(home: Option<String>) -> Result<(), String> {
             }
             let mut shown = false;
             if let Some(gpu) = presenter.as_mut() {
-                match gpu.present(&shell.buffer, w, h) {
+                let result = match &recorded {
+                    Some(list) => gpu.present_list(list),
+                    None => gpu.present(&shell.buffer, w, h),
+                };
+                match result {
                     Ok(_) => {
                         window.update();
                         shown = true;
@@ -195,6 +208,10 @@ pub fn run(home: Option<String>) -> Result<(), String> {
                 }
             }
             if !shown {
+                if recorded.is_some() {
+                    // The GPU failed on a recorded frame: rasterise it instead.
+                    shell.render(w, h);
+                }
                 if let Err(e) = window.update_with_buffer(&shell.buffer, w, h) {
                     return Err(format!("framebuffer update failed: {e}"));
                 }
@@ -631,9 +648,26 @@ impl Shell {
 
     fn render(&mut self, w: usize, h: usize) -> &[u32] {
         let mut canvas = match self.frame.take() {
-            Some(canvas) if canvas.width == w && canvas.height == h => canvas,
+            Some(canvas) if canvas.width == w && canvas.height == h && !canvas.is_recording() => canvas,
             _ => Canvas::new(w, h),
         };
+        self.compose(&mut canvas, w, h);
+        canvas.to_u32_buffer(&mut self.buffer);
+        self.frame = Some(canvas);
+        &self.buffer
+    }
+
+    /// The whole window frame as a display list for the GPU: chrome and
+    /// overlays drawn by the same code as `render`, the page embedded as its
+    /// recorded display list.
+    fn render_list(&mut self, w: usize, h: usize) -> veyra_paint::DisplayList {
+        let mut canvas = Canvas::recording(w, h, true);
+        self.compose(&mut canvas, w, h);
+        canvas.into_display_list()
+    }
+
+    fn compose(&mut self, canvas: &mut Canvas, w: usize, h: usize) {
+        let mut canvas = canvas;
         canvas.fill(BG);
         canvas.fill_rect(Rect::new(0.0, 0.0, w as f32, TAB_H), BG, Rect::new(0.0, 0.0, w as f32, h as f32));
         canvas.fill_rect(Rect::new(0.0, TAB_H, w as f32, TOOL_H), BG2, Rect::new(0.0, 0.0, w as f32, h as f32));
@@ -649,9 +683,14 @@ impl Shell {
             // viewport changes, so idle frames only composite instead of
             // laying out and rasterizing the whole document again.
             scroll_state = Some((page.content_size(), page.scroll()));
-            let content = page.paint();
             let dst = Rect::new(0.0, CHROME_H, (w as f32).max(1.0), (h as f32 - CHROME_H).max(1.0));
-            canvas.composite(content, dst, 1.0, Rect::new(0.0, CHROME_H, w as f32, h as f32 - CHROME_H));
+            let clip = Rect::new(0.0, CHROME_H, w as f32, h as f32 - CHROME_H);
+            if canvas.is_recording() {
+                canvas.composite_list(page.display_list(), dst, 1.0, clip);
+            } else {
+                let content = page.paint();
+                canvas.composite(content, dst, 1.0, clip);
+            }
         }
         if let Some((content_size, scroll)) = scroll_state {
             self.draw_scrollbar(&mut canvas, content_size, scroll, w, h);
@@ -677,9 +716,6 @@ impl Shell {
             draw_text(&mut self.fonts, &mut canvas, &status, bg.x + 12.0, bg.y, bg.h, 12.0, false, FG, Rect::new(0.0, 0.0, w as f32, h as f32));
         }
 
-        canvas.to_u32_buffer(&mut self.buffer);
-        self.frame = Some(canvas);
-        &self.buffer
     }
 
     fn draw_tabs(&mut self, canvas: &mut Canvas, w: usize) {
@@ -963,7 +999,7 @@ fn draw_text(
         let g = fonts.glyph(&spec, ch);
         let gx = (pen + g.xmin as f32).round() as i32;
         let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
-        canvas.blit_glyph(&g.bitmap, g.width, g.height, gx, gy, color, clip, 1.0);
+        canvas.draw_glyph(&g, gx, gy, color, clip, 1.0);
         pen += g.advance;
     }
 }

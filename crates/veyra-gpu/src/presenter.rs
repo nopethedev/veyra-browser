@@ -15,6 +15,9 @@
 //! path.
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+use veyra_paint::DisplayList;
+
+use crate::renderer::Renderer;
 
 const SHADER: &str = r#"
 @group(0) @binding(0) var frame: texture_2d<f32>;
@@ -27,12 +30,24 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4<f32>(x, y, 0.0, 1.0);
 }
 
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
 @fragment
 fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // The frame is drawn 1:1, so each screen pixel reads exactly one texel.
     let size = vec2<i32>(textureDimensions(frame));
     let p = clamp(vec2<i32>(pos.xy), vec2<i32>(0, 0), size - vec2<i32>(1, 1));
-    return vec4<f32>(textureLoad(frame, p, 0).rgb, 1.0);
+    var rgb = textureLoad(frame, p, 0).rgb;
+    // A frame the GPU painted holds gamma-encoded values in a plain texture;
+    // an sRGB surface would encode them a second time.
+    if (DECODE) {
+        rgb = to_linear(rgb);
+    }
+    return vec4<f32>(rgb, 1.0);
 }
 "#;
 
@@ -41,7 +56,10 @@ pub struct GpuPresenter {
     // instance it was created from.
     surface: wgpu::Surface<'static>,
     frame: Option<FrameTexture>,
+    painted: Option<FrameTexture>,
+    renderer: Option<Renderer>,
     pipeline: wgpu::RenderPipeline,
+    painted_pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     config: wgpu::SurfaceConfiguration,
     texture_format: wgpu::TextureFormat,
@@ -151,10 +169,7 @@ impl GpuPresenter {
         };
         surface.configure(&device, &config);
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("veyra present"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
+        let decode = surface_format.remove_srgb_suffix() != surface_format;
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("veyra frame"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -173,35 +188,49 @@ impl GpuPresenter {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("veyra present"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: surface_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make_pipeline = |decode: bool| {
+            let source = SHADER.replace("DECODE", if decode { "true" } else { "false" });
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("veyra present"),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("veyra present"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: surface_format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        // CPU frames upload into an sRGB texture on an sRGB surface, so the
+        // hardware decodes them; GPU-painted frames need the shader to.
+        let pipeline = make_pipeline(false);
+        let painted_pipeline = make_pipeline(decode);
         Ok(GpuPresenter {
             surface,
             frame: None,
+            painted: None,
+            renderer: None,
             pipeline,
+            painted_pipeline,
             layout,
             config,
             texture_format,
@@ -229,12 +258,41 @@ impl GpuPresenter {
             self.surface.configure(&self.device, &self.config);
         }
         self.upload(buffer, w, h);
+        self.show(false)
+    }
 
+    /// Paints `list` (a whole window frame) on the GPU and shows it.
+    pub fn present_list(&mut self, list: &DisplayList) -> Result<Presented, String> {
+        let (w, h) = (list.width.max(1) as u32, list.height.max(1) as u32);
+        if self.config.width != w || self.config.height != h {
+            self.config.width = w;
+            self.config.height = h;
+            self.surface.configure(&self.device, &self.config);
+        }
+        let stale = self.painted.as_ref().map(|f| f.width != w || f.height != h).unwrap_or(true);
+        if stale {
+            let texture = Renderer::create_target(&self.device, w, h);
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("veyra painted frame"),
+                layout: &self.layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }],
+            });
+            self.painted = Some(FrameTexture { texture, bind_group, width: w, height: h });
+        }
+        let renderer = self.renderer.get_or_insert_with(|| Renderer::new(&self.device));
+        let frame = self.painted.as_ref().expect("painted frame");
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        renderer.render(&self.device, &self.queue, list, &view);
+        self.show(true)
+    }
+
+    fn show(&mut self, painted: bool) -> Result<Presented, String> {
         let target = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
                 // Show this frame, then rebuild the swap chain for the next.
-                let shown = self.draw(t);
+                let shown = self.draw(t, painted);
                 self.surface.configure(&self.device, &self.config);
                 return shown;
             }
@@ -247,7 +305,7 @@ impl GpuPresenter {
             }
             other => return Err(format!("cannot get the next frame: {other:?}")),
         };
-        self.draw(target)
+        self.draw(target, painted)
     }
 
     fn upload(&mut self, buffer: &[u32], w: u32, h: u32) {
@@ -290,10 +348,12 @@ impl GpuPresenter {
         );
     }
 
-    fn draw(&mut self, target: wgpu::SurfaceTexture) -> Result<Presented, String> {
-        let Some(frame) = self.frame.as_ref() else {
+    fn draw(&mut self, target: wgpu::SurfaceTexture, painted: bool) -> Result<Presented, String> {
+        let frame = if painted { self.painted.as_ref() } else { self.frame.as_ref() };
+        let Some(frame) = frame else {
             return Ok(Presented::Skipped);
         };
+        let pipeline = if painted { &self.painted_pipeline } else { &self.pipeline };
         let view = target.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
@@ -312,7 +372,7 @@ impl GpuPresenter {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &frame.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
