@@ -1900,6 +1900,7 @@ impl Page {
     fn pump_within(&mut self, budget: Option<Duration>) {
         let deadline = budget.map(|b| Instant::now() + b);
         let expired = |d: Option<Instant>| d.map(|d| Instant::now() >= d).unwrap_or(false);
+        self.drain_script_errors();
         // Errors raised from promises, timers and observers used to vanish
         // here, which hid real bootstrap failures behind a silent page.
         if let Err(e) = self.js.run_microtasks() {
@@ -2725,7 +2726,15 @@ impl Page {
     /// loader appends a script and waits for its `load` event before starting
     /// the next dependency, so fetching and evaluating here (rather than at
     /// the next navigation) is required for module/bootstrap graphs.
+    /// Moves errors from scripts that ran inside DOM calls (inline scripts
+    /// inserted by page code run synchronously) into the page's error log.
+    fn drain_script_errors(&mut self) {
+        let errs = std::mem::take(&mut self.state.borrow_mut().script_errors);
+        self.errors.extend(errs);
+    }
+
     fn run_pending_scripts(&mut self) -> bool {
+        self.drain_script_errors();
         let mut any = false;
         loop {
             let pending: Vec<veyra_dom::NodeId> = {
@@ -2743,11 +2752,11 @@ impl Page {
                 if already {
                     continue;
                 }
-                let (src, ty, inline) = {
+                let (src, ty, inline, nomodule) = {
                     let s = self.state.borrow();
                     let ty = s.doc.attr(node, "type").unwrap_or("").to_ascii_lowercase();
                     let src = s.doc.attr(node, "src").map(|v| s.base.resolve(v));
-                    (src, ty, s.doc.text_content(node))
+                    (src, ty, s.doc.text_content(node), s.doc.attr(node, "nomodule").is_some())
                 };
                 if ty.contains("module") {
                     // Module scripts have their own registry and are handled by
@@ -2755,23 +2764,12 @@ impl Page {
                     // would give them the wrong `this` and no imports.
                     continue;
                 }
-                if !ty.is_empty()
-                    && ty != "text/javascript"
-                    && ty != "application/javascript"
-                    && ty != "text/ecmascript"
-                {
+                if nomodule || !is_classic_script_type(&ty) {
                     continue;
                 }
                 let source = match &src {
-                    Some(url) => match self.client.fetch(Request::get(url.to_string()).kind(ResourceType::Script)) {
-                        Ok(resp) => {
-                            if resp.body.len() > self.max_script_bytes {
-                                self.errors.push(format!("script too large: {url}"));
-                                let _ = dispatch_event(&mut self.js, &self.state, node, "error");
-                                continue;
-                            }
-                            String::from_utf8_lossy(&resp.body).to_string()
-                        }
+                    Some(url) => match self.fetch_script(url) {
+                        Ok(source) => source,
                         Err(e) => {
                             self.errors.push(format!("script {url}: {e}"));
                             let _ = dispatch_event(&mut self.js, &self.state, node, "error");
@@ -2805,11 +2803,12 @@ impl Page {
                     }
                     Err(e) => {
                         self.errors.push(format!(
-                            "script error [{}] {}: {} [stack: {}]",
+                            "script error [{}] {}: {} [stack: {}]{}",
                             src.as_ref().map(|u| u.to_string()).unwrap_or_else(|| "inline".into()),
                             e.kind,
                             e.message,
-                            e.stack.join("; ")
+                            e.stack.join("; "),
+                            syntax_excerpt(&source, &e)
                         ));
                         let _ = dispatch_event(&mut self.js, &self.state, node, "error");
                     }
@@ -2820,6 +2819,33 @@ impl Page {
         any
     }
 
+    /// Source of an external classic script: fetched over the network, or
+    /// decoded in place for a `data:` URL (Facebook and Instagram inline
+    /// their bootstrap code that way, and the network client rejected the
+    /// scheme).
+    fn fetch_script(&mut self, url: &Url) -> Result<String, String> {
+        let bytes = if url.scheme == "data" {
+            veyra_common::util::parse_data_url(&url.to_string())
+                .map(|d| d.bytes)
+                .ok_or_else(|| "malformed data: URL".to_string())?
+        } else if url.scheme == "file" {
+            local_resource(url).ok_or_else(|| "file not found".to_string())?
+        } else {
+            let resp = self
+                .client
+                .fetch(Request::get(url.to_string()).kind(ResourceType::Script))
+                .map_err(|e| e.to_string())?;
+            if resp.status >= 400 {
+                return Err(format!("HTTP {}", resp.status));
+            }
+            resp.body
+        };
+        if bytes.len() > self.max_script_bytes {
+            return Err("script too large".into());
+        }
+        Ok(String::from_utf8_lossy(&bytes).to_string())
+    }
+
     /// Collects the classic `<script>` elements a load will run, in document
     /// order. Scripts injected by page code go through `run_pending_scripts`.
     fn script_jobs(&self) -> Vec<ScriptJob> {
@@ -2828,7 +2854,14 @@ impl Page {
             .elements_in_document_order()
             .into_iter()
             .filter(|n| s.doc.tag_name(*n) == "script")
-            .take(60)
+            // A browser runs every script; capping this at 60 silently
+            // dropped the tail of large pages (often their hydration code).
+            .take(5000)
+            // Every module-capable browser skips `nomodule` scripts: they are
+            // the legacy polyfill bundles (Next.js ships core-js this way),
+            // and running them replaced the native Map/Set with core-js's,
+            // which then rejected native instances ("Incompatible receiver").
+            .filter(|n| s.doc.attr(*n, "nomodule").is_none())
             .map(|n| {
                 let ty = s.doc.attr(n, "type").unwrap_or("").to_ascii_lowercase();
                 let src = s.doc.attr(n, "src").map(|v| s.base.resolve(v));
@@ -2840,21 +2873,20 @@ impl Page {
     /// Fetches and evaluates one `<script>` element.
     fn run_script_element(&mut self, job: ScriptJob) {
         let ScriptJob { node: script_node, src, ty, inline } = job;
+            // A parser script that page code already moved (and so ran) when
+            // an earlier script re-inserted it must not run twice.
+            if !self.state.borrow_mut().executed_scripts.insert(script_node) {
+                return;
+            }
             if ty.contains("module") {
                 return;
             }
-            if !ty.is_empty() && ty != "text/javascript" && ty != "application/javascript" && ty != "text/ecmascript" {
+            if !is_classic_script_type(&ty) {
                 return;
             }
             let source = match &src {
-                Some(url) => match self.client.fetch(Request::get(url.to_string()).kind(ResourceType::Script)) {
-                    Ok(resp) => {
-                        if resp.body.len() > self.max_script_bytes {
-                            self.errors.push(format!("script too large: {url}"));
-                            return;
-                        }
-                        String::from_utf8_lossy(&resp.body).to_string()
-                    }
+                Some(url) => match self.fetch_script(url) {
+                    Ok(source) => source,
                     Err(e) => {
                         self.errors.push(format!("script {url}: {e}"));
                         return;
@@ -3409,4 +3441,45 @@ fn set_form_value(b: &mut LayoutBox, node: veyra_dom::NodeId, value: &str) -> bo
         }
     }
     b.children.iter_mut().any(|c| set_form_value(c, node, value))
+}
+
+/// Whether a `<script type>` names classic JavaScript (HTML §4.12.1.1's
+/// JavaScript MIME type essence match; parameters such as `charset` are
+/// ignored, and an empty type means JavaScript).
+pub(crate) fn is_classic_script_type(ty: &str) -> bool {
+    let essence = ty.split(';').next().unwrap_or("").trim();
+    matches!(
+        essence,
+        "" | "text/javascript"
+            | "application/javascript"
+            | "application/ecmascript"
+            | "application/x-ecmascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
+    )
+}
+
+/// For a SyntaxError, the source around the reported offset, so a parser gap
+/// can be read straight off the page's error list.
+fn syntax_excerpt(source: &str, e: &veyra_js::JsError) -> String {
+    if e.kind != "SyntaxError" {
+        return String::new();
+    }
+    let text = format!("{} {}", e.message, e.stack.join(" "));
+    let Some(at) = text.find("offset ") else { return String::new() };
+    let digits: String = text[at + 7..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    let Ok(off) = digits.parse::<usize>() else { return String::new() };
+    let start = off.saturating_sub(80);
+    let excerpt: String = source.chars().skip(start).take(160).collect();
+    format!(" [near: {excerpt:?}]")
 }

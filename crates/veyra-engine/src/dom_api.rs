@@ -347,10 +347,13 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         node,
         |_, st, n| Ok(Value::string(st.borrow().doc.text_content(n))),
         |it, st, n, v| {
-            let text = it.to_string(&v)?;
-            let mut s = st.borrow_mut();
-            s.doc.set_text_content(n, &text);
-            s.note_mutation(Mutation { kind: "childList", target: n, added: vec![], removed: vec![], attribute: None });
+            let text = if matches!(v, Value::Null) { String::new() } else { it.to_string(&v)? };
+            {
+                let mut s = st.borrow_mut();
+                s.doc.set_text_content(n, &text);
+                s.note_mutation(Mutation { kind: "childList", target: n, added: vec![], removed: vec![], attribute: None });
+            }
+            script_children_changed(it, st, n);
             Ok(())
         },
     );
@@ -377,6 +380,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                     s.doc.remove(c);
                 }
                 let nodes = parse_fragment(&mut s.doc, n, &html);
+                mark_parsed_scripts_started(&mut s, &nodes);
                 for c in &nodes {
                     s.doc.append(n, *c);
                 }
@@ -391,6 +395,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                     crate::bindings::connect_subtree(it, st, c);
                 }
             }
+            script_children_changed(it, st, n);
             Ok(())
         },
     );
@@ -414,6 +419,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                 return Ok(Value::Undefined);
             };
             let nodes = parse_fragment(&mut s.doc, n, &html);
+            mark_parsed_scripts_started(&mut s, &nodes);
             for c in &nodes {
                 s.doc.insert_before(parent, *c, reference);
             }
@@ -494,9 +500,37 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         }
         Ok(Value::Undefined)
     });
-    getter(it, obj, "innerText", state, node, |_, st, n| {
-        Ok(Value::string(st.borrow().doc.text_content(n)))
-    });
+    getset(
+        it,
+        obj,
+        "innerText",
+        state,
+        node,
+        |_, st, n| Ok(Value::string(st.borrow().doc.text_content(n))),
+        |it, st, n, v| {
+            // HTMLElement.innerText setter: the text replaces all children,
+            // with each line break becoming a `<br>`.
+            let text = if matches!(v, Value::Null) { String::new() } else { it.to_string(&v)? };
+            {
+                let mut s = st.borrow_mut();
+                s.doc.set_text_content(n, "");
+                let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                for (i, line) in normalized.split('\n').enumerate() {
+                    if i > 0 {
+                        let br = s.doc.create_element("br");
+                        s.doc.append(n, br);
+                    }
+                    if !line.is_empty() {
+                        let t = s.doc.create_text(line);
+                        s.doc.append(n, t);
+                    }
+                }
+                s.note_mutation(Mutation { kind: "childList", target: n, added: vec![], removed: vec![], attribute: None });
+            }
+            script_children_changed(it, st, n);
+            Ok(())
+        },
+    );
     getter(it, obj, "outerText", state, node, |_, st, n| {
         Ok(Value::string(st.borrow().doc.text_content(n)))
     });
@@ -1230,9 +1264,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                 set_shady_parent(it, st, c, n);
                 if connected {
                     crate::bindings::connect_subtree(it, st, c);
-                    if st.borrow().doc.tag_name(c) == "script" {
-                        st.borrow_mut().pending_scripts.push(c);
-                    }
+                    scripts_connected(it, st, c);
                 }
             }
             return Ok(arg(&args, 0));
@@ -1244,8 +1276,8 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             s.note_mutation(Mutation { kind: "childList", target: n, added: vec![child], removed: vec![], attribute: None });
         }
         set_shady_parent(it, st, child, n);
-        if connected && st.borrow().doc.tag_name(child) == "script" {
-            st.borrow_mut().pending_scripts.push(child);
+        if connected {
+            scripts_connected(it, st, child);
         }
         Ok(arg(&args, 0))
     });
@@ -1477,10 +1509,30 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         }
         Ok(Value::Null)
     });
+    // Matches this element directly. Running the selector over the whole
+    // document and looking for the element in the result cost a document
+    // walk per call (event delegation calls it on every event) and never
+    // matched a detached element.
     method(it, obj, "matches", 1, state, node, |it, st, n, args| {
         let sel = it.to_string(&arg(&args, 0))?;
-        let m = st.borrow().doc.query_selector_all(st.borrow().doc.root, &sel).contains(&n);
+        let m = st.borrow().doc.matches(n, &sel);
         Ok(Value::Bool(m))
+    });
+    method(it, obj, "hasChildNodes", 0, state, node, |_, st, n, _| {
+        Ok(Value::Bool(!st.borrow().doc.children(n).is_empty()))
+    });
+    method(it, obj, "isSameNode", 1, state, node, |it, _, n, args| {
+        Ok(Value::Bool(node_of(it, &arg(&args, 0)).ok() == Some(n)))
+    });
+    method(it, obj, "isEqualNode", 1, state, node, |it, st, n, args| {
+        let Ok(other) = node_of(it, &arg(&args, 0)) else { return Ok(Value::Bool(false)) };
+        Ok(Value::Bool(nodes_equal(&st.borrow().doc, n, other)))
+    });
+    // DOM §4.4: DISCONNECTED 1, PRECEDING 2, FOLLOWING 4, CONTAINS 8,
+    // CONTAINED_BY 16, IMPLEMENTATION_SPECIFIC 32.
+    method(it, obj, "compareDocumentPosition", 1, state, node, |it, st, n, args| {
+        let other = node_of(it, &arg(&args, 0))?;
+        Ok(Value::Number(document_position(&st.borrow().doc, n, other) as f64))
     });
     method(it, obj, "contains", 1, state, node, |it, st, n, args| {
         let other = node_of(it, &arg(&args, 0)).ok();
@@ -1938,6 +1990,7 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
             };
             for node in nodes {
                 crate::bindings::connect_subtree(it, st, node);
+                scripts_connected(it, st, node);
             }
         }
         Ok(Value::Undefined)
@@ -2185,6 +2238,7 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
             };
             for n in nodes {
                 crate::bindings::connect_subtree(it, st, n);
+                scripts_connected(it, st, n);
             }
         }
         Ok(Value::Undefined)
@@ -2607,10 +2661,7 @@ fn append_child(it: &mut Interp, state: &Rc<RefCell<DomState>>, parent: NodeId, 
         // Dynamic script elements loaded by the page (Google's module loader,
         // JSONP, analytics, ...) execute once they are connected. The parser's
         // initial script batch is handled separately by `run_scripts`.
-        let is_script = state.borrow().doc.tag_name(child) == "script";
-        if is_script {
-            state.borrow_mut().pending_scripts.push(child);
-        }
+        scripts_connected(it, state, child);
     }
     Ok(())
 }
@@ -2718,9 +2769,7 @@ pub fn install_prototype_methods(it: &mut Interp, state: &Rc<RefCell<DomState>>)
                         }
                         if st.borrow().doc.is_in_document(parent) {
                             crate::bindings::connect_subtree(it, &st, c);
-                            if st.borrow().doc.tag_name(c) == "script" {
-                                st.borrow_mut().pending_scripts.push(c);
-                            }
+                            scripts_connected(it, &st, c);
                         }
                     }
                     return Ok(value);
@@ -2733,9 +2782,7 @@ pub fn install_prototype_methods(it: &mut Interp, state: &Rc<RefCell<DomState>>)
                 }
                 if connected {
                     crate::bindings::connect_subtree(it, &st, child);
-                    if st.borrow().doc.tag_name(child) == "script" {
-                        st.borrow_mut().pending_scripts.push(child);
-                    }
+                    scripts_connected(it, &st, child);
                 }
                 Ok(value)
             }
@@ -2852,5 +2899,167 @@ pub fn install_prototype_methods(it: &mut Interp, state: &Rc<RefCell<DomState>>)
                 Ok(wrappers(it, &st, nodes))
             }
         }));
+    }
+}
+
+/// Structural equality of two nodes (`Node.isEqualNode`).
+fn nodes_equal(doc: &Document, a: NodeId, b: NodeId) -> bool {
+    let (Some(na), Some(nb)) = (doc.node(a), doc.node(b)) else { return false };
+    let same_kind = match (&na.node_type, &nb.node_type) {
+        (NodeType::Element(x), NodeType::Element(y)) => x == y,
+        (NodeType::Text(x), NodeType::Text(y)) | (NodeType::Comment(x), NodeType::Comment(y)) => x == y,
+        (NodeType::Document, NodeType::Document) => true,
+        (NodeType::Doctype(x), NodeType::Doctype(y)) => format!("{x}") == format!("{y}"),
+        _ => false,
+    };
+    if !same_kind {
+        return false;
+    }
+    let mut attrs_a: Vec<&(String, String)> = doc.attrs(a).iter().collect();
+    let mut attrs_b: Vec<&(String, String)> = doc.attrs(b).iter().collect();
+    attrs_a.sort();
+    attrs_b.sort();
+    if attrs_a != attrs_b {
+        return false;
+    }
+    let (ca, cb) = (doc.children(a), doc.children(b));
+    ca.len() == cb.len() && ca.iter().zip(cb).all(|(x, y)| nodes_equal(doc, *x, *y))
+}
+
+/// `Node.compareDocumentPosition(other)` bits, from this node's view.
+fn document_position(doc: &Document, this: NodeId, other: NodeId) -> u32 {
+    if this == other {
+        return 0;
+    }
+    let chain = |n: NodeId| {
+        let mut v = vec![n];
+        let mut cur = doc.parent(n);
+        while let Some(p) = cur {
+            v.push(p);
+            cur = doc.parent(p);
+        }
+        v.reverse();
+        v
+    };
+    let (ca, cb) = (chain(this), chain(other));
+    if ca[0] != cb[0] {
+        // Different trees: disconnected, ordered consistently but arbitrarily.
+        return 1 | 32 | if other.0 < this.0 { 2 } else { 4 };
+    }
+    let mut i = 0;
+    while i < ca.len() && i < cb.len() && ca[i] == cb[i] {
+        i += 1;
+    }
+    if i == ca.len() {
+        return 16 | 4; // other is inside this
+    }
+    if i == cb.len() {
+        return 8 | 2; // other contains this
+    }
+    let parent = ca[i - 1];
+    let kids = doc.children(parent);
+    let pa = kids.iter().position(|k| *k == ca[i]).unwrap_or(0);
+    let pb = kids.iter().position(|k| *k == cb[i]).unwrap_or(0);
+    if pb < pa { 2 } else { 4 }
+}
+
+/// Prepares the `<script>` elements an insertion just connected, in tree
+/// order (HTML "prepare the script element"). External and module scripts
+/// queue for the page pump; inline classic scripts run synchronously inside
+/// the inserting call, as in every browser: feature tests and loaders read
+/// the globals an injected script defines right after `appendChild` returns.
+/// Empty inline scripts stay unstarted, so giving them text later runs them.
+pub(crate) fn scripts_connected(it: &mut Interp, st: &Rc<RefCell<DomState>>, root: NodeId) {
+    // Text inserted into a connected, not yet started script runs it.
+    let parent = st.borrow().doc.parent(root);
+    if let Some(p) = parent {
+        script_children_changed(it, st, p);
+    }
+    let scripts: Vec<NodeId> = {
+        let s = st.borrow();
+        if !s.doc.is_in_document(root) {
+            return;
+        }
+        crate::bindings::subtree_elements(&s.doc, root)
+            .into_iter()
+            .filter(|n| s.doc.tag_name(*n) == "script" && !s.executed_scripts.contains(n))
+            .collect()
+    };
+    for node in scripts {
+        let job = {
+            let s = st.borrow();
+            // An earlier script in this batch may have moved or run it.
+            if !s.doc.is_in_document(node) || s.executed_scripts.contains(&node) {
+                continue;
+            }
+            let ty = s.doc.attr(node, "type").unwrap_or("").to_ascii_lowercase();
+            let inline_classic = s.doc.attr(node, "src").is_none()
+                && s.doc.attr(node, "nomodule").is_none()
+                && crate::page::is_classic_script_type(&ty);
+            if inline_classic {
+                Some(s.doc.text_content(node))
+            } else {
+                None
+            }
+        };
+        match job {
+            None => st.borrow_mut().pending_scripts.push(node),
+            Some(source) if source.trim().is_empty() => {}
+            Some(source) => run_inline_script(it, st, node, &source),
+        }
+    }
+}
+
+/// Runs an inserted inline script now, with `document.currentScript` set.
+/// Errors are reported like any uncaught script error, never thrown into the
+/// code that inserted the element.
+fn run_inline_script(it: &mut Interp, st: &Rc<RefCell<DomState>>, node: NodeId, source: &str) {
+    let (prev_script, prev_base) = {
+        let mut s = st.borrow_mut();
+        s.executed_scripts.insert(node);
+        (s.current_script.replace(node), s.script_base.take())
+    };
+    let name = format!("inline-script-inserted-{node:?}");
+    it.note_source(&name, source);
+    let prev_source = it.current_source.replace(name);
+    let result = it.eval_script(source);
+    it.current_source = prev_source;
+    let mut s = st.borrow_mut();
+    s.current_script = prev_script;
+    s.script_base = prev_base;
+    if let Err(e) = result {
+        s.script_errors.push(format!(
+            "script error [inline, inserted] {}: {} [stack: {}]",
+            e.kind,
+            e.message,
+            e.stack.join("; ")
+        ));
+    }
+}
+
+/// Scripts created by `innerHTML`/`insertAdjacentHTML` are marked "already
+/// started" by the fragment parser and never run.
+fn mark_parsed_scripts_started(s: &mut DomState, nodes: &[NodeId]) {
+    for &n in nodes {
+        for e in crate::bindings::subtree_elements(&s.doc, n) {
+            if s.doc.tag_name(e) == "script" {
+                s.executed_scripts.insert(e);
+            }
+        }
+    }
+}
+
+/// A connected inline script that had no text when inserted runs once its
+/// children change (HTML "children changed steps" for `<script>`).
+fn script_children_changed(it: &mut Interp, st: &Rc<RefCell<DomState>>, node: NodeId) {
+    let run = {
+        let s = st.borrow();
+        s.doc.tag_name(node) == "script"
+            && s.doc.is_in_document(node)
+            && !s.executed_scripts.contains(&node)
+            && s.doc.attr(node, "src").is_none()
+    };
+    if run {
+        scripts_connected(it, st, node);
     }
 }

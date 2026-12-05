@@ -156,6 +156,8 @@ pub struct DomState {
     /// loaders depend on each inserted script executing and firing `load`.
     pub pending_scripts: Vec<NodeId>,
     pub executed_scripts: HashSet<NodeId>,
+    /// Errors from scripts executed synchronously inside DOM calls.
+    pub script_errors: Vec<String>,
     /// Mutations since the last garbage sweep. A mutation can detach nodes
     /// without listing them (`innerHTML` replaces a subtree and reports no
     /// `removed` nodes), so every one of them is a hint that a sweep may have
@@ -228,6 +230,7 @@ impl DomState {
             host_overrides: HashMap::new(),
             pending_scripts: Vec::new(),
             executed_scripts: HashSet::new(),
+            script_errors: Vec::new(),
             garbage_hint: 0,
         }
     }

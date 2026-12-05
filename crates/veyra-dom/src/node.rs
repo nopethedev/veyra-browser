@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 
-use veyra_common::util::escape_html;
 use veyra_common::Url;
 
 use crate::selector::{MatchContext, Selector};
@@ -709,7 +708,21 @@ impl Document {
 
     pub fn serialize(&self, node: NodeId, out: &mut String) {
         match self.node(node).map(|n| &n.node_type) {
-            Some(NodeType::Text(t)) => out.push_str(&escape_html(t)),
+            Some(NodeType::Text(t)) => {
+                // Text inside raw-text elements is serialized literally so
+                // `el.innerHTML = other.innerHTML` round-trips script source.
+                let raw = self.parent(node).map_or(false, |p| {
+                    matches!(
+                        self.tag_name(p),
+                        "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" | "noscript"
+                    )
+                });
+                if raw {
+                    out.push_str(t);
+                } else {
+                    escape_serialized(t, false, out);
+                }
+            }
             Some(NodeType::Comment(t)) => {
                 out.push_str("<!--");
                 out.push_str(t);
@@ -727,23 +740,15 @@ impl Document {
                     out.push(' ');
                     out.push_str(k);
                     out.push_str("=\"");
-                    out.push_str(&escape_html(v));
+                    escape_serialized(v, true, out);
                     out.push('"');
                 }
                 out.push('>');
                 if is_void_element(tag) {
                     return;
                 }
-                if matches!(tag.as_str(), "script" | "style" | "textarea" | "title") {
-                    for c in self.children(node) {
-                        if let Some(NodeType::Text(t)) = self.node(*c).map(|n| &n.node_type) {
-                            out.push_str(t);
-                        }
-                    }
-                } else {
-                    for c in self.children(node) {
-                        self.serialize(*c, out);
-                    }
+                for c in self.children(node) {
+                    self.serialize(*c, out);
                 }
                 out.push_str("</");
                 out.push_str(tag);
@@ -985,7 +990,21 @@ mod tests {
         d.set_attr(p, "title", "a<b");
         let t = d.create_text("<hi> & bye");
         d.append(p, t);
-        assert_eq!(d.outer_html(p), "<p title=\"a&lt;b\">&lt;hi&gt; &amp; bye</p>");
+        // HTML fragment serialization: `<` stays literal in attribute values,
+        // quotes stay literal in text.
+        assert_eq!(d.outer_html(p), "<p title=\"a<b\">&lt;hi&gt; &amp; bye</p>");
+        let q = d.create_text("\"q\" \u{a0}");
+        d.append(p, q);
+        assert!(d.outer_html(p).ends_with("\"q\" &nbsp;</p>"));
+        // Raw-text elements serialize their text literally; RCDATA escapes it.
+        let script = d.create_element("script");
+        let code = d.create_text("if (a < b && c > d) {}");
+        d.append(script, code);
+        assert_eq!(d.outer_html(script), "<script>if (a < b && c > d) {}</script>");
+        let title = d.create_element("title");
+        let tt = d.create_text("a < b");
+        d.append(title, tt);
+        assert_eq!(d.outer_html(title), "<title>a &lt; b</title>");
     }
 
     #[test]
@@ -1012,4 +1031,20 @@ fn parse_srcset_descriptor(text: &str) -> Option<f32> {
         return x.trim().parse::<f32>().ok().map(|d| d * 1000.0);
     }
     None
+}
+
+/// The HTML fragment serialization escapes: `&`, NBSP, and `<`/`>` in text or
+/// `"` in attribute values. Quotes in text and `<` in attributes stay literal,
+/// as in every browser's `innerHTML`.
+fn escape_serialized(s: &str, attribute: bool, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '\u{a0}' => out.push_str("&nbsp;"),
+            '"' if attribute => out.push_str("&quot;"),
+            '<' if !attribute => out.push_str("&lt;"),
+            '>' if !attribute => out.push_str("&gt;"),
+            _ => out.push(c),
+        }
+    }
 }

@@ -90,6 +90,24 @@ pub fn parse_document(html: &str, base_url: Url) -> (Document, ParserStats) {
 pub fn parse_fragment(doc: &mut Document, context: NodeId, html: &str) -> Vec<NodeId> {
     let base = doc.base_url.clone();
     let tag = doc.tag_name(context).to_string();
+    // The context element picks the tokenizer's initial state: inside
+    // script/style/textarea/... the markup is character data, and because no
+    // start tag was emitted no end tag is "appropriate", so it is all text.
+    let raw_state = match tag.as_str() {
+        "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes" | "noscript" | "plaintext" => Some(false),
+        "textarea" | "title" => Some(true),
+        _ => None,
+    };
+    if let Some(rcdata) = raw_state {
+        if html.is_empty() {
+            return Vec::new();
+        }
+        let text = if rcdata { crate::tokenizer::decode_entities(html) } else { html.to_string() };
+        let container = doc.create_element(&tag);
+        let node = doc.create_text(&text);
+        doc.append(container, node);
+        return vec![node];
+    }
     let mut builder = TreeBuilder::new(doc, base, true);
     let container = builder.doc.create_element(if tag.is_empty() { "div" } else { &tag });
     builder.fragment_root = Some(container);
@@ -823,5 +841,37 @@ mod tests {
         assert_eq!(doc.attr(div, "title"), Some("a & b"));
         assert_eq!(doc.query_selector_all(doc.root, "img").len(), 1);
         assert_eq!(doc.inner_html(div), "<img src=\"x\"><br>");
+    }
+
+    /// innerHTML on a raw-text element keeps the markup as text: the
+    /// fragment parser starts in the context element's tokenizer state.
+    #[test]
+    fn fragment_in_raw_text_context_is_text() {
+        let (mut doc, _) = parse_document("<body></body>", Url::parse("https://x.test/").unwrap());
+        let script = doc.create_element("script");
+        let nodes = parse_fragment(&mut doc, script, "for(var r=0;r<t;r++)n[r]=1;</script><p>");
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(doc.text_content(nodes[0]), "for(var r=0;r<t;r++)n[r]=1;</script><p>");
+        let textarea = doc.create_element("textarea");
+        let nodes = parse_fragment(&mut doc, textarea, "a &lt; <b>");
+        assert_eq!(doc.text_content(nodes[0]), "a < <b>");
+        let div = doc.create_element("div");
+        let nodes = parse_fragment(&mut doc, div, "<b>x</b>");
+        assert_eq!(doc.tag_name(nodes[0]), "b");
+    }
+
+    /// RCDATA decodes character references, and a lookalike end tag such as
+    /// `</scripts>` does not end a script.
+    #[test]
+    fn raw_text_end_tags_and_rcdata() {
+        let (doc, _) = parse_document(
+            "<title>A &amp; B</title><script>var x = \"</scripts>\"; var y = 1;</script><p id=after>z</p>",
+            Url::parse("https://x.test/").unwrap(),
+        );
+        let title = doc.query_selector(doc.root, "title").unwrap();
+        assert_eq!(doc.text_content(title), "A & B");
+        let script = doc.query_selector(doc.root, "script").unwrap();
+        assert_eq!(doc.text_content(script), "var x = \"</scripts>\"; var y = 1;");
+        assert!(doc.query_selector(doc.root, "#after").is_some());
     }
 }

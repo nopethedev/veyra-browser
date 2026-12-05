@@ -283,7 +283,9 @@ impl fmt::Display for Url {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:", self.scheme)?;
         if self.is_special() {
-            if !self.host.is_empty() {
+            // A special URL always has a host; `file:` URLs keep an empty one,
+            // so `file:///tmp/a` serializes with all three slashes.
+            if !self.host.is_empty() || self.scheme == "file" {
                 write!(f, "//")?;
                 if !self.username.is_empty() {
                     write!(f, "{}", self.username)?;

@@ -1371,6 +1371,14 @@ pub fn install(it: &mut Interp) {
         define(o, "toStringTag", Value::string("@@symbol:Symbol.toStringTag"));
         define(o, "hasInstance", Value::string("@@symbol:Symbol.hasInstance"));
         define(o, "toPrimitive", Value::string("@@symbol:Symbol.toPrimitive"));
+        // The remaining well-known symbols. Polyfill suites (core-js, babel
+        // helpers) read them during feature detection.
+        for name in [
+            "species", "match", "matchAll", "replace", "search", "split",
+            "isConcatSpreadable", "unscopables", "dispose", "asyncDispose",
+        ] {
+            define(o, name, Value::string(format!("@@symbol:Symbol.{name}")));
+        }
     }
     it.set_global("Symbol", symbol_ctor);
 
@@ -2078,7 +2086,12 @@ pub fn install(it: &mut Interp) {
     });
     method!(map_proto, "set", 2, |_, this, args| {
         let obj = this.as_object().ok_or_else(|| JsError::type_error("not a Map"))?;
-        let key = arg(&args, 0);
+        // Keys are normalised: -0 is stored as +0 (core-js tests exactly
+        // this and replaces the whole Map when it fails).
+        let key = match arg(&args, 0) {
+            Value::Number(n) if n == 0.0 => Value::Number(0.0),
+            k => k,
+        };
         let value = arg(&args, 1);
         if let ObjKind::Map(m) = &mut obj.borrow_mut().kind {
             if let Some(entry) = m.iter_mut().find(|(k, _)| k.same_value_zero(&key)) {
@@ -2193,7 +2206,10 @@ pub fn install(it: &mut Interp) {
     });
     method!(set_proto, "add", 1, |_, this, args| {
         let obj = this.as_object().ok_or_else(|| JsError::type_error("not a Set"))?;
-        let value = arg(&args, 0);
+        let value = match arg(&args, 0) {
+            Value::Number(n) if n == 0.0 => Value::Number(0.0),
+            v => v,
+        };
         if let ObjKind::Set(s) = &mut obj.borrow_mut().kind {
             if !s.iter().any(|x| x.same_value_zero(&value)) {
                 s.push(value);

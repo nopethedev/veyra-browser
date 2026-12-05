@@ -212,39 +212,42 @@ impl<'a> Tokenizer<'a> {
         let closing = format!("</{tag}");
         let hay = &self.src[self.pos..];
         let lower = hay.to_ascii_lowercase();
-        match lower.find(&closing) {
-            Some(idx) => {
-                let boundary = lower.as_bytes().get(idx + closing.len()).copied();
-                let valid = match boundary {
-                    None => true,
-                    Some(b) => matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'/' | b'>'),
-                };
-                if !valid {
-                    // Not a real end tag; emit the whole thing as text.
-                    let text = hay.to_string();
-                    self.advance(hay.len());
-                    self.raw = None;
-                    return Token::Text(text);
+        // Find the first *appropriate* end tag: `</tag` followed by
+        // whitespace, `/`, `>` or EOF. Lookalikes such as `</scripts` stay text.
+        let mut from = 0;
+        let end = loop {
+            match lower[from..].find(&closing) {
+                Some(rel) => {
+                    let idx = from + rel;
+                    let boundary = lower.as_bytes().get(idx + closing.len()).copied();
+                    if boundary.map_or(true, |b| {
+                        matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'/' | b'>')
+                    }) {
+                        break Some(idx);
+                    }
+                    from = idx + closing.len();
                 }
-                let text = hay[..idx].to_string();
-                self.advance(idx);
-                self.raw = None;
-                if text.is_empty() {
-                    self.next_token()
-                } else {
-                    Token::Text(text)
-                }
+                None => break None,
             }
-            None => {
-                let text = hay.to_string();
-                self.advance(hay.len());
-                self.raw = None;
-                if text.is_empty() {
-                    Token::Eof
-                } else {
-                    Token::Text(text)
-                }
+        };
+        let idx = end.unwrap_or(hay.len());
+        let raw = &hay[..idx];
+        // RCDATA elements decode character references; RAWTEXT/script data do not.
+        let text = if matches!(tag, "textarea" | "title") {
+            decode_entities(raw)
+        } else {
+            raw.to_string()
+        };
+        self.advance(idx);
+        self.raw = None;
+        if text.is_empty() {
+            if end.is_some() {
+                self.next_token()
+            } else {
+                Token::Eof
             }
+        } else {
+            Token::Text(text)
         }
     }
 

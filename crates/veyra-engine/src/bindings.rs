@@ -384,6 +384,9 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         ("thead", "HTMLTableSectionElement"),
         ("tfoot", "HTMLTableSectionElement"),
         ("colgroup", "HTMLTableColElement"),
+        ("th", "HTMLTableCellElement"),
+        ("listing", "HTMLPreElement"),
+        ("xmp", "HTMLPreElement"),
         ("del", "HTMLModElement"),
         ("q", "HTMLQuoteElement"),
     ] {
@@ -1722,6 +1725,17 @@ fn install_dom_prototypes(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
             }
         }
     }
+    // Interfaces with an intermediate HTML parent (applied after the
+    // HTMLElement pass above, which would otherwise flatten them).
+    for (child, parent) in [("HTMLVideoElement", "HTMLMediaElement"), ("HTMLAudioElement", "HTMLMediaElement")] {
+        let (child, parent) = {
+            let s = state.borrow();
+            (s.interface_protos.get(child).cloned(), s.interface_protos.get(parent).cloned())
+        };
+        if let (Some(Value::Object(c)), Some(Value::Object(p))) = (child, parent) {
+            c.borrow_mut().proto = Some(p);
+        }
+    }
     let forward = |it: &mut Interp, name: &'static str, proto: Option<Value>| {
         if let Some(Value::Object(proto)) = proto {
             // If the wrapper has no method of its own, member lookup finds this
@@ -2338,7 +2352,7 @@ pub(crate) fn upgrade_element(it: &mut Interp, state: &Rc<RefCell<DomState>>, no
     }
 }
 
-fn subtree_elements(doc: &Document, root: NodeId) -> Vec<NodeId> {
+pub(crate) fn subtree_elements(doc: &Document, root: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();
     let mut stack = vec![root];
     while let Some(n) = stack.pop() {

@@ -233,6 +233,23 @@
     });
   }
 
+  // `get [Symbol.species]() { return this; }` on the built-in constructors.
+  ['Array', 'Map', 'Set', 'Promise', 'RegExp', 'ArrayBuffer'].forEach(function (n) {
+    var C = G[n];
+    if (C && typeof Symbol.species !== 'undefined') {
+      try {
+        if (!Object.getOwnPropertyDescriptor(C, Symbol.species)) {
+          Object.defineProperty(C, Symbol.species, { get: function () { return this; }, configurable: true });
+        }
+      } catch (e) {}
+    }
+  });
+  if (typeof Symbol.unscopables !== 'undefined' && !AP[Symbol.unscopables]) {
+    try {
+      Object.defineProperty(AP, Symbol.unscopables, { value: { at: true, copyWithin: true, entries: true, fill: true, find: true, findIndex: true, findLast: true, findLastIndex: true, flat: true, flatMap: true, includes: true, keys: true, toReversed: true, toSorted: true, toSpliced: true, values: true }, configurable: true });
+    } catch (e) {}
+  }
+
   // ---- DOM: nodes and elements -----------------------------------------
 
   var NP = proto(G.Node), EP = proto(G.Element), HP = proto(G.HTMLElement), DP = proto(G.Document);
@@ -241,7 +258,15 @@
   def(NP, 'lookupNamespaceURI', function (prefix) { return prefix ? null : XHTML; });
   def(NP, 'lookupPrefix', function () { return null; });
   def(NP, 'isDefaultNamespace', function (ns) { return ns === XHTML; });
-  getter(NP, 'baseURI', function () { return (G.document && document.baseURI) || location.href; });
+  // The document base URL: the first `<base href>` resolved against the
+  // document URL. (`document` is a Node too, so this must not read
+  // `document.baseURI` back.)
+  getter(NP, 'baseURI', function () {
+    var doc = G.document, u = String((doc && doc.URL) || location.href);
+    var b = doc && doc.querySelector ? doc.querySelector('base[href]') : null;
+    if (b) { try { return new URL(b.getAttribute('href'), u).href; } catch (e) {} }
+    return u;
+  });
 
   function inSvg(el) {
     var tag = String(el.tagName || '');
@@ -906,5 +931,222 @@
       create: function () { return resolved(null); },
       preventSilentAccess: function () { return resolved(); }
     });
+  }
+})();
+
+// HTML attribute reflection (HTML §2.6.1). IDL properties such as
+// `form.method`, `td.colSpan`, `script.defer` or `label.htmlFor` mirror a
+// content attribute with typed conversion; frameworks read and write them
+// directly. Accessors live on the interface prototypes, so a native property
+// on a node wrapper still takes precedence.
+(function () {
+  if (typeof document === 'undefined' || typeof HTMLElement === 'undefined') return;
+  function str(attr) {
+    return {
+      get: function () { var v = this.getAttribute(attr); return v === null ? '' : v; },
+      set: function (v) { this.setAttribute(attr, String(v)); }
+    };
+  }
+  function bool(attr) {
+    return {
+      get: function () { return this.hasAttribute(attr); },
+      set: function (v) { if (v) this.setAttribute(attr, ''); else this.removeAttribute(attr); }
+    };
+  }
+  function parseIntAttr(v) {
+    var m = /^[\t\n\f\r ]*([-+]?\d+)/.exec(v);
+    return m ? parseInt(m[1], 10) : NaN;
+  }
+  // `limited`: values below `min` fall back to the default; `clamp`: they
+  // are clamped into [min, max].
+  function num(attr, def, min, max, clamp) {
+    return {
+      get: function () {
+        var v = this.getAttribute(attr);
+        if (v === null) return def;
+        var n = parseIntAttr(v);
+        if (isNaN(n)) return def;
+        if (min !== undefined && n < min) return clamp ? min : def;
+        if (max !== undefined && n > max) return clamp ? max : def;
+        return n;
+      },
+      set: function (v) {
+        var n = Math.trunc(Number(v)) || 0;
+        if (min !== undefined && min >= 0 && n < 0 && !clamp) throw new DOMException('The value provided is negative.', 'IndexSizeError');
+        this.setAttribute(attr, String(n));
+      }
+    };
+  }
+  function dbl(attr, def, positive) {
+    return {
+      get: function () {
+        var v = this.getAttribute(attr);
+        var n = v === null ? NaN : parseFloat(v);
+        if (isNaN(n) || !isFinite(n) || (positive && n <= 0)) return def;
+        return n;
+      },
+      set: function (v) { this.setAttribute(attr, String(Number(v))); }
+    };
+  }
+  function en(attr, values, missing, invalid) {
+    return {
+      get: function () {
+        var v = this.getAttribute(attr);
+        if (v === null) return missing;
+        var lower = v.toLowerCase();
+        return values.indexOf(lower) >= 0 ? lower : invalid;
+      },
+      set: function (v) {
+        if (v === null && missing === null) this.removeAttribute(attr);
+        else this.setAttribute(attr, String(v));
+      }
+    };
+  }
+  function cors() {
+    var d = en('crossorigin', ['anonymous', 'use-credentials'], null, 'anonymous');
+    var get = d.get;
+    d.get = function () { var v = this.getAttribute('crossorigin'); return v === '' ? 'anonymous' : get.call(this); };
+    return d;
+  }
+  function url(attr, docFallback) {
+    return {
+      get: function () {
+        var v = this.getAttribute(attr);
+        if (v === null) return docFallback ? String(document.URL) : '';
+        try { return new URL(v, document.baseURI).href; } catch (e) { return v; }
+      },
+      set: function (v) { this.setAttribute(attr, String(v)); }
+    };
+  }
+  var textProp = {
+    get: function () { return this.textContent; },
+    set: function (v) { this.textContent = v === null ? '' : String(v); }
+  };
+  var priority = en('fetchpriority', ['high', 'low', 'auto'], 'auto', 'auto');
+  var formMethod = en('formmethod', ['get', 'post', 'dialog'], '', 'get');
+  var formEnctype = en('formenctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], '', 'application/x-www-form-urlencoded');
+  var enctype = en('enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded', 'application/x-www-form-urlencoded');
+  // Scripts made by `createElement` are "force async" until `async = false`.
+  var parserScripts = new WeakSet(), asyncCleared = new WeakSet();
+  try {
+    var initial = document.querySelectorAll('script');
+    for (var i = 0; i < initial.length; i++) parserScripts.add(initial[i]);
+  } catch (e) {}
+  var table = {
+    HTMLElement: {
+      autofocus: bool('autofocus'), nonce: str('nonce'), enterKeyHint: str('enterkeyhint'),
+      autocapitalize: str('autocapitalize'),
+      translate: {
+        get: function () {
+          for (var e = this; e && e.getAttribute; e = e.parentNode) {
+            var v = e.getAttribute('translate');
+            if (v !== null) { v = v.toLowerCase(); if (v === '' || v === 'yes') return true; if (v === 'no') return false; }
+          }
+          return true;
+        },
+        set: function (v) { this.setAttribute('translate', v ? 'yes' : 'no'); }
+      }
+    },
+    HTMLInputElement: {
+      readOnly: bool('readonly'), required: bool('required'), multiple: bool('multiple'),
+      placeholder: str('placeholder'), maxLength: num('maxlength', -1, 0), minLength: num('minlength', -1, 0),
+      size: num('size', 20, 1), min: str('min'), max: str('max'), step: str('step'), pattern: str('pattern'),
+      autocomplete: str('autocomplete'), accept: str('accept'), alt: str('alt'), dirName: str('dirname'),
+      defaultValue: str('value'), defaultChecked: bool('checked'), formNoValidate: bool('formnovalidate'),
+      formAction: url('formaction', true), formMethod: formMethod, formEnctype: formEnctype, formTarget: str('formtarget'),
+      src: url('src'), width: num('width', 0, 0), height: num('height', 0, 0),
+      list: { get: function () { var id = this.getAttribute('list'); return id ? document.getElementById(id) : null; } }
+    },
+    HTMLButtonElement: {
+      type: en('type', ['submit', 'reset', 'button'], 'submit', 'submit'),
+      formAction: url('formaction', true), formMethod: formMethod, formEnctype: formEnctype,
+      formNoValidate: bool('formnovalidate'), formTarget: str('formtarget')
+    },
+    HTMLFormElement: {
+      method: en('method', ['get', 'post', 'dialog'], 'get', 'get'), action: url('action', true),
+      enctype: enctype, encoding: enctype, target: str('target'), noValidate: bool('novalidate'),
+      acceptCharset: str('accept-charset'), autocomplete: en('autocomplete', ['on', 'off'], 'on', 'on'), rel: str('rel')
+    },
+    HTMLTextAreaElement: {
+      rows: num('rows', 2, 1), cols: num('cols', 20, 1), placeholder: str('placeholder'), readOnly: bool('readonly'),
+      required: bool('required'), maxLength: num('maxlength', -1, 0), minLength: num('minlength', -1, 0),
+      wrap: str('wrap'), autocomplete: str('autocomplete'), dirName: str('dirname'), defaultValue: textProp
+    },
+    HTMLSelectElement: { multiple: bool('multiple'), size: num('size', 0, 0), required: bool('required'), autocomplete: str('autocomplete') },
+    HTMLOptionElement: {
+      defaultSelected: bool('selected'),
+      label: {
+        get: function () { var l = this.getAttribute('label'); return l !== null ? l : this.textContent.replace(/[\t\n\f\r ]+/g, ' ').trim(); },
+        set: function (v) { this.setAttribute('label', String(v)); }
+      }
+    },
+    HTMLOptGroupElement: { label: str('label') },
+    HTMLFieldSetElement: { name: str('name') },
+    HTMLLabelElement: { htmlFor: str('for') },
+    HTMLDetailsElement: { open: bool('open') },
+    HTMLDialogElement: { open: bool('open') },
+    HTMLTableCellElement: {
+      colSpan: num('colspan', 1, 1, 1000, true), rowSpan: num('rowspan', 1, 0, 65534, true),
+      headers: str('headers'), scope: str('scope'), abbr: str('abbr')
+    },
+    HTMLTableColElement: { span: num('span', 1, 1, 1000, true) },
+    HTMLOListElement: { start: num('start', 1), reversed: bool('reversed'), type: str('type') },
+    HTMLLIElement: { value: num('value', 0) },
+    HTMLMediaElement: {
+      autoplay: bool('autoplay'), controls: bool('controls'), loop: bool('loop'), defaultMuted: bool('muted'),
+      preload: str('preload'), crossOrigin: cors()
+    },
+    HTMLVideoElement: { playsInline: bool('playsinline'), poster: url('poster'), width: num('width', 0, 0), height: num('height', 0, 0) },
+    HTMLIFrameElement: {
+      allow: str('allow'), allowFullscreen: bool('allowfullscreen'), loading: en('loading', ['lazy', 'eager'], 'eager', 'eager'),
+      referrerPolicy: str('referrerpolicy'), srcdoc: str('srcdoc'), width: str('width'), height: str('height')
+    },
+    HTMLImageElement: {
+      crossOrigin: cors(), referrerPolicy: str('referrerpolicy'), useMap: str('usemap'), isMap: bool('ismap'),
+      fetchPriority: priority
+    },
+    HTMLLinkElement: {
+      crossOrigin: cors(), integrity: str('integrity'), referrerPolicy: str('referrerpolicy'),
+      imageSrcset: str('imagesrcset'), imageSizes: str('imagesizes'), fetchPriority: priority, disabled: bool('disabled')
+    },
+    HTMLScriptElement: {
+      text: textProp, crossOrigin: cors(), integrity: str('integrity'), noModule: bool('nomodule'), defer: bool('defer'),
+      charset: str('charset'), referrerPolicy: str('referrerpolicy'), fetchPriority: priority, event: str('event'),
+      htmlFor: str('for'),
+      async: {
+        get: function () {
+          return this.hasAttribute('async') || (!parserScripts.has(this) && !asyncCleared.has(this));
+        },
+        set: function (v) {
+          if (v) this.setAttribute('async', '');
+          else { this.removeAttribute('async'); asyncCleared.add(this); }
+        }
+      }
+    },
+    HTMLTimeElement: { dateTime: str('datetime') },
+    HTMLDataElement: { value: str('value') },
+    HTMLSourceElement: { src: url('src'), srcset: str('srcset'), sizes: str('sizes'), media: str('media'), type: str('type') },
+    HTMLTrackElement: { src: url('src'), kind: str('kind'), srclang: str('srclang'), label: str('label'), default: bool('default') },
+    HTMLAnchorElement: { hreflang: str('hreflang'), type: str('type'), ping: str('ping'), referrerPolicy: str('referrerpolicy'), text: textProp },
+    HTMLAreaElement: { alt: str('alt'), coords: str('coords'), shape: str('shape'), ping: str('ping'), referrerPolicy: str('referrerpolicy') },
+    HTMLBaseElement: { target: str('target') },
+    HTMLStyleElement: { media: str('media') },
+    HTMLProgressElement: { max: dbl('max', 1, true) },
+    HTMLMeterElement: { min: dbl('min', 0), max: dbl('max', 1), low: dbl('low', 0), high: dbl('high', 1), optimum: dbl('optimum', 0.5) },
+    HTMLCanvasElement: { width: num('width', 300, 0), height: num('height', 150, 0) },
+    HTMLEmbedElement: { type: str('type'), width: str('width'), height: str('height'), src: url('src') },
+    HTMLObjectElement: { type: str('type'), width: str('width'), height: str('height'), data: url('data') },
+    HTMLQuoteElement: { cite: url('cite') },
+    HTMLModElement: { cite: url('cite'), dateTime: str('datetime') }
+  };
+  for (var iface in table) {
+    var C = window[iface];
+    if (typeof C !== 'function' || !C.prototype) continue;
+    var P = C.prototype, props = table[iface];
+    for (var name in props) {
+      if (Object.prototype.hasOwnProperty.call(P, name)) continue;
+      var d = props[name];
+      Object.defineProperty(P, name, { get: d.get, set: d.set, enumerable: true, configurable: true });
+    }
   }
 })();
