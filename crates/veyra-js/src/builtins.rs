@@ -257,6 +257,25 @@ pub fn install(it: &mut Interp) {
         if let Some(d) = it.proxy_own_descriptor(&obj, &key)? {
             return Ok(d);
         }
+        // `lastIndex` is an own data property of every RegExp instance
+        // (libraries such as is-regex probe for it); it lives in the
+        // object's internal slot here, so describe it from there.
+        if key == "lastIndex" {
+            let idx = match &obj.borrow().kind {
+                ObjKind::RegExp { last_index, .. } => Some(*last_index),
+                _ => None,
+            };
+            if let Some(idx) = idx {
+                let d = it.object();
+                if let Some(o) = d.as_object() {
+                    define(o, "value", Value::Number(idx as f64));
+                    define(o, "writable", Value::Bool(true));
+                    define(o, "enumerable", Value::Bool(false));
+                    define(o, "configurable", Value::Bool(false));
+                }
+                return Ok(d);
+            }
+        }
         let prop = match own_prop(&obj, &key) {
             Some(p) => p,
             None => return Ok(Value::Undefined),
@@ -864,25 +883,7 @@ pub fn install(it: &mut Interp) {
     });
     method!(array_proto, "toSorted", 1, |it, this, args| {
         let mut values = array_like_values(&this).unwrap_or_default();
-        let cmp = args.first().cloned().filter(|v| v.is_callable());
-        if let Some(cmp) = cmp {
-            let mut result = Ok(());
-            values.sort_by(|a, b| {
-                if result.is_err() {
-                    return std::cmp::Ordering::Equal;
-                }
-                match it.call_value(&cmp, Value::Undefined, vec![a.clone(), b.clone()]) {
-                    Ok(v) => {
-                        let n = v.to_number();
-                        if n < 0.0 { std::cmp::Ordering::Less } else if n > 0.0 { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }
-                    }
-                    Err(e) => { result = Err(e); std::cmp::Ordering::Equal }
-                }
-            });
-            result?;
-        } else {
-            values.sort_by(|a, b| it.to_string(a).unwrap_or_default().cmp(&it.to_string(b).unwrap_or_default()));
-        }
+        js_sort(it, &mut values, &arg(&args, 0))?;
         Ok(it.array_from(values))
     });
     method!(array_proto, "reverse", 0, |_, this, _| {
@@ -893,34 +894,7 @@ pub fn install(it: &mut Interp) {
     });
     method!(array_proto, "sort", 1, |it, this, args| {
         let mut values = array_like_values(&this).unwrap_or_default();
-        let cmp = args.first().cloned().filter(|v| v.is_callable());
-        if let Some(cmp) = cmp {
-            let mut result = Ok(());
-            values.sort_by(|a, b| {
-                if result.is_err() {
-                    return std::cmp::Ordering::Equal;
-                }
-                match it.call_value(&cmp, Value::Undefined, vec![a.clone(), b.clone()]) {
-                    Ok(v) => {
-                        let n = v.to_number();
-                        if n < 0.0 {
-                            std::cmp::Ordering::Less
-                        } else if n > 0.0 {
-                            std::cmp::Ordering::Greater
-                        } else {
-                            std::cmp::Ordering::Equal
-                        }
-                    }
-                    Err(e) => {
-                        result = Err(e);
-                        std::cmp::Ordering::Equal
-                    }
-                }
-            });
-            result?;
-        } else {
-            values.sort_by(|a, b| it.to_string(a).unwrap_or_default().cmp(&it.to_string(b).unwrap_or_default()));
-        }
+        js_sort(it, &mut values, &arg(&args, 0))?;
         store_array_values(&this, &values);
         Ok(this)
     });
@@ -4174,6 +4148,40 @@ pub fn install(it: &mut Interp) {
         it.clear_timer(arg(&args, 0).to_number());
         Ok(Value::Undefined)
     }));
+    seal_builtin_members(it);
+}
+
+/// ECMAScript built-in members are non-enumerable: `Object.keys(Math)`,
+/// `for (k in [])` and `Object.keys(fn)` see none of them. Applied once,
+/// after the built-ins exist and before any page script, to every global
+/// constructor or namespace object, its prototype and the intrinsic
+/// prototypes. (Web IDL members installed later stay enumerable, as in
+/// browsers.)
+fn seal_builtin_members(it: &mut Interp) {
+    fn seal(o: &ObjRef) {
+        for p in o.borrow_mut().props.values_mut() {
+            p.enumerable = false;
+        }
+    }
+    let global = it.global.clone();
+    let values: Vec<Value> = global.borrow().props.values().map(|p| p.value.clone()).collect();
+    for v in values {
+        let Value::Object(o) = v else { continue };
+        if Rc::ptr_eq(&o, &global) {
+            continue;
+        }
+        seal(&o);
+        let proto = o.borrow().props.get("prototype").map(|p| p.value.clone());
+        if let Some(Value::Object(p)) = proto {
+            seal(&p);
+        }
+    }
+    for p in it.intrinsics.protos() {
+        seal(p);
+    }
+    for p in [it.intrinsics.object_proto.clone(), it.intrinsics.function_proto.clone()] {
+        seal(&p);
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -5771,4 +5779,76 @@ fn bigint_to_radix(n: i128, radix: u32) -> String {
         digits.push('-');
     }
     digits.iter().rev().collect()
+}
+
+/// Array.prototype.sort's ordering: `undefined` last without consulting the
+/// comparator, the rest by the comparator (or by string value), stably.
+/// A merge sort that accepts any comparator, including an inconsistent one
+/// (`() => Math.random() - 0.5` shuffles are common), where the standard
+/// library's sort panics; a throwing comparator aborts with its error.
+pub fn js_sort(it: &mut Interp, values: &mut Vec<Value>, comparator: &Value) -> Result<(), JsError> {
+    let (mut defined, undefined): (Vec<Value>, Vec<Value>) = values.drain(..).partition(|v| !v.is_undefined());
+    if comparator.is_callable() {
+        let cmp = comparator.clone();
+        merge_sort(&mut defined, &mut |a: &Value, b: &Value| -> Result<bool, JsError> {
+            // true when b must come before a.
+            let r = it.call_value(&cmp, Value::Undefined, vec![a.clone(), b.clone()])?;
+            Ok(it.to_number_value(&r)? > 0.0)
+        })?;
+    } else {
+        let mut keyed: Vec<(String, Value)> = Vec::with_capacity(defined.len());
+        for v in defined.drain(..) {
+            keyed.push((it.to_string(&v)?, v));
+        }
+        // Code unit order, as JS compares strings.
+        keyed.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+        defined = keyed.into_iter().map(|(_, v)| v).collect();
+    }
+    values.extend(defined);
+    values.extend(undefined);
+    Ok(())
+}
+
+fn merge_sort(
+    v: &mut Vec<Value>,
+    after: &mut dyn FnMut(&Value, &Value) -> Result<bool, JsError>,
+) -> Result<(), JsError> {
+    let n = v.len();
+    if n < 2 {
+        return Ok(());
+    }
+    let mut buf = v.clone();
+    let mut width = 1;
+    while width < n {
+        let mut start = 0;
+        while start < n {
+            let mid = (start + width).min(n);
+            let end = (start + 2 * width).min(n);
+            let (mut i, mut j, mut k) = (start, mid, start);
+            while i < mid && j < end {
+                if after(&v[i], &v[j])? {
+                    buf[k] = v[j].clone();
+                    j += 1;
+                } else {
+                    buf[k] = v[i].clone();
+                    i += 1;
+                }
+                k += 1;
+            }
+            while i < mid {
+                buf[k] = v[i].clone();
+                i += 1;
+                k += 1;
+            }
+            while j < end {
+                buf[k] = v[j].clone();
+                j += 1;
+                k += 1;
+            }
+            start = end;
+        }
+        std::mem::swap(v, &mut buf);
+        width *= 2;
+    }
+    Ok(())
 }

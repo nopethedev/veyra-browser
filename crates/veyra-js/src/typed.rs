@@ -641,36 +641,7 @@ pub fn install(it: &mut Interp, object_proto: &ObjRef, array_proto: &ObjRef, fun
     });
     fn sort_values(it: &mut Interp, vals: &mut Vec<Value>, cmp: &Value) -> Result<(), JsError> {
         if cmp.is_callable() {
-            // Insertion-merge via a fallible comparator.
-            let mut err = None;
-            let mut keyed: Vec<Value> = vals.clone();
-            let mut i = 1;
-            while i < keyed.len() {
-                let mut j = i;
-                while j > 0 {
-                    let r = match it.call_value(cmp, Value::Undefined, vec![keyed[j - 1].clone(), keyed[j].clone()]) {
-                        Ok(r) => r.to_number(),
-                        Err(e) => {
-                            err = Some(e);
-                            break;
-                        }
-                    };
-                    if r > 0.0 {
-                        keyed.swap(j - 1, j);
-                        j -= 1;
-                    } else {
-                        break;
-                    }
-                }
-                if err.is_some() {
-                    break;
-                }
-                i += 1;
-            }
-            if let Some(e) = err {
-                return Err(e);
-            }
-            *vals = keyed;
+            crate::builtins::js_sort(it, vals, cmp)?;
         } else {
             vals.sort_by(|a, b| {
                 let (x, y) = (a.to_number(), b.to_number());

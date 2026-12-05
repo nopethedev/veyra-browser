@@ -302,3 +302,23 @@ fn lexer_regexp_and_with_follow_the_language() {
         "function,function,2,ab,2"
     );
 }
+
+#[test]
+fn builtins_enumerate_sort_and_regexp_like_browsers() {
+    let mut page = page_with("<!doctype html><p>sort</p>");
+    assert_eq!(
+        eval(
+            &mut page,
+            r#"function F() {} F.prototype.inherited = 1; var o = new F(); o.own = 2; o[Symbol('s')] = 3;
+            var keys = []; for (var k in o) keys.push(k);
+            var builtin = []; for (var b in [1]) builtin.push(b); for (var e in new Error('x')) builtin.push(e);
+            var bad = [5, 1, 4, 2, 3, 9, 0, 8, 7, 6].sort(function () { return Math.random() - 0.5; });
+            var re = /a/g; re.lastIndex = 2;
+            var d = Object.getOwnPropertyDescriptor(re, 'lastIndex');
+            [keys.join(), builtin.join(), Object.keys(F).length, bad.length,
+             d.value, d.writable, d.enumerable, typeof RegExp.prototype[Symbol.replace],
+             'aXc'.replace({ [Symbol.replace]: function (s) { return 'hooked:' + s; } })].join('|')"#
+        ),
+        "own,inherited|0|0|10|2|true|false|function|hooked:aXc"
+    );
+}

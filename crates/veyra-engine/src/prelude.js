@@ -2335,3 +2335,42 @@
     }
   });
 })();
+
+// ---- RegExp protocol methods -----------------------------------------------
+// `re[Symbol.match]` etc. exist on every RegExp: IsRegExp checks
+// (`regex[Symbol.match] !== undefined`) and code calling the protocol
+// directly rely on them.
+(function () {
+  'use strict';
+  var RP = RegExp.prototype;
+  ['match', 'matchAll', 'replace', 'search', 'split'].forEach(function (name) {
+    var key = Symbol[name];
+    if (!key || typeof RP[key] === 'function') return;
+    Object.defineProperty(RP, key, {
+      value: { [name]: function (string, extra) { return String(string)[name](this, extra); } }[name],
+      writable: true, configurable: true, enumerable: false
+    });
+  });
+})();
+(function () {
+  'use strict';
+  // String methods hand off to the pattern's own Symbol.* method when it has
+  // one (custom matchers, polyfilled RegExp subclasses); plain RegExps keep
+  // the native fast path.
+  var SP = String.prototype, RP = RegExp.prototype;
+  [['match', 'match'], ['matchAll', 'matchAll'], ['replace', 'replace'], ['replaceAll', 'replace'],
+   ['search', 'search'], ['split', 'split']].forEach(function (pair) {
+    var name = pair[0], key = Symbol[pair[1]], native = SP[name];
+    if (!key || typeof native !== 'function') return;
+    var wrapped = { [name]: function (pattern, extra) {
+      if (pattern !== null && pattern !== undefined && (typeof pattern === 'object' || typeof pattern === 'function')) {
+        var fn = pattern[key];
+        if (typeof fn === 'function' && fn !== RP[key]) {
+          return arguments.length > 1 ? fn.call(pattern, this, extra) : fn.call(pattern, this);
+        }
+      }
+      return arguments.length > 1 ? native.call(this, pattern, extra) : native.call(this, pattern);
+    } }[name];
+    Object.defineProperty(SP, name, { value: wrapped, writable: true, configurable: true, enumerable: false });
+  });
+})();

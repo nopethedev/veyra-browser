@@ -627,16 +627,20 @@ impl Interp {
         };
         let obj = new_object(Some(proto));
         obj.borrow_mut().kind = ObjKind::Error { name: kind.to_string() };
-        define(&obj, "message", Value::string(message.to_string()));
-        define(&obj, "name", Value::string(kind.to_string()));
+        // Own but not enumerable: JSON.stringify(error) is "{}".
+        define_with(&obj, "message", Value::string(message.to_string()), true, false, true);
+        define_with(&obj, "name", Value::string(kind.to_string()), true, false, true);
         let mut frames: Vec<String> = self.stack.iter().rev().map(|n| format!("    at {n}")).collect();
         if self.current_line > 0 {
             frames.push(format!("    at line {}", self.current_line));
         }
-        define(
+        define_with(
             &obj,
             "stack",
             Value::string(format!("{kind}: {message}\n{}", frames.join("\n"))),
+            true,
+            false,
+            true,
         );
         Value::Object(obj)
     }
@@ -862,10 +866,12 @@ impl Interp {
         });
         let value = self.function_object(Func::User(uf.clone()));
         if !is_arrow {
+            // Neither is enumerable: `Object.keys(fn)` is empty (webpack's
+            // runtime calls every key of `__webpack_require__.O`).
             let proto = new_object(Some(self.intrinsics.object_proto.clone()));
-            define(&proto, "constructor", value.clone());
+            define_with(&proto, "constructor", value.clone(), true, false, true);
             if let Some(obj) = value.as_object() {
-                define(obj, "prototype", Value::Object(proto));
+                define_with(obj, "prototype", Value::Object(proto), true, false, false);
             }
         }
         value
@@ -2637,7 +2643,8 @@ impl Interp {
     pub fn enumerable_own_keys(&mut self, obj: &ObjRef) -> Result<Vec<String>, JsError> {
         let proxy = obj.borrow().proxy.clone();
         let Some((target, handler)) = proxy else {
-            return Ok(own_keys(obj));
+            // Symbol-keyed properties are not string keys.
+            return Ok(own_keys(obj).into_iter().filter(|k| !k.starts_with("@@symbol:")).collect());
         };
         let Some(trap) = self.proxy_trap(&handler, "ownKeys")? else {
             return self.enumerable_own_keys(&target);
@@ -2674,7 +2681,7 @@ impl Interp {
     /// through its `get` trap.
     pub fn enumerable_own_entries(&mut self, obj: &ObjRef) -> Result<Vec<(String, Value)>, JsError> {
         if obj.borrow().proxy.is_none() {
-            return Ok(own_key_values(obj));
+            return Ok(own_key_values(obj).into_iter().filter(|(k, _)| !k.starts_with("@@symbol:")).collect());
         }
         let keys = self.enumerable_own_keys(obj)?;
         let mut out = Vec::with_capacity(keys.len());
@@ -2989,6 +2996,33 @@ impl Interp {
         if obj.borrow().proxy.is_some() {
             return self.enumerable_own_keys(&obj).unwrap_or_default();
         }
+        // for-in visits inherited enumerable keys too (`P.prototype.x = 1`
+        // shows up on instances), skipping names an object nearer the start
+        // already had, enumerable or not.
+        let mut keys: Vec<String> = own_keys(&obj).into_iter().filter(|k| !k.starts_with("@@symbol:")).collect();
+        let mut seen: std::collections::HashSet<String> = obj.borrow().props.keys().cloned().collect();
+        seen.extend(keys.iter().cloned());
+        let mut cur = obj.borrow().proto.clone();
+        let mut depth = 0;
+        while let Some(p) = cur {
+            if p.borrow().proxy.is_some() {
+                break;
+            }
+            for k in own_keys(&p) {
+                if !seen.contains(&k) && !k.starts_with("@@symbol:") {
+                    keys.push(k);
+                }
+            }
+            seen.extend(p.borrow().props.keys().cloned());
+            cur = p.borrow().proto.clone();
+            depth += 1;
+            if depth > 64 {
+                break;
+            }
+        }
+        if !keys.is_empty() || obj.borrow().proto.is_some() {
+            return keys;
+        }
         // Built-in prototype methods are represented with enumerable flags
         // that differ from ECMAScript's non-enumerable defaults, so for-in
         // over own enumerable properties only avoids leaking methods such as
@@ -3254,14 +3288,14 @@ impl Interp {
             );
         }
         if let Some(obj) = value.as_object() {
-            define(obj, "prototype", Value::Object(proto.clone()));
+            define_with(obj, "prototype", Value::Object(proto.clone()), false, false, false);
             if let Some(p) = &parent {
                 if let Some(po) = p.as_object() {
                     obj.borrow_mut().proto = Some(po.clone());
                 }
             }
             if let Some(name) = &node.name {
-                define(obj, "name", Value::string(name.clone()));
+                define_with(obj, "name", Value::string(name.clone()), false, false, true);
             }
         }
         define_with(&proto, "constructor", value.clone(), true, false, true);
@@ -3518,7 +3552,7 @@ impl Interp {
                 let name = node.name.clone().unwrap_or_default();
                 let value = self.eval_class(node, env)?;
                 if let Some(obj) = value.as_object() {
-                    define(obj, "name", Value::string(name.clone()));
+                    define_with(obj, "name", Value::string(name.clone()), false, false, true);
                 }
                 declare_lexical(env, &name, value, true);
                 Ok(Completion::Normal)
