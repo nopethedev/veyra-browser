@@ -31,6 +31,7 @@ const flag = (name, fallback) => {
 };
 const WAIT = Number(flag('wait', 8000));
 const ONLY = flag('only', '');
+const MASK = flag('mask', '');
 const PORT = Number(flag('port', 7123));
 const OUT = path.join('artifacts', 'testsite-shots');
 const VIEWPORTS = [
@@ -39,6 +40,7 @@ const VIEWPORTS = [
 ].filter((v) => !ONLY || `${v.width}x${v.height}` === ONLY);
 
 const url = `http://127.0.0.1:${PORT}/`;
+const shotUrl = MASK ? `${url}?mask=${MASK}` : url;
 fs.mkdirSync(OUT, { recursive: true });
 
 function sh(cmd, argv, options = {}) {
@@ -70,23 +72,24 @@ sh('cargo', ['build', '--release', '-p', 'veyra-paint', '--example', 'shotdiff']
 const shotdiff = path.join('target', 'release', 'examples', 'shotdiff');
 
 const browser = await chromium.launch({ args: ['--no-sandbox', '--disable-gpu'] });
-const report = { url, waitMs: WAIT, viewports: [] };
+const report = { url: shotUrl, waitMs: WAIT, mask: MASK || null, viewports: [] };
 
 for (const viewport of VIEWPORTS) {
   const size = `${viewport.width}x${viewport.height}`;
-  const chromePng = path.join(OUT, `chrome-${size}.png`);
-  const veyraPng = path.join(OUT, `veyra-${size}.png`);
-  const prefix = path.join(OUT, `diff-${size}`);
+  const tag = MASK ? `mask-${size}` : size;
+  const chromePng = path.join(OUT, `chrome-${tag}.png`);
+  const veyraPng = path.join(OUT, `veyra-${tag}.png`);
+  const prefix = path.join(OUT, `diff-${tag}`);
 
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
   const page = await context.newPage();
-  await page.goto(url, { waitUntil: 'load', timeout: 60000 });
+  await page.goto(shotUrl, { waitUntil: 'load', timeout: 60000 });
   await page.waitForTimeout(WAIT);
   await page.screenshot({ path: chromePng });
   await context.close();
 
   sh('./target/release/veyra', [
-    'shot', url, veyraPng,
+    'shot', shotUrl, veyraPng,
     '--width', String(viewport.width),
     '--height', String(viewport.height),
     '--wait', String(WAIT),

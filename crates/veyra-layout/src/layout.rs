@@ -667,6 +667,26 @@ impl<'a> Engine<'a> {
         w.max(min).min(max).max(0.0)
     }
 
+    /// Clamps a *content* width by `min-width`/`max-width`. With
+    /// `box-sizing: border-box` those limits apply to the border box, so the
+    /// content box they bound is smaller by the box's padding and border.
+    /// Applying the limit to the content box made `max-width:1100px;
+    /// padding:20px` 1140px wide.
+    fn clamp_content_width(&self, style: &ComputedStyle, w: f32, cb: f32) -> f32 {
+        let extra = style.padding.to_edges(cb).horizontal()
+            + style.border_edges_width().horizontal();
+        let to_content = |limit: f32| {
+            if style.box_sizing == BoxSizing::BorderBox {
+                (limit - extra).max(0.0)
+            } else {
+                limit
+            }
+        };
+        let min = style.min_width.resolve(cb).map(to_content).unwrap_or(0.0);
+        let max = style.max_width.resolve(cb).map(to_content).unwrap_or(f32::INFINITY);
+        w.max(min).min(max).max(0.0)
+    }
+
     fn clamp_height(&self, style: &ComputedStyle, h: f32, cb: Option<f32>) -> f32 {
         // A percentage min/max-height against an indefinite containing block
         // behaves as `none`, not as zero: resolving it against 0 collapsed
@@ -768,7 +788,7 @@ impl<'a> Engine<'a> {
             Some(w) => (w - inner_extra).max(0.0),
             None => (cb_width - margin.left - margin.right - inner_extra).max(0.0),
         };
-        content_w = self.clamp_width(&style, content_w, cb_width);
+        content_w = self.clamp_content_width(&style, content_w, cb_width);
         // `scrollbar-gutter: stable` reserves the classic scrollbar strip inside
         // a scroll container — the same 15px the root reserves — even when the
         // scroller does not overflow yet. Chromium reports clientWidth 285 for a
@@ -835,7 +855,7 @@ impl<'a> Engine<'a> {
             if let Some((rw, rh)) = style.aspect_ratio {
                 if let Some(h) = explicit_h {
                     let w = (h * rw / rh).max(0.0);
-                    content_w = self.clamp_width(&style, w, cb_width);
+                    content_w = self.clamp_content_width(&style, w, cb_width);
                 }
             }
         }
@@ -875,7 +895,7 @@ impl<'a> Engine<'a> {
             };
             content_h = explicit_h.unwrap_or(ih);
             if forced_w.is_none() && style.width.resolve(cb_width).is_none() {
-                content_w = self.clamp_width(&style, iw, cb_width);
+                content_w = self.clamp_content_width(&style, iw, cb_width);
                 // `max-width:100%` shrinking an auto-height image carries the
                 // ratio into the height: a 728x90 banner in a 300px column is
                 // 300x37, not 300x90. A height hint from the `height`
@@ -1236,7 +1256,7 @@ impl<'a> Engine<'a> {
         // indefinite and does not apply.
         let clamp_w = |w: f32| -> f32 {
             if cb_w > 0.0 {
-                return self.clamp_width(style, w, cb_w);
+                return self.clamp_content_width(style, w, cb_w);
             }
             let fixed = |len: Length| match len {
                 Length::Px(v) => Some(v),
@@ -5559,23 +5579,14 @@ impl<'a> Engine<'a> {
                     }
                 }
                 let min_c = self.min_content_width(*cell, &cs, 0);
-                // `word-break: break-all` lowers the minimum to one character,
-                // but its preferred width is still the longest word, not the
-                // whole unwrapped line. Chromium sizes the testsite details
-                // column at 56px this way; using the unwrapped line made it
-                // swallow the table.
-                let breaks_everywhere = cs.word_break == WordBreak::BreakAll
-                    || cs.overflow_wrap == OverflowWrap::Anywhere;
-                let max_c = if breaks_everywhere {
-                    // Chromium gives a break-all column no preferred width from
-                    // its text: the column only has to fit one character per
-                    // line. Using the longest word let Veyra's failure messages
-                    // (which Chromium does not have on this page) widen the
-                    // column and squeeze the test-name column.
-                    min_c
-                } else {
-                    self.max_content_width(*cell, &cs, 0).max(min_c)
-                };
+                // `word-break: break-all` lowers the *minimum* to one
+                // character, but it does not remove the column's preferred
+                // (max-content) width: Chromium still gives the testsite
+                // Details column its "Details" header width, then shares the
+                // table's surplus in proportion to preferred widths. Treating
+                // the preferred width as the one-character minimum collapsed
+                // the column and wrapped its header onto two lines.
+                let max_c = self.max_content_width(*cell, &cs, 0).max(min_c);
                 let share = span as f32;
                 for c in cidx..cidx + span {
                     min_w[c] = min_w[c].max(min_c / share);
@@ -6250,6 +6261,18 @@ mod tests {
     }
 
     #[test]
+    fn border_box_max_width_includes_padding() {
+        let (doc, tree) = build(
+            "<div id=w style='height:20px'></div>",
+            "body{margin:0} #w{box-sizing:border-box;max-width:600px;padding:20px;margin:0 auto}",
+            800.0,
+        );
+        let w = tree.boxes[&doc.get_element_by_id("w").unwrap()];
+        assert!((w.w - 600.0).abs() < 1.0, "border-box max-width exceeded: {}", w.w);
+        assert!((w.x - 100.0).abs() < 1.0, "centered x {0}", w.x);
+    }
+
+    #[test]
     fn max_width_block_is_centered() {
         let (doc, tree) = build(
             "<div id=w style='height:20px'></div>",
@@ -6425,6 +6448,24 @@ mod tests {
         assert!((t.w - 120.0).abs() < 1.0, "table width {}", t.w);
         assert!((small.w - 20.0).abs() < 1.0, "small column {}", small.w);
         assert!((wide.w - 100.0).abs() < 1.0, "wide column {}", wide.w);
+    }
+
+    #[test]
+    fn break_all_cell_keeps_its_preferred_width() {
+        let (doc, tree) = build(
+            "<table id=t><tr>\
+               <td id=test>a long test name that wants the spare width</td>\
+               <td id=res style='width:70px'>Result</td>\
+               <td id=msg style='word-break:break-all'>Details</td>\
+             </tr></table>",
+            "body{margin:0} table{width:400px;border-spacing:0} td{padding:0;font-size:10px}",
+            500.0,
+        );
+        let msg = tree.boxes[&doc.get_element_by_id("msg").unwrap()];
+        // The preferred width of "Details" must survive word-break: break-all;
+        // otherwise the column gets only the one-character minimum and wraps.
+        assert!(msg.w > 30.0, "break-all column collapsed to {}", msg.w);
+        assert!(msg.h <= 20.0, "Details header wrapped to {}px", msg.h);
     }
 
     #[test]

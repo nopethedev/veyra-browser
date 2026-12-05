@@ -169,6 +169,13 @@ const server = http.createServer(async function (req, res) {
     if (file.indexOf(PUB) !== 0) return send(res, 403, 'text/plain', 'forbidden');
     fs.readFile(file, function (err, data) {
       if (err) return send(res, 404, 'text/html; charset=utf-8', '<!doctype html><h1>404</h1><p>' + esc(p) + ' not found. <a href="/">Home</a></p>');
+      // `?mask=text` keeps every box in the same place but makes glyphs
+      // invisible, so the screenshot harness can measure how much of a diff is
+      // text rasterisation rather than layout.
+      if (p === '/' && url.searchParams.get('mask') === 'text' && /html/.test(TYPES[path.extname(file)] || '')) {
+        data = Buffer.from(data.toString('utf8').replace('</head>',
+          '<style>*{color:transparent!important;-webkit-text-fill-color:transparent!important;text-shadow:none!important}</style></head>'));
+      }
       send(res, 200, TYPES[path.extname(file)] || 'application/octet-stream', data);
     });
   } catch (e) {

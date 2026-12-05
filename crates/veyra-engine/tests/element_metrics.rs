@@ -266,17 +266,21 @@ fn auto_table_pins_fixed_columns_and_break_all_does_not_eat_the_table() {
             document.body.getBoundingClientRect();
             const w = (id) => document.getElementById(id).getBoundingClientRect().width;
             // Exact pixel widths depend on the fallback font, so assert the
-            // distribution policy: the fixed column stays 70px, the auto text
-            // column keeps the bulk of the table, and the columns add up.
+            // distribution policy. For this markup Chromium gives the three
+            // columns about 92.6 / 70 / 437.4: the long unbreakable break-all
+            // string keeps its preferred width, while the short auto column
+            // keeps its own text width. Veyra used to treat break-all as a
+            // zero preferred width and hand the first column the surplus.
             return JSON.stringify([
                 Math.round(w('b')) === 70,
-                w('a') > 400,
+                w('a') > 80 && w('a') < 105,
+                w('c') > 400,
                 Math.round(w('a') + w('b') + w('c')) === 600,
             ]);
         })();
         "#,
     );
-    assert_eq!(out, "[true,true,true]", "table column distribution");
+    assert_eq!(out, "[true,true,true,true]", "table column distribution");
 }
 
 #[test]
