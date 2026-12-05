@@ -13,8 +13,11 @@
     { "name": "DOM APIs", "percent": 65, "note": "nodes, events, observers, forms, selection, shadow DOM" },
     { "name": "Web APIs", "percent": 50, "note": "fetch, XHR, Blob, storage, timers; no ReadableStream or workers" },
     { "name": "Networking", "percent": 60, "note": "HTTP/1.1 over TLS, cookies, cache, gzip; no HTTP/2 or WebSocket" },
-    { "name": "Canvas / WebGL / media", "percent": 5, "note": "not implemented" },
-    { "name": "Performance", "percent": 20, "note": "tree-walking interpreter; heavy sites take minutes" },
-    { "name": "Site compatibility", "percent": 35, "note": "simple and content sites render; big app-style sites often do not" }
+    { "name": "Canvas / WebGL / media", "percent": 5, "note": "raster-only Canvas2D stub: methods exist but nothing paints; no WebGL/WebGPU content API; page compositing runs on wgpu" },
+    { "name": "Performance", "percent": 30, "note": "per-load leak fixed (111 MB → 110 KB), scroll 14.5 → 2.9 ms median, first load 18.6 → 2.9 s; the interpreter still tree-walks, so CPU cost on heavy sites is the bottleneck" },
+    { "name": "Site compatibility", "percent": 45, "note": "content sites no longer freeze on load or lag while scrolling; big app-style sites still often fail" }
+  ],
+  "footnotes": [
+    "Leak and scroll figures were measured headless on the software raster path; the GPU path and on-screen behaviour are not verified here."
   ]
 }

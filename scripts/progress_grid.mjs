@@ -7,7 +7,11 @@ const data = JSON.parse(fs.readFileSync('docs/progress.json', 'utf8'));
 const BOXES = 20, BOX = 16, GAP = 4, LABEL_W = 190, TOP = 52, ROW = 28;
 const gridW = BOXES * (BOX + GAP) - GAP;
 const width = LABEL_W + gridW + 80;
-const height = TOP + data.areas.length * ROW + 40;
+const notes = [
+  'Each box is 5%. Estimates of coverage against a production engine, not test-suite scores.',
+  ...(data.footnotes || []),
+];
+const height = TOP + data.areas.length * ROW + 26 + notes.length * 14;
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const overall = Math.round(data.areas.reduce((s, a) => s + a.percent, 0) / data.areas.length);
 
@@ -27,6 +31,9 @@ data.areas.forEach((a, i) => {
   }
   out += `\n<text x="${LABEL_W + gridW + 12}" y="${y + 13}" font-size="13" fill="#8b949e">${a.percent}%</text></g>\n`;
 });
-out += `<text x="16" y="${height - 14}" font-size="11" fill="#6e7681">Each box is 5%. Estimates of coverage against a production engine, not test-suite scores.</text>\n</svg>\n`;
+notes.forEach((note, i) => {
+  out += `<text x="16" y="${height - 14 - (notes.length - 1 - i) * 14}" font-size="11" fill="#6e7681">${esc(note)}</text>\n`;
+});
+out += `</svg>\n`;
 fs.writeFileSync('docs/progress.svg', out);
 console.log(`docs/progress.svg written (overall ≈ ${overall}%)`);
