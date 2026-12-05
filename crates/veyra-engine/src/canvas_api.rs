@@ -6,6 +6,7 @@
 //! `<canvas>` is composited at its layout position like an image.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -24,6 +25,14 @@ use crate::state::DomState;
 enum Paint {
     Color(Color),
     Gradient(Gradient),
+    Pattern(PatternPaint),
+}
+
+#[derive(Clone)]
+struct PatternPaint {
+    image: Arc<Image>,
+    /// 0 both axes, 1 x only, 2 y only, 3 no repetition.
+    repeat: u8,
 }
 
 #[derive(Clone)]
@@ -55,6 +64,17 @@ struct CtxState {
     line_cap: String,
     line_join: String,
     miter_limit: f32,
+    line_dash: Vec<f32>,
+    line_dash_offset: f32,
+    composite: String,
+    shadow_color: Color,
+    shadow_color_css: Value,
+    shadow_blur: f32,
+    shadow_offset_x: f32,
+    shadow_offset_y: f32,
+    /// Per-pixel clip coverage, 0 or 255, in device pixels. `None` means the
+    /// full backing store is visible. Saved/restored with the context state.
+    clip: Option<Arc<Vec<u8>>>,
     font: String,
     text_align: String,
     text_baseline: String,
@@ -74,6 +94,15 @@ impl CtxState {
             line_cap: "butt".into(),
             line_join: "miter".into(),
             miter_limit: 10.0,
+            line_dash: Vec::new(),
+            line_dash_offset: 0.0,
+            composite: "source-over".into(),
+            shadow_color: Color::TRANSPARENT,
+            shadow_color_css: Value::string("rgba(0, 0, 0, 0)"),
+            shadow_blur: 0.0,
+            shadow_offset_x: 0.0,
+            shadow_offset_y: 0.0,
+            clip: None,
             font: "10px sans-serif".into(),
             text_align: "start".into(),
             text_baseline: "alphabetic".into(),
@@ -87,6 +116,8 @@ pub struct CanvasSurface {
     state: CtxState,
     stack: Vec<CtxState>,
     path: Vec<SubPath>,
+    patterns: HashMap<u32, PatternPaint>,
+    next_pattern: u32,
     width: usize,
     height: usize,
 }
@@ -98,6 +129,8 @@ impl CanvasSurface {
             state: CtxState::new(),
             stack: Vec::new(),
             path: Vec::new(),
+            patterns: HashMap::new(),
+            next_pattern: 1,
             width,
             height,
         }
@@ -112,9 +145,272 @@ impl CanvasSurface {
         self.canvas.bounds()
     }
 
+    /// Applies the active clip mask and composite operator to one pixel.
+    /// Shapes keep their source-over path through `Canvas::blend`; only the
+    /// comparatively rare non-default modes walk the straight-alpha maths.
+    fn blend(&mut self, x: i32, y: i32, color: Color, coverage: f32) {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return;
+        }
+        let mut cov = coverage.clamp(0.0, 1.0);
+        if let Some(mask) = &self.state.clip {
+            let m = mask[y as usize * self.width + x as usize] as f32 / 255.0;
+            cov *= m;
+        }
+        if cov <= 0.0 {
+            return;
+        }
+        match self.state.composite.as_str() {
+            "destination-out" => {
+                let i = (y as usize * self.width + x as usize) * 4;
+                let dst_a = self.canvas.pixels[i + 3] as f32 / 255.0;
+                self.canvas.pixels[i + 3] =
+                    ((dst_a * (1.0 - cov * color.a as f32 / 255.0)) * 255.0).round() as u8;
+            }
+            "multiply" | "lighter" => {
+                let i = (y as usize * self.width + x as usize) * 4;
+                let sa = cov * color.a as f32 / 255.0;
+                let da = self.canvas.pixels[i + 3] as f32 / 255.0;
+                let out_a = if self.state.composite == "lighter" {
+                    (sa + da).min(1.0)
+                } else {
+                    sa + da - sa * da
+                };
+                if out_a <= 0.0 {
+                    self.canvas.pixels[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
+                    return;
+                }
+                for k in 0..3 {
+                    let s = [color.r, color.g, color.b][k] as f32 / 255.0;
+                    let d = self.canvas.pixels[i + k] as f32 / 255.0;
+                    let co = if self.state.composite == "lighter" {
+                        s * sa + d * da
+                    } else {
+                        sa * (1.0 - da) * s + sa * da * (s * d) + (1.0 - sa) * da * d
+                    };
+                    self.canvas.pixels[i + k] = ((co / out_a) * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+                self.canvas.pixels[i + 3] = (out_a * 255.0).round() as u8;
+            }
+            _ => self.canvas.blend(x, y, color, cov),
+        }
+    }
+
+    /// Snapshot before a drawing operation when a clip is active; the wrapper
+    /// restores everything outside the mask afterwards. This keeps clipping
+    /// independent of each primitive's own rasterisation path (strokes,
+    /// images and glyphs included) without cloning for the unclipped case.
+    fn snapshot_clip(&self) -> Option<Vec<u8>> {
+        self.state.clip.as_ref().map(|_| self.canvas.pixels.clone())
+    }
+
+    fn restore_outside_clip(&mut self, before: Option<Vec<u8>>) {
+        let (Some(before), Some(mask)) = (before, self.state.clip.clone()) else { return };
+        for (i, m) in mask.iter().enumerate() {
+            if *m == 0 {
+                let at = i * 4;
+                self.canvas.pixels[at..at + 4].copy_from_slice(&before[at..at + 4]);
+            }
+        }
+    }
+
+    fn path_contains(path: &[SubPath], px: f32, py: f32, evenodd: bool) -> bool {
+        let mut winding = 0i32;
+        let mut crossings = 0i32;
+        for sub in path {
+            let pts = &sub.points;
+            if pts.len() < 3 {
+                continue;
+            }
+            let n = pts.len();
+            for i in 0..n {
+                let (ax, ay) = pts[i];
+                let (bx, by) = pts[(i + 1) % n];
+                if (ay <= py && by > py) || (by <= py && ay > py) {
+                    let t = (py - ay) / (by - ay);
+                    let ix = ax + t * (bx - ax);
+                    if ix > px {
+                        crossings += 1;
+                        if by > ay {
+                            winding += 1;
+                        } else {
+                            winding -= 1;
+                        }
+                    }
+                }
+            }
+        }
+        if evenodd { crossings % 2 != 0 } else { winding != 0 }
+    }
+
+    fn clip_path(&mut self, evenodd: bool) {
+        if self.path.is_empty() {
+            return;
+        }
+        let mut min_x = f32::MAX;
+        let mut min_y = f32::MAX;
+        let mut max_x = f32::MIN;
+        let mut max_y = f32::MIN;
+        for sub in &self.path {
+            for p in &sub.points {
+                min_x = min_x.min(p.0);
+                min_y = min_y.min(p.1);
+                max_x = max_x.max(p.0);
+                max_y = max_y.max(p.1);
+            }
+        }
+        let (x0, x1) = ((min_x.floor() as i32).max(0), (max_x.ceil() as i32).min(self.width as i32));
+        let (y0, y1) = ((min_y.floor() as i32).max(0), (max_y.ceil() as i32).min(self.height as i32));
+        let mut mask = vec![0u8; self.width * self.height];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                if Self::path_contains(&self.path, x as f32 + 0.5, y as f32 + 0.5, evenodd) {
+                    mask[y as usize * self.width + x as usize] = 255;
+                }
+            }
+        }
+        if let Some(old) = &self.state.clip {
+            for (i, m) in mask.iter_mut().enumerate() {
+                *m = (*m).min(old[i]);
+            }
+        }
+        self.state.clip = Some(Arc::new(mask));
+    }
+
+    fn box_blur_alpha(alpha: &mut [f32], width: usize, height: usize, radius: i32) {
+        if radius <= 0 {
+            return;
+        }
+        let mut tmp = vec![0.0f32; alpha.len()];
+        let r = radius as isize;
+        for y in 0..height {
+            let mut sum = 0.0f32;
+            for x in -r..=r {
+                if x >= 0 && (x as usize) < width {
+                    sum += alpha[y * width + x as usize];
+                }
+            }
+            for x in 0..width {
+                tmp[y * width + x] = sum / (r * 2 + 1) as f32;
+                let out = x as isize - r;
+                let add = x as isize + r + 1;
+                if out >= 0 { sum -= alpha[y * width + out as usize]; }
+                if add < width as isize { sum += alpha[y * width + add as usize]; }
+            }
+        }
+        for x in 0..width {
+            let mut sum = 0.0f32;
+            for y in -r..=r {
+                if y >= 0 && (y as usize) < height {
+                    sum += tmp[y as usize * width + x];
+                }
+            }
+            for y in 0..height {
+                alpha[y * width + x] = sum / (r * 2 + 1) as f32;
+                let out = y as isize - r;
+                let add = y as isize + r + 1;
+                if out >= 0 { sum -= tmp[out as usize * width + x]; }
+                if add < height as isize { sum += tmp[add as usize * width + x]; }
+            }
+        }
+    }
+
+    fn paint_shadow(&mut self, evenodd: bool, alpha: f32) {
+        if self.state.shadow_color.a == 0 {
+            return;
+        }
+        let blur = self.state.shadow_blur.max(0.0);
+        if blur == 0.0 && self.state.shadow_offset_x == 0.0 && self.state.shadow_offset_y == 0.0 {
+            return;
+        }
+        let mut mask = vec![0.0f32; self.width * self.height];
+        for y in 0..self.height {
+            for x in 0..self.width {
+                if Self::path_contains(&self.path, x as f32 + 0.5, y as f32 + 0.5, evenodd) {
+                    mask[y * self.width + x] = 1.0;
+                }
+            }
+        }
+        Self::box_blur_alpha(&mut mask, self.width, self.height, (blur * 0.5).round() as i32);
+        let ox = self.state.shadow_offset_x.round() as i32;
+        let oy = self.state.shadow_offset_y.round() as i32;
+        let color = self.state.shadow_color;
+        for y in 0..self.height as i32 {
+            for x in 0..self.width as i32 {
+                let cov = mask[y as usize * self.width + x as usize];
+                if cov > 0.0 {
+                    self.blend(x + ox, y + oy, color, cov * alpha);
+                }
+            }
+        }
+    }
+
+    fn stroke_dashed(&mut self, paint: &Paint, width: f32, alpha: f32, path: &[SubPath]) {
+        let pattern: Vec<f32> = self.state.line_dash.iter().copied().filter(|v| *v > 0.0).collect();
+        if pattern.is_empty() {
+            return;
+        }
+        let clip = self.clip();
+        let mut phase = self.state.line_dash_offset.rem_euclid(pattern.iter().sum::<f32>().max(0.001));
+        let mut index = 0usize;
+        while phase >= pattern[index] {
+            phase -= pattern[index];
+            index = (index + 1) % pattern.len();
+        }
+        for sub in path {
+            for pair in sub.points.windows(2) {
+                let (x0, y0) = pair[0];
+                let (x1, y1) = pair[1];
+                let dx = x1 - x0;
+                let dy = y1 - y0;
+                let len = (dx * dx + dy * dy).sqrt();
+                if len <= 0.0001 {
+                    continue;
+                }
+                let (ux, uy) = (dx / len, dy / len);
+                let mut t = 0.0f32;
+                while t < len {
+                    let remaining = pattern[index] - phase;
+                    let take = remaining.min(len - t);
+                    if index % 2 == 0 {
+                        let mut color = self.paint_color(paint, x0 + ux * t, y0 + uy * t);
+                        color.a = (color.a as f32 * alpha) as u8;
+                        self.canvas.draw_line(
+                            x0 + ux * t, y0 + uy * t,
+                            x0 + ux * (t + take), y0 + uy * (t + take),
+                            width, color, clip,
+                        );
+                    }
+                    t += take;
+                    phase = 0.0;
+                    index = (index + 1) % pattern.len();
+                }
+            }
+        }
+    }
+
     fn paint_color(&self, paint: &Paint, x: f32, y: f32) -> Color {
         match paint {
             Paint::Color(c) => *c,
+            Paint::Pattern(p) => {
+                let iw = p.image.width as f32;
+                let ih = p.image.height as f32;
+                if iw <= 0.0 || ih <= 0.0 {
+                    return Color::TRANSPARENT;
+                }
+                let inside = match p.repeat {
+                    1 => y >= 0.0 && y < ih,
+                    2 => x >= 0.0 && x < iw,
+                    3 => x >= 0.0 && x < iw && y >= 0.0 && y < ih,
+                    _ => true,
+                };
+                if !inside {
+                    return Color::TRANSPARENT;
+                }
+                let u = if p.repeat == 2 { x } else { x.rem_euclid(iw) };
+                let v = if p.repeat == 1 { y } else { y.rem_euclid(ih) };
+                p.image.sample_bilinear(u, v)
+            }
             Paint::Gradient(g) => {
                 let t = match g.kind {
                     0 => {
@@ -143,6 +439,7 @@ impl CanvasSurface {
         if self.path.is_empty() {
             return;
         }
+        self.paint_shadow(evenodd, alpha);
         let mut min_x = f32::MAX;
         let mut min_y = f32::MAX;
         let mut max_x = f32::MIN;
@@ -199,7 +496,7 @@ impl CanvasSurface {
                 };
                 if inside {
                     let color = self.paint_color(paint, px, py);
-                    self.canvas.blend(x, y, color, alpha);
+                    self.blend(x, y, color, alpha);
                 }
             }
         }
@@ -213,6 +510,10 @@ impl CanvasSurface {
         let join = self.state.line_join.clone();
         let miter_limit = self.state.miter_limit.max(1.0);
         let path = self.path.clone();
+        if !self.state.line_dash.is_empty() {
+            self.stroke_dashed(paint, line_width, alpha, &path);
+            return;
+        }
         for sub in &path {
             let pts = &sub.points;
             if pts.len() < 2 {
@@ -329,7 +630,7 @@ impl CanvasSurface {
                 let cov = (0.5 - d).clamp(0.0, 1.0) * alpha;
                 if cov > 0.0 {
                     let color = self.paint_color(paint, px, py);
-                    self.canvas.blend(x, y, color, cov);
+                    self.blend(x, y, color, cov);
                 }
             }
         }
@@ -392,7 +693,7 @@ impl CanvasSurface {
                 let w2 = 1.0 - w0 - w1;
                 if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
                     let color = self.paint_color(paint, px, py);
-                    self.canvas.blend(x, y, color, alpha);
+                    self.blend(x, y, color, alpha);
                 }
             }
         }
@@ -488,7 +789,19 @@ fn parse_gradient(it: &mut Interp, value: &Value) -> Option<Gradient> {
     })
 }
 
-fn paint_value(it: &mut Interp, value: &Value, fallback: &Paint) -> Paint {
+fn paint_value(
+    it: &mut Interp,
+    value: &Value,
+    fallback: &Paint,
+    patterns: &HashMap<u32, PatternPaint>,
+) -> Paint {
+    if value.as_object().is_some() {
+        if let Ok(Value::Number(id)) = it.get_member(value.clone(), "_patternId") {
+            if let Some(pattern) = patterns.get(&(id as u32)) {
+                return Paint::Pattern(pattern.clone());
+            }
+        }
+    }
     if let Some(s) = value.as_str() {
         if let Some(c) = veyra_css::values::parse_color_value(s, Color::rgb(0, 0, 0)) {
             return Paint::Color(c);
@@ -577,7 +890,7 @@ fn property(
         let v = arg(&args, 0);
         let mut s = s.borrow_mut();
         let old = if fill { s.state.fill.clone() } else { s.state.stroke.clone() };
-        let paint = paint_value(it, &v, &old);
+        let paint = paint_value(it, &v, &old, &s.patterns);
         if fill {
             s.state.fill = paint;
             s.state.fill_css = v;
@@ -616,6 +929,10 @@ pub fn make_canvas_context(
         ("lineCap", 0.0),
         ("lineJoin", 0.0),
         ("miterLimit", 10.0),
+        ("lineDashOffset", 0.0),
+        ("shadowBlur", 0.0),
+        ("shadowOffsetX", 0.0),
+        ("shadowOffsetY", 0.0),
     ] {
         let _ = default;
         let s = surface.clone();
@@ -626,6 +943,10 @@ pub fn make_canvas_context(
                 "lineWidth" => Value::Number(s.state.line_width as f64),
                 "lineCap" => Value::string(s.state.line_cap.clone()),
                 "lineJoin" => Value::string(s.state.line_join.clone()),
+                "lineDashOffset" => Value::Number(s.state.line_dash_offset as f64),
+                "shadowBlur" => Value::Number(s.state.shadow_blur as f64),
+                "shadowOffsetX" => Value::Number(s.state.shadow_offset_x as f64),
+                "shadowOffsetY" => Value::Number(s.state.shadow_offset_y as f64),
                 _ => Value::Number(s.state.miter_limit as f64),
             })
         });
@@ -638,7 +959,39 @@ pub fn make_canvas_context(
                 "lineWidth" => s.state.line_width = it.to_string(&v)?.parse::<f32>().unwrap_or(1.0).max(0.0),
                 "lineCap" => s.state.line_cap = it.to_string(&v)?,
                 "lineJoin" => s.state.line_join = it.to_string(&v)?,
+                "lineDashOffset" => s.state.line_dash_offset = it.to_string(&v)?.parse::<f32>().unwrap_or(0.0),
+                "shadowBlur" => s.state.shadow_blur = it.to_string(&v)?.parse::<f32>().unwrap_or(0.0).max(0.0),
+                "shadowOffsetX" => s.state.shadow_offset_x = it.to_string(&v)?.parse::<f32>().unwrap_or(0.0),
+                "shadowOffsetY" => s.state.shadow_offset_y = it.to_string(&v)?.parse::<f32>().unwrap_or(0.0),
                 _ => s.state.miter_limit = it.to_string(&v)?.parse::<f32>().unwrap_or(10.0),
+            }
+            Ok(Value::Undefined)
+        });
+        define_accessor(&o, name, Some(get), Some(set), false);
+    }
+    for name in ["globalCompositeOperation", "shadowColor"] {
+        let s = surface.clone();
+        let get = it.native(name, 0, move |_, _, _| {
+            let s = s.borrow();
+            Ok(if name == "globalCompositeOperation" {
+                Value::string(s.state.composite.clone())
+            } else {
+                s.state.shadow_color_css.clone()
+            })
+        });
+        let s = surface.clone();
+        let set = it.native(name, 1, move |it, _, args| {
+            let v = arg(&args, 0);
+            let text = it.to_string(&v)?;
+            let mut s = s.borrow_mut();
+            if name == "globalCompositeOperation" {
+                let allowed = ["source-over", "destination-out", "multiply", "lighter"];
+                s.state.composite = if allowed.contains(&text.as_str()) { text } else { "source-over".into() };
+            } else {
+                if let Some(c) = veyra_css::values::parse_color_value(&text, Color::TRANSPARENT) {
+                    s.state.shadow_color = c;
+                    s.state.shadow_color_css = v;
+                }
             }
             Ok(Value::Undefined)
         });
@@ -675,7 +1028,13 @@ pub fn make_canvas_context(
             let surface = surface.clone();
             define(&o, $name, it.native($name, 0, move |it, _, args| {
                 let mut s = surface.borrow_mut();
+                // `putImageData` is defined to ignore clipping; every other
+                // drawing call must be constrained by the active mask.
+                let before = if $name == "putImageData" { None } else { s.snapshot_clip() };
                 let r = ($f)(it, &state, &mut s, args);
+                if $name != "putImageData" {
+                    s.restore_outside_clip(before);
+                }
                 drop(s);
                 sync(&state, node, &surface);
                 r
@@ -780,6 +1139,73 @@ pub fn make_canvas_context(
         }
         Ok(Value::Undefined)
     });
+    method!("arcTo", |_, _, s: &mut CanvasSurface, a: Vec<Value>| {
+        let r = arg(&a, 4).to_number() as f32;
+        let p1 = s.map(arg(&a, 0).to_number() as f32, arg(&a, 1).to_number() as f32);
+        let p2 = s.map(arg(&a, 2).to_number() as f32, arg(&a, 3).to_number() as f32);
+        if r < 0.0 {
+            return Err(JsError::range_error("The radius provided is negative."));
+        }
+        let Some(p0) = s.path.last().and_then(|p| p.points.last().copied()) else {
+            // With no current point, arcTo behaves as moveTo(x1, y1).
+            s.path.push(SubPath { points: vec![p1], closed: false });
+            return Ok(Value::Undefined);
+        };
+        let d1 = (p1.0 - p0.0, p1.1 - p0.1);
+        let d2 = (p2.0 - p1.0, p2.1 - p1.1);
+        let l1 = (d1.0 * d1.0 + d1.1 * d1.1).sqrt();
+        let l2 = (d2.0 * d2.0 + d2.1 * d2.1).sqrt();
+        if l1 < 0.0001 || l2 < 0.0001 || r < 0.0001 {
+            s.path.last_mut().unwrap().points.push(p1);
+            return Ok(Value::Undefined);
+        }
+        let u1 = (d1.0 / l1, d1.1 / l1);
+        let u2 = (d2.0 / l2, d2.1 / l2);
+        let dot = (u1.0 * u2.0 + u1.1 * u2.1).clamp(-1.0, 1.0);
+        let theta = dot.acos();
+        if theta < 0.0001 || (std::f32::consts::PI - theta).abs() < 0.0001 {
+            s.path.last_mut().unwrap().points.push(p1);
+            return Ok(Value::Undefined);
+        }
+        let dist = r / (theta / 2.0).tan();
+        let t1 = (p1.0 - u1.0 * dist, p1.1 - u1.1 * dist);
+        let t2 = (p1.0 + u2.0 * dist, p1.1 + u2.1 * dist);
+        s.path.last_mut().unwrap().points.push(t1);
+        for i in 1..=16 {
+            let t = i as f32 / 16.0;
+            let u = 1.0 - t;
+            s.path.last_mut().unwrap().points.push((
+                u * u * t1.0 + 2.0 * u * t * p1.0 + t * t * t2.0,
+                u * u * t1.1 + 2.0 * u * t * p1.1 + t * t * t2.1,
+            ));
+        }
+        Ok(Value::Undefined)
+    });
+    method!("ellipse", |_, _, s: &mut CanvasSurface, a: Vec<Value>| {
+        let cx = arg(&a, 0).to_number() as f32;
+        let cy = arg(&a, 1).to_number() as f32;
+        let rx = arg(&a, 2).to_number() as f32;
+        let ry = arg(&a, 3).to_number() as f32;
+        let rotation = arg(&a, 4).to_number() as f32;
+        let start = arg(&a, 5).to_number() as f32;
+        let end = arg(&a, 6).to_number() as f32;
+        let anticlockwise = arg(&a, 7).truthy();
+        if rx < 0.0 || ry < 0.0 {
+            return Err(JsError::range_error("The radii provided are negative."));
+        }
+        let steps = 48;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let angle = if anticlockwise { end + (start - end) * t } else { start + (end - start) * t };
+            let (sin_r, cos_r) = rotation.sin_cos();
+            let x = cx + rx * angle.cos() * cos_r - ry * angle.sin() * sin_r;
+            let y = cy + rx * angle.cos() * sin_r + ry * angle.sin() * cos_r;
+            let p = s.map(x, y);
+            if s.path.is_empty() { s.start(x, y); }
+            else { s.path.last_mut().unwrap().points.push(p); }
+        }
+        Ok(Value::Undefined)
+    });
     method!("bezierCurveTo", |_, _, s: &mut CanvasSurface, a: Vec<Value>| {
         let (x0, y0) = s.map(arg(&a, 0).to_number() as f32, arg(&a, 1).to_number() as f32);
         let (x1, y1) = s.map(arg(&a, 2).to_number() as f32, arg(&a, 3).to_number() as f32);
@@ -831,26 +1257,28 @@ pub fn make_canvas_context(
         let paint = s.state.fill.clone();
         let alpha = s.state.alpha;
         let m = s.state.transform;
-        if m[1].abs() < 0.0001 && m[2].abs() < 0.0001 && m[0] > 0.0 && m[3] > 0.0 {
-            let (x0, y0) = s.map(x, y);
-            let (x1, y1) = s.map(x + w, y + h);
-            match &paint {
-                Paint::Color(c) => {
-                    let mut c = *c;
-                    c.a = (c.a as f32 * alpha) as u8;
-                    s.canvas.fill_rect(Rect::new(x0, y0, x1 - x0, y1 - y0), c, s.clip());
-                }
-                Paint::Gradient(_) => {
-                    s.path.clear();
-                    s.rect(x, y, w, h);
-                    s.fill_polygons(false, &paint, alpha);
-                }
+        let shadowed = s.state.shadow_color.a > 0
+            && (s.state.shadow_blur > 0.0 || s.state.shadow_offset_x != 0.0 || s.state.shadow_offset_y != 0.0);
+        let fast = m[1].abs() < 0.0001
+            && m[2].abs() < 0.0001
+            && m[0] > 0.0
+            && m[3] > 0.0
+            && !shadowed
+            && s.state.clip.is_none()
+            && s.state.composite == "source-over";
+        if fast {
+            if let Paint::Color(c) = &paint {
+                let (x0, y0) = s.map(x, y);
+                let (x1, y1) = s.map(x + w, y + h);
+                let mut c = *c;
+                c.a = (c.a as f32 * alpha) as u8;
+                s.canvas.fill_rect(Rect::new(x0, y0, x1 - x0, y1 - y0), c, s.clip());
+                return Ok(Value::Undefined);
             }
-        } else {
-            s.path.clear();
-            s.rect(x, y, w, h);
-            s.fill_polygons(false, &paint, alpha);
         }
+        s.path.clear();
+        s.rect(x, y, w, h);
+        s.fill_polygons(false, &paint, alpha);
         Ok(Value::Undefined)
     });
     method!("strokeRect", |_, _, s: &mut CanvasSurface, a: Vec<Value>| {
@@ -1113,9 +1541,69 @@ pub fn make_canvas_context(
             Ok(out)
         }));
     }
-    for name in ["setLineDash", "arcTo", "ellipse", "clip", "createPattern", "drawFocusIfNeeded", "transform"] {
+    method!("clip", |it: &mut Interp, _, s: &mut CanvasSurface, a: Vec<Value>| {
+        let evenodd = a.first().map(|v| it.to_string(v).map(|s| s == "evenodd").unwrap_or(false)).unwrap_or(false);
+        s.clip_path(evenodd);
+        Ok(Value::Undefined)
+    });
+    method!("setLineDash", |it: &mut Interp, _, s: &mut CanvasSurface, a: Vec<Value>| {
+        let values = array_values(&arg(&a, 0)).unwrap_or_default();
+        let mut dash: Vec<f32> = values
+            .iter()
+            .map(|v| v.to_number() as f32)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .collect();
+        if dash.len() % 2 == 1 {
+            let copy = dash.clone();
+            dash.extend(copy);
+        }
+        s.state.line_dash = dash;
+        let _ = it;
+        Ok(Value::Undefined)
+    });
+    {
+        let surface = surface.clone();
+        define(&o, "getLineDash", it.native("getLineDash", 0, move |it, _, _| {
+            let s = surface.borrow();
+            Ok(it.array_from(s.state.line_dash.iter().map(|v| Value::Number(*v as f64)).collect()))
+        }));
+    }
+    {
+        let state = state.clone();
+        let surface = surface.clone();
+        define(&o, "createPattern", it.native("createPattern", 2, move |it, _, args| {
+            let source = arg(&args, 0);
+            let node = match node_of(it, &source) {
+                Ok(n) => n,
+                Err(_) => return Ok(Value::Null),
+            };
+            let Some(image) = resolve_image(&state, node) else { return Ok(Value::Null) };
+            let repeat = it.to_string(&arg(&args, 1)).unwrap_or_default();
+            let repeat = match repeat.as_str() {
+                "repeat-x" => 1,
+                "repeat-y" => 2,
+                "no-repeat" => 3,
+                _ => 0,
+            };
+            let mut s = surface.borrow_mut();
+            let id = s.next_pattern;
+            s.next_pattern = s.next_pattern.wrapping_add(1).max(1);
+            s.patterns.insert(id, PatternPaint { image, repeat });
+            let pattern = it.object();
+            if let Some(po) = pattern.as_object() {
+                define(po, "_patternId", Value::Number(id as f64));
+                define(po, "setTransform", it.native("setTransform", 1, |_, _, _| Ok(Value::Undefined)));
+            }
+            Ok(pattern)
+        }));
+    }
+    for name in ["drawFocusIfNeeded", "transform"] {
         define(&o, name, it.native(name, 0, |_, _, _| Ok(Value::Undefined)));
     }
+    // Publish the initial transparent backing store too: `toDataURL()` on a
+    // context that has not drawn yet still has to describe a real canvas, not
+    // a 1x1 placeholder.
+    sync(state, node, &surface);
     state.borrow_mut().canvas_contexts.insert(node, obj.clone());
     obj
 }

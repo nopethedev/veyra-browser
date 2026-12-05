@@ -63,8 +63,8 @@
     },
     {
       "name": "Canvas / WebGL / media",
-      "percent": 28,
-      "note": "software-backed Canvas 2D paints per-canvas backing stores: paths, fills/strokes with caps/joins/miterLimit, transforms, linear/radial gradients, text, drawImage, image data and page compositing (11 pixel tests); missing clip, patterns, shadows, filters, compositing modes, toDataURL, and all WebGL/WebGPU and media playback"
+      "percent": 40,
+      "note": "software-backed Canvas 2D with real clip paths (including save/restore), line dash and offset, arcTo/ellipse, image and canvas patterns with repeat-x/repeat-y/no-repeat, source-over/destination-out/multiply/lighter compositing, blurred shadows, and PNG toDataURL (20 pixel tests); missing WebGL/WebGPU, media playback, filters, toBlob, Path2D execution and exact glyph/pattern transforms"
     },
     {
       "name": "Performance",
@@ -74,7 +74,7 @@
     {
       "name": "Site compatibility",
       "percent": 70,
-      "note": "testsite passes 150/150 checks; screenshot diff vs Chromium is 4.08% at 1024x768 and 3.39% at 1440x900 (headless software path). Masking text leaves 1.26%/1.30% non-text, so the remainder is glyph rasterisation: fonts resolve to the same DejaVu faces and long text runs match except 14px/600 table headers (~1.3% narrower without FreeType hinting). Fixed border-box max-width and break-all table columns; fetch, shadow DOM, IndexedDB (heap-only) and Canvas 2D run."
+      "note": "testsite passes 150/150 checks; screenshot diff vs Chromium is 3.98% at 1024x768 and 3.33% at 1440x900 (headless software path). Masking text leaves 1.26%/1.30% non-text, so the remainder is glyph rasterisation: fonts resolve to the same DejaVu faces and long text runs match except 14px/600 table headers (~1.3% narrower without FreeType hinting). Fixed border-box max-width and break-all table columns; fetch, shadow DOM, IndexedDB (heap-only) and Canvas 2D run."
     }
   ],
   "footnotes": [

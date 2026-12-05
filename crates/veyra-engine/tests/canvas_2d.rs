@@ -389,3 +389,317 @@ fn draw_image_from_an_img_element() {
     assert!(values[0] > 200 && values[1] < 40, "top-left image pixel: {out}");
     assert!(values[2] > 200 && values[3] < 40, "bottom-right image pixel: {out}");
 }
+
+#[test]
+fn clip_restricts_fill_and_restores_with_the_state_stack() {
+    let mut page = page();
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            var c = document.createElement('canvas');
+            c.width = 60; c.height = 60;
+            var x = c.getContext('2d');
+            x.fillStyle = 'rgb(0, 0, 255)';
+            x.fillRect(0, 0, 60, 60);
+            x.save();
+            x.beginPath();
+            x.rect(20, 20, 20, 20);
+            x.clip();
+            x.fillStyle = 'rgb(255, 0, 0)';
+            x.fillRect(0, 0, 60, 60);
+            var inside = x.getImageData(25, 25, 1, 1).data;
+            var outside = x.getImageData(5, 5, 1, 1).data;
+            var corner = x.getImageData(45, 45, 1, 1).data;
+            x.restore();
+            x.fillStyle = 'rgb(0, 255, 0)';
+            x.fillRect(0, 0, 6, 6);
+            var restored = x.getImageData(2, 2, 1, 1).data;
+            return [inside[0], inside[2], outside[2], corner[2], restored[1]];
+        })();
+        "#,
+    );
+    assert_eq!(out, "[255,0,255,255,255]", "clip fill and save/restore");
+}
+
+#[test]
+fn line_dash_leaves_gaps_at_the_pattern_positions() {
+    let mut page = page();
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            var c = document.createElement('canvas');
+            c.width = 80; c.height = 20;
+            var x = c.getContext('2d');
+            x.strokeStyle = 'black';
+            x.lineWidth = 2;
+            x.setLineDash([10, 10]);
+            x.beginPath();
+            x.moveTo(0, 10);
+            x.lineTo(80, 10);
+            x.stroke();
+            var dash = x.getImageData(5, 10, 1, 1).data;
+            var gap = x.getImageData(15, 10, 1, 1).data;
+            var next = x.getImageData(25, 10, 1, 1).data;
+            var pattern = x.getLineDash();
+            return [dash[3], gap[3], next[3], pattern.length, pattern[0], pattern[1]];
+        })();
+        "#,
+    );
+    assert_eq!(out, "[255,0,255,2,10,10]", "lineDash pixel gaps and getLineDash");
+}
+
+#[test]
+fn arc_to_and_ellipse_add_curves_to_the_current_path() {
+    let mut page = page();
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            var c = document.createElement('canvas');
+            c.width = 100; c.height = 80;
+            var x = c.getContext('2d');
+            x.fillStyle = 'rgb(0, 128, 0)';
+            x.beginPath();
+            x.moveTo(10, 10);
+            x.arcTo(50, 10, 50, 50, 20);
+            x.lineTo(10, 50);
+            x.closePath();
+            x.fill();
+            // The 20px corner radius cuts this square corner; a no-op arcTo
+            // would leave the whole triangle filled here.
+            var arc = x.getImageData(48, 12, 1, 1).data;
+            var body = x.getImageData(35, 12, 1, 1).data;
+
+            var e = document.createElement('canvas');
+            e.width = 100; e.height = 80;
+            var y = e.getContext('2d');
+            y.fillStyle = 'rgb(200, 0, 0)';
+            y.beginPath();
+            y.ellipse(50, 40, 30, 15, 0, 0, Math.PI * 2);
+            y.fill();
+            var center = y.getImageData(50, 40, 1, 1).data;
+            var outside = y.getImageData(5, 5, 1, 1).data;
+            return [arc[3], body[1], center[0], outside[3]];
+        })();
+        "#,
+    );
+    assert_eq!(out, "[0,128,200,0]", "arcTo cuts the corner and ellipse paints real pixels");
+}
+
+#[test]
+fn canvas_patterns_repeat_in_x_y_and_not_at_all() {
+    let mut page = page();
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            function make() {
+                var s = document.createElement('canvas');
+                s.width = 4; s.height = 2;
+                var sx = s.getContext('2d');
+                sx.fillStyle = 'green'; sx.fillRect(0, 0, 4, 2);
+                return s;
+            }
+            function sample(repeat) {
+                var src = make();
+                var c = document.createElement('canvas');
+                c.width = 20; c.height = 20;
+                var x = c.getContext('2d');
+                var p = x.createPattern(src, repeat);
+                x.fillStyle = p;
+                x.fillRect(0, 0, 20, 20);
+                var inside = x.getImageData(1, 1, 1, 1).data;
+                var across = x.getImageData(12, 1, 1, 1).data;
+                var down = x.getImageData(1, 12, 1, 1).data;
+                var far = x.getImageData(12, 12, 1, 1).data;
+                return [inside[3], across[3], down[3], far[3]];
+            }
+            var rx = sample('repeat-x');
+            var ry = sample('repeat-y');
+            var none = sample('no-repeat');
+            return [rx[0], rx[1], rx[2], rx[3], ry[0], ry[1], ry[2], none[0], none[1], none[2]];
+        })();
+        "#,
+    );
+    assert_eq!(
+        out, "[255,255,0,0,255,0,255,255,0,0]",
+        "repeat-x tiles horizontally only, repeat-y vertically only, no-repeat once"
+    );
+}
+
+#[test]
+fn pattern_from_an_image_element_tiles() {
+    let mut page = page();
+    eval(
+        &mut page,
+        r#"
+        var img = new Image();
+        img.src = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=';
+        document.body.append(img);
+        window.__pattern_img = img;
+        "#,
+    );
+    for _ in 0..200 {
+        page.run_timers_once();
+        let complete = eval(&mut page, "window.__pattern_img.complete && window.__pattern_img.naturalWidth");
+        if complete.trim() == "2" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            var img = window.__pattern_img;
+            if (!img.complete || img.naturalWidth !== 2) return 'not loaded';
+            var c = document.createElement('canvas');
+            c.width = 12; c.height = 12;
+            var x = c.getContext('2d');
+            var p = x.createPattern(img, 'repeat');
+            if (!p) return 'no pattern';
+            x.fillStyle = p;
+            x.fillRect(0, 0, 12, 12);
+            var a = x.getImageData(1, 1, 1, 1).data;
+            var b = x.getImageData(3, 1, 1, 1).data;
+            return [a[3], b[3]];
+        })();
+        "#,
+    );
+    assert_eq!(out, "[255,255]", "image pattern tiles into the backing store: {out}");
+}
+
+#[test]
+fn composite_modes_change_destination_out_multiply_and_lighter() {
+    let mut page = page();
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            function base() {
+                var c = document.createElement('canvas');
+                c.width = 30; c.height = 30;
+                var x = c.getContext('2d');
+                x.fillStyle = 'rgb(255, 0, 0)';
+                x.fillRect(0, 0, 20, 20);
+                return { c: c, x: x };
+            }
+            var a = base();
+            a.x.globalCompositeOperation = 'destination-out';
+            a.x.fillStyle = 'blue';
+            a.x.fillRect(0, 0, 10, 10);
+            var erased = a.x.getImageData(5, 5, 1, 1).data;
+            var kept = a.x.getImageData(15, 15, 1, 1).data;
+
+            var b = base();
+            b.x.globalCompositeOperation = 'multiply';
+            b.x.fillStyle = 'rgb(0, 0, 255)';
+            b.x.fillRect(0, 0, 10, 10);
+            var multiplied = b.x.getImageData(5, 5, 1, 1).data;
+
+            var d = base();
+            d.x.globalCompositeOperation = 'lighter';
+            d.x.fillStyle = 'rgb(0, 255, 0)';
+            d.x.fillRect(0, 0, 10, 10);
+            var lightened = d.x.getImageData(5, 5, 1, 1).data;
+            return [erased[3], kept[0], multiplied[0], multiplied[2], lightened[0], lightened[1]];
+        })();
+        "#,
+    );
+    assert_eq!(out, "[0,255,0,0,255,255]", "destination-out, multiply and lighter");
+}
+
+#[test]
+fn shadows_paint_offset_and_blurred_color() {
+    let mut page = page();
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            var c = document.createElement('canvas');
+            c.width = 70; c.height = 70;
+            var x = c.getContext('2d');
+            x.shadowColor = 'red';
+            x.shadowBlur = 4;
+            x.shadowOffsetX = 10;
+            x.shadowOffsetY = 10;
+            x.fillStyle = 'blue';
+            x.fillRect(20, 20, 20, 20);
+            var body = x.getImageData(30, 30, 1, 1).data;
+            var shadow = x.getImageData(48, 30, 1, 1).data;
+            var far = x.getImageData(5, 5, 1, 1).data;
+            return [body[2], body[0], shadow[0], shadow[2], far[3]];
+        })();
+        "#,
+    );
+    assert_eq!(out, "[255,0,255,0,0]", "shadow paints outside the shape");
+}
+
+#[test]
+fn to_data_url_is_a_real_png_of_the_backing_store() {
+    use veyra_common::util::base64_decode;
+    use veyra_paint::images::Image;
+
+    let mut page = page();
+    let url = eval(
+        &mut page,
+        r#"
+        (function () {
+            var c = document.createElement('canvas');
+            c.width = 4; c.height = 3;
+            var x = c.getContext('2d');
+            x.fillStyle = 'rgb(12, 34, 56)';
+            x.fillRect(1, 1, 2, 1);
+            window.__png_canvas = c;
+            return c.toDataURL();
+        })();
+        "#,
+    );
+    let prefix = "data:image/png;base64,";
+    assert!(url.starts_with(prefix), "PNG data URL prefix: {url}");
+    let bytes = base64_decode(url.trim_start_matches(prefix)).expect("base64 payload");
+    assert_eq!(&bytes[1..4], b"PNG", "real PNG signature");
+    let image = Image::decode(&bytes).expect("data URL decodes as an image");
+    assert_eq!((image.width, image.height), (4, 3));
+    let expected = pixels(
+        &mut page,
+        "Array.from(window.__png_canvas.getContext('2d').getImageData(0, 0, 4, 3).data)",
+    );
+    let expected: Vec<u8> = expected
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|v| v.trim().parse().unwrap())
+        .collect();
+    assert_eq!(image.pixels, expected, "PNG bytes decode to the backing store");
+}
+
+#[test]
+fn line_dash_offset_shifts_where_the_gaps_start() {
+    let mut page = page();
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            var c = document.createElement('canvas');
+            c.width = 50; c.height = 12;
+            var x = c.getContext('2d');
+            x.strokeStyle = 'black';
+            x.lineWidth = 2;
+            x.setLineDash([10, 10]);
+            x.lineDashOffset = 10;
+            x.beginPath();
+            x.moveTo(0, 6);
+            x.lineTo(50, 6);
+            x.stroke();
+            var first = x.getImageData(5, 6, 1, 1).data;
+            var second = x.getImageData(15, 6, 1, 1).data;
+            var third = x.getImageData(25, 6, 1, 1).data;
+            return [first[3], second[3], third[3], x.lineDashOffset];
+        })();
+        "#,
+    );
+    assert_eq!(out, "[0,255,0,10]", "lineDashOffset shifts the dash pattern");
+}

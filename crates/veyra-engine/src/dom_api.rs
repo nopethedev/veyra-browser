@@ -1936,8 +1936,19 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     }
     if tag == "canvas" {
         method(it, obj, "getContext", 1, state, node, |it, st, node, _| Ok(crate::canvas_api::make_canvas_context(it, st, node)));
-        method(it, obj, "toDataURL", 0, state, node, |_, _, _, _| {
-            Ok(Value::string("data:image/png;base64,"))
+        method(it, obj, "toDataURL", 0, state, node, |_, st, node, _| {
+            let image = st.borrow().canvas_images.get(&node).cloned();
+            let (width, height, pixels) = match image {
+                Some(img) => (img.width, img.height, img.pixels.clone()),
+                None => (1usize, 1usize, vec![0, 0, 0, 0]),
+            };
+            let mut canvas = veyra_paint::Canvas::transparent(width, height);
+            canvas.pixels = pixels;
+            let png = canvas.to_png();
+            Ok(Value::string(format!(
+                "data:image/png;base64,{}",
+                veyra_common::util::base64_encode(&png)
+            )))
         });
         method(it, obj, "toBlob", 1, state, node, |it, _, _, args| {
             let cb = arg(&args, 0);
