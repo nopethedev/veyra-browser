@@ -40,7 +40,7 @@ Headless screenshots taken 2026-12-05 at 1280×800. The good and the bad are bot
 | Google | Search box, buttons and footer render; Google serves Veyra a slightly different page |
 | Hacker News | Full list renders and the SVG vote arrows paint at Chromium's size; word spacing is tighter than Chromium's |
 | w3schools | Top bar and subject row render; hero is replaced by a section meant to be hidden; footer columns overlap |
-| GitHub | Header and banner render; the hero section does not appear yet |
+| GitHub | Header, hero, signup form and mascot render; GitHub serves Veyra a shorter hero variant, and the Universe banner and lower sections do not render |
 
 ![Wikipedia](docs/comparisons/wikipedia.png)
 ![Google](docs/comparisons/google.png)

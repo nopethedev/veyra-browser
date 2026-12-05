@@ -188,6 +188,24 @@ fn computed_background_layers_are_inspectable() {
 }
 
 #[test]
+fn two_keyword_background_repeat_serializes_like_chromium() {
+    let mut page = page_with(
+        r#"<!doctype html><style>
+        .x { background-repeat: repeat no-repeat; }
+        .y { background-repeat: no-repeat repeat; }
+        </style><div class=x></div><div class=y></div>"#,
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            r#"var a = getComputedStyle(document.querySelector('.x')), b = getComputedStyle(document.querySelector('.y'));
+            [a.backgroundRepeat, b.backgroundRepeat].join(' | ')"#
+        ),
+        "repeat-x | repeat-y"
+    );
+}
+
+#[test]
 fn dataset_is_live_and_inline_styles_keep_their_values() {
     let mut page = page_with(DATASET_PAGE);
     assert_eq!(

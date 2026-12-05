@@ -943,12 +943,7 @@ impl ComputedStyle {
             "background-repeat" => {
                 let repeats: Vec<BackgroundRepeat> = split_commas(v)
                     .into_iter()
-                    .map(|layer| match layer.trim() {
-                        "no-repeat" => BackgroundRepeat::NoRepeat,
-                        "repeat-x" => BackgroundRepeat::RepeatX,
-                        "repeat-y" => BackgroundRepeat::RepeatY,
-                        _ => BackgroundRepeat::Repeat,
-                    })
+                    .map(|layer| parse_background_repeat(&layer))
                     .collect();
                 if !repeats.is_empty() {
                     self.background_repeats = repeats;
@@ -1015,7 +1010,7 @@ impl ComputedStyle {
                 for layer in split_commas(v) {
                     let mut image = None;
                     let mut gradient = None;
-                    let mut repeat = BackgroundRepeat::Repeat;
+                    let mut repeat_words = Vec::new();
                     for token in split_tokens(&layer) {
                         if let Some(c) = col(&token) {
                             self.background_color = c;
@@ -1026,14 +1021,14 @@ impl ComputedStyle {
                                 gradient = Some((g.0, g.1));
                             }
                         }
-                        match token.as_str() {
-                            "no-repeat" => repeat = BackgroundRepeat::NoRepeat,
-                            "repeat-x" => repeat = BackgroundRepeat::RepeatX,
-                            "repeat-y" => repeat = BackgroundRepeat::RepeatY,
-                            "repeat" => repeat = BackgroundRepeat::Repeat,
-                            _ => {}
+                        if matches!(
+                            token.as_str(),
+                            "no-repeat" | "repeat" | "repeat-x" | "repeat-y"
+                        ) {
+                            repeat_words.push(token.clone());
                         }
                     }
+                    let repeat = parse_background_repeat(&repeat_words.join(" "));
                     self.background_layers.push(BackgroundLayer { image, gradient });
                     repeats.push(repeat);
                 }
@@ -2756,6 +2751,21 @@ mod tests {
     }
 
     #[test]
+    fn two_keyword_repeat_normalizes_like_chromium() {
+        let c = ctx();
+        let mut s = ComputedStyle::initial();
+        for (value, expected) in [
+            ("repeat no-repeat", BackgroundRepeat::RepeatX),
+            ("no-repeat repeat", BackgroundRepeat::RepeatY),
+            ("repeat repeat", BackgroundRepeat::Repeat),
+            ("no-repeat no-repeat", BackgroundRepeat::NoRepeat),
+        ] {
+            assert!(s.apply("background-repeat", value, &c));
+            assert_eq!(s.background_repeat_at(0), expected, "{value}");
+        }
+    }
+
+    #[test]
     fn background_repeat_and_size_take_per_layer_lists() {
         let c = ctx();
         let mut s = ComputedStyle::initial();
@@ -2805,6 +2815,33 @@ mod tests {
         assert_eq!(child.color, parent.color);
         assert_eq!(child.font_size, 24.0);
         assert_eq!(child.display, Display::Inline);
+    }
+}
+
+/// One `background-repeat` list item. Chromium collapses a two-keyword
+/// `repeat no-repeat` pair back to the shorthand keyword (`repeat-x`), so that
+/// is all the painter needs. `space`/`round` are not implemented and fall back
+/// to `repeat`.
+fn parse_background_repeat(v: &str) -> BackgroundRepeat {
+    let tokens: Vec<&str> = v.split_whitespace().collect();
+    let keyword = |t: &str| match t {
+        "repeat" => Some(true),
+        "no-repeat" => Some(false),
+        _ => None,
+    };
+    match tokens.as_slice() {
+        ["repeat-x"] => BackgroundRepeat::RepeatX,
+        ["repeat-y"] => BackgroundRepeat::RepeatY,
+        ["repeat"] => BackgroundRepeat::Repeat,
+        ["no-repeat"] => BackgroundRepeat::NoRepeat,
+        [x, y] => match (keyword(x), keyword(y)) {
+            (Some(true), Some(false)) => BackgroundRepeat::RepeatX,
+            (Some(false), Some(true)) => BackgroundRepeat::RepeatY,
+            (Some(true), Some(true)) => BackgroundRepeat::Repeat,
+            (Some(false), Some(false)) => BackgroundRepeat::NoRepeat,
+            _ => BackgroundRepeat::Repeat,
+        },
+        _ => BackgroundRepeat::Repeat,
     }
 }
 

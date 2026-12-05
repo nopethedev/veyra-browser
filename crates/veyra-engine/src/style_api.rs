@@ -520,25 +520,22 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
         "color" => color_css(style.color),
         "background-color" => color_css(style.background_color),
         "background-image" => background_image_css(style),
+        // Chromium repeats these lists to the number of background layers,
+        // but with no layers it keeps just the first value (a lone `no-repeat`
+        // stays `no-repeat`, and a second list item is dropped).
         "background-repeat" => {
-            if style.background_layers.is_empty() {
-                "repeat".into()
-            } else {
-                (0..style.background_layers.len())
-                    .map(|i| background_repeat_name(style.background_repeat_at(i)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
+            let n = style.background_layers.len().max(1);
+            (0..n)
+                .map(|i| background_repeat_name(style.background_repeat_at(i)))
+                .collect::<Vec<_>>()
+                .join(", ")
         }
         "background-size" => {
-            if style.background_layers.is_empty() {
-                "auto".into()
-            } else {
-                (0..style.background_layers.len())
-                    .map(|i| background_size_css(style.background_size_at(i)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
+            let n = style.background_layers.len().max(1);
+            (0..n)
+                .map(|i| background_size_css(style.background_size_at(i)))
+                .collect::<Vec<_>>()
+                .join(", ")
         }
         "content" => content_value(style, None),
         "font-size" => format!("{}px", css_num(style.font_size)),
