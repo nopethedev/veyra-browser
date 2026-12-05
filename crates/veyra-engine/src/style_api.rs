@@ -7,7 +7,9 @@ use veyra_common::{Color, Size};
 use veyra_css::values::{
     BorderStyle, BoxSizing, Direction, Display, Length, Overflow, Position, Visibility,
 };
-use veyra_css::style::{Cursor, FontStyle, TextDecoration, TextTransform};
+use veyra_css::style::{
+    BackgroundRepeat, BackgroundSize, Cursor, FontStyle, TextDecoration, TextTransform,
+};
 use veyra_css::{ComputedStyle, PseudoElement};
 use veyra_dom::NodeId;
 use veyra_js::{Interp, Value};
@@ -411,6 +413,7 @@ pub fn make_computed_style(
         "lineHeight", "fontFamily", "fontStyle", "letterSpacing", "wordSpacing", "textAlign",
         "textTransform", "direction", "whiteSpace", "gap", "top", "left", "right", "bottom",
         "flex", "flexWrap", "gridColumn", "gridRow",
+        "backgroundImage", "backgroundSize", "backgroundRepeat",
         "justifyItems", "justifySelf", "alignItems", "alignSelf", "justifyContent",
         "alignContent", "gridTemplateAreas", "gridAutoColumns", "gridAutoRows", "flexDirection",
         "flexGrow", "flexShrink", "flexBasis", "minWidth", "maxWidth", "minHeight", "maxHeight",
@@ -516,6 +519,29 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
         .into(),
         "color" => color_css(style.color),
         "background-color" => color_css(style.background_color),
+        "background-image" => background_image_css(style),
+        "background-repeat" => match style.background_repeat {
+            BackgroundRepeat::Repeat => "repeat",
+            BackgroundRepeat::NoRepeat => "no-repeat",
+            BackgroundRepeat::RepeatX => "repeat-x",
+            BackgroundRepeat::RepeatY => "repeat-y",
+        }
+        .into(),
+        "background-size" => {
+            let size = match style.background_size {
+                BackgroundSize::Auto => "auto".into(),
+                BackgroundSize::Cover => "cover".into(),
+                BackgroundSize::Contain => "contain".into(),
+                // Chromium serializes both axes: `background-size: 10px` reads
+                // back as `10px auto`, and only `auto auto` collapses to `auto`.
+                BackgroundSize::Explicit(w, h) => {
+                    format!("{} {}", length_css(w), length_css(h))
+                }
+            };
+            // CSS lists repeat cyclically and the engine keeps one size, so
+            // every layer reports it, the way Chromium lists one item per layer.
+            vec![size; background_layer_count(style)].join(", ")
+        }
         "content" => content_value(style, None),
         "font-size" => format!("{}px", css_num(style.font_size)),
         "font-weight" => style.font_weight.to_string(),
@@ -873,6 +899,44 @@ fn family_css(family: &str) -> String {
         format!("\"{}\"", name.replace('"', "\\\""))
     } else {
         name.to_string()
+    }
+}
+
+/// How many background layers the computed values list. An element with no
+/// image still reports one `background-size` item.
+fn background_layer_count(style: &ComputedStyle) -> usize {
+    let n = usize::from(style.background_image.is_some())
+        + usize::from(style.background_gradient.is_some());
+    n.max(1)
+}
+
+/// `background-image` as Chromium serializes it: the painted layers, top
+/// first. The engine keeps one image and one gradient and paints the image
+/// over the gradient, so they serialize in that order.
+fn background_image_css(style: &ComputedStyle) -> String {
+    let mut layers = Vec::new();
+    if let Some(url) = &style.background_image {
+        layers.push(format!("url(\"{url}\")"));
+    }
+    if let Some((angle, stops)) = &style.background_gradient {
+        let mut parts = Vec::new();
+        // 180deg is the default `to bottom`, which Chromium leaves implicit.
+        if *angle != 180.0 {
+            parts.push(format!("{}deg", css_num(*angle)));
+        }
+        for stop in stops {
+            let mut s = color_css(stop.color);
+            if let Some(p) = stop.position {
+                s.push_str(&format!(" {}%", css_num(p * 100.0)));
+            }
+            parts.push(s);
+        }
+        layers.push(format!("linear-gradient({})", parts.join(", ")));
+    }
+    if layers.is_empty() {
+        "none".into()
+    } else {
+        layers.join(", ")
     }
 }
 

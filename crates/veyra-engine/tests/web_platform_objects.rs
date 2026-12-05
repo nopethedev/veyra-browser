@@ -169,6 +169,25 @@ fn proxies_honour_their_traps() {
 }
 
 #[test]
+fn computed_background_layers_are_inspectable() {
+    let mut page = page_with(
+        r#"<!doctype html><style>
+        .layers { background: url("https://example.test/tri.svg"), linear-gradient(90deg, red, blue) no-repeat; background-size: 10px; }
+        </style><div class=layers></div><div id=plain></div>"#,
+    );
+    let expected = r#"url("https://example.test/tri.svg"), linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255)) | url("https://example.test/tri.svg"), linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255)) | 10px auto, 10px auto | no-repeat | none | auto | repeat"#;
+    assert_eq!(
+        eval(
+            &mut page,
+            r#"var a = getComputedStyle(document.querySelector('.layers')), b = getComputedStyle(document.getElementById('plain'));
+            [a.backgroundImage, a.getPropertyValue('background-image'), a.backgroundSize,
+             a.backgroundRepeat, b.backgroundImage, b.backgroundSize, b.backgroundRepeat].join(' | ')"#
+        ),
+        expected
+    );
+}
+
+#[test]
 fn dataset_is_live_and_inline_styles_keep_their_values() {
     let mut page = page_with(DATASET_PAGE);
     assert_eq!(
