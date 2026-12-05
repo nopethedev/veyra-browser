@@ -1082,12 +1082,22 @@ pub fn install(it: &mut Interp) {
     method!(string_proto, "charCodeAt", 1, |_, this, args| {
         let s = require_string(&this)?;
         let i = arg(&args, 0).to_number().max(0.0) as usize;
-        Ok(Value::Number(s.chars().nth(i).map(|c| c as u32 as f64).unwrap_or(f64::NAN)))
+        Ok(Value::Number(
+            s.chars()
+                .nth(i)
+                .map(|c| crate::value::surrogate_unit(c).map(|u| u as f64).unwrap_or(c as u32 as f64))
+                .unwrap_or(f64::NAN),
+        ))
     });
     method!(string_proto, "codePointAt", 1, |_, this, args| {
         let s = require_string(&this)?;
         let i = arg(&args, 0).to_number().max(0.0) as usize;
-        Ok(Value::Number(s.chars().nth(i).map(|c| c as u32 as f64).unwrap_or(f64::NAN)))
+        Ok(Value::Number(
+            s.chars()
+                .nth(i)
+                .map(|c| crate::value::surrogate_unit(c).map(|u| u as f64).unwrap_or(c as u32 as f64))
+                .unwrap_or(f64::NAN),
+        ))
     });
     method!(string_proto, "at", 1, |_, this, args| {
         let s = require_string(&this)?;
@@ -1368,11 +1378,12 @@ pub fn install(it: &mut Interp) {
     // the lexer (it becomes U+FFFD there); every representable string is well
     // formed and `toWellFormed` is the identity.
     method!(string_proto, "isWellFormed", 0, |_, this, _| {
-        let _ = require_string(&this)?;
-        Ok(Value::Bool(true))
+        let s = require_string(&this)?;
+        Ok(Value::Bool(crate::value::string_is_well_formed(&s)))
     });
     method!(string_proto, "toWellFormed", 0, |_, this, _| {
-        Ok(Value::string(require_string(&this)?))
+        let s = require_string(&this)?;
+        Ok(Value::string(crate::value::string_to_well_formed(&s)))
     });
 
 
@@ -1594,7 +1605,14 @@ pub fn install(it: &mut Interp) {
         define(o, "fromCharCode", it.native("fromCharCode", 1, |_, _, args| {
             let s: String = args
                 .iter()
-                .filter_map(|v| char::from_u32(v.to_u32()))
+                .filter_map(|v| {
+                    let unit = v.to_u32() as u16;
+                    if (0xD800..=0xDFFF).contains(&unit) {
+                        Some(crate::value::lone_surrogate(unit))
+                    } else {
+                        char::from_u32(unit as u32)
+                    }
+                })
                 .collect();
             Ok(Value::string(s))
         }));

@@ -386,11 +386,39 @@ impl<'a> Lexer<'a> {
                 } else {
                     self.read_hex(4)?
                 };
-                out.push(char::from_u32(v).unwrap_or('\u{fffd}'));
+                self.push_unicode_escape(out, v);
             }
             other => out.push(other as char),
         }
         Ok(())
+    }
+
+    /// Pushes one `\u` escape. A high surrogate immediately followed by a low
+    /// surrogate escape is combined into the real scalar; an unpaired one is
+    /// kept as a lone-surrogate scalar so the string stays ill-formed.
+    fn push_unicode_escape(&mut self, out: &mut String, v: u32) {
+        if (0xD800..=0xDBFF).contains(&v) {
+            let p = self.pos;
+            if self.src.get(p) == Some(&b'\\') && self.src.get(p + 1) == Some(&b'u') {
+                if let Some(hex) = self.src.get(p + 2..p + 6) {
+                    if let Ok(text) = std::str::from_utf8(hex) {
+                        if let Ok(low) = u32::from_str_radix(text, 16) {
+                            if (0xDC00..=0xDFFF).contains(&low) {
+                                self.pos = p + 6;
+                                let cp = 0x10000 + ((v - 0xD800) << 10) + (low - 0xDC00);
+                                out.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (0xD800..=0xDFFF).contains(&v) {
+            out.push(crate::value::lone_surrogate(v as u16));
+        } else {
+            out.push(char::from_u32(v).unwrap_or('\u{fffd}'));
+        }
     }
 
     fn read_hex(&mut self, n: usize) -> Result<u32, LexError> {
@@ -518,7 +546,11 @@ impl<'a> Lexer<'a> {
                 } else {
                     self.read_hex(4)?
                 };
-                out.push(char::from_u32(v).unwrap_or('\u{fffd}'));
+                if (0xD800..=0xDFFF).contains(&v) {
+                    out.push(crate::value::lone_surrogate(v as u16));
+                } else {
+                    out.push(char::from_u32(v).unwrap_or('\u{fffd}'));
+                }
                 continue;
             }
             if is_ident_continue(c) || c >= 0x80 {

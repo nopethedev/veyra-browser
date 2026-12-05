@@ -119,15 +119,20 @@ fn strings_normalize_and_compare() {
                 '🚀'.codePointAt(0) === 0x1f680,
                 'ab'.isWellFormed(),
                 'ab'.toWellFormed(),
+                '\uD800'.isWellFormed(),
+                '\uD800'.toWellFormed() === '\uFFFD',
+                '\uD800'.charCodeAt(0) === 0xD800,
+                '\uD800'.codePointAt(0) === 0xD800,
+                '\uD83D\uDE80'.codePointAt(0) === 0x1f680,
             ]);
         })();
         "#,
     );
-    // Veyra stores strings as UTF-8, so unpaired surrogates become U+FFFD in
-    // the lexer and every representable string is well formed.
+    // Lone surrogate escapes are kept as code units; valid surrogate pairs
+    // are combined into the real scalar.
     assert_eq!(
         out,
-        r#"[true,true,true,true,true,"ab"]"#,
+        r#"[true,true,true,true,true,"ab",false,true,true,true,true]"#,
         "string builtins"
     );
 }

@@ -126,6 +126,35 @@ fn register_env(env: &EnvRef) {
     }
 }
 
+/// A lone UTF-16 surrogate has no UTF-8 representation, so escaped lone
+/// surrogates are stored as Plane 15 private-use scalars. This keeps the code
+/// unit intact (`isWellFormed`, `charCodeAt`, `codePointAt`) without turning
+/// every JS string into a `Vec<u16>`. Strings containing these scalars are the
+/// only ill-formed ones; a valid surrogate pair is combined into its real
+/// scalar when a literal is lexed.
+pub const LONE_SURROGATE_BASE: u32 = 0xF0000;
+
+pub fn lone_surrogate(unit: u16) -> char {
+    char::from_u32(LONE_SURROGATE_BASE + (unit as u32 - 0xD800)).unwrap_or('\u{fffd}')
+}
+
+pub fn surrogate_unit(c: char) -> Option<u16> {
+    let v = c as u32;
+    (LONE_SURROGATE_BASE..LONE_SURROGATE_BASE + 0x800)
+        .contains(&v)
+        .then(|| (0xD800 + (v - LONE_SURROGATE_BASE)) as u16)
+}
+
+pub fn string_is_well_formed(s: &str) -> bool {
+    !s.chars().any(|c| surrogate_unit(c).is_some())
+}
+
+pub fn string_to_well_formed(s: &str) -> String {
+    s.chars()
+        .map(|c| if surrogate_unit(c).is_some() { '\u{fffd}' } else { c })
+        .collect()
+}
+
 #[derive(Clone)]
 pub enum Value {
     Undefined,
