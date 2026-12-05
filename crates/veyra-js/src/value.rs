@@ -801,6 +801,11 @@ pub struct Env {
     pub is_function: bool,
     pub global: Option<ObjRef>,
     pub home: Option<ObjRef>,
+    /// The object of a `with` statement: its properties are bindings here.
+    pub with_object: Option<ObjRef>,
+    /// This scope or an enclosing one is a `with` scope, so identifier
+    /// lookups must consult objects (and cannot use the plain fast path).
+    pub has_with: bool,
 }
 
 #[derive(Clone)]
@@ -811,6 +816,7 @@ pub struct Binding {
 
 impl Env {
     pub fn new(parent: Option<EnvRef>, this: Value, is_function: bool) -> EnvRef {
+        let has_with = parent.as_ref().map(|p| p.borrow().has_with).unwrap_or(false);
         Rc::new(RefCell::new(Env {
             vars: FastMap::default(),
             parent,
@@ -818,10 +824,30 @@ impl Env {
             is_function,
             global: None,
             home: None,
+            with_object: None,
+            has_with,
         }))
     }
 
     pub fn new_block(parent: EnvRef) -> EnvRef {
+        let (this, has_with) = {
+            let p = parent.borrow();
+            (p.this.clone(), p.has_with)
+        };
+        Rc::new(RefCell::new(Env {
+            vars: FastMap::default(),
+            parent: Some(parent),
+            this,
+            is_function: false,
+            global: None,
+            home: None,
+            with_object: None,
+            has_with,
+        }))
+    }
+
+    /// The scope a `with (object)` body runs in.
+    pub fn new_with(parent: EnvRef, object: ObjRef) -> EnvRef {
         let this = parent.borrow().this.clone();
         Rc::new(RefCell::new(Env {
             vars: FastMap::default(),
@@ -830,6 +856,8 @@ impl Env {
             is_function: false,
             global: None,
             home: None,
+            with_object: Some(object),
+            has_with: true,
         }))
     }
 }

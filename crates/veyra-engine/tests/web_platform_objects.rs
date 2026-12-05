@@ -257,3 +257,48 @@ document.body.appendChild(document.createElement('div')).innerHTML='<template><s
 window.result=JSON.stringify(r);
 </script>
 "##;
+
+#[test]
+fn lexer_regexp_and_with_follow_the_language() {
+    let mut page = page_with("<!doctype html><p>x</p>");
+    // Unicode white space, a BOM, Other_ID_Start and combining-mark
+    // identifiers, and a block comment that is not a line break.
+    assert_eq!(
+        eval(
+            &mut page,
+            "eval('\\ufeffvar q1 = 1;\\u00a0var q2 = 2;\\u2028var \\u2118 = 3; var o = {\\u1000\\u103a: 4};'); \
+             String((function(){ return /* c */ 5 })() + q1 + q2 + \u{2118} + o['\\u1000\\u103a'])"
+        ),
+        "15"
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            r#"var r = [new RegExp(/a/g, undefined).flags, /(?<y>\d+)-(?<m>\d+)/.exec('2026-12').groups.m,
+              '2026-12'.replace(/(?<y>\d+)-(?<m>\d+)/, '$<m>.$<y>'), 'abc'.replace('b', "[$&|$`|$'|$$]"),
+              'abcdefghijk'.replace(/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)/, '$11-$10-$1')];
+            try { new RegExp('a', 'n') } catch (e) { r.push(e.name) }
+            r.join(' ')"#
+        ),
+        "g 12 12.2026 a[b|a|c|$]c k-j-a SyntaxError"
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            r#"var o = { a: 1, f: function () { return this === o } }, out = [];
+            with (o) { out.push(a, f()); a = 2; var inner = 3 }
+            with ('abc') { out.push(length, charAt(1)) }
+            out.concat([o.a, inner]).join()"#
+        ),
+        "1,true,3,b,2,3"
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            r#"document.body.className = 'x y';
+            [typeof [].keys().next, typeof 'ab'[Symbol.iterator]().next, (function () { return [...arguments].length })(1, 2),
+             Array.from(new URLSearchParams('a=1&b=2').keys()).join(''), Array.from(document.body.classList.entries()).length].join()"#
+        ),
+        "function,function,2,ab,2"
+    );
+}

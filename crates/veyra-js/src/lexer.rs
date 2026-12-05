@@ -161,9 +161,27 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 continue;
             }
-            if c.is_ascii_whitespace() {
+            if c.is_ascii_whitespace() || c == 0x0b {
                 self.bump();
                 continue;
+            }
+            // Non-ASCII white space (NBSP, the BOM some servers prepend,
+            // the other Zs spaces) and the line terminators U+2028/U+2029.
+            if c >= 0x80 {
+                if let Some((ch, len)) = self.peek_char() {
+                    if matches!(ch, '\u{2028}' | '\u{2029}') {
+                        newline = true;
+                        self.pos += len;
+                        continue;
+                    }
+                    if matches!(
+                        ch,
+                        '\u{a0}' | '\u{feff}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+                    ) {
+                        self.pos += len;
+                        continue;
+                    }
+                }
             }
             // Annex B HTML-like comments: `<!--` starts a line comment and a
             // leading `-->` does too. Analytics snippets (Google Tag Manager's
@@ -203,9 +221,13 @@ impl<'a> Lexer<'a> {
                         self.bump();
                         break;
                     }
+                    // Only a comment that spans lines separates tokens by a
+                    // line break (`return /* x */ value` returns value).
+                    if self.peek() == b'\n' {
+                        newline = true;
+                    }
                     self.bump();
                 }
-                newline = true;
                 continue;
             }
 
@@ -284,7 +306,8 @@ impl<'a> Lexer<'a> {
                     "(" | "," | ";" | ":" | "[" | "{" | "=" | "!" | "&" | "|" | "?" | "+"
                         | "-" | "*" | "/" | "%" | "^" | "~" | "<" | ">" | "<=" | ">=" | "=="
                         | "!=" | "===" | "!==" | "&&" | "||" | "??" | "=>" | "+=" | "-=" | "*="
-                        | "/=" | "%=" | "&=" | "|=" | "^=" | "return"
+                        | "/=" | "%=" | "&=" | "|=" | "^=" | "return" | "**" | "**=" | "<<" | ">>"
+                        | ">>>" | "<<=" | ">>=" | ">>>=" | "&&=" | "||=" | "??=" | "..."
                 ),
                 Tok::Keyword(k) => regex_allowed_after_keyword(k),
                 _ => false,
@@ -766,8 +789,11 @@ fn is_ident_start(c: u8) -> bool {
 fn is_ident_continue(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
 }
+/// Non-ASCII identifier characters: Unicode XID_Continue (letters,
+/// Other_ID_Start symbols such as `℘`, digits of every script, combining
+/// marks such as Myanmar's asat, connector punctuation) plus ZWNJ/ZWJ.
 fn is_unicode_ident(c: char) -> bool {
-    c.is_alphabetic() || c == '\u{200c}' || c == '\u{200d}'
+    unicode_ident::is_xid_continue(c) || c == '\u{200c}' || c == '\u{200d}' || unicode_ident::is_xid_start(c)
 }
 
 #[cfg(test)]

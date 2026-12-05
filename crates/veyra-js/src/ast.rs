@@ -249,4 +249,6 @@ pub enum Stmt {
     Continue(Option<String>),
     Debugger,
     Labeled { label: String, body: Box<Stmt> },
+    /// `with (object) body`: the object's properties are in scope.
+    With { object: Expr, body: Box<Stmt> },
 }

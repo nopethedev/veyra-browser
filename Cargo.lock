@@ -1163,6 +1163,7 @@ version = "0.1.0"
 dependencies = [
  "indexmap",
  "regress",
+ "unicode-ident",
  "veyra-common",
 ]
 

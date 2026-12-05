@@ -141,6 +141,9 @@ pub struct Interp {
     turn_limit_ms: u64,
     pub regex_cache: HashMap<String, regress::Regex>,
     pub stack: Vec<Rc<str>>,
+    /// The user functions being executed, innermost last: `import()` in a
+    /// function resolves against the script that defined it.
+    running_functions: Vec<Rc<UserFunction>>,
     /// `VEYRA_DEBUG_THROWS`, read once. Property access consulted the
     /// environment on every single access, and the process-wide lock behind
     /// `env::var_os` made the interpreter's hottest path several times slower
@@ -250,6 +253,8 @@ impl Interp {
             is_function: true,
             global: Some(global.clone()),
             home: None,
+            with_object: None,
+            has_with: false,
         }));
         let mut interp = Interp {
             global,
@@ -291,6 +296,7 @@ impl Interp {
                 .unwrap_or(300_000),
             regex_cache: HashMap::new(),
             stack: Vec::new(),
+            running_functions: Vec::new(),
             new_targets: Vec::new(),
             pending_new_target: None,
             current_source: None,
@@ -917,7 +923,9 @@ impl Interp {
                     self.pending_new_target.take()
                 };
                 self.new_targets.push(new_target);
+                self.running_functions.push(u.clone());
                 let mut result = self.call_user(&u, this, args, f.clone());
+                self.running_functions.pop();
                 self.new_targets.pop();
                 self.stack.pop();
                 self.depth -= 1;
@@ -1189,6 +1197,10 @@ impl Interp {
         }
         let arguments = new_array_like(args.clone(), self.intrinsics.object_proto.clone());
         define(&arguments, "callee", Value::Undefined);
+        // `arguments` is iterable (`[...arguments]`, `Array.from(arguments)`).
+        if let Some(values) = own_prop(&self.intrinsics.array_proto, "values") {
+            define_with(&arguments, "@@symbol:Symbol.iterator", values.value, true, false, true);
+        }
         env.borrow_mut()
             .vars
             .insert("arguments".into(), Binding { value: Value::Object(arguments), mutable: false });
@@ -3423,6 +3435,7 @@ impl Interp {
                     }
                 }
                 Stmt::Labeled { body, .. } => self.hoist(std::slice::from_ref(body), env),
+                Stmt::With { body, .. } => self.hoist(std::slice::from_ref(body), env),
                 _ => {}
             }
         }
@@ -3722,6 +3735,29 @@ impl Interp {
             }
             Stmt::Break(label) => Ok(Completion::Break(label.clone())),
             Stmt::Continue(label) => Ok(Completion::Continue(label.clone())),
+            Stmt::With { object, body } => {
+                let value = self.eval_expr(object, env)?;
+                if value.is_nullish() {
+                    return Err(JsError::type_error("Cannot convert undefined or null to object"));
+                }
+                let obj = match value.as_object() {
+                    Some(o) => o.clone(),
+                    // Primitives are wrapped; their properties come from the
+                    // prototype, which `has_property` sees through the wrapper.
+                    None => {
+                        let ctor = match &value {
+                            Value::String(_) => "String",
+                            Value::Number(_) => "Number",
+                            Value::Bool(_) => "Boolean",
+                            _ => "Object",
+                        };
+                        let c = self.get_member(Value::Object(self.global.clone()), ctor)?;
+                        self.construct(&c, vec![value])?.as_object().cloned().unwrap_or_else(|| new_object(None))
+                    }
+                };
+                let scope = Env::new_with(env.clone(), obj);
+                self.exec_stmt(body, &scope)
+            }
             Stmt::Labeled { label, body } => {
                 let is_loop = matches!(
                     body.as_ref(),
@@ -3788,6 +3824,10 @@ impl Interp {
                 .flatten()
                 .unwrap_or(Value::Undefined)),
             Expr::This => Ok(env_this(env)),
+            Expr::Ident(name) if env.borrow().has_with && self.with_object_for(env, name).is_some() => {
+                let obj = self.with_object_for(env, name).unwrap();
+                self.get_member(Value::Object(obj), name)
+            }
             Expr::Ident(name) => match lookup(env, name) {
                 Some(v) => Ok(v),
                 None => {
@@ -4195,8 +4235,20 @@ impl Interp {
                 // `import()` resolves against the script that made the call,
                 // not the document (bundlers split chunks relative to the
                 // entry module).
+                // A module knows its URL; in a classic script the function
+                // containing the call (or the script itself, at top level)
+                // names its source, so a callback that GTM or a timer runs
+                // later still resolves against the right script.
+                let is_url = |s: &str| s.starts_with("http:") || s.starts_with("https:") || s.starts_with("file:");
                 let base = lookup(env, "__module_url__")
                     .and_then(|v| v.as_str().map(|s| s.to_string()))
+                    .or_else(|| {
+                        self.running_functions
+                            .last()
+                            .and_then(|u| u.source.clone())
+                            .filter(|s| is_url(s))
+                    })
+                    .or_else(|| self.current_source.clone().filter(|s| is_url(s)))
                     .unwrap_or_default();
                 self.pending_imports.push((specifier, base, resolve, reject));
                 Ok(promise)
@@ -4364,6 +4416,15 @@ impl Interp {
     }
 
     fn eval_callee(&mut self, callee: &Expr, env: &EnvRef) -> Result<(Value, Value), JsError> {
+        // A function found through a `with` object is called on that object.
+        if let Expr::Ident(name) = callee {
+            if env.borrow().has_with {
+                if let Some(obj) = self.with_object_for(env, name) {
+                    let f = self.get_member(Value::Object(obj.clone()), name)?;
+                    return Ok((f, Value::Object(obj)));
+                }
+            }
+        }
         match callee {
             Expr::Member { object, property, computed, optional, offset } => {
                 let base = self.eval_expr(object, env)?;
@@ -4694,7 +4755,14 @@ impl Interp {
 
     fn eval_ref(&mut self, expr: &Expr, env: &EnvRef) -> Result<Ref, JsError> {
         match expr {
-            Expr::Ident(name) => Ok(Ref::Env(env.clone(), name.clone())),
+            Expr::Ident(name) => {
+                if env.borrow().has_with {
+                    if let Some(obj) = self.with_object_for(env, name) {
+                        return Ok(Ref::Member(Value::Object(obj), name.clone()));
+                    }
+                }
+                Ok(Ref::Env(env.clone(), name.clone()))
+            }
             Expr::Member { object, property, computed, offset, .. } => {
                 let base = self.eval_expr(object, env)?;
                 let key = if *computed {
@@ -4954,6 +5022,33 @@ impl Interp {
                 }
             }
         }
+    }
+
+    /// The `with` object that binds `name`, when one does before any
+    /// declared binding of that name between here and it.
+    fn with_object_for(&self, env: &EnvRef, name: &str) -> Option<ObjRef> {
+        let mut cur = Some(env.clone());
+        let mut depth = 0;
+        while let Some(e) = cur {
+            let b = e.borrow();
+            if !b.has_with {
+                return None;
+            }
+            if b.vars.contains_key(name) {
+                return None;
+            }
+            if let Some(o) = &b.with_object {
+                if has_property(o, name) {
+                    return Some(o.clone());
+                }
+            }
+            cur = b.parent.clone();
+            depth += 1;
+            if depth > 500 {
+                break;
+            }
+        }
+        None
     }
 
     /// IteratorClose: calls `iterator.return()` when it has one.

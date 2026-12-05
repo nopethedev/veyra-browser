@@ -2534,15 +2534,13 @@ impl Page {
             if pending.is_empty() {
                 return;
             }
-            let document_base = self.url.to_string();
-            let script_base = self.state.borrow().script_base.clone();
+            // The interpreter names the calling script's URL; an empty base
+            // means an inline script, which resolves against the document
+            // (not whichever external script happens to be current).
+            let document_base = self.state.borrow().base.to_string();
             let mut count = 0usize;
             for (specifier, import_base, resolve, reject) in pending {
-                let base = if import_base.is_empty() {
-                    script_base.clone().unwrap_or_else(|| document_base.clone())
-                } else {
-                    import_base
-                };
+                let base = if import_base.is_empty() { document_base.clone() } else { import_base };
                 let outcome = self
                     .resolve_specifier(&specifier, &base)
                     .and_then(|resolved| {

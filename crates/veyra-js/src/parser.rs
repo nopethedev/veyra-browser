@@ -27,7 +27,7 @@ pub fn parse_program(src: &str) -> Result<Vec<Stmt>, ParseError> {
 /// a classic script with imports is still rejected by the HTML loader before
 /// evaluation when it is not a module.
 pub fn parse_module(src: &str) -> Result<ModuleAst, ParseError> {
-    let tokens = tokenize(src).map_err(|e| ParseError { message: e.message, line: e.line, offset: 0 })?;
+    let tokens = tokenize(src).map_err(|e| ParseError { message: e.message, line: e.line, offset: e.offset })?;
     let mut p = Parser { toks: tokens, pos: 0, no_in: false };
     let mut module = ModuleAst::default();
     while !p.at_eof() {
@@ -74,7 +74,7 @@ fn pattern_names(pat: &Pattern) -> Vec<String> {
 }
 
 pub fn parse_expression(src: &str) -> Result<Expr, ParseError> {
-    let tokens = tokenize(src).map_err(|e| ParseError { message: e.message, line: e.line, offset: 0 })?;
+    let tokens = tokenize(src).map_err(|e| ParseError { message: e.message, line: e.line, offset: e.offset })?;
     let mut p = Parser { toks: tokens, pos: 0, no_in: false };
     let e = p.parse_expr()?;
     if !p.at_eof() {
@@ -532,7 +532,14 @@ impl Parser {
                 }
                 "import" => self.err("unexpected `import` inside a block"),
                 "export" => self.err("unexpected `export` inside a block"),
-                "with" => self.err("`with` statements are not supported"),
+                "with" => {
+                    self.bump();
+                    self.expect_punct("(")?;
+                    let object = self.parse_expr_in()?;
+                    self.expect_punct(")")?;
+                    let body = self.parse_stmt()?;
+                    Ok(Stmt::With { object, body: Box::new(body) })
+                }
                 _ => {
                     let e = self.parse_expr()?;
                     self.semicolon();

@@ -965,22 +965,22 @@ pub fn install(it: &mut Interp) {
         let i = normalize_index(arg(&args, 0).to_number(), len);
         Ok(values.get(i as usize).cloned().unwrap_or(Value::Undefined))
     });
+    // keys/entries return Array Iterators (`.next()`), not arrays.
     method!(array_proto, "keys", 0, |it, this, _| {
         let len = array_like_values(&this).map(|v| v.len()).unwrap_or(0);
-        Ok(it.array_from((0..len).map(|i| Value::Number(i as f64)).collect()))
+        Ok(make_iterator(it, (0..len).map(|i| Value::Number(i as f64)).collect()))
     });
     method!(array_proto, "values", 0, |it, this, _| {
         Ok(it.array_from(array_like_values(&this).unwrap_or_default()))
     });
     method!(array_proto, "entries", 0, |it, this, _| {
         let values = array_like_values(&this).unwrap_or_default();
-        Ok(it.array_from(
-            values
-                .into_iter()
-                .enumerate()
-                .map(|(i, v)| it.array_from(vec![Value::Number(i as f64), v]))
-                .collect(),
-        ))
+        let pairs = values
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| it.array_from(vec![Value::Number(i as f64), v]))
+            .collect();
+        Ok(make_iterator(it, pairs))
     });
 
     let array_ctor = it.native("Array", 1, |it, _, args| {
@@ -1092,6 +1092,12 @@ pub fn install(it: &mut Interp) {
     // String
     // ------------------------------------------------------------------
     method!(string_proto, "toString", 0, |_, this, _| Ok(Value::string(require_string(&this)?)));
+    // Strings iterate by code point.
+    method!(string_proto, "@@symbol:Symbol.iterator", 0, |it, this, _| {
+        let s = require_string(&this)?;
+        let chars = s.chars().map(|c| Value::string(c.to_string())).collect();
+        Ok(make_iterator(it, chars))
+    });
     method!(string_proto, "valueOf", 0, |_, this, _| Ok(Value::string(require_string(&this)?)));
     method!(string_proto, "charAt", 1, |_, this, args| {
         let s = require_string(&this)?;
@@ -1355,9 +1361,8 @@ pub fn install(it: &mut Interp) {
         let input = s.clone();
         for m in re.find_iter(&s) {
             let arr = it.array_from(match_values(&s, &m));
-            if let Some(o) = arr.as_object() {
-                define(o, "index", Value::Number(byte_to_char(&s, m.start()) as f64));
-                define(o, "input", Value::string(input.clone()));
+            if let Some(o) = arr.as_object().cloned() {
+                define_match_extras(it, &o, &input, &m);
             }
             out.push(arr);
         }
@@ -2085,7 +2090,17 @@ pub fn install(it: &mut Interp) {
             Some(v) if !v.is_undefined() => (it.to_string(v)?, String::new()),
             _ => (String::new(), String::new()),
         };
-        let flags = if args.len() > 1 { it.to_string(&args[1])? } else { flags };
+        // An undefined flags argument keeps the pattern's own flags
+        // (`new RegExp(re, undefined)`); it is not the string "undefined".
+        let flags = match args.get(1) {
+            Some(v) if !v.is_undefined() => it.to_string(v)?,
+            _ => flags,
+        };
+        if let Some(bad) = flags.chars().find(|c| !"dgimsuvy".contains(*c)) {
+            return Err(JsError::syntax_error(format!(
+                "Invalid flags supplied to RegExp constructor '{flags}' (invalid flag '{bad}')"
+            )));
+        }
         let obj = match this.as_object() {
             Some(o) if it.constructing => o.clone(),
             _ => Rc::new(RefCell::new(Object {
@@ -2113,9 +2128,8 @@ pub fn install(it: &mut Interp) {
         match caps {
             Some(m) => {
                 let arr = it.array_from(match_values(&s, &m));
-                if let Some(o) = arr.as_object() {
-                    define(o, "index", Value::Number(byte_to_char(&s, m.start()) as f64));
-                    define(o, "input", Value::string(s.clone()));
+                if let Some(o) = arr.as_object().cloned() {
+                    define_match_extras(it, &o, &s, &m);
                 }
                 Ok(arr)
             }
@@ -2164,7 +2178,7 @@ pub fn install(it: &mut Interp) {
     // Array iteration protocol. Polyfills feature-detect this before using
     // native Map/Set constructors with their own iterators.
     let array_values_iter = it.native("values", 0, |it, this, _| {
-        let values = array_values(&this).unwrap_or_default();
+        let values = array_values(&this).or_else(|| array_like_values(&this)).unwrap_or_default();
         Ok(make_iterator(it, values))
     });
     define(&array_proto, "values", array_values_iter.clone());
@@ -4407,6 +4421,25 @@ fn flatten(it: &Interp, values: Vec<Value>, depth: i32, out: &mut Vec<Value>) {
     }
 }
 
+/// `index`, `input` and (for patterns with named groups) `groups` on a
+/// match array.
+fn define_match_extras(it: &mut Interp, o: &ObjRef, s: &str, m: &regress::Match) {
+    define(o, "index", Value::Number(byte_to_char(s, m.start()) as f64));
+    define(o, "input", Value::string(s.to_string()));
+    let mut named = m.named_groups().peekable();
+    if named.peek().is_none() {
+        define(o, "groups", Value::Undefined);
+        return;
+    }
+    let groups = new_object(None);
+    for (name, range) in named {
+        let value = range.map(|r| Value::string(s[r].to_string())).unwrap_or(Value::Undefined);
+        define(&groups, name, value);
+    }
+    let _ = it;
+    define(o, "groups", Value::Object(groups));
+}
+
 fn match_values(s: &str, m: &regress::Match) -> Vec<Value> {
     let mut values = vec![Value::string(s[m.range.clone()].to_string())];
     for g in &m.captures {
@@ -4423,9 +4456,8 @@ fn match_regex_result(it: &mut Interp, re: &regress::Regex, s: &str) -> Value {
     match re.find(s) {
         Some(m) => {
             let arr = it.array_from(match_values(s, &m));
-            if let Some(o) = arr.as_object() {
-                define(o, "index", Value::Number(byte_to_char(s, m.start()) as f64));
-                define(o, "input", Value::string(s.to_string()));
+            if let Some(o) = arr.as_object().cloned() {
+                define_match_extras(it, &o, s, &m);
             }
             arr
         }
@@ -4463,15 +4495,110 @@ fn replace_one(it: &mut Interp, s: &str, needle: &str, replacement: &Value) -> R
         Some(i) => {
             let end = i + needle.len();
             let rep = if replacement.is_callable() {
-                let r = it.call_value(replacement, Value::Undefined, vec![Value::string(needle.to_string())])?;
+                let args = vec![
+                    Value::string(needle.to_string()),
+                    Value::Number(byte_to_char(s, i) as f64),
+                    Value::string(s.to_string()),
+                ];
+                let r = it.call_value(replacement, Value::Undefined, args)?;
                 it.to_string(&r)?
             } else {
-                it.to_string(replacement)?
+                let template = it.to_string(replacement)?;
+                get_substitution(s, i, end, &[], None, &template)
             };
             Ok(format!("{}{}{}", &s[..i], rep, &s[end..]))
         }
         None => Ok(s.to_string()),
     }
+}
+
+/// GetSubstitution: expands `$$`, `$&`, `` $` ``, `$'`, `$1`–`$99` and
+/// `$<name>` in a replacement template, in one left-to-right pass (text a
+/// capture inserts is never expanded again).
+fn get_substitution(
+    s: &str,
+    start: usize,
+    end: usize,
+    captures: &[Option<String>],
+    named: Option<&[(String, Option<String>)]>,
+    template: &str,
+) -> String {
+    if !template.contains('$') {
+        return template.to_string();
+    }
+    let chars: Vec<char> = template.chars().collect();
+    let mut out = String::with_capacity(template.len());
+    let mut i = 0;
+    let m = captures.len();
+    while i < chars.len() {
+        let c = chars[i];
+        if c != '$' || i + 1 >= chars.len() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let next = chars[i + 1];
+        match next {
+            '$' => {
+                out.push('$');
+                i += 2;
+            }
+            '&' => {
+                out.push_str(&s[start..end]);
+                i += 2;
+            }
+            '`' => {
+                out.push_str(&s[..start]);
+                i += 2;
+            }
+            '\'' => {
+                out.push_str(&s[end..]);
+                i += 2;
+            }
+            '0'..='9' => {
+                let d1 = next.to_digit(10).unwrap() as usize;
+                let two = chars.get(i + 2).and_then(|c| c.to_digit(10)).map(|d2| d1 * 10 + d2 as usize);
+                match two {
+                    Some(n) if n >= 1 && n <= m => {
+                        out.push_str(captures[n - 1].as_deref().unwrap_or(""));
+                        i += 3;
+                    }
+                    _ if d1 >= 1 && d1 <= m => {
+                        out.push_str(captures[d1 - 1].as_deref().unwrap_or(""));
+                        i += 2;
+                    }
+                    _ => {
+                        out.push('$');
+                        i += 1;
+                    }
+                }
+            }
+            '<' => match named {
+                Some(groups) => match chars[i + 2..].iter().position(|c| *c == '>') {
+                    Some(close) => {
+                        let name: String = chars[i + 2..i + 2 + close].iter().collect();
+                        if let Some((_, v)) = groups.iter().find(|(n, _)| *n == name) {
+                            out.push_str(v.as_deref().unwrap_or(""));
+                        }
+                        i += 3 + close;
+                    }
+                    None => {
+                        out.push('$');
+                        i += 1;
+                    }
+                },
+                None => {
+                    out.push('$');
+                    i += 1;
+                }
+            },
+            _ => {
+                out.push('$');
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 fn replace_regex(
@@ -4486,19 +4613,26 @@ fn replace_regex(
     for m in re.find_iter(s) {
         let (start, end) = (m.start(), m.end());
         out.push_str(&s[last..start]);
+        let named: Vec<(String, Option<String>)> =
+            m.named_groups().map(|(n, r)| (n.to_string(), r.map(|r| s[r].to_string()))).collect();
         let rep = if replacement.is_callable() {
             let mut args = match_values(s, &m);
             args.push(Value::Number(byte_to_char(s, start) as f64));
             args.push(Value::string(s.to_string()));
+            // Patterns with named groups pass the groups object last.
+            if !named.is_empty() {
+                let groups = new_object(None);
+                for (n, v) in &named {
+                    define(&groups, n, v.clone().map(Value::string).unwrap_or(Value::Undefined));
+                }
+                args.push(Value::Object(groups));
+            }
             let called = it.call_value(replacement, Value::Undefined, args)?;
             it.to_string(&called)?
         } else {
-            let mut rep = it.to_string(replacement)?;
-            for (i, g) in m.captures.iter().enumerate() {
-                let text = g.clone().map(|r| s[r].to_string()).unwrap_or_default();
-                rep = rep.replace(&format!("${}", i + 1), &text);
-            }
-            rep.replace("$&", &s[start..end])
+            let template = it.to_string(replacement)?;
+            let captures: Vec<Option<String>> = m.captures.iter().map(|g| g.clone().map(|r| s[r].to_string())).collect();
+            get_substitution(s, start, end, &captures, if named.is_empty() { None } else { Some(&named) }, &template)
         };
         out.push_str(&rep);
         last = end;
@@ -5182,22 +5316,23 @@ fn define_params_api(it: &mut Interp, o: &ObjRef) {
     }));
     define(o, "keys", it.native("keys", 0, |it, this, _| {
         let entries = params_entries(it, &this);
-        Ok(it.array_from(entries.into_iter().map(|(k, _)| Value::string(k)).collect()))
+        let values = entries.into_iter().map(|(k, _)| Value::string(k)).collect();
+        Ok(make_iterator(it, values))
     }));
     define(o, "values", it.native("values", 0, |it, this, _| {
         let entries = params_entries(it, &this);
-        Ok(it.array_from(entries.into_iter().map(|(_, v)| Value::string(v)).collect()))
-    }));
-    define(o, "entries", it.native("entries", 0, |it, this, _| {
-        let entries = params_entries(it, &this);
-        Ok(it.array_from(entries.into_iter().map(|(k, v)| it.array_from(vec![Value::string(k), Value::string(v)])).collect()))
+        let values = entries.into_iter().map(|(_, v)| Value::string(v)).collect();
+        Ok(make_iterator(it, values))
     }));
     // `URLSearchParams` is iterable (react-router builds query objects with
     // `Object.fromEntries(new URLSearchParams(search))`).
-    define(o, "@@symbol:Symbol.iterator", it.native("[Symbol.iterator]", 0, |it, this, _| {
+    let entries = it.native("entries", 0, |it, this, _| {
         let entries = params_entries(it, &this);
-        Ok(it.array_from(entries.into_iter().map(|(k, v)| it.array_from(vec![Value::string(k), Value::string(v)])).collect()))
-    }));
+        let pairs = entries.into_iter().map(|(k, v)| it.array_from(vec![Value::string(k), Value::string(v)])).collect();
+        Ok(make_iterator(it, pairs))
+    });
+    define(o, "entries", entries.clone());
+    define(o, "@@symbol:Symbol.iterator", entries);
     define(o, "forEach", it.native("forEach", 1, |it, this, args| {
         let cb = arg(&args, 0);
         let entries = params_entries(it, &this);

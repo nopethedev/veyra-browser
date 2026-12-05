@@ -8,4 +8,5 @@ description = "Veyra's JavaScript engine"
 [dependencies]
 veyra-common.workspace = true
 regress = "0.12"
+unicode-ident = "1"
 indexmap = "2"

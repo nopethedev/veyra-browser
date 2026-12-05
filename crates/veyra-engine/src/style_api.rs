@@ -120,7 +120,39 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
             .collect();
         crate::bindings::array_iterator(it, values)
     });
-    define(&o, "@@symbol:Symbol.iterator", iter);
+    define(&o, "@@symbol:Symbol.iterator", iter.clone());
+    define(&o, "values", iter);
+    // DOMTokenList's other iteration members.
+    let st = state.clone();
+    let classes = move |st: &Rc<RefCell<DomState>>| -> Vec<String> { st.borrow().doc.classes(node) };
+    let c1 = classes.clone();
+    let st1 = st.clone();
+    define(&o, "keys", it.native("keys", 0, move |it, _, _| {
+        let n = c1(&st1).len();
+        crate::bindings::array_iterator(it, (0..n).map(|i| Value::Number(i as f64)).collect())
+    }));
+    let c2 = classes.clone();
+    let st2 = st.clone();
+    define(&o, "entries", it.native("entries", 0, move |it, _, _| {
+        let pairs = c2(&st2)
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| it.array_from(vec![Value::Number(i as f64), Value::string(c)]))
+            .collect();
+        crate::bindings::array_iterator(it, pairs)
+    }));
+    let c3 = classes;
+    let st3 = st;
+    // The list is the call's receiver: capturing it would make a reference
+    // cycle (a new classList object per access, never freed).
+    define(&o, "forEach", it.native("forEach", 1, move |it, list, args| {
+        let cb = arg(&args, 0);
+        let this_arg = arg(&args, 1);
+        for (i, c) in c3(&st3).into_iter().enumerate() {
+            it.call_value(&cb, this_arg.clone(), vec![Value::string(c), Value::Number(i as f64), list.clone()])?;
+        }
+        Ok(Value::Undefined)
+    }));
     obj
 }
 
