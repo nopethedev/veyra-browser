@@ -1453,7 +1453,7 @@ pub fn render(markup: &str, width: usize, height: usize, current: Color) -> Opti
         .attr(root, "preserveaspectratio")
         .map(|v| v.trim().starts_with("none"))
         .unwrap_or(false);
-    let mut raster = Raster::new(width, height);
+    let raster = Raster::new(width, height);
     let mut root_style = Style::initial();
     root_style.apply(&doc, root, current);
     let ctm = Affine::view_box(vb, width as f32, height as f32, stretch);

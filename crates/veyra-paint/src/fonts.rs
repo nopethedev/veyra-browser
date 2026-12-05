@@ -80,12 +80,12 @@ impl FaceDescriptor {
     }
 }
 
-/// Parsed embedded faces, shared by every `FontSystem` on this thread.
-///
-/// Parsing DejaVu copies the tables fontdue needs and costs ~70 MB of
-/// resident memory per set of five faces, which a browser should pay once per
-/// process, not once per page: every navigation used to allocate (and, while
-/// a page's Rc cycle lived, keep) a fresh 70 MB copy.
+// Parsed embedded faces, shared by every `FontSystem` on this thread.
+//
+// Parsing DejaVu copies the tables fontdue needs and costs ~70 MB of
+// resident memory per set of five faces, which a browser should pay once per
+// process, not once per page: every navigation used to allocate (and, while
+// a page's Rc cycle lived, keep) a fresh 70 MB copy.
 thread_local! {
     static BASE_FONTS: std::cell::RefCell<Option<Vec<Arc<Font>>>> =
         const { std::cell::RefCell::new(None) };

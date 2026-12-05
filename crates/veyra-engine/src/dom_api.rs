@@ -9,9 +9,9 @@ use veyra_html::parse_fragment;
 use veyra_js::{Interp, JsError, ObjRef, Value};
 use veyra_js::value::{define, define_accessor};
 
-use crate::bindings::{arg, getset, getter, method, node_of, set_attribute, strict, wrap, wrappers};
+use crate::bindings::{arg, getset, getter, method, node_of, set_attribute, wrap, wrappers};
 use crate::event_api::dispatch_event;
-use crate::state::{DomState, Listener, Mutation};
+use crate::state::{DomState, Mutation};
 
 /// Writes character data in place and reports it as a mutation, so style and
 /// layout see the new text on the next read (pages edit `<style>` rules by
@@ -2525,7 +2525,6 @@ fn make_tree_walker(it: &mut Interp, state: &Rc<RefCell<DomState>>, root: NodeId
                 let decision = result.to_number() as i32;
                 if decision == 2 {
                     // FILTER_REJECT: skip this subtree.
-                    cur = candidate;
                     if let Some(next) = next_after(&doc, candidate, root) {
                         cur = next;
                         let bit = node_type_bit(&doc, cur);
@@ -2903,6 +2902,15 @@ pub fn install_prototype_methods(it: &mut Interp, state: &Rc<RefCell<DomState>>)
         )
     };
     if let Some(obj) = node_proto {
+        // `Node.prototype.isConnected` is a getter every node inherits; the
+        // per-node accessors shadow it for speed, but feature detection reads
+        // the prototype.
+        let st = state.clone();
+        let connected = it.native("get isConnected", 0, move |it, this, _| {
+            let node = node_of(it, &this)?;
+            Ok(Value::Bool(st.borrow().doc.is_in_document(node)))
+        });
+        define_accessor(&obj, "isConnected", Some(connected), None, true);
         define(&obj, "appendChild", it.native("appendChild", 1, {
             let st = state.clone();
             move |it, this, args| {

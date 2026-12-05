@@ -578,3 +578,21 @@ fn typed_arrays_share_their_buffer() {
     "#);
     assert_eq!(out, "63|18|true|4|44,255,1|255,0,2|127,-128,-1|99|4,5|13330|[object Uint8Array]|héllo|-5|false");
 }
+
+#[test]
+fn error_constructor_accepts_a_cause_option() {
+    // ES2022 `new Error(msg, { cause })`. Libraries (Node polyfills, fetch
+    // wrappers) read `err.cause`, and the property is non-enumerable.
+    let out = eval(r#"
+        const inner = new Error('disk full');
+        const outer = new Error('upload failed', { cause: inner });
+        const typed = new TypeError('bad value', { cause: 7 });
+        const plain = new Error('plain');
+        const inherited = new Error('wrapper', Object.create({ cause: 'from proto' }));
+        result = [outer.cause === inner, typed.cause, 'cause' in plain,
+                  Object.keys(outer).indexOf('cause'), 'cause' in outer,
+                  Object.getOwnPropertyDescriptor(outer, 'cause').enumerable,
+                  inherited.cause, new Error('x', { cause: undefined }).cause === undefined].join('|');
+    "#);
+    assert_eq!(out, "true|7|false|-1|true|false|from proto|true");
+}

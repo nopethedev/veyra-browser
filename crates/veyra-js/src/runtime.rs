@@ -1426,7 +1426,7 @@ impl Interp {
                     }
                 }
                 GenStep::Throw | GenStep::Return => {
-                    if let Some(p) = pending {
+                    if let Some(_p) = pending {
                         gen.borrow_mut().delivery = Some((step, arg));
                     } else {
                         let mut st = gen.borrow_mut();

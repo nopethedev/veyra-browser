@@ -130,7 +130,7 @@ impl DownloadManager {
                 s.status = DownloadStatus::Canceled;
                 return;
             }
-            let mut finish = |status: DownloadStatus, err: Option<String>, bytes: u64| {
+            let finish = |status: DownloadStatus, err: Option<String>, bytes: u64| {
                 let mut s = state_thread.lock().unwrap();
                 s.status = status;
                 s.error = err;

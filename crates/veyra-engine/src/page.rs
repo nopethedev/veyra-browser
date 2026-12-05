@@ -13,7 +13,6 @@ use veyra_dom::NodeId;
 use veyra_html::parse_document;
 use veyra_js::value::define;
 use veyra_js::{FetchResponse, Host, Interp, Value};
-use veyra_js::value::{Func, ObjKind};
 use veyra_layout::font::ImageInfo;
 use veyra_layout::{layout_document, FormControlKind, LayoutBox, LayoutTree};
 use veyra_net::{Client, Request, ResourceType, Response};
@@ -25,7 +24,7 @@ use veyra_paint::{
 use crate::bindings;
 use crate::event_api::{dispatch_event, dispatch_event_object, fire_event, report_exception};
 use crate::state::WINDOW;
-use crate::state::{DomState, Mutation};
+use crate::state::DomState;
 
 #[derive(Clone, Copy)]
 pub struct LoadOptions {
@@ -3352,7 +3351,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-fn guess_mime(path: &std::path::Path, body: &[u8]) -> String {
+fn guess_mime(path: &std::path::Path, _body: &[u8]) -> String {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
         "html" | "htm" => "text/html; charset=utf-8".into(),
         "css" => "text/css; charset=utf-8".into(),

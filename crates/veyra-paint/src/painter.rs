@@ -1006,7 +1006,7 @@ impl<'a> Painter<'a> {
                 let pad = 2.0 * self.scale;
                 let wrap = form.kind == FormControlKind::Textarea;
                 let max_w = (content.w - pad * 2.0).max(1.0);
-                let mut y = content.y + pad;
+                let y = content.y + pad;
                 let baseline = y + asc;
                 if wrap {
                     let mut line = String::new();

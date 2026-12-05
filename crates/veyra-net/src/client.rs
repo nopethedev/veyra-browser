@@ -426,7 +426,6 @@ impl Client {
         let mut redirects: Vec<String> = Vec::new();
         let mut method = method;
         let mut body = req.body.clone();
-        let mut total_cache_hit = false;
         let mut visited: Vec<String> = Vec::new();
 
         for _hop in 0..=self.max_redirects {
@@ -452,7 +451,6 @@ impl Client {
                 };
                 if let Some((entry, fresh)) = cached {
                     if fresh && req.cache_mode == CacheMode::Default {
-                        total_cache_hit = true;
                         let resp = Response {
                             url: current.clone(),
                             status: entry.status,
@@ -619,7 +617,6 @@ impl Client {
                     })
                 };
                 if let Some(entry) = cached_entry {
-                    total_cache_hit = true;
                     let resp = Response {
                         url: current.clone(),
                         status: entry.status,
@@ -666,7 +663,7 @@ impl Client {
             }
 
             // ---- cache store -------------------------------------------------
-            if !total_cache_hit && is_cacheable(status, &method, &resp_headers) && req.cache_mode != CacheMode::NoCache {
+            if is_cacheable(status, &method, &resp_headers) && req.cache_mode != CacheMode::NoCache {
                 let mut store_headers = resp_headers.clone();
                 store_headers.retain(|(k, _)| !matches!(k.to_ascii_lowercase().as_str(), "content-encoding" | "content-length" | "transfer-encoding"));
                 let entry = build_entry(&current.to_string(), status, &reason, store_headers, resp_body.clone());

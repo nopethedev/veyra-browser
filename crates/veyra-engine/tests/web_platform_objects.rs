@@ -322,3 +322,19 @@ fn builtins_enumerate_sort_and_regexp_like_browsers() {
         "own,inherited|0|0|10|2|true|false|function|hooked:aXc"
     );
 }
+
+#[test]
+fn class_list_supports_and_node_is_connected_match_the_spec() {
+    let mut page = page_with(r#"<!doctype html><p id=p class="a b">x</p>"#);
+    assert_eq!(
+        eval(
+            &mut page,
+            r#"var p = document.getElementById('p'), t = document.createTextNode('t');
+            var before = t.isConnected;
+            document.body.appendChild(t);
+            [p.classList.supports('a'), typeof p.classList.supports, 'isConnected' in Node.prototype,
+             before, t.isConnected, p.isConnected, document.isConnected].join()"#
+        ),
+        "false,function,true,false,true,true,true"
+    );
+}

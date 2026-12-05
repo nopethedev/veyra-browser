@@ -17,7 +17,6 @@ members = [
 version = "0.1.0-alpha.1"
 edition = "2021"
 license = "MIT"
-authors = ["Veyra contributors"]
 
 [workspace.dependencies]
 veyra-common = { path = "crates/veyra-common" }

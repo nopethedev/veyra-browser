@@ -1516,18 +1516,18 @@ impl ComputedStyle {
             }
             // Properties we knowingly ignore but do not treat as errors.
             "transition" | "transition-property" | "transition-duration" | "transition-timing-function"
-            | "animation" | "animation-name" | "animation-duration" | "transform" | "transform-origin"
-            | "box-shadow" | "text-shadow" | "filter" | "backdrop-filter" | "will-change"
+            | "animation" | "animation-name" | "animation-duration"
+            | "text-shadow" | "filter" | "backdrop-filter" | "will-change"
             | "user-select" | "-webkit-user-select" | "pointer-events" | "outline" | "outline-offset"
             | "outline-color" | "outline-style" | "outline-width" | "caret-color" | "appearance"
-            | "-webkit-appearance" | "resize" | "scroll-behavior" | "touch-action" | "contain"
+            | "-webkit-appearance" | "resize" | "scroll-behavior" | "touch-action"
             | "content-visibility" | "clip-path" | "mask" | "isolation" | "mix-blend-mode"
-            | "aspect-ratio" | "object-fit" | "object-position" | "columns" | "column-count"
+            | "object-fit" | "object-position" | "columns" | "column-count"
             | "column-width" | "column-rule" | "white-space-collapse" | "text-wrap" | "text-overflow"
             | "line-clamp" | "-webkit-line-clamp" | "unicode-bidi" | "tab-size" | "hyphens"
             | "font-variant" | "font-feature-settings" | "font-stretch" | "text-rendering"
             | "-webkit-font-smoothing" | "zoom" | "translate" | "rotate" | "scale" | "offset"
-            | "background-blend-mode" | "background-clip" | "background-origin" | "backface-visibility"
+            | "background-blend-mode" | "background-origin" | "backface-visibility"
             | "perspective" | "perspective-origin" | "transform-style"
             | "grid-gap" | "grid-row-gap" | "grid-column-gap" | "place-self"
             | "scrollbar-width" | "scrollbar-color" | "accent-color" | "writing-mode"
@@ -1568,9 +1568,14 @@ impl ComputedStyle {
             "padding-right" => self.padding.right = src.padding.right,
             "padding-bottom" => self.padding.bottom = src.padding.bottom,
             "padding-left" => self.padding.left = src.padding.left,
-            "border-width" | "border" => self.border_width = src.border_width,
-            "border-style" | "border" => self.border_style = src.border_style,
-            "border-color" | "border" => self.border_color = src.border_color,
+            "border" => {
+                self.border_width = src.border_width;
+                self.border_style = src.border_style;
+                self.border_color = src.border_color;
+            }
+            "border-width" => self.border_width = src.border_width,
+            "border-style" => self.border_style = src.border_style,
+            "border-color" => self.border_color = src.border_color,
             "border-radius" => self.border_radius = src.border_radius,
             "border-collapse" => self.border_collapse = src.border_collapse,
             "border-spacing" => self.border_spacing = src.border_spacing,

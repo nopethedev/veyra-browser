@@ -38,7 +38,7 @@ Headless screenshots taken 2026-12-05 at 1280×800. The good and the bad are bot
 | --- | --- |
 | Wikipedia | Close: article, sidebar, contents and appearance panel all render; spacing and fonts differ |
 | Google | Search box, buttons and footer render; Google serves Veyra a slightly different page |
-| Hacker News | Full list renders; vote arrows are missing and fallback fonts drop some word spaces |
+| Hacker News | Full list renders; vote arrows are missing (an SVG background image) and word spacing is tighter than Chromium's |
 | w3schools | Top bar and subject row render; hero is replaced by a section meant to be hidden; footer columns overlap |
 | GitHub | Header and banner render; the hero section does not appear yet |
 
@@ -52,7 +52,7 @@ Headless screenshots taken 2026-12-05 at 1280×800. The good and the bad are bot
 
 | Area | Status |
 | --- | --- |
-| Linux build + tests | **Working** — `cargo test --workspace` green, release binary 9.4 MB |
+| Linux build + tests | **Working** — `cargo test --workspace` green, release binary 15.3 MB |
 | Windows build | **Built and smoke-tested by CI** — every push produces `veyra-windows-x86_64.exe` on a Windows runner (Actions → the run → Artifacts). The copies in `dist/` are older local cross-builds; CI does not refresh them. |
 | Real HTTPS pages | **Working** — rustls + webpki roots, redirects, gzip/deflate, chunked encoding, cookies, disk cache |
 | Modern CSS (compiled) | **Mostly working** — flexbox, grid, gradients, custom properties, `calc()`, shadows, transforms, `background-clip: text`, media queries (including range syntax), `light-dark()`/`color-scheme`, `scrollbar-gutter: stable` |
@@ -276,7 +276,9 @@ The fixtures live in `tests/fixtures/`:
   back-end; an APK would need a native-activity/EGL surface plus an Android SDK
   (aapt2/d8/apksigner) to package it. Neither exists here, so no APK is shipped and
   no Android runtime behaviour is claimed.
-- **SVG**: `<svg>` elements are laid out but not rasterized.
+- **SVG**: inline `<svg>` shapes, paths, transforms, groups and `<use>` rasterize (the
+  same rasteriser draws SVG images such as favicons). SVG text is measured but not
+  painted; filters, masks and SMIL animation are skipped.
 - **CSS animation/transition**: parsed and exposed to the JS API, not animated.
 - **`<canvas>` 2D**: no painting back-end.
 - **Iframes, workers, service workers, IndexedDB, WebSocket**: not implemented.
@@ -286,7 +288,8 @@ The fixtures live in `tests/fixtures/`:
   not submit to a server by themselves.
 - **JS engine semantics** that differ from spec: generators and `async` functions are
   eagerly evaluated (generators produce arrays, async functions return resolved
-  promises), no real suspension. No `eval`, no `with`, no tail calls.
+  promises), no real suspension. `eval` runs in the global scope, so it cannot see the
+  caller's locals; no tail calls.
 - **Printing, extensions, downloads UI, PDF viewer, devtools window**: not implemented.
   Devtools are CLI-oriented (`dump`, `boxes`, `eval`).
 - **Real-site rendering is best-effort**: complex production sites still show layout

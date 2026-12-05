@@ -1823,7 +1823,19 @@ pub fn install(it: &mut Interp) {
                 Some(v) if !v.is_undefined() => it.to_string(v)?,
                 _ => String::new(),
             };
-            Ok(it.make_error(&kind, &msg))
+            let err = it.make_error(&kind, &msg);
+            // ES2022 `new Error(message, { cause })`: an options object with a
+            // `cause` property (own or inherited) installs it as a non-enumerable
+            // own property. Libraries wrap errors this way and read `.cause`.
+            if let Some(Value::Object(options)) = args.get(1) {
+                if has_property(options, "cause") {
+                    let cause = it.get_member(Value::Object(options.clone()), "cause")?;
+                    if let Some(obj) = err.as_object() {
+                        define_with(obj, "cause", cause, true, false, true);
+                    }
+                }
+            }
+            Ok(err)
         });
         define(&proto, "constructor", ctor.clone());
         define(&proto, "name", Value::string(name));

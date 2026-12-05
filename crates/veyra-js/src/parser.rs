@@ -311,7 +311,7 @@ impl Parser {
                 return Ok(());
             }
             if self.eat_punct("*") {
-                let alias = if (self.eat_kw("as") || self.eat_ident("as")) {
+                let alias = if self.eat_kw("as") || self.eat_ident("as") {
                     Some(self.parse_member_name()?)
                 } else {
                     None
@@ -395,7 +395,7 @@ impl Parser {
         self.expect_punct("{")?;
         while !self.peek().is_punct("}") {
             let imported = self.parse_member_name()?;
-            let local = if (self.eat_kw("as") || self.eat_ident("as")) {
+            let local = if self.eat_kw("as") || self.eat_ident("as") {
                 self.parse_member_name()?
             } else {
                 imported.clone()
@@ -414,7 +414,7 @@ impl Parser {
         let mut items = Vec::new();
         while !self.peek().is_punct("}") {
             let local = self.parse_member_name()?;
-            let exported = if (self.eat_kw("as") || self.eat_ident("as")) {
+            let exported = if self.eat_kw("as") || self.eat_ident("as") {
                 self.parse_member_name()?
             } else {
                 local.clone()
@@ -425,7 +425,7 @@ impl Parser {
             }
         }
         self.expect_punct("}")?;
-        let from = if (self.eat_kw("from") || self.eat_ident("from")) {
+        let from = if self.eat_kw("from") || self.eat_ident("from") {
             match self.peek().clone() {
                 Tok::Str(s) => {
                     self.bump();

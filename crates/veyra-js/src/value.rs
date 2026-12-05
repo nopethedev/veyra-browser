@@ -740,7 +740,7 @@ pub fn delete_prop(obj: &ObjRef, key: &str) -> bool {
             return true;
         }
     }
-    o.props.remove(key).is_some()
+    o.props.shift_remove(key).is_some()
 }
 
 pub fn own_keys(obj: &ObjRef) -> Vec<String> {

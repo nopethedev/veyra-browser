@@ -1264,8 +1264,8 @@ impl<'a> Engine<'a> {
         if tag == "svg" {
             return self.svg_size(node, style, content_w, None);
         }
-        let mut w = style.width.resolve(content_w);
-        let mut h = style.height.resolve(content_w);
+        let w = style.width.resolve(content_w);
+        let h = style.height.resolve(content_w);
         let attr_w = self.doc.attr(node, "width").and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
         let attr_h = self.doc.attr(node, "height").and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
         let intrinsic = if tag == "img" {
@@ -2398,7 +2398,6 @@ impl<'a> Engine<'a> {
                     _ => {}
                 }
                 let _ = px;
-                px = content.x;
             }
             y += line_h;
             total_h += line_h;
@@ -2609,7 +2608,7 @@ impl<'a> Engine<'a> {
         let ws = style.white_space;
         // Paragraph level from the block's own `direction`, as CSS defines it.
         let base = crate::bidi::base_level(style.direction);
-        let mut push_text = |s: &str, out: &mut Vec<InlineToken>| {
+        let push_text = |s: &str, out: &mut Vec<InlineToken>| {
             if s.is_empty() {
                 return;
             }
@@ -3964,7 +3963,7 @@ impl<'a> Engine<'a> {
                 let cs = self.flex_item_style(item, style);
                 let m = self.resolve_margins(&cs, content.w);
                 let pad_h = cs.padding.to_edges(content.w).horizontal() + cs.border_edges_width().horizontal();
-                let pad_v = cs.padding.to_edges(content.w).vertical() + cs.border_edges_width().vertical();
+                let _pad_v = cs.padding.to_edges(content.w).vertical() + cs.border_edges_width().vertical();
                 let main_margins = if row { m.horizontal() } else { m.vertical() };
                 if auto_main[k].0 {
                     main_cursor += auto_share;
@@ -4021,7 +4020,7 @@ impl<'a> Engine<'a> {
                 };
                 self.suppress_auto_margins =
                     matches!(item, FlexItem::Node(_) | FlexItem::Pseudo(_, _));
-                let mut b = match item {
+                let b = match item {
                     FlexItem::Node(n) => self.layout_element(
                         n,
                         None,
@@ -4208,7 +4207,7 @@ impl<'a> Engine<'a> {
         };
         // In a row container height comes from the wrapped lines; in a column
         // container the cross cursor tracks widths and must not become height.
-        let mut height = if row {
+        let height = if row {
             // A row accumulates a gap after every item, including the last.
             (cross_cursor - content.y - trailing_gap).max(0.0)
         } else {
@@ -4297,7 +4296,7 @@ impl<'a> Engine<'a> {
         let pass_image_start = self.images_out.len();
         let mut flow: Vec<FlexItem> = Vec::new();
         self.collect_flow_items(node, &mut flow, 0, false);
-        let mut items: Vec<NodeId> = flow
+        let items: Vec<NodeId> = flow
             .into_iter()
             .filter_map(|item| match item {
                 FlexItem::Node(n) => Some(n),
@@ -4365,7 +4364,7 @@ impl<'a> Engine<'a> {
             .sum();
         // `minmax(X, 1fr)` is flexible too: its minimum is a floor, not a
         // fixed contribution to the track sum.
-        let fr_total: f32 = tracks
+        let _fr_total: f32 = tracks
             .iter()
             .map(|t| match t {
                 GridTrack::Fr(f) => *f,
@@ -4756,7 +4755,7 @@ impl<'a> Engine<'a> {
             // maximum, and only the `1fr` columns share what is left. Summing
             // its minimum instead would hand all the space to the `fr` tracks
             // and collapse the content column to zero (MDN's homepage grid).
-            let bounded = |t: &GridTrack| match t {
+            let _bounded = |t: &GridTrack| match t {
                 GridTrack::MinMax(min, max) if max.is_finite() => Some((*max).max(*min)),
                 _ => None,
             };
@@ -5100,7 +5099,7 @@ impl<'a> Engine<'a> {
             let Some(natural) = laid[i].take() else { continue };
             let cs = self.style_of(cell.item);
             let m = self.resolve_margins(&cs, content.w);
-            let pad_h = cs.padding.to_edges(content.w).horizontal()
+            let _pad_h = cs.padding.to_edges(content.w).horizontal()
                 + cs.border_edges_width().horizontal();
             let track_w: f32 = (cell.col..(cell.col + cell.span).min(ncols))
                 .map(|c| widths[c])

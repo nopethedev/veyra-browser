@@ -10,7 +10,7 @@ use veyra_css::values::{
 use veyra_css::style::{Cursor, FontStyle, TextDecoration, TextTransform};
 use veyra_css::{ComputedStyle, PseudoElement};
 use veyra_dom::NodeId;
-use veyra_js::{Interp, ObjRef, Value};
+use veyra_js::{Interp, Value};
 use veyra_js::value::{define, define_accessor};
 
 use crate::bindings::{arg, getter, getset, method};
@@ -67,6 +67,11 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
         let class = it.to_string(&arg(&args, 0))?;
         Ok(Value::Bool(st.borrow().doc.classes(n).contains(&class)))
     });
+    // DOMTokenList.supports(): true only for the token lists browsers define
+    // themselves. A class list has none, but the method must exist because
+    // feature detection calls it.
+    let st = state.clone();
+    method(it, &o, "supports", 1, &st, node, |_, _, _, _| Ok(Value::Bool(false)));
     let st = state.clone();
     method(it, &o, "replace", 2, &st, node, |it, st, n, args| {
         let old = it.to_string(&arg(&args, 0))?;
@@ -95,7 +100,7 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
         Ok(Value::string(st.borrow().doc.attr(n, "class").unwrap_or("").to_string()))
     });
     let st = state.clone();
-    method(it, &o, "item", 1, &st, node, |it, st, n, args| {
+    method(it, &o, "item", 1, &st, node, |_it, st, n, args| {
         let i = arg(&args, 0).to_index();
         Ok(st
             .borrow()
@@ -268,7 +273,7 @@ pub(crate) fn split_declarations(text: &str) -> Vec<(String, String)> {
     let mut depth = 0i32;
     let mut quote: Option<char> = None;
     let mut escaped = false;
-    let mut push = |piece: &str, out: &mut Vec<(String, String)>| {
+    let push = |piece: &str, out: &mut Vec<(String, String)>| {
         if let Some((k, v)) = piece.split_once(':') {
             let k = k.trim();
             if !k.is_empty() {
@@ -696,7 +701,6 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             format_placement(&style.grid_column_start),
             format_placement(&style.grid_column_end)
         ),
-        "justify-content" => format!("{:?}", style.justify_content).to_lowercase(),
         "top" => length_css(style.top),
         "right" => length_css(style.right),
         "bottom" => length_css(style.bottom),

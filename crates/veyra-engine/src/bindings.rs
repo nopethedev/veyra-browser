@@ -3,14 +3,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use veyra_common::{Point, Size};
+use veyra_common::Point;
 use veyra_dom::{Document, NodeId, NodeType};
 use veyra_js::{Interp, JsError, ObjRef, Value};
 use veyra_js::value::{array_values, define, define_accessor, define_with, new_object, own_prop, ObjKind, Prop};
 
 use crate::dom_api;
 use crate::event_api;
-use crate::state::{DomState, Listener, Observer};
+use crate::state::{DomState, Observer};
 use crate::style_api;
 
 pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
@@ -114,7 +114,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
                 define(
                     &obj,
                     "deleteRule",
-                    it.native("deleteRule", 1, move |it, _, args| {
+                    it.native("deleteRule", 1, move |_it, _, args| {
                         let mut rules = split_css_rules(&cell.borrow());
                         let index = arg(&args, 0).to_number() as usize;
                         if index < rules.len() {
@@ -668,7 +668,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
                 }
                 Ok(Value::Bool(true))
             }));
-            define(&o, "throwIfAborted", it.native("throwIfAborted", 0, |it, _, _| {
+            define(&o, "throwIfAborted", it.native("throwIfAborted", 0, |_it, _, _| {
                 Ok(Value::Undefined)
             }));
         }
@@ -1515,7 +1515,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             Ok(Value::Undefined)
         }));
         let st = state.clone();
-        define(&ce, "getName", it.native("getName", 1, move |it, _, args| {
+        define(&ce, "getName", it.native("getName", 1, move |_it, _, args| {
             let ctor = arg(&args, 0);
             let name = st.borrow().custom_elements.iter().find(|(_, v)| strict(v, &ctor)).map(|(k, _)| k.clone());
             Ok(name.map(Value::string).unwrap_or(Value::Null))
@@ -1599,7 +1599,7 @@ fn make_storage(it: &mut Interp, state: &Rc<RefCell<DomState>>, session: bool) -
         Ok(Value::Undefined)
     }));
     let st = state.clone();
-    define(&o, "key", it.native("key", 1, move |it, _, args| {
+    define(&o, "key", it.native("key", 1, move |_it, _, args| {
         let i = arg(&args, 0).to_index();
         let s = st.borrow();
         let map = if session { &s.session_storage } else { &s.storage };

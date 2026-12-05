@@ -395,7 +395,7 @@ impl<'a> TreeBuilder<'a> {
         }
     }
 
-    fn start_tag(&mut self, name: &str, mut attrs: Vec<(String, String)>, self_closing: bool) {
+    fn start_tag(&mut self, name: &str, attrs: Vec<(String, String)>, self_closing: bool) {
         match name {
             "html" => {
                 for (k, v) in attrs {

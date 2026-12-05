@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use veyra_dom::NodeId;
 use veyra_js::{Interp, JsError, Value};
-use veyra_js::value::{define, define_accessor, own_prop};
+use veyra_js::value::{define, own_prop};
 
 use crate::bindings::{arg, strict, wrap, wrappers};
 use crate::state::{DomState, Listener, Mutation, QueuedRecord, WINDOW};
