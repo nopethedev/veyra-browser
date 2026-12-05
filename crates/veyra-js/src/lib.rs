@@ -2,6 +2,7 @@
 //! an embedding host interface.
 
 pub mod ast;
+mod bytecode;
 pub mod builtins;
 pub mod fasthash;
 pub mod host;

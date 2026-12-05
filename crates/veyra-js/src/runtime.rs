@@ -143,6 +143,15 @@ pub struct Interp {
     turn_started: std::time::Instant,
     turn_limit_ms: u64,
     pub regex_cache: HashMap<String, regress::Regex>,
+    /// Compiled function bodies, keyed by the function node's address. The
+    /// weak reference means a reused address is only trusted while that exact
+    /// node is still alive, and the cache never keeps an AST alive.
+    pub(crate) bytecode_cache: HashMap<usize, (std::rc::Weak<crate::ast::FnNode>, Rc<crate::bytecode::Chunk>)>,
+    /// Whether scripts and function bodies may run as bytecode. `VEYRA_NO_BYTECODE`
+    /// turns the VM off without a rebuild, for bisecting a behaviour change.
+    pub bytecode_enabled: bool,
+    /// How many chunks have run, for tests and diagnostics.
+    pub bytecode_runs: u64,
     pub stack: Vec<Rc<str>>,
     /// The user functions being executed, innermost last: `import()` in a
     /// function resolves against the script that defined it.
@@ -301,6 +310,12 @@ impl Interp {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(300_000),
             regex_cache: HashMap::new(),
+            bytecode_cache: HashMap::new(),
+            // Opt-in: the VM is correct (parity tests run it) but has not yet
+            // beaten the tree-walker on the microbenchmarks, so it must not be
+            // the default path on real pages until slot-resolved locals land.
+            bytecode_enabled: std::env::var_os("VEYRA_BYTECODE").is_some(),
+            bytecode_runs: 0,
             stack: Vec::new(),
             running_functions: Vec::new(),
             new_targets: Vec::new(),
@@ -630,7 +645,7 @@ impl Interp {
         }
     }
 
-    fn check_turn(&self) -> Result<(), JsError> {
+    pub(crate) fn check_turn(&self) -> Result<(), JsError> {
         if std::env::var_os("VEYRA_DEBUG_SAMPLE").is_some() {
             let ms = self.started.elapsed().as_millis() as u64;
             if self.turn_started.elapsed().as_millis() > 1500
@@ -677,6 +692,13 @@ impl Interp {
         }
         let env = self.global_env.clone();
         self.hoist(&stmts, &env);
+        if self.bytecode_enabled {
+            if let Some(chunk) = crate::bytecode::compile_program(&stmts) {
+                if let Some(value) = crate::bytecode::run(self, &chunk, &env, true)? {
+                    return Ok(value);
+                }
+            }
+        }
         let mut last = Value::Undefined;
         for stmt in &stmts {
             // A statement wrapped with its line number still has to produce a
@@ -710,6 +732,13 @@ impl Interp {
         })?;
         let env = self.global_env.clone();
         self.hoist(&stmts, &env);
+        if self.bytecode_enabled {
+            if let Some(chunk) = crate::bytecode::compile_program(&stmts) {
+                if let Some(value) = crate::bytecode::run(self, &chunk, &env, true)? {
+                    return Ok(value);
+                }
+            }
+        }
         let mut last = Value::Undefined;
         for stmt in &stmts {
             // A statement wrapped with its line number still has to produce a
@@ -1096,6 +1125,27 @@ impl Interp {
         let obj = new_object(Some(self.intrinsics.function_proto.clone()));
         obj.borrow_mut().kind = ObjKind::Function(f);
         Value::Object(obj)
+    }
+
+    /// The compiled chunk for `node`, or `None` when its body uses anything
+    /// the VM does not implement. Compilation happens once per function; the
+    /// cache holds the AST only weakly.
+    pub(crate) fn compiled_for(
+        &mut self,
+        node: &Rc<crate::ast::FnNode>,
+    ) -> Option<Rc<crate::bytecode::Chunk>> {
+        let key = Rc::as_ptr(node) as usize;
+        if let Some((weak, chunk)) = self.bytecode_cache.get(&key) {
+            if weak.strong_count() > 0 && std::ptr::eq(weak.as_ptr(), Rc::as_ptr(node)) {
+                return Some(chunk.clone());
+            }
+        }
+        let chunk = crate::bytecode::compile_function(node)?;
+        if self.bytecode_cache.len() >= 2048 {
+            self.bytecode_cache.clear();
+        }
+        self.bytecode_cache.insert(key, (Rc::downgrade(node), chunk.clone()));
+        Some(chunk)
     }
 
     pub fn make_user_function(
@@ -1528,6 +1578,17 @@ impl Interp {
         self_value: Value,
     ) -> Result<Value, JsError> {
         let env = self.bind_env(f, this_arg, args, self_value)?;
+        if self.bytecode_enabled {
+            if let Some(chunk) = self.compiled_for(&f.node) {
+                // A compiled body runs once, start to finish. Falling off its
+                // end is not a `return`: a constructor still needs `this`.
+                return match crate::bytecode::run(self, &chunk, &env, false)? {
+                    Some(value) => Ok(value),
+                    None if f.is_class_ctor => Ok(env_this(&env)),
+                    None => Ok(Value::Undefined),
+                };
+            }
+        }
         // Hold the node behind its `Rc` so the body can be borrowed while
         // `exec_stmt` takes `&mut self`; cloning the statement list here copied
         // the function's whole AST on every single call.
@@ -3744,7 +3805,7 @@ impl Interp {
     /// declaration (`let`, `const`, `class` or a block-scoped function)
     /// introduces a binding that must not leak past the block; `var` is
     /// function-scoped and a block of expressions declares nothing.
-    fn block_needs_scope(body: &[Stmt]) -> bool {
+    pub(crate) fn block_needs_scope(body: &[Stmt]) -> bool {
         body.iter().any(|stmt| {
             let stmt = match stmt {
                 Stmt::Located { stmt, .. } => stmt.as_ref(),
@@ -4912,7 +4973,7 @@ impl Interp {
         self.apply_binary(op, left, right)
     }
 
-    fn apply_binary(&mut self, op: BinOp, left: Value, right: Value) -> Result<Value, JsError> {
+    pub(crate) fn apply_binary(&mut self, op: BinOp, left: Value, right: Value) -> Result<Value, JsError> {
         match op {
             BinOp::Eq => Ok(Value::Bool(loose_eq(&left, &right))),
             BinOp::Ne => Ok(Value::Bool(!loose_eq(&left, &right))),
@@ -5132,7 +5193,7 @@ impl Interp {
         }
     }
 
-    fn global_object_in(&self, env: &EnvRef) -> Option<ObjRef> {
+    pub(crate) fn global_object_in(&self, env: &EnvRef) -> Option<ObjRef> {
         let mut cur = Some(env.clone());
         while let Some(e) = cur {
             if let Some(g) = e.borrow().global.clone() {
@@ -5342,7 +5403,7 @@ impl Interp {
 
     /// The `with` object that binds `name`, when one does before any
     /// declared binding of that name between here and it.
-    fn with_object_for(&self, env: &EnvRef, name: &str) -> Option<ObjRef> {
+    pub(crate) fn with_object_for(&self, env: &EnvRef, name: &str) -> Option<ObjRef> {
         let mut cur = Some(env.clone());
         let mut depth = 0;
         while let Some(e) = cur {
@@ -5947,7 +6008,7 @@ fn make_native_value(
     Value::Object(obj)
 }
 
-fn assign_to_bin(op: AssignOp) -> Option<BinOp> {
+pub(crate) fn assign_to_bin(op: AssignOp) -> Option<BinOp> {
     Some(match op {
         AssignOp::Add => BinOp::Add,
         AssignOp::Sub => BinOp::Sub,

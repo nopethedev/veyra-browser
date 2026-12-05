@@ -55,6 +55,51 @@ fn let_and_var_loop_capture() {
     assert_eq!(out, "012:333");
 }
 
+fn run_mode(src: &str, bytecode: bool) -> (String, u64) {
+    let mut it = Interp::new(Box::new(NullHost::default()));
+    it.bytecode_enabled = bytecode;
+    it.eval_script(src)
+        .unwrap_or_else(|e| panic!("eval failed: {e}\nstack: {:?}", e.stack));
+    it.run_microtasks().unwrap();
+    let out = it
+        .get_global("result")
+        .map(|v| it.to_string(&v).unwrap())
+        .unwrap_or_default();
+    (out, it.bytecode_runs)
+}
+
+#[test]
+fn bytecode_matches_the_tree_walker() {
+    let src = r#"
+        function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+        function total(n) { var t = 0; for (var i = 0; i < n; i++) { t += i * 2; } return t; }
+        var o = { a: 2, b: 3 };
+        function add(x) { return x + o.a + o.b; }
+        var arr = [1, 2, 3];
+        var msg = 'v' + arr[1] + ':' + typeof nope;
+        var n = 0;
+        while (n < 3) { n++; }
+        result = fib(10) + ':' + total(50) + ':' + add(4) + ':' + msg + ':' + n + ':' + (o.a > 1 ? 'y' : 'n');
+    "#;
+    let (interpreted, _) = run_mode(src, false);
+    let (compiled, runs) = run_mode(src, true);
+    assert_eq!(compiled, interpreted);
+    assert_eq!(compiled, "55:2450:9:v2:undefined:3:y");
+    assert!(runs > 0, "the bytecode path was never entered");
+}
+
+#[test]
+fn unsupported_syntax_falls_back_to_the_tree_walker() {
+    let out = eval(r#"
+        var log = [];
+        try { throw new Error('boom'); } catch (e) { log.push(e.message); }
+        var m = new Map(); m.set('a', 1);
+        for (var pair of m) { log.push(pair[0]); }
+        result = log.join(':');
+    "#);
+    assert_eq!(out, "boom:a");
+}
+
 #[test]
 fn declaration_free_blocks_keep_their_scope_rules() {
     // Loop bodies are blocks. One that declares nothing must still see the
