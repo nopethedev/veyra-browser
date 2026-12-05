@@ -2256,6 +2256,12 @@ impl<'a> Engine<'a> {
                 max_descent = max_descent.max(d);
             }
             let line_h = (max_ascent + max_descent).max(line_height).max(box_h);
+            if std::env::var_os("VEYRA_LINE_DEBUG").is_some() {
+                eprintln!(
+                    "VEYRA-LINE lh={line_height:.3} ascent={:.3} descent={:.3} max_ascent={max_ascent:.3} max_descent={max_descent:.3} box_h={box_h:.3} line_h={line_h:.3}",
+                    strut_m.ascent, strut_m.descent
+                );
+            }
             if line.is_empty() {
                 y += line_h;
                 total_h += line_h;

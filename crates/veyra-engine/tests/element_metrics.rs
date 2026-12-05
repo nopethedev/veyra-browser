@@ -278,3 +278,45 @@ fn auto_table_pins_fixed_columns_and_break_all_does_not_eat_the_table() {
     );
     assert_eq!(out, "[true,true,true]", "table column distribution");
 }
+
+#[test]
+fn single_line_table_cell_height_matches_the_used_line_box() {
+    // Concrete numbers measured from Chromium and Veyra for the same markup:
+    // 14px Arial, line-height 21px, padding 6px, 1px bottom border,
+    // border-collapse: collapse. Both engines use a 21.000px line box
+    // (font ascent 12.995 + descent 3.302, half-leading 2.3515), so the cell
+    // is 21 + 6 + 6 + 1 = 34px and offsetHeight/clientHeight are 34/33.
+    // Chromium's `th.getBoundingClientRect()` reports 33.5 because a collapsed
+    // border snaps the rect to a half pixel, while its offsetHeight is still
+    // 34; that is a rect-reporting artifact, not a different used height.
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            document.body.innerHTML =
+                '<table style="border-collapse:collapse;width:600px">' +
+                '<tbody><tr><td id="c" style="padding:6px 8px;border-bottom:1px solid #111;' +
+                'font:14px Arial,sans-serif;line-height:21px"><span id="s">X</span></td>' +
+                '<td style="padding:6px 8px;border-bottom:1px solid #111">Y</td></tr></tbody></table>';
+            document.body.getBoundingClientRect();
+            const c = document.getElementById('c');
+            const s = document.getElementById('s');
+            const cs = getComputedStyle(c);
+            return JSON.stringify({
+                cell: Math.round(c.getBoundingClientRect().height * 100) / 100,
+                lineBox: Math.round(s.getBoundingClientRect().height * 100) / 100,
+                lineHeight: cs.lineHeight,
+                padding: cs.paddingTop,
+                offset: c.offsetHeight,
+                client: c.clientHeight,
+            });
+        })();
+        "#,
+    );
+    assert_eq!(
+        out,
+        r#"{"cell":34,"lineBox":16,"lineHeight":"21px","padding":"6px","offset":34,"client":33}"#,
+        "single-line cell metrics"
+    );
+}
