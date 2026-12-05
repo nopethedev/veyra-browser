@@ -988,10 +988,16 @@ pub fn lookup(env: &EnvRef, name: &str) -> Option<Value> {
     let mut cur = Some(env.clone());
     let mut depth = 0;
     while let Some(e) = cur {
-        if let Some(b) = e.borrow().vars.get(name) {
-            return Some(b.value.clone());
-        }
-        let next = e.borrow().parent.clone();
+        // One borrow per scope: reading the binding and the parent through the
+        // same borrow halves the RefCell traffic on the interpreter's hottest
+        // path (`t += i` looks up two identifiers per iteration).
+        let next = {
+            let borrowed = e.borrow();
+            if let Some(b) = borrowed.vars.get(name) {
+                return Some(b.value.clone());
+            }
+            borrowed.parent.clone()
+        };
         cur = next;
         depth += 1;
         if depth > 500 {

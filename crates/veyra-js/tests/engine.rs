@@ -56,6 +56,33 @@ fn let_and_var_loop_capture() {
 }
 
 #[test]
+fn declaration_free_blocks_keep_their_scope_rules() {
+    // Loop bodies are blocks. One that declares nothing must still see the
+    // enclosing bindings, and a sibling block's `let` must not leak out.
+    let out = eval(r#"
+        var sum = 0;
+        for (var i = 0; i < 4; i++) { sum += i; }
+        function throughBlock() { { var seen = 5; } return seen; }
+        var hidden = (function () {
+            { let secret = 1; }
+            try { secret; return 'leaked'; } catch (e) { return 'blocked'; }
+        })();
+        result = sum + ':' + throughBlock() + ':' + hidden;
+    "#);
+    assert_eq!(out, "6:5:blocked");
+}
+
+#[test]
+fn loop_body_declarations_stay_per_iteration() {
+    let out = eval(r#"
+        var fns = [];
+        for (var i = 0; i < 3; i++) { let copy = i; fns.push(function () { return copy; }); }
+        result = fns.map(function (f) { return f(); }).join('');
+    "#);
+    assert_eq!(out, "012");
+}
+
+#[test]
 fn destructuring_spread_templates() {
     let out = eval(r#"
         const { a, b: { c = 5 } = {} } = { a: 1, b: {} };

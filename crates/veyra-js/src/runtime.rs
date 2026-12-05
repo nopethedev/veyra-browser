@@ -2375,8 +2375,7 @@ impl Interp {
                 let use_env = if resuming {
                     self.gen_env_at(depth).unwrap_or_else(|| env.clone())
                 } else {
-                    let loop_env = Env::new_block(env.clone());
-                    let use_env = if scoped { loop_env } else { env.clone() };
+                    let use_env = if scoped { Env::new_block(env.clone()) } else { env.clone() };
                     if let Some(i) = init {
                         self.exec_stmt(i, &use_env)?;
                     }
@@ -3741,6 +3740,25 @@ impl Interp {
         );
     }
 
+    /// Whether a block needs an environment of its own. Only a direct lexical
+    /// declaration (`let`, `const`, `class` or a block-scoped function)
+    /// introduces a binding that must not leak past the block; `var` is
+    /// function-scoped and a block of expressions declares nothing.
+    fn block_needs_scope(body: &[Stmt]) -> bool {
+        body.iter().any(|stmt| {
+            let stmt = match stmt {
+                Stmt::Located { stmt, .. } => stmt.as_ref(),
+                other => other,
+            };
+            matches!(
+                stmt,
+                Stmt::Var { kind: VarKind::Let | VarKind::Const, .. }
+                    | Stmt::ClassDecl(_)
+                    | Stmt::FuncDecl(_)
+            )
+        })
+    }
+
     fn exec_stmt(&mut self, stmt: &Stmt, env: &EnvRef) -> Result<Completion, JsError> {
         self.steps += 1;
         if self.steps & 1023 == 0 {
@@ -3777,7 +3795,16 @@ impl Interp {
             }
             Stmt::Empty | Stmt::Debugger => Ok(Completion::Normal),
             Stmt::Block(body) => {
-                let block = Env::new_block(env.clone());
+                // A block that declares nothing cannot introduce a binding
+                // (`var` is function-scoped), so it runs in the enclosing
+                // environment. Loop bodies are blocks, and allocating an `Env`
+                // per iteration used to be the interpreter's largest fixed
+                // cost on `for (...) { total += x; }`.
+                let block = if Self::block_needs_scope(body) {
+                    Env::new_block(env.clone())
+                } else {
+                    env.clone()
+                };
                 for s in body {
                     match self.exec_stmt(s, &block)? {
                         Completion::Normal => {}
@@ -3824,9 +3851,8 @@ impl Interp {
             }
             Stmt::For { init, test, update, body } => {
                 let label = self.loop_label.take();
-                let loop_env = Env::new_block(env.clone());
                 let scoped = matches!(init.as_deref(), Some(Stmt::Var { kind: VarKind::Let | VarKind::Const, .. }));
-                let mut use_env = if scoped { loop_env.clone() } else { env.clone() };
+                let mut use_env = if scoped { Env::new_block(env.clone()) } else { env.clone() };
                 if let Some(i) = init {
                     self.exec_stmt(i, &use_env)?;
                 }
