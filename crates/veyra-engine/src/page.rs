@@ -871,7 +871,7 @@ impl Page {
                 self.finish_load();
                 self.loading = false;
                 self.load_ms = self.started.elapsed().as_millis() as u64;
-                if trace { eprintln!("LOAD stage=done ms={} total={}", t.elapsed().as_millis(), self.load_ms); }
+                if trace { eprintln!("LOAD stage=done ms={} total={} rss_mb={}", t.elapsed().as_millis(), self.load_ms, rss_mb()); }
                 LoadStep::Done
             }
         }
@@ -984,7 +984,7 @@ impl Page {
             }
             s.styles_seq = s.mutation_seq;
             sheet_count = s.styles.author.len();
-            if trace { eprintln!("REBUILD compute ms={} elements={} matched={} candidates={}", t_compute.elapsed().as_millis(), s.styles.stats.elements, s.styles.stats.matched_rules, s.styles.stats.candidates); }
+            if trace { eprintln!("REBUILD compute ms={} elements={} matched={} candidates={} rss_mb={}", t_compute.elapsed().as_millis(), s.styles.stats.elements, s.styles.stats.matched_rules, s.styles.stats.candidates, rss_mb()); }
             if std::env::var_os("VEYRA_DEBUG_CSS").is_some() {
                 for (i, sheet) in s.styles.author.iter().enumerate() {
                     eprintln!(
@@ -1012,7 +1012,7 @@ impl Page {
             Vec::new()
         };
         let sources = vec![(); sheet_count];
-        if trace { eprintln!("REBUILD styles ms={} sheets={}", t0.elapsed().as_millis(), sources.len()); }
+        if trace { eprintln!("REBUILD styles ms={} sheets={} rss_mb={}", t0.elapsed().as_millis(), sources.len(), rss_mb()); }
         // Fonts must be in place before layout measures text, so a page's own
         // faces wrap lines the way Chrome does instead of falling back. The
         // style pass has just run, so only families the page uses are fetched.
@@ -1104,7 +1104,7 @@ impl Page {
             };
             veyra_css::values::commit_container_sizes();
         }
-        if trace { eprintln!("REBUILD layout ms={}", t1.elapsed().as_millis()); }
+        if trace { eprintln!("REBUILD layout ms={} rss_mb={}", t1.elapsed().as_millis(), rss_mb()); }
         if std::env::var_os("VEYRA_DEBUG_REBUILDS").is_some() {
             let n = REBUILD_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let total = t0.elapsed().as_millis() as u64;
@@ -3266,12 +3266,12 @@ impl Page {
         if let Err(e) = dispatch_event(&mut self.js, &self.state, root, "DOMContentLoaded") {
             self.errors.push(format!("DOMContentLoaded: {e}"));
         }
-        if trace { eprintln!("FINISH dcl ms={} steps={}", stage.elapsed().as_millis(), self.js.steps); stage = std::time::Instant::now(); }
+        if trace { eprintln!("FINISH dcl ms={} steps={} rss_mb={}", stage.elapsed().as_millis(), self.js.steps, rss_mb()); stage = std::time::Instant::now(); }
         match self.frame_budget {
             Some(budget) => self.pump_for(budget),
             None => self.pump(),
         }
-        if trace { eprintln!("FINISH pump1 ms={} steps={}", stage.elapsed().as_millis(), self.js.steps); stage = std::time::Instant::now(); }
+        if trace { eprintln!("FINISH pump1 ms={} steps={} rss_mb={}", stage.elapsed().as_millis(), self.js.steps, rss_mb()); stage = std::time::Instant::now(); }
         {
             let mut s = self.state.borrow_mut();
             s.doc.ready_state = "complete".into();
@@ -3281,17 +3281,17 @@ impl Page {
             self.errors.push(format!("load: {e}"));
         }
         let _ = fire_event(&mut self.js, &self.state, WINDOW, "pageshow", false);
-        if trace { eprintln!("FINISH load ms={} steps={}", stage.elapsed().as_millis(), self.js.steps); stage = std::time::Instant::now(); }
+        if trace { eprintln!("FINISH load ms={} steps={} rss_mb={}", stage.elapsed().as_millis(), self.js.steps, rss_mb()); stage = std::time::Instant::now(); }
         self.collect_stylesheets();
         self.harvest_css();
-        if trace { eprintln!("FINISH css ms={} styles={}", stage.elapsed().as_millis(), self.state.borrow().net_css.len()); stage = std::time::Instant::now(); }
+        if trace { eprintln!("FINISH css ms={} styles={} rss_mb={}", stage.elapsed().as_millis(), self.state.borrow().net_css.len(), rss_mb()); stage = std::time::Instant::now(); }
         match self.frame_budget {
             Some(budget) => self.pump_for(budget.min(Duration::from_millis(finish_pump_budget_ms()))),
             None => self.pump(),
         }
-        if trace { eprintln!("FINISH pump2 ms={} steps={}", stage.elapsed().as_millis(), self.js.steps); stage = std::time::Instant::now(); }
+        if trace { eprintln!("FINISH pump2 ms={} steps={} rss_mb={}", stage.elapsed().as_millis(), self.js.steps, rss_mb()); stage = std::time::Instant::now(); }
         self.rebuild();
-        if trace { eprintln!("FINISH rebuild ms={} steps={}", stage.elapsed().as_millis(), self.js.steps); }
+        if trace { eprintln!("FINISH rebuild ms={} steps={} rss_mb={}", stage.elapsed().as_millis(), self.js.steps, rss_mb()); }
     }
 
     pub fn info(&self) -> String {
@@ -3761,4 +3761,18 @@ fn syntax_excerpt(source: &str, e: &veyra_js::JsError) -> String {
     let start = off.saturating_sub(80);
     let excerpt: String = source.chars().skip(start).take(160).collect();
     format!(" [near: {excerpt:?}]")
+}
+
+/// Resident memory in MB, for the VEYRA_DEBUG_LOAD trace (Linux only).
+pub(crate) fn rss_mb() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmRSS"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse::<u64>().ok())
+        })
+        .map(|kb| kb / 1024)
+        .unwrap_or(0)
 }

@@ -414,7 +414,10 @@ pub struct ComputedStyle {
     pub transform: Option<Transform2D>,
     pub transform_origin: (Length, Length),
     pub box_shadows: Vec<BoxShadow>,
-    pub custom_properties: HashMap<String, String>,
+    /// Custom properties in scope. Shared with the parent until this element
+    /// changes one: Wikipedia's `:root` defines ~200 variables, and an owned
+    /// copy per element cost ~250 MB on a long article.
+    pub custom_properties: std::rc::Rc<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -424,6 +427,17 @@ pub struct StyleCtx {
     pub viewport: Size,
     pub current_color: Color,
     pub base_url: Url,
+}
+
+impl ComputedStyle {
+    /// Sets a custom property, copying the shared map only when the value
+    /// actually changes (`* { --tw-ring-offset-width: 0px }` re-declares the
+    /// inherited value on every element).
+    pub fn set_custom_property(&mut self, name: String, value: String) {
+        if self.custom_properties.get(&name) != Some(&value) {
+            std::rc::Rc::make_mut(&mut self.custom_properties).insert(name, value);
+        }
+    }
 }
 
 impl ComputedStyle {
@@ -529,7 +543,7 @@ impl ComputedStyle {
             transform: None,
             transform_origin: (Length::percent(50.0), Length::percent(50.0)),
             box_shadows: Vec::new(),
-            custom_properties: HashMap::new(),
+            custom_properties: std::rc::Rc::new(HashMap::new()),
         }
     }
 
@@ -631,7 +645,7 @@ impl ComputedStyle {
         if let Some(custom) = name.strip_prefix("--") {
             // Custom properties keep `light-dark()` unresolved: the scheme is
             // decided by the element that actually uses the value.
-            self.custom_properties.insert(format!("--{custom}"), v.to_string());
+            self.set_custom_property(format!("--{custom}"), v.to_string());
             return true;
         }
         // `light-dark()` is resolved here, before any property parses its
@@ -1750,8 +1764,8 @@ impl ComputedStyle {
             "transform-origin" => self.transform_origin = src.transform_origin,
             "box-shadow" => self.box_shadows = src.box_shadows.clone(),
             other if other.starts_with("--") => {
-                if let Some(v) = src.custom_properties.get(other) {
-                    self.custom_properties.insert(other.to_string(), v.clone());
+                if let Some(v) = src.custom_properties.get(other).cloned() {
+                    self.set_custom_property(other.to_string(), v);
                 }
             }
             _ => {}

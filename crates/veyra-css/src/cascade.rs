@@ -834,7 +834,7 @@ impl StyleEngine {
                 // Store the raw token stream: variables resolve against the final
                 // cascade, so a later declaration of another custom property must
                 // still be visible inside this value.
-                style.custom_properties.insert(d.name.clone(), d.value.clone());
+                style.set_custom_property(d.name.clone(), d.value.clone());
             }
         }
         // `color-scheme` decides which arm `light-dark()` uses, so it has to be
