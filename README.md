@@ -38,7 +38,7 @@ Headless screenshots taken 2026-12-05 at 1280×800. The good and the bad are bot
 | --- | --- |
 | Wikipedia | Close: article, sidebar, contents and appearance panel all render; spacing and fonts differ |
 | Google | Search box, buttons and footer render; Google serves Veyra a slightly different page |
-| Hacker News | Full list renders; vote arrows are missing (an SVG background image) and word spacing is tighter than Chromium's |
+| Hacker News | Full list renders and the SVG vote arrows paint; word spacing is tighter than Chromium's |
 | w3schools | Top bar and subject row render; hero is replaced by a section meant to be hidden; footer columns overlap |
 | GitHub | Header and banner render; the hero section does not appear yet |
 

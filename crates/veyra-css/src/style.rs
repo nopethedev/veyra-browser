@@ -884,11 +884,22 @@ impl ComputedStyle {
             "background-image" => {
                 self.background_image = None;
                 self.background_gradient = None;
+                // The value is a comma-separated layer list. The first layer
+                // paints on top, so the first image and first gradient win;
+                // `url(icon.svg), linear-gradient(...)` is the common pairing.
                 if v != "none" {
-                    if let Some(url) = crate::parser::parse_url_value(v, &ctx.base_url) {
-                        self.background_image = Some(url);
-                    } else if let Some(g) = parse_linear_gradient(v) {
-                        self.background_gradient = Some((g.0, g.1));
+                    for layer in split_commas(v) {
+                        if self.background_image.is_none() {
+                            if let Some(url) = crate::parser::parse_url_value(&layer, &ctx.base_url) {
+                                self.background_image = Some(url);
+                                continue;
+                            }
+                        }
+                        if self.background_gradient.is_none() {
+                            if let Some(g) = parse_linear_gradient(&layer) {
+                                self.background_gradient = Some((g.0, g.1));
+                            }
+                        }
                     }
                 }
             }
@@ -962,15 +973,27 @@ impl ComputedStyle {
                 self.background_image = None;
                 self.background_gradient = None;
                 self.background_color = Color::TRANSPARENT;
-                for token in split_tokens(v) {
-                    if let Some(c) = col(&token) {
-                        self.background_color = c;
-                    } else if let Some(url) = crate::parser::parse_url_value(&token, &ctx.base_url) {
-                        self.background_image = Some(url);
-                    } else if let Some(g) = parse_linear_gradient(&token) {
-                        self.background_gradient = Some((g.0, g.1));
-                    } else if token == "no-repeat" {
-                        self.background_repeat = BackgroundRepeat::NoRepeat;
+                // A top-level comma starts the next layer, so
+                // `url(icon.svg), linear-gradient(...) no-repeat` yields an
+                // image and a gradient instead of one malformed URL.
+                for layer in split_commas(v) {
+                    for token in split_tokens(&layer) {
+                        if let Some(c) = col(&token) {
+                            self.background_color = c;
+                        } else if self.background_image.is_none() {
+                            if let Some(url) = crate::parser::parse_url_value(&token, &ctx.base_url) {
+                                self.background_image = Some(url);
+                                continue;
+                            }
+                        }
+                        if self.background_gradient.is_none() {
+                            if let Some(g) = parse_linear_gradient(&token) {
+                                self.background_gradient = Some((g.0, g.1));
+                            }
+                        }
+                        if token == "no-repeat" {
+                            self.background_repeat = BackgroundRepeat::NoRepeat;
+                        }
                     }
                 }
             }
@@ -2639,6 +2662,60 @@ mod tests {
         assert_eq!(s.grid_columns[0], GridTrack::Fr(1.0));
         s.apply("justify-content", "space-between", &c);
         assert_eq!(s.justify_content, Align::SpaceBetween);
+    }
+
+    #[test]
+    fn background_shorthand_parses_comma_separated_layers() {
+        let mut c = ctx();
+        c.base_url = Url::parse("https://news.ycombinator.com/news.css").unwrap();
+        let mut s = ComputedStyle::initial();
+        // The icon-plus-gradient pattern: one comma starts the second layer,
+        // and the trailing `no-repeat` belongs to that layer.
+        assert!(s.apply(
+            "background",
+            "url(\"triangle.svg\"), linear-gradient(transparent, transparent) no-repeat",
+            &c
+        ));
+        assert_eq!(
+            s.background_image.as_ref().map(|u| u.to_string()),
+            Some("https://news.ycombinator.com/triangle.svg".to_string())
+        );
+        assert!(s.background_gradient.is_some());
+        assert_eq!(s.background_repeat, BackgroundRepeat::NoRepeat);
+    }
+
+    #[test]
+    fn background_image_longhand_parses_layers() {
+        let mut c = ctx();
+        c.base_url = Url::parse("https://news.ycombinator.com/news.css").unwrap();
+        let mut s = ComputedStyle::initial();
+        assert!(s.apply(
+            "background-image",
+            "url(\"triangle.svg\"), linear-gradient(transparent, transparent)",
+            &c
+        ));
+        assert_eq!(
+            s.background_image.as_ref().map(|u| u.to_string()),
+            Some("https://news.ycombinator.com/triangle.svg".to_string())
+        );
+        assert!(s.background_gradient.is_some());
+        assert!(s.apply("background-image", "none", &c));
+        assert!(s.background_image.is_none());
+        assert!(s.background_gradient.is_none());
+    }
+
+    #[test]
+    fn border_shorthand_inherit_copies_all_three_longhands() {
+        let c = ctx();
+        let mut parent = ComputedStyle::initial();
+        assert!(parent.apply("border", "2px solid blue", &c));
+        // `border` is not inherited, so the child starts without one.
+        let mut child = ComputedStyle::inherit_base(&parent);
+        assert_eq!(child.border_style[0], BorderStyle::None);
+        child.copy_property_from(&parent, "border");
+        assert_eq!(child.border_width.top, Length::Px(2.0));
+        assert_eq!(child.border_style[0], BorderStyle::Solid);
+        assert_eq!(child.border_color[0], Color::rgb(0, 0, 255));
     }
 
     #[test]
