@@ -238,3 +238,54 @@ fn needs_paint_tracks_scrolling_and_document_changes() {
     page.run_js("document.body.style.background = '#f00'").expect("mutation");
     assert!(page.needs_paint(), "a DOM change changes the next frame");
 }
+
+/// A scroll-spy recolors the active link from a `scroll` handler. That only
+/// changes pixels, so the layout is kept and the new styles are patched into
+/// it; the frame must still match a full relayout and repaint exactly, and a
+/// class that does move boxes must still relayout.
+#[test]
+fn paint_only_class_changes_match_a_full_relayout() {
+    let mut sections = String::new();
+    let mut toc = String::new();
+    for i in 0..12 {
+        toc.push_str(&format!("<li><a id=t{i} href=#s{i}>Section {i} <b>bold</b></a></li>"));
+        sections.push_str(&format!("<h2 id=s{i}>Section {i}</h2><p>Paragraph text for section {i} long enough to wrap across the column width a few times.</p>{}", "<p>Filler line of text.</p>".repeat(6)));
+    }
+    let html = format!(
+        "<!doctype html><style>body{{margin:0;font:14px sans-serif}}nav{{position:fixed;left:0;top:0;width:180px}}\
+         main{{margin-left:200px}}a.active{{color:rgb(200,0,0);background:rgb(255,240,150);border-color:red}}\
+         a{{border:2px solid transparent}}.grow{{padding:20px}}</style>\
+         <nav><ul>{toc}</ul></nav><main>{sections}</main>\
+         <script>var heads=[].slice.call(document.querySelectorAll('h2')),cur=-1;\
+         addEventListener('scroll',function(){{var idx=0;for(var i=0;i<heads.length;i++){{if(heads[i].getBoundingClientRect().top<120)idx=i;}}\
+         if(idx!==cur){{if(cur>=0)document.getElementById('t'+cur).classList.remove('active');document.getElementById('t'+idx).classList.add('active');cur=idx;}}}});</script>"
+    );
+    let mut page = load("paint-patch", &html);
+    let before = page.paint().pixels.clone();
+    for step in 0..6 {
+        page.scroll_by(0.0, 400.0);
+        page.run_timers_once();
+        let patched = page.paint().pixels.clone();
+        if step == 0 {
+            assert_ne!(patched, before, "the scroll and the recolor should change the frame");
+        }
+        page.rebuild();
+        page.invalidate_paint();
+        let full = page.paint().pixels.clone();
+        if patched != full {
+            let diffs: Vec<usize> = patched.chunks(4).zip(full.chunks(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+            let (minx, maxx) = diffs.iter().fold((usize::MAX, 0), |(lo, hi), i| (lo.min(i % 1000), hi.max(i % 1000)));
+            let (miny, maxy) = diffs.iter().fold((usize::MAX, 0), |(lo, hi), i| (lo.min(i / 1000), hi.max(i / 1000)));
+            let i = diffs[0];
+            panic!("step {step}: {} pixels differ in x {minx}..{maxx} y {miny}..{maxy}; first ({},{}) patched {:?} full {:?}",
+                diffs.len(), i % 1000, i / 1000, &patched[i * 4..i * 4 + 4], &full[i * 4..i * 4 + 4]);
+        }
+    }
+    // A class that changes geometry must not take the paint-only path.
+    let width_before = page.js.eval_script("document.getElementById('t0').getBoundingClientRect().height").unwrap();
+    let width_after = page
+        .js
+        .eval_script("document.getElementById('t0').classList.add('grow'); document.getElementById('t0').getBoundingClientRect().height")
+        .unwrap();
+    assert!(width_after.to_number() > width_before.to_number() + 30.0, "padding change was not laid out");
+}

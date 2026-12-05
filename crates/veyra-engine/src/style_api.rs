@@ -30,7 +30,7 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
             if !classes.contains(&class) {
                 classes.push(class);
                 s.doc.set_attr(n, "class", &classes.join(" "));
-                s.mark_sibling_scope_dirty(n);
+                s.mark_class_dirty(n);
             }
         }
         Ok(Value::Undefined)
@@ -43,7 +43,7 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
             let mut classes = s.doc.classes(n);
             classes.retain(|c| c != &class);
             s.doc.set_attr(n, "class", &classes.join(" "));
-            s.mark_sibling_scope_dirty(n);
+            s.mark_class_dirty(n);
         }
         Ok(Value::Undefined)
     });
@@ -61,7 +61,7 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
             classes.retain(|c| c != &class);
         }
         s.doc.set_attr(n, "class", &classes.join(" "));
-        s.mark_sibling_scope_dirty(n);
+        s.mark_class_dirty(n);
         Ok(Value::Bool(want))
     });
     let st = state.clone();
@@ -88,7 +88,7 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
         };
         if changed {
             s.doc.set_attr(n, "class", &classes.join(" "));
-            s.mark_sibling_scope_dirty(n);
+            s.mark_class_dirty(n);
         }
         Ok(Value::Bool(changed))
     });
@@ -219,7 +219,7 @@ pub fn make_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) 
             let text = it.to_string(&v)?;
             let mut s = st.borrow_mut();
             s.doc.set_attr(n, "style", &text);
-            s.mark_node_dirty(n);
+            s.mark_style_dirty(n);
             Ok(())
         },
     );
@@ -257,7 +257,7 @@ fn set_inline_style(state: &Rc<RefCell<DomState>>, node: NodeId, prop: &str, val
         decls.push((prop.to_string(), value.to_string()));
     }
     s.doc.set_attr(node, "style", &serialize_declarations(&decls));
-    s.mark_node_dirty(node);
+    s.mark_style_dirty(node);
 }
 
 /// `color: red; margin-top: 3px;`, the way Chromium writes a style

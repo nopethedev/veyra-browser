@@ -190,6 +190,8 @@ pub struct Page {
     pub js: Interp,
     pub fonts: Rc<FontSystem>,
     pub layout: Option<LayoutTree>,
+    /// `DomState::geom_epoch` when `layout` was built.
+    layout_epoch: u64,
     pub client: Arc<Client>,
     pub errors: Vec<String>,
     pub console: Rc<RefCell<Vec<String>>>,
@@ -724,6 +726,7 @@ impl Page {
             js,
             fonts,
             layout: None,
+            layout_epoch: 0,
             client,
             errors: prelude_error.into_iter().collect(),
             console: logs,
@@ -1124,15 +1127,100 @@ impl Page {
             s.scroll = Point::new(s.scroll.x.clamp(0.0, max.x), s.scroll.y.clamp(0.0, max.y));
         }
         self.layout = Some(tree);
+        {
+            let mut s = self.state.borrow_mut();
+            self.layout_epoch = s.geom_epoch;
+            s.boxes_epoch = s.geom_epoch;
+            s.paint_patch.clear();
+        }
         // The document changed under the painted bitmap; an idle shell that
         // reused it would skip the frame that shows the new layout.
         self.paint_cache = None;
     }
 
     pub fn ensure_layout(&mut self) {
-        if self.layout.is_none() || self.state.borrow().dirty {
+        if self.layout.is_none() {
+            self.rebuild();
+        } else if self.state.borrow().dirty {
+            self.refresh();
+        }
+    }
+
+    /// Brings the layout up to date after script changes. When the changes
+    /// since the last layout only recolor elements, their new styles are
+    /// copied into the existing tree and only paint runs again; otherwise
+    /// this is a full `rebuild`.
+    pub fn refresh(&mut self) {
+        if !self.try_paint_patch() {
             self.rebuild();
         }
+    }
+
+    fn try_paint_patch(&mut self) -> bool {
+        if self.layout.is_none() {
+            return false;
+        }
+        {
+            let mut s = self.state.borrow_mut();
+            let wanted = Size::new(self.viewport.w.max(1.0), self.viewport.h.max(1.0));
+            if s.geom_epoch != self.layout_epoch
+                || s.styles.media.viewport != wanted
+                || s.style_sources_cache.is_none()
+                || s.styles.styles.is_empty()
+            {
+                return false;
+            }
+            if s.styles_seq != s.mutation_seq {
+                s.restyle_dirty();
+                s.styles_seq = s.mutation_seq;
+            }
+            if s.geom_epoch != self.layout_epoch {
+                return false;
+            }
+        }
+        let mut s = self.state.borrow_mut();
+        if let Some(layout) = self.layout.as_mut() {
+            if !s.paint_patch.is_empty() {
+                fn patch(b: &mut veyra_layout::LayoutBox, s: &DomState) {
+                    if let (Some(n), None) = (b.node, b.pseudo) {
+                        let owner = if b.tag == "#text" { s.doc.parent(n) } else { Some(n) };
+                        if let Some(owner) = owner {
+                            if s.paint_patch.contains(&owner) {
+                                if let Some(st) = s.styles.styles.get(&owner) {
+                                    b.style = st.clone();
+                                }
+                            }
+                        }
+                    }
+                    for c in b.children.iter_mut() {
+                        patch(c, s);
+                    }
+                }
+                if let Some(root) = layout.root.as_mut() {
+                    patch(root, &s);
+                }
+                for t in layout.texts.iter_mut() {
+                    if t.node.is_none() && !t.is_marker {
+                        continue;
+                    }
+                    if let Some(owner) = t.owner {
+                        if s.paint_patch.contains(&owner) {
+                            if let Some(st) = s.styles.styles.get(&owner) {
+                                t.color = st.color;
+                                t.decoration_color = st.text_decoration_color;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        s.paint_patch.clear();
+        s.dirty = false;
+        s.layout_key = Some((s.mutation_seq, s.styles_seq));
+        s.boxes_epoch = s.geom_epoch;
+        drop(s);
+        self.paint_cache = None;
+        true
     }
 
     /// Re-runs layout when the document or its styles changed, so script that
@@ -1162,6 +1250,12 @@ impl Page {
                 s.styles.set_viewport(viewport.w, viewport.h);
                 s.restyle_dirty();
             }
+            // Nothing that moves a box changed since the last layout (a class
+            // that only recolors, an aria attribute): the geometry stands.
+            if s.geom_epoch == s.boxes_epoch {
+                s.layout_key = Some((s.mutation_seq, s.styles_seq));
+                return;
+            }
         }
         let tree = {
             let s = state.borrow();
@@ -1179,6 +1273,7 @@ impl Page {
         s.metrics = tree.metrics.clone();
         s.content_size = tree.content_size;
         s.layout_key = Some((s.mutation_seq, s.styles_seq));
+        s.boxes_epoch = s.geom_epoch;
     }
 
     /// Bounding box of an element nested inside an `<svg>`. Those elements have
@@ -2087,7 +2182,7 @@ impl Page {
             }
         }
         if self.state.borrow().dirty && !self.loading {
-            self.rebuild();
+            self.refresh();
         }
         // Pages that build their UI from script (every app) detach as many
         // nodes as they attach; release the bookkeeping those nodes can no

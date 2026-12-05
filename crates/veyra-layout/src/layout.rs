@@ -2416,6 +2416,19 @@ impl<'a> Engine<'a> {
             total_h += line_h;
         }
 
+        // Ancestors before descendants, then document order: a HashMap's
+        // order changed from one layout to the next, so a link's background
+        // sometimes painted over the bold text inside it.
+        let mut unions: Vec<(NodeId, Rect)> = unions.into_iter().collect();
+        unions.sort_by_key(|(node, _)| {
+            let mut depth = 0usize;
+            let mut cur = self.doc.parent(*node);
+            while let Some(p) = cur {
+                depth += 1;
+                cur = self.doc.parent(p);
+            }
+            (depth, node.0)
+        });
         for (node, rect) in unions {
             let st = self.style_of(node);
             boxes.push(LayoutBox {

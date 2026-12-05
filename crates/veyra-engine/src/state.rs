@@ -87,6 +87,15 @@ pub struct DomState {
     /// Attribute names the loaded stylesheets observe, with the sheets
     /// fingerprint they were computed for.
     pub referenced_attrs: Option<(u64, std::collections::HashSet<String>)>,
+    /// Bumped by every change that can move a box: DOM structure, text,
+    /// attributes layout reads directly, stylesheets, and restyles that are
+    /// not paint-only. A layout built at the current epoch is still valid.
+    pub geom_epoch: u64,
+    /// Epoch the last computed geometry (`boxes`/`metrics`) belongs to.
+    pub boxes_epoch: u64,
+    /// Elements restyled since the paint tree was built whose new styles only
+    /// change pixels; the paint tree takes their styles without a relayout.
+    pub paint_patch: HashSet<NodeId>,
     pub full_restyle: bool,
     /// A `<style>` inside a shadow tree changed (see `update_scoped_sheets`).
     pub sheets_dirty: bool,
@@ -229,6 +238,9 @@ impl DomState {
             style_sources_cache: None,
             dirty_nodes: std::collections::HashSet::new(),
             referenced_attrs: None,
+            geom_epoch: 1,
+            boxes_epoch: 0,
+            paint_patch: HashSet::new(),
             full_restyle: true,
             sheets_dirty: false,
             carets: HashMap::new(),
@@ -328,6 +340,14 @@ impl DomState {
     /// every element of the page per read, which kept microsoft.com loading
     /// for minutes.
     pub fn mark_node_dirty(&mut self, node: NodeId) {
+        self.geom_epoch += 1;
+        self.mark_style_dirty(node);
+    }
+
+    /// A class or inline-style change on `node`: restyle its subtree like
+    /// `mark_node_dirty`, but let the restyle decide whether geometry moved,
+    /// so recoloring an element on scroll does not relayout the page.
+    pub fn mark_style_dirty(&mut self, node: NodeId) {
         self.dirty = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
         if self.dirty_nodes.len() < 256 {
@@ -344,9 +364,16 @@ impl DomState {
         self.mark_node_dirty(scope);
     }
 
+    /// `mark_style_dirty` for a class change, which sibling selectors can see.
+    pub fn mark_class_dirty(&mut self, node: NodeId) {
+        let scope = self.doc.parent(node).unwrap_or(node);
+        self.mark_style_dirty(scope);
+    }
+
     /// A stylesheet was added to the document (a `<link>` finished loading).
     pub fn mark_sheets_dirty(&mut self) {
         self.dirty = true;
+        self.geom_epoch += 1;
         self.doc_sheets_dirty = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
     }
@@ -367,6 +394,7 @@ impl DomState {
             eprintln!("[restyle] mark_dirty forces the full cascade");
         }
         self.dirty = true;
+        self.geom_epoch += 1;
         self.full_restyle = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
     }
@@ -435,6 +463,7 @@ impl DomState {
             self.refresh_styles();
             self.dirty_nodes.clear();
             self.full_restyle = false;
+            self.geom_epoch += 1;
             return;
         }
         // A node whose ancestor is also queued is restyled with it.
@@ -454,11 +483,98 @@ impl DomState {
             })
             .collect();
         let seq = self.mutation_seq;
+        // Compare old and new styles so a restyle that only changes pixels
+        // keeps the current geometry. Shadow trees are restyled through their
+        // hosts in ways this walk does not follow, so they always relayout.
+        let mut paint_only = self.doc.shadow_roots.is_empty();
+        let mut patched: Vec<NodeId> = Vec::new();
         for node in nodes {
+            let snapshot = if paint_only { self.style_snapshot(node) } else { None };
+            if snapshot.is_none() {
+                paint_only = false;
+            }
             let DomState { styles, doc, .. } = self;
             styles.restyle_subtree(doc, node);
+            if let Some(snapshot) = snapshot {
+                if !self.paint_only_change(&snapshot, &mut patched) {
+                    paint_only = false;
+                }
+            }
+        }
+        if paint_only {
+            self.paint_patch.extend(patched);
+        } else {
+            self.geom_epoch += 1;
         }
         self.styles_seq = seq;
+    }
+
+    /// Styles of `node`'s element subtree (with `::before`/`::after`), or
+    /// None when it is too large to be worth comparing or holds SVG, whose
+    /// paint data is resolved at layout time.
+    fn style_snapshot(&self, node: NodeId) -> Option<Vec<StyleSnap>> {
+        use veyra_css::cascade::PseudoElement;
+        let mut cur = Some(node);
+        while let Some(n) = cur {
+            if self.doc.tag_name(n) == "svg" {
+                return None;
+            }
+            cur = self.doc.parent(n);
+        }
+        let mut out = Vec::new();
+        let mut stack = vec![node];
+        while let Some(n) = stack.pop() {
+            if !self.doc.is_element(n) {
+                continue;
+            }
+            if out.len() >= 2000 || matches!(self.doc.tag_name(n), "svg" | "input" | "textarea" | "select" | "button") {
+                return None;
+            }
+            out.push(StyleSnap {
+                node: n,
+                style: self.styles.styles.get(&n).cloned(),
+                before: self.styles.pseudo.get(&(n, PseudoElement::Before)).cloned(),
+                after: self.styles.pseudo.get(&(n, PseudoElement::After)).cloned(),
+                marker: self.styles.pseudo.get(&(n, PseudoElement::Marker)).cloned(),
+            });
+            stack.extend(self.doc.children(n).iter().copied());
+        }
+        Some(out)
+    }
+
+    /// True when every restyled element of `snapshot` kept its layout; the
+    /// ones whose pixels changed are added to `patched`.
+    fn paint_only_change(&self, snapshot: &[StyleSnap], patched: &mut Vec<NodeId>) -> bool {
+        use veyra_css::cascade::PseudoElement;
+        fn same(a: &Option<Rc<veyra_css::ComputedStyle>>, b: Option<&Rc<veyra_css::ComputedStyle>>) -> bool {
+            match (a, b) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b) || format!("{a:?}") == format!("{b:?}"),
+                _ => false,
+            }
+        }
+        for snap in snapshot {
+            let new = self.styles.styles.get(&snap.node);
+            match (&snap.style, new) {
+                (Some(old), Some(new)) => {
+                    if !Rc::ptr_eq(old, new) {
+                        if !old.same_layout(new) {
+                            return false;
+                        }
+                        patched.push(snap.node);
+                    }
+                }
+                (None, None) => {}
+                _ => return false,
+            }
+            if !same(&snap.before, self.styles.pseudo.get(&(snap.node, PseudoElement::Before)))
+                || !same(&snap.after, self.styles.pseudo.get(&(snap.node, PseudoElement::After)))
+                || !same(&snap.marker, self.styles.pseudo.get(&(snap.node, PseudoElement::Marker)))
+            {
+                return false;
+            }
+        }
+        true
     }
 
     /// A document stylesheet changed. When it is an append or a single
@@ -656,6 +772,20 @@ impl DomState {
             return;
         }
         self.dirty = true;
+        // Attributes whose only effect on rendering is through selectors and
+        // the inline style are judged by the restyle that follows (which bumps
+        // the epoch unless the new styles are paint-only); anything else can
+        // move boxes directly.
+        let style_only = m.kind == "attributes"
+            && m.attribute.as_deref().map(|a| {
+                let a = a.to_ascii_lowercase();
+                matches!(a.as_str(), "class" | "style" | "id" | "hidden" | "title" | "role")
+                    || a.starts_with("aria-")
+                    || a.starts_with("data-")
+            }).unwrap_or(false);
+        if !style_only {
+            self.geom_epoch += 1;
+        }
         // The style/layout generation: geometry reads re-run layout only
         // when this moved, so inert mutations above leave it alone.
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
@@ -777,3 +907,12 @@ impl DomState {
     }
 }
 
+
+/// One element's styles before a restyle, for the paint-only check.
+pub(crate) struct StyleSnap {
+    node: NodeId,
+    style: Option<Rc<veyra_css::ComputedStyle>>,
+    before: Option<Rc<veyra_css::ComputedStyle>>,
+    after: Option<Rc<veyra_css::ComputedStyle>>,
+    marker: Option<Rc<veyra_css::ComputedStyle>>,
+}

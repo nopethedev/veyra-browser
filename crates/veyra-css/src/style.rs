@@ -430,6 +430,31 @@ pub struct StyleCtx {
 }
 
 impl ComputedStyle {
+    /// True when `self` and `other` lay out identically: they differ at most
+    /// in properties that only change pixels (colors, backgrounds, borders'
+    /// colors and radii, shadows, cursor). A scroll-spy that recolors the
+    /// active link then repaints instead of re-running layout for the page.
+    pub fn same_layout(&self, other: &ComputedStyle) -> bool {
+        let mut c = other.clone();
+        c.color = self.color;
+        c.border_color = self.border_color;
+        c.border_radius = self.border_radius;
+        c.background_color = self.background_color;
+        c.background_layers = self.background_layers.clone();
+        c.background_repeats = self.background_repeats.clone();
+        c.background_sizes = self.background_sizes.clone();
+        c.background_position = self.background_position;
+        c.background_clip = self.background_clip;
+        c.box_shadows = self.box_shadows.clone();
+        c.cursor = self.cursor;
+        c.text_decoration_color = self.text_decoration_color;
+        c.mask_image = self.mask_image.clone();
+        c.custom_properties = self.custom_properties.clone();
+        format!("{c:?}") == format!("{self:?}")
+    }
+}
+
+impl ComputedStyle {
     /// Sets a custom property, copying the shared map only when the value
     /// actually changes (`* { --tw-ring-offset-width: 0px }` re-declares the
     /// inherited value on every element).
