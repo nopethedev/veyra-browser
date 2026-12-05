@@ -246,6 +246,7 @@ pub fn layout_document(
         suppress_auto_margins: false,
         fitting_buttons: Vec::new(),
         atomic_cache: HashMap::new(),
+        img_size_cache: std::cell::RefCell::new(HashMap::new()),
         inline_cb_w: None,
         max_content_cache: HashMap::new(),
         min_content_cache: HashMap::new(),
@@ -631,6 +632,10 @@ struct Engine<'a> {
     /// Per-pass memo of intrinsic measurements; the DOM and styles cannot
     /// change during one layout pass.
     atomic_cache: HashMap<(NodeId, u32, Option<u32>), (f32, f32)>,
+    /// Intrinsic image sizes for this pass. Tables and shrink-to-fit boxes
+    /// measure an image many times; each lookup re-read `srcset` and
+    /// re-resolved the URL.
+    img_size_cache: std::cell::RefCell<HashMap<NodeId, Option<Size>>>,
     /// Content width of the block container whose line boxes are being
     /// built: what an atomic inline's percentage width resolves against.
     inline_cb_w: Option<f32>,
@@ -1269,10 +1274,18 @@ impl<'a> Engine<'a> {
         let attr_w = self.doc.attr(node, "width").and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
         let attr_h = self.doc.attr(node, "height").and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
         let intrinsic = if tag == "img" {
-            self.doc
-                .image_source(node)
-                .map(|src| self.images.image_size(&self.doc.effective_base().resolve(&src)))
-                .flatten()
+            let cached = self.img_size_cache.borrow().get(&node).copied();
+            match cached {
+                Some(size) => size,
+                None => {
+                    let size = self
+                        .doc
+                        .image_source(node)
+                        .and_then(|src| self.images.image_size(&self.doc.effective_base().resolve(&src)));
+                    self.img_size_cache.borrow_mut().insert(node, size);
+                    size
+                }
+            }
         } else if tag == "iframe" {
             Some(Size::new(300.0, 150.0))
         } else if tag == "canvas" {
@@ -2432,7 +2445,7 @@ impl<'a> Engine<'a> {
 
     fn push_pseudo_token(
         &mut self,
-        style: &ComputedStyle,
+        style: &Rc<ComputedStyle>,
         owner: Option<NodeId>,
         out: &mut Vec<InlineToken>,
     ) {
@@ -2458,7 +2471,7 @@ impl<'a> Engine<'a> {
                             font: FontSpec::from_style(style),
                             line_height: style.line_height,
                             height: h,
-                            style: self.style_rc_from(style),
+                            style: style.clone(),
                             node: Some(node),
                             ancestors: Vec::new(),
                             level: crate::bidi::base_level(style.direction),
@@ -2478,7 +2491,7 @@ impl<'a> Engine<'a> {
                 font,
                 line_height: style.line_height,
                 height: style.line_height,
-                style: self.style_rc_from(style),
+                style: style.clone(),
                 node: None,
                 ancestors: Vec::new(),
                 level,
@@ -2559,7 +2572,7 @@ impl<'a> Engine<'a> {
                         push_box_token(&style, lead, m.left.max(0.0).min(lead), 0.0, node, ancestors, out);
                     }
                     ancestors.push(node);
-                    let child_style = Rc::new((*style).clone());
+                    let child_style = style.clone();
                     for child in self.doc.rendered_children(node) {
                         self.collect_inline(child, ancestors, &child_style, out);
                     }

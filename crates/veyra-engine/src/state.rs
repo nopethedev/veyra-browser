@@ -84,6 +84,9 @@ pub struct DomState {
     /// affects the whole document (sheet or media changes). Lets a mid-turn
     /// `getComputedStyle` restyle just what changed instead of the document.
     pub dirty_nodes: std::collections::HashSet<NodeId>,
+    /// Attribute names the loaded stylesheets observe, with the sheets
+    /// fingerprint they were computed for.
+    pub referenced_attrs: Option<(u64, std::collections::HashSet<String>)>,
     pub full_restyle: bool,
     /// A `<style>` inside a shadow tree changed (see `update_scoped_sheets`).
     pub sheets_dirty: bool,
@@ -225,6 +228,7 @@ impl DomState {
             styles_seq: 0,
             style_sources_cache: None,
             dirty_nodes: std::collections::HashSet::new(),
+            referenced_attrs: None,
             full_restyle: true,
             sheets_dirty: false,
             carets: HashMap::new(),
@@ -588,6 +592,46 @@ impl DomState {
         self.styles_seq = seq;
     }
 
+    /// False for mutations that cannot change any style, box or pixel:
+    /// attribute or text changes on nodes outside the document, and changes
+    /// to non-presentational attributes no loaded selector or `attr()` reads.
+    fn mutation_can_affect_rendering(&mut self, m: &Mutation) -> bool {
+        match m.kind {
+            "attributes" | "characterData" => {
+                if !self.doc.is_in_document(m.target) {
+                    return false;
+                }
+            }
+            _ => return true,
+        }
+        let Some(name) = m.attribute.as_deref() else { return true };
+        let name = name.to_ascii_lowercase();
+        let inert_kind = name == "title"
+            || name == "role"
+            || name.starts_with("aria-")
+            || name.starts_with("data-")
+            || (name.starts_with("on") && name.len() > 2)
+            || name.starts_with("js")
+            || matches!(
+                name.as_str(),
+                "tabindex" | "target" | "download" | "ping" | "nonce" | "integrity" | "crossorigin"
+                    | "referrerpolicy" | "loading" | "decoding" | "fetchpriority" | "autocomplete"
+                    | "autocorrect" | "autocapitalize" | "spellcheck" | "translate" | "draggable"
+                    | "accesskey" | "enterkeyhint" | "inputmode" | "itemprop" | "itemscope"
+                    | "itemtype" | "itemid" | "itemref" | "elementtiming" | "aria"
+            );
+        if !inert_kind {
+            return true;
+        }
+        let fp = self.styles.sheets_fingerprint();
+        let stale = self.referenced_attrs.as_ref().map(|(f, _)| *f != fp).unwrap_or(true);
+        if stale {
+            let set = self.styles.referenced_attributes();
+            self.referenced_attrs = Some((fp, set));
+        }
+        self.referenced_attrs.as_ref().map(|(_, set)| set.contains(&name)).unwrap_or(true)
+    }
+
     pub fn note_mutation(&mut self, m: Mutation) {
         if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() {
             eprintln!(
@@ -599,7 +643,21 @@ impl DomState {
                 m.removed.len()
             );
         }
+        if !self.mutation_can_affect_rendering(&m) {
+            // Scripts set `title`, `aria-*` and `data-*` attributes on many
+            // elements while reading layout geometry; marking the page dirty
+            // for those forced a full relayout per geometry read (Wikipedia
+            // spent a minute in this loop). Observers still see the record.
+            self.garbage_hint = self.garbage_hint.saturating_add(1 + m.removed.len());
+            let old_value = self.next_old_value.take();
+            if !self.observers.is_empty() {
+                self.queue_mutation_record(m, old_value);
+            }
+            return;
+        }
         self.dirty = true;
+        // The style/layout generation: geometry reads re-run layout only
+        // when this moved, so inert mutations above leave it alone.
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
         // A change to a `<style>` element (or to a node that added/removed
         // one) alters the author cascade: every element may be affected. So

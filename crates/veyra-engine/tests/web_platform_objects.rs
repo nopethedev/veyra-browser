@@ -421,3 +421,24 @@ fn grid_row_span_from_the_start_line_is_honoured_by_auto_placement() {
         "0,0,44 77,0,20 227,0,20 77,24,20 227,24,20"
     );
 }
+
+#[test]
+fn attribute_changes_restyle_only_when_a_rule_can_see_them() {
+    let mut page = page_with(
+        "<!doctype html><style>a[title] { color: rgb(255, 0, 0) } [data-state=open] { width: 50px }\
+         [aria-expanded=true] { display: none } p::after { content: attr(data-label) }</style>\
+         <a id=a href=#>x</a><div id=d style='display:block'>d</div><button id=b>b</button><p id=p>p</p><span id=s>s</span>",
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            r#"var a = document.getElementById('a'), d = document.getElementById('d'), b = document.getElementById('b'), s = document.getElementById('s');
+            var before = getComputedStyle(a).color;
+            a.title = 'now red'; d.dataset.state = 'open'; b.setAttribute('aria-expanded', 'true');
+            s.setAttribute('aria-label', 'unobserved'); s.title = 'also unobserved';
+            [before, getComputedStyle(a).color, d.getBoundingClientRect().width, getComputedStyle(b).display,
+             s.getAttribute('aria-label'), s.title].join('|')"#
+        ),
+        "rgb(0, 0, 238)|rgb(255, 0, 0)|50|none|unobserved|also unobserved"
+    );
+}

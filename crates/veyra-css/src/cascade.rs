@@ -229,6 +229,34 @@ pub struct StyleEngine {
 }
 
 impl StyleEngine {
+    /// Lower-case names of the attributes any loaded rule can observe: tested
+    /// by a selector (`[aria-expanded="true"]`) or read by `attr()`. A change
+    /// to any other non-presentational attribute cannot alter a style.
+    pub fn referenced_attributes(&self) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        for sheet in std::iter::once(&self.ua).chain(self.author.iter()) {
+            for rule in &sheet.rules {
+                collect_selector_attrs(&rule.selector_text, &mut out);
+                for d in &rule.declarations {
+                    if d.value.contains("attr(") {
+                        collect_attr_functions(&d.value, &mut out);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Changes whenever the set of author sheets or their rules changes.
+    pub fn sheets_fingerprint(&self) -> u64 {
+        let mut h = self.author.len() as u64;
+        for sheet in &self.author {
+            h = h.wrapping_mul(1_000_003).wrapping_add(sheet.rules.len() as u64);
+            h = h.wrapping_mul(1_000_003).wrapping_add(sheet.bytes as u64);
+        }
+        h
+    }
+
     pub fn new() -> StyleEngine {
         let base = Url::parse("about:blank").unwrap();
         let ua = parse_stylesheet(UA_CSS, &base, Origin::UserAgent);
@@ -1656,5 +1684,50 @@ mod var_tests {
         let decls = crate::parser::parse_declarations("--on: ; color: ;");
         assert_eq!(decls.len(), 1);
         assert_eq!(decls[0].name, "--on");
+    }
+}
+
+/// Adds the attribute names tested by `[name…]` in a selector list.
+fn collect_selector_attrs(selector: &str, out: &mut std::collections::HashSet<String>) {
+    let bytes = selector.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let start = i;
+            while i < bytes.len() && !matches!(bytes[i], b'=' | b']' | b'~' | b'^' | b'$' | b'*' | b'!') && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            let mut name = selector[start..i].to_ascii_lowercase();
+            // `[ns|attr]` and `[*|attr]` test the local name.
+            if let Some((_, local)) = name.rsplit_once('|') {
+                name = local.to_string();
+            }
+            if !name.is_empty() {
+                out.insert(name);
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// Adds the attribute names read by `attr(name …)` in a declaration value.
+fn collect_attr_functions(value: &str, out: &mut std::collections::HashSet<String>) {
+    let lower = value.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(pos) = rest.find("attr(") {
+        rest = &rest[pos + 5..];
+        let name: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == ':')
+            .collect();
+        if !name.is_empty() {
+            out.insert(name);
+        }
     }
 }
