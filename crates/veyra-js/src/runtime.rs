@@ -2,7 +2,7 @@
 //! promises, timers and the microtask queue.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use veyra_common::json;
@@ -113,6 +113,9 @@ static LAST_SAMPLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 pub struct Interp {
     pub global: ObjRef,
     pub global_env: EnvRef,
+    /// Every object/environment this interpreter allocated, so shutdown can
+    /// detach cycles that are no longer reachable from any root.
+    pub registry: Rc<ObjectRegistry>,
     pub intrinsics: Intrinsics,
     pub host: Box<dyn Host>,
     pub microtasks: VecDeque<Job>,
@@ -198,6 +201,8 @@ pub struct Interp {
 
 impl Interp {
     pub fn new(host: Box<dyn Host>) -> Interp {
+        let registry = ObjectRegistry::new();
+        let _registry_guard = RegistryGuard::enter(registry.clone());
         let object_proto = new_object(None);
         let function_proto_value = make_native_value(
             "Function.prototype",
@@ -259,6 +264,7 @@ impl Interp {
         let mut interp = Interp {
             global,
             global_env,
+            registry,
             intrinsics,
             host,
             microtasks: VecDeque::new(),
@@ -348,6 +354,24 @@ impl Interp {
     /// layout tree, decoded images and font system with it. Clearing the roots
     /// while the pieces are still reachable breaks the cycles.
     pub fn shutdown(&mut self) {
+        self.shutdown_with_roots(&[]);
+    }
+
+    /// Points object/environment allocation at this interpreter's registry
+    /// while the guard lives. The embedder uses it around code that creates
+    /// bindings directly on the interpreter.
+    pub fn enter_registry(&self) -> RegistryGuard {
+        RegistryGuard::enter(self.registry.clone())
+    }
+
+    /// Like `shutdown`, but also treats `roots` as live graph entries. The
+    /// embedder passes its DOM wrappers and listener callbacks so the page's
+    /// object graph is walked before those maps are cleared.
+    pub fn shutdown_with_roots(&mut self, roots: &[Value]) {
+        let _registry_guard = self.enter_registry();
+        self.detach_graph(roots);
+        // Anything still alive now is an unreachable cycle; detach it too.
+        self.registry.sweep();
         self.microtasks.clear();
         self.timers.clear();
         self.pending_imports.clear();
@@ -381,6 +405,220 @@ impl Interp {
         }
     }
 
+    /// Detaches every object and environment reachable from this
+    /// interpreter's roots before they are dropped.
+    ///
+    /// The object graph is full of cycles that clearing `global` and the
+    /// built-in prototypes does not break: a user function points at its
+    /// `prototype` object, whose `constructor` points back at the function;
+    /// a class points at its base; a closure environment points at functions
+    /// that close over it. Those cycles kept each page's parsed scripts — the
+    /// whole prelude plus every page script — alive for the rest of the
+    /// process. Walking the graph while it is still reachable and clearing
+    /// every node releases the ASTs, environments and wrapper objects.
+    fn detach_graph(&self, extra_roots: &[Value]) {
+        let mut objects = Vec::new();
+        let mut envs = Vec::new();
+        let mut seen_objects = HashSet::new();
+        let mut seen_envs = HashSet::new();
+        let mut seen_promises = HashSet::new();
+        let mut seen_generators = HashSet::new();
+        for value in extra_roots {
+            graph_value(
+                value,
+                &mut objects,
+                &mut envs,
+                &mut seen_objects,
+                &mut seen_envs,
+                &mut seen_promises,
+                &mut seen_generators,
+            );
+        }
+        graph_object(
+            &self.global,
+            &mut objects,
+            &mut envs,
+            &mut seen_objects,
+            &mut seen_envs,
+            &mut seen_promises,
+            &mut seen_generators,
+        );
+        graph_env(
+            &self.global_env,
+            &mut objects,
+            &mut envs,
+            &mut seen_objects,
+            &mut seen_envs,
+            &mut seen_promises,
+            &mut seen_generators,
+        );
+        for proto in self.intrinsics.protos() {
+            graph_object(
+                proto,
+                &mut objects,
+                &mut envs,
+                &mut seen_objects,
+                &mut seen_envs,
+                &mut seen_promises,
+                &mut seen_generators,
+            );
+        }
+        if let Some(typed) = &self.typed {
+            for proto in typed.all() {
+                graph_object(
+                    &proto,
+                    &mut objects,
+                    &mut envs,
+                    &mut seen_objects,
+                    &mut seen_envs,
+                    &mut seen_promises,
+                    &mut seen_generators,
+                );
+            }
+        }
+        for timer in &self.timers {
+            graph_value(
+                &timer.callback,
+                &mut objects,
+                &mut envs,
+                &mut seen_objects,
+                &mut seen_envs,
+                &mut seen_promises,
+                &mut seen_generators,
+            );
+            for arg in &timer.args {
+                graph_value(
+                    arg,
+                    &mut objects,
+                    &mut envs,
+                    &mut seen_objects,
+                    &mut seen_envs,
+                    &mut seen_promises,
+                    &mut seen_generators,
+                );
+            }
+        }
+        if let Some(v) = &self.async_suspend {
+            graph_value(
+                v,
+                &mut objects,
+                &mut envs,
+                &mut seen_objects,
+                &mut seen_envs,
+                &mut seen_promises,
+                &mut seen_generators,
+            );
+        }
+        if let Some((env, _)) = &self.async_frame {
+            graph_env(
+                env,
+                &mut objects,
+                &mut envs,
+                &mut seen_objects,
+                &mut seen_envs,
+                &mut seen_promises,
+                &mut seen_generators,
+            );
+        }
+        if let Some(v) = &self.async_override {
+            let v = match v {
+                Ok(v) => v,
+                Err(v) => v,
+            };
+            graph_value(
+                v,
+                &mut objects,
+                &mut envs,
+                &mut seen_objects,
+                &mut seen_envs,
+                &mut seen_promises,
+                &mut seen_generators,
+            );
+        }
+        if let Some(gen) = &self.gen_current {
+            graph_generator(
+                gen,
+                &mut objects,
+                &mut envs,
+                &mut seen_objects,
+                &mut seen_envs,
+                &mut seen_promises,
+                &mut seen_generators,
+            );
+        }
+        for (_, _, resolve, reject) in &self.pending_imports {
+            for v in [resolve, reject] {
+                graph_value(
+                    v,
+                    &mut objects,
+                    &mut envs,
+                    &mut seen_objects,
+                    &mut seen_envs,
+                    &mut seen_promises,
+                    &mut seen_generators,
+                );
+            }
+        }
+        for frame in &self.new_targets {
+            if let Some(v) = frame {
+                graph_value(
+                    v,
+                    &mut objects,
+                    &mut envs,
+                    &mut seen_objects,
+                    &mut seen_envs,
+                    &mut seen_promises,
+                    &mut seen_generators,
+                );
+            }
+        }
+        for stack in &self.yield_stack {
+            for v in stack {
+                graph_value(
+                    v,
+                    &mut objects,
+                    &mut envs,
+                    &mut seen_objects,
+                    &mut seen_envs,
+                    &mut seen_promises,
+                    &mut seen_generators,
+                );
+            }
+        }
+        for f in &self.running_functions {
+            graph_function_rc(
+                f,
+                &mut objects,
+                &mut envs,
+                &mut seen_objects,
+                &mut seen_envs,
+                &mut seen_promises,
+                &mut seen_generators,
+            );
+        }
+        // Break every node: properties, prototype links, proxies, array and
+        // map contents, function ASTs/environments and generator state.
+        for obj in &objects {
+            if let Ok(mut o) = obj.try_borrow_mut() {
+                o.props.clear();
+                o.proto = None;
+                o.proxy = None;
+                o.array_holes = None;
+                o.kind = ObjKind::Ordinary;
+            }
+        }
+        for env in &envs {
+            if let Ok(mut e) = env.try_borrow_mut() {
+                e.vars.clear();
+                e.parent = None;
+                e.this = Value::Undefined;
+                e.global = None;
+                e.home = None;
+                e.with_object = None;
+            }
+        }
+    }
+
     fn check_turn(&self) -> Result<(), JsError> {
         if std::env::var_os("VEYRA_DEBUG_SAMPLE").is_some() {
             let ms = self.started.elapsed().as_millis() as u64;
@@ -407,6 +645,7 @@ impl Interp {
     }
 
     pub fn eval_script(&mut self, src: &str) -> Result<Value, JsError> {
+        let _registry_guard = self.enter_registry();
         // Every script is its own turn, so `begin_turn` hands it a fresh step
         // budget as well as a fresh wall-clock budget.
         self.begin_turn();
@@ -452,6 +691,7 @@ impl Interp {
     /// subsequent scripts, matching classic-script eval semantics closely
     /// enough for page loaders and instrumentation shims.
     pub fn eval_source(&mut self, src: &str) -> Result<Value, JsError> {
+        let _registry_guard = self.enter_registry();
         let stmts = crate::parser::parse_program(src).map_err(|e| {
             let mut err = JsError::syntax_error(e.message);
             err.stack.push(format!("at line {}", e.line));
@@ -487,6 +727,7 @@ impl Interp {
         imports: &HashMap<String, Value>,
         url: &str,
     ) -> Result<HashMap<String, Value>, JsError> {
+        let _registry_guard = self.enter_registry();
         self.eval_module_into(module, imports, url, None)
     }
 
@@ -502,6 +743,7 @@ impl Interp {
         url: &str,
         namespace: Option<&Value>,
     ) -> Result<HashMap<String, Value>, JsError> {
+        let _registry_guard = self.enter_registry();
         self.begin_turn();
         let env = Env::new(Some(self.global_env.clone()), Value::Object(self.global.clone()), true);
         env.borrow_mut().vars.insert(
@@ -570,6 +812,7 @@ impl Interp {
     }
 
     pub fn eval_expression(&mut self, src: &str) -> Result<Value, JsError> {
+        let _registry_guard = self.enter_registry();
         self.begin_turn();
         let expr = crate::parser::parse_expression(src)
             .map_err(|e| JsError::syntax_error(e.message))?;
@@ -659,6 +902,7 @@ impl Interp {
     }
 
     pub fn run_microtasks(&mut self) -> Result<(), JsError> {
+        let _registry_guard = self.enter_registry();
         self.begin_turn();
         let mut count = 0;
         loop {
@@ -818,6 +1062,7 @@ impl Interp {
     }
 
     pub fn run_timers_until_idle(&mut self, step_ms: f64, max_ms: f64) -> Result<(), JsError> {
+        let _registry_guard = self.enter_registry();
         let mut t = self.now;
         let end = t + max_ms;
         while !self.timers.is_empty() && t < end {
@@ -878,6 +1123,7 @@ impl Interp {
     }
 
     pub fn call_value(&mut self, f: &Value, this: Value, args: Vec<Value>) -> Result<Value, JsError> {
+        let _registry_guard = self.enter_registry();
         let func = match f.as_object() {
             Some(o) => match &o.borrow().kind {
                 ObjKind::Function(func) => func.clone(),
@@ -5777,4 +6023,217 @@ fn iterable_name(v: &Value) -> &'static str {
         Value::String(_) => "string",
         Value::Object(_) => "object",
     }
+}
+
+/// Walks the live object/environment graph so `shutdown` can detach every
+/// node, not just the roots.
+struct Walk<'a> {
+    objects: &'a mut Vec<ObjRef>,
+    envs: &'a mut Vec<EnvRef>,
+    seen_objects: &'a mut HashSet<usize>,
+    seen_envs: &'a mut HashSet<usize>,
+    seen_promises: &'a mut HashSet<usize>,
+    seen_generators: &'a mut HashSet<usize>,
+}
+
+impl<'a> Walk<'a> {
+    fn object(&mut self, obj: &ObjRef) {
+        let key = Rc::as_ptr(obj) as *const () as usize;
+        if !self.seen_objects.insert(key) {
+            return;
+        }
+        self.objects.push(obj.clone());
+        let o = obj.borrow();
+        if let Some(proto) = &o.proto {
+            self.object(proto);
+        }
+        if let Some((target, handler)) = &o.proxy {
+            self.object(target);
+            self.object(handler);
+        }
+        for prop in o.props.values() {
+            self.value(&prop.value);
+            if let Some(v) = &prop.get {
+                self.value(v);
+            }
+            if let Some(v) = &prop.set {
+                self.value(v);
+            }
+        }
+        match &o.kind {
+            ObjKind::Array(items) => {
+                for v in items {
+                    self.value(v);
+                }
+            }
+            ObjKind::Map(entries) => {
+                for (k, v) in entries {
+                    self.value(k);
+                    self.value(v);
+                }
+            }
+            ObjKind::Set(items) => {
+                for v in items {
+                    self.value(v);
+                }
+            }
+            ObjKind::Function(Func::User(f)) => self.function(f),
+            ObjKind::Promise(data) => self.promise(data),
+            ObjKind::Generator(gen) => self.generator(gen),
+            ObjKind::TypedArray(view) | ObjKind::DataView(view) => self.object(&view.buffer),
+            _ => {}
+        }
+    }
+
+    fn value(&mut self, v: &Value) {
+        if let Value::Object(o) = v {
+            self.object(o);
+        }
+    }
+
+    fn env(&mut self, env: &EnvRef) {
+        let key = Rc::as_ptr(env) as *const () as usize;
+        if !self.seen_envs.insert(key) {
+            return;
+        }
+        self.envs.push(env.clone());
+        let e = env.borrow();
+        for binding in e.vars.values() {
+            self.value(&binding.value);
+        }
+        self.value(&e.this);
+        if let Some(o) = &e.global {
+            self.object(o);
+        }
+        if let Some(o) = &e.home {
+            self.object(o);
+        }
+        if let Some(o) = &e.with_object {
+            self.object(o);
+        }
+        if let Some(parent) = &e.parent {
+            self.env(parent);
+        }
+    }
+
+    fn function(&mut self, f: &Rc<UserFunction>) {
+        self.env(&f.closure);
+        if let Some(home) = &f.home {
+            self.object(home);
+        }
+        if let Some(v) = &f.parent_ctor {
+            self.value(v);
+        }
+        if let Some(proto) = &f.super_proto {
+            self.object(proto);
+        }
+    }
+
+    fn promise(&mut self, data: &Rc<RefCell<PromiseData>>) {
+        let key = Rc::as_ptr(data) as *const () as usize;
+        if !self.seen_promises.insert(key) {
+            return;
+        }
+        let data = data.borrow();
+        self.value(&data.value);
+        for reaction in &data.reactions {
+            if let Some(v) = &reaction.on_fulfilled {
+                self.value(v);
+            }
+            if let Some(v) = &reaction.on_rejected {
+                self.value(v);
+            }
+            self.promise(&reaction.result);
+        }
+    }
+
+    fn generator(&mut self, gen: &Rc<RefCell<GenState>>) {
+        let key = Rc::as_ptr(gen) as *const () as usize;
+        if !self.seen_generators.insert(key) {
+            return;
+        }
+        let gen = gen.borrow();
+        self.function(&gen.func);
+        self.value(&gen.this);
+        self.value(&gen.self_value);
+        for v in &gen.args {
+            self.value(v);
+        }
+        if let Some(env) = &gen.env {
+            self.env(env);
+        }
+        for v in gen.sent.values() {
+            self.value(v);
+        }
+        for v in gen.loops.iter().flatten() {
+            self.value(v);
+        }
+        for env in gen.envs.iter().flatten() {
+            self.env(env);
+        }
+        self.value(&gen.result);
+        if let Some((_, v)) = &gen.delivery {
+            self.value(v);
+        }
+    }
+}
+
+fn graph_object(
+    obj: &ObjRef,
+    objects: &mut Vec<ObjRef>,
+    envs: &mut Vec<EnvRef>,
+    seen_objects: &mut HashSet<usize>,
+    seen_envs: &mut HashSet<usize>,
+    seen_promises: &mut HashSet<usize>,
+    seen_generators: &mut HashSet<usize>,
+) {
+    Walk { objects, envs, seen_objects, seen_envs, seen_promises, seen_generators }.object(obj);
+}
+
+fn graph_value(
+    value: &Value,
+    objects: &mut Vec<ObjRef>,
+    envs: &mut Vec<EnvRef>,
+    seen_objects: &mut HashSet<usize>,
+    seen_envs: &mut HashSet<usize>,
+    seen_promises: &mut HashSet<usize>,
+    seen_generators: &mut HashSet<usize>,
+) {
+    Walk { objects, envs, seen_objects, seen_envs, seen_promises, seen_generators }.value(value);
+}
+
+fn graph_env(
+    env: &EnvRef,
+    objects: &mut Vec<ObjRef>,
+    envs: &mut Vec<EnvRef>,
+    seen_objects: &mut HashSet<usize>,
+    seen_envs: &mut HashSet<usize>,
+    seen_promises: &mut HashSet<usize>,
+    seen_generators: &mut HashSet<usize>,
+) {
+    Walk { objects, envs, seen_objects, seen_envs, seen_promises, seen_generators }.env(env);
+}
+
+fn graph_function_rc(
+    f: &Rc<UserFunction>,
+    objects: &mut Vec<ObjRef>,
+    envs: &mut Vec<EnvRef>,
+    seen_objects: &mut HashSet<usize>,
+    seen_envs: &mut HashSet<usize>,
+    seen_promises: &mut HashSet<usize>,
+    seen_generators: &mut HashSet<usize>,
+) {
+    Walk { objects, envs, seen_objects, seen_envs, seen_promises, seen_generators }.function(f);
+}
+
+fn graph_generator(
+    gen: &Rc<RefCell<GenState>>,
+    objects: &mut Vec<ObjRef>,
+    envs: &mut Vec<EnvRef>,
+    seen_objects: &mut HashSet<usize>,
+    seen_envs: &mut HashSet<usize>,
+    seen_promises: &mut HashSet<usize>,
+    seen_generators: &mut HashSet<usize>,
+) {
+    Walk { objects, envs, seen_objects, seen_envs, seen_promises, seen_generators }.generator(gen);
 }

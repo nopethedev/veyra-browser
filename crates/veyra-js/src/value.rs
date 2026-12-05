@@ -16,6 +16,116 @@ pub type ObjRef = Rc<RefCell<Object>>;
 pub type EnvRef = Rc<RefCell<Env>>;
 pub type NativeImpl = dyn Fn(&mut Interp, Value, Vec<Value>) -> Result<Value, JsError>;
 
+/// Weak registry of the objects and environments one interpreter allocated.
+///
+/// `Rc` alone cannot free a cycle, and a page's heap is full of them: every
+/// function points at a prototype whose `constructor` points back, and a
+/// closure environment can point at functions that close over it. Objects
+/// still reachable at shutdown are detached by walking the roots; this
+/// registry also catches the cycles that became unreachable while the page
+/// ran (a temporary closure, a discarded object literal), which kept parsed
+/// scripts alive after their page was gone.
+pub struct ObjectRegistry {
+    objects: RefCell<Vec<std::rc::Weak<RefCell<Object>>>>,
+    envs: RefCell<Vec<std::rc::Weak<RefCell<Env>>>>,
+}
+
+impl ObjectRegistry {
+    pub fn new() -> Rc<ObjectRegistry> {
+        Rc::new(ObjectRegistry {
+            objects: RefCell::new(Vec::new()),
+            envs: RefCell::new(Vec::new()),
+        })
+    }
+
+    fn register_object(&self, object: &ObjRef) {
+        let mut objects = self.objects.borrow_mut();
+        // Periodically drop the entries whose object has already died, so a
+        // long-lived page pays for live objects, not every object it ever
+        // allocated.
+        if objects.len() >= 131_072 {
+            objects.retain(|w| w.strong_count() > 0);
+        }
+        objects.push(Rc::downgrade(object));
+    }
+
+    fn register_env(&self, env: &EnvRef) {
+        let mut envs = self.envs.borrow_mut();
+        if envs.len() >= 131_072 {
+            envs.retain(|w| w.strong_count() > 0);
+        }
+        envs.push(Rc::downgrade(env));
+    }
+
+    /// Detaches everything still alive in the registry. At shutdown that is
+    /// exactly the unreachable cyclic garbage: anything reachable has already
+    /// been detached by the graph walk.
+    pub fn sweep(&self) {
+        for weak in self.objects.borrow().iter() {
+            if let Some(object) = weak.upgrade() {
+                if let Ok(mut object) = object.try_borrow_mut() {
+                    object.props.clear();
+                    object.proto = None;
+                    object.proxy = None;
+                    object.array_holes = None;
+                    object.kind = ObjKind::Ordinary;
+                }
+            }
+        }
+        self.objects.borrow_mut().clear();
+        for weak in self.envs.borrow().iter() {
+            if let Some(env) = weak.upgrade() {
+                if let Ok(mut env) = env.try_borrow_mut() {
+                    env.vars.clear();
+                    env.parent = None;
+                    env.this = Value::Undefined;
+                    env.global = None;
+                    env.home = None;
+                    env.with_object = None;
+                }
+            }
+        }
+        self.envs.borrow_mut().clear();
+    }
+}
+
+thread_local! {
+    static CURRENT_REGISTRY: RefCell<Option<Rc<ObjectRegistry>>> = RefCell::new(None);
+}
+
+/// Points allocations at one interpreter's registry for its lifetime.
+pub struct RegistryGuard {
+    previous: Option<Rc<ObjectRegistry>>,
+}
+
+impl RegistryGuard {
+    pub fn enter(registry: Rc<ObjectRegistry>) -> RegistryGuard {
+        let previous = CURRENT_REGISTRY.with(|current| current.replace(Some(registry)));
+        RegistryGuard { previous }
+    }
+}
+
+impl Drop for RegistryGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        CURRENT_REGISTRY.with(|current| *current.borrow_mut() = previous);
+    }
+}
+
+fn register_object(object: &ObjRef) {
+    let registry = CURRENT_REGISTRY.with(|current| current.borrow().clone());
+    if let Some(registry) = registry {
+        registry.register_object(object);
+    }
+}
+
+fn register_env(env: &EnvRef) {
+    let registry = CURRENT_REGISTRY.with(|current| current.borrow().clone());
+    if let Some(registry) = registry {
+        registry.register_env(env);
+    }
+}
+
 #[derive(Clone)]
 pub enum Value {
     Undefined,
@@ -505,25 +615,29 @@ impl Prop {
 }
 
 pub fn new_object(proto: Option<ObjRef>) -> ObjRef {
-    Rc::new(RefCell::new(Object {
+    let object = Rc::new(RefCell::new(Object {
         proto,
         props: IndexMap::default(),
         kind: ObjKind::Ordinary,
         array_holes: None,
         extensible: true,
         proxy: None,
-    }))
+    }));
+    register_object(&object);
+    object
 }
 
 pub fn new_array(values: Vec<Value>, array_proto: ObjRef) -> ObjRef {
-    Rc::new(RefCell::new(Object {
+    let object = Rc::new(RefCell::new(Object {
         proto: Some(array_proto),
         props: IndexMap::default(),
         kind: ObjKind::Array(values),
         array_holes: None,
         extensible: true,
         proxy: None,
-    }))
+    }));
+    register_object(&object);
+    object
 }
 
 pub fn new_array_with_holes(values: Vec<Value>, holes: Vec<bool>, array_proto: ObjRef) -> ObjRef {
@@ -538,14 +652,16 @@ pub fn new_array_like(values: Vec<Value>, proto: ObjRef) -> ObjRef {
         props.insert(i.to_string(), Prop::data(v.clone(), true));
     }
     props.insert("length".into(), Prop::data(Value::Number(values.len() as f64), false));
-    Rc::new(RefCell::new(Object {
+    let object = Rc::new(RefCell::new(Object {
         proto: Some(proto),
         props,
         kind: ObjKind::Arguments,
         array_holes: None,
         extensible: true,
         proxy: None,
-    }))
+    }));
+    register_object(&object);
+    object
 }
 
 pub fn array_values(v: &Value) -> Option<Vec<Value>> {
@@ -817,7 +933,7 @@ pub struct Binding {
 impl Env {
     pub fn new(parent: Option<EnvRef>, this: Value, is_function: bool) -> EnvRef {
         let has_with = parent.as_ref().map(|p| p.borrow().has_with).unwrap_or(false);
-        Rc::new(RefCell::new(Env {
+        let env = Rc::new(RefCell::new(Env {
             vars: FastMap::default(),
             parent,
             this,
@@ -826,7 +942,9 @@ impl Env {
             home: None,
             with_object: None,
             has_with,
-        }))
+        }));
+        register_env(&env);
+        env
     }
 
     pub fn new_block(parent: EnvRef) -> EnvRef {
@@ -834,7 +952,7 @@ impl Env {
             let p = parent.borrow();
             (p.this.clone(), p.has_with)
         };
-        Rc::new(RefCell::new(Env {
+        let env = Rc::new(RefCell::new(Env {
             vars: FastMap::default(),
             parent: Some(parent),
             this,
@@ -843,13 +961,15 @@ impl Env {
             home: None,
             with_object: None,
             has_with,
-        }))
+        }));
+        register_env(&env);
+        env
     }
 
     /// The scope a `with (object)` body runs in.
     pub fn new_with(parent: EnvRef, object: ObjRef) -> EnvRef {
         let this = parent.borrow().this.clone();
-        Rc::new(RefCell::new(Env {
+        let env = Rc::new(RefCell::new(Env {
             vars: FastMap::default(),
             parent: Some(parent),
             this,
@@ -858,7 +978,9 @@ impl Env {
             home: None,
             with_object: Some(object),
             has_with: true,
-        }))
+        }));
+        register_env(&env);
+        env
     }
 }
 

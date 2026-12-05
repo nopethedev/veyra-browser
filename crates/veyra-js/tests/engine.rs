@@ -1,4 +1,6 @@
-use veyra_js::{Host, Interp, NullHost};
+use std::rc::Rc;
+
+use veyra_js::{Interp, NullHost, Value};
 
 fn eval(src: &str) -> String {
     let mut it = Interp::new(Box::new(NullHost::default()));
@@ -595,4 +597,38 @@ fn error_constructor_accepts_a_cause_option() {
                   inherited.cause, new Error('x', { cause: undefined }).cause === undefined].join('|');
     "#);
     assert_eq!(out, "true|7|false|-1|true|false|from proto|true");
+}
+
+#[test]
+fn shutdown_frees_unreachable_object_cycles() {
+    // A discarded object that points at itself is unreachable, but `Rc` cannot
+    // free it. Page teardown must sweep it so navigations do not keep growing.
+    let mut it = Interp::new(Box::new(NullHost::default()));
+    let value = it
+        .eval_script(
+            "(function () { function leaked() {}; const o = { self: null }; o.self = o; o.fn = leaked; return o; })()",
+        )
+        .unwrap();
+    let weak = match &value {
+        Value::Object(o) => Rc::downgrade(o),
+        _ => panic!("expected an object"),
+    };
+    drop(value);
+    it.shutdown();
+    drop(it);
+    assert!(weak.upgrade().is_none(), "self-referential object survived shutdown");
+}
+
+#[test]
+fn shutdown_frees_a_function_prototype_cycle() {
+    let mut it = Interp::new(Box::new(NullHost::default()));
+    let value = it.eval_script("(function () { return function temp() {}; })()").unwrap();
+    let weak = match &value {
+        Value::Object(o) => Rc::downgrade(o),
+        _ => panic!("expected a function object"),
+    };
+    drop(value);
+    it.shutdown();
+    drop(it);
+    assert!(weak.upgrade().is_none(), "function/prototype cycle survived shutdown");
 }

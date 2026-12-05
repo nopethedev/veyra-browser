@@ -509,6 +509,33 @@ impl Drop for Page {
     /// system) alive for the rest of the process. Nothing can observe the page
     /// after this point, so the roots are cleared explicitly.
     fn drop(&mut self) {
+        // Collect the JS values the engine holds outside the interpreter (DOM
+        // wrappers, listeners, observers, custom-element constructors) before
+        // clearing them, so the interpreter's graph walk can detach them too.
+        let js_roots: Vec<veyra_js::Value> = match self.state.try_borrow() {
+            Ok(s) => {
+                let mut roots: Vec<veyra_js::Value> = s
+                    .wrappers
+                    .values()
+                    .cloned()
+                    .chain(s.listeners.iter().map(|l| l.callback.clone()))
+                    .chain(s.custom_elements.values().cloned())
+                    .chain(s.interface_protos.values().cloned())
+                    .chain(s.element_protos.values().cloned())
+                    .chain(s.svg_element_protos.values().cloned())
+                    .chain(s.constructing_element.iter().cloned())
+                    .collect();
+                for observer in &s.observers {
+                    roots.push(observer.callback.clone());
+                    if let Some(owner) = &observer.owner {
+                        roots.push(owner.clone());
+                    }
+                }
+                roots
+            }
+            Err(_) => Vec::new(),
+        };
+        self.js.shutdown_with_roots(&js_roots);
         if let Ok(mut s) = self.state.try_borrow_mut() {
             s.wrappers.clear();
             s.listeners.clear();
@@ -550,7 +577,6 @@ impl Drop for Page {
         self.font_bytes.clear();
         self.pending_fonts.clear();
         self.script_texts.clear();
-        self.js.shutdown();
         self.paint_cache = None;
         self.layout = None;
         LIVE_PAGES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
@@ -642,7 +668,12 @@ impl Page {
         };
         let mut js = Interp::new(Box::new(host));
         js.set_now(0.0);
-        bindings::install(&mut js, state.clone());
+        {
+            // Engine bindings are created directly on the interpreter, outside
+            // any eval/call guard, so register them with this page too.
+            let _registry = js.enter_registry();
+            bindings::install(&mut js, state.clone());
+        }
         {
             let st = state.clone();
             js.checkpoint_hook = Some(Rc::new(move |it: &mut Interp| crate::event_api::deliver_mutation_records(it, &st)));
