@@ -7,7 +7,7 @@ anywhere in the dependency tree. Everything written from scratch.
 
 The whole engine is about 65,000 lines of Rust across ten crates plus a CLI/window shell.
 
-**Current version: `0.1.0-alpha.1`.** Download builds for Linux, Windows and macOS from
+**Current version: `0.1.0-alpha.2`.** Download builds for Linux, Windows and macOS from
 [Releases](https://github.com/nopethedev/veyra-browser/releases).
 
 ```
