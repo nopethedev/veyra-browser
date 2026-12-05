@@ -1778,11 +1778,52 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     });
     method(it, obj, "getElementsByClassName", 1, state, node, |it, st, n, args| {
         let class = it.to_string(&arg(&args, 0))?;
-        let nodes = match crate::bindings::class_selector(&class) {
-            Some(sel) => st.borrow().doc.query_selector_all(n, &sel),
-            None => Vec::new(),
+        let Some(selector) = crate::bindings::class_selector(&class) else {
+            return Ok(crate::bindings::collection(it, st, Vec::new(), "HTMLCollection"));
         };
-        Ok(crate::bindings::collection(it, st, nodes, "HTMLCollection"))
+        let list = it.object();
+        let Some(o) = list.as_object().cloned() else { return Ok(list) };
+        // A live collection queries on every access, so nodes appended after
+        // the call are visible (the testsite checks exactly that).
+        let st2 = st.clone();
+        let sel = selector.clone();
+        let len = it.native("length", 0, move |_, _, _| {
+            let count = st2.borrow().doc.query_selector_all(n, &sel).len();
+            Ok(Value::Number(count as f64))
+        });
+        define_accessor(&o, "length", Some(len), None, false);
+        let st2 = st.clone();
+        let sel = selector.clone();
+        define(&o, "item", it.native("item", 1, move |it, _, args| {
+            let i = arg(&args, 0).to_index();
+            let nodes = st2.borrow().doc.query_selector_all(n, &sel);
+            Ok(nodes
+                .get(i)
+                .map(|id| crate::bindings::wrap(it, &st2, *id))
+                .unwrap_or(Value::Null))
+        }));
+        let st2 = st.clone();
+        let sel = selector;
+        define(&o, "namedItem", it.native("namedItem", 1, move |it, _, args| {
+            let name = it.to_string(&arg(&args, 0))?;
+            let nodes = st2.borrow().doc.query_selector_all(n, &sel);
+            for id in nodes {
+                let s = st2.borrow();
+                if s.doc.attr(id, "id") == Some(name.as_str())
+                    || s.doc.attr(id, "name") == Some(name.as_str())
+                {
+                    drop(s);
+                    return Ok(crate::bindings::wrap(it, &st2, id));
+                }
+            }
+            Ok(Value::Null)
+        }));
+        if let Ok(ctor) = it.get_member(Value::Object(it.global.clone()), "HTMLCollection") {
+            if let Ok(Value::Object(proto)) = it.get_member(ctor, "prototype") {
+                o.borrow_mut().proto = Some(proto);
+            }
+        }
+        Ok(list)
     });
     method(it, obj, "focus", 0, state, node, |_, st, n, _| {
         st.borrow_mut().focused = Some(n);
@@ -2123,6 +2164,128 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         };
         Ok(wrap(it, st, copy))
     });
+    method(it, obj, "createRange", 0, state, root, |it, _, _, _| {
+        #[derive(Clone)]
+        struct RangeState {
+            node: Value,
+            start: usize,
+            end: usize,
+        }
+        let range = it.object();
+        let Some(o) = range.as_object().cloned() else { return Ok(range) };
+        let shared = Rc::new(RefCell::new(RangeState {
+            node: Value::Null,
+            start: 0,
+            end: 0,
+        }));
+        let text_of = |it: &mut Interp, node: &Value| -> String {
+            it.get_member(node.clone(), "textContent")
+                .ok()
+                .and_then(|v| it.to_string(&v).ok())
+                .unwrap_or_default()
+        };
+        for name in ["setStart", "setEnd"] {
+            let shared = shared.clone();
+            define(&o, name, it.native(name, 2, move |it, _, args| {
+                let node = args.first().cloned().unwrap_or(Value::Null);
+                let offset = args.get(1).map(|v| v.to_index()).unwrap_or(0);
+                let mut r = shared.borrow_mut();
+                r.node = node;
+                if name == "setStart" {
+                    r.start = offset;
+                    if r.end < r.start {
+                        r.end = r.start;
+                    }
+                } else {
+                    r.end = offset.max(r.start);
+                }
+                Ok(Value::Undefined)
+            }));
+        }
+        {
+            let shared = shared.clone();
+            define(&o, "selectNodeContents", it.native("selectNodeContents", 1, move |it, _, args| {
+                let node = args.first().cloned().unwrap_or(Value::Null);
+                let len = text_of(it, &node).chars().count();
+                *shared.borrow_mut() = RangeState { node, start: 0, end: len };
+                Ok(Value::Undefined)
+            }));
+        }
+        {
+            let r1 = shared.clone();
+            define(&o, "selectNode", it.native("selectNode", 1, move |it, _, args| {
+                let node = args.first().cloned().unwrap_or(Value::Null);
+                let len = text_of(it, &node).chars().count();
+                *r1.borrow_mut() = RangeState { node, start: 0, end: len };
+                Ok(Value::Undefined)
+            }));
+            let r2 = shared.clone();
+            define(&o, "collapse", it.native("collapse", 1, move |_, _, args| {
+                let to_start = arg(&args, 0).truthy();
+                let mut r = r2.borrow_mut();
+                if to_start {
+                    r.end = r.start;
+                } else {
+                    r.start = r.end;
+                }
+                Ok(Value::Undefined)
+            }));
+            let r3 = shared.clone();
+            define(&o, "toString", it.native("toString", 0, move |it, _, _| {
+                let r = r3.borrow();
+                let text = text_of(it, &r.node);
+                let out: String = text.chars().skip(r.start).take(r.end.saturating_sub(r.start)).collect();
+                Ok(Value::string(out))
+            }));
+            let r4 = shared.clone();
+            define(&o, "getBoundingClientRect", it.native("getBoundingClientRect", 0, move |it, _, _| {
+                let node = r4.borrow().node.clone();
+                if !node.is_null() {
+                    if let Ok(f) = it.get_member(node, "getBoundingClientRect") {
+                        if f.is_callable() {
+                            if let Ok(rect) = it.call_value(&f, Value::Undefined, vec![]) {
+                                return Ok(rect);
+                            }
+                        }
+                    }
+                }
+                Ok(it.object())
+            }));
+            let r5 = shared.clone();
+            define(&o, "getClientRects", it.native("getClientRects", 0, move |it, _, _| {
+                let node = r5.borrow().node.clone();
+                let mut rect = Value::Null;
+                if !node.is_null() {
+                    if let Ok(f) = it.get_member(node, "getBoundingClientRect") {
+                        if f.is_callable() {
+                            if let Ok(r) = it.call_value(&f, rect.clone(), vec![]) {
+                                rect = r;
+                            }
+                        }
+                    }
+                }
+                Ok(it.array_from(vec![rect]))
+            }));
+            let c1 = shared.clone();
+            let getter = it.native("node", 0, move |_, _, _| Ok(c1.borrow().node.clone()));
+            define_accessor(&o, "startContainer", Some(getter.clone()), None, false);
+            define_accessor(&o, "endContainer", Some(getter.clone()), None, false);
+            define_accessor(&o, "commonAncestorContainer", Some(getter), None, false);
+            let c2 = shared.clone();
+            let get = it.native("startOffset", 0, move |_, _, _| Ok(Value::Number(c2.borrow().start as f64)));
+            define_accessor(&o, "startOffset", Some(get), None, false);
+            let c3 = shared.clone();
+            let get = it.native("endOffset", 0, move |_, _, _| Ok(Value::Number(c3.borrow().end as f64)));
+            define_accessor(&o, "endOffset", Some(get), None, false);
+            let c4 = shared.clone();
+            let get = it.native("collapsed", 0, move |_, _, _| {
+                let r = c4.borrow();
+                Ok(Value::Bool(r.start == r.end))
+            });
+            define_accessor(&o, "collapsed", Some(get), None, false);
+        }
+        Ok(range)
+    });
     method(it, obj, "createTreeWalker", 4, state, root, |it, st, _, args| {
         let start = node_of(it, &arg(&args, 0))?;
         let what = args.get(1).map(|v| v.to_number() as u32).unwrap_or(0xFFFF_FFFF);
@@ -2266,6 +2429,21 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
                 .filter(|n| s.doc.tag_name(*n) == "style")
                 .collect()
         };
+        let links: Vec<NodeId> = {
+            let s = st.borrow();
+            s.doc
+                .elements_in_document_order()
+                .into_iter()
+                .filter(|n| {
+                    s.doc.tag_name(*n) == "link"
+                        && s.doc
+                            .attr(*n, "rel")
+                            .map(|r| r.to_ascii_lowercase().contains("stylesheet"))
+                            .unwrap_or(false)
+                        && s.doc.attr(*n, "href").is_some()
+                })
+                .collect()
+        };
         let mut sheets = Vec::new();
         for tag in tags {
             let sheet = it.object();
@@ -2282,6 +2460,26 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
                 }));
                 define(&sh, "deleteRule", it.native("deleteRule", 1, |_, _, _| Ok(Value::Undefined)));
                 define(&sh, "cssRules", it.array_from(vec![]));
+            }
+            sheets.push(sheet);
+        }
+        // External sheets are listed too, as browsers do. Their rules live in
+        // the fetched stylesheet, so this wrapper exposes the identity and an
+        // empty rule list rather than pretending `insertRule` can edit a file.
+        for link in links {
+            let sheet = it.object();
+            if let Some(sh) = sheet.as_object().cloned() {
+                let href = {
+                    let s = st.borrow();
+                    s.doc
+                        .attr(link, "href")
+                        .map(|h| h.to_string())
+                        .unwrap_or_default()
+                };
+                define(&sh, "href", Value::string(href));
+                define(&sh, "disabled", Value::Bool(false));
+                define(&sh, "cssRules", it.array_from(vec![]));
+                define(&sh, "ownerNode", crate::bindings::wrap(it, st, link));
             }
             sheets.push(sheet);
         }

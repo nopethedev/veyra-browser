@@ -3479,6 +3479,14 @@ impl Interp {
                 }
             }
             self.host.log("error", &format!("Uncaught (in promise) {text}"));
+            // The embedding installs this hook to dispatch `unhandledrejection`
+            // on the window. It runs synchronously, before the task ends, like
+            // the browser event does.
+            if let Some(hook) = self.get_global("__veyraUnhandledRejection") {
+                if hook.is_callable() {
+                    let _ = self.call_value(&hook, Value::Undefined, vec![value.clone()]);
+                }
+            }
         }
     }
 

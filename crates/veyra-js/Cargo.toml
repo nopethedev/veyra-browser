@@ -9,4 +9,5 @@ description = "Veyra's JavaScript engine"
 veyra-common.workspace = true
 regress = "0.12"
 unicode-ident = "1"
+unicode-normalization = "0.1"
 indexmap = "2"

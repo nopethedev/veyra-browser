@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use crate::runtime::Interp;
 use crate::value::*;
+use unicode_normalization::UnicodeNormalization;
 
 
 /// A protocol-level iterator: `next()` plus `Symbol.iterator` returning itself.
@@ -1343,7 +1344,36 @@ pub fn install(it: &mut Interp) {
         src.clear();
         Ok(it.array_from(out))
     });
-    method!(string_proto, "normalize", 0, |_, this, _| Ok(Value::string(require_string(&this)?)));
+    method!(string_proto, "normalize", 0, |it, this, args| {
+        let s = require_string(&this)?;
+        let form = match args.first() {
+            None => "NFC".to_string(),
+            Some(v) if v.is_undefined() => "NFC".to_string(),
+            Some(v) => it.to_string(v)?,
+        };
+        let out: String = match form.as_str() {
+            "NFC" => s.nfc().collect(),
+            "NFD" => s.nfd().collect(),
+            "NFKC" => s.nfkc().collect(),
+            "NFKD" => s.nfkd().collect(),
+            _ => {
+                return Err(JsError::range_error(
+                    "The normalization form should be one of NFC, NFD, NFKC, NFKD",
+                ))
+            }
+        };
+        Ok(Value::string(out))
+    });
+    // Veyra stores strings as UTF-8, so an unpaired surrogate cannot survive
+    // the lexer (it becomes U+FFFD there); every representable string is well
+    // formed and `toWellFormed` is the identity.
+    method!(string_proto, "isWellFormed", 0, |_, this, _| {
+        let _ = require_string(&this)?;
+        Ok(Value::Bool(true))
+    });
+    method!(string_proto, "toWellFormed", 0, |_, this, _| {
+        Ok(Value::string(require_string(&this)?))
+    });
 
 
     // Binary data: ArrayBuffer, the typed arrays, DataView and the text

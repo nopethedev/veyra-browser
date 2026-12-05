@@ -18,6 +18,29 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     let document = wrap(it, &state, root);
     it.set_global("document", document.clone());
 
+    let st = state.clone();
+    it.set_global(
+        "__veyraUnhandledRejection",
+        it.native("__veyraUnhandledRejection", 1, move |it, _, args| {
+            let event = it.object();
+            if let Some(e) = event.as_object() {
+                define(e, "type", Value::string("unhandledrejection"));
+                define(e, "reason", arg(&args, 0));
+                define(e, "promise", Value::Null);
+                define(e, "cancelable", Value::Bool(true));
+                define(e, "bubbles", Value::Bool(false));
+            }
+            let _ = event_api::dispatch_event_object(
+                it,
+                &st,
+                crate::state::WINDOW,
+                "unhandledrejection",
+                Some(event),
+            );
+            Ok(Value::Undefined)
+        }),
+    );
+
     // Constructable stylesheets: the text lives in a shared cell so repeated
     // `replace`/`replaceSync` calls overwrite the previous value in place.
     let st_sheet = state.clone();
@@ -1607,11 +1630,24 @@ fn make_storage(it: &mut Interp, state: &Rc<RefCell<DomState>>, session: bool) -
     let obj = it.object();
     let Some(o) = obj.as_object().cloned() else { return obj };
     let st = state.clone();
+    let self_obj = obj.clone();
     define(&o, "getItem", it.native("getItem", 1, move |it, _, args| {
         let key = it.to_string(&arg(&args, 0))?;
         let s = st.borrow();
         let map = if session { &s.session_storage } else { &s.storage };
-        Ok(map.get(&key).map(|v| Value::string(v.clone())).unwrap_or(Value::Null))
+        if let Some(v) = map.get(&key) {
+            return Ok(Value::string(v.clone()));
+        }
+        drop(s);
+        // `sessionStorage.k = 'v'` is a plain property write. Web Storage
+        // exposes entries as named properties, so a key set that way is still
+        // readable through getItem even though it is not in the map.
+        if let Ok(v) = it.get_member(self_obj.clone(), key.as_str()) {
+            if v.as_str().is_some() {
+                return Ok(v);
+            }
+        }
+        Ok(Value::Null)
     }));
     let st = state.clone();
     define(&o, "setItem", it.native("setItem", 2, move |it, _, args| {
