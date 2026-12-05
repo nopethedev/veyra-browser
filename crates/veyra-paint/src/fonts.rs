@@ -108,6 +108,12 @@ fn base_fonts() -> Vec<Arc<Font>> {
     })
 }
 
+/// Bounds the per-page caches. A feed that renders an hour of changing text
+/// would otherwise keep every rasterised glyph and every resolved family list
+/// alive for the lifetime of the tab.
+const GLYPH_CACHE_LIMIT: usize = 12_000;
+const RESOLVED_LIMIT: usize = 4_096;
+
 pub struct FontSystem {
     fonts: Vec<Arc<Font>>,
     /// Faces registered from `@font-face` rules, in load order.
@@ -272,7 +278,11 @@ impl FontSystem {
                 None => self.base_index(spec),
             }
         };
-        self.resolved.lock().unwrap().insert(key, idx);
+        let mut resolved = self.resolved.lock().unwrap();
+        if resolved.len() >= RESOLVED_LIMIT {
+            resolved.clear();
+        }
+        resolved.insert(key, idx);
         idx
     }
 
@@ -363,7 +373,16 @@ impl FontSystem {
             bitmap,
         });
         drop(web);
-        self.cache.lock().unwrap().insert(key, glyph.clone());
+        let mut cache = self.cache.lock().unwrap();
+        if cache.len() >= GLYPH_CACHE_LIMIT {
+            // Glyphs still held by a caller survive; only cache-only entries
+            // are dropped, so this never invalidates a glyph in use.
+            cache.retain(|_, g| Arc::strong_count(g) > 1);
+            if cache.len() >= GLYPH_CACHE_LIMIT {
+                cache.clear();
+            }
+        }
+        cache.insert(key, glyph.clone());
         glyph
     }
 
