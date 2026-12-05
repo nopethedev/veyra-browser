@@ -73,8 +73,8 @@
     },
     {
       "name": "Site compatibility",
-      "percent": 60,
-      "note": "content sites no longer freeze on load or lag while scrolling; testsite now passes 148/150 checks (fetch redirects/abort/multipart, shadow slot distribution and re-distribution, :host scoping and inheritance, event retargeting); indexedDB and Canvas 2D still fail"
+      "percent": 62,
+      "note": "content sites no longer freeze on load or lag while scrolling; testsite now passes 149/150 checks (fetch, shadow slot distribution and retargeting, IndexedDB upgrades/stores/key ranges/transactions); Canvas 2D is the only failing check"
     }
   ],
   "footnotes": [

@@ -2559,3 +2559,470 @@
   structuredClone = impl;
   Object.defineProperty(globalThis, 'structuredClone', { value: impl, writable: true, configurable: true, enumerable: true });
 })();
+
+// ---- IndexedDB (honest core) ---------------------------------------------
+// Databases live in this page's JS heap. The engine has no on-disk profile
+// storage for localStorage either, so both are per-document: reopening a
+// database in the same page works, a reload starts empty. Requests run from a
+// timer, never synchronously during the call that made them.
+(function () {
+  var G = globalThis;
+  var databases = Object.create(null);
+
+  function idbError(name, message) {
+    var e;
+    try { e = new DOMException(message, name); }
+    catch (_) { e = new Error(message); e.name = name; }
+    return e;
+  }
+  function idbFail(name, message) { throw idbError(name, message); }
+
+  function idbRequest() {
+    var r = { result: undefined, error: null, readyState: 'pending', source: null, transaction: null };
+    r._listeners = [];
+    r.addEventListener = function (type, fn) {
+      if (typeof fn === 'function' || (fn && typeof fn.handleEvent === 'function')) {
+        r._listeners.push({ type: String(type), fn: fn });
+      }
+    };
+    r.removeEventListener = function (type, fn) {
+      r._listeners = r._listeners.filter(function (l) { return !(l.type === type && l.fn === fn); });
+    };
+    return r;
+  }
+  function idbEmit(target, type, extra) {
+    var event = extra || {};
+    event.type = type;
+    event.target = target;
+    event.currentTarget = target;
+    var handler = target['on' + type];
+    if (typeof handler === 'function') {
+      try { handler.call(target, event); }
+      catch (e) { setTimeout(function () { throw e; }); }
+    }
+    (target._listeners || []).slice().forEach(function (l) {
+      if (l.type !== type) return;
+      try {
+        if (typeof l.fn === 'function') l.fn.call(target, event);
+        else l.fn.handleEvent(event);
+      } catch (e) { setTimeout(function () { throw e; }); }
+    });
+  }
+
+  function idbType(key) {
+    if (typeof key === 'number') return 1;
+    if (key instanceof Date) return 2;
+    if (typeof key === 'string') return 3;
+    if (Array.isArray(key)) return 4;
+    return 0;
+  }
+  function idbCloneKey(key) {
+    var t = idbType(key);
+    if (t === 1 && isFinite(key)) return key;
+    if (t === 2 && !isNaN(key.getTime())) return new Date(key.getTime());
+    if (t === 3) return String(key);
+    if (t === 4) return key.map(idbCloneKey);
+    idbFail('DataError', 'The key is not a valid IndexedDB key.');
+  }
+  function idbCmpKeys(a, b) {
+    var ta = idbType(a), tb = idbType(b);
+    if (ta !== tb) return ta < tb ? -1 : 1;
+    if (ta === 1) return a < b ? -1 : a > b ? 1 : 0;
+    if (ta === 2) return idbCmpKeys(a.getTime(), b.getTime());
+    if (ta === 3) return a < b ? -1 : a > b ? 1 : 0;
+    var n = Math.min(a.length, b.length);
+    for (var i = 0; i < n; i++) {
+      var c = idbCmpKeys(a[i], b[i]);
+      if (c) return c;
+    }
+    return a.length < b.length ? -1 : a.length > b.length ? 1 : 0;
+  }
+  function idbKeyAt(value, path) {
+    if (!path) return value;
+    var parts = String(path).split('.'), cur = value;
+    for (var i = 0; i < parts.length; i++) {
+      if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
+      cur = cur[parts[i]];
+    }
+    return cur;
+  }
+  function idbSetKeyAt(value, path, key) {
+    var parts = String(path).split('.'), cur = value;
+    for (var i = 0; i < parts.length - 1; i++) {
+      if (!cur[parts[i]] || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {};
+      cur = cur[parts[i]];
+    }
+    cur[parts[parts.length - 1]] = key;
+  }
+
+  function IDBKeyRange(lower, upper, lowerOpen, upperOpen) {
+    this.lower = lower;
+    this.upper = upper;
+    this.lowerOpen = !!lowerOpen;
+    this.upperOpen = !!upperOpen;
+  }
+  IDBKeyRange.prototype.includes = function (key) {
+    key = idbCloneKey(key);
+    if (this.lower !== undefined) {
+      var lo = idbCmpKeys(key, this.lower);
+      if (lo < 0 || (lo === 0 && this.lowerOpen)) return false;
+    }
+    if (this.upper !== undefined) {
+      var hi = idbCmpKeys(key, this.upper);
+      if (hi > 0 || (hi === 0 && this.upperOpen)) return false;
+    }
+    return true;
+  };
+  IDBKeyRange.only = function (value) {
+    var key = idbCloneKey(value);
+    var r = new IDBKeyRange(key, key, false, false);
+    r._only = key;
+    return r;
+  };
+  IDBKeyRange.lowerBound = function (lower, open) {
+    return new IDBKeyRange(idbCloneKey(lower), undefined, !!open, true);
+  };
+  IDBKeyRange.upperBound = function (upper, open) {
+    return new IDBKeyRange(undefined, idbCloneKey(upper), true, !!open);
+  };
+  IDBKeyRange.bound = function (lower, upper, lowerOpen, upperOpen) {
+    lower = idbCloneKey(lower);
+    upper = idbCloneKey(upper);
+    var c = idbCmpKeys(lower, upper);
+    if (c > 0 || (c === 0 && (lowerOpen || upperOpen))) {
+      idbFail('DataError', 'The lower key is greater than the upper key.');
+    }
+    return new IDBKeyRange(lower, upper, lowerOpen, upperOpen);
+  };
+  function idbInRange(key, query) {
+    if (query === undefined || query === null) return true;
+    if (query instanceof IDBKeyRange) return query.includes(key);
+    return idbCmpKeys(idbCloneKey(key), idbCloneKey(query)) === 0;
+  }
+
+  function idbNames(list) {
+    var names = list.slice();
+    return {
+      length: names.length,
+      contains: function (n) { return names.indexOf(String(n)) >= 0; },
+      item: function (i) { return names[i] === undefined ? null : names[i]; },
+    };
+  }
+
+  function idbMakeStore(tx, db, name) {
+    var rec = db._rec.stores[name];
+    if (!rec) idbFail('NotFoundError', 'No object store named ' + name + '.');
+    var store = {
+      name: name,
+      keyPath: rec.keyPath,
+      autoIncrement: rec.autoIncrement,
+      transaction: tx,
+      indexNames: idbNames(Object.keys(rec.indexes)),
+    };
+    function mutate(method, args) {
+      if (tx.mode === 'readonly') idbFail('ReadOnlyError', 'The transaction is readonly.');
+      return idbQueue(tx, store, function () {
+        return idbStoreWrite(rec, method, args);
+      });
+    }
+    store.add = function (value, key) { return mutate('add', [value, key]); };
+    store.put = function (value, key) { return mutate('put', [value, key]); };
+    store.get = function (key) {
+      return idbQueue(tx, store, function () {
+        if (!idbInRange(idbCloneKey(key), key)) return undefined;
+        for (var i = 0; i < rec.records.length; i++) {
+          if (idbCmpKeys(rec.records[i].key, idbCloneKey(key)) === 0) {
+            return structuredClone(rec.records[i].value);
+          }
+        }
+        return undefined;
+      });
+    };
+    store.getAll = function (query, count) {
+      return idbQueue(tx, store, function () {
+        var rows = rec.records.filter(function (r) { return idbInRange(r.key, query); }).slice();
+        rows.sort(function (a, b) { return idbCmpKeys(a.key, b.key); });
+        if (count !== undefined) rows = rows.slice(0, Math.max(0, Number(count) || 0));
+        return rows.map(function (r) { return structuredClone(r.value); });
+      });
+    };
+    store.delete = function (key) {
+      return mutate('delete', [key]);
+    };
+    store.clear = function () { return mutate('clear', []); };
+    store.count = function (query) {
+      return idbQueue(tx, store, function () {
+        return rec.records.filter(function (r) { return idbInRange(r.key, query); }).length;
+      });
+    };
+    store.createIndex = function (name, keyPath, options) {
+      if (rec.indexes[name]) idbFail('ConstraintError', 'An index named ' + name + ' already exists.');
+      rec.indexes[name] = {
+        name: name,
+        keyPath: keyPath,
+        unique: !!(options && options.unique),
+        multiEntry: !!(options && options.multiEntry),
+      };
+      store.indexNames = idbNames(Object.keys(rec.indexes));
+      return idbMakeIndex(tx, rec, name);
+    };
+    store.index = function (name) {
+      if (!rec.indexes[name]) idbFail('NotFoundError', 'No index named ' + name + '.');
+      return idbMakeIndex(tx, rec, name);
+    };
+    store.deleteIndex = function (name) { delete rec.indexes[name]; store.indexNames = idbNames(Object.keys(rec.indexes)); };
+    return store;
+  }
+
+  function idbMakeIndex(tx, storeRec, name) {
+    var rec = storeRec.indexes[name];
+    function matching(query) {
+      return storeRec.records.filter(function (row) {
+        var key = idbKeyAt(row.value, rec.keyPath);
+        return key !== undefined && idbInRange(key, query);
+      }).sort(function (a, b) {
+        return idbCmpKeys(idbKeyAt(a.value, rec.keyPath), idbKeyAt(b.value, rec.keyPath));
+      });
+    }
+    var index = { name: name, keyPath: rec.keyPath, unique: rec.unique, multiEntry: rec.multiEntry, objectStore: null };
+    index.get = function (query) {
+      return idbQueue(tx, index, function () {
+        var rows = matching(query);
+        return rows.length ? structuredClone(rows[0].value) : undefined;
+      });
+    };
+    index.getAll = function (query, count) {
+      return idbQueue(tx, index, function () {
+        var rows = matching(query);
+        if (count !== undefined) rows = rows.slice(0, Math.max(0, Number(count) || 0));
+        return rows.map(function (r) { return structuredClone(r.value); });
+      });
+    };
+    index.count = function (query) {
+      return idbQueue(tx, index, function () { return matching(query).length; });
+    };
+    return index;
+  }
+
+  function idbStoreWrite(rec, method, args) {
+    if (method === 'clear') { rec.records.length = 0; return undefined; }
+    var key;
+    if (method === 'delete') {
+      key = idbCloneKey(args[0]);
+      rec.records = rec.records.filter(function (r) { return idbCmpKeys(r.key, key) !== 0; });
+      return undefined;
+    }
+    var value = args[0];
+    if (rec.keyPath) {
+      key = idbKeyAt(value, rec.keyPath);
+      if (key === undefined && rec.autoIncrement) {
+        key = rec.nextKey++;
+        idbSetKeyAt(value, rec.keyPath, key);
+      }
+    } else {
+      key = args[1];
+      if (key === undefined && rec.autoIncrement) key = rec.nextKey++;
+    }
+    if (key === undefined) idbFail('DataError', 'A key is required for this object store.');
+    key = idbCloneKey(key);
+    if (rec.autoIncrement && typeof key === 'number' && key >= rec.nextKey) rec.nextKey = Math.floor(key) + 1;
+    var at = -1;
+    for (var i = 0; i < rec.records.length; i++) {
+      if (idbCmpKeys(rec.records[i].key, key) === 0) { at = i; break; }
+    }
+    if (method === 'add' && at >= 0) {
+      idbFail('AbortError', 'A record with this key already exists.');
+    }
+    var copy = structuredClone(value);
+    if (at >= 0) rec.records[at].value = copy;
+    else rec.records.push({ key: key, value: copy });
+    return structuredClone(key);
+  }
+
+  function idbQueue(tx, source, run) {
+    if (tx._done) idbFail('TransactionInactiveError', 'The transaction has finished.');
+    var req = idbRequest();
+    req.source = source;
+    req.transaction = tx;
+    tx._ops.push({ req: req, run: run });
+    if (!tx._scheduled) {
+      tx._scheduled = true;
+      setTimeout(function () { idbRun(tx); }, 0);
+    }
+    return req;
+  }
+
+  function idbRun(tx) {
+    if (tx._done) return;
+    while (tx._index < tx._ops.length) {
+      var op = tx._ops[tx._index++];
+      try {
+        op.req.result = op.run();
+        op.req.readyState = 'done';
+        idbEmit(op.req, 'success', { result: op.req.result });
+      } catch (e) {
+        op.req.error = e;
+        op.req.readyState = 'done';
+        idbEmit(op.req, 'error', { error: e });
+        if (!tx._done) {
+          tx._done = true;
+          tx.error = idbError('AbortError', 'The transaction was aborted.');
+          idbEmit(tx, 'error', { error: tx.error });
+          idbEmit(tx, 'abort');
+        }
+        return;
+      }
+      if (tx._done) return;
+    }
+    tx._done = true;
+    idbEmit(tx, 'complete');
+  }
+
+  function idbMakeTx(db, names, mode, upgrade) {
+    var tx = {
+      db: db,
+      mode: mode,
+      error: null,
+      _ops: [],
+      _index: 0,
+      _scheduled: false,
+      _done: false,
+    };
+    tx._listeners = [];
+    tx.addEventListener = function (type, fn) { tx._listeners.push({ type: String(type), fn: fn }); };
+    tx.removeEventListener = function (type, fn) {
+      tx._listeners = tx._listeners.filter(function (l) { return !(l.type === type && l.fn === fn); });
+    };
+    tx.objectStore = function (name) { return idbMakeStore(tx, db, String(name)); };
+    tx.abort = function () {
+      if (tx._done) return;
+      tx._done = true;
+      tx.error = idbError('AbortError', 'The transaction was aborted.');
+      idbEmit(tx, 'abort');
+    };
+    return tx;
+  }
+
+  function idbMakeDb(rec) {
+    var db = {
+      name: rec.name,
+      version: rec.version,
+      _rec: rec,
+      _closed: false,
+      _upgrading: false,
+      _upgradeTx: null,
+    };
+    db._listeners = [];
+    db.addEventListener = function (type, fn) { db._listeners.push({ type: String(type), fn: fn }); };
+    db.removeEventListener = function (type, fn) {
+      db._listeners = db._listeners.filter(function (l) { return !(l.type === type && l.fn === fn); });
+    };
+    db.objectStoreNames = idbNames(Object.keys(rec.stores));
+    db.createObjectStore = function (name, options) {
+      if (!db._upgrading) idbFail('InvalidStateError', 'A version change transaction is required.');
+      if (rec.stores[name]) idbFail('ConstraintError', 'An object store named ' + name + ' already exists.');
+      rec.stores[name] = {
+        name: String(name),
+        keyPath: options && options.keyPath !== undefined ? options.keyPath : null,
+        autoIncrement: !!(options && options.autoIncrement),
+        nextKey: 1,
+        records: [],
+        indexes: {},
+      };
+      db.objectStoreNames = idbNames(Object.keys(rec.stores));
+      return idbMakeStore(db._upgradeTx, db, name);
+    };
+    db.deleteObjectStore = function (name) {
+      if (!db._upgrading) idbFail('InvalidStateError', 'A version change transaction is required.');
+      delete rec.stores[name];
+      db.objectStoreNames = idbNames(Object.keys(rec.stores));
+    };
+    db.transaction = function (names, mode) {
+      if (db._closed) idbFail('InvalidStateError', 'The database connection is closed.');
+      names = typeof names === 'string' ? [names] : (names || []);
+      if (!names.length) idbFail('InvalidAccessError', 'A transaction needs at least one object store.');
+      for (var i = 0; i < names.length; i++) {
+        if (!rec.stores[names[i]]) idbFail('NotFoundError', 'No object store named ' + names[i] + '.');
+      }
+      mode = mode || 'readonly';
+      if (mode !== 'readonly' && mode !== 'readwrite' && mode !== 'versionchange') {
+        idbFail('TypeError', 'Invalid transaction mode.');
+      }
+      return idbMakeTx(db, names, mode, false);
+    };
+    db.close = function () { db._closed = true; };
+    return db;
+  }
+
+  var factory = {
+    open: function (name, version) {
+      name = String(name);
+      var req = idbRequest();
+      var key = (typeof location !== 'undefined' && location.origin ? location.origin : 'null') + '|' + name;
+      setTimeout(function () {
+        var rec = databases[key];
+        if (version !== undefined && (typeof version !== 'number' || version < 1)) {
+          req.error = idbError('TypeError', 'The version must be a positive integer.');
+          req.readyState = 'done';
+          idbEmit(req, 'error', { error: req.error });
+          return;
+        }
+        if (rec && version !== undefined && version < rec.version) {
+          req.error = idbError('VersionError', 'The requested version is lower than the existing version.');
+          req.readyState = 'done';
+          idbEmit(req, 'error', { error: req.error });
+          return;
+        }
+        if (rec && (version === undefined || version === rec.version)) {
+          req.result = idbMakeDb(rec);
+          req.readyState = 'done';
+          idbEmit(req, 'success', { result: req.result });
+          return;
+        }
+        var old = rec ? rec.version : 0;
+        var target = version === undefined ? 1 : Math.floor(version);
+        if (!rec) {
+          rec = { name: name, version: target, stores: {} };
+          databases[key] = rec;
+        } else {
+          rec.version = target;
+        }
+        var db = idbMakeDb(rec);
+        var tx = idbMakeTx(db, Object.keys(rec.stores), 'versionchange', true);
+        db._upgrading = true;
+        db._upgradeTx = tx;
+        req.result = db;
+        req.transaction = tx;
+        idbEmit(req, 'upgradeneeded', { oldVersion: old, newVersion: target });
+        db._upgrading = false;
+        setTimeout(function () {
+          // Writes queued by the upgradeneeded handler run before completion.
+          if (!tx._done) idbRun(tx);
+          req.readyState = 'done';
+          idbEmit(req, 'success', { result: db });
+        }, 0);
+      }, 0);
+      return req;
+    },
+    deleteDatabase: function (name) {
+      name = String(name);
+      var req = idbRequest();
+      setTimeout(function () {
+        var origin = typeof location !== 'undefined' && location.origin ? location.origin : 'null';
+        delete databases[origin + '|' + name];
+        req.result = undefined;
+        req.readyState = 'done';
+        idbEmit(req, 'success');
+      }, 0);
+      return req;
+    },
+    databases: function () {
+      return Promise.resolve(Object.keys(databases).map(function (k) {
+        return { name: databases[k].name, version: databases[k].version };
+      }));
+    },
+    cmp: function (a, b) { return idbCmpKeys(idbCloneKey(a), idbCloneKey(b)); },
+  };
+  Object.defineProperty(G, 'IDBKeyRange', { value: IDBKeyRange, writable: true, configurable: true, enumerable: false });
+  Object.defineProperty(G, 'indexedDB', { value: factory, writable: true, configurable: true, enumerable: true });
+})();
