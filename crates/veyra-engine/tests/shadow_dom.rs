@@ -59,19 +59,21 @@ fn closed_roots_and_disallowed_hosts() {
             var h = document.createElement('div');
             var r = h.attachShadow({ mode: 'closed' });
             var closed = h.shadowRoot === null && r.mode === 'closed';
-            var badHost = null, badMode = null;
+            var badHost = null, badMode = null, noMode = null;
             try { document.createElement('img').attachShadow({ mode: 'open' }); }
             catch (e) { badHost = e.name; }
             try { document.createElement('div').attachShadow({ mode: 'weird' }); }
             catch (e) { badMode = e.name; }
+            try { document.createElement('div').attachShadow({}); }
+            catch (e) { noMode = e.name; }
             var custom = document.createElement('x-card');
             var ok = !!custom.attachShadow({ mode: 'open' });
-            return JSON.stringify([closed, badHost, badMode, ok]);
+            return JSON.stringify([closed, badHost, badMode, noMode, ok]);
         })();
         "#,
     );
     assert_eq!(
-        out, r#"[true,"NotSupportedError","TypeError",true]"#,
+        out, r#"[true,"NotSupportedError","TypeError","TypeError",true]"#,
         "closed roots and host eligibility"
     );
 }

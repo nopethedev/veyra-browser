@@ -935,11 +935,15 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     });
     method(it, obj, "attachShadow", 1, state, node, |it, st, n, args| {
         let init = arg(&args, 0);
-        let mode = it
+        let Some(mode) = it
             .get_member(init, "mode")
             .ok()
             .and_then(|v| v.as_str().map(|s| s.to_string()))
-            .unwrap_or_else(|| "open".into());
+        else {
+            return Err(JsError::type_error(
+                "Failed to execute 'attachShadow': mode must be 'open' or 'closed'.",
+            ));
+        };
         if mode != "open" && mode != "closed" {
             return Err(JsError::type_error(
                 "Failed to execute 'attachShadow': mode must be 'open' or 'closed'.",
