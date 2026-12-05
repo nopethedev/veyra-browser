@@ -1,23 +1,84 @@
 {
   "title": "Veyra vs. a full browser engine (rough estimates)",
   "areas": [
-    { "name": "HTML parser", "percent": 85, "note": "spec tokenizer, tree builder, all 2,231 entities, templates, declarative shadow DOM" },
-    { "name": "CSS parser", "percent": 80, "note": "syntax, at-rules, custom properties, calc(), media/container queries" },
-    { "name": "Selectors & cascade", "percent": 80, "note": ":is/:where/:has, :host, layers, specificity, inheritance" },
-    { "name": "Layout", "percent": 65, "note": "block, inline, floats, flex, grid, tables, positioning; 104/110 conformance cases" },
-    { "name": "Painting", "percent": 55, "note": "stacking contexts, gradients, shadows, images; no mask-image, no SVG text" },
-    { "name": "Text & fonts", "percent": 55, "note": "web fonts, shaping basics, RTL; gaps in metrics and kerning" },
-    { "name": "SVG", "percent": 30, "note": "shapes, paths, sizing; text and filters missing" },
-    { "name": "JS parser", "percent": 85, "note": "ES2022 syntax, modules, classes, generators, async, Unicode identifiers" },
-    { "name": "JS runtime", "percent": 70, "note": "Proxy, iterators, RegExp, typed arrays; BigInt and Intl are partial" },
-    { "name": "DOM APIs", "percent": 65, "note": "nodes, events, observers, forms, selection, shadow DOM" },
-    { "name": "Web APIs", "percent": 50, "note": "fetch, XHR, Blob, storage, timers; no ReadableStream or workers" },
-    { "name": "Networking", "percent": 60, "note": "HTTP/1.1 over TLS, cookies, cache, gzip; no HTTP/2 or WebSocket" },
-    { "name": "Canvas / WebGL / media", "percent": 5, "note": "raster-only Canvas2D stub: methods exist but nothing paints; no WebGL/WebGPU content API; page compositing runs on wgpu" },
-    { "name": "Performance", "percent": 30, "note": "per-load leak fixed (111 MB → 110 KB), scroll 14.5 → 2.9 ms median, first load 18.6 → 2.9 s; the interpreter still tree-walks, so CPU cost on heavy sites is the bottleneck" },
-    { "name": "Site compatibility", "percent": 45, "note": "content sites no longer freeze on load or lag while scrolling; big app-style sites still often fail" }
+    {
+      "name": "HTML parser",
+      "percent": 85,
+      "note": "spec tokenizer, tree builder, all 2,231 entities, templates, declarative shadow DOM"
+    },
+    {
+      "name": "CSS parser",
+      "percent": 80,
+      "note": "syntax, at-rules, custom properties, calc(), media/container queries"
+    },
+    {
+      "name": "Selectors & cascade",
+      "percent": 80,
+      "note": ":is/:where/:has, :host, layers, specificity, inheritance"
+    },
+    {
+      "name": "Layout",
+      "percent": 65,
+      "note": "block, inline, floats, flex, grid, tables, positioning; 104/110 conformance cases"
+    },
+    {
+      "name": "Painting",
+      "percent": 55,
+      "note": "stacking contexts, gradients, shadows, images; no mask-image, no SVG text"
+    },
+    {
+      "name": "Text & fonts",
+      "percent": 55,
+      "note": "web fonts, shaping basics, RTL; gaps in metrics and kerning"
+    },
+    {
+      "name": "SVG",
+      "percent": 30,
+      "note": "shapes, paths, sizing; text and filters missing"
+    },
+    {
+      "name": "JS parser",
+      "percent": 85,
+      "note": "ES2022 syntax, modules, classes, generators, async, Unicode identifiers"
+    },
+    {
+      "name": "JS runtime",
+      "percent": 70,
+      "note": "Proxy, iterators, RegExp, typed arrays; BigInt and Intl are partial"
+    },
+    {
+      "name": "DOM APIs",
+      "percent": 65,
+      "note": "nodes, events, observers, forms, selection, shadow DOM"
+    },
+    {
+      "name": "Web APIs",
+      "percent": 50,
+      "note": "fetch, XHR, Blob, storage, timers; no ReadableStream or workers"
+    },
+    {
+      "name": "Networking",
+      "percent": 60,
+      "note": "HTTP/1.1 over TLS, cookies, cache, gzip; no HTTP/2 or WebSocket"
+    },
+    {
+      "name": "Canvas / WebGL / media",
+      "percent": 5,
+      "note": "raster-only Canvas2D stub: methods exist but nothing paints, and the testsite Canvas 2D check fails; no WebGL/WebGPU content API; page compositing runs on wgpu"
+    },
+    {
+      "name": "Performance",
+      "percent": 32,
+      "note": "per-load leak fixed (111 MB → 110 KB), scroll 14.5 → 2.9 ms median, first load 18.6 → 2.9 s (headless software path); opt-in bytecode VM with slot locals is 16.4% faster on arith and 12.5% on property reads, but method/call stay inside noise so it is not the default and browser load time is unchanged"
+    },
+    {
+      "name": "Site compatibility",
+      "percent": 55,
+      "note": "content sites no longer freeze on load or lag while scrolling; testsite now passes 144/150 checks (storage, CSSOM insertRule, Range/Selection, live class collections, unhandledrejection, string normalization and surrogate handling); Shadow DOM, indexedDB, fetch multipart/abort/redirects and Canvas 2D still fail"
+    }
   ],
   "footnotes": [
-    "Leak and scroll figures were measured headless on the software raster path; the GPU path and on-screen behaviour are not verified here."
+    "Leak, scroll and first-load figures were measured headless on the software raster path; the GPU path and on-screen behaviour are not verified here.",
+    "Site compatibility is the testsite count, not a survey of real sites. Strings keep lone surrogate escapes as sentinel scalars so isWellFormed/toWellFormed/charCodeAt work; supplementary characters still count as one char rather than two UTF-16 code units."
   ]
 }
