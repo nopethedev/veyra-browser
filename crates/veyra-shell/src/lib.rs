@@ -7,6 +7,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+
+mod gpu;
 use veyra_common::{Color, EditCommand, Rect, Size, TextEdit};
 use veyra_engine::{Browser, KeyInput, Page};
 use veyra_paint::{Canvas, FontSystem};
@@ -93,6 +95,15 @@ pub fn run(home: Option<String>) -> Result<(), String> {
     )
     .map_err(|e| format!("cannot open a window: {e}"))?;
     window.set_target_fps(60);
+    // Frames go to the screen through the GPU unless that is unavailable or
+    // `VEYRA_RENDERER=cpu` asks for the window system's CPU copy. Declared
+    // after `window` so it is dropped first: its surface uses the window.
+    let mut presenter = gpu_presenter(&window);
+    if presenter.is_some() {
+        // The swap chain presents in step with the display; minifb's own
+        // frame limiter would only add a second wait.
+        window.set_target_fps(0);
+    }
     // Holding a key repeats it after the usual half-second delay.
     window.set_key_repeat_delay(0.45);
     window.set_key_repeat_rate(0.035);
@@ -169,8 +180,24 @@ pub fn run(home: Option<String>) -> Result<(), String> {
                 // unchanged, so keep presenting frames until it stops.
                 shell.pending_render = true;
             }
-            if let Err(e) = window.update_with_buffer(&shell.buffer, w, h) {
-                return Err(format!("framebuffer update failed: {e}"));
+            let mut shown = false;
+            if let Some(gpu) = presenter.as_mut() {
+                match gpu.present(&shell.buffer, w, h) {
+                    Ok(_) => {
+                        window.update();
+                        shown = true;
+                    }
+                    Err(e) => {
+                        eprintln!("veyra: GPU presentation failed ({e}); switching to the CPU path");
+                        presenter = None;
+                        window.set_target_fps(60);
+                    }
+                }
+            }
+            if !shown {
+                if let Err(e) = window.update_with_buffer(&shell.buffer, w, h) {
+                    return Err(format!("framebuffer update failed: {e}"));
+                }
             }
             shell.pending_render = false;
         } else {
@@ -182,6 +209,31 @@ pub fn run(home: Option<String>) -> Result<(), String> {
     }
     shell.browser.save_profile();
     Ok(())
+}
+
+/// The GPU presenter for `window`, or None to present through the window
+/// system on the CPU. `VEYRA_RENDERER=cpu` forces the CPU path and
+/// `VEYRA_RENDERER=gpu` the GPU path; macOS defaults to the CPU path until
+/// presenting on minifb's Metal-backed view has been verified there.
+fn gpu_presenter(window: &Window) -> Option<gpu::GpuPresenter> {
+    let choice = std::env::var("VEYRA_RENDERER").unwrap_or_default().to_ascii_lowercase();
+    if choice == "cpu" || (cfg!(target_os = "macos") && choice != "gpu") {
+        eprintln!("veyra: rendering on the CPU");
+        return None;
+    }
+    let size = window.get_size();
+    // SAFETY: the presenter is stored in a local declared after the window in
+    // `run`, so it is dropped before the window it draws into.
+    match unsafe { gpu::GpuPresenter::new(window, size.0, size.1) } {
+        Ok(p) => {
+            eprintln!("veyra: GPU rendering on {}", p.describe());
+            Some(p)
+        }
+        Err(e) => {
+            eprintln!("veyra: GPU unavailable ({e}); rendering on the CPU");
+            None
+        }
+    }
 }
 
 impl Shell {
@@ -951,12 +1003,22 @@ fn normalize_url(input: &str) -> String {
     if input.is_empty() {
         return "veyra://newtab".into();
     }
-    if input.starts_with("http://")
-        || input.starts_with("https://")
-        || input.starts_with("veyra://")
-        || input.starts_with("about:")
+    let lower = input.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("veyra://")
+        || lower.starts_with("about:")
+        || lower.starts_with("file:")
+        || lower.starts_with("data:")
     {
         return input.to_string();
+    }
+    // A local path (`/home/me/page.html`, `C:\pages\a.html`) opens the file.
+    let bytes = input.as_bytes();
+    let windows_drive = bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/');
+    if input.starts_with('/') || windows_drive {
+        let path = input.replace('\\', "/");
+        return if path.starts_with('/') { format!("file://{path}") } else { format!("file:///{path}") };
     }
     if input.contains('.') && !input.contains(' ') {
         return format!("https://{input}");
@@ -981,4 +1043,20 @@ fn percent_encode(s: &str) -> String {
 #[allow(dead_code)]
 fn unused(_: &Shell) {
     let _ = ACCENT_DARK;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_url;
+
+    #[test]
+    fn addresses_keep_their_scheme_and_paths_open_files() {
+        assert_eq!(normalize_url("file:///tmp/a.html"), "file:///tmp/a.html");
+        assert_eq!(normalize_url("data:text/html,hi"), "data:text/html,hi");
+        assert_eq!(normalize_url("HTTPS://Example.com"), "HTTPS://Example.com");
+        assert_eq!(normalize_url("/home/me/page.html"), "file:///home/me/page.html");
+        assert_eq!(normalize_url("C:\\pages\\a.html"), "file:///C:/pages/a.html");
+        assert_eq!(normalize_url("example.com"), "https://example.com");
+        assert_eq!(normalize_url("rust lang"), "https://html.duckduckgo.com/html/?q=rust+lang");
+    }
 }

@@ -3159,10 +3159,6 @@ impl Interp {
         }
     }
 
-    fn to_string_primitive_of(&self, v: &Value) -> String {
-        v.to_string_primitive()
-    }
-
     pub fn to_number_value(&mut self, value: &Value) -> Result<f64, JsError> {
         if value.is_object() {
             let p = self.to_primitive(value, false)?;
