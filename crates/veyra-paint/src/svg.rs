@@ -1475,20 +1475,32 @@ pub fn render(markup: &str, width: usize, height: usize, current: Color) -> Opti
     Some(Image::from_rgba(width, height, pixels))
 }
 
-/// Intrinsic size of an SVG image, from its `viewBox` or width/height.
+/// Intrinsic size of an SVG image: the root's `width`/`height`, the way a
+/// browser sizes it. When one is missing (or a percentage) the other is
+/// derived from the `viewBox` ratio, and with neither the viewBox size is used.
 pub fn intrinsic_size(markup: &str) -> Option<(f32, f32)> {
     let doc = XmlDoc::parse(markup)?;
     let root = doc.root;
-    if let Some((_, _, w, h)) = view_box_of(&doc, root) {
-        return Some((w, h));
+    let w = absolute_length(&doc, root, "width");
+    let h = absolute_length(&doc, root, "height");
+    let vb = view_box_of(&doc, root);
+    match (w, h, vb) {
+        (Some(w), Some(h), _) => Some((w, h)),
+        (Some(w), None, Some((_, _, vw, vh))) if vw > 0.0 => Some((w, w * vh / vw)),
+        (None, Some(h), Some((_, _, vw, vh))) if vh > 0.0 => Some((h * vw / vh, h)),
+        (None, None, Some((_, _, vw, vh))) => Some((vw, vh)),
+        _ => None,
     }
-    let w = doc.number(root, "width")?;
-    let h = doc.number(root, "height")?;
-    if w > 0.0 && h > 0.0 {
-        Some((w, h))
-    } else {
-        None
+}
+
+/// An attribute as a positive pixel length: a percentage gives no intrinsic
+/// size of its own.
+fn absolute_length(doc: &XmlDoc, node: usize, name: &str) -> Option<f32> {
+    let raw = doc.attr(node, name)?;
+    if raw.trim().ends_with('%') {
+        return None;
     }
+    doc.number(node, name).filter(|v| *v > 0.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -2198,6 +2210,29 @@ mod tests {
         let c = img.sample(24, 24);
         assert!(c.b > 150 && c.r < 60, "currentColor {c:?}");
         assert_eq!(intrinsic_size(svg), Some((24.0, 24.0)));
+    }
+
+    #[test]
+    fn intrinsic_size_uses_width_and_height_before_the_viewbox() {
+        // Hacker News' triangle.svg: a 32x32 image whose 32x16 viewBox is
+        // letterboxed, so `background-size: 10px` resolves to 10x10.
+        let svg = r##"<svg width="32" height="32" viewBox="0 0 32 16"><path d="m2 27 14-29 14 29z"/></svg>"##;
+        assert_eq!(intrinsic_size(svg), Some((32.0, 32.0)));
+        let one_axis = r##"<svg width="32" viewBox="0 0 32 16"></svg>"##;
+        assert_eq!(intrinsic_size(one_axis), Some((32.0, 16.0)));
+        let percent = r##"<svg width="100%" height="100%" viewBox="0 0 24 24"></svg>"##;
+        assert_eq!(intrinsic_size(percent), Some((24.0, 24.0)));
+    }
+
+    #[test]
+    fn a_path_may_paint_past_its_viewbox_inside_the_image() {
+        // The arrow path reaches above and below the viewBox; at 10x10 the
+        // triangle must fill about 8x9 pixels, as it does in Chromium.
+        let svg = r##"<svg width="32" height="32" viewBox="0 0 32 16"><path d="m2 27 14-29 14 29z" fill="#999"/></svg>"##;
+        let img = render(svg, 10, 10, Color::BLACK).expect("render");
+        assert!(ink(&img) > 20, "arrow ink {}", ink(&img));
+        assert!(img.sample(5, 8).a > 200, "arrow should reach row 8: {:?}", img.sample(5, 8));
+        assert!(img.sample(5, 3).a > 0, "arrow should start above row 5: {:?}", img.sample(5, 3));
     }
 
     #[test]

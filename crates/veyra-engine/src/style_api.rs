@@ -520,27 +520,25 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
         "color" => color_css(style.color),
         "background-color" => color_css(style.background_color),
         "background-image" => background_image_css(style),
-        "background-repeat" => match style.background_repeat {
-            BackgroundRepeat::Repeat => "repeat",
-            BackgroundRepeat::NoRepeat => "no-repeat",
-            BackgroundRepeat::RepeatX => "repeat-x",
-            BackgroundRepeat::RepeatY => "repeat-y",
+        "background-repeat" => {
+            if style.background_layers.is_empty() {
+                "repeat".into()
+            } else {
+                (0..style.background_layers.len())
+                    .map(|i| background_repeat_name(style.background_repeat_at(i)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
         }
-        .into(),
         "background-size" => {
-            let size = match style.background_size {
-                BackgroundSize::Auto => "auto".into(),
-                BackgroundSize::Cover => "cover".into(),
-                BackgroundSize::Contain => "contain".into(),
-                // Chromium serializes both axes: `background-size: 10px` reads
-                // back as `10px auto`, and only `auto auto` collapses to `auto`.
-                BackgroundSize::Explicit(w, h) => {
-                    format!("{} {}", length_css(w), length_css(h))
-                }
-            };
-            // CSS lists repeat cyclically and the engine keeps one size, so
-            // every layer reports it, the way Chromium lists one item per layer.
-            vec![size; background_layer_count(style)].join(", ")
+            if style.background_layers.is_empty() {
+                "auto".into()
+            } else {
+                (0..style.background_layers.len())
+                    .map(|i| background_size_css(style.background_size_at(i)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
         }
         "content" => content_value(style, None),
         "font-size" => format!("{}px", css_num(style.font_size)),
@@ -902,42 +900,62 @@ fn family_css(family: &str) -> String {
     }
 }
 
-/// How many background layers the computed values list. An element with no
-/// image still reports one `background-size` item.
-fn background_layer_count(style: &ComputedStyle) -> usize {
-    let n = usize::from(style.background_image.is_some())
-        + usize::from(style.background_gradient.is_some());
-    n.max(1)
+fn background_repeat_name(r: BackgroundRepeat) -> &'static str {
+    match r {
+        BackgroundRepeat::Repeat => "repeat",
+        BackgroundRepeat::NoRepeat => "no-repeat",
+        BackgroundRepeat::RepeatX => "repeat-x",
+        BackgroundRepeat::RepeatY => "repeat-y",
+    }
 }
 
-/// `background-image` as Chromium serializes it: the painted layers, top
-/// first. The engine keeps one image and one gradient and paints the image
-/// over the gradient, so they serialize in that order.
+/// Chromium serializes both axes: `background-size: 10px` reads back as
+/// `10px auto`, and only `auto auto` collapses to `auto`.
+fn background_size_css(size: BackgroundSize) -> String {
+    match size {
+        BackgroundSize::Auto => "auto".into(),
+        BackgroundSize::Cover => "cover".into(),
+        BackgroundSize::Contain => "contain".into(),
+        BackgroundSize::Explicit(w, h) => format!("{} {}", length_css(w), length_css(h)),
+    }
+}
+
+/// `background-image` as Chromium serializes it: the layers in CSS order, the
+/// first one painting on top.
 fn background_image_css(style: &ComputedStyle) -> String {
-    let mut layers = Vec::new();
-    if let Some(url) = &style.background_image {
-        layers.push(format!("url(\"{url}\")"));
+    if style.background_layers.is_empty() {
+        return "none".into();
     }
-    if let Some((angle, stops)) = &style.background_gradient {
-        let mut parts = Vec::new();
-        // 180deg is the default `to bottom`, which Chromium leaves implicit.
-        if *angle != 180.0 {
-            parts.push(format!("{}deg", css_num(*angle)));
-        }
-        for stop in stops {
-            let mut s = color_css(stop.color);
-            if let Some(p) = stop.position {
-                s.push_str(&format!(" {}%", css_num(p * 100.0)));
+    style
+        .background_layers
+        .iter()
+        .map(|layer| {
+            if let Some(url) = &layer.image {
+                format!("url(\"{url}\")")
+            } else if let Some((angle, stops)) = &layer.gradient {
+                gradient_css(*angle, stops)
+            } else {
+                "none".into()
             }
-            parts.push(s);
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn gradient_css(angle: f32, stops: &[veyra_css::values::GradientStop]) -> String {
+    let mut parts = Vec::new();
+    // 180deg is the default `to bottom`, which Chromium leaves implicit.
+    if angle != 180.0 {
+        parts.push(format!("{}deg", css_num(angle)));
+    }
+    for stop in stops {
+        let mut s = color_css(stop.color);
+        if let Some(p) = stop.position {
+            s.push_str(&format!(" {}%", css_num(p * 100.0)));
         }
-        layers.push(format!("linear-gradient({})", parts.join(", ")));
+        parts.push(s);
     }
-    if layers.is_empty() {
-        "none".into()
-    } else {
-        layers.join(", ")
-    }
+    format!("linear-gradient({})", parts.join(", "))
 }
 
 fn color_css(c: Color) -> String {

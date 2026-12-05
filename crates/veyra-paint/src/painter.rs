@@ -79,9 +79,7 @@ fn direction_runs(text: &str, base: u8) -> Vec<(bool, &str)> {
 }
 
 fn has_background(b: &LayoutBox) -> bool {
-    b.style.background_color.a > 0
-        || b.style.background_gradient.is_some()
-        || b.style.background_image.is_some()
+    b.style.background_color.a > 0 || !b.style.background_layers.is_empty()
 }
 
 /// Whether a paint pass draws the fixed-position boxes of the document.
@@ -479,25 +477,37 @@ impl<'a> Painter<'a> {
             self.canvas
                 .fill_round_rect(rect, radius, b.style.background_color, clip);
         }
-        if let Some((angle, stops)) = &b.style.background_gradient {
-            self.canvas
-                .fill_gradient(rect, *angle, stops, clip, radius);
-        }
-        if let Some(url) = &b.style.background_image {
-            if let Some(img) = self.images.get(url) {
-                self.paint_background_image(b, &img, radius);
+        // Later layers paint first, so the first layer ends up on top.
+        for (i, layer) in b.style.background_layers.iter().enumerate().rev() {
+            if let Some((angle, stops)) = &layer.gradient {
+                self.canvas
+                    .fill_gradient(rect, *angle, stops, clip, radius);
+            }
+            if let Some(url) = &layer.image {
+                if let Some(img) = self.images.get(url) {
+                    let size = b.style.background_size_at(i);
+                    let repeat = b.style.background_repeat_at(i);
+                    self.paint_background_image(b, &img, radius, size, repeat);
+                }
             }
         }
     }
 
-    fn paint_background_image(&mut self, b: &LayoutBox, img: &Image, radius: f32) {
+    fn paint_background_image(
+        &mut self,
+        b: &LayoutBox,
+        img: &Image,
+        radius: f32,
+        size: BackgroundSize,
+        repeat: BackgroundRepeat,
+    ) {
         let avail_w = b.rect.w.max(1.0);
         let avail_h = b.rect.h.max(1.0);
         let (iw0, ih0) = (img.width as f32, img.height as f32);
         if iw0 <= 0.0 || ih0 <= 0.0 {
             return;
         }
-        let (mut iw, mut ih) = match b.style.background_size {
+        let (mut iw, mut ih) = match size {
             BackgroundSize::Cover => {
                 let s = (avail_w / iw0).max(avail_h / ih0);
                 (iw0 * s, ih0 * s)
@@ -521,7 +531,7 @@ impl<'a> Painter<'a> {
         if iw <= 0.0 || ih <= 0.0 {
             return;
         }
-        if b.style.background_size == BackgroundSize::Contain {
+        if size == BackgroundSize::Contain {
             iw = iw.min(avail_w);
             ih = ih.min(avail_h);
         }
@@ -541,11 +551,11 @@ impl<'a> Painter<'a> {
             .clamp(-avail_h, avail_h);
 
         let repeat_x = matches!(
-            b.style.background_repeat,
+            repeat,
             BackgroundRepeat::Repeat | BackgroundRepeat::RepeatX
         );
         let repeat_y = matches!(
-            b.style.background_repeat,
+            repeat,
             BackgroundRepeat::Repeat | BackgroundRepeat::RepeatY
         );
         let box_clip = self.map(b.rect).intersection(&self.clip_rect());

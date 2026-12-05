@@ -175,7 +175,7 @@ fn computed_background_layers_are_inspectable() {
         .layers { background: url("https://example.test/tri.svg"), linear-gradient(90deg, red, blue) no-repeat; background-size: 10px; }
         </style><div class=layers></div><div id=plain></div>"#,
     );
-    let expected = r#"url("https://example.test/tri.svg"), linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255)) | url("https://example.test/tri.svg"), linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255)) | 10px auto, 10px auto | no-repeat | none | auto | repeat"#;
+    let expected = r#"url("https://example.test/tri.svg"), linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255)) | url("https://example.test/tri.svg"), linear-gradient(90deg, rgb(255, 0, 0), rgb(0, 0, 255)) | 10px auto, 10px auto | repeat, no-repeat | none | auto | repeat"#;
     assert_eq!(
         eval(
             &mut page,

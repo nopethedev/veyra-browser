@@ -104,6 +104,15 @@ pub enum BackgroundSize {
     Explicit(Length, Length),
 }
 
+/// One background layer, in CSS order: the first layer paints on top. The
+/// engine supports one image and one gradient, but either may appear at any
+/// position in the list, so the order is preserved.
+#[derive(Debug, Clone)]
+pub struct BackgroundLayer {
+    pub image: Option<Url>,
+    pub gradient: Option<(f32, Vec<GradientStop>)>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListStylePosition {
     Inside,
@@ -378,15 +387,18 @@ pub struct ComputedStyle {
 
     // Backgrounds.
     pub background_color: Color,
-    pub background_image: Option<Url>,
+    pub background_layers: Vec<BackgroundLayer>,
     /// `mask-image`/`-webkit-mask-image`. The engine cannot rasterise masks
     /// yet, so paint code uses this only to stay quiet: an unmasked
     /// `background-color: currentcolor` icon would paint as a solid block.
     pub mask_image: Option<Url>,
-    pub background_gradient: Option<(f32, Vec<GradientStop>)>,
-    pub background_repeat: BackgroundRepeat,
+    /// `background-repeat` values, one per layer in the declared list. An
+    /// empty list means `repeat` for every layer.
+    pub background_repeats: Vec<BackgroundRepeat>,
     pub background_clip: BackgroundClip,
-    pub background_size: BackgroundSize,
+    /// `background-size` values, one per layer in the declared list. An empty
+    /// list means `auto` for every layer.
+    pub background_sizes: Vec<BackgroundSize>,
     pub background_position: (Length, Length),
     pub background_fixed: bool,
 
@@ -499,12 +511,11 @@ impl ComputedStyle {
             direction: Direction::Ltr,
             vertical_align: VerticalAlign::Baseline,
             background_color: Color::TRANSPARENT,
-            background_image: None,
+            background_layers: Vec::new(),
             mask_image: None,
-            background_gradient: None,
-            background_repeat: BackgroundRepeat::Repeat,
+            background_repeats: Vec::new(),
             background_clip: BackgroundClip::BorderBox,
-            background_size: BackgroundSize::Auto,
+            background_sizes: Vec::new(),
             background_position: (Length::percent(0.0), Length::percent(0.0)),
             background_fixed: false,
             list_style_type: ListStyleType::Disc,
@@ -519,6 +530,26 @@ impl ComputedStyle {
             transform_origin: (Length::percent(50.0), Length::percent(50.0)),
             box_shadows: Vec::new(),
             custom_properties: HashMap::new(),
+        }
+    }
+
+    /// The repeat style for layer `i`. CSS lists repeat cyclically, and an
+    /// empty list means the initial `repeat`.
+    pub fn background_repeat_at(&self, i: usize) -> BackgroundRepeat {
+        if self.background_repeats.is_empty() {
+            BackgroundRepeat::Repeat
+        } else {
+            self.background_repeats[i % self.background_repeats.len()]
+        }
+    }
+
+    /// The size for layer `i`. CSS lists repeat cyclically, and an empty list
+    /// means the initial `auto`.
+    pub fn background_size_at(&self, i: usize) -> BackgroundSize {
+        if self.background_sizes.is_empty() {
+            BackgroundSize::Auto
+        } else {
+            self.background_sizes[i % self.background_sizes.len()]
         }
     }
 
@@ -882,33 +913,45 @@ impl ComputedStyle {
                 };
             }
             "background-image" => {
-                self.background_image = None;
-                self.background_gradient = None;
-                // The value is a comma-separated layer list. The first layer
-                // paints on top, so the first image and first gradient win;
-                // `url(icon.svg), linear-gradient(...)` is the common pairing.
-                if v != "none" {
-                    for layer in split_commas(v) {
-                        if self.background_image.is_none() {
-                            if let Some(url) = crate::parser::parse_url_value(&layer, &ctx.base_url) {
-                                self.background_image = Some(url);
-                                continue;
-                            }
+                // The value is a comma-separated layer list preserving order;
+                // the first layer paints on top. One image and one gradient
+                // are kept, and `none` keeps an empty layer so the repeat and
+                // size lists stay aligned with it.
+                self.background_layers.clear();
+                for layer in split_commas(v) {
+                    let trimmed = layer.trim();
+                    if trimmed.eq_ignore_ascii_case("none") {
+                        self.background_layers.push(BackgroundLayer { image: None, gradient: None });
+                        continue;
+                    }
+                    if let Some(url) = crate::parser::parse_url_value(&layer, &ctx.base_url) {
+                        if !self.background_layers.iter().any(|l| l.image.is_some()) {
+                            self.background_layers.push(BackgroundLayer { image: Some(url), gradient: None });
                         }
-                        if self.background_gradient.is_none() {
-                            if let Some(g) = parse_linear_gradient(&layer) {
-                                self.background_gradient = Some((g.0, g.1));
-                            }
+                        continue;
+                    }
+                    if let Some(g) = parse_linear_gradient(&layer) {
+                        if !self.background_layers.iter().any(|l| l.gradient.is_some()) {
+                            self.background_layers.push(BackgroundLayer {
+                                image: None,
+                                gradient: Some((g.0, g.1)),
+                            });
                         }
                     }
                 }
             }
             "background-repeat" => {
-                self.background_repeat = match v {
-                    "no-repeat" => BackgroundRepeat::NoRepeat,
-                    "repeat-x" => BackgroundRepeat::RepeatX,
-                    "repeat-y" => BackgroundRepeat::RepeatY,
-                    _ => BackgroundRepeat::Repeat,
+                let repeats: Vec<BackgroundRepeat> = split_commas(v)
+                    .into_iter()
+                    .map(|layer| match layer.trim() {
+                        "no-repeat" => BackgroundRepeat::NoRepeat,
+                        "repeat-x" => BackgroundRepeat::RepeatX,
+                        "repeat-y" => BackgroundRepeat::RepeatY,
+                        _ => BackgroundRepeat::Repeat,
+                    })
+                    .collect();
+                if !repeats.is_empty() {
+                    self.background_repeats = repeats;
                 }
             }
             "background-clip" => {
@@ -920,21 +963,12 @@ impl ComputedStyle {
                 };
             }
             "background-size" => {
-                self.background_size = match v {
-                    "cover" => BackgroundSize::Cover,
-                    "contain" => BackgroundSize::Contain,
-                    "auto" => BackgroundSize::Auto,
-                    _ => {
-                        let parts: Vec<&str> = v.split_whitespace().collect();
-                        match (
-                            parts.first().and_then(|p| len(p)),
-                            parts.get(1).and_then(|p| len(p)),
-                        ) {
-                            (Some(a), Some(b)) => BackgroundSize::Explicit(a, b),
-                            (Some(a), None) => BackgroundSize::Explicit(a, Length::Auto),
-                            _ => BackgroundSize::Auto,
-                        }
-                    }
+                let sizes: Vec<BackgroundSize> = split_commas(v)
+                    .into_iter()
+                    .map(|layer| parse_background_size(&layer, self.font_size, &ctx))
+                    .collect();
+                if !sizes.is_empty() {
+                    self.background_sizes = sizes;
                 }
             }
             "background-position" => {
@@ -970,32 +1004,40 @@ impl ComputedStyle {
                 self.background_position = (x, y);
             }
             "background" => {
-                self.background_image = None;
-                self.background_gradient = None;
+                self.background_layers.clear();
+                self.background_repeats.clear();
+                self.background_sizes.clear();
                 self.background_color = Color::TRANSPARENT;
                 // A top-level comma starts the next layer, so
-                // `url(icon.svg), linear-gradient(...) no-repeat` yields an
-                // image and a gradient instead of one malformed URL.
+                // `url(icon.svg) no-repeat, linear-gradient(...)` gives each
+                // layer its own repeat instead of one value for the element.
+                let mut repeats = Vec::new();
                 for layer in split_commas(v) {
+                    let mut image = None;
+                    let mut gradient = None;
+                    let mut repeat = BackgroundRepeat::Repeat;
                     for token in split_tokens(&layer) {
                         if let Some(c) = col(&token) {
                             self.background_color = c;
-                        } else if self.background_image.is_none() {
+                        } else if image.is_none() && gradient.is_none() {
                             if let Some(url) = crate::parser::parse_url_value(&token, &ctx.base_url) {
-                                self.background_image = Some(url);
-                                continue;
+                                image = Some(url);
+                            } else if let Some(g) = parse_linear_gradient(&token) {
+                                gradient = Some((g.0, g.1));
                             }
                         }
-                        if self.background_gradient.is_none() {
-                            if let Some(g) = parse_linear_gradient(&token) {
-                                self.background_gradient = Some((g.0, g.1));
-                            }
-                        }
-                        if token == "no-repeat" {
-                            self.background_repeat = BackgroundRepeat::NoRepeat;
+                        match token.as_str() {
+                            "no-repeat" => repeat = BackgroundRepeat::NoRepeat,
+                            "repeat-x" => repeat = BackgroundRepeat::RepeatX,
+                            "repeat-y" => repeat = BackgroundRepeat::RepeatY,
+                            "repeat" => repeat = BackgroundRepeat::Repeat,
+                            _ => {}
                         }
                     }
+                    self.background_layers.push(BackgroundLayer { image, gradient });
+                    repeats.push(repeat);
                 }
+                self.background_repeats = repeats;
             }
             "background-attachment" => self.background_fixed = v == "fixed",
             "font-size" => {
@@ -1620,10 +1662,14 @@ impl ComputedStyle {
             "color" => self.color = src.color,
             "background-color" => self.background_color = src.background_color,
             "mask-image" | "-webkit-mask-image" => self.mask_image = src.mask_image.clone(),
-            "background-image" => {
-                self.background_image = src.background_image.clone();
-                self.background_gradient = src.background_gradient.clone();
+            "background" => {
+                self.background_layers = src.background_layers.clone();
+                self.background_repeats = src.background_repeats.clone();
+                self.background_sizes = src.background_sizes.clone();
             }
+            "background-image" => self.background_layers = src.background_layers.clone(),
+            "background-repeat" => self.background_repeats = src.background_repeats.clone(),
+            "background-size" => self.background_sizes = src.background_sizes.clone(),
             // `font: inherit` is the standard control reset (`font: inherit` on
             // buttons, inputs, selects). Without the shorthand arm the copy did
             // nothing and controls kept the UA `13.33px Arial` font, so every
@@ -2676,12 +2722,16 @@ mod tests {
             "url(\"triangle.svg\"), linear-gradient(transparent, transparent) no-repeat",
             &c
         ));
+        assert_eq!(s.background_layers.len(), 2);
         assert_eq!(
-            s.background_image.as_ref().map(|u| u.to_string()),
+            s.background_layers[0].image.as_ref().map(|u| u.to_string()),
             Some("https://news.ycombinator.com/triangle.svg".to_string())
         );
-        assert!(s.background_gradient.is_some());
-        assert_eq!(s.background_repeat, BackgroundRepeat::NoRepeat);
+        assert!(s.background_layers[1].gradient.is_some());
+        // The trailing `no-repeat` belongs to the gradient layer only; the
+        // image layer keeps the initial `repeat`.
+        assert_eq!(s.background_repeat_at(0), BackgroundRepeat::Repeat);
+        assert_eq!(s.background_repeat_at(1), BackgroundRepeat::NoRepeat);
     }
 
     #[test]
@@ -2695,13 +2745,40 @@ mod tests {
             &c
         ));
         assert_eq!(
-            s.background_image.as_ref().map(|u| u.to_string()),
+            s.background_layers[0].image.as_ref().map(|u| u.to_string()),
             Some("https://news.ycombinator.com/triangle.svg".to_string())
         );
-        assert!(s.background_gradient.is_some());
+        assert!(s.background_layers[1].gradient.is_some());
         assert!(s.apply("background-image", "none", &c));
-        assert!(s.background_image.is_none());
-        assert!(s.background_gradient.is_none());
+        assert_eq!(s.background_layers.len(), 1);
+        assert!(s.background_layers[0].image.is_none());
+        assert!(s.background_layers[0].gradient.is_none());
+    }
+
+    #[test]
+    fn background_repeat_and_size_take_per_layer_lists() {
+        let c = ctx();
+        let mut s = ComputedStyle::initial();
+        assert!(s.apply(
+            "background-image",
+            "url(https://example.test/a.svg), url(https://example.test/b.svg)",
+            &c
+        ));
+        assert!(s.apply("background-repeat", "no-repeat, repeat-x", &c));
+        assert!(s.apply("background-size", "10px, 50% 20px", &c));
+        assert_eq!(s.background_repeat_at(0), BackgroundRepeat::NoRepeat);
+        assert_eq!(s.background_repeat_at(1), BackgroundRepeat::RepeatX);
+        assert_eq!(
+            s.background_size_at(0),
+            BackgroundSize::Explicit(Length::Px(10.0), Length::Auto)
+        );
+        assert_eq!(
+            s.background_size_at(1),
+            BackgroundSize::Explicit(Length::Percent(50.0), Length::Px(20.0))
+        );
+        // A shorter list repeats cyclically, as CSS specifies.
+        assert!(s.apply("background-repeat", "no-repeat", &c));
+        assert_eq!(s.background_repeat_at(1), BackgroundRepeat::NoRepeat);
     }
 
     #[test]
@@ -2728,6 +2805,28 @@ mod tests {
         assert_eq!(child.color, parent.color);
         assert_eq!(child.font_size, 24.0);
         assert_eq!(child.display, Display::Inline);
+    }
+}
+
+/// One `background-size` list item: `cover`, `contain`, `auto`, or one or
+/// two lengths.
+fn parse_background_size(v: &str, font_size: f32, ctx: &StyleCtx) -> BackgroundSize {
+    let len = |text: &str| parse_length(text, font_size, ctx.root_font_size, ctx.viewport);
+    match v.trim() {
+        "cover" => BackgroundSize::Cover,
+        "contain" => BackgroundSize::Contain,
+        "auto" => BackgroundSize::Auto,
+        other => {
+            let parts: Vec<&str> = other.split_whitespace().collect();
+            match (
+                parts.first().and_then(|p| len(p)),
+                parts.get(1).and_then(|p| len(p)),
+            ) {
+                (Some(a), Some(b)) => BackgroundSize::Explicit(a, b),
+                (Some(a), None) => BackgroundSize::Explicit(a, Length::Auto),
+                _ => BackgroundSize::Auto,
+            }
+        }
     }
 }
 

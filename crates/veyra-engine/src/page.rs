@@ -464,8 +464,7 @@ fn fixed_ink(b: &LayoutBox, ink: &mut Option<Rect>, nodes: &mut HashSet<veyra_do
     let visible = st.visibility == veyra_css::values::Visibility::Visible;
     let paints = visible
         && (st.background_color.a > 0
-        || st.background_gradient.is_some()
-        || st.background_image.is_some()
+        || !st.background_layers.is_empty()
         || !st.box_shadows.is_empty()
         || border.top + border.right + border.bottom + border.left > 0.0
         || b.image.is_some()
@@ -3461,8 +3460,10 @@ fn image_step_budget_ms() -> u128 {
 /// Collects the `background-image` URL of every box in the tree. These are
 /// painted from computed style, so nothing else ever requests them.
 fn collect_background_urls(b: &veyra_layout::LayoutBox, out: &mut Vec<Url>) {
-    if let Some(url) = &b.style.background_image {
-        out.push(url.clone());
+    for layer in &b.style.background_layers {
+        if let Some(url) = &layer.image {
+            out.push(url.clone());
+        }
     }
     for child in &b.children {
         collect_background_urls(child, out);
