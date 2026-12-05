@@ -343,6 +343,17 @@ impl Interp {
         self.steps = 0;
     }
 
+    /// Caps how long one script turn may run before it is aborted. The window
+    /// sets a short cap so a page bootstrap cannot freeze input handling for
+    /// minutes; batch callers keep the generous default.
+    pub fn set_turn_limit_ms(&mut self, ms: u64) {
+        self.turn_limit_ms = ms;
+    }
+
+    pub fn turn_limit_ms(&self) -> u64 {
+        self.turn_limit_ms
+    }
+
     /// Releases everything a finished page's interpreter owns.
     ///
     /// The object graph is full of `Rc` cycles: every object points at its
@@ -5936,6 +5947,18 @@ fn describe_expr(e: &Expr) -> String {
 mod tests {
     use super::*;
     use crate::host::NullHost;
+
+    #[test]
+    fn turn_limit_aborts_a_busy_loop() {
+        let mut it = Interp::new(Box::new(NullHost::default()));
+        it.set_turn_limit_ms(1);
+        let err = it.eval_script("while (true) {}").unwrap_err();
+        assert!(
+            err.message.contains("time limit"),
+            "expected the wall-clock cap, got: {}",
+            err.message
+        );
+    }
 
     /// The step budget belongs to one turn, not to the page: a document that
     /// has already run millions of steps in earlier callbacks must still get

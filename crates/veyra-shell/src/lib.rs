@@ -65,6 +65,9 @@ struct Shell {
     last_tick: Instant,
     /// Drives the indeterminate progress bar while a page loads.
     spinner: f32,
+    /// Set when input, navigation or a page change may alter the pixels. An
+    /// idle browser skips render, composite and buffer conversion entirely.
+    pending_render: bool,
     /// Reused across frames. Allocating a viewport-sized canvas and a `u32`
     /// framebuffer on every frame churned ~8 MB per frame at 60 fps for exactly
     /// the same bytes.
@@ -109,6 +112,7 @@ pub fn run(home: Option<String>) -> Result<(), String> {
         last_size: (0, 0),
         last_tick: Instant::now(),
         spinner: 0.0,
+        pending_render: true,
         frame: None,
         buffer: Vec::new(),
     };
@@ -127,11 +131,10 @@ pub fn run(home: Option<String>) -> Result<(), String> {
         // `catch_unwind`, and a page that panics is replaced by an error page.
         let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             shell.handle_input(&mut window, w, h);
-            if window.is_open() {
-                // Advance a navigation in flight by one bounded slice. The
-                // window keeps painting and accepting input between slices
-                // instead of freezing until a heavy page has booted.
-                shell.browser.poll();
+            if window.is_open() && shell.browser.poll() {
+                // A page was installed: its first frame must be painted even
+                // if no input arrived on this tick.
+                shell.pending_render = true;
             }
         }));
         if let Err(payload) = frame {
@@ -150,16 +153,31 @@ pub fn run(home: Option<String>) -> Result<(), String> {
         } else if let Some(tab) = shell.browser.active_tab() {
             window.set_title(&format!("{} — Veyra", tab.title()));
         }
-        let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            shell.render(w, h);
-        }));
-        if let Err(payload) = painted {
-            shell.browser.recover_from_panic(&panic_message(&payload));
-            shell.frame = None;
-            shell.render(w, h);
-        }
-        if let Err(e) = window.update_with_buffer(&shell.buffer, w, h) {
-            return Err(format!("framebuffer update failed: {e}"));
+        let loading = shell.browser.is_loading();
+        let page_changed = shell.active_page_needs_paint();
+        if shell.pending_render || loading || page_changed {
+            let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                shell.render(w, h);
+            }));
+            if let Err(payload) = painted {
+                shell.browser.recover_from_panic(&panic_message(&payload));
+                shell.frame = None;
+                shell.render(w, h);
+            }
+            if loading {
+                // The progress bar animates even when the page itself is
+                // unchanged, so keep presenting frames until it stops.
+                shell.pending_render = true;
+            }
+            if let Err(e) = window.update_with_buffer(&shell.buffer, w, h) {
+                return Err(format!("framebuffer update failed: {e}"));
+            }
+            shell.pending_render = false;
+        } else {
+            // No pixels changed. Pump the window's event queue without
+            // uploading or converting a frame, so an idle page costs nothing.
+            window.update();
+            std::thread::sleep(Duration::from_millis(4));
         }
     }
     shell.browser.save_profile();
@@ -168,6 +186,7 @@ pub fn run(home: Option<String>) -> Result<(), String> {
 
 impl Shell {
     fn resize(&mut self, w: usize, h: usize) {
+        self.pending_render = true;
         self.last_size = (w, h);
         let content_h = (h as f32 - CHROME_H).max(100.0);
         self.browser.set_viewport(Size::new(w as f32, content_h));
@@ -175,6 +194,14 @@ impl Shell {
 
     fn active_page_mut(&mut self) -> Option<&mut Page> {
         self.browser.active_page_mut()
+    }
+
+    /// True when the active page would paint different pixels on this tick.
+    fn active_page_needs_paint(&mut self) -> bool {
+        self.browser
+            .active_page_mut()
+            .map(|page| page.needs_paint())
+            .unwrap_or(false)
     }
 
     fn address_text(&self) -> String {
@@ -197,18 +224,21 @@ impl Shell {
     }
 
     fn handle_input(&mut self, window: &mut Window, w: usize, h: usize) {
+        let mut activity = false;
         let ctrl = window.is_key_down(Key::LeftCtrl) || window.is_key_down(Key::RightCtrl);
         let alt = window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt);
         let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
 
-        if std::env::var_os("VEYRA_DEBUG_KEYS").is_some() {
-            let down = window.get_keys();
-            if !down.is_empty() {
-                eprintln!("[keys] down={down:?} typed={:?}", self.typed.borrow());
-            }
+        let down = window.get_keys();
+        if !down.is_empty() {
+            activity = true;
+        }
+        if std::env::var_os("VEYRA_DEBUG_KEYS").is_some() && !down.is_empty() {
+            eprintln!("[keys] down={down:?} typed={:?}", self.typed.borrow());
         }
         // Shortcuts fire once per press.
         for key in window.get_keys_pressed(KeyRepeat::No) {
+            activity = true;
             match key {
                 Key::F5 => self.browser.reload(),
                 Key::F12 => self.toggle_overlay(Overlay::DevTools),
@@ -301,6 +331,9 @@ impl Shell {
 
         // Text the OS typed (layout-aware, auto-repeating).
         let typed: String = self.typed.borrow_mut().drain(..).collect();
+        if !typed.is_empty() {
+            activity = true;
+        }
         if !typed.is_empty() && !ctrl && !alt {
             if self.editing {
                 self.address.insert(&typed);
@@ -316,6 +349,9 @@ impl Shell {
         let (mx, my) = window.get_mouse_pos(MouseMode::Discard).unwrap_or((-1.0, -1.0));
         let down = window.get_mouse_down(MouseButton::Left);
         let pressed = down && !self.mouse_down;
+        if down || pressed {
+            activity = true;
+        }
         self.mouse_down = down;
         if pressed && mx >= 0.0 && my >= 0.0 {
             self.click(mx as f32, my as f32, w, h);
@@ -326,6 +362,9 @@ impl Shell {
         // wheel into a horizontal scroll, as in other browsers.
         let (wheel_x, wheel_y) = window.get_scroll_wheel().unwrap_or((0.0, 0.0));
         let (wheel_x, wheel_y) = if shift && wheel_x.abs() < 0.01 { (wheel_y, 0.0) } else { (wheel_x, wheel_y) };
+        if wheel_x.abs() > 0.01 || wheel_y.abs() > 0.01 {
+            activity = true;
+        }
         if (wheel_x.abs() > 0.01 || wheel_y.abs() > 0.01)
             && my as f32 >= CHROME_H
             && self.overlay == Overlay::None
@@ -344,7 +383,13 @@ impl Shell {
             self.last_tick = Instant::now();
             if let Some(page) = self.active_page_mut() {
                 page.run_timers_once();
+                if page.needs_paint() {
+                    activity = true;
+                }
             }
+        }
+        if activity {
+            self.pending_render = true;
         }
     }
 

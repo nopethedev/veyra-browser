@@ -225,3 +225,16 @@ fn full_repaint_is_scroll_invariant() {
     }
     assert_eq!(diffs, 0, "painting is not translation-invariant");
 }
+
+#[test]
+fn needs_paint_tracks_scrolling_and_document_changes() {
+    let mut page = load("needs", "<!doctype html><style>body{height:2000px}</style><p>text</p>");
+    page.paint();
+    assert!(!page.needs_paint(), "freshly painted page should be idle");
+    page.scroll_by(0.0, 40.0);
+    assert!(page.needs_paint(), "a scroll offset changes the next frame");
+    page.paint();
+    assert!(!page.needs_paint());
+    page.run_js("document.body.style.background = '#f00'").expect("mutation");
+    assert!(page.needs_paint(), "a DOM change changes the next frame");
+}

@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use veyra_common::util::escape_html;
@@ -258,6 +258,12 @@ pub struct Page {
     /// timer loop cannot hold a frame; batch callers leave it off and get the
     /// exact same timing as before.
     frame_budget: Option<Duration>,
+    /// HTTP image fetches for a windowed page run on these workers, so a slow
+    /// thumbnail server cannot freeze the window while it loads a feed.
+    image_fetcher: Option<ImageFetcher>,
+    /// Image URLs queued but not yet delivered by the workers; bounds how many
+    /// downloaded bodies can sit in the result channel at once.
+    image_inflight: HashSet<String>,
 }
 
 /// One slice of a page load.
@@ -284,6 +290,35 @@ enum LoadPhase {
     Scripts,
     Modules,
     Finish,
+}
+
+struct ImageFetchResult {
+    key: String,
+    result: std::result::Result<Vec<u8>, String>,
+}
+
+struct ImageFetcher {
+    jobs: Vec<mpsc::Sender<Url>>,
+    results: mpsc::Receiver<ImageFetchResult>,
+    next: usize,
+}
+
+fn image_fetch_worker(
+    client: Arc<Client>,
+    jobs: mpsc::Receiver<Url>,
+    results: mpsc::Sender<ImageFetchResult>,
+) {
+    while let Ok(url) = jobs.recv() {
+        let key = url.to_string();
+        let result = match client.fetch(Request::get(key.clone()).kind(ResourceType::Image)) {
+            Ok(resp) if resp.status < 400 => Ok(resp.body),
+            Ok(resp) => Err(format!("HTTP {}", resp.status)),
+            Err(e) => Err(e.to_string()),
+        };
+        if results.send(ImageFetchResult { key, result }).is_err() {
+            break;
+        }
+    }
 }
 
 struct ScriptJob {
@@ -723,6 +758,8 @@ impl Page {
             loading: true,
             load_jobs: None,
             frame_budget: None,
+            image_fetcher: None,
+            image_inflight: HashSet::new(),
         };
         if let Some(e) = load_error {
             page.errors.push(format!("navigation: {e}"));
@@ -736,6 +773,7 @@ impl Page {
     /// once per frame, so the window paints, scrolls and accepts input between
     /// steps instead of freezing until a heavy page has booted.
     pub fn poll_load(&mut self) -> LoadStep {
+        self.drain_image_fetches();
         let Some(mut jobs) = self.load_jobs.take() else {
             return LoadStep::Done;
         };
@@ -1086,6 +1124,9 @@ impl Page {
             s.scroll = Point::new(s.scroll.x.clamp(0.0, max.x), s.scroll.y.clamp(0.0, max.y));
         }
         self.layout = Some(tree);
+        // The document changed under the painted bitmap; an idle shell that
+        // reused it would skip the frame that shows the new layout.
+        self.paint_cache = None;
     }
 
     pub fn ensure_layout(&mut self) {
@@ -1223,6 +1264,19 @@ impl Page {
             return Some(Rect::new(0.0, 0.0, 0.0, 0.0));
         }
         Some(Rect::new(root_rect.x + b.x, root_rect.y + b.y, b.w, b.h))
+    }
+
+    /// True when the next `paint` would do work: the document changed, the
+    /// scroll offset moved, or the caret moved. The shell uses it to skip the
+    /// whole frame when an idle page is not changing, instead of redrawing and
+    /// converting the framebuffer at 60 fps forever.
+    pub fn needs_paint(&self) -> bool {
+        let state = self.state.borrow();
+        state.dirty
+            || self.paint_cache.is_none()
+            || self.paint_viewport != self.viewport
+            || self.paint_scroll != state.scroll
+            || self.focused_caret() != self.painted_caret
     }
 
     pub fn paint(&mut self) -> &Canvas {
@@ -1933,6 +1987,17 @@ impl Page {
     /// taking it over; the CLI leaves it unset for reproducible timing.
     pub fn set_frame_budget(&mut self, budget: Option<Duration>) {
         self.frame_budget = budget;
+        // A frame-sized load slice is useless if one script turn can run for
+        // minutes inside it. Windowed pages get a short per-turn wall cap so
+        // the shell can handle the top bar between load steps; CLI and
+        // screenshot callers keep the interpreter's generous default.
+        if budget.is_some() {
+            let ms = std::env::var("VEYRA_WINDOW_JS_TURN_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(2_000);
+            self.js.set_turn_limit_ms(ms);
+        }
     }
 
     /// Pumps timers, observers and late stylesheets, giving up after `budget`.
@@ -1943,6 +2008,7 @@ impl Page {
     }
 
     fn pump_within(&mut self, budget: Option<Duration>) {
+        self.drain_image_fetches();
         let deadline = budget.map(|b| Instant::now() + b);
         let expired = |d: Option<Instant>| d.map(|d| Instant::now() >= d).unwrap_or(false);
         self.drain_script_errors();
@@ -2230,7 +2296,7 @@ impl Page {
         let started = Instant::now();
         let debug_images = std::env::var_os("VEYRA_DEBUG_IMAGES").is_some();
         let mut added = 0usize;
-        let attempts_before = self.image_attempts.len();
+        let mut sync_settled = 0usize;
         for url in urls {
             if started.elapsed().as_millis() >= budget_ms {
                 break;
@@ -2257,6 +2323,7 @@ impl Page {
                     Some(bytes) if self.state.borrow_mut().images.insert_bytes(&key, bytes.as_slice()) => {}
                     _ => self.state.borrow_mut().images.mark_failed(&key),
                 }
+                sync_settled += 1;
                 continue;
             }
             if url.scheme == "blob" {
@@ -2266,6 +2333,7 @@ impl Page {
                     }
                     _ => self.state.borrow_mut().images.mark_failed(&key),
                 }
+                sync_settled += 1;
                 continue;
             }
             // A page opened from disk paints its own images; `file:` never
@@ -2283,6 +2351,20 @@ impl Page {
                     }
                     _ => self.state.borrow_mut().images.mark_failed(&key),
                 }
+                sync_settled += 1;
+                continue;
+            }
+            // In the window, a slow image host must not hold a frame (or the
+            // load) hostage. Queue HTTP(S) images on workers and decode the
+            // results as they arrive; batch callers keep the synchronous path.
+            if self.frame_budget.is_some() {
+                if self.image_inflight.len() >= 12 {
+                    // Leave it unattempted so a later pump can pick it up.
+                    self.image_attempts.remove(&key);
+                    continue;
+                }
+                self.image_inflight.insert(key.clone());
+                self.queue_image_fetch(url);
                 continue;
             }
             match self.client.fetch(Request::get(key.clone()).kind(ResourceType::Image)) {
@@ -2310,14 +2392,75 @@ impl Page {
                     self.state.borrow_mut().images.mark_failed(&key);
                 }
             }
+            sync_settled += 1;
         }
-        // Every fetch attempted here settled (decoded or failed): let the
-        // next turn fire `load`/`error` on the elements waiting for it.
-        if self.image_attempts.len() != attempts_before {
+        // Synchronous fetches settled here (decoded or failed): let the next
+        // turn fire `load`/`error`. Windowed queues settle in the drain path.
+        if sync_settled > 0 {
             let mut s = self.state.borrow_mut();
             s.images_settled = s.images_settled.wrapping_add(1);
         }
         added
+    }
+
+    fn queue_image_fetch(&mut self, url: Url) {
+        if self.image_fetcher.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let mut jobs = Vec::new();
+            for _ in 0..3 {
+                let (job_tx, job_rx) = mpsc::channel();
+                let client = self.client.clone();
+                let tx = tx.clone();
+                std::thread::spawn(move || image_fetch_worker(client, job_rx, tx));
+                jobs.push(job_tx);
+            }
+            self.image_fetcher = Some(ImageFetcher { jobs, results: rx, next: 0 });
+        }
+        let Some(fetcher) = self.image_fetcher.as_mut() else { return };
+        if fetcher.jobs.is_empty() {
+            return;
+        }
+        let index = fetcher.next % fetcher.jobs.len();
+        fetcher.next = fetcher.next.wrapping_add(1);
+        let _ = fetcher.jobs[index].send(url);
+    }
+
+    /// Decodes image bodies the workers finished downloading, a few per frame
+    /// so one huge photo cannot stall scrolling. New pixels invalidate the
+    /// painted cache, and settled fetches fire their `load`/`error` events.
+    fn drain_image_fetches(&mut self) {
+        let Some(mut fetcher) = self.image_fetcher.take() else { return };
+        let mut settled = 0usize;
+        let started = Instant::now();
+        while settled < 4 && started.elapsed() < Duration::from_millis(25) {
+            match fetcher.results.try_recv() {
+                Ok(item) => {
+                    self.image_inflight.remove(&item.key);
+                    let key = item.key;
+                    match item.result {
+                        Ok(bytes) => {
+                            if !self.state.borrow_mut().images.insert_bytes(&key, &bytes) {
+                                self.state.borrow_mut().images.mark_failed(&key);
+                            } else {
+                                self.paint_cache = None;
+                            }
+                        }
+                        Err(e) => {
+                            self.errors.push(format!("image {key}: {e}"));
+                            self.state.borrow_mut().images.mark_failed(&key);
+                        }
+                    }
+                    let mut s = self.state.borrow_mut();
+                    s.images_settled = s.images_settled.wrapping_add(1);
+                    settled += 1;
+                }
+                Err(_) => break,
+            }
+        }
+        self.image_fetcher = Some(fetcher);
+        if settled > 0 {
+            self.fire_image_events();
+        }
     }
 
     /// Records the `@font-face` rules of a stylesheet. `base` is the URL of the

@@ -503,6 +503,37 @@ impl Canvas {
         if area.is_empty() {
             return;
         }
+        // The shell composites a page canvas at its native size and integer
+        // position on every frame. Going through the generic sampler did a
+        // float divide, a scale and a `get` per pixel (~6.7 ms a frame at
+        // 1280x700); an opaque 1:1 source is a row copy instead.
+        if opacity >= 1.0
+            && dst.x.fract() == 0.0
+            && dst.y.fract() == 0.0
+            && (dst.w - other.width as f32).abs() < 0.001
+            && (dst.h - other.height as f32).abs() < 0.001
+            && other.is_opaque()
+        {
+            let ox = dst.x as i32;
+            let oy = dst.y as i32;
+            let x0 = (area.x.floor() as i32).max(ox).max(0);
+            let y0 = (area.y.floor() as i32).max(oy).max(0);
+            let x1 = (area.right().ceil() as i32)
+                .min(ox + other.width as i32)
+                .min(self.width as i32);
+            let y1 = (area.bottom().ceil() as i32)
+                .min(oy + other.height as i32)
+                .min(self.height as i32);
+            if x1 > x0 && y1 > y0 {
+                let run = (x1 - x0) as usize * 4;
+                for y in y0..y1 {
+                    let src = (((y - oy) as usize) * other.width + (x0 - ox) as usize) * 4;
+                    let dst = ((y as usize) * self.width + x0 as usize) * 4;
+                    self.pixels[dst..dst + run].copy_from_slice(&other.pixels[src..src + run]);
+                }
+            }
+            return;
+        }
         for y in (area.y.floor() as i32)..(area.bottom().ceil() as i32) {
             for x in (area.x.floor() as i32)..(area.right().ceil() as i32) {
                 let u = ((x as f32 + 0.5 - dst.x) / dst.w * other.width as f32).floor() as i32;
@@ -520,6 +551,12 @@ impl Canvas {
 
     pub fn to_rgba_bytes(&self) -> &[u8] {
         &self.pixels
+    }
+
+    /// True when every pixel is fully opaque, which lets a 1:1 composite copy
+    /// bytes instead of blending each one.
+    pub fn is_opaque(&self) -> bool {
+        self.pixels.chunks_exact(4).all(|px| px[3] == 255)
     }
 
     /// Converts to the `0x00RRGGBB` words a window framebuffer takes, reusing
@@ -732,6 +769,24 @@ mod tests {
             }
         }
         assert_eq!(fast.pixels, reference.pixels);
+    }
+
+    #[test]
+    fn one_to_one_composite_copies_the_source() {
+        let mut source = Canvas::new(4, 3);
+        source.fill(Color::rgb(10, 20, 30));
+        let mut frame = Canvas::new(6, 5);
+        frame.fill(Color::WHITE);
+        frame.composite(
+            &source,
+            Rect::new(1.0, 1.0, 4.0, 3.0),
+            1.0,
+            frame.bounds(),
+        );
+        assert_eq!(frame.get(1, 1), Color::rgb(10, 20, 30));
+        assert_eq!(frame.get(4, 3), Color::rgb(10, 20, 30));
+        assert_eq!(frame.get(0, 0), Color::WHITE);
+        assert_eq!(frame.get(5, 4), Color::WHITE);
     }
 
     #[test]

@@ -222,6 +222,14 @@ impl Browser {
     /// a worker thread; `poll` turns it into a page over the following frames,
     /// so the window keeps painting and accepting input meanwhile.
     fn begin_navigation(&mut self, url: &str, kind: NavKind, index: Option<usize>) {
+        // A new navigation supersedes a build that is still assembling this
+        // tab's previous page. Without this, pressing Back while a heavy page
+        // boots leaves the old build running (and it can install itself after
+        // the user has already left), keeping the UI blocked for its duration.
+        if self.build_nav.as_ref().map(|(tab, _, _)| *tab == self.active).unwrap_or(false) {
+            self.building = None;
+            self.build_nav = None;
+        }
         let target = Url::parse(url).unwrap_or_else(|| Url::parse("about:blank").unwrap());
         // New-tab pages are generated in memory: loading them inline keeps tab
         // creation instant and needs no thread.
@@ -527,4 +535,28 @@ fn unescape(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::page::LoadOptions;
+
+    #[test]
+    fn a_new_navigation_cancels_a_stalled_build_for_the_tab() {
+        let mut browser = Browser::new(Size::new(800.0, 600.0));
+        let page = Page::load(
+            "veyra://newtab",
+            LoadOptions {
+                viewport: browser.viewport,
+                scripts: true,
+                max_script_bytes: 1_000_000,
+            },
+        );
+        browser.building = Some(page);
+        browser.build_nav = Some((browser.active, None, NavKind::Navigate));
+        browser.navigate("veyra://newtab");
+        assert!(browser.building.is_none(), "stale build kept running");
+        assert!(browser.build_nav.is_none());
+    }
 }
