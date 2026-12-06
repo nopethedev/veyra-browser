@@ -1419,15 +1419,24 @@ pub fn parse_calc_number(
 }
 
 /// Parses 1–4 length values using CSS's TRBL expansion.
-pub fn parse_four_lengths(text: &str, font_size: f32, root_size: f32, viewport: Size) -> Option<EdgesLength> {
+/// Splits a value at top-level whitespace, keeping function arguments
+/// together: `calc(.25rem * 6) 1px` is two parts, not four. Shorthands that
+/// split with `split_whitespace` dropped every `calc()` (Tailwind 4 writes
+/// `gap: calc(var(--spacing) * 6)`) and every space-separated `rgb()`.
+pub fn split_top_level_ws(text: &str) -> Vec<&str> {
     let mut parts: Vec<&str> = Vec::new();
     let mut depth = 0i32;
     let mut start: Option<usize> = None;
     for (i, ch) in text.char_indices() {
         match ch {
-            '(' => depth += 1,
+            '(' => {
+                depth += 1;
+                if start.is_none() {
+                    start = Some(i);
+                }
+            }
             ')' => depth -= 1,
-            c if c.is_whitespace() && depth == 0 => {
+            c if c.is_whitespace() && depth <= 0 => {
                 if let Some(s) = start.take() {
                     parts.push(&text[s..i]);
                 }
@@ -1442,6 +1451,11 @@ pub fn parse_four_lengths(text: &str, font_size: f32, root_size: f32, viewport: 
     if let Some(s) = start {
         parts.push(&text[s..]);
     }
+    parts
+}
+
+pub fn parse_four_lengths(text: &str, font_size: f32, root_size: f32, viewport: Size) -> Option<EdgesLength> {
+    let parts = split_top_level_ws(text);
     if parts.is_empty() || parts.len() > 4 {
         return None;
     }

@@ -43,9 +43,9 @@ pre {
   font-size: 0.85em;
 }
 code, kbd, samp, tt { font-family: DejaVu Sans Mono; font-size: 0.9em; }
-a { color: #0000ee; text-decoration: underline; cursor: pointer; }
-a:visited { color: #551a8b; }
-a:active { color: #ee0000; }
+a:link { color: #0000ee; text-decoration: underline; cursor: pointer; }
+a:visited { color: #551a8b; text-decoration: underline; cursor: pointer; }
+a:link:active, a:visited:active { color: #ee0000; }
 b, strong { font-weight: bold; }
 i, em, cite, var, dfn { font-style: italic; }
 u, ins { text-decoration: underline; }

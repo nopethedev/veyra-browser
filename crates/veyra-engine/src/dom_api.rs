@@ -743,6 +743,9 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                 s.doc.remove_attr(n, "disabled");
             }
             s.mark_sibling_scope_dirty(n);
+            if s.doc.tag_name(n) == "link" {
+                s.mark_sheets_dirty();
+            }
             Ok(())
         },
     );

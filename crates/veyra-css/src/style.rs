@@ -851,7 +851,7 @@ impl ComputedStyle {
                 }
             }
             "border-color" => {
-                let parts: Vec<&str> = v.split_whitespace().collect();
+                let parts = split_top_level_ws(v);
                 let colors: Vec<Color> = parts.iter().filter_map(|p| col(p)).collect();
                 if !colors.is_empty() {
                     let (t, r, b, l) = match colors.len() {
@@ -1341,7 +1341,7 @@ impl ComputedStyle {
             }
             "border-collapse" => self.border_collapse = v == "collapse",
             "border-spacing" => {
-                if let Some(l) = parse_length(v.split_whitespace().next().unwrap_or(v), self.font_size, ctx.root_font_size, vp) {
+                if let Some(l) = parse_length(split_top_level_ws(v).first().copied().unwrap_or(v), self.font_size, ctx.root_font_size, vp) {
                     self.border_spacing = l.resolve(self.font_size).unwrap_or(0.0);
                 }
             }
@@ -1413,7 +1413,7 @@ impl ComputedStyle {
             }
             "order" => self.order = v.parse::<i32>().unwrap_or(0),
             "gap" | "grid-gap" => {
-                let parts: Vec<&str> = v.split_whitespace().collect();
+                let parts = split_top_level_ws(v);
                 if let Some(r) = parts.first().and_then(|p| len(p)) {
                     self.row_gap = r;
                 }
@@ -1537,7 +1537,7 @@ impl ComputedStyle {
                 self.transform = parse_transform(v, self.font_size, ctx.viewport);
             }
             "transform-origin" => {
-                let parts: Vec<&str> = v.split_whitespace().collect();
+                let parts = split_top_level_ws(v);
                 let mut origin = (Length::percent(50.0), Length::percent(50.0));
                 let mut seen_y = false;
                 for p in &parts {
@@ -3020,7 +3020,7 @@ fn background_position_length(v: &str) -> Option<Length> {
 /// horizontal keyword centres y. Two values may be in either order when they
 /// name different axes (`top center`, `right bottom`).
 fn parse_background_position(v: &str) -> (Length, Length) {
-    let parts: Vec<&str> = v.split_whitespace().collect();
+    let parts = split_top_level_ws(v);
     let keyword = |p: &str| -> Option<(bool, Length)> {
         match p {
             "left" => Some((true, Length::percent(0.0))),

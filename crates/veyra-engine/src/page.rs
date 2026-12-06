@@ -2904,7 +2904,7 @@ impl Page {
                     // Relative `src` URLs belong to this sheet, so its font
                     // rules are resolved now, while its URL is known.
                     self.queue_font_faces(&css, &resp.url);
-                    self.state.borrow_mut().net_css.push(css);
+                    self.state.borrow_mut().net_css.push((key.clone(), css));
                     self.state.borrow_mut().mark_sheets_dirty();
                 }
             }

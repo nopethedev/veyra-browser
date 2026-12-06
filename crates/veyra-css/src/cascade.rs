@@ -1405,7 +1405,25 @@ fn presentation_hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
                 let w = border.parse::<f32>().unwrap_or(1.0).max(1.0);
                 out.push(hint("border-width", format!("{w}px")));
                 out.push(hint("border-style", "outset".into()));
+                out.push(hint("border-color", "gray".into()));
             }
+        }
+    }
+    // HTML's rendering rules give every cell of a `<table border>` a 1px
+    // inset border (`table[border] > tr > td`); the W3C CSS 2 property
+    // table drew no cell borders at all without it.
+    if matches!(tag, "td" | "th") && doc.attr(node, "border").is_none() {
+        let mut cur = doc.parent(node);
+        while let Some(p) = cur {
+            if doc.tag_name(p) == "table" {
+                if doc.attr(p, "border").is_some_and(|b| b.trim() != "0") {
+                    out.push(hint("border-width", "1px".into()));
+                    out.push(hint("border-style", "inset".into()));
+                    out.push(hint("border-color", "gray".into()));
+                }
+                break;
+            }
+            cur = doc.parent(p);
         }
     }
     if let Some(width) = doc.attr(node, "width") {

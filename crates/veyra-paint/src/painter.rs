@@ -959,10 +959,11 @@ impl<'a> Painter<'a> {
         let width = ((pen - x) / self.scale).max(t.rect.w);
         let color = t.decoration_color.unwrap_or(t.color);
         let thickness = (spec.size / 14.0).max(1.0);
+        let lead = t.deco_lead * self.scale;
         let mut line = |offset: f32| {
             let y = (baseline + offset).round();
             self.canvas.fill_rect(
-                Rect::new(x, y, width * self.scale, thickness),
+                Rect::new(x - lead, y, width * self.scale + lead, thickness),
                 color,
                 clip,
             );

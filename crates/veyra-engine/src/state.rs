@@ -74,7 +74,9 @@ pub struct DomState {
     pub canvas_context_types: HashMap<NodeId, String>,
     pub base: Url,
     /// Author stylesheets fetched from `<link rel=stylesheet>`.
-    pub net_css: Vec<String>,
+    /// Fetched stylesheets as (URL, text). A sheet whose `<link>` is
+    /// `disabled` is left out of the cascade.
+    pub net_css: Vec<(String, String)>,
     pub extra_css: Vec<String>,
     /// Constructed sheets adopted on the document (`None`) or a shadow root.
     pub adopted_sheets: Vec<(Option<NodeId>, String)>,
@@ -420,7 +422,29 @@ impl DomState {
         let mut sources: Vec<String> = Vec::new();
         let mut shadow_sources: Vec<(String, NodeId)> = Vec::new();
         let doc = &self.doc;
-        sources.extend(self.net_css.iter().cloned());
+        // `link.disabled = true` turns a sheet off (mdBook disables the
+        // highlight themes it is not using; applying them painted inline
+        // code as black boxes). A URL stays on while any enabled link names it.
+        let mut disabled: Vec<String> = Vec::new();
+        let mut enabled: Vec<String> = Vec::new();
+        for n in doc.elements_in_document_order() {
+            if doc.tag_name(n) != "link" {
+                continue;
+            }
+            let Some(href) = doc.attr(n, "href") else { continue };
+            let url = self.base.resolve(href).to_string();
+            if doc.attr(n, "disabled").is_some() {
+                disabled.push(url);
+            } else {
+                enabled.push(url);
+            }
+        }
+        sources.extend(
+            self.net_css
+                .iter()
+                .filter(|(url, _)| !disabled.contains(url) || enabled.contains(url))
+                .map(|(_, css)| css.clone()),
+        );
         for n in doc.elements_in_document_order() {
             if doc.tag_name(n) == "style" {
                 sources.push(doc.text_content(n));

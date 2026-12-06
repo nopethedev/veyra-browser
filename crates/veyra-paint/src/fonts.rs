@@ -333,7 +333,7 @@ impl FontSystem {
         ]);
         let mut buf = rustybuzz::UnicodeBuffer::new();
         buf.push_str(text);
-        let shaped = rustybuzz::shape(&rb, &[], buf);
+        let shaped = rustybuzz::shape(&rb, &no_ligatures(), buf);
         // Byte offset of each char -> its index, so cluster advances land on
         // the first character of their cluster.
         let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
@@ -526,12 +526,26 @@ fn shape_width(data: &[u8], text: &str, spec: &FontSpec) -> Option<f32> {
     ]);
     let mut buf = rustybuzz::UnicodeBuffer::new();
     buf.push_str(text);
-    let glyphs = rustybuzz::shape(&face, &[], buf);
+    let glyphs = rustybuzz::shape(&face, &no_ligatures(), buf);
     let mut width = 0.0f32;
     for (info, pos) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
         width += hinted_advance(&face, info.glyph_id, pos.x_advance, upem, size);
     }
     Some(width + spec.letter_spacing * text.chars().count() as f32)
+}
+
+/// Shaping features for measuring text that is painted one character at a
+/// time. A ligature gives its whole advance to the first character of the
+/// cluster and zero to the rest, so the per-character painter drew the "i"
+/// of "fi" under the next letter ("f nd" on GOV.UK and the Rust Book).
+/// Standard ligatures have the advance of their parts, so turning them off
+/// keeps the widths and paints every character where it belongs.
+fn no_ligatures() -> [rustybuzz::Feature; 2] {
+    use rustybuzz::ttf_parser::Tag;
+    [
+        rustybuzz::Feature::new(Tag::from_bytes(b"liga"), 0, ..),
+        rustybuzz::Feature::new(Tag::from_bytes(b"clig"), 0, ..),
+    ]
 }
 
 /// One glyph's advance as Chromium lays it out.
