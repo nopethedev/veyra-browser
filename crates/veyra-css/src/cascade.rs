@@ -971,6 +971,7 @@ impl StyleEngine {
                 }
             }
         }
+        style.resolve_medium_monospace();
         if debug_here {
             eprintln!(
                 "STYLE-TRACE result font-size={} line-height={} (factor {:?} normal {}) opacity={}",

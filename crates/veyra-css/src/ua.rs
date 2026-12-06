@@ -11,7 +11,7 @@ head, script, style, title, meta, link, base, template, noscript, datalist, para
 }
 html {
   font-family: DejaVu Sans;
-  font-size: 16px;
+  font-size: medium;
   color: #000000;
   background-color: #ffffff;
 }
@@ -37,12 +37,11 @@ li { display: list-item; }
 dl { margin: 1em 0; }
 dd { margin-left: 40px; }
 pre {
-  font-family: DejaVu Sans Mono;
+  font-family: monospace;
   white-space: pre;
   margin: 1em 0;
-  font-size: 0.85em;
 }
-code, kbd, samp, tt { font-family: DejaVu Sans Mono; font-size: 0.9em; }
+code, kbd, samp, tt { font-family: monospace; }
 a:link { color: #0000ee; text-decoration: underline; cursor: pointer; }
 a:visited { color: #551a8b; text-decoration: underline; cursor: pointer; }
 a:link:active, a:visited:active { color: #ee0000; }

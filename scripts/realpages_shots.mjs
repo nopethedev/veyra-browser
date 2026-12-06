@@ -342,3 +342,16 @@ for (const e of report.sites) {
 lines.push('', 'JSON with every error message, request failure and diff region: `report.json`.');
 fs.writeFileSync(path.join(OUT, 'report.md'), lines.join('\n') + '\n');
 console.log(`\nreport: ${path.join(OUT, 'report.json')}`);
+// Attach the pixel-cause buckets and rewrite report.md as the ranking when the
+// classifier has been built. A sweep without it still produces the raw report.
+if (
+  fs.existsSync('target/release/examples/diff_classes') &&
+  !args.includes('--no-classify')
+) {
+  const classified = spawnSync(
+    process.execPath,
+    ['scripts/classify_sweep.mjs', path.join(OUT, 'report.json')],
+    { stdio: 'inherit' },
+  );
+  if (classified.status !== 0) console.error('cause classification failed; raw report kept');
+}

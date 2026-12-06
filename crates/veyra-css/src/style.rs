@@ -362,6 +362,14 @@ pub struct ComputedStyle {
     pub color: Color,
     pub font_family: String,
     pub font_size: f32,
+    /// The used size is the `medium` keyword (the initial value or an
+    /// inherited keyword), not an absolute length. Chromium resolves medium
+    /// against a 13px fixed default for a monospace family while ordinary
+    /// text gets 16px; `font-size:16px` on the parent deliberately opts out.
+    pub font_size_medium: bool,
+    /// `font_size` has already been resolved against the 13px fixed-pitch
+    /// base, so descendants inherit 13px and must not scale it again.
+    pub font_size_medium_resolved: bool,
     pub font_weight: u16,
     pub font_style: FontStyle,
     pub container_type: ContainerType,
@@ -564,6 +572,8 @@ impl ComputedStyle {
             color: Color::rgb(0, 0, 0),
             font_family: "DejaVu Sans".into(),
             font_size: 16.0,
+            font_size_medium: true,
+            font_size_medium_resolved: false,
             font_weight: 400,
             font_style: FontStyle::Normal,
             line_height: 19.2,
@@ -662,6 +672,8 @@ impl ComputedStyle {
         s.color = parent.color;
         s.font_family = parent.font_family.clone();
         s.font_size = parent.font_size;
+        s.font_size_medium = parent.font_size_medium;
+        s.font_size_medium_resolved = parent.font_size_medium_resolved;
         s.font_weight = parent.font_weight;
         s.font_style = parent.font_style;
         s.line_height = parent.line_height;
@@ -711,6 +723,34 @@ impl ComputedStyle {
 
     pub fn font_size_px(&self) -> f32 {
         self.font_size.max(1.0)
+    }
+
+    /// Chromium's fixed-pitch default: a monospace family whose size is still
+    /// the `medium` keyword computes 13px, while ordinary medium text computes
+    /// 16px. An explicit length on this element or an ancestor opts out.
+    pub fn resolve_medium_monospace(&mut self) {
+        if !self.font_size_medium || self.font_size_medium_resolved {
+            return;
+        }
+        // Only the generic keyword itself gets the fixed default. A family
+        // list such as `plexMono, monospace` uses the downloaded face when it
+        // loaded, so Chromium keeps the inherited size; testing every list
+        // member made Tailwind's 14px code blocks 11.375px.
+        let first = self.font_family.split(',').next().unwrap_or("").trim();
+        let generic_mono = first
+            .trim_matches('"')
+            .trim_matches('\'')
+            .eq_ignore_ascii_case("monospace");
+        if !generic_mono {
+            return;
+        }
+        // `medium` is 16px for ordinary text; a relative size was already
+        // resolved against that base, so scale it to the 13px fixed base.
+        self.font_size *= 13.0 / 16.0;
+        self.font_size_medium_resolved = true;
+        if let Some(f) = self.line_height_factor {
+            self.line_height = (f * self.font_size).max(1.0);
+        }
     }
 
     /// Applies one declaration. Returns true when the property is supported.
@@ -1200,6 +1240,22 @@ impl ComputedStyle {
                 });
                 if let Some(s) = size {
                     self.font_size = s.clamp(1.0, 400.0);
+                    // Relative sizes keep the inherited medium base: Chromium
+                    // computes `code { font-size: .9em }` as 11.7px, i.e. .9 ×
+                    // the 13px fixed-pitch default, not .9 × 16px. Lengths and
+                    // the other absolute keywords opt out.
+                    let relative = v.ends_with('%')
+                        || v.ends_with("em")
+                        || v.ends_with("ex")
+                        || v.ends_with("ch");
+                    self.font_size_medium = if relative {
+                        self.font_size_medium
+                    } else {
+                        matches!(
+                            v,
+                            "medium" | "inherit" | "unset" | "initial" | "revert" | "revert-layer"
+                        )
+                    };
                     if let Some(f) = self.line_height_factor {
                         self.line_height = (f * self.font_size).max(1.0);
                     }
@@ -2851,6 +2907,32 @@ mod tests {
             current_color: Color::BLACK,
             base_url: Url::parse("about:blank").unwrap(),
         }
+    }
+
+    #[test]
+    fn medium_monospace_uses_chromes_fixed_default_size() {
+        let mut s = ComputedStyle::inherit_base(&ComputedStyle::initial());
+        s.font_family = "monospace".into();
+        s.resolve_medium_monospace();
+        assert_eq!(s.font_size, 13.0);
+
+        // A relative size resolves against that 13px base, and a descendant
+        // inheriting the resolved face does not get scaled a second time.
+        let mut t = ComputedStyle::inherit_base(&s);
+        let mut c = ctx();
+        c.font_size = s.font_size;
+        assert!(t.apply("font-size", ".9em", &c));
+        assert_eq!(t.font_size, 11.7);
+        t.resolve_medium_monospace();
+        assert_eq!(t.font_size, 11.7);
+
+        // An explicit length, even the same 16px, is not the medium keyword:
+        // Chromium leaves code inside a 16px parent at 16px.
+        let mut s = ComputedStyle::inherit_base(&ComputedStyle::initial());
+        s.font_family = "monospace".into();
+        assert!(s.apply("font-size", "16px", &ctx()));
+        s.resolve_medium_monospace();
+        assert_eq!(s.font_size, 16.0);
     }
 
     #[test]
