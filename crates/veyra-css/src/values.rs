@@ -1121,6 +1121,25 @@ fn parse_single_length(s: &str, font_size: f32, root_size: f32, viewport: Size) 
             return v.trim().parse::<f32>().ok().map(|n| Length::px(n * base / 100.0));
         }
     }
+    // Small, large and dynamic viewport units (`100dvh`, Tailwind 4's
+    // `min-h-dvh`) all equal the plain viewport units in a window with no
+    // retractable browser UI. Without them every such length was dropped.
+    for (unit, base) in [
+        ("vmin", viewport.w.min(viewport.h)),
+        ("vmax", viewport.w.max(viewport.h)),
+        ("vw", viewport.w),
+        ("vh", viewport.h),
+        ("vi", viewport.w),
+        ("vb", viewport.h),
+    ] {
+        for prefix in ["d", "s", "l"] {
+            if let Some(v) = s.strip_suffix(unit).and_then(|v| v.strip_suffix(prefix)) {
+                if let Ok(n) = v.trim().parse::<f32>() {
+                    return Some(Length::px(n * base / 100.0));
+                }
+            }
+        }
+    }
     if let Some(v) = s.strip_suffix("vw") {
         return v.trim().parse::<f32>().ok().map(|n| Length::px(n * viewport.w / 100.0));
     }

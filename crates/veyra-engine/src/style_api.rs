@@ -810,14 +810,28 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             }
         }
         "border-radius" => format!("{}px", css_num(style.border_radius)),
-        "overflow" => {
-            let name = |o: Overflow| match o {
+        "float" | "css-float" => match style.float {
+            veyra_css::values::Float::None => "none",
+            veyra_css::values::Float::Left => "left",
+            veyra_css::values::Float::Right => "right",
+        }
+        .into(),
+        "clear" => match style.clear {
+            veyra_css::values::Clear::None => "none",
+            veyra_css::values::Clear::Left => "left",
+            veyra_css::values::Clear::Right => "right",
+            veyra_css::values::Clear::Both => "both",
+        }
+        .into(),
+        "overflow" | "overflow-x" | "overflow-y" => {
+            let name_is = |a: &str, b: &str| a == b;
+            let name_of = |o: Overflow| -> String { match o {
                 Overflow::Visible => "visible",
                 Overflow::Hidden => "hidden",
                 Overflow::Scroll => "scroll",
                 Overflow::Auto => "auto",
                 Overflow::Clip => "clip",
-            };
+            }.to_string() };
             // CSS Overflow: a visible axis computes to auto when the other
             // axis is not visible (Chromium reports auto scroll, not
             // visible scroll).
@@ -829,10 +843,14 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             if y == Overflow::Visible && x != Overflow::Visible {
                 y = Overflow::Auto;
             }
-            if x == y {
-                name(x).into()
+            if name_is(name, "overflow-x") {
+                name_of(x)
+            } else if name_is(name, "overflow-y") {
+                name_of(y)
+            } else if x == y {
+                name_of(x)
             } else {
-                format!("{} {}", name(x), name(y))
+                format!("{} {}", name_of(x), name_of(y))
             }
         }
         "transform" => style

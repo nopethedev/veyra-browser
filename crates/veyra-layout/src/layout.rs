@@ -312,6 +312,13 @@ pub fn layout_document(
         }
         *right = right.max(b.rect.right() + b.margin.right);
         *bottom = bottom.max(b.rect.bottom() + b.margin.bottom);
+        // A box that clips (overflow hidden/auto/scroll/clip) keeps its
+        // overflow to itself: Tailwind's docs sidebar scrolls a 7,400px
+        // nav inside a 711px box, which made the page 7,465px tall instead
+        // of 3,379. `<html>`/`<body>` overflow belongs to the viewport.
+        if b.clip && b.tag != "html" && b.tag != "body" {
+            return;
+        }
         for c in &b.children {
             overflow_bounds(c, right, bottom);
         }
@@ -1830,8 +1837,26 @@ impl<'a> Engine<'a> {
                         first_block = false;
                     }
                     if cs.float != Float::None {
-                        let mut w = self.shrink_to_fit(child, &cs, content.w);
-                        w = w.min(content.w).max(0.0);
+                        // A float with a width uses it (border box here);
+                        // only `width: auto` shrinks to fit. GOV.UK's
+                        // `width: 66.6667%` columns came out as wide as
+                        // their text.
+                        let mut w = match cs.width.resolve(content.w) {
+                            Some(sw) if !cs.width.is_intrinsic() => {
+                                let edges = cs.padding.to_edges(content.w).horizontal()
+                                    + cs.border_edges_width().horizontal();
+                                if cs.box_sizing == BoxSizing::BorderBox {
+                                    sw.max(edges)
+                                } else {
+                                    sw + edges
+                                }
+                            }
+                            _ => {
+                                let w = self.shrink_to_fit(child, &cs, content.w);
+                                w.min(content.w)
+                            }
+                        };
+                        w = w.max(0.0);
                         let outer_w = w + m.left + m.right;
                         // CSS 2.1 9.5.1: a float goes as high as it can, never
                         // above an earlier float, and beside the floats already
@@ -2010,6 +2035,24 @@ impl<'a> Engine<'a> {
                 strut = MarginStrut::zero();
                 last_was_inline = true;
                 first_block = false;
+            }
+        }
+        // The clearfix: a block-level `::after { content: ""; clear: both }`
+        // sits below the floats before it, so its parent grows around them.
+        // GOV.UK's `.govuk-grid-row` and Bootstrap 3's `.row` are built on
+        // it; ignoring the clearance collapsed every such row to 0px.
+        if let Some(after) = self.styles.pseudo_style_rc(node, PseudoElement::After) {
+            if after.content.is_some()
+                && after.clear != Clear::None
+                && !after.display.is_inline_level()
+                && after.display != Display::None
+                && !after.position.is_out_of_flow()
+                && float_bottom > y
+            {
+                let at = y + strut.value();
+                self.place_deferred(&mut children, &mut deferred, at);
+                y = at.max(float_bottom);
+                strut = MarginStrut::zero();
             }
         }
         if !deferred.is_empty() {
@@ -7238,6 +7281,34 @@ mod tests {
         );
         let i = tree.boxes[&doc.get_element_by_id("i").unwrap()];
         assert_eq!((i.w, i.h), (96.0, 48.0));
+    }
+
+    #[test]
+    fn dynamic_viewport_units_and_clipped_overflow() {
+        let (doc, tree) = build(
+            "<div id=a></div><div id=s><div id=tall></div></div>",
+            "body{margin:0} #a{height:calc(100dvh - 100px)} #s{height:50svh;overflow-y:auto} #tall{height:5000px}",
+            500.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        assert_eq!(a.h, 700.0);
+        // The scroller's 5000px child scrolls inside it; the page ends at
+        // the scroller (700 + 400px).
+        assert_eq!(tree.content_size.h, 700.0 + 400.0);
+    }
+
+    #[test]
+    fn clearfix_row_contains_its_percentage_float() {
+        // GOV.UK / Bootstrap 3 grid rows.
+        let (doc, tree) = build(
+            "<div class=row id=r><div class=col id=c><div style='height:86px'></div></div></div><div id=a>after</div>",
+            "body{margin:0} .row{margin:0 -15px} .row::after{content:'';display:block;clear:both} .col{float:left;width:66.6667%;padding:0 15px;box-sizing:border-box}",
+            1020.0,
+        );
+        let b = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()];
+        assert!((b("c").w - 700.0).abs() < 0.5, "column {}", b("c").w);
+        assert_eq!(b("r").h, 86.0);
+        assert_eq!(b("a").y, 86.0);
     }
 
     #[test]
