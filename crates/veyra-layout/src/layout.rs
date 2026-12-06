@@ -135,6 +135,10 @@ pub struct TextFragment {
     /// The run is drawn right to left, so paint starts it at the fragment's
     /// right edge instead of its left one.
     pub rtl: bool,
+    /// Width of the collapsed space before this word that its text
+    /// decoration also covers: an underline runs across the spaces of one
+    /// text node instead of stopping at every word.
+    pub deco_lead: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -736,7 +740,13 @@ impl<'a> Engine<'a> {
         };
         let tag = self.doc.tag_name(node).to_string();
         let auto_margins_allowed = !std::mem::replace(&mut self.suppress_auto_margins, false);
-        let mut margin = self.resolve_margins(&style, cb_width);
+        // Margins do not apply to table cells (CSS 2.1 17.5); IANA's
+        // `td{margin:1.2em 0}` made every root-zone row twice as tall.
+        let mut margin = if kind == LayoutKind::TableCell {
+            Edges::ZERO
+        } else {
+            self.resolve_margins(&style, cb_width)
+        };
         let border = style.border_edges_width();
         let padding = style.padding.to_edges(cb_width);
         let inner_extra = padding.horizontal() + border.horizontal();
@@ -832,8 +842,13 @@ impl<'a> Engine<'a> {
                     || matches!(style.height, Length::Px(_))
                     || matches!(style.height, Length::Calc { px, .. } if px != 0.0)
                     || matches!(style.height, Length::Clamped { .. });
+                // Chromium sizes a table cell's `height` as its border box
+                // whatever its `box-sizing`: IANA's `td{height:30px;
+                // padding:5px}` rows are 30px, not 41.
+                let border_box =
+                    style.box_sizing == BoxSizing::BorderBox || kind == LayoutKind::TableCell;
                 match style.height.resolve(cb_height.unwrap_or(0.0)) {
-                    Some(h) if definite => Some(if style.box_sizing == BoxSizing::BorderBox {
+                    Some(h) if definite => Some(if border_box {
                         (h - vertical_extra).max(0.0)
                     } else {
                         h.max(0.0)
@@ -1016,7 +1031,13 @@ impl<'a> Engine<'a> {
                 self.cb_stack.pop();
             }
             children = kids;
-            content_h = explicit_h.unwrap_or(h).max(0.0);
+            // A cell's height is only a minimum; taller content grows it.
+            content_h = match explicit_h {
+                Some(e) if kind == LayoutKind::TableCell => e.max(h),
+                Some(e) => e,
+                None => h,
+            }
+            .max(0.0);
             scroll_size = Size::new(content_w, content_h);
             for c in &children {
                 let bottom = c.rect.bottom() + c.margin.bottom - content_y;
@@ -1191,6 +1212,14 @@ impl<'a> Engine<'a> {
         .min(width.max(0.0).max(0.0) + 1000.0)
     }
 
+    /// The root element's font size, the basis of `rem`.
+    fn root_font_size(&self) -> f32 {
+        self.doc
+            .document_element()
+            .map(|html| self.style_of(html).font_size)
+            .unwrap_or(16.0)
+    }
+
     /// The used content size of an outermost `<svg>`: CSS 2 §10.3.2 and
     /// §10.6.2 sizing with the min/max constraint table of §10.4. Its
     /// `width`/`height` attributes are presentation hints (the CSS size
@@ -1204,7 +1233,26 @@ impl<'a> Engine<'a> {
             if let Some(p) = v.strip_suffix('%') {
                 return p.trim().parse::<f32>().ok().map(Length::Percent);
             }
-            v.trim_end_matches("px").trim().parse::<f32>().ok().filter(|n| *n >= 0.0).map(Length::Px)
+            // SVG's `width`/`height` are CSS lengths, so units are allowed:
+            // CNN's privacy icon is `width="2.14em" height="1em"`, and
+            // dropping the unit made it fill the line at 1260x588.
+            let split = v
+                .find(|c: char| c.is_ascii_alphabetic())
+                .unwrap_or(v.len());
+            let (num, unit) = v.split_at(split);
+            let scale = match unit.trim().to_ascii_lowercase().as_str() {
+                "" | "px" => 1.0,
+                "em" => style.font_size,
+                "rem" => self.root_font_size(),
+                "ex" => style.font_size * 0.5,
+                "pt" => 4.0 / 3.0,
+                "pc" => 16.0,
+                "in" => 96.0,
+                "cm" => 96.0 / 2.54,
+                "mm" => 96.0 / 25.4,
+                _ => return None,
+            };
+            num.trim().parse::<f32>().ok().filter(|n| *n >= 0.0).map(|n| Length::Px(n * scale))
         };
         let attr_w = attr_len("width");
         let attr_h = attr_len("height");
@@ -1509,6 +1557,7 @@ impl<'a> Engine<'a> {
                 opacity: style.opacity,
                 is_marker: true,
                 rtl: false,
+                deco_lead: 0.0,
             });
         }
         if style.list_style_position == ListStylePosition::Inside {
@@ -1667,18 +1716,57 @@ impl<'a> Engine<'a> {
                     if cs.float != Float::None {
                         let mut w = self.shrink_to_fit(child, &cs, content.w);
                         w = w.min(content.w).max(0.0);
-                        let fx = if cs.float == Float::Right {
-                            content.right() - w - m.left - m.right
+                        let outer_w = w + m.left + m.right;
+                        // CSS 2.1 9.5.1: a float goes as high as it can, never
+                        // above an earlier float, and beside the floats already
+                        // there when it fits, else below them. Every left float
+                        // went to the content edge, so float-based menus
+                        // (SQLite's, `li{float:left}`) piled onto one spot.
+                        let mut fy = y + strut.value();
+                        for (r, _) in &floats {
+                            fy = fy.max(r.y);
+                        }
+                        let mut fx = None;
+                        for _ in 0..64 {
+                            let (li, ri) = float_insets(&self.active_floats, fy, 1.0, content);
+                            if outer_w <= content.w - li - ri + 0.01 || (li <= 0.0 && ri <= 0.0) {
+                                fx = Some(if cs.float == Float::Right {
+                                    content.right() - ri - outer_w
+                                } else {
+                                    content.x + li
+                                });
+                                break;
+                            }
+                            let next = self
+                                .active_floats
+                                .iter()
+                                .filter(|(r, _)| r.y <= fy + 0.5 && r.bottom() > fy + 0.5)
+                                .map(|(r, _)| r.bottom())
+                                .fold(f32::INFINITY, f32::min);
+                            if !next.is_finite() {
+                                break;
+                            }
+                            fy = next;
+                        }
+                        let fx = fx.unwrap_or(if cs.float == Float::Right {
+                            content.right() - outer_w
                         } else {
                             content.x
-                        };
+                        });
                         let b = self.layout_element(
-                            child, None, fx, y + strut.value(), content.w, cb_height, Some(w), None,
+                            child, None, fx, fy, content.w, cb_height, Some(w), None,
                             kind_for(&cs, self.doc.tag_name(child)), depth + 1,
                         );
-                        float_bottom = float_bottom.max(b.rect.bottom());
-                        floats.push((b.rect, cs.float));
-                        self.active_floats.push((b.rect, cs.float));
+                        // Floats are avoided by their margin boxes.
+                        let outer = Rect::new(
+                            b.rect.x - b.margin.left,
+                            b.rect.y - b.margin.top,
+                            b.rect.w + b.margin.horizontal(),
+                            b.rect.h + b.margin.vertical(),
+                        );
+                        float_bottom = float_bottom.max(outer.bottom());
+                        floats.push((outer, cs.float));
+                        self.active_floats.push((outer, cs.float));
                         children.push(b);
                         continue;
                     }
@@ -2177,7 +2265,15 @@ impl<'a> Engine<'a> {
                             .and_modify(|r| *r = r.union(&rect))
                             .or_insert(rect);
                     }
-                    flush(&mut current, &mut lines, &mut x);
+                    if current.is_empty() {
+                        // A break on an empty line still ends a line box:
+                        // `x<br><br>y` is three lines. Collapsing them hid
+                        // the blank line under Dan Luu's "Patreon posts".
+                        line_insets.push(cur_inset);
+                        lines.push(Vec::new());
+                    } else {
+                        flush(&mut current, &mut lines, &mut x);
+                    }
                     line_top += line_height;
                     cur_inset = float_insets(&self.active_floats, line_top, line_height, content);
                     pending_space = None;
@@ -2381,7 +2477,32 @@ impl<'a> Engine<'a> {
                     // Treating those as bottom-aligned made every line that
                     // held one 9px too tall: GitHub's per-word `<span>`s in the
                     // hero h1 turned 61.6px lines into 70.8px ones.
-                    TokenKind::Atomic { .. } => self.atomic_baseline(&placed.token, max_w),
+                    // The extent above and below the baseline follows the
+                    // same `vertical-align` that `aligned_top` places the box
+                    // with. Counting a `middle` logo as sitting on the
+                    // baseline made rust-lang.org's 80px header logo line
+                    // 96px tall and pushed the page down 16px.
+                    TokenKind::Atomic { .. } => {
+                        let t = &placed.token;
+                        let size = t.font.size;
+                        let h = t.height;
+                        match t.style.vertical_align {
+                            VerticalAlign::Baseline => self.atomic_baseline(t, max_w),
+                            VerticalAlign::Middle => {
+                                let up = size * 0.25 + h / 2.0;
+                                (up, h - up)
+                            }
+                            VerticalAlign::Sub => (h - size * 0.2, size * 0.2),
+                            VerticalAlign::Super => (h + size * 0.35, -size * 0.35),
+                            VerticalAlign::Length(v) => (h + v, -v),
+                            // Aligned to the line box itself: the line only
+                            // has to be tall enough to hold it.
+                            _ => {
+                                box_h = box_h.max(h);
+                                (0.0, 0.0)
+                            }
+                        }
+                    }
                     // A generated block box inside an inline does not sit on
                     // the baseline: it grows the line to its own height and
                     // nothing more. Adding it as an ascent on top of the
@@ -2438,6 +2559,7 @@ impl<'a> Engine<'a> {
                 0.0
             };
 
+            let mut prev_text: Option<(Option<NodeId>, f32)> = None;
             for placed in line {
                 let mut px = content.x + inset_left + placed.x + shift + indent;
                 if extra_per_space > 0.0 {
@@ -2447,6 +2569,17 @@ impl<'a> Engine<'a> {
                 let rect = Rect::new(px, y, placed.w, line_h);
                 match &placed.token.kind {
                     TokenKind::Text { text } => {
+                        let deco_lead = match prev_text {
+                            Some((node, right))
+                                if node.is_some()
+                                    && node == placed.token.node
+                                    && placed.token.style.text_decoration != TextDecoration::None
+                                    && px > right =>
+                            {
+                                px - right
+                            }
+                            _ => 0.0,
+                        };
                         if self.measuring == 0 {
                             self.texts.push(TextFragment {
                                 text: text.clone(),
@@ -2466,7 +2599,9 @@ impl<'a> Engine<'a> {
                                 opacity: placed.token.style.opacity,
                                 is_marker: false,
                                 rtl: placed.token.level % 2 == 1,
+                                deco_lead,
                             });
+                            prev_text = Some((placed.token.node, px + placed.w));
                         }
                         for a in &placed.token.ancestors {
                             let (top, bottom) = self.inline_extent(*a, baseline, &mut extents);
@@ -2795,7 +2930,17 @@ impl<'a> Engine<'a> {
         let ws = style.white_space;
         // Paragraph level from the block's own `direction`, as CSS defines it.
         let base = crate::bidi::base_level(style.direction);
-        let push_text = |s: &str, out: &mut Vec<InlineToken>| {
+        // A hyphenated word is split into one token per hyphen chunk so the
+        // line can break after each hyphen, but a browser shapes the whole
+        // word: kerning across the hyphen and rounding happen once. Each chunk
+        // therefore gets the width the whole word gains from it, so the
+        // chunks add up to exactly the word's max-content width. Measured on
+        // their own they came out a pixel wider, and a flex item sized to the
+        // word's width wrapped (Dan Luu's "Senior SWE-Bench" row was 38px
+        // tall instead of 19).
+        let mut hy_prefix = String::new();
+        let mut hy_width = 0.0f32;
+        let mut push_text = |s: &str, out: &mut Vec<InlineToken>, word_ends: bool| {
             if s.is_empty() {
                 return;
             }
@@ -2803,7 +2948,19 @@ impl<'a> Engine<'a> {
             // their joined forms, which are narrower than the isolated ones and
             // decide where the line wraps.
             let text = self.fonts.shape(s, &font);
-            let w = self.fonts.measure(&text, &font);
+            let w = if hy_prefix.is_empty() && word_ends {
+                self.fonts.measure(&text, &font)
+            } else {
+                hy_prefix.push_str(s);
+                let whole = self.fonts.shape(&hy_prefix, &font);
+                let w = (self.fonts.measure(&whole, &font) - hy_width).max(0.0);
+                hy_width += w;
+                if word_ends {
+                    hy_prefix.clear();
+                    hy_width = 0.0;
+                }
+                w
+            };
             let level = crate::bidi::level_of_text(&text, base);
             out.push(InlineToken {
                 kind: TokenKind::Text { text: text.clone() },
@@ -2839,7 +2996,7 @@ impl<'a> Engine<'a> {
             let mut buf = String::new();
             for ch in transformed.chars() {
                 if ch == '\n' {
-                    push_text(&buf, out);
+                    push_text(&buf, out, true);
                     buf.clear();
                     out.push(InlineToken {
                         kind: TokenKind::Newline,
@@ -2859,7 +3016,7 @@ impl<'a> Engine<'a> {
                     buf.push(ch);
                 }
             }
-            push_text(&buf, out);
+            push_text(&buf, out, true);
             return;
         }
 
@@ -2873,7 +3030,7 @@ impl<'a> Engine<'a> {
             let is_ws = ch as u32 == whitespace || ch == '\t' || ch == '\r';
             if ch == '\n' {
                 if ws.preserves_newlines() {
-                    push_text(&word, out);
+                    push_text(&word, out, true);
                     word.clear();
                     out.push(InlineToken {
                         kind: TokenKind::Newline,
@@ -2889,7 +3046,7 @@ impl<'a> Engine<'a> {
                     });
                     prev_space = true;
                 } else if !prev_space {
-                    push_text(&word, out);
+                    push_text(&word, out, true);
                     word.clear();
                     push_space(out);
                     prev_space = true;
@@ -2898,7 +3055,7 @@ impl<'a> Engine<'a> {
             }
             if is_ws {
                 if !prev_space {
-                    push_text(&word, out);
+                    push_text(&word, out, true);
                     word.clear();
                     push_space(out);
                     prev_space = true;
@@ -2913,13 +3070,13 @@ impl<'a> Engine<'a> {
                     .peek()
                     .is_none_or(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{000C}'));
                 if ch == '-' && !next_is_space {
-                    push_text(&word, out);
+                    push_text(&word, out, false);
                     word.clear();
                 }
                 prev_space = false;
             }
         }
-        push_text(&word, out);
+        push_text(&word, out, true);
     }
 
     fn measure_atomic(&mut self, node: NodeId, style: &ComputedStyle, cb_width: f32) -> (f32, f32) {
@@ -3718,6 +3875,7 @@ impl<'a> Engine<'a> {
                 opacity: parent_style.opacity,
                 is_marker: false,
                 rtl,
+                deco_lead: 0.0,
             });
         }
         LayoutBox {
@@ -3960,7 +4118,9 @@ impl<'a> Engine<'a> {
 
         // Base sizes along the main axis.
         let mut base: Vec<f32> = Vec::with_capacity(items.len());
-        for item in &items {
+        // Per item: its max main size as margin-box, for clamping growth.
+        let mut caps: Vec<f32> = vec![f32::INFINITY; items.len()];
+        for (i, item) in items.iter().enumerate() {
             if let FlexItem::Text(t) = item {
                 let font = FontSpec::from_style(style);
                 let text = self.flex_text(*t);
@@ -4053,7 +4213,33 @@ impl<'a> Engine<'a> {
                 // always added back, whichever `box-sizing` the item uses.
                 extra
             };
-            base.push(size.max(0.0) + decorations + margins);
+            // The hypothetical main size is the base size clamped by the
+            // item's min/max main size. Without the clamp a Bootstrap
+            // `.container` (`width:100%; max-width:1140px; margin:0 auto`)
+            // counted as full-width, left the auto margins no space and sat
+            // against the left edge of every navbar.
+            let (max_main, min_main) = if row {
+                (cs.max_width.resolve(content.w), cs.min_width.resolve(content.w))
+            } else {
+                // Only absolute limits: a percentage resolves against the
+                // container's own height, which `cb_height` is not.
+                let abs = |l: &veyra_css::values::Length| {
+                    if l.needs_block_base() { None } else { l.resolve(0.0) }
+                };
+                (abs(&cs.max_height), abs(&cs.min_height))
+            };
+            // `size + decorations` is a border-box size; a max/min applies to
+            // the border box only for `border-box` items.
+            let to_border = if cs.box_sizing == BoxSizing::BorderBox { 0.0 } else { extra };
+            let mut border_main = size.max(0.0) + decorations;
+            if let Some(mx) = max_main {
+                border_main = border_main.min(mx + to_border);
+            }
+            if let Some(mn) = min_main {
+                border_main = border_main.max(mn + to_border);
+            }
+            caps[i] = max_main.map_or(f32::INFINITY, |mx| mx + to_border + margins);
+            base.push(border_main + margins);
         }
 
         // Line breaking along the main axis.
@@ -4107,12 +4293,27 @@ impl<'a> Engine<'a> {
                     for (k, g) in grows.iter().enumerate() {
                         finals[k] += free * g / total_grow;
                     }
+                    // A growing item stops at its max main size; the rest of
+                    // the free space stays for auto margins and
+                    // `justify-content`.
+                    for (k, i) in line.iter().enumerate() {
+                        finals[k] = finals[k].min(caps[*i].max(base[*i]));
+                    }
                 }
             } else if free < 0.0 {
+                // The scaled shrink factor is `flex-shrink` times the flex
+                // base size, without margins: margins never shrink, and
+                // weighting by the margin box made rust-lang.org's middle
+                // column (64px side margins) 65px narrower than its siblings.
                 let factors: Vec<f32> = line
                     .iter()
                     .map(|i| match items[*i] {
-                        FlexItem::Node(n) => self.style_of(n).flex_shrink * base[*i],
+                        FlexItem::Node(n) => {
+                            let cs = self.style_of(n);
+                            let m = self.resolve_margins(&cs, content.w);
+                            let margins = if row { m.horizontal() } else { m.vertical() };
+                            cs.flex_shrink * (base[*i] - margins).max(0.0)
+                        }
                         FlexItem::Pseudo(h, p) => self
                             .styles
                             .pseudo_style_rc(h, p)
@@ -5701,13 +5902,44 @@ impl<'a> Engine<'a> {
                 cidx += span;
             }
             let rs = self.style_of(row_node);
+            // A row's own `height` is a minimum, also for a row with no
+            // cells: Hacker News separates stories with empty
+            // `<tr style="height:5px">` spacer rows.
+            if let Length::Px(h) = rs.height {
+                row_h = row_h.max(h);
+            }
+            // Every cell is as tall as its row; `vertical-align` places the
+            // content inside the extra height. Leaving cells at their content
+            // height painted short cell backgrounds and top-aligned middle
+            // cells.
+            for b in &mut row_children {
+                let extra = row_h - (b.rect.h + b.margin.vertical());
+                if extra <= 0.01 {
+                    continue;
+                }
+                let dy = match b.style.vertical_align {
+                    VerticalAlign::Middle => extra / 2.0,
+                    VerticalAlign::Bottom => extra,
+                    _ => 0.0,
+                };
+                if dy != 0.0 {
+                    let (rect, content) = (b.rect, b.content);
+                    shift_box(b, &mut self.texts, &mut self.images_out, 0.0, dy);
+                    b.rect = rect;
+                    b.content = content;
+                }
+                b.rect.h += extra;
+                b.content.h += extra;
+            }
             let row_box = LayoutBox {
                 node: Some(row_node),
                 pseudo: None,
                 tag: "tr".into(),
                 style: rs,
                 kind: LayoutKind::TableRow,
-                rect: Rect::new(content.x, y, content.w, row_h + spacing),
+                // The row box is the cells' height; border-spacing lies
+                // between rows, outside them.
+                rect: Rect::new(content.x, y, content.w, row_h),
                 content: Rect::new(content.x, y, content.w, row_h),
                 border: Edges::ZERO,
                 padding: Edges::ZERO,
@@ -5772,6 +6004,7 @@ impl<'a> Engine<'a> {
                 // single-span cell (`.res { width: 70px }`) instead of growing
                 // it with the table. A colspan cell's width is not a column
                 // width, so it only contributes content sizes.
+                let min_c = self.min_content_width(*cell, &cs, 0);
                 if span == 1 {
                     let definite = match cs.width {
                         Length::Px(w) => Some(w),
@@ -5779,12 +6012,24 @@ impl<'a> Engine<'a> {
                         Length::Calc { px, pct } => Some(px + pct * avail / 100.0),
                         _ => None,
                     };
+                    // The column width is the cell's border-box width, so a
+                    // content-box `width` gains the cell's padding and border,
+                    // and a cell is never narrower than its min-content
+                    // width: Hacker News' `width:18px; padding-right:4px`
+                    // logo cell holding a 20px image is 24px wide.
                     if let Some(w) = definite.filter(|w| *w > 0.0) {
+                        let edges = cs.padding.to_edges(avail).horizontal()
+                            + cs.border_edges_width().horizontal();
+                        let border_w = if cs.box_sizing == BoxSizing::BorderBox {
+                            w
+                        } else {
+                            w + edges
+                        };
+                        let content_min = self.intrinsic_min_width(*cell, &cs, 0);
                         let slot = fixed[cidx].get_or_insert(0.0);
-                        *slot = slot.max(w);
+                        *slot = slot.max(border_w).max(content_min);
                     }
                 }
-                let min_c = self.min_content_width(*cell, &cs, 0);
                 // `word-break: break-all` lowers the *minimum* to one
                 // character, but it does not remove the column's preferred
                 // (max-content) width: Chromium still gives the testsite
@@ -6133,7 +6378,17 @@ impl MarginStrut {
 /// containers establish independent formatting contexts: their children's
 /// margins never collapse with their own (CSS 2.1 9.4.1).
 fn establishes_bfc(style: &ComputedStyle, kind: LayoutKind) -> bool {
-    matches!(kind, LayoutKind::Flex | LayoutKind::Grid | LayoutKind::Table)
+    // A table cell or caption is a block formatting context root too: the
+    // 3px top margin of Hacker News' vote arrow stays inside its cell
+    // instead of collapsing out of it.
+    matches!(
+        kind,
+        LayoutKind::Flex
+            | LayoutKind::Grid
+            | LayoutKind::Table
+            | LayoutKind::TableCell
+            | LayoutKind::TableCaption
+    )
         || style.float != Float::None
         || style.position.is_out_of_flow()
         || style.display == Display::InlineBlock
@@ -6598,6 +6853,141 @@ mod tests {
         );
         let li = tree.boxes[&doc.get_element_by_id("x").unwrap()];
         assert!((li.h - 19.0).abs() < 1.0, "hyphenated flex item height {}", li.h);
+    }
+
+    #[test]
+    fn long_hyphenated_flex_item_stays_on_one_line() {
+        // The hyphen chunks are measured as slices of the whole word, so a
+        // long title sized to its max-content width does not wrap either.
+        let (doc, tree) = build(
+            "<ul><li id=x><d>07/26</d><a>Bad benchmarks and evals: Senior SWE-Bench, napkin math, and winter tires</a></li></ul>",
+            "body,ul{margin:0;padding:0} li{display:flex} d{width:64px}",
+            1008.0,
+        );
+        let li = tree.boxes[&doc.get_element_by_id("x").unwrap()];
+        assert!((li.h - 19.0).abs() < 1.0, "long hyphenated flex item height {}", li.h);
+    }
+
+    #[test]
+    fn flex_item_max_width_leaves_room_for_auto_margins() {
+        // Bootstrap's navbar `.container`: full width, capped by max-width
+        // and centred by auto margins inside a flex row.
+        let (doc, tree) = build(
+            "<nav id=n><div id=c></div></nav><nav id=m><div id=g></div></nav>",
+            "body{margin:0} nav{display:flex;justify-content:space-between} #c{width:100%;max-width:400px;margin:0 auto;height:10px} #g{flex:1;max-width:200px;margin:0 auto;height:10px}",
+            1000.0,
+        );
+        let c = tree.boxes[&doc.get_element_by_id("c").unwrap()];
+        assert!((c.x - 300.0).abs() < 0.5 && (c.w - 400.0).abs() < 0.5, "container at {} w {}", c.x, c.w);
+        let g = tree.boxes[&doc.get_element_by_id("g").unwrap()];
+        assert!((g.x - 400.0).abs() < 0.5 && (g.w - 200.0).abs() < 0.5, "grown item at {} w {}", g.x, g.w);
+    }
+
+    #[test]
+    fn svg_size_attributes_accept_css_units() {
+        let (doc, tree) = build(
+            "<p><svg id=s width=2.14em height=1em viewBox='0 0 30 14'></svg></p>",
+            "p{font-size:16px}",
+            1000.0,
+        );
+        let s = tree.boxes[&doc.get_element_by_id("s").unwrap()];
+        assert!((s.w - 34.24).abs() < 0.1 && (s.h - 16.0).abs() < 0.1, "svg {}x{}", s.w, s.h);
+    }
+
+    #[test]
+    fn table_rows_and_cells_follow_hacker_news_markup() {
+        // Empty spacer rows keep their height, cells are BFC roots and as
+        // tall as their row, and a `width:18px` cell grows by its padding
+        // and to its content's minimum.
+        let (doc, tree) = build(
+            "<table id=t><tr id=r1 style='height:10px'></tr><tr><td id=c1><center><a href=#><div class=v></div></a></center></td><td id=c2>x</td></tr><tr id=sp style='height:5px'></tr><tr><td id=c3 style='width:18px;padding-right:4px'><div style='width:20px;height:20px'></div></td></tr></table>",
+            "body{margin:0} table{border-collapse:collapse;border-spacing:0} td{padding:0} .v{width:10px;height:10px;margin:3px 2px 6px}",
+            1000.0,
+        );
+        let b = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()];
+        assert!((b("r1").h - 10.0).abs() < 0.5, "spacer row {}", b("r1").h);
+        assert!((b("sp").h - 5.0).abs() < 0.5, "spacer row {}", b("sp").h);
+        assert!((b("c1").h - 19.0).abs() < 0.5, "vote cell {}", b("c1").h);
+        assert!((b("c2").h - 19.0).abs() < 0.5, "stretched cell {}", b("c2").h);
+        assert!((b("c3").w - 24.0).abs() < 0.5, "fixed cell {}", b("c3").w);
+        assert!((b("t").h - 54.0).abs() < 0.5, "table {}", b("t").h);
+    }
+
+    #[test]
+    fn consecutive_line_breaks_each_end_a_line() {
+        let (doc, tree) = build(
+            "<div id=a>x<br><br></div><div id=b>x<br><br>z</div><div id=c><br></div>",
+            "body{margin:0} div{font-size:16px;line-height:19px}",
+            500.0,
+        );
+        let h = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()].h;
+        assert_eq!((h("a"), h("b"), h("c")), (38.0, 57.0, 19.0));
+    }
+
+    #[test]
+    fn middle_aligned_image_sets_the_line_height() {
+        // rust-lang.org's 80px logo: the line is as tall as the image, not
+        // the image stacked on the baseline.
+        let (doc, tree) = build(
+            "<div id=d><a href=#><img id=i width=80 height=80 style='vertical-align:middle'></a></div>",
+            "body{margin:0} div{font-size:36px;line-height:57.6px}",
+            500.0,
+        );
+        let d = tree.boxes[&doc.get_element_by_id("d").unwrap()];
+        let i = tree.boxes[&doc.get_element_by_id("i").unwrap()];
+        assert!((d.h - 80.0).abs() < 0.5 && i.y.abs() < 0.5, "line {} image at {}", d.h, i.y);
+    }
+
+    #[test]
+    fn gap_shorthand_keeps_calc_together() {
+        let (doc, tree) = build(
+            "<div id=f><i id=a></i><i id=b></i></div>",
+            ":root{--spacing:.25rem} body{margin:0} #f{display:flex;gap:calc(var(--spacing) * 6)} i{width:10px;height:10px}",
+            500.0,
+        );
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        assert!((b.x - 34.0).abs() < 0.5, "second item at {}", b.x);
+    }
+
+    #[test]
+    fn table_cells_ignore_margins_and_size_height_as_border_box() {
+        // IANA's root-zone table: `td{height:30px;padding:5px;margin:1.2em 0}`.
+        let (doc, tree) = build(
+            "<table><tr id=r><td>a</td><td>b</td></tr></table>",
+            "body{margin:0} table{border-spacing:0} td{height:30px;padding:5px;margin:20px 0;border-bottom:1px solid}",
+            500.0,
+        );
+        let r = tree.boxes[&doc.get_element_by_id("r").unwrap()];
+        assert!((r.h - 30.0).abs() < 0.5, "row {}", r.h);
+    }
+
+    #[test]
+    fn floats_stack_beside_and_below_earlier_floats() {
+        let (doc, tree) = build(
+            "<div class=l id=a></div><div class=r id=r></div><div class=l id=b></div><div class=l id=c></div>",
+            "body{margin:0;width:300px} .l{float:left;width:120px;height:20px;margin-right:10px} .r{float:right;width:100px;height:30px}",
+            300.0,
+        );
+        let at = |id: &str| {
+            let b = tree.boxes[&doc.get_element_by_id(id).unwrap()];
+            (b.x, b.y)
+        };
+        assert_eq!(at("a"), (0.0, 0.0));
+        assert_eq!(at("r"), (200.0, 0.0));
+        // No room beside `a` and `r`: below `a`, then beside `b` once `r` ends.
+        assert_eq!(at("b"), (0.0, 20.0));
+        assert_eq!(at("c"), (130.0, 30.0));
+    }
+
+    #[test]
+    fn flex_shrink_weights_exclude_margins() {
+        let (doc, tree) = build(
+            "<div id=f><section id=a></section><section id=b></section><section id=c></section></div>",
+            "body{margin:0} #f{display:flex;width:1128px} section{width:100%;height:10px} #b{margin:0 64px}",
+            1128.0,
+        );
+        let w = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()].w;
+        assert!((w("a") - w("b")).abs() < 0.5 && (w("b") - w("c")).abs() < 0.5, "{} {} {}", w("a"), w("b"), w("c"));
     }
 
     #[test]
