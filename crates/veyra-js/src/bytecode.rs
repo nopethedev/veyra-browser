@@ -20,6 +20,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ast::{
     BinOp, Expr, FnBody, FnNode, Pattern, PropKey, PropKind, Stmt, UnOp, VarKind,
@@ -31,6 +32,9 @@ use crate::value::{
 };
 
 pub(crate) struct Chunk {
+    /// Unique id for this compiled chunk, used to give every `Get`/`Set`
+    /// instruction its own inline-cache site.
+    cache_id: u64,
     ops: Vec<Op>,
     consts: Vec<Value>,
     fns: Vec<Rc<FnNode>>,
@@ -187,7 +191,9 @@ impl Compiler {
     }
 
     fn finish(self) -> Chunk {
+        static NEXT_CACHE_ID: AtomicU64 = AtomicU64::new(1);
         Chunk {
+            cache_id: NEXT_CACHE_ID.fetch_add(1, Ordering::Relaxed),
             ops: self.ops,
             consts: self.consts,
             fns: self.fns,
@@ -785,6 +791,7 @@ pub(crate) fn run(
         // instructions they were guarding, and a straight-line body cannot
         // run forever. Every loop iteration still passes through a jump.
         let op = &chunk.ops[pc];
+        let op_index = pc as u64;
         pc += 1;
         match op {
             Op::Const(id) => stack.push(chunk.consts[*id as usize].clone()),
@@ -838,13 +845,15 @@ pub(crate) fn run(
             Op::Get(id) => {
                 let name = &chunk.names[*id as usize];
                 let base = stack.pop().unwrap_or(Value::Undefined);
-                stack.push(it.get_member(base, name)?);
+                let site = (chunk.cache_id << 32) | op_index;
+                stack.push(it.get_member_site(base, name, site)?);
             }
             Op::Set(id) => {
                 let name = &chunk.names[*id as usize];
                 let value = stack.pop().unwrap_or(Value::Undefined);
                 let base = stack.pop().unwrap_or(Value::Undefined);
-                it.set_member(base, name, value.clone())?;
+                let site = (chunk.cache_id << 32) | op_index;
+                it.set_member_at(base, name, value.clone(), Some(site))?;
                 stack.push(value);
             }
             Op::Call(argc) => {

@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use indexmap::IndexMap;
 
@@ -447,6 +448,10 @@ pub struct UserFunction {
     pub fields: Vec<(String, Option<Expr>)>,
     pub is_class_ctor: bool,
     pub derived: bool,
+    /// Namespace for this function's member-access sites. Offsets are only
+    /// unique within the source a function was parsed from, so a global site
+    /// id needs this stamp as well.
+    pub site_base: u64,
 }
 
 pub struct NativeFunction {
@@ -598,6 +603,16 @@ pub struct Object {
     pub extensible: bool,
     /// A JS Proxy: (target, handler). Traps are applied on member access.
     pub proxy: Option<(ObjRef, ObjRef)>,
+    /// A fresh identity for every structural change to this object: adding or
+    /// deleting a property, changing its attributes, its prototype, kind,
+    /// proxy state or extensibility. Inline caches compare it before trusting
+    /// a cached property location. Ordinary value writes do not change it,
+    /// so writing `this.x` does not throw away the shape of the receiver.
+    pub shape: u64,
+    /// Bumped on every own-property write. Inline caches that store a property
+    /// value compare this, so a cached value can never go stale. It is a plain
+    /// per-object counter, not a process-wide id: only equality matters.
+    pub version: u64,
 }
 
 #[derive(Clone)]
@@ -643,8 +658,34 @@ impl Prop {
     }
 }
 
+static NEXT_SHAPE: AtomicU64 = AtomicU64::new(1);
+
+/// A new identity for one object's shape or value state. IDs are never reused,
+/// including after a realm is torn down, so a cache entry cannot alias a later
+/// object or an earlier version of the same object.
+#[inline]
+pub fn next_shape_id() -> u64 {
+    NEXT_SHAPE.fetch_add(1, Ordering::Relaxed)
+}
+
+#[inline]
+pub fn bump_shape(o: &mut Object) {
+    o.shape = next_shape_id();
+}
+
+#[inline]
+pub fn bump_version(o: &mut Object) {
+    // Value writes are the hottest mutation: a global loop counter is updated
+    // on every iteration. A per-object counter is enough to invalidate cached
+    // values, and it does not need a process-wide atomic or a globally unique
+    // id. Wrapping can only alias after 2^64 writes to one object.
+    o.version = o.version.wrapping_add(1);
+}
+
 pub fn new_object(proto: Option<ObjRef>) -> ObjRef {
     let object = Rc::new(RefCell::new(Object {
+        shape: next_shape_id(),
+        version: 0,
         proto,
         props: IndexMap::default(),
         kind: ObjKind::Ordinary,
@@ -658,6 +699,8 @@ pub fn new_object(proto: Option<ObjRef>) -> ObjRef {
 
 pub fn new_array(values: Vec<Value>, array_proto: ObjRef) -> ObjRef {
     let object = Rc::new(RefCell::new(Object {
+        shape: next_shape_id(),
+        version: 0,
         proto: Some(array_proto),
         props: IndexMap::default(),
         kind: ObjKind::Array(values),
@@ -682,6 +725,8 @@ pub fn new_array_like(values: Vec<Value>, proto: ObjRef) -> ObjRef {
     }
     props.insert("length".into(), Prop::data(Value::Number(values.len() as f64), false));
     let object = Rc::new(RefCell::new(Object {
+        shape: next_shape_id(),
+        version: 0,
         proto: Some(proto),
         props,
         kind: ObjKind::Arguments,
@@ -788,6 +833,26 @@ pub fn has_property(obj: &ObjRef, key: &str) -> bool {
     find_prop(obj, key).is_some()
 }
 
+pub fn set_object_proto(obj: &ObjRef, proto: Option<ObjRef>) {
+    let mut o = obj.borrow_mut();
+    o.proto = proto;
+    bump_shape(&mut o);
+}
+
+pub fn set_kind(obj: &ObjRef, kind: ObjKind) {
+    let mut o = obj.borrow_mut();
+    o.kind = kind;
+    bump_shape(&mut o);
+}
+
+pub fn prevent_extensions(obj: &ObjRef) {
+    let mut o = obj.borrow_mut();
+    if o.extensible {
+        o.extensible = false;
+        bump_shape(&mut o);
+    }
+}
+
 pub fn define(obj: &ObjRef, key: &str, value: Value) {
     define_with(obj, key, value, true, true, true);
 }
@@ -850,6 +915,16 @@ pub fn define_with(
             return;
         }
     }
+    let structural = match o.props.get(key) {
+        None => true,
+        Some(old) => {
+            old.get.is_some()
+                || old.set.is_some()
+                || old.writable != writable
+                || old.enumerable != enumerable
+                || old.configurable != configurable
+        }
+    };
     o.props.insert(
         key.to_string(),
         Prop {
@@ -861,10 +936,17 @@ pub fn define_with(
             configurable,
         },
     );
+    if structural {
+        bump_shape(&mut o);
+    }
+    bump_version(&mut o);
 }
 
 pub fn define_accessor(obj: &ObjRef, key: &str, get: Option<Value>, set: Option<Value>, enumerable: bool) {
-    obj.borrow_mut().props.insert(key.to_string(), Prop::accessor(get, set, enumerable));
+    let mut o = obj.borrow_mut();
+    o.props.insert(key.to_string(), Prop::accessor(get, set, enumerable));
+    bump_shape(&mut o);
+    bump_version(&mut o);
 }
 
 pub fn delete_prop(obj: &ObjRef, key: &str) -> bool {
@@ -885,7 +967,12 @@ pub fn delete_prop(obj: &ObjRef, key: &str) -> bool {
             return true;
         }
     }
-    o.props.shift_remove(key).is_some()
+    let removed = o.props.shift_remove(key).is_some();
+    if removed {
+        bump_shape(&mut o);
+        bump_version(&mut o);
+    }
+    removed
 }
 
 pub fn own_keys(obj: &ObjRef) -> Vec<String> {
@@ -1062,6 +1149,8 @@ pub fn declare_var(env: &EnvRef, name: &str, value: Value) {
             if let Some(g) = &b.global {
                 let mut gb = g.borrow_mut();
                 gb.props.insert(name.to_string(), Prop::data(value, true));
+                bump_shape(&mut gb);
+                bump_version(&mut gb);
             }
             return;
         }
@@ -1082,7 +1171,11 @@ pub fn assign_env(env: &EnvRef, name: &str, value: Value) -> bool {
             if binding.mutable {
                 binding.value = value.clone();
                 if let Some(g) = &b.global {
-                    if let Some(p) = g.borrow_mut().props.get_mut(name) {
+                    let mut gb = g.borrow_mut();
+                    if let Some(p) = gb.props.get_mut(name) {
+                        // The global object is deliberately not an inline-cache
+                        // receiver (it changes too often), so this hot path can
+                        // skip the version bump that other objects need.
                         p.value = value;
                     }
                 }
@@ -1090,8 +1183,13 @@ pub fn assign_env(env: &EnvRef, name: &str, value: Value) -> bool {
             return true;
         }
         // Assignment to an undeclared name becomes a global property.
-        if let Some(g) = &b.global {
-            g.borrow_mut().props.insert(name.to_string(), Prop::data(value.clone(), true));
+        if let Some(g) = b.global.clone() {
+            {
+                let mut gb = g.borrow_mut();
+                gb.props.insert(name.to_string(), Prop::data(value.clone(), true));
+                bump_shape(&mut gb);
+                bump_version(&mut gb);
+            }
             b.vars.insert(name.to_string(), Binding { value, mutable: true });
             return true;
         }

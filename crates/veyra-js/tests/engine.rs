@@ -56,8 +56,13 @@ fn let_and_var_loop_capture() {
 }
 
 fn run_mode(src: &str, bytecode: bool) -> (String, u64) {
+    run_mode_with_cache(src, bytecode, true)
+}
+
+fn run_mode_with_cache(src: &str, bytecode: bool, cache: bool) -> (String, u64) {
     let mut it = Interp::new(Box::new(NullHost::default()));
     it.bytecode_enabled = bytecode;
+    it.member_cache_enabled = cache;
     it.eval_script(src)
         .unwrap_or_else(|e| panic!("eval failed: {e}\nstack: {:?}", e.stack));
     it.run_microtasks().unwrap();
@@ -86,6 +91,79 @@ fn bytecode_matches_the_tree_walker() {
     assert_eq!(compiled, interpreted);
     assert_eq!(compiled, "55:2450:9:v2:undefined:3:y");
     assert!(runs > 0, "the bytecode path was never entered");
+}
+
+#[test]
+fn member_cache_matches_uncached_lookup() {
+    let src = r#"
+        var out = [];
+        var proto = { inherited: 7 };
+        var o = Object.create(proto);
+        var total = 0;
+        for (var i = 0; i < 10; i++) { total += o.inherited; o.count = (o.count || 0) + 1; }
+        out.push(total, o.count);
+        o.inherited = 9; out.push(o.inherited);
+        delete o.inherited; out.push(o.inherited);
+
+        var calls = 0;
+        var accessors = { get value() { calls++; return calls; }, set value(v) { calls += v; } };
+        var a = Object.create(accessors);
+        out.push(a.value, a.value);
+        a.value = 3; out.push(calls, a.value);
+
+        var missing = 0;
+        var m = Object.create(proto);
+        for (var j = 0; j < 5; j++) { missing += (m.nope || 0); }
+        proto.nope = 5; out.push(m.nope, missing);
+
+        var target = { x: 1 };
+        var p = new Proxy(target, {
+            get: function (t, k) { return k === 'x' ? t[k] * 2 : t[k]; },
+            set: function (t, k, v) { t[k] = v + 1; return true; }
+        });
+        out.push(p.x); p.x = 4; out.push(target.x, p.x);
+
+        var q = { a: 1 };
+        var sum = 0;
+        for (var k = 0; k < 4; k++) {
+            sum += q.a;
+            if (k === 1) { q.a = 10; }
+            if (k === 3) { q.b = 2; delete q.a; }
+        }
+        out.push(sum, q.a, q.b);
+
+        var d = {};
+        Object.defineProperty(d, 'z', { get: function () { return 4; }, configurable: true });
+        out.push(d.z);
+        Object.defineProperty(d, 'z', { value: 8, writable: true, configurable: true });
+        out.push(d.z); d.z = 9; out.push(d.z);
+
+        var s = {};
+        var p1 = { v: 'one' }, p2 = { v: 'two' };
+        Object.setPrototypeOf(s, p1); out.push(s.v);
+        Object.setPrototypeOf(s, p2); out.push(s.v);
+
+        // Each dynamically compiled function gets its own site namespace;
+        // otherwise two `new Function` bodies reusing an offset can share a
+        // cache entry for the same receiver and return each other's property.
+        var shared = { a: 1, b: 2 };
+        var g1 = new Function('return shared.a');
+        var g2 = new Function('return shared.b');
+        out.push(g1(), g2());
+        result = out.join('|');
+    "#;
+    let (tree_cached, _) = run_mode_with_cache(src, false, true);
+    let (tree_plain, _) = run_mode_with_cache(src, false, false);
+    let (vm_cached, vm_runs) = run_mode_with_cache(src, true, true);
+    let (vm_plain, _) = run_mode_with_cache(src, true, false);
+    assert_eq!(tree_cached, tree_plain, "load/store cache changed tree-walker results");
+    assert_eq!(vm_cached, vm_plain, "load/store cache changed VM results");
+    assert_eq!(tree_cached, vm_cached, "VM and tree-walker disagree");
+    assert!(vm_runs > 0, "the cached VM parity case never entered bytecode");
+    assert_eq!(
+        tree_cached,
+        "70|10|9|7|1|2|5|6|5|0|2|5|10|22||2|4|8|9|one|two|1|2"
+    );
 }
 
 #[test]

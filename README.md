@@ -159,7 +159,7 @@ and verified without a display.
 - Saturating coordinate math so pathological pages cannot panic the renderer
 
 ### JavaScript (`veyra-js`)
-A hand-written lexer, Pratt parser and tree-walking interpreter:
+A hand-written lexer, Pratt parser and bytecode VM with a tree-walking fallback (inline caches key named loads and stores on receiver shape and value version):
 - ES5.1 core: prototypes, closures, `this`, getters/setters, `try`/`catch`/`finally`,
   regular expressions (ECMAScript syntax via the `regress` library)
 - ES2015+: `let`/`const`, arrow functions, classes with `extends`/`super`/static

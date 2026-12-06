@@ -887,10 +887,11 @@ impl Page {
             LoadPhase::Finish => {
                 let trace = std::env::var_os("VEYRA_DEBUG_LOAD").is_some();
                 let t = Instant::now();
+                if trace { eprintln!("LOAD stage=scripts-complete ms={} script_ms={}", t.elapsed().as_millis(), jobs.script_ms); }
                 self.finish_load();
                 self.loading = false;
                 self.load_ms = self.started.elapsed().as_millis() as u64;
-                if trace { eprintln!("LOAD stage=done ms={} total={} rss_mb={}", t.elapsed().as_millis(), self.load_ms, rss_mb()); }
+                if trace { eprintln!("LOAD stage=done ms={} total={} script_ms={} rss_mb={}", t.elapsed().as_millis(), self.load_ms, jobs.script_ms, rss_mb()); }
                 LoadStep::Done
             }
         }

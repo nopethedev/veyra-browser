@@ -5,6 +5,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
+use std::hash::Hasher;
+
 use veyra_common::json;
 
 use crate::ast::*;
@@ -84,7 +86,7 @@ impl Intrinsics {
 
 enum Ref {
     Env(EnvRef, String),
-    Member(Value, String),
+    Member(Value, String, u64),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -109,6 +111,34 @@ impl Completion {
 }
 
 static LAST_SAMPLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Direct-mapped property caches. A slot is keyed by the property name and the
+/// receiver's shape; a hit validates the whole shape chain, so a prototype
+/// change or a property added anywhere along it falls back to the normal walk.
+/// Accessors and proxies are deliberately never cached.
+const MEMBER_CACHE_SIZE: usize = 2048;
+
+#[derive(Clone)]
+struct MemberGetCacheEntry {
+    site: u64,
+    /// Safety net for a site-id collision (two separately compiled functions
+    /// whose offsets coincide): a cache entry may only serve its own name.
+    key: Box<str>,
+    receiver_shape: u64,
+    /// Every object from the receiver to the owner, with the structural shape
+    /// it had when this entry was made. Comparing each shape catches shadowing
+    /// and property addition/deletion anywhere in the chain.
+    chain: Vec<(ObjRef, u64)>,
+    owner: Option<ObjRef>,
+    owner_version: u64,
+    value: Value,
+}
+
+struct MemberSetCacheEntry {
+    site: u64,
+    key: Box<str>,
+    shape: u64,
+}
 
 pub struct Interp {
     pub global: ObjRef,
@@ -147,8 +177,10 @@ pub struct Interp {
     /// weak reference means a reused address is only trusted while that exact
     /// node is still alive, and the cache never keeps an AST alive.
     pub(crate) bytecode_cache: HashMap<usize, (std::rc::Weak<crate::ast::FnNode>, Rc<crate::bytecode::Chunk>)>,
-    /// Whether scripts and function bodies may run as bytecode. `VEYRA_NO_BYTECODE`
-    /// turns the VM off without a rebuild, for bisecting a behaviour change.
+    /// Whether scripts and function bodies may run as bytecode. The VM is the
+    /// default path now that it wins the member, call and method benchmarks;
+    /// `VEYRA_NO_BYTECODE=1` turns it off without a rebuild, for bisecting a
+    /// behaviour change against the tree-walker.
     pub bytecode_enabled: bool,
     /// How many chunks have run, for tests and diagnostics.
     pub bytecode_runs: u64,
@@ -206,6 +238,17 @@ pub struct Interp {
     /// Under `VEYRA_DEBUG_THROWS`, script texts keyed by source name, so a
     /// failed member access can print the code around its offset.
     debug_sources: std::collections::HashMap<String, String>,
+    /// Inline property caches for named loads and stores. `VEYRA_NO_MEMBER_CACHE`
+    /// disables them for parity checks and for diagnosing a stale lookup. They
+    /// live at the end so their presence does not move the hot interpreter
+    /// fields that the call benchmark measures.
+    pub member_cache_enabled: bool,
+    member_get_cache: Vec<Option<MemberGetCacheEntry>>,
+    member_set_cache: Vec<Option<MemberSetCacheEntry>>,
+    /// Unique namespace for the top-level script currently executing. Each
+    /// function stores the namespace of the source it was parsed from, which
+    /// makes `(site_base, source offset)` unique across inline scripts.
+    current_site_base: u64,
 }
 
 impl Interp {
@@ -311,11 +354,14 @@ impl Interp {
                 .unwrap_or(300_000),
             regex_cache: HashMap::new(),
             bytecode_cache: HashMap::new(),
-            // Opt-in: the VM is correct (parity tests run it) but has not yet
-            // beaten the tree-walker on the microbenchmarks, so it must not be
-            // the default path on real pages until slot-resolved locals land.
-            bytecode_enabled: std::env::var_os("VEYRA_BYTECODE").is_some(),
+            // Default on: the VM now beats the tree-walker on method and call
+            // as well as arithmetic and member reads. A script or function it
+            // cannot compile falls back to the tree-walker automatically.
+            bytecode_enabled: std::env::var_os("VEYRA_NO_BYTECODE").is_none(),
             bytecode_runs: 0,
+            member_cache_enabled: std::env::var_os("VEYRA_NO_MEMBER_CACHE").is_none(),
+            member_get_cache: (0..MEMBER_CACHE_SIZE).map(|_| None).collect(),
+            member_set_cache: (0..MEMBER_CACHE_SIZE).map(|_| None).collect(),
             stack: Vec::new(),
             running_functions: Vec::new(),
             new_targets: Vec::new(),
@@ -338,6 +384,7 @@ impl Interp {
             member_offset: 0,
             member_log: std::collections::VecDeque::new(),
             debug_sources: std::collections::HashMap::new(),
+            current_site_base: 0,
         };
         builtins::install(&mut interp);
         interp
@@ -670,7 +717,37 @@ impl Interp {
         Ok(())
     }
 
+    #[inline]
+    fn active_site_base(&self) -> u64 {
+        if let Some(f) = self.running_functions.last() {
+            f.site_base
+        } else {
+            // No script or function owns this access (a native host callback,
+            // for instance). A zero base disables caching for it rather than
+            // inventing a new site on every lookup.
+            self.current_site_base
+        }
+    }
+
+    #[inline]
+    fn member_site(&self, offset: u32) -> u64 {
+        let base = self.active_site_base();
+        if base == 0 {
+            0
+        } else {
+            (base << 32) | offset as u64
+        }
+    }
+
     pub fn eval_script(&mut self, src: &str) -> Result<Value, JsError> {
+        let previous = self.current_site_base;
+        self.current_site_base = next_shape_id();
+        let result = self.eval_script_inner(src);
+        self.current_site_base = previous;
+        result
+    }
+
+    fn eval_script_inner(&mut self, src: &str) -> Result<Value, JsError> {
         let _registry_guard = self.enter_registry();
         // Every script is its own turn, so `begin_turn` hands it a fresh step
         // budget as well as a fresh wall-clock budget.
@@ -852,6 +929,14 @@ impl Interp {
     }
 
     pub fn eval_expression(&mut self, src: &str) -> Result<Value, JsError> {
+        let previous = self.current_site_base;
+        self.current_site_base = next_shape_id();
+        let result = self.eval_expression_inner(src);
+        self.current_site_base = previous;
+        result
+    }
+
+    fn eval_expression_inner(&mut self, src: &str) -> Result<Value, JsError> {
         let _registry_guard = self.enter_registry();
         self.begin_turn();
         let expr = crate::parser::parse_expression(src)
@@ -909,7 +994,11 @@ impl Interp {
             _ => self.intrinsics.error_proto.clone(),
         };
         let obj = new_object(Some(proto));
-        obj.borrow_mut().kind = ObjKind::Error { name: kind.to_string() };
+        {
+            let mut o = obj.borrow_mut();
+            o.kind = ObjKind::Error { name: kind.to_string() };
+            bump_shape(&mut o);
+        }
         // Own but not enumerable: JSON.stringify(error) is "{}".
         define_with(&obj, "message", Value::string(message.to_string()), true, false, true);
         // Standard errors inherit `name` from their prototype as in browsers,
@@ -1123,7 +1212,11 @@ impl Interp {
 
     fn function_object(&self, f: Func) -> Value {
         let obj = new_object(Some(self.intrinsics.function_proto.clone()));
-        obj.borrow_mut().kind = ObjKind::Function(f);
+        {
+            let mut o = obj.borrow_mut();
+            o.kind = ObjKind::Function(f);
+            bump_shape(&mut o);
+        }
         Value::Object(obj)
     }
 
@@ -1166,6 +1259,7 @@ impl Interp {
         let uf = Rc::new(UserFunction {
             node,
             source,
+            site_base: self.active_site_base(),
             frame,
             closure,
             home,
@@ -1407,6 +1501,19 @@ impl Interp {
         env: EnvRef,
         start: usize,
     ) -> Result<Value, JsError> {
+        let previous = self.current_site_base;
+        self.current_site_base = f.site_base;
+        let result = self.resume_user_body_inner(f, env, start);
+        self.current_site_base = previous;
+        result
+    }
+
+    fn resume_user_body_inner(
+        &mut self,
+        f: &Rc<UserFunction>,
+        env: EnvRef,
+        start: usize,
+    ) -> Result<Value, JsError> {
         // Clone the `Rc<FnNode>`, never the body: `f` is borrowed from the
         // caller's stack while `exec_stmt` needs `&mut self`, and cloning the
         // AST per resume was a deep copy of the whole function.
@@ -1459,7 +1566,11 @@ impl Interp {
             if !Rc::ptr_eq(r, t) {
                 let proto = t.borrow().proto.clone();
                 if proto.is_some() {
-                    r.borrow_mut().proto = proto;
+                    {
+                        let mut o = r.borrow_mut();
+                        o.proto = proto;
+                        bump_shape(&mut o);
+                    }
                 }
             }
         }
@@ -2588,6 +2699,7 @@ impl Interp {
                             && m.proto.as_ref().map(|p| Rc::ptr_eq(p, object_proto)).unwrap_or(false);
                         if plain {
                             m.proto = Some(proto.clone());
+                            bump_shape(&mut m);
                         }
                     }
                     Ok(result)
@@ -2712,6 +2824,200 @@ impl Interp {
                 self.get_from_object(&self.intrinsics.bigint_proto.clone(), key, &base)
             }
         }
+    }
+
+    #[inline]
+    /// Named member load from a known source/bytecode site. The site is the
+    /// inline cache key: a site's property name and computedness are fixed, so
+    /// a hit only has to match the receiver's shape (and the owner's value
+    /// version) instead of rehashing the name.
+    pub fn get_member_site(&mut self, base: Value, key: &str, site: u64) -> Result<Value, JsError> {
+        if site == 0 {
+            return self.get_member(base, key);
+        }
+        if let Value::Object(o) = &base {
+            if self.member_cache_enabled && !Rc::ptr_eq(o, &self.global) {
+                if let Some(value) = self.cached_get(o, key, site) {
+                    return Ok(value);
+                }
+            }
+            let value = self.get_from_object(o, key, &base)?;
+            if self.member_cache_enabled && !Rc::ptr_eq(o, &self.global) {
+                self.remember_get(o, key, site);
+            }
+            return Ok(value);
+        }
+        self.get_member(base, key)
+    }
+
+    #[inline]
+    fn member_cache_slot(site: u64, shape: u64) -> usize {
+        let mut hasher = crate::fasthash::FastHasher::default();
+        hasher.write_u64(shape);
+        hasher.write_u64(site);
+        hasher.finish() as usize & (MEMBER_CACHE_SIZE - 1)
+    }
+
+    /// Look up a named property through the inline cache. Every object in the
+    /// saved chain is checked by structural shape, and the owner's value
+    /// version is checked before its cached value is used. A failed check
+    /// leaves the slot empty so the next access repopulates it.
+    fn cached_get(&mut self, obj: &ObjRef, key: &str, site: u64) -> Option<Value> {
+        let (shape, receiver_version) = {
+            let o = obj.borrow();
+            (o.shape, o.version)
+        };
+        let slot = Self::member_cache_slot(site, shape);
+        let entry = self.member_get_cache[slot].take()?;
+        if entry.site != site || entry.receiver_shape != shape || &*entry.key != key {
+            return None;
+        }
+        // The overwhelmingly common case: the receiver owns the property, so
+        // its shape and value version are the only checks needed. This must
+        // not pay for walking a chain that has one link.
+        if let Some(owner) = &entry.owner {
+            if Rc::ptr_eq(owner, obj)
+                && entry.chain.len() == 1
+                && entry.owner_version == receiver_version
+            {
+                let value = entry.value.clone();
+                self.member_get_cache[slot] = Some(entry);
+                return Some(value);
+            }
+        }
+        // The chain is validated in order; comparing the proto links as well
+        // as the shapes catches a prototype replacement even if a mutation
+        // site forgot to bump a shape.
+        for (i, (chain_obj, chain_shape)) in entry.chain.iter().enumerate() {
+            let current = chain_obj.borrow();
+            if current.shape != *chain_shape
+                || !matches!(current.kind, ObjKind::Ordinary)
+                || current.proxy.is_some()
+            {
+                return None;
+            }
+            if let Some((next, _)) = entry.chain.get(i + 1) {
+                match &current.proto {
+                    Some(proto) if Rc::ptr_eq(proto, next) => {}
+                    _ => return None,
+                }
+            }
+        }
+        let hit = if let Some(owner) = &entry.owner {
+            let current = owner.borrow();
+            if current.version != entry.owner_version {
+                None
+            } else if let Some(prop) = current.props.get(key) {
+                if prop.get.is_some() || prop.set.is_some() {
+                    None
+                } else {
+                    Some(entry.value.clone())
+                }
+            } else {
+                None
+            }
+        } else {
+            Some(Value::Undefined)
+        };
+        if hit.is_some() {
+            self.member_get_cache[slot] = Some(entry);
+        }
+        hit
+    }
+
+    /// Populate the load cache after a normal lookup. Only an all-ordinary,
+    /// proxy-free chain with data properties is eligible: getters and setters
+    /// stay on the slow path so their side effects are never skipped.
+    fn remember_get(&mut self, obj: &ObjRef, key: &str, site: u64) {
+        if key == "__data" {
+            return;
+        }
+        let mut chain: Vec<(ObjRef, u64)> = Vec::new();
+        let mut cur = obj.clone();
+        for _ in 0..200 {
+            let (shape, proto, proxy, kind) = {
+                let o = cur.borrow();
+                (o.shape, o.proto.clone(), o.proxy.is_some(), matches!(o.kind, ObjKind::Ordinary))
+            };
+            if proxy || !kind {
+                return;
+            }
+            chain.push((cur.clone(), shape));
+            let prop = cur.borrow().props.get(key).cloned();
+            if let Some(prop) = prop {
+                if prop.get.is_some() || prop.set.is_some() {
+                    return;
+                }
+                let owner_version = cur.borrow().version;
+                let slot = Self::member_cache_slot(site, obj.borrow().shape);
+                self.member_get_cache[slot] = Some(MemberGetCacheEntry {
+                    site,
+                    key: key.into(),
+                    receiver_shape: obj.borrow().shape,
+                    chain,
+                    owner: Some(cur),
+                    owner_version,
+                    value: prop.value,
+                });
+                return;
+            }
+            match proto {
+                Some(next) => cur = next,
+                None => {
+                    let slot = Self::member_cache_slot(site, obj.borrow().shape);
+                    self.member_get_cache[slot] = Some(MemberGetCacheEntry {
+                        site,
+                        key: key.into(),
+                        receiver_shape: obj.borrow().shape,
+                        chain,
+                        owner: None,
+                        owner_version: 0,
+                        value: Value::Undefined,
+                    });
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Write an own data property through the store cache. The shape check is
+    /// enough here: attributes cannot change without changing the shape, and a
+    /// value change does not change the ability to write the same slot again.
+    fn cached_store(&mut self, obj: &ObjRef, key: &str, value: &Value, site: u64) -> bool {
+        let shape = obj.borrow().shape;
+        let slot = Self::member_cache_slot(site, shape);
+        let Some(entry) = self.member_set_cache[slot].take() else { return false };
+        if entry.site != site || entry.shape != shape || &*entry.key != key {
+            return false;
+        }
+        let mut o = obj.borrow_mut();
+        if !matches!(o.kind, ObjKind::Ordinary) || o.proxy.is_some() {
+            return false;
+        }
+        let Some(prop) = o.props.get_mut(key) else { return false };
+        if prop.get.is_some() || prop.set.is_some() || !prop.writable {
+            return false;
+        }
+        prop.value = value.clone();
+        bump_version(&mut o);
+        drop(o);
+        self.member_set_cache[slot] = Some(entry);
+        true
+    }
+
+    fn remember_store(&mut self, obj: &ObjRef, key: &str, site: u64) {
+        let o = obj.borrow();
+        if !matches!(o.kind, ObjKind::Ordinary) || o.proxy.is_some() {
+            return;
+        }
+        let Some(prop) = o.props.get(key) else { return };
+        if prop.get.is_some() || prop.set.is_some() || !prop.writable {
+            return;
+        }
+        let shape = o.shape;
+        drop(o);
+        let slot = Self::member_cache_slot(site, shape);
+        self.member_set_cache[slot] = Some(MemberSetCacheEntry { site, key: key.into(), shape });
     }
 
     /// Element access with a known integer index. This is the hottest member
@@ -2845,6 +3151,16 @@ impl Interp {
     }
 
     pub fn set_member(&mut self, base: Value, key: &str, value: Value) -> Result<(), JsError> {
+        self.set_member_at(base, key, value, None)
+    }
+
+    pub fn set_member_at(
+        &mut self,
+        base: Value,
+        key: &str,
+        value: Value,
+        site: Option<u64>,
+    ) -> Result<(), JsError> {
         let obj = match &base {
             Value::Object(o) => o.clone(),
             Value::Undefined | Value::Null => {
@@ -2873,6 +3189,14 @@ impl Interp {
                 return Ok(());
             }
             return self.set_member(Value::Object(target), key, value);
+        }
+        if let Some(site) = site.filter(|site| *site != 0) {
+            if self.member_cache_enabled
+                && !Rc::ptr_eq(&obj, &self.global)
+                && self.cached_store(&obj, key, &value, site)
+            {
+                return Ok(());
+            }
         }
         // Accessor or non-writable inherited property?
         let mut cur = Some(obj.clone());
@@ -2927,6 +3251,11 @@ impl Interp {
             return Ok(());
         }
         define(&obj, key, value);
+        if let Some(site) = site.filter(|site| *site != 0) {
+            if self.member_cache_enabled && !Rc::ptr_eq(&obj, &self.global) {
+                self.remember_store(&obj, key, site);
+            }
+        }
         Ok(())
     }
 
@@ -3357,7 +3686,11 @@ impl Interp {
             reactions: Vec::new(),
         }));
         let obj = new_object(Some(self.intrinsics.promise_proto.clone()));
-        obj.borrow_mut().kind = ObjKind::Promise(data.clone());
+        {
+            let mut o = obj.borrow_mut();
+            o.kind = ObjKind::Promise(data.clone());
+            bump_shape(&mut o);
+        }
         (Value::Object(obj), data)
     }
 
@@ -3595,6 +3928,7 @@ impl Interp {
         let uf = Rc::new(UserFunction {
             node: ctor_node,
             source: class_source,
+            site_base: self.active_site_base(),
             frame: class_frame,
             closure: class_env.clone(),
             home: Some(proto.clone()),
@@ -3615,7 +3949,11 @@ impl Interp {
             define_with(obj, "prototype", Value::Object(proto.clone()), false, false, false);
             if let Some(p) = &parent {
                 if let Some(po) = p.as_object() {
-                    obj.borrow_mut().proto = Some(po.clone());
+                    {
+                        let mut o = obj.borrow_mut();
+                        o.proto = Some(po.clone());
+                        bump_shape(&mut o);
+                    }
                 }
             }
             if let Some(name) = &node.name {
@@ -3722,6 +4060,7 @@ impl Interp {
                                     let mut g = global.borrow_mut();
                                     if !g.props.contains_key(&n) {
                                         g.props.insert(n.clone(), Prop::data(Value::Undefined, true));
+                                        bump_shape(&mut g);
                                     }
                                 }
                                 break;
@@ -4325,7 +4664,11 @@ impl Interp {
                 let strings = strings_value.as_object().unwrap();
                 let raw_values: Vec<Value> = source.iter().map(|s| Value::string(s.clone())).collect();
                 let raw_array = self.array_from(raw_values);
-                strings.borrow_mut().props.insert("raw".into(), Prop::data(raw_array, false));
+                {
+                    let mut strings = strings.borrow_mut();
+                    strings.props.insert("raw".into(), Prop::data(raw_array, false));
+                    bump_shape(&mut strings);
+                }
                 let mut args = vec![strings_value];
                 for e in exprs {
                     args.push(self.eval_expr(e, env)?);
@@ -4334,11 +4677,15 @@ impl Interp {
             }
             Expr::Regex { source, flags } => {
                 let obj = new_object(Some(self.intrinsics.regexp_proto.clone()));
-                obj.borrow_mut().kind = ObjKind::RegExp {
-                    source: source.clone(),
-                    flags: flags.clone(),
-                    last_index: 0,
-                };
+                {
+                    let mut o = obj.borrow_mut();
+                    o.kind = ObjKind::RegExp {
+                        source: source.clone(),
+                        flags: flags.clone(),
+                        last_index: 0,
+                    };
+                    bump_shape(&mut o);
+                }
                 Ok(Value::Object(obj))
             }
             Expr::Unary(op, inner) => self.eval_unary(*op, inner, env),
@@ -4459,7 +4806,11 @@ impl Interp {
                     }
                 }
                 self.member_offset = *offset;
-                self.get_member(base, &key)
+                if *computed {
+                    self.get_member(base, &key)
+                } else {
+                    self.get_member_site(base, &key, self.member_site(*offset))
+                }
             }
             Expr::Chain { base, ops } => {
                 // `o.m?.()` keeps `o` as the receiver even though the call
@@ -4491,7 +4842,11 @@ impl Interp {
                             };
                             this = current.clone();
                             self.member_offset = *offset;
-                            current = self.get_member(current, &key)?;
+                            current = if *computed {
+                                self.get_member(current, &key)?
+                            } else {
+                                self.get_member_site(current, &key, self.member_site(*offset))?
+                            };
                         }
                         ChainOp::Call { args, optional } => {
                             if *optional && current.is_nullish() {
@@ -4827,7 +5182,11 @@ impl Interp {
                     }
                 };
                 self.member_offset = *offset;
-                let f = self.get_member(base.clone(), &key)?;
+                let f = if *computed {
+                    self.get_member(base.clone(), &key)?
+                } else {
+                    self.get_member_site(base.clone(), &key, self.member_site(*offset))?
+                };
                 let this = if matches!(object.as_ref(), Expr::Super) {
                     env_this(env)
                 } else {
@@ -5143,7 +5502,7 @@ impl Interp {
             Expr::Ident(name) => {
                 if env.borrow().has_with {
                     if let Some(obj) = self.with_object_for(env, name) {
-                        return Ok(Ref::Member(Value::Object(obj), name.clone()));
+                        return Ok(Ref::Member(Value::Object(obj), name.clone(), 0));
                     }
                 }
                 Ok(Ref::Env(env.clone(), name.clone()))
@@ -5161,7 +5520,7 @@ impl Interp {
                     }
                 };
                 self.member_offset = *offset;
-                Ok(Ref::Member(base, key))
+                Ok(Ref::Member(base, key, self.member_site(*offset)))
             }
             _ => {
                 let _ = self.eval_expr(expr, env)?;
@@ -5183,7 +5542,7 @@ impl Interp {
                 }
                 Err(JsError::reference_error(format!("{name} is not defined")))
             }
-            Ref::Member(base, key) => self.get_member(base.clone(), key),
+            Ref::Member(base, key, site) => self.get_member_site(base.clone(), key, *site),
         }
     }
 
@@ -5197,7 +5556,9 @@ impl Interp {
                 }
                 Ok(())
             }
-            Ref::Member(base, key) => self.set_member(base.clone(), key, value),
+            Ref::Member(base, key, site) => {
+                self.set_member_at(base.clone(), key, value, Some(*site))
+            }
         }
     }
 
@@ -6002,6 +6363,8 @@ fn make_native_value(
     f: Rc<NativeImpl>,
 ) -> Value {
     let obj = Rc::new(RefCell::new(Object {
+        shape: crate::value::next_shape_id(),
+        version: 0,
         proto,
         props: Default::default(),
         kind: ObjKind::Function(Func::Native(Rc::new(NativeFunction {

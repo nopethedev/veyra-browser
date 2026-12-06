@@ -98,8 +98,8 @@ pub fn install(it: &mut Interp) {
     let proto_set = it.native("set __proto__", 1, |_, this, args| {
         if let Some(o) = this.as_object() {
             match arg(&args, 0) {
-                Value::Null => o.borrow_mut().proto = None,
-                Value::Object(proto) => o.borrow_mut().proto = Some(proto),
+                Value::Null => set_object_proto(&o, None),
+                Value::Object(proto) => set_object_proto(&o, Some(proto)),
                 _ => {}
             }
         }
@@ -232,7 +232,7 @@ pub fn install(it: &mut Interp) {
             Value::Object(o) => Some(o),
             _ => return Err(JsError::type_error("prototype must be an object or null")),
         };
-        obj.borrow_mut().proto = proto;
+        set_object_proto(&obj, proto);
         Ok(Value::Object(obj))
     });
     object_static!("defineProperty", 3, |it, _, args| {
@@ -360,6 +360,7 @@ pub fn install(it: &mut Interp) {
                     p.configurable = false;
                 }
             }
+            bump_shape(&mut obj);
             if let ObjKind::Array(_) = obj.kind {
                 // Array elements live outside `props`; blocking growth below is
                 // enough for the common freeze-and-mutate pattern.
@@ -377,12 +378,13 @@ pub fn install(it: &mut Interp) {
                     p.configurable = false;
                 }
             }
+            bump_shape(&mut obj);
         }
         Ok(arg(&args, 0))
     });
     object_static!("preventExtensions", 1, |_, _, args| {
         if let Some(o) = arg(&args, 0).as_object() {
-            o.borrow_mut().extensible = false;
+            prevent_extensions(&o);
         }
         Ok(arg(&args, 0))
     });
@@ -1521,7 +1523,7 @@ pub fn install(it: &mut Interp) {
                 }
             });
             let o = f.as_object().cloned().ok_or_else(|| JsError::type_error("Proxy"))?;
-            o.borrow_mut().proto = target.borrow().proto.clone();
+            set_object_proto(&o, target.borrow().proto.clone());
             o
         } else {
             new_object(target.borrow().proto.clone())
@@ -1532,6 +1534,7 @@ pub fn install(it: &mut Interp) {
                 o.props = target.borrow().props.clone();
             }
             o.proxy = Some((target, handler));
+            bump_shape(&mut o);
         }
         Ok(Value::Object(obj))
     });
@@ -1567,7 +1570,7 @@ pub fn install(it: &mut Interp) {
         };
         if it.constructing {
             if let Some(o) = this.as_object() {
-                o.borrow_mut().kind = ObjKind::StringObj(s);
+                set_kind(&o, ObjKind::StringObj(s));
                 return Ok(Value::Undefined);
             }
         }
@@ -1661,7 +1664,7 @@ pub fn install(it: &mut Interp) {
         };
         if it.constructing {
             if let Some(o) = this.as_object() {
-                o.borrow_mut().kind = ObjKind::NumberObj(n);
+                set_kind(&o, ObjKind::NumberObj(n));
                 return Ok(Value::Undefined);
             }
         }
@@ -1703,7 +1706,7 @@ pub fn install(it: &mut Interp) {
         let b = arg(&args, 0).truthy();
         if it.constructing {
             if let Some(o) = this.as_object() {
-                o.borrow_mut().kind = ObjKind::BooleanObj(b);
+                set_kind(&o, ObjKind::BooleanObj(b));
                 return Ok(Value::Undefined);
             }
         }
@@ -1947,7 +1950,7 @@ pub fn install(it: &mut Interp) {
                 + milli) as f64
         };
         if let Some(o) = this.as_object() {
-            o.borrow_mut().kind = ObjKind::Date(ms);
+            set_kind(&o, ObjKind::Date(ms));
             return Ok(Value::Undefined);
         }
         Ok(Value::string(format_date(ms)))
@@ -2029,7 +2032,7 @@ pub fn install(it: &mut Interp) {
         require_date(&this)?;
         let ms = it.to_number_value(&arg(&args, 0))?;
         if let Value::Object(o) = &this {
-            o.borrow_mut().kind = ObjKind::Date(ms);
+            set_kind(&o, ObjKind::Date(ms));
         }
         Ok(Value::Number(ms))
     }));
@@ -2160,6 +2163,8 @@ pub fn install(it: &mut Interp) {
         let obj = match this.as_object() {
             Some(o) if it.constructing => o.clone(),
             _ => Rc::new(RefCell::new(Object {
+                shape: crate::value::next_shape_id(),
+                version: 0,
                 proto: Some(it.intrinsics.regexp_proto.clone()),
                 props: Default::default(),
                 kind: ObjKind::Ordinary,
@@ -2168,7 +2173,7 @@ pub fn install(it: &mut Interp) {
                 proxy: None,
             })),
         };
-        obj.borrow_mut().kind = ObjKind::RegExp { source, flags, last_index: 0 };
+        set_kind(&obj, ObjKind::RegExp { source, flags, last_index: 0 });
         Ok(Value::Object(obj))
     });
     method!(regexp_proto, "test", 1, |it, this, args| {
@@ -2247,6 +2252,8 @@ pub fn install(it: &mut Interp) {
         let obj = match this.as_object() {
             Some(o) if it.constructing => o.clone(),
             _ => Rc::new(RefCell::new(Object {
+                shape: crate::value::next_shape_id(),
+                version: 0,
                 proto: Some(it.intrinsics.map_proto.clone()),
                 props: Default::default(),
                 kind: ObjKind::Ordinary,
@@ -2255,7 +2262,7 @@ pub fn install(it: &mut Interp) {
                 proxy: None,
             })),
         };
-        obj.borrow_mut().kind = ObjKind::Map(Vec::new());
+        set_kind(&obj, ObjKind::Map(Vec::new()));
         if let Some(Value::Object(init)) = args.first() {
             let entries = it.iterate(&Value::Object(init.clone()))?;
             for e in entries {
@@ -2371,6 +2378,8 @@ pub fn install(it: &mut Interp) {
         let obj = match this.as_object() {
             Some(o) if it.constructing => o.clone(),
             _ => Rc::new(RefCell::new(Object {
+                shape: crate::value::next_shape_id(),
+                version: 0,
                 proto: Some(it.intrinsics.set_proto.clone()),
                 props: Default::default(),
                 kind: ObjKind::Ordinary,
@@ -2379,7 +2388,7 @@ pub fn install(it: &mut Interp) {
                 proxy: None,
             })),
         };
-        obj.borrow_mut().kind = ObjKind::Set(Vec::new());
+        set_kind(&obj, ObjKind::Set(Vec::new()));
         if let Some(v) = args.first() {
             for value in it.iterate(v)? {
                 if let ObjKind::Set(s) = &mut obj.borrow_mut().kind {
@@ -2483,6 +2492,8 @@ pub fn install(it: &mut Interp) {
         let obj = match this.as_object() {
             Some(o) if it.constructing => o.clone(),
             _ => Rc::new(RefCell::new(Object {
+                shape: crate::value::next_shape_id(),
+                version: 0,
                 proto: Some(it.intrinsics.object_proto.clone()),
                 props: Default::default(),
                 kind: ObjKind::Ordinary,
@@ -2511,6 +2522,8 @@ pub fn install(it: &mut Interp) {
         let obj = match this.as_object() {
             Some(o) if it.constructing => o.clone(),
             _ => Rc::new(RefCell::new(Object {
+                shape: crate::value::next_shape_id(),
+                version: 0,
                 proto: Some(it.intrinsics.object_proto.clone()),
                 props: Default::default(),
                 kind: ObjKind::Ordinary,
@@ -2903,7 +2916,7 @@ pub fn install(it: &mut Interp) {
             let target = arg(&args, 0);
             let proto = arg(&args, 1).as_object().cloned();
             if let Some(o) = target.as_object() {
-                o.borrow_mut().proto = proto;
+                set_object_proto(&o, proto);
                 Ok(Value::Bool(true))
             } else {
                 Ok(Value::Bool(false))
@@ -2959,7 +2972,7 @@ pub fn install(it: &mut Interp) {
         define(&r, "preventExtensions", it.native("preventExtensions", 1, |_, _, args| {
             match arg(&args, 0).as_object() {
                 Some(o) => {
-                    o.borrow_mut().extensible = false;
+                    prevent_extensions(&o);
                     Ok(Value::Bool(true))
                 }
                 None => Err(JsError::type_error("Reflect.preventExtensions called on non-object")),
@@ -4320,17 +4333,17 @@ fn to_object(it: &mut Interp, value: &Value) -> Result<ObjRef, JsError> {
         }
         Value::String(s) => {
             let obj = new_object(Some(it.intrinsics.string_proto.clone()));
-            obj.borrow_mut().kind = ObjKind::StringObj(s.to_string());
+            set_kind(&obj, ObjKind::StringObj(s.to_string()));
             Ok(obj)
         }
         Value::Number(n) => {
             let obj = new_object(Some(it.intrinsics.number_proto.clone()));
-            obj.borrow_mut().kind = ObjKind::NumberObj(*n);
+            set_kind(&obj, ObjKind::NumberObj(*n));
             Ok(obj)
         }
         Value::Bool(b) => {
             let obj = new_object(Some(it.intrinsics.boolean_proto.clone()));
-            obj.borrow_mut().kind = ObjKind::BooleanObj(*b);
+            set_kind(&obj, ObjKind::BooleanObj(*b));
             Ok(obj)
         }
         Value::BigInt(_) => Ok(new_object(Some(it.intrinsics.object_proto.clone()))),
@@ -4524,6 +4537,8 @@ fn store_array_values(this: &Value, values: &[Value]) {
             o.props.insert(i.to_string(), Prop::data(v.clone(), true));
         }
         o.props.insert("length".into(), Prop::data(Value::Number(values.len() as f64), false));
+        bump_shape(&mut o);
+        bump_version(&mut o);
     }
 }
 
@@ -5146,7 +5161,7 @@ fn set_date_parts(
     let days = days_from_civil(year, month + 1, 1) + (d - 1);
     let value = (days * 86_400_000 + hh * 3_600_000 + mi * 60_000 + ss * 1000 + milli) as f64;
     if let Value::Object(o) = this {
-        o.borrow_mut().kind = ObjKind::Date(value);
+        set_kind(&o, ObjKind::Date(value));
     }
     Ok(Value::Number(value))
 }
@@ -5202,7 +5217,7 @@ fn clone_structured(it: &mut Interp, v: &Value, depth: usize) -> Result<Value, J
         };
         if let Some(t) = date {
             let obj = new_object(Some(it.intrinsics.date_proto.clone()));
-            obj.borrow_mut().kind = ObjKind::Date(t);
+            set_kind(&obj, ObjKind::Date(t));
             return Ok(Value::Object(obj));
         }
         let obj = it.object();
@@ -5549,7 +5564,7 @@ fn make_headers(it: &mut Interp, init: Option<Value>) -> Value {
             .ok()
             .and_then(|p| p.as_object().cloned());
         match proto {
-            Some(p) => o.borrow_mut().proto = Some(p),
+            Some(p) => set_object_proto(&o, Some(p)),
             None => define_headers_api(it, &o),
         }
         let entries = header_init_pairs(it, init).unwrap_or_default();

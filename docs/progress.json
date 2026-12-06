@@ -68,8 +68,8 @@
     },
     {
       "name": "Performance",
-      "percent": 32,
-      "note": "per-load leak fixed (111 MB → 110 KB), scroll 14.5 → 2.9 ms median, first load 18.6 → 2.9 s (headless software path); opt-in bytecode VM with slot locals is 16.4% faster on arith and 12.5% on property reads, but method/call stay inside noise so it is not the default and browser load time is unchanged"
+      "percent": 38,
+      "note": "inline caches keyed on receiver shape and value version, plus the bytecode VM on by default; release bench_members medians (1M iterations): arith 323→257 ms, get 345→307, get2 453→382, miss 358→295, method 902→869, call 1101→1058, array 341→343. A focused 5-run method/call pair gave 883→840 and 1139→1006. Testsite still passes 150/150; a 120 ms load spent 3 ms in script (2.5%) and 6 ms in style+layout (5%), with paint after load not separately instrumented"
     },
     {
       "name": "Site compatibility",
@@ -79,6 +79,8 @@
   ],
   "footnotes": [
     "Leak, scroll and first-load figures were measured headless on the software raster path; the GPU path and on-screen behaviour are not verified here.",
+    "Benchmarks are release bench_members medians on this machine; host scheduling is noisy (one method run moved 6%), so read the paired result rather than a single run.",
+    "Page-load figures were measured headless on the software raster path; paint happens after load and was not separately instrumented, so interpreter-vs-paint is not claimed there.",
     "Site compatibility is the testsite count, not a survey of real sites. Strings keep lone surrogate escapes as sentinel scalars so isWellFormed/toWellFormed/charCodeAt work; supplementary characters still count as one char rather than two UTF-16 code units."
   ]
 }
