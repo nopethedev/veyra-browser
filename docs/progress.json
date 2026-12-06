@@ -29,7 +29,7 @@
     {
       "name": "Text & fonts",
       "percent": 57,
-      "note": "web fonts, shaped runs with standard ligatures kept on and painted by glyph id (measurement and paint share the run, pixel-tested), RTL, Chromium's fixed 13px default for a monospace family at the medium keyword, and `line-height: normal` resolved from rounded font metrics (19/15/22px at 16/13.33/19px DejaVu, matching Chromium). A per-character probe returns the same integer x positions as Chromium; the remaining text pixel difference is unhinted fontdue coverage against FreeType, not advance width"
+      "note": "web fonts, shaped runs with standard ligatures kept on and painted by glyph id (measurement and paint share the run, pixel-tested), RTL, Chromium's fixed 13px default for a monospace family at the medium keyword, and `line-height: normal` resolved from rounded font metrics (19/15/22px at 16/13.33/19px DejaVu, matching Chromium). A per-character probe returns the same integer x positions as Chromium for non-space characters; the remaining text pixel difference is unhinted fontdue coverage against FreeType, not advance width"
     },
     {
       "name": "SVG",

@@ -11,10 +11,10 @@ open blockers are listed first, and the ranked engine gaps are in
 Read this before trusting a screenshot or a sweep number.
 
 - **The remaining text pixel error is glyph rasterisation, not advances.** A
-  font probe on DejaVu Serif/Sans at 16, 18, 19 and 13.33px returns byte-for-byte
-  identical Chrome/Veyra advance widths, and a per-character probe returns the
-  same integer x positions. Splitting the old `text-size-weight` bucket by band
-  geometry gives **text-rasterisation 22, advance-width 16,
+  font probe on DejaVu Serif/Sans at 16, 18, 19 and 13.33px returns identical
+  Chrome/Veyra advance widths, and a per-character probe returns the same
+  integer x positions for every non-space character. Splitting the old
+  `text-size-weight` bucket by band geometry gives **text-rasterisation 22, advance-width 16,
   genuine-size-mismatch 12, line-wrap-breakpoint 10, font-fallback 0** over the
   60 stable captures (one dominant sub-class per capture). The advance bands are
   icons, Arabic ligature edges and block offsets; no Latin advance bug is visible.
@@ -370,18 +370,18 @@ numbers.
   font-fallback 0**. The old any-band ranking put every class on 50+ pages and
   made advance look dominant; it was measuring icons, RTL edges and shifted
   blocks, not Latin advances. A Chrome/Veyra font probe now includes line-height:
-  DejaVu Serif/Sans total widths match exactly at 16/18/19/13.33px, per-character
-  x positions match at integers, and normal line-height matches 19/19/15/22px
+  DejaVu Serif/Sans total widths match exactly at 16/18/19/13.33px, and non-space
+  character x positions match at integers, and normal line-height matches 19/19/15/22px
   after the fix (before it, Veyra returned 19.2/19.2/16/22.8).
 - **Worse pages:** Lobsters 1024 **16.58% → 16.77% (+2,815 px)** and 1440
   **11.79% → 11.93% (+2,941 px)**. Its Veyra height moved 1800 → 1796 px against
   Chromium's unchanged 1792, so the line-height change helped total height but
-  moved text inside fixed 23.2px rows enough to add those pixels. Wikipedia 1024
-  moved 17.67% → 18.10% (+246,896 px), but Chromium's own capture height changed
+  changed its layout; the added pixels are not localized. Wikipedia 1024 moved
+  17.67% → 18.10% (+246,896 px), but Chromium's own capture height changed
   30,227 → 30,841 px between runs, so that is live content. Gridbyexample
   (+0.01 pp, 1,071–1,219 px), Bootstrap Docs 1024 (+0.04 pp, 2,223 px) and MDN
-  table 1440 (+0.05 pp, 18,804 px) are at fresh-capture noise scale; their Veyra
-  heights did not change.
+  table 1440 (+0.05 pp, 18,804 px) all kept the same Veyra height; the moves are
+  below 0.05 pp and are not attributed to this change.
 - **Better pages:** HN 1024 10.55% → 9.95% and 1440 7.58% → 7.15%; Wikipedia
   1440 12.63% → 12.06%; Bootstrap Docs 1440 6.10% → 5.85%; MDN table 1024
   9.39% → 9.35%.
