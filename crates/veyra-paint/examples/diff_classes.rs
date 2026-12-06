@@ -37,6 +37,173 @@ fn lum(p: [u8; 4]) -> i32 {
     (p[0] as i32 * 299 + p[1] as i32 * 587 + p[2] as i32 * 114) / 1000
 }
 
+/// Contiguous rows that contain horizontal edges, with one- or two-row gaps
+/// bridged. A text line is a run; a line of small text is usually 8-20 rows.
+/// This is deliberately only a line detector: it does not try to read glyphs.
+fn line_runs(
+    data: &[u8],
+    w: usize,
+    h: usize,
+    x0: usize,
+    x1: usize,
+    y0: usize,
+    y1: usize,
+) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    let mut last = y0;
+    for y in y0..y1.min(h) {
+        let edges = edge_count(data, w, x0, x1, y, y + 1);
+        if edges > 0 {
+            if start.is_none() {
+                start = Some(y);
+            }
+            last = y;
+        } else if let Some(s) = start {
+            if y > last + 2 {
+                runs.push((s, last + 1));
+                start = None;
+            }
+        }
+    }
+    if let Some(s) = start {
+        runs.push((s, last + 1));
+    }
+    runs
+}
+
+/// First and last column with a horizontal edge inside a band. This is the
+/// visible text extent; glyph rasterisation changes interior pixels but not
+/// where a line starts or ends, while an advance error moves the right edge.
+fn horizontal_extent(
+    data: &[u8],
+    w: usize,
+    h: usize,
+    x0: usize,
+    x1: usize,
+    y0: usize,
+    y1: usize,
+) -> Option<(usize, usize)> {
+    let mut lo = None;
+    let mut hi = None;
+    for x in x0..x1.min(w) {
+        let e = edge_count(data, w, x, (x + 2).min(w), y0, y1.min(h));
+        if std::env::var_os("DIFF_CLASSES_DEBUG_PIX").is_some() && (x == 308 || x == 494) {
+            eprintln!("x={x} y={y0}-{y1} edges={e}");
+        }
+        if e > 0 {
+            lo.get_or_insert(x);
+            hi = Some(x);
+        }
+    }
+    match (lo, hi) {
+        (Some(lo), Some(hi)) if hi > lo => Some((lo, hi)),
+        _ => None,
+    }
+}
+
+fn median_pitch(runs: &[(usize, usize)]) -> Option<f32> {
+    if runs.len() < 2 {
+        return None;
+    }
+    let mut gaps: Vec<f32> = runs.windows(2).map(|p| (p[1].0 - p[0].0) as f32).collect();
+    gaps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    Some(gaps[gaps.len() / 2])
+}
+
+/// Split the old catch-all `text-size-weight` band by measurable geometry.
+///
+/// The four sub-classes answer different questions, in this order:
+/// - line height/pitch changed: a genuine font-size (or used metrics) mismatch;
+/// - line count changed without a scale change: a wrap breakpoint moved;
+/// - left edge held but the right edge moved: advance widths differ;
+/// - both extents held but interior pixels changed: a different glyph face
+///   (fallback) if the deltas are strong, otherwise glyph rasterisation.
+/// A band can contain both text and an icon; the extent test keeps those out of
+/// the advance bucket unless the text itself changed width.
+fn classify_text(
+    a: &[u8],
+    aw: usize,
+    ah: usize,
+    b: &[u8],
+    bw: usize,
+    bh: usize,
+    x0: usize,
+    x1: usize,
+    y0: usize,
+    y1: usize,
+    hard_ratio: f32,
+) -> &'static str {
+    let runs_a = line_runs(a, aw, ah, x0, x1, y0, y1);
+    let runs_b = line_runs(b, bw, bh, x0, x1, y0, y1);
+    let height_a = if runs_a.is_empty() {
+        0.0
+    } else {
+        runs_a.iter().map(|r| (r.1 - r.0) as f32).sum::<f32>() / runs_a.len() as f32
+    };
+    let height_b = if runs_b.is_empty() {
+        0.0
+    } else {
+        runs_b.iter().map(|r| (r.1 - r.0) as f32).sum::<f32>() / runs_b.len() as f32
+    };
+    let height_ratio = if height_a > 0.0 {
+        (height_b / height_a).clamp(0.5, 2.0)
+    } else {
+        1.0
+    };
+    let height_delta = (height_b - height_a).abs();
+    let pitch_a = median_pitch(&runs_a);
+    let pitch_b = median_pitch(&runs_b);
+    let (pitch_ratio, pitch_delta) = match (pitch_a, pitch_b) {
+        (Some(p0), Some(p1)) if p0 > 0.0 => ((p1 / p0).clamp(0.5, 2.0), (p1 - p0).abs()),
+        _ => (1.0, 0.0),
+    };
+
+    let ext_a = horizontal_extent(a, aw, ah, x0, x1, y0, y1);
+    let ext_b = horizontal_extent(b, bw, bh, x0, x1, y0, y1);
+    // A glyph face that is missing takes a different geometry path; the sweep
+    // has only DejaVu faces installed, so geometry alone cannot show a
+    // fallback. Same-position bands with high-contrast edges are rasterisation
+    // differences (FreeType hinting vs fontdue outlines), not another face.
+    let class = if runs_a.is_empty() || runs_b.is_empty() {
+        "text-rasterisation"
+    } else if runs_a.len() == runs_b.len()
+        && ((height_ratio - 1.0).abs() > 0.12 && height_delta >= 4.0
+            || (pitch_ratio - 1.0).abs() > 0.08 && pitch_delta >= 2.0)
+    {
+        "genuine-size-mismatch"
+    } else if runs_a.len() != runs_b.len() {
+        "line-wrap-breakpoint"
+    } else if let (Some((la, ra)), Some((lb, rb))) = (ext_a, ext_b) {
+        let span_a = (ra - la).max(1) as f32;
+        let span_diff = (rb as f32 - lb as f32) - span_a;
+        let left_diff = lb as f32 - la as f32;
+        // A moved left edge with the same span is a block offset, already
+        // caught before this point. A width change shows up at the right edge.
+        if span_diff.abs() >= 4.0 || (span_diff.abs() >= 3.0 && left_diff.abs() <= 1.0) {
+            "advance-width"
+        } else {
+            "text-rasterisation"
+        }
+    } else if hard_ratio > 0.35 {
+        "font-fallback"
+    } else {
+        "text-rasterisation"
+    };
+    if std::env::var_os("DIFF_CLASSES_DEBUG").is_some() {
+        eprintln!(
+            "y={y0}-{y1} x={x0}-{x1} runs={}/{} h={:.1}/{:.1} pitch={:.1}/{:.1} ext={ext_a:?}/{ext_b:?} hard={hard_ratio:.2} => {class}",
+            runs_a.len(),
+            runs_b.len(),
+            height_a,
+            height_b,
+            pitch_a.unwrap_or(0.0),
+            pitch_b.unwrap_or(0.0),
+        );
+    }
+    class
+}
+
 /// Count edges in a band: neighbouring luminance delta above 24. Text has many
 /// edges; a flat colour or an image gradient has fewer per pixel.
 fn edge_count(data: &[u8], w: usize, x0: usize, x1: usize, y0: usize, y1: usize) -> usize {
@@ -86,6 +253,7 @@ fn main() {
         let mut maxx = 0usize;
         let mut lum_close = 0usize;
         let mut color_diff = 0usize;
+        let mut hard = 0usize;
         for y in y0..y1 {
             for x in 0..w {
                 let pa = get(&a, aw, ah, x, y);
@@ -104,6 +272,9 @@ fn main() {
                     }
                     if dc > TOLERANCE {
                         color_diff += 1;
+                    }
+                    if dc > 80 {
+                        hard += 1;
                     }
                 }
             }
@@ -263,7 +434,19 @@ fn main() {
         } else if dx_gain > 0.08 && best_dx != 0 {
             "text-horizontal-shift"
         } else {
-            "text-size-weight"
+            classify_text(
+                &a,
+                aw,
+                ah,
+                &b,
+                bw,
+                bh,
+                bx0,
+                bx1,
+                y0,
+                y1,
+                hard as f32 / count as f32,
+            )
         };
         let entry = classes.entry(class).or_insert(Stat {
             pixels: 0,

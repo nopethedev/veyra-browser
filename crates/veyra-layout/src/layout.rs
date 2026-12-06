@@ -674,9 +674,25 @@ struct Engine<'a> {
     debug_grid: bool,
 }
 
+/// The line height Chromium uses. `line-height: normal` is not 1.2em: it is
+/// the font's ascent, descent and line gap, each rounded to whole pixels. The
+/// cascade stores 1.2em as a placeholder because it has no font data; layout
+/// resolves it here, where the font metrics are available.
+fn used_line_height(fonts: &dyn TextMeasure, style: &ComputedStyle) -> f32 {
+    if style.line_height_normal {
+        fonts.metrics(&FontSpec::from_style(style)).normal_line_height()
+    } else {
+        style.line_height
+    }
+}
+
 impl<'a> Engine<'a> {
     fn style_of(&self, node: NodeId) -> Rc<ComputedStyle> {
         self.styles.style_rc(node)
+    }
+
+    fn line_height(&self, style: &ComputedStyle) -> f32 {
+        used_line_height(self.fonts, style)
     }
 
     fn resolve_margins(&self, style: &ComputedStyle, cb_width: f32) -> Edges {
@@ -1306,12 +1322,12 @@ impl<'a> Engine<'a> {
     fn control_height(&self, form: &FormInfo, style: &ComputedStyle, width: f32) -> f32 {
         // The UA border is Chromium's 2px inset one, so a text field's
         // content is exactly one line of its font.
-        let line = style.line_height;
+        let line = self.line_height(style);
         match form.kind {
             FormControlKind::Checkbox | FormControlKind::Radio => 13.0f32,
             FormControlKind::Textarea => {
                 let rows = form.rows.max(1) as f32;
-                return rows * style.line_height;
+                return rows * line;
             }
             FormControlKind::TextInput | FormControlKind::PasswordInput | FormControlKind::Other => return line,
             // The date/time editor's fields sit in a box a little taller
@@ -1337,12 +1353,12 @@ impl<'a> Engine<'a> {
             FormControlKind::Button | FormControlKind::Submit => {
                 let edges = style.padding.to_edges(0.0).vertical()
                     + style.border_edges_width().vertical();
-                return style.line_height.max(21.0 - edges);
+                return self.line_height(style).max(21.0 - edges);
             }
             FormControlKind::File => 21.0,
             _ => 21.0,
         }
-        .max(style.line_height + 2.0)
+        .max(line + 2.0)
         .min(width.max(0.0).max(0.0) + 1000.0)
     }
 
@@ -1707,11 +1723,12 @@ impl<'a> Engine<'a> {
         } else {
             box_.content.x - width - 7.0
         };
-        let baseline = box_.content.y + self.fonts.metrics(&font).ascent.max(style.line_height * 0.8);
+        let line_height = self.line_height(&style);
+        let baseline = box_.content.y + self.fonts.metrics(&font).ascent.max(line_height * 0.8);
         if self.measuring == 0 {
             self.texts.push(TextFragment {
                 text,
-                rect: Rect::new(x, box_.content.y, width, style.line_height),
+                rect: Rect::new(x, box_.content.y, width, line_height),
                 baseline,
                 font,
                 color: style.color,
@@ -1726,7 +1743,7 @@ impl<'a> Engine<'a> {
             });
         }
         if style.list_style_position == ListStylePosition::Inside {
-            box_.content.y += style.line_height;
+            box_.content.y += line_height;
         }
     }
 
@@ -2429,7 +2446,7 @@ impl<'a> Engine<'a> {
         // The line box is exactly `line-height` tall, even when that is
         // smaller than the font: clamping it up to the font size made a 56px
         // run with `line-height: 20px` one 56px line instead of Chromium's 20.
-        let line_height = parent_style.line_height;
+        let line_height = self.line_height(parent_style);
         let mut lines: Vec<Vec<PlacedToken>> = Vec::new();
         let mut current: Vec<PlacedToken> = Vec::new();
         let mut x = 0.0f32;
@@ -2992,7 +3009,7 @@ impl<'a> Engine<'a> {
                             text: String::new(),
                             width: w,
                             font: FontSpec::from_style(style),
-                            line_height: style.line_height,
+                            line_height: self.line_height(&style),
                             height: h,
                             style: style.clone(),
                             node: Some(node),
@@ -3012,8 +3029,8 @@ impl<'a> Engine<'a> {
                 text,
                 width,
                 font,
-                line_height: style.line_height,
-                height: style.line_height,
+                line_height: self.line_height(&style),
+                height: self.line_height(&style),
                 style: style.clone(),
                 node: None,
                 ancestors: Vec::new(),
@@ -3057,7 +3074,7 @@ impl<'a> Engine<'a> {
                         text: String::new(),
                         width: 0.0,
                         font: FontSpec::from_style(&style),
-                        line_height: style.line_height,
+                        line_height: self.line_height(&style),
                         height: 0.0,
                         style: style.clone(),
                         node: Some(node),
@@ -3081,7 +3098,7 @@ impl<'a> Engine<'a> {
                         text: String::new(),
                         width: w + margins.left + margins.right,
                         font: FontSpec::from_style(&style),
-                        line_height: style.line_height,
+                        line_height: self.line_height(&style),
                         height: h + margins.top + margins.bottom,
                         style: style.clone(),
                         node: Some(node),
@@ -3097,7 +3114,7 @@ impl<'a> Engine<'a> {
                     let lead = m.left + border.left + pad.left;
                     let trail = pad.right + border.right + m.right;
                     if lead > 0.0 {
-                        push_box_token(&style, lead, m.left.max(0.0).min(lead), 0.0, node, ancestors, out);
+                        push_box_token(&style, self.line_height(&style), lead, m.left.max(0.0).min(lead), 0.0, node, ancestors, out);
                     }
                     ancestors.push(node);
                     let child_style = style.clone();
@@ -3106,7 +3123,7 @@ impl<'a> Engine<'a> {
                     }
                     ancestors.pop();
                     if trail > 0.0 {
-                        push_box_token(&style, trail, 0.0, m.right.max(0.0).min(trail), node, ancestors, out);
+                        push_box_token(&style, self.line_height(&style), trail, 0.0, m.right.max(0.0).min(trail), node, ancestors, out);
                     }
                 } else {
                     let (w, h) = self.measure_atomic(node, &style, self.containing_block().w);
@@ -3115,7 +3132,7 @@ impl<'a> Engine<'a> {
                         text: String::new(),
                         width: w,
                         font: FontSpec::from_style(&style),
-                        line_height: style.line_height,
+                        line_height: self.line_height(&style),
                         height: h,
                         style: style.clone(),
                         node: Some(node),
@@ -3186,8 +3203,8 @@ impl<'a> Engine<'a> {
                 text,
                 width: w,
                 font: font.clone(),
-                line_height: style.line_height,
-                height: style.line_height,
+                line_height: self.line_height(&style),
+                height: self.line_height(&style),
                 style: style.clone(),
                 node,
                 ancestors: ancestors.to_vec(),
@@ -3201,8 +3218,8 @@ impl<'a> Engine<'a> {
                 text: " ".into(),
                 width: w,
                 font: font.clone(),
-                line_height: style.line_height,
-                height: style.line_height,
+                line_height: self.line_height(&style),
+                height: self.line_height(&style),
                 style: style.clone(),
                 node,
                 ancestors: ancestors.to_vec(),
@@ -3222,7 +3239,7 @@ impl<'a> Engine<'a> {
                         text: String::new(),
                         width: 0.0,
                         font: font.clone(),
-                        line_height: style.line_height,
+                        line_height: self.line_height(&style),
                         height: 0.0,
                         style: style.clone(),
                         node,
@@ -3256,7 +3273,7 @@ impl<'a> Engine<'a> {
                         text: String::new(),
                         width: 0.0,
                         font: font.clone(),
-                        line_height: style.line_height,
+                        line_height: self.line_height(&style),
                         height: 0.0,
                         style: style.clone(),
                         node,
@@ -4115,7 +4132,7 @@ impl<'a> Engine<'a> {
                 abs_cb: None,
             };
         }
-        let h = forced_h.unwrap_or(parent_style.line_height).max(0.0);
+        let h = forced_h.unwrap_or_else(|| self.line_height(parent_style)).max(0.0);
         let rect = Rect::new(x, y, w, h);
         let baseline = y + self.fonts.metrics(&font).ascent.max(h * 0.8);
         if self.measuring == 0 && !text.is_empty() {
@@ -4312,7 +4329,7 @@ impl<'a> Engine<'a> {
         let h = match ps.height.resolve(cb_h.unwrap_or(0.0)) {
             Some(v) => to_content(v, extra_h),
             None if text.is_empty() => 0.0,
-            None => ps.line_height,
+            None => self.line_height(ps),
         };
         (w, h)
     }
@@ -4382,7 +4399,7 @@ impl<'a> Engine<'a> {
                 let font = FontSpec::from_style(style);
                 let text = self.flex_text(*t);
                 let tw = self.fonts.measure(&text, &font);
-                base.push(if row { tw } else { style.line_height });
+                base.push(if row { tw } else { self.line_height(style) });
                 continue;
             }
             if let FlexItem::Pseudo(_, _) = item {
@@ -5010,7 +5027,7 @@ impl<'a> Engine<'a> {
             let pad = token.style.padding.to_edges(max_w);
             let border = token.style.border_edges_width();
             let inner = token.height - margin.vertical() - pad.vertical() - border.vertical();
-            let line = token.style.line_height;
+            let line = token.line_height;
             let half_leading = (line - (m.ascent + m.descent)) / 2.0;
             let ascent = margin.top + border.top + pad.top + (inner - line) / 2.0 + half_leading + m.ascent;
             let ascent = ascent.clamp(0.0, token.height);
@@ -7063,6 +7080,7 @@ fn assign_levels(tokens: &mut [InlineToken], base: u8) {
 
 fn push_box_token(
     style: &ComputedStyle,
+    line_height: f32,
     width: f32,
     skip_start: f32,
     skip_end: f32,
@@ -7075,7 +7093,7 @@ fn push_box_token(
         text: String::new(),
         width,
         font: FontSpec::from_style(style),
-        line_height: style.line_height,
+        line_height,
         height: 0.0,
         style: Rc::new(style.clone()),
         node: Some(node),
@@ -7413,7 +7431,7 @@ mod tests {
         // hyphen and double its height.
         let (doc, tree) = build(
             "<ul><li id=x><d>07/26</d><a>SWE-Bench</a></li></ul>",
-            "body,ul{margin:0;padding:0} li{display:flex} d{width:64px}",
+            "body,ul{margin:0;padding:0} li{display:flex;line-height:19px} d{width:64px}",
             500.0,
         );
         let li = tree.boxes[&doc.get_element_by_id("x").unwrap()];
@@ -7426,7 +7444,7 @@ mod tests {
         // long title sized to its max-content width does not wrap either.
         let (doc, tree) = build(
             "<ul><li id=x><d>07/26</d><a>Bad benchmarks and evals: Senior SWE-Bench, napkin math, and winter tires</a></li></ul>",
-            "body,ul{margin:0;padding:0} li{display:flex} d{width:64px}",
+            "body,ul{margin:0;padding:0} li{display:flex;line-height:19px} d{width:64px}",
             1008.0,
         );
         let li = tree.boxes[&doc.get_element_by_id("x").unwrap()];
@@ -7476,6 +7494,21 @@ mod tests {
         assert!((b("c2").h - 19.0).abs() < 0.5, "stretched cell {}", b("c2").h);
         assert!((b("c3").w - 24.0).abs() < 0.5, "fixed cell {}", b("c3").w);
         assert!((b("t").h - 54.0).abs() < 0.5, "table {}", b("t").h);
+    }
+
+    #[test]
+    fn normal_line_height_uses_font_metrics_not_1_2em() {
+        // Chromium resolves `line-height: normal` from the font: SimpleMeasure
+        // at 16px has ascent 12.8 and descent 3.2, rounded to 13 + 3 = 16.
+        // The cascade stores 1.2em (19.2px) only as a placeholder.
+        let (doc, tree) = build(
+            "<div id=n>x</div><div id=e style='line-height:30px'>x</div>",
+            "body{margin:0}",
+            500.0,
+        );
+        let h = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()].h;
+        assert_eq!(h("n"), 16.0);
+        assert_eq!(h("e"), 30.0);
     }
 
     #[test]
@@ -7571,7 +7604,7 @@ mod tests {
     fn padded_submit_input_counts_its_padding_once() {
         let (doc, tree) = build(
             "<input type=submit id=s value=Go><input type=submit id=d value=Go>",
-            "body{margin:0} #s{padding:8px 14px;border:0}",
+            "body{margin:0} #s,#d{line-height:19px} #s{padding:8px 14px;border:0}",
             500.0,
         );
         // Both are one line of text plus their own edges: 16px of padding,

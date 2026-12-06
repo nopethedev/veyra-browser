@@ -29,7 +29,7 @@
     {
       "name": "Text & fonts",
       "percent": 57,
-      "note": "web fonts, shaped runs with standard ligatures kept on and painted by glyph id (measurement and paint share the run, pixel-tested), RTL, and Chromium's fixed 13px default for a monospace family at the medium keyword; gaps in metrics and kerning"
+      "note": "web fonts, shaped runs with standard ligatures kept on and painted by glyph id (measurement and paint share the run, pixel-tested), RTL, Chromium's fixed 13px default for a monospace family at the medium keyword, and `line-height: normal` resolved from rounded font metrics (19/15/22px at 16/13.33/19px DejaVu, matching Chromium). A per-character probe returns the same integer x positions as Chromium; the remaining text pixel difference is unhinted fontdue coverage against FreeType, not advance width"
     },
     {
       "name": "SVG",
@@ -74,13 +74,13 @@
     {
       "name": "Site compatibility",
       "percent": 70,
-      "note": "testsite passes 150/150 checks and layout conformance 110/110. Real-page sweep on 2026-12-06 over 31 sites x 2 viewports against the same Chromium captures: median 9.025% -> 8.935% over all 62 combinations and 8.620% -> 8.620% on the 60 with stable content (CNN excluded: its live Latest Stories list gained a headline between captures). Correcting monospace's medium font size to Chromium's fixed 13px moved documentation pages: MDN's table page is 25,482 vs 26,634 px at 1024 (was 23,740) and 24,944 vs 26,117 at 1440, leaving only its unhydrated compat-table fallback; OpenBSD FAQ went 11.98% -> 11.48% at 1024 (page 4928 vs 4871 px). Some pages moved the other way: Rust Book 9.76% -> 10.24% as its code blocks shortened, while Bootstrap Docs 1440 went 5.85% -> 6.10%. Debian's earlier improvement stands at 14.12% / 16.38%. Worst pixel diff: usa.gov 46.79%."
+      "note": "testsite passes 150/150 checks and layout conformance 110/110. Real-page sweep on 2026-12-06 over 31 sites x 2 viewports against fresh Chromium captures: median 8.620% over all 62 combinations and 8.620% over the 60 with stable content; the previous build measured 8.935% all / 8.620% stable, and the all-capture move is CNN's content stabilising (19.84%/14.04% -> 9.94%/7.20%), not this change. Median absolute document-height error moved 0.446% -> 0.367%. Text sub-classes on stable captures: rasterisation 22, advance-width 16, genuine-size 12, line-wrap 10, font-fallback 0. Lobsters regressed by 0.19/0.14 points (+2,815/+2,941 px) while its height moved 1800 -> 1796 vs Chromium's 1792. Worst pixel diff: usa.gov at 46.79% / 46.18%."
     }
   ],
   "footnotes": [
     "Leak, scroll and first-load figures were measured headless on the software raster path. WebGL pixel checks ran on lavapipe/llvmpipe software Vulkan; no hardware GPU was available, and on-screen GUI behaviour is not verified here.",
     "Benchmarks are release bench_members medians on this machine; host scheduling is noisy (one method run moved 6%), so read the paired result rather than a single run.",
     "Page-load figures were measured headless on the software raster path; paint happens after load and was not separately instrumented, so interpreter-vs-paint is not claimed there.",
-    "Site compatibility's percentage stays the testsite/conformance score; the 31-site, 62-capture real-page sweep is a separate visual compatibility check and is reported alongside it, not folded into the estimate. Its per-capture cause buckets are coarse 24-row bands (local shift matching, ink-gap and colour tests), not a claim of one cause per pixel. Strings keep lone surrogate escapes as sentinel scalars so isWellFormed/toWellFormed/charCodeAt work; supplementary characters still count as one char rather than two UTF-16 code units."
+    "Site compatibility's percentage stays the testsite/conformance score; the 31-site, 62-capture real-page sweep is a separate visual compatibility check and is reported alongside it, not folded into the estimate. Its text sub-classes are the dominant class per capture (rasterisation 22, advance-width 16, genuine-size 12, line-wrap 10, font-fallback 0), not a claim of one cause per pixel; a missing face cannot be separated from FreeType/fontdue rasterisation by screenshots alone. Strings keep lone surrogate escapes as sentinel scalars so isWellFormed/toWellFormed/charCodeAt work; supplementary characters still count as one char rather than two UTF-16 code units."
   ]
 }

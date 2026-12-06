@@ -62,6 +62,39 @@ ranking.sort((a, b) => b.pages - a.pages || b.pixels - a.pixels);
 report.causeRanking = ranking;
 report.causeMethod =
   '24-row bands; local ±10px shift matching, ink-gap and colour-only tests. Each band is assigned whole to its dominant cause, so areas are approximate. Ranking uses the 60 captures with stable content (lite-cnn excluded).';
+
+// A page can contain every text sub-class somewhere (a heading, one wrapped
+// line, an icon). Counting any band makes every class appear on almost every
+// page, which is what blurred the old text-size-weight bucket. Count the
+// sub-class that covers the most differing text pixels on each capture, and
+// report that as the page's text class.
+const TEXT_CLASSES = [
+  'advance-width',
+  'line-wrap-breakpoint',
+  'genuine-size-mismatch',
+  'font-fallback',
+  'text-rasterisation',
+];
+const textPages = new Map(TEXT_CLASSES.map((name) => [name, []]));
+for (const site of report.sites) {
+  if (!stable(site) || !site.classes) continue;
+  let best = null;
+  for (const name of TEXT_CLASSES) {
+    const pixels = site.classes.classes[name]?.pixels || 0;
+    if (pixels > 0 && (!best || pixels > best.pixels)) best = { name, pixels };
+  }
+  if (!best) continue;
+  site.textClass = best.name;
+  site.textClassPixels = best.pixels;
+  textPages.get(best.name).push(`${site.name}@${site.viewport.split('x')[0]}`);
+}
+report.textClassRanking = TEXT_CLASSES.map((name) => ({
+  name,
+  pages: textPages.get(name).length,
+  pagesHit: textPages.get(name),
+})).sort((a, b) => b.pages - a.pages || a.name.localeCompare(b.name));
+report.textClassMethod =
+  'For each stable capture, the text sub-class with the largest differing area wins; a page is counted once. font-fallback is only emitted when the two sides have glyph geometry but no comparable horizontal extent; a missing face cannot be distinguished from FreeType/fontdue rasterisation by pixels alone.';
 fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
 
 const esc = (s) => String(s).replace(/\|/g, '\\|');
@@ -93,6 +126,19 @@ lines.push(
   '',
   'Ranking is by page count first, then total differing area. The median capture row is the target: a class present on most pages outranks a large error on one site.',
   '',
+  '## Text sub-classes (one class per capture)',
+  '',
+  '| sub-class | pages | pages hit |',
+  '|---|---:|---|',
+);
+for (const r of report.textClassRanking) {
+  const hit = r.pagesHit.length > 8 ? r.pagesHit.slice(0, 8).join(', ') + ` … (+${r.pagesHit.length - 8})` : r.pagesHit.join(', ');
+  lines.push(`| ${r.name} | ${r.pages} | ${esc(hit)} |`);
+}
+lines.push(
+  '',
+  report.textClassMethod,
+  '',
   '| page | viewport | diff % | Chromium height | Veyra height | Veyra JS / network errors | Chromium uncaught | Chromium failed requests | dominant cause | worst rows | causes |',
   '|---|---|---:|---:|---:|---:|---:|---:|---|---|---|',
 );
@@ -110,6 +156,6 @@ for (const e of report.sites) {
   );
 }
 lines.push('', 'JSON with every error message, request failure, diff region and class band: `report.json`.');
-fs.writeFileSync(reportPath.replace(/report\.json$/, 'report.md'), lines.join('\n') + '\n');
+fs.writeFileSync(reportPath.replace(/\.json$/, '') + '.md', lines.join('\n') + '\n');
 console.log(`classified ${done} captures; top causes:`);
 for (const r of ranking.slice(0, 8)) console.log(`  ${r.name}: ${r.pages} pages, ${r.pixels} px`);

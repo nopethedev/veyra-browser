@@ -10,12 +10,28 @@ open blockers are listed first, and the ranked engine gaps are in
 
 Read this before trusting a screenshot or a sweep number.
 
-- **Text advance and wrap divergence is still the top sweep cause.** Runs are
-  shaped once and painted by glyph id, but advances still drift from Chromium
-  (HN and Lobsters are the clearest small examples), and those wrong advances
-  change where lines wrap. That is the largest single source of height and pixel
-  error across the 31-page sweep. It is not one bug: font metrics, fallback
-  selection and line-breaking all contribute.
+- **The remaining text pixel error is glyph rasterisation, not advances.** A
+  font probe on DejaVu Serif/Sans at 16, 18, 19 and 13.33px returns byte-for-byte
+  identical Chrome/Veyra advance widths, and a per-character probe returns the
+  same integer x positions. Splitting the old `text-size-weight` bucket by band
+  geometry gives **text-rasterisation 22, advance-width 16,
+  genuine-size-mismatch 12, line-wrap-breakpoint 10, font-fallback 0** over the
+  60 stable captures (one dominant sub-class per capture). The advance bands are
+  icons, Arabic ligature edges and block offsets; no Latin advance bug is visible.
+  Same-position glyphs still differ in coverage because fontdue does not hint
+  outlines the way FreeType does. **Native font metrics/hinting is the real
+  blocker for the residual text pixels**; adding FreeType is out of scope here,
+  so no new dependency was added.
+- **`line-height: normal` is now resolved from font metrics.** Chromium does not
+  use 1.2em: at 16px DejaVu it is 19px, at 13.33px it is 15px. The cascade still
+  stores 1.2em as a placeholder, but layout now asks the font system for the
+  rounded ascent + descent + line gap everywhere (line boxes, form controls,
+  list markers, flex text). Median document-height error moved 0.446% → 0.367%
+  on the last sweep, but the stable pixel median was unchanged (8.620%).
+- **Remaining line-break differences are layout-driven, not shaping.** NPR,
+  CERN and OpenBSD rows differ where a container's width or vertical position
+  differs; the text itself advances correctly. Treat further wrap work as a
+  layout-width/positioning task rather than a glyph-metrics task.
 - **GTM's callback chain runs away on usa.gov.** The page now renders instead of
   timing out, but GTM still reports two step-limit errors and its timer/tag queue
   is the known runaway callback. The interpreter resets the budget per callback;
@@ -336,6 +352,53 @@ Fixes this round, ranked by pages where the sweep showed an effect:
    hidden document sprite is copied into any inline SVG with `<use>`, with a
    layout fixture and a local Chrome/Veyra screenshot check. Treat this as a
    correctness fix awaiting a live sprite page that actually exercises it.
+
+### Fifth round, 2026-12-06 (text sub-classes and normal line-height)
+
+`artifacts/realpages-after/` (previous build) and `artifacts/realpages-text/`
+(this build) each contain 31 pages × 2 viewports. Both were captured against
+**fresh** Chromium screenshots; live content therefore differs on Wikipedia,
+CNN, HN and MDN, and only the 60 stable captures are used for the headline
+numbers.
+
+- **Median over 60 stable combinations: 8.620% → 8.620%** (5 better, 7 worse,
+  48 unchanged). All 62 combinations report 8.935% → 8.620%, but that move is
+  CNN's content stabilising (19.84%/14.04% → 9.94%/7.20%), not this change.
+- **Median absolute document-height error: 0.446% → 0.367%.**
+- Text sub-classes, one dominant class per capture: **text-rasterisation 22,
+  advance-width 16, genuine-size-mismatch 12, line-wrap-breakpoint 10,
+  font-fallback 0**. The old any-band ranking put every class on 50+ pages and
+  made advance look dominant; it was measuring icons, RTL edges and shifted
+  blocks, not Latin advances. A Chrome/Veyra font probe now includes line-height:
+  DejaVu Serif/Sans total widths match exactly at 16/18/19/13.33px, per-character
+  x positions match at integers, and normal line-height matches 19/19/15/22px
+  after the fix (before it, Veyra returned 19.2/19.2/16/22.8).
+- **Worse pages:** Lobsters 1024 **16.58% → 16.77% (+2,815 px)** and 1440
+  **11.79% → 11.93% (+2,941 px)**. Its Veyra height moved 1800 → 1796 px against
+  Chromium's unchanged 1792, so the line-height change helped total height but
+  moved text inside fixed 23.2px rows enough to add those pixels. Wikipedia 1024
+  moved 17.67% → 18.10% (+246,896 px), but Chromium's own capture height changed
+  30,227 → 30,841 px between runs, so that is live content. Gridbyexample
+  (+0.01 pp, 1,071–1,219 px), Bootstrap Docs 1024 (+0.04 pp, 2,223 px) and MDN
+  table 1440 (+0.05 pp, 18,804 px) are at fresh-capture noise scale; their Veyra
+  heights did not change.
+- **Better pages:** HN 1024 10.55% → 9.95% and 1440 7.58% → 7.15%; Wikipedia
+  1440 12.63% → 12.06%; Bootstrap Docs 1440 6.10% → 5.85%; MDN table 1024
+  9.39% → 9.35%.
+
+What changed in the engine:
+
+1. **`line-height: normal` uses rounded font metrics.** The cascade's 1.2em
+   placeholder is resolved in layout through `FontMetrics::normal_line_height`
+   for every line box, inline token, form control and list marker. Chromium's
+   probe values are now exact for DejaVu, Verdana fallback and Times/Georgia
+   aliases at 10–19px.
+2. **The pixel classifier splits the old text bucket.** `diff_classes` now
+   measures line runs, median pitch and horizontal extents per 24px band and
+   assigns advance-width / line-wrap / genuine-size / rasterisation; a per-capture
+   dominant class is written to `report.json`. `font-fallback` stays zero because
+   the sweep has only DejaVu installed and pixels cannot separate a missing face
+   from FreeType/fontdue rasterisation.
 
 ## Android
 
