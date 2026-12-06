@@ -103,8 +103,8 @@ fn print_help() {
          veyra [url]                     Open the browser window (optionally at a URL)\n\
          veyra ui [url]                  Same as above\n\
          veyra shot <url> <out.png>      Render a page headlessly to a PNG\n\
-             --width N --height N --wait MS --scroll Y --script JS\n\
-                  veyra dump <url>                Print document/render/JS diagnostics\n\
+             --width N --height N --wait MS --scroll Y --script JS --full-page\n\
+         veyra dump <url>                Print document/render/JS diagnostics\n\
          --width N --height N --wait MS\n\
          veyra eval <url> <js>           Evaluate JavaScript after the page loads\n\
              --console --after MS         Print console output, keep the loop running\n\
@@ -120,6 +120,7 @@ struct Flags {
     height: Option<f32>,
     wait: u64,
     scroll: f32,
+    full_page: bool,
     console: bool,
     script: Option<String>,
     after: u64,
@@ -146,6 +147,10 @@ fn parse_flags(args: &[String]) -> Flags {
             "--scroll" => {
                 flags.scroll = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0.0);
                 i += 2;
+            }
+            "--full-page" => {
+                flags.full_page = true;
+                i += 1;
             }
             "--console" => {
                 flags.console = true;
@@ -197,7 +202,7 @@ fn load_page(url: &str, flags: &Flags) -> Page {
 fn shot(args: &[String]) -> ExitCode {
     let flags = parse_flags(args);
     if flags.positional.len() < 2 {
-        eprintln!("usage: veyra shot <url> <out.png> [--width N] [--height N] [--wait MS] [--scroll Y]");
+        eprintln!("usage: veyra shot <url> <out.png> [--width N] [--height N] [--wait MS] [--scroll Y] [--full-page]");
         return ExitCode::FAILURE;
     }
     let url = &flags.positional[0];
@@ -208,12 +213,21 @@ fn shot(args: &[String]) -> ExitCode {
             eprintln!("script error: {e}");
         }
     }
-    let png = page.screenshot_png();
+    let png = if flags.full_page {
+        page.screenshot_full_png()
+    } else {
+        page.screenshot_png()
+    };
     if let Err(e) = std::fs::write(out, &png) {
         eprintln!("veyra: cannot write {out}: {e}");
         return ExitCode::FAILURE;
     }
     println!("{}", page.info());
+    if flags.console {
+        for line in page.console.borrow().iter() {
+            eprintln!("console: {line}");
+        }
+    }
     for e in &page.errors {
         eprintln!("error: {e}");
     }

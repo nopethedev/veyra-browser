@@ -1,0 +1,51 @@
+Skipping host requirements validation logic because `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS` env variable is set.
+
+=== markdown-guide 1024x768
+diff 14.62%  chrome 23203px  veyra 24318px
+veyra errors: 3, chromium pageerrors: 0
+
+=== markdown-guide 1440x900
+diff 11.23%  chrome 22186px  veyra 23382px
+veyra errors: 3, chromium pageerrors: 0
+
+=== danluu 1024x768
+diff 11.11%  chrome 7023px  veyra 7049px
+veyra errors: 0, chromium pageerrors: 0
+
+=== danluu 1440x900
+diff 7.92%  chrome 7023px  veyra 7049px
+veyra errors: 0, chromium pageerrors: 0
+
+=== npr-text 1024x768
+diff 8.2%  chrome 2244px  veyra 2223px
+veyra errors: 0, chromium pageerrors: 0
+
+=== npr-text 1440x900
+diff 5.83%  chrome 2244px  veyra 2223px
+veyra errors: 0, chromium pageerrors: 0
+
+=== dawn-product 1024x768
+diff 1.3%  chrome 3456px  veyra 3125px
+veyra errors: 3, chromium pageerrors: 0
+
+=== dawn-product 1440x900
+diff 1.22%  chrome 3770px  veyra 3512px
+veyra errors: 3, chromium pageerrors: 0
+
+=== gridbyexample 1024x768
+diff 24.71%  chrome 11910px  veyra 12066px
+veyra errors: 1, chromium pageerrors: 0
+
+=== gridbyexample 1440x900
+diff 32.89%  chrome 7434px  veyra 7642px
+veyra errors: 1, chromium pageerrors: 0
+
+=== bootstrap-docs 1024x768
+diff 10.26%  chrome 5427px  veyra 5328px
+veyra errors: 0, chromium pageerrors: 0
+
+=== bootstrap-docs 1440x900
+diff 9.2%  chrome 4857px  veyra 4806px
+veyra errors: 0, chromium pageerrors: 0
+
+report: artifacts/realpages/report.json

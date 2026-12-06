@@ -74,13 +74,13 @@
     {
       "name": "Site compatibility",
       "percent": 70,
-      "note": "testsite passes 150/150 checks. Re-measured with the restored Playwright Chromium 159: the 1024x768/1440x900 viewport diff is 4.16%/3.43%; scrolled to the SVG lab it is 2.51%/4.71%. The WebGL 1 fixture's first Chromium reference (SwiftShader) is 1.42%; fixing gl_FragCoord from top-left to GL bottom-left took it from 23.00% down to 1.42%, with the remainder mostly glyph anti-aliasing and the stage's rounded-corner clip. Other per-fixture numbers above remain the last measured values. The page remainder is still glyph rasterisation; fetch, shadow DOM, IndexedDB (heap-only), Canvas 2D and WebGL 1 run."
+      "note": "testsite passes 150/150 checks. Re-measured with the restored Playwright Chromium 159: the 1024x768/1440x900 viewport diff is 4.16%/3.43%; scrolled to the SVG lab it is 2.51%/4.71%. The WebGL 1 fixture's first Chromium reference (SwiftShader) is 1.42%. The first six-page real-site sweep (Markdown Guide, Dan Luu, NPR text, Dawn product, Grid by Example, Bootstrap docs, both viewports) measured full-page diffs of 1.22–32.89%, median 9.7%. Dawn is 1.30%/1.22% after AVIF negotiation and finite-animation end states; Markdown is 14.62%/11.23% after percentage width attributes on images, with its lazy-image heights and missing TransformStream still open. Grid's cards match but the page is 24.71%/32.89%: the header background image is not painted, a 26px margin-collapse shift, and ad placement remain. Markdown and Dawn still have JS errors; fetch, shadow DOM, IndexedDB (heap-only), Canvas 2D and WebGL 1 run. No WebGL 2 is claimed."
     }
   ],
   "footnotes": [
     "Leak, scroll and first-load figures were measured headless on the software raster path. WebGL pixel checks ran on lavapipe/llvmpipe software Vulkan; no hardware GPU was available, and on-screen GUI behaviour is not verified here.",
     "Benchmarks are release bench_members medians on this machine; host scheduling is noisy (one method run moved 6%), so read the paired result rather than a single run.",
     "Page-load figures were measured headless on the software raster path; paint happens after load and was not separately instrumented, so interpreter-vs-paint is not claimed there.",
-    "Site compatibility is the testsite count, not a survey of real sites. Strings keep lone surrogate escapes as sentinel scalars so isWellFormed/toWellFormed/charCodeAt work; supplementary characters still count as one char rather than two UTF-16 code units."
+    "Site compatibility's percentage is still the testsite count, not the real-page survey; the six-page sweep is a separate visual compatibility check and is not folded into the estimate. Strings keep lone surrogate escapes as sentinel scalars so isWellFormed/toWellFormed/charCodeAt work; supplementary characters still count as one char rather than two UTF-16 code units."
   ]
 }

@@ -1595,6 +1595,33 @@ impl Page {
         self.paint().to_png()
     }
 
+    /// Rasterise the whole document, not just the viewport. Layout keeps the
+    /// page's real viewport (so `vh` and media queries are unchanged); only the
+    /// paint surface grows to the layout's content height. Fixed boxes are
+    /// painted at their viewport positions, as in a full-page browser capture.
+    pub fn screenshot_full_png(&mut self) -> Vec<u8> {
+        self.ensure_layout();
+        if self.ensure_layout_images() {
+            self.layout_generation += 1;
+        }
+        let content = self.content_size();
+        let viewport = Size::new(self.viewport.w, content.h.max(self.viewport.h));
+        let layout = self.layout.as_ref().expect("layout");
+        let state = self.state.borrow();
+        let config = PaintConfig {
+            tree: layout,
+            fonts: &self.fonts,
+            images: &state.images,
+            viewport,
+            scroll: Point::new(0.0, 0.0),
+            scale: 1.0,
+            background: veyra_common::Color::WHITE,
+            caret: None,
+            canvases: Some(&state.canvas_images),
+        };
+        veyra_paint::paint_page(&config).to_png()
+    }
+
     /// Dispatch a click at content coordinates and return a navigation target
     /// when a link/JS navigation was requested.
     pub fn handle_click(&mut self, x: f32, y: f32) -> Option<Url> {

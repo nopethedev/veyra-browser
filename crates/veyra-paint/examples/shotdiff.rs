@@ -1,7 +1,11 @@
 //! Compare two screenshots and write a contact sheet of where they differ.
 //!
 //!   cargo run --release -p veyra-paint --example shotdiff -- \
-//!       chrome.png veyra.png artifacts/out-prefix
+//!       chrome.png veyra.png artifacts/out-prefix [--pad] [--no-contact]
+//!
+//! `--pad` fills the shorter image with white to the larger dimensions so a
+//! full-page capture whose document height differs can still be compared.
+//! `--no-contact` skips the (potentially huge) contact sheet.
 //!
 //! Prints one line per ranked region and writes `<prefix>-contact.png`:
 //! Chromium, Veyra, and an amplified difference image side by side, with the
@@ -40,21 +44,30 @@ struct Region {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() < 4 {
-        eprintln!("usage: shotdiff <a.png> <b.png> <out-prefix>");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let pad = args.iter().any(|a| a == "--pad");
+    let contact = !args.iter().any(|a| a == "--no-contact");
+    let positional: Vec<&String> = args.iter().filter(|a| !a.starts_with("--")).collect();
+    if positional.len() < 3 {
+        eprintln!("usage: shotdiff <a.png> <b.png> <out-prefix> [--pad] [--no-contact]");
         std::process::exit(2);
     }
-    let (aw, ah, a) = load(&args[1]);
-    let (bw, bh, b) = load(&args[2]);
-    if (aw, ah) != (bw, bh) {
+    let (aw, ah, mut a) = load(positional[0]);
+    let (bw, bh, mut b) = load(positional[1]);
+    if (aw, ah) != (bw, bh) && !pad {
         eprintln!(
             "different sizes: {} is {}x{}, {} is {}x{}",
-            args[1], aw, ah, args[2], bw, bh
+            positional[0], aw, ah, positional[1], bw, bh
         );
         std::process::exit(1);
     }
-    let (w, h) = (aw, ah);
+    let (w, h) = (aw.max(bw), ah.max(bh));
+    if (aw, ah) != (w, h) {
+        a = pad_image(&a, aw, ah, w, h);
+    }
+    if (bw, bh) != (w, h) {
+        b = pad_image(&b, bw, bh, w, h);
+    }
     let gw = (w + CELL - 1) / CELL;
     let gh = (h + CELL - 1) / CELL;
     let mut counts = vec![0u32; gw * gh];
@@ -132,8 +145,8 @@ fn main() {
 
     println!(
         "{} vs {}: {}x{}, {:.2}% of pixels differ by more than {TOLERANCE}",
-        args[1],
-        args[2],
+        positional[0],
+        positional[1],
         w,
         h,
         total as f64 * 100.0 / (w * h).max(1) as f64
@@ -151,25 +164,40 @@ fn main() {
         );
     }
 
-    // Contact sheet: Chromium | Veyra | difference, with the regions boxed.
-    let gap = 8usize;
-    let sheet_w = w * 3 + gap * 2;
-    let mut sheet = Canvas::new(sheet_w, h);
-    sheet.fill(Color::rgb(32, 32, 32));
-    blit(&mut sheet, &a, w, h, 0, 0);
-    blit(&mut sheet, &b, w, h, w + gap, 0);
-    blit(&mut sheet, &canvas.pixels, w, h, (w + gap) * 2, 0);
-    let red = Color::rgb(255, 48, 48);
-    for r in &regions {
-        for (x, y) in [(0, 0), (w + gap, 0), ((w + gap) * 2, 0)] {
-            outline(&mut sheet, Rect::new(x as f32 + r.x as f32, r.y as f32, r.w as f32, r.h as f32), red);
+    if contact {
+        // Contact sheet: Chromium | Veyra | difference, with the regions boxed.
+        let gap = 8usize;
+        let sheet_w = w * 3 + gap * 2;
+        let mut sheet = Canvas::new(sheet_w, h);
+        sheet.fill(Color::rgb(32, 32, 32));
+        blit(&mut sheet, &a, w, h, 0, 0);
+        blit(&mut sheet, &b, w, h, w + gap, 0);
+        blit(&mut sheet, &canvas.pixels, w, h, (w + gap) * 2, 0);
+        let red = Color::rgb(255, 48, 48);
+        for r in &regions {
+            for (x, y) in [(0, 0), (w + gap, 0), ((w + gap) * 2, 0)] {
+                outline(&mut sheet, Rect::new(x as f32 + r.x as f32, r.y as f32, r.w as f32, r.h as f32), red);
+            }
         }
+        let out = format!("{}-contact.png", positional[2]);
+        sheet
+            .save_png(Path::new(&out))
+            .unwrap_or_else(|e| panic!("cannot write {out}: {e}"));
+        println!("wrote {out}");
     }
-    let out = format!("{}-contact.png", args[3]);
-    sheet
-        .save_png(Path::new(&out))
-        .unwrap_or_else(|e| panic!("cannot write {out}: {e}"));
-    println!("wrote {out}");
+}
+
+fn pad_image(src: &[u8], sw: usize, sh: usize, w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![255u8; w * h * 4];
+    for y in 0..h {
+        if y >= sh {
+            break;
+        }
+        let src_start = y * sw * 4;
+        let dst_start = y * w * 4;
+        out[dst_start..dst_start + sw * 4].copy_from_slice(&src[src_start..src_start + sw * 4]);
+    }
+    out
 }
 
 fn blit(dst: &mut Canvas, src: &[u8], sw: usize, sh: usize, dx: usize, dy: usize) {
