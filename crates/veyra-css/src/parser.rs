@@ -5,7 +5,7 @@ use std::time::Instant;
 use veyra_common::Url;
 use veyra_dom::Selector;
 
-use crate::values::{strip_quotes, MediaEnv};
+use crate::values::{parse_length, strip_quotes, Length, MediaEnv};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Origin {
@@ -1291,10 +1291,26 @@ pub fn parse_media_list(text: &str) -> Vec<MediaQuery> {
         let bytes = rest.as_bytes();
         while idx < bytes.len() {
             if bytes[idx] == b'(' {
-                let close = match rest[idx..].find(')') {
-                    Some(c) => idx + c,
-                    None => break,
-                };
+                // Match the outer parenthesis, not the first `)`: a condition
+                // such as `width < calc(1rem * 2 + (15rem + 2rem) * 2)` has
+                // nested parentheses, and cutting at the first one truncated
+                // the calc and dropped the whole media block.
+                let mut depth = 0i32;
+                let mut close = None;
+                for (off, b) in bytes[idx..].iter().enumerate() {
+                    match b {
+                        b'(' => depth += 1,
+                        b')' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                close = Some(idx + off);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(close) = close else { break };
                 let cond = &rest[idx + 1..close];
                 conditions.extend(parse_media_conditions(cond));
                 idx = close + 1;
@@ -1411,19 +1427,21 @@ fn is_dimension(t: &str) -> bool {
 
 fn media_px(value: &str) -> Option<f32> {
     let v = value.trim();
-    let number = v.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let unit = &v[number.len()..];
-    let n = number.parse::<f32>().ok()?;
-    Some(match unit {
-        "px" | "" => n,
-        "em" | "rem" => n * 16.0,
-        "cm" => n * 37.795_276,
-        "mm" => n * 3.779_527_6,
-        "in" => n * 96.0,
-        "pt" => n * 96.0 / 72.0,
-        "pc" => n * 16.0,
-        _ => return None,
-    })
+    // Media queries resolve `em`/`rem` against the initial font size, not the
+    // document root. A viewport unit in a media condition needs the viewport,
+    // which the stylesheet parser does not have yet; leave it unmatched rather
+    // than resolving it against a made-up size.
+    let lower = v.to_ascii_lowercase();
+    if ["vw", "vh", "vmin", "vmax"].iter().any(|u| lower.contains(u)) {
+        return None;
+    }
+    let length = parse_length(v, 16.0, 16.0, veyra_common::Size::new(0.0, 0.0))?;
+    match length {
+        Length::Px(px) => Some(px),
+        Length::Calc { px, pct } if pct == 0.0 => Some(px),
+        Length::Clamped { min, max, px, pct } if pct == 0.0 => Some(px.min(max).max(min)),
+        _ => None,
+    }
 }
 
 fn parse_media_condition(cond: &str) -> MediaCondition {
@@ -1552,6 +1570,21 @@ mod tests {
         assert_eq!(q[0].conditions, vec![MediaCondition::MaxWidth(640.0)]);
         let q = parse_media_list("(height >= 500px)");
         assert_eq!(q[0].conditions, vec![MediaCondition::MinHeight(500.0)]);
+    }
+
+    #[test]
+    fn media_range_evaluates_calc_like_chromium() {
+        // MDN hides its left sidebar below
+        // `calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem)` = 1072px.
+        let sheet = parse_stylesheet(
+            "@media (width < calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem)) { #s { display: none } }",
+            &base(),
+            Origin::Author,
+        );
+        let mut env = MediaEnv { viewport: veyra_common::Size::new(1024.0, 768.0), ..Default::default() };
+        assert!(media_matches(&sheet.rules[0].media, &env), "1024px is below 1072px");
+        env.viewport = veyra_common::Size::new(1080.0, 768.0);
+        assert!(!media_matches(&sheet.rules[0].media, &env), "1080px is above 1072px");
     }
 
     #[test]

@@ -1263,6 +1263,13 @@ impl Interp {
                     args: timer.args.clone(),
                 });
             }
+            // Each timer callback is its own turn, exactly like a fresh
+            // script or event dispatch. Sharing one step budget across up to
+            // 1,000 callbacks made ordinary tag managers (GTM's queue drains)
+            // exhaust 50M steps across many small calls and abort with
+            // "script exceeded its step limit", even though no callback was
+            // anywhere near it.
+            self.begin_turn();
             match &timer.callback {
                 Value::String(src) => {
                     self.eval_script(src)?;
@@ -6627,6 +6634,26 @@ mod tests {
             .unwrap_or_else(|e| panic!("turn failed after budget was spent: {e}"));
         let value = it.get_global("result").and_then(|v| it.to_string(&v).ok());
         assert_eq!(value.as_deref(), Some("2"));
+    }
+
+    /// Timer callbacks are separate turns. A batch of timers must not pool
+    /// their step counts: GTM drains its queue in many small callbacks, and a
+    /// shared budget aborts a perfectly ordinary page.
+    #[test]
+    fn timer_callbacks_each_get_a_fresh_step_budget() {
+        let mut it = Interp::new(Box::new(NullHost::default()));
+        it.step_limit = 6_000;
+        it.eval_script(
+            "var ticks = 0;\n\
+             function tick(){ for (var i = 0; i < 800; i++) { ticks++; } }\n\
+             setTimeout(tick, 0);\n\
+             setTimeout(tick, 0);",
+        )
+        .expect("timer setup failed");
+        it.run_due_timers(0.0)
+            .unwrap_or_else(|e| panic!("second timer shared the first's budget: {e}"));
+        let value = it.get_global("ticks").and_then(|v| it.to_string(&v).ok());
+        assert_eq!(value.as_deref(), Some("1600"));
     }
 
     /// `x = yield* inner()` must receive `inner`'s return value, and the value

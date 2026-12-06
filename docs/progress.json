@@ -23,13 +23,13 @@
     },
     {
       "name": "Painting",
-      "percent": 55,
-      "note": "stacking contexts, gradients, shadows, images, mask-image with size/position/repeat; no backdrop-filter"
+      "percent": 56,
+      "note": "stacking contexts, gradients, shadows, images, mask-image with size/position/repeat (pixel-tested); no backdrop-filter"
     },
     {
       "name": "Text & fonts",
-      "percent": 55,
-      "note": "web fonts, shaped runs with standard ligatures kept on and painted by glyph id (measurement and paint share the run), RTL; gaps in metrics and kerning"
+      "percent": 56,
+      "note": "web fonts, shaped runs with standard ligatures kept on and painted by glyph id (measurement and paint share the run, pixel-tested), RTL; gaps in metrics and kerning"
     },
     {
       "name": "SVG",
@@ -74,13 +74,13 @@
     {
       "name": "Site compatibility",
       "percent": 70,
-      "note": "testsite passes 150/150 checks and layout conformance 110/110. Real-page sweep on 2026-12-06 over 31 sites x 2 viewports against the same Chromium captures: median 8.625% -> 8.620% on the 60 combinations with stable content (CNN excluded: its live Latest Stories list gained a headline between captures); all 62 combinations measured 8.625% -> 9.025%. Rust-lang.org, Tailwind, Paul Graham and GOV.UK are now within 21 px of Chromium; Debian is 59-74 px shorter (was 102/87 px too tall), and Wikipedia is 29,909 px vs 30,227 (was 37,457). Worst pixel diff: usa.gov 46.79%."
+      "note": "testsite passes 150/150 checks and layout conformance 110/110. Real-page sweep on 2026-12-06 over 31 sites x 2 viewports against the same Chromium captures: median 9.025% -> 9.025% over all 62 combinations and 8.620% -> 8.620% on the 60 with stable content (CNN excluded: its live Latest Stories list gained a headline between captures). Debian improved 20.47% -> 14.12% at 1024 (page 1931 vs 1958 px) and 17.24% -> 16.38% at 1440 (2038 vs 2079); MDN's table page is 23,740 vs 26,634 px at 1024 after the responsive-grid fix, and its remaining height is unhydrated compat/code-example components. Worst pixel diff: usa.gov 46.79%."
     }
   ],
   "footnotes": [
     "Leak, scroll and first-load figures were measured headless on the software raster path. WebGL pixel checks ran on lavapipe/llvmpipe software Vulkan; no hardware GPU was available, and on-screen GUI behaviour is not verified here.",
     "Benchmarks are release bench_members medians on this machine; host scheduling is noisy (one method run moved 6%), so read the paired result rather than a single run.",
     "Page-load figures were measured headless on the software raster path; paint happens after load and was not separately instrumented, so interpreter-vs-paint is not claimed there.",
-    "Site compatibility's percentage is still the testsite count, not the real-page survey; the six-page sweep is a separate visual compatibility check and is not folded into the estimate. Strings keep lone surrogate escapes as sentinel scalars so isWellFormed/toWellFormed/charCodeAt work; supplementary characters still count as one char rather than two UTF-16 code units."
+    "Site compatibility's percentage stays the testsite/conformance score; the 31-site, 62-capture real-page sweep is a separate visual compatibility check and is reported alongside it, not folded into the estimate. Strings keep lone surrogate escapes as sentinel scalars so isWellFormed/toWellFormed/charCodeAt work; supplementary characters still count as one char rather than two UTF-16 code units."
   ]
 }

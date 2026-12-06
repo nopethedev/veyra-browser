@@ -256,6 +256,7 @@ pub fn layout_document(
         measuring: 0,
         depth: 0,
         active_floats: Vec::new(),
+        bfc_float_bottoms: Vec::new(),
         pending_indent: 0.0,
         suppress_auto_margins: false,
         fitting_buttons: Vec::new(),
@@ -640,6 +641,11 @@ struct Engine<'a> {
     /// Floats from enclosing blocks whose vertical range can affect inline
     /// content laid out inside this subtree.
     active_floats: Vec<(Rect, Float)>,
+    /// Bottom edges of floats seen inside each open block formatting context.
+    /// An overflow BFC contains its descendants' floats, not just the floats
+    /// that are its direct children (Debian's carousel wrapper is 0px tall
+    /// without this: the floated slides sit inside a plain `.inner` div).
+    bfc_float_bottoms: Vec<f32>,
     /// `text-indent` for the first line box of the next block that produces
     /// one; consumed by inline layout.
     pending_indent: f32,
@@ -923,7 +929,12 @@ impl<'a> Engine<'a> {
             let (iw, ih) = if tag == "svg" {
                 self.svg_size(node, &style, content_w, cb_height)
             } else {
-                self.replaced_size(node, &style, &tag, content_w)
+                // Percentage widths and `max-width` resolve against the
+                // containing block, not the width the inline line already
+                // allocated. Passing `content_w` here applied `max-width:95%`
+                // twice: Debian's 470px slide image got 446px wide but the
+                // height of a 424px image (16px too short).
+                self.replaced_size(node, &style, &tag, cb_width)
             };
             content_h = explicit_h.unwrap_or(ih);
             if forced_w.is_none() && style.width.resolve(cb_width).is_none() {
@@ -1770,6 +1781,9 @@ impl<'a> Engine<'a> {
         // Floats shorten the lines of every block that overlaps them, so they
         // stay active for nested content until this flow finishes.
         let saved_floats = self.active_floats.clone();
+        if bfc {
+            self.bfc_float_bottoms.push(content.y);
+        }
 
         // `display: contents` boxes generate no box of their own: their
         // children take their place in this formatting context. Without this
@@ -1937,6 +1951,9 @@ impl<'a> Engine<'a> {
                             b.rect.h + b.margin.vertical(),
                         );
                         float_bottom = float_bottom.max(outer.bottom());
+                        for bottom in &mut self.bfc_float_bottoms {
+                            *bottom = bottom.max(outer.bottom());
+                        }
                         floats.push((outer, cs.float));
                         self.active_floats.push((outer, cs.float));
                         children.push(b);
@@ -2110,8 +2127,10 @@ impl<'a> Engine<'a> {
         }
         if bfc {
             // Only a block formatting context contains its floats; elsewhere
-            // the float may overflow the box without growing it.
-            height = height.max(float_bottom - content.y);
+            // the float may overflow the box without growing it. Floats
+            // registered while laying out descendants are included too.
+            let bottom = self.bfc_float_bottoms.pop().unwrap_or(float_bottom);
+            height = height.max(bottom - content.y);
         }
         // A positioned `::before`/`::after` box of a block container has no DOM
         // node, so no child loop above can reach it: give it its own absolute
@@ -3389,8 +3408,20 @@ impl<'a> Engine<'a> {
                     FormControlKind::File => 272.0 * style.font_size / 13.333 + eh,
                     // `cols=20`: Chromium's default textarea content width.
                     FormControlKind::Textarea => 176.0 + eh,
-                    // `size=20` at the default font: 171px of content.
-                    _ => 171.0 + eh,
+                    // Text fields size to their `size` attribute in average
+                    // characters (20 when absent). Chromium's default is 171px
+                    // at 13.33px; a fixed 171 ignored `size=14` and made
+                    // Debian's search field 50px wider than Chromium's.
+                    _ => {
+                        let size = self
+                            .doc
+                            .attr(node, "size")
+                            .and_then(|v| v.trim().parse::<u32>().ok())
+                            .filter(|v| *v > 0)
+                            .unwrap_or(20);
+                        let spec = FontSpec::from_style(style);
+                        self.fonts.measure("0", &spec) * size as f32 + eh
+                    }
                 },
             };
             let height = match style.height.resolve(100.0) {
@@ -5541,49 +5572,94 @@ impl<'a> Engine<'a> {
             .sum();
         let mut widths = vec![0.0f32; ncols];
         if fr_total > 0.0 {
-            // A `minmax(0, 768px)` content column is not flexible: it takes its
-            // maximum, and only the `1fr` columns share what is left. Summing
-            // its minimum instead would hand all the space to the `fr` tracks
-            // and collapse the content column to zero (MDN's homepage grid).
-            let _bounded = |t: &GridTrack| match t {
-                GridTrack::MinMax(min, max) if max.is_finite() => Some((*max).max(*min)),
-                _ => None,
-            };
-            let fixed_auto: f32 = tracks
-                .iter()
-                .enumerate()
-                .map(|(i, t)| match t {
-                    GridTrack::Px(v) => *v,
-                    GridTrack::Percent(p) => content.w * p / 100.0,
-                    GridTrack::MinMax(min, max) => {
-                        if max.is_finite() {
-                            (*max).max(*min)
-                        } else {
-                            0.0
-                        }
-                    }
-                    GridTrack::Auto | GridTrack::MaxContent => auto_max[i],
-                    GridTrack::MinContent => auto_min[i],
-                    _ => 0.0,
-                })
-                .sum();
-            let rem = (available - fixed_auto).max(0.0);
+            // CSS Grid track sizing maximizes the non-flexible tracks up to
+            // their growth limits before the flexible (`fr`) tracks expand.
+            // Giving a bounded `minmax(0, 48rem)` track its full maximum while
+            // also handing the same free space to `fr` tracks double-counts it
+            // and overflows the container (MDN's content column was 768px in a
+            // 705px space, narrowing the body and losing 3,422px of height).
             for (i, t) in tracks.iter().enumerate() {
                 widths[i] = match t {
                     GridTrack::Px(v) => *v,
                     GridTrack::Percent(p) => content.w * p / 100.0,
-                    GridTrack::MinMax(min, max) => {
-                        if max.is_finite() {
-                            (*max).max(*min)
-                        } else {
-                            (rem / fr_total).max(*min)
-                        }
-                    }
-                    GridTrack::Auto | GridTrack::MaxContent => auto_max[i],
-                    GridTrack::MinContent => auto_min[i],
-                    GridTrack::Fr(f) => rem * f / fr_total,
-                    GridTrack::AutoRepeat { .. } => 0.0,
+                    GridTrack::MinMax(min, _) => *min,
+                    GridTrack::Auto | GridTrack::MaxContent | GridTrack::MinContent => auto_min[i],
+                    GridTrack::Fr(_) | GridTrack::AutoRepeat { .. } => 0.0,
                 };
+            }
+            let mut spare = (available - widths.iter().sum::<f32>()).max(0.0);
+            // Grow finite minmax and auto tracks towards their maxima with
+            // equal shares, freezing each at its limit, before flex tracks.
+            while spare > 0.5 {
+                let growable: Vec<usize> = tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, t)| match t {
+                        GridTrack::MinMax(_, max) if max.is_finite() => widths[*i] < *max - 0.5,
+                        GridTrack::Auto | GridTrack::MaxContent => {
+                            widths[*i] < auto_max[*i] - 0.5
+                        }
+                        _ => false,
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if growable.is_empty() {
+                    break;
+                }
+                let share = spare / growable.len() as f32;
+                let mut added = 0.0f32;
+                for i in growable {
+                    let limit = match tracks[i] {
+                        GridTrack::MinMax(_, max) => max,
+                        _ => auto_max[i],
+                    };
+                    let add = (limit - widths[i]).max(0.0).min(share);
+                    widths[i] += add;
+                    added += add;
+                }
+                if added <= 0.01 {
+                    break;
+                }
+                spare -= added;
+            }
+            // Flexible tracks share the remaining space by finding one fr
+            // size, not by adding a share on top of their minimum. A floor
+            // larger than that fr size freezes the track at its floor and the
+            // others are solved again (CSS Grid §12.7.1). Adding the share to
+            // `minmax(100px, 1fr)` gave 250/150 instead of Chromium's 200/200;
+            // MDN's `minmax(240px, 1fr)` correctly freezes at 240 and leaves
+            // the trailing 1fr at 0.
+            let flexes: Vec<(usize, f32)> = tracks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| match t {
+                    GridTrack::Fr(f) => Some((i, *f)),
+                    GridTrack::MinMax(_, max) if !max.is_finite() => Some((i, 1.0)),
+                    _ => None,
+                })
+                .collect();
+            let base: f32 = flexes.iter().map(|(i, _)| widths[*i]).sum();
+            let mut remaining = spare + base;
+            let mut active = flexes;
+            loop {
+                let factors: f32 = active.iter().map(|(_, f)| *f).sum();
+                if active.is_empty() || factors <= 0.0 {
+                    break;
+                }
+                let fr = remaining / factors;
+                let (frozen, keep): (Vec<_>, Vec<_>) = active
+                    .into_iter()
+                    .partition(|(i, f)| widths[*i] > fr * *f + 0.01);
+                if frozen.is_empty() {
+                    for (i, f) in &keep {
+                        widths[*i] = fr * *f;
+                    }
+                    break;
+                }
+                for (i, _) in &frozen {
+                    remaining -= widths[*i];
+                }
+                active = keep;
             }
         } else {
             // Fixed tracks do not shrink on their own in CSS grid. Only a
@@ -7554,6 +7630,21 @@ mod tests {
     }
 
     #[test]
+    fn percentage_max_width_is_not_applied_twice() {
+        // Debian's carousel image sits in a 470px float with `max-width:95%`.
+        // Measuring against the parent and then re-clamping against the
+        // already-clamped width gave a 446px-wide image a 424px-wide height.
+        let (doc, tree) = build(
+            "<div style='width:100px'><img id=i width=100 height=50 style='max-width:95%;height:auto'></div>",
+            "body{margin:0}",
+            500.0,
+        );
+        let i = tree.boxes[&doc.get_element_by_id("i").unwrap()];
+        assert!((i.w - 95.0).abs() < 0.1, "width {}", i.w);
+        assert!((i.h - 47.5).abs() < 0.1, "height of a 95px-wide image {}", i.h);
+    }
+
+    #[test]
     fn dynamic_viewport_units_and_clipped_overflow() {
         let (doc, tree) = build(
             "<div id=a></div><div id=s><div id=tall></div></div>",
@@ -7593,6 +7684,20 @@ mod tests {
         assert!((b("d").x - 305.33).abs() < 0.5 && b("d").y == 0.0, "4th item at {:?}", b("d"));
         assert!((b("g").x - 610.67).abs() < 0.5 && b("g").y == 0.0, "7th item at {:?}", b("g"));
         assert_eq!(b("u").h, 77.0);
+    }
+
+    #[test]
+    fn calc_range_media_query_hides_the_sidebar_like_chromium() {
+        // MDN's reference layout: the two-sidebar grid becomes one sidebar
+        // below 1072px. The range query's limit is a calc(), which the media
+        // parser used to read as zero and therefore never match.
+        let css = "#s{width:240px;float:left}#m{margin-left:240px} \
+                   @media (width < calc(1rem * 2 + (15rem + 2rem) * 2 + 31rem)){#s{display:none}#m{margin-left:0}}";
+        let html = "<div id=s>sidebar</div><div id=m>main</div>";
+        let (doc, tree) = build(html, css, 1024.0);
+        assert!(!tree.boxes.contains_key(&doc.get_element_by_id("s").unwrap()), "sidebar at 1024");
+        let (doc, tree) = build(html, css, 1080.0);
+        assert!(tree.boxes.contains_key(&doc.get_element_by_id("s").unwrap()), "sidebar at 1080");
     }
 
     #[test]
@@ -7725,6 +7830,26 @@ mod tests {
         assert!((main.w - 350.0).abs() < 1.0, "main {}", main.w);
         assert!((aside.w - 150.0).abs() < 1.0, "aside {}", aside.w);
         assert!((aside.right() - g.right()).abs() < 1.0);
+    }
+
+    #[test]
+    fn grid_fr_tracks_share_space_without_adding_their_minimum() {
+        // `minmax(100px, 1fr) 1fr` in 400px is 200/200, not min+share (250/150).
+        // A floor above the fr size freezes that track instead (300/100).
+        let (doc, tree) = build(
+            "<div id=g><div id=a></div><div id=b></div></div>\
+             <div id=h><div id=c></div><div id=d></div></div>",
+            "body{margin:0} #g{display:grid;grid-template-columns:minmax(100px,1fr) 1fr;width:400px;height:10px}\n             #h{display:grid;grid-template-columns:minmax(300px,1fr) 1fr;width:400px;height:10px}",
+            600.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        let c = tree.boxes[&doc.get_element_by_id("c").unwrap()];
+        let d = tree.boxes[&doc.get_element_by_id("d").unwrap()];
+        assert!((a.w - 200.0).abs() < 1.0, "first fr track {}", a.w);
+        assert!((b.w - 200.0).abs() < 1.0, "second fr track {}", b.w);
+        assert!((c.w - 300.0).abs() < 1.0, "floored fr track {}", c.w);
+        assert!((d.w - 100.0).abs() < 1.0, "remaining fr track {}", d.w);
     }
 
     #[test]
@@ -7886,6 +8011,39 @@ mod tests {
         let after = tree.boxes[&doc.get_element_by_id("after").unwrap()];
         assert_eq!(p.h, 30.0, "float margin was not contained");
         assert_eq!(after.y, 30.0);
+    }
+
+    #[test]
+    fn bfc_contains_floats_nested_in_a_plain_block() {
+        // Debian's carousel: floats live in `.inner` (not a BFC), whose
+        // overflow-hidden wrapper must still be as tall as the slides.
+        let (doc, tree) = build(
+            "<div id=p><div id=m><div style='float:left;width:10px;height:20px'></div></div></div><div id=after style='height:1px'></div>",
+            "body{margin:0} #p{overflow:hidden}",
+            500.0,
+        );
+        let p = tree.boxes[&doc.get_element_by_id("p").unwrap()];
+        let m = tree.boxes[&doc.get_element_by_id("m").unwrap()];
+        let after = tree.boxes[&doc.get_element_by_id("after").unwrap()];
+        assert_eq!(m.h, 0.0, "a plain block does not contain its float");
+        assert_eq!(p.h, 20.0, "the BFC did not contain the descendant float");
+        assert_eq!(after.y, 20.0);
+    }
+
+    #[test]
+    fn text_input_width_follows_its_size_attribute() {
+        // `size` counts average characters; a fixed 171px ignored it and made
+        // Debian's size=14 search field 50px too wide.
+        let (doc, tree) = build(
+            "<input id=a><input id=b size=14><input id=c size=5>",
+            "body{margin:0}",
+            500.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        let c = tree.boxes[&doc.get_element_by_id("c").unwrap()];
+        assert!(b.w < a.w - 30.0, "size=14 width {} vs default {}", b.w, a.w);
+        assert!(c.w < b.w - 30.0, "size=5 width {} vs size=14 {}", c.w, b.w);
     }
 
     #[test]

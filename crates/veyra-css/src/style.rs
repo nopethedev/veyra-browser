@@ -2608,8 +2608,18 @@ pub fn parse_grid_tracks(value: &str, font_size: f32, root_size: f32, viewport: 
             i += 1;
             continue;
         }
-        if t.starts_with("[") || t.ends_with("]") {
-            // Named grid lines `[content-start]` are labels, not tracks.
+        if t.starts_with('[') {
+            // Named grid lines `[content-start]` are labels, not tracks. A
+            // line can have several names and `split_tokens` splits inside
+            // the brackets, so consume through the closing `]`; otherwise the
+            // middle name becomes a stray `auto` track.
+            while i < tokens.len() && !tokens[i].ends_with(']') {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        if t.ends_with(']') {
             i += 1;
             continue;
         }
@@ -2950,6 +2960,15 @@ mod tests {
         s.apply("grid-template-columns", "repeat(3, 1fr)", &c);
         assert_eq!(s.grid_columns.len(), 3);
         assert_eq!(s.grid_columns[0], GridTrack::Fr(1.0));
+        // A line name may hold several names; they are labels, not an extra
+        // `auto` track (MDN's one-sidebar template starts with three).
+        s.apply(
+            "grid-template-columns",
+            "[full-start sidebar-start left-sidebar-start] 240px [sidebar-end] 32px [content-start] minmax(0,496px) [content-end] 1fr",
+            &c,
+        );
+        assert_eq!(s.grid_columns.len(), 4, "tracks: {:?}", s.grid_columns);
+        assert_eq!(s.grid_columns[0], GridTrack::Px(240.0));
         s.apply("justify-content", "space-between", &c);
         assert_eq!(s.justify_content, Align::SpaceBetween);
     }
