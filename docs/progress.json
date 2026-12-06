@@ -19,7 +19,7 @@
     {
       "name": "Layout",
       "percent": 65,
-      "note": "block, inline, floats, flex, grid, tables, positioning; 110/110 conformance cases"
+      "note": "block, inline, floats (stacking beside/below earlier floats), flex, grid, tables, positioning; 110/110 conformance cases"
     },
     {
       "name": "Painting",
@@ -74,7 +74,7 @@
     {
       "name": "Site compatibility",
       "percent": 70,
-      "note": "testsite passes 150/150 checks and layout conformance 110/110. Real-page sweep on 2026-12-06: 2.74–11.69%, median 8.68%, worst Markdown Guide at 1024x768 (11.69%). Grid is 11.35%/10.99% with exact 11910/7434 px heights and 37/37 card and description heights matching; its remaining diff is texture/glyph rasterisation and the missing visible Twitter iframe, not track sizing or wraps. Dawn is 2.74%/3.18%: description 304 px and accordion 50 px now match, page is 10–11 px tall, and three theme-script errors remain. Dan Luu is 9.72%/6.93%; one long SWE-Bench link row is still 38 px instead of 19 px (unfinished text/line-break work). Markdown is 455/326 px shorter with a lazy-image height gap and an ethicalads 403; Bootstrap is 27 px shorter with its navbar ::after gradient only ~15 px tall. Fetch, shadow DOM, IndexedDB (heap-only), Canvas 2D, Web Streams and WebGL 1 run. No WebGL 2 is claimed."
+      "note": "testsite passes 150/150 checks and layout conformance 110/110. Real-page sweep on 2026-12-06 over 31 sites x 2 viewports: median 10.90% -> 9.28% against the same Chromium captures (35 combinations better, 7 worse); the original six pages 8.70% -> 7.73%; worst rust-lang.org 51.29%."
     }
   ],
   "footnotes": [

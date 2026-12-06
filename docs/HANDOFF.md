@@ -214,100 +214,74 @@ It writes:
 Screenshots use Chromium full-page capture and Veyra's whole layout height; diffs use
 `shotdiff --pad`, so differing document heights are not treated as a crash.
 
-### Last measured sweep: 2026-12-06
+### Last measured sweep: 2026-12-06 (wide, 31 sites)
 
-Run at 1024x768 and 1440x900, 6,000 ms wait per page:
+`node scripts/realpages_shots.mjs --set=wide` runs the six pages below plus 25
+more (news, wiki, forum, government, docs, shop category, login forms, plain
+HTML, table-heavy, dash.voidhosting.vip). The checkpoint build (c6eb62d) and the
+current build were diffed against **the same** Chromium captures
+(`--chrome-from`). Reports: `artifacts/realpages-before/` and
+`artifacts/realpages-after/` (screenshots are not committed).
 
-| Page | 1024x768 | 1440x900 |
-| --- | ---: | ---: |
-| Markdown Guide — Basic Syntax | 11.69% | 9.03% |
-| Dan Luu | 9.72% | 6.93% |
-| NPR text article | 8.32% | 5.92% |
-| Dawn demo product | 2.74% | 3.18% |
-| Grid by Example | 11.35% | 10.99% |
-| Bootstrap 5.3 docs | 9.50% | 8.20% |
+- **Median over 59 comparable combinations: 10.90% → 9.28%**; 35 better, 7 worse.
+- Original six pages: median 8.70% → 7.73% (Bootstrap 9.54 → 7.14, Dan Luu 10.91 → 8.84).
+- Median document-height error vs Chromium: 1.74% → 1.53%.
+- Worst: rust-lang.org 51.29% (still ~360 px too tall; see gaps).
+- usa.gov used to time out (>180 s); it now renders (52%, two GTM step-limit errors).
+- Pixel diff can rise while layout improves: IANA 4.2% → 8.2% because the
+  old render was 2× too tall (120,671 px, mostly blank) and is now 58,214 px vs
+  Chromium's 59,389. The W3C property table (13.3 → 17.8%) now draws its
+  `table[border]` cell borders, but its widths still differ.
+- Got worse in height: Paul Graham 24,677 → 25,768 px (Chromium 22,703),
+  Tailwind 5,265 → 7,465 (Chromium 3,379), Debian 2,426 → 2,899 (1,958).
+  Not root-caused yet.
 
-- **Median: 8.68%**
-- **Worst: Markdown Guide at 1024x768, 11.69%**
-- Previous checkpoint median: 8.45%. This is a **regression of 0.23 points** despite
-  the Grid improvement, because Dan Luu rose from 8.57%/6.11% and Dawn from
-  1.46%/1.23%. Do not describe this sweep as an improvement.
-- Grid geometry is now exact: all 37 cards and descriptions match Chromium at both
-  widths; document heights are 11910 px and 7434 px exactly; tracks are
-  444.797px ×2 at 1024 and 300px ×4 at 1440. Its remaining diff is raster/texture and
-  a missing visible Twitter iframe, not wraps.
-- Dawn's description is no longer dropped: 304 px, paragraphs 86.4 + 201.6 px,
-  16 px vertical margins; first accordion 50 px. Page heights are 3466 vs 3456
-  and 3781 vs 3770, i.e. 10–11 px too tall.
-- Dan Luu is 7026 px against Chromium's 7023 px. One long hyphenated link
-  (`SWE-Bench` title) still lays out as a 38 px row instead of 19 px; that unfinished
-  line-break fix is the active regression.
-- Markdown Guide is 455 px shorter at 1024 and 326 px shorter at 1440, with one
-  ethicalads 403. Its lazy-image/height handling has not been re-root-caused.
-- Bootstrap is 27 px shorter at both widths; its navbar `::after` gradient fills only
-  the top ~15 px.
+Fixes in this round, with the pages that showed each bug: underline gaps
+between words (~7 pages), ligature "fi" painted as "f nd" (GOV.UK, Rust Book,
+rust-lang), top-level `await` (MDN, Dawn ×2), table rows/cells (HN, IANA, W3C),
+`<br><br>` (Dan Luu, Paul Graham), `vertical-align: middle` line height
+(rust-lang, Rust blog), stacked left floats (SQLite), `link.disabled`
+(mdBook), `gap: calc()` (Tailwind 4), flex max-width + auto margins
+(Bootstrap/Markdown Guide navbars), quadratic string `+=` and registry
+compaction (usa.gov), `export async function` (Void Hosting), `<a>` without
+href styled as a link, SVG `em` sizes (CNN), Dan Luu's 38 px SWE-Bench row.
 
 ## Known gaps, ranked by impact
 
-1. **Text measurement and rasterization drift.** This dominates every page's remaining
-   pixel count. The current model hints a web-font base advance to a whole pixel and
-   keeps GPOS kerning fractional (`crates/veyra-paint/src/fonts.rs`,
-   `hinted_advance`). Line layout tokenizes at hyphens, so shaping each token separately
-   loses kerning across the hyphen and can make the token sum wider than the shaped
-   word. A partial guard in `crates/veyra-layout/src/layout.rs` (`after_hyphen` /
-   joined-width check) fixes a short `SWE-Bench` item but **not** the long Dan Luu
-   title, which still becomes a 38 px row. This is the first thing to finish.
-2. **Grid's residual diff.** Track sizing and wrapping are fixed; do not re-open them
-   without new evidence. The remaining causes are texture/glyph rasterization and the
-   visible 193x28 Twitter follow iframe that Chromium inserts near the header. Veyra
-   only has the hidden widget iframe.
-3. **Markdown Guide's height gap.** 455 px (1024) / 326 px (1440) shorter. Lazy images
-   keep a zero-height placeholder until near the viewport; the ethicalads request
-   returns 403. The exact missing box stack has not been identified.
-4. **Dawn theme scripts and 10–11 px height.** Description/accordion layout now matches;
-   there is no missing description subtree. Three theme-script errors remain
-   (`items is not defined`, a module await error, portable-wallets parse). Product
-   recommendations correctly stay unloaded until the section enters the viewport.
-5. **Bootstrap chrome.** The navbar `::after` gradient paints only ~15 px of the 64 px
-   header; some logo/sidebar/TOC SVG paths differ. No JS errors.
-6. **NPR text.** Line heights and list rows are close; it is 22 px shorter and glyph
-   rasterization dominates.
-7. **WebGL 2, WebGPU and media playback are missing.** WebGL 1 works only when wgpu has
-   an adapter; with none, `getContext` returns null instead of faking a context. No
-   hardware GPU has been tested. Media elements do not play. `toBlob`, filters, stencil
-   and multisampled renderbuffers are also missing.
-8. **Other engine gaps:** Web Workers are absent (Web Streams now exist:
-   `ReadableStream`, `WritableStream`, `TransformStream`); WebAssembly is not
-   implemented; HTTP/2 and WebSocket are absent; IndexedDB is heap-only; CSS animations
-   and transitions do not run; `mask-image`/`backdrop-filter` are absent; `subgrid` and
-   masonry grids are absent; BigInt and Intl are partial. Android cross-build is blocked
-   by the missing NDK/SDK and minifb's X11-only shell.
-9. **Process gaps:** no hardware-GPU validation, no on-screen GUI validation in this
-   headless environment, and the real-page sweep is network-dependent (remote page
-   content and ads can change between runs).
+Ranked by how many of the 31 sweep pages each one visibly affects.
+
+1. **Glyph rasterization and text metrics** — every page. Ligatures are now
+   off in shaping because glyphs are painted per character; painting real
+   ligature glyphs needs glyph-id rasterization in `veyra-paint/src/fonts.rs`.
+2. **Missing icons** — Wikipedia (CSS `mask-image` is absent), Dawn product and
+   collection (header SVG icons draw as a dot), Lobsters logo.
+3. **Lazy/late images** — Markdown Guide, Dawn collection product images,
+   Debian's DebConf photo, Paul Graham's image-map nav.
+4. **Page structure collapses** — GOV.UK (half height, cookie banner overlaps),
+   Debian header, MDN sidebar, Tailwind sidebar and step list, OpenBSD.
+5. **`tbody`/`thead` `getBoundingClientRect` is 0×0** — every table page (HN,
+   IANA, Markdown Guide); a DOM-API gap, not a paint one.
+6. **Floats before a block whose top margin collapses through `body`** sit
+   16 px too low (also in the old build).
+7. **CSS multi-column** (craigslist's site list), large `box-shadow` blur
+   drawn as solid rings (Void Hosting card), `<details>` marker (SQLite).
+8. **Script errors**: GTM hits the step limit on usa.gov; Dawn `items is not
+   defined`; Rust Book reads `scrollTop` of undefined; IANA's DataTables never
+   initializes.
+9. Engine gaps from the previous checkpoint still stand: WebGL 2/WebGPU,
+   media playback, workers, WebAssembly, HTTP/2, WebSocket, CSS animations,
+   `mask-image`/`backdrop-filter`, subgrid. No hardware-GPU validation.
 
 ## Next three chunks
 
-1. **Finish continuous text shaping and line breaking.**
-   - `crates/veyra-layout/src/layout.rs`: tokenization around hyphens,
-     `max_content_text_width`, `min_content_width`, the line breaker and the
-     `hyphenated_flex_item_fits_its_max_content_width` regression.
-   - `crates/veyra-paint/src/fonts.rs`: `shape_width`, `shaped_advances`,
-     `hinted_advance` and the painting advances.
-   - Target: Dan Luu's `SWE-Bench` row at 19 px, then re-run the sweep and compare the
-     median with 8.68%.
-2. **Attack the largest non-text causes on Markdown Guide.**
-   - `crates/veyra-engine/src/page.rs`: lazy-image placeholder handling and image load
-     timing; the CSS harvest filter already keeps Shopify checkout CSS out.
-   - `scripts/realpages_shots.mjs` + `report.json` diff regions to identify the missing
-     455/326 px box stack.
-   - Target: the worst page (11.69% at 1024) rather than a generic engine feature.
-3. **Grid and Dawn residual paint/script work.**
-   - `crates/veyra-paint/src/painter.rs` and `crates/veyra-engine/src/page.rs`: header
-     texture paint and iframe insertion for the visible Twitter follow box.
-   - Dawn's inline theme scripts and module errors in the page lifecycle/bindings
-     (`crates/veyra-engine/src/page.rs`, `crates/veyra-engine/src/bindings.rs`).
-   - Target: Grid's 11% diff and Dawn's three console errors; do not change track sizing.
+1. **The worst outliers' height errors** — rust-lang.org (+360 px), Tailwind
+   (+4,000 px), Paul Graham (+3,000 px), Debian, GOV.UK (half height). Use
+   `node scripts/compare_tree.mjs <url> --first=40` to find the first box that
+   diverges; fix the generic cause, then re-run the wide sweep with
+   `--chrome-from` to compare against the same captures.
+2. **Icons**: `mask-image` (Wikipedia) and Dawn's inline header SVGs.
+3. **Ligature glyphs**: paint shaped glyph ids so ligatures can be turned back
+   on, keeping measurement and painting on the same shaped run.
 
 ## Things a new person will trip on
 
@@ -337,5 +311,5 @@ Run at 1024x768 and 1440x900, 6,000 ms wait per page:
   unloaded; Veyra now does the same by reporting real viewport intersection. If you
   change observer behavior, re-check Dawn's product recommendations and Markdown's
   lazy images.
-- **The repo is at commit `cc097e7` plus this checkpoint.** Check
+- **Check the commit you are on.** Check
   `git log --oneline` and `git status` before assuming the chart or report is current.
