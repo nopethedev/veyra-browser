@@ -332,6 +332,11 @@ pub struct ComputedStyle {
     pub flex_shrink: f32,
     pub flex_basis: Length,
     pub order: i32,
+    /// `column-count` (0 = auto) and `column-width` of a multi-column box.
+    pub column_count: u32,
+    pub column_width: Option<Length>,
+    /// `column-gap` is still `normal` (1em between columns in multicol).
+    pub column_gap_normal: bool,
     pub row_gap: Length,
     pub column_gap: Length,
     pub grid_columns: Vec<GridTrack>,
@@ -399,6 +404,10 @@ pub struct ComputedStyle {
     /// yet, so paint code uses this only to stay quiet: an unmasked
     /// `background-color: currentcolor` icon would paint as a solid block.
     pub mask_image: Option<Url>,
+    /// `mask-size`, `mask-position` and `mask-repeat` of the mask image.
+    pub mask_size: BackgroundSize,
+    pub mask_position: (Length, Length),
+    pub mask_repeat: BackgroundRepeat,
     /// `background-repeat` values, one per layer in the declared list. An
     /// empty list means `repeat` for every layer.
     pub background_repeats: Vec<BackgroundRepeat>,
@@ -471,6 +480,9 @@ impl ComputedStyle {
         c.cursor = self.cursor;
         c.text_decoration_color = self.text_decoration_color;
         c.mask_image = self.mask_image.clone();
+        c.mask_size = self.mask_size;
+        c.mask_position = self.mask_position;
+        c.mask_repeat = self.mask_repeat;
         c.custom_properties = self.custom_properties.clone();
         format!("{c:?}") == format!("{self:?}")
     }
@@ -531,6 +543,9 @@ impl ComputedStyle {
             flex_shrink: 1.0,
             flex_basis: Length::Auto,
             order: 0,
+            column_count: 0,
+            column_width: None,
+            column_gap_normal: true,
             row_gap: Length::ZERO,
             column_gap: Length::ZERO,
             grid_columns: Vec::new(),
@@ -574,6 +589,9 @@ impl ComputedStyle {
             background_color: Color::TRANSPARENT,
             background_layers: Vec::new(),
             mask_image: None,
+            mask_size: BackgroundSize::Auto,
+            mask_position: (Length::percent(0.0), Length::percent(0.0)),
+            mask_repeat: BackgroundRepeat::Repeat,
             background_repeats: Vec::new(),
             background_clip: BackgroundClip::BorderBox,
             background_origins: Vec::new(),
@@ -995,6 +1013,57 @@ impl ComputedStyle {
                 } else {
                     crate::parser::parse_url_value(v, &ctx.base_url)
                 };
+            }
+            "mask-size" | "-webkit-mask-size" => {
+                let first = split_commas(v).into_iter().next().unwrap_or_default();
+                self.mask_size = parse_background_size(&first, self.font_size, &ctx);
+            }
+            "mask-position" | "-webkit-mask-position" => {
+                let first = split_commas(v).into_iter().next().unwrap_or_default();
+                self.mask_position = parse_background_position(&first);
+            }
+            "mask-repeat" | "-webkit-mask-repeat" => {
+                let first = split_commas(v).into_iter().next().unwrap_or_default();
+                self.mask_repeat = parse_background_repeat(&first);
+            }
+            // `mask: url(icon.svg) no-repeat center / contain`, first layer.
+            "mask" | "-webkit-mask" => {
+                let first = split_commas(v).into_iter().next().unwrap_or_default();
+                self.mask_image = match (first.find("url("), first.find(')')) {
+                    (Some(a), Some(b)) if b > a => crate::parser::parse_url_value(&first[a..=b], &ctx.base_url),
+                    _ => None,
+                };
+                self.mask_size = BackgroundSize::Auto;
+                self.mask_position = (Length::percent(0.0), Length::percent(0.0));
+                self.mask_repeat = BackgroundRepeat::Repeat;
+                // Drop the url(...) and read the rest as position / size and
+                // repeat keywords.
+                let rest = match (first.find("url("), first.find(')')) {
+                    (Some(a), Some(b)) if b > a => format!("{} {}", &first[..a], &first[b + 1..]),
+                    _ => first.clone(),
+                };
+                let (pos_part, size_part) = match rest.split_once('/') {
+                    Some((p, z)) => (p.to_string(), Some(z.to_string())),
+                    None => (rest.clone(), None),
+                };
+                let repeats = ["repeat", "no-repeat", "repeat-x", "repeat-y", "space", "round"];
+                let pos: Vec<&str> = split_top_level_ws(&pos_part)
+                    .into_iter()
+                    .filter(|t| !repeats.contains(t) && !t.ends_with("-box") && *t != "add" && *t != "alpha" && *t != "luminance")
+                    .collect();
+                if let Some(r) = pos_part.split_whitespace().find(|t| repeats.contains(t)) {
+                    self.mask_repeat = parse_background_repeat(r);
+                }
+                if !pos.is_empty() {
+                    self.mask_position = parse_background_position(&pos.join(" "));
+                }
+                if let Some(z) = size_part {
+                    let z: Vec<&str> = split_top_level_ws(&z)
+                        .into_iter()
+                        .filter(|t| !repeats.contains(t) && !t.ends_with("-box"))
+                        .collect();
+                    self.mask_size = parse_background_size(&z.join(" "), self.font_size, &ctx);
+                }
             }
             "background-image" => {
                 // The value is a comma-separated layer list preserving order;
@@ -1419,8 +1488,10 @@ impl ComputedStyle {
                 }
                 if let Some(c) = parts.get(1).and_then(|p| len(p)) {
                     self.column_gap = c;
+                    self.column_gap_normal = false;
                 } else if let Some(r) = parts.first().and_then(|p| len(p)) {
                     self.column_gap = r;
+                    self.column_gap_normal = false;
                 }
             }
             "row-gap" | "grid-row-gap" => {
@@ -1431,6 +1502,26 @@ impl ComputedStyle {
             "column-gap" | "grid-column-gap" => {
                 if let Some(l) = len(v) {
                     self.column_gap = l;
+                    self.column_gap_normal = false;
+                }
+            }
+            "column-count" => {
+                self.column_count = v.trim().parse::<u32>().unwrap_or(0);
+            }
+            "column-width" => {
+                self.column_width = if v.trim() == "auto" { None } else { len(v) };
+            }
+            "columns" => {
+                self.column_count = 0;
+                self.column_width = None;
+                for part in split_top_level_ws(v) {
+                    if let Ok(n) = part.parse::<u32>() {
+                        self.column_count = n;
+                    } else if part != "auto" {
+                        if let Some(l) = len(part) {
+                            self.column_width = Some(l);
+                        }
+                    }
                 }
             }
             "grid-template-areas" => {
@@ -1680,9 +1771,9 @@ impl ComputedStyle {
             | "user-select" | "-webkit-user-select" | "pointer-events" | "outline" | "outline-offset"
             | "outline-color" | "outline-style" | "outline-width" | "caret-color" | "appearance"
             | "-webkit-appearance" | "resize" | "scroll-behavior" | "touch-action"
-            | "content-visibility" | "clip-path" | "mask" | "isolation" | "mix-blend-mode"
-            | "object-fit" | "object-position" | "columns" | "column-count"
-            | "column-width" | "column-rule" | "white-space-collapse" | "text-wrap" | "text-overflow"
+            | "content-visibility" | "clip-path" | "isolation" | "mix-blend-mode"
+            | "object-fit" | "object-position"
+            | "column-rule" | "white-space-collapse" | "text-wrap" | "text-overflow"
             | "line-clamp" | "-webkit-line-clamp" | "unicode-bidi" | "tab-size" | "hyphens"
             | "font-variant" | "font-feature-settings" | "font-stretch" | "text-rendering"
             | "-webkit-font-smoothing" | "zoom" | "translate" | "rotate" | "scale" | "offset"
@@ -1756,6 +1847,9 @@ impl ComputedStyle {
             "color" => self.color = src.color,
             "background-color" => self.background_color = src.background_color,
             "mask-image" | "-webkit-mask-image" => self.mask_image = src.mask_image.clone(),
+            "mask-size" | "-webkit-mask-size" => self.mask_size = src.mask_size,
+            "mask-position" | "-webkit-mask-position" => self.mask_position = src.mask_position,
+            "mask-repeat" | "-webkit-mask-repeat" => self.mask_repeat = src.mask_repeat,
             "background" => {
                 self.background_layers = src.background_layers.clone();
                 self.background_repeats = src.background_repeats.clone();
@@ -1822,7 +1916,12 @@ impl ComputedStyle {
                 self.column_gap = src.column_gap;
             }
             "row-gap" => self.row_gap = src.row_gap,
-            "column-gap" => self.column_gap = src.column_gap,
+            "column-gap" => {
+                self.column_gap = src.column_gap;
+                self.column_gap_normal = src.column_gap_normal;
+            }
+            "column-count" => self.column_count = src.column_count,
+            "column-width" => self.column_width = src.column_width,
             "grid-template-columns" => {
                 self.grid_columns = src.grid_columns.clone();
                 self.grid_column_lines = src.grid_column_lines.clone();
@@ -3006,7 +3105,7 @@ mod tests {
 fn background_position_length(v: &str) -> Option<Length> {
     let v = v.trim();
     if let Some(p) = v.strip_suffix('%') {
-        return p.trim().parse::<f32>().ok().map(|p| Length::percent(p / 100.0));
+        return p.trim().parse::<f32>().ok().map(Length::percent);
     }
     v.trim_end_matches("px")
         .trim()
@@ -3105,7 +3204,7 @@ fn parse_background_size(v: &str, font_size: f32, ctx: &StyleCtx) -> BackgroundS
         "contain" => BackgroundSize::Contain,
         "auto" => BackgroundSize::Auto,
         other => {
-            let parts: Vec<&str> = other.split_whitespace().collect();
+            let parts = split_top_level_ws(other);
             match (
                 parts.first().and_then(|p| len(p)),
                 parts.get(1).and_then(|p| len(p)),

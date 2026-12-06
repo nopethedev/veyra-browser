@@ -514,6 +514,7 @@ fn fixed_ink(b: &LayoutBox, ink: &mut Option<Rect>, nodes: &mut HashSet<veyra_do
     let paints = visible
         && (st.background_color.a > 0
         || !st.background_layers.is_empty()
+        || st.mask_image.is_some()
         || !st.box_shadows.is_empty()
         || border.top + border.right + border.bottom + border.left > 0.0
         || b.image.is_some()
@@ -3971,6 +3972,9 @@ fn collect_background_urls(b: &veyra_layout::LayoutBox, out: &mut Vec<Url>) {
         if let Some(url) = &layer.image {
             out.push(url.clone());
         }
+    }
+    if let Some(url) = &b.style.mask_image {
+        out.push(url.clone());
     }
     for child in &b.children {
         collect_background_urls(child, out);

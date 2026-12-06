@@ -1031,6 +1031,10 @@ impl<'a> Engine<'a> {
                     let (k, h) = self.layout_table(node, &style, content_rect, depth);
                     (k, h, 0.0, 0.0)
                 }
+                _ if is_multicol(&style) => {
+                    let (k, h) = self.layout_multicol(node, &style, content_rect, child_cb_height, depth);
+                    (k, h, 0.0, 0.0)
+                }
                 _ => self.layout_flow(
                     node,
                     &style,
@@ -2627,6 +2631,16 @@ impl<'a> Engine<'a> {
             let strut_leading = line_height - (strut_m.ascent + strut_m.descent);
             let mut max_ascent = strut_m.ascent + strut_leading / 2.0;
             let mut max_descent = strut_m.descent + strut_leading / 2.0;
+            // Quirks mode's line-height quirk: a line with no text has no
+            // strut, so a line of images is exactly as tall as the images
+            // (no gap under a sliced-image table layout, as on Paul Graham's
+            // pages).
+            if self.doc.quirks_mode
+                && !line.iter().any(|p| matches!(&p.token.kind, TokenKind::Text { text } if !text.trim().is_empty()))
+            {
+                max_ascent = 0.0;
+                max_descent = 0.0;
+            }
             let mut box_h = 0.0f32;
             for placed in line {
                 let (a, d) = match &placed.token.kind {
@@ -3346,7 +3360,10 @@ impl<'a> Engine<'a> {
                     }
                     FormControlKind::Color => 44.0 + eh,
                     FormControlKind::File => 272.0 * style.font_size / 13.333 + eh,
-                    _ => 170.0 + eh,
+                    // `cols=20`: Chromium's default textarea content width.
+                    FormControlKind::Textarea => 176.0 + eh,
+                    // `size=20` at the default font: 171px of content.
+                    _ => 171.0 + eh,
                 },
             };
             let height = match style.height.resolve(100.0) {
@@ -4919,6 +4936,28 @@ impl<'a> Engine<'a> {
             let mb = self.resolve_margins(&token.style, max_w).bottom.max(0.0).min(token.height);
             return (token.height - mb, mb);
         }
+        // A text field or select is aligned by the baseline of the text inside
+        // it, centred in its content box, not by its bottom edge: a 50px
+        // search field beside a button made its line 54px instead of 50.
+        let text_like_input = tag == "input"
+            && !self.doc.attr(node, "type").is_some_and(|t| {
+                matches!(
+                    t.to_ascii_lowercase().as_str(),
+                    "checkbox" | "radio" | "image" | "range" | "color" | "file" | "hidden"
+                )
+            });
+        if text_like_input || tag == "select" {
+            let m = self.fonts.metrics(&token.font);
+            let margin = self.resolve_margins(&token.style, max_w);
+            let pad = token.style.padding.to_edges(max_w);
+            let border = token.style.border_edges_width();
+            let inner = token.height - margin.vertical() - pad.vertical() - border.vertical();
+            let line = token.style.line_height;
+            let half_leading = (line - (m.ascent + m.descent)) / 2.0;
+            let ascent = margin.top + border.top + pad.top + (inner - line) / 2.0 + half_leading + m.ascent;
+            let ascent = ascent.clamp(0.0, token.height);
+            return (ascent, token.height - ascent);
+        }
         let has_content = self.doc.rendered_children(node).iter().any(|c| {
             match self.doc.node(*c).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(t)) => !t.trim().is_empty(),
@@ -6120,7 +6159,12 @@ impl<'a> Engine<'a> {
                 row_children.push(b);
                 cidx += span;
             }
-            let rs = self.style_of(row_node);
+            // An anonymous row (cells straight inside a `display: table`)
+            // has no style of its own beyond defaults.
+            let rs = match row_node {
+                Some(n) => self.style_of(n),
+                None => Rc::new(ComputedStyle::initial()),
+            };
             // A row's own `height` is a minimum, also for a row with no
             // cells: Hacker News separates stories with empty
             // `<tr style="height:5px">` spacer rows.
@@ -6150,8 +6194,14 @@ impl<'a> Engine<'a> {
                 b.rect.h += extra;
                 b.content.h += extra;
             }
+            if row_node.is_none() {
+                // No element, no row box: the cells belong to the table.
+                y += row_h + spacing;
+                children.extend(row_children);
+                continue;
+            }
             let row_box = LayoutBox {
-                node: Some(row_node),
+                node: row_node,
                 pseudo: None,
                 tag: "tr".into(),
                 style: rs,
@@ -6180,23 +6230,164 @@ impl<'a> Engine<'a> {
     }
 
     /// Rows and captions of a table, descending through row groups.
-    fn table_rows(&self, node: NodeId) -> (Vec<(NodeId, Vec<NodeId>)>, Vec<NodeId>) {
-        let mut rows = Vec::new();
-        let mut captions = Vec::new();
-        for child in self.doc.rendered_children(node) {
-            match self.doc.tag_name(child) {
-                "caption" => captions.push(child),
-                "tr" => rows.push((child, self.cells_of(child))),
-                "thead" | "tbody" | "tfoot" => {
-                    for tr in self.doc.element_children(child) {
-                        if self.doc.tag_name(tr) == "tr" {
-                            rows.push((tr, self.cells_of(tr)));
-                        }
+    /// Multi-column layout (CSS Multi-column 1): the content is laid out as
+    /// one column at the used column width, then its child boxes are dealt
+    /// into the columns, balanced so the tallest column is as short as
+    /// possible. Breaks fall between child boxes (list items, paragraphs),
+    /// which covers the link lists that use columns (GOV.UK's popular links,
+    /// craigslist's site index). The margin at the top of a column is
+    /// truncated, as at any column break.
+    fn layout_multicol(
+        &mut self,
+        node: NodeId,
+        style: &ComputedStyle,
+        content: Rect,
+        cb_height: Option<f32>,
+        depth: u32,
+    ) -> (Vec<LayoutBox>, f32) {
+        let w = content.w.max(0.0);
+        let gap = if style.column_gap_normal {
+            style.font_size
+        } else {
+            style.column_gap.resolve(w).unwrap_or(0.0).max(0.0)
+        };
+        // The used column count (CSS Multi-column 3.4).
+        let width = style.column_width.and_then(|l| l.resolve(w)).filter(|v| *v > 0.0);
+        let n = match (style.column_count, width) {
+            (c, Some(cw)) => {
+                let fit = ((w + gap) / (cw + gap)).floor().max(1.0) as u32;
+                if c > 0 { c.min(fit) } else { fit }
+            }
+            (c, None) => c.max(1),
+        } as usize;
+        if n <= 1 {
+            let (kids, h, _, _) = self.layout_flow(node, style, content, cb_height, depth, false, false, true);
+            return (kids, h);
+        }
+        let cw = ((w - gap * (n - 1) as f32) / n as f32).max(0.0);
+        let column = Rect::new(content.x, content.y, cw, content.h);
+        let (mut kids, h, _, _) = self.layout_flow(node, style, column, cb_height, depth, false, false, true);
+        let flow: Vec<usize> = (0..kids.len())
+            .filter(|i| !kids[*i].style.position.is_out_of_flow() && kids[*i].style.float == Float::None)
+            .collect();
+        if flow.len() < 2 {
+            return (kids, h);
+        }
+        // Border-box top and bottom of each in-flow child: the margins at a
+        // column's ends are truncated, so they do not count.
+        let ext: Vec<(f32, f32)> = flow.iter().map(|i| (kids[*i].rect.y, kids[*i].rect.bottom())).collect();
+        let tallest = ext.iter().map(|(t, b)| b - t).fold(0.0f32, f32::max);
+        // Deal the boxes into columns no taller than `limit`: each box's
+        // column and the tallest column, or None when more than `n` columns
+        // would be needed.
+        let deal = |limit: f32| -> Option<(Vec<usize>, f32)> {
+            let mut cols = Vec::with_capacity(ext.len());
+            let mut col = 0usize;
+            let mut start = ext[0].0;
+            let mut used = 0.0f32;
+            for (k, (top, bottom)) in ext.iter().enumerate() {
+                if k > 0 && bottom - start > limit + 0.01 {
+                    col += 1;
+                    start = *top;
+                    if col >= n {
+                        return None;
                     }
                 }
+                used = used.max(bottom - start);
+                cols.push(col);
+            }
+            Some((cols, used))
+        };
+        let mut limit = ((h / n as f32).max(tallest)).ceil();
+        let mut placed = None;
+        for _ in 0..200 {
+            match deal(limit) {
+                Some(r) => {
+                    placed = Some(r);
+                    break;
+                }
+                None => {
+                    // Grow by the smallest amount that lets one more box fit.
+                    let mut step = f32::INFINITY;
+                    let mut start = ext[0].0;
+                    for (k, (top, bottom)) in ext.iter().enumerate() {
+                        if k > 0 && bottom - start > limit + 0.01 {
+                            step = step.min(bottom - start - limit);
+                            start = *top;
+                        }
+                    }
+                    limit += step.max(1.0).min(h.max(1.0));
+                }
+            }
+        }
+        let Some((cols, used)) = placed else {
+            return (kids, h);
+        };
+        // Move each box into its column, its border top at the column top
+        // for the first box of a column.
+        let mut col_shift = vec![0.0f32; n];
+        for (k, &c) in cols.iter().enumerate() {
+            if k == 0 || cols[k - 1] != c {
+                col_shift[c] = ext[k].0 - content.y;
+            }
+        }
+        for (k, &i) in flow.iter().enumerate() {
+            let c = cols[k];
+            if c == 0 {
+                continue;
+            }
+            let dx = c as f32 * (cw + gap);
+            let dy = -col_shift[c];
+            shift_box(&mut kids[i], &mut self.texts, &mut self.images_out, dx, dy);
+        }
+        let first_top = ext[0].0 - content.y;
+        (kids, (used + first_top).max(0.0))
+    }
+
+    /// Rows and captions of a table, by `display` rather than tag, so
+    /// `<div style="display:table">` markup works too (GOV.UK's search box
+    /// is a table of two `display: table-cell` divs). Cells directly inside
+    /// the table or a row group share an anonymous row (`None`).
+    fn table_rows(&self, node: NodeId) -> (Vec<(Option<NodeId>, Vec<NodeId>)>, Vec<NodeId>) {
+        let mut rows: Vec<(Option<NodeId>, Vec<NodeId>)> = Vec::new();
+        let mut captions = Vec::new();
+        let mut loose: Vec<NodeId> = Vec::new();
+        fn flush(loose: &mut Vec<NodeId>, rows: &mut Vec<(Option<NodeId>, Vec<NodeId>)>) {
+            if !loose.is_empty() {
+                rows.push((None, std::mem::take(loose)));
+            }
+        }
+        for child in self.doc.rendered_children(node) {
+            if !self.doc.is_element(child) {
+                continue;
+            }
+            let d = self.style_of(child).display;
+            match d {
+                Display::None => {}
+                Display::TableCaption => captions.push(child),
+                Display::TableRow => {
+                    flush(&mut loose, &mut rows);
+                    rows.push((Some(child), self.cells_of(child)));
+                }
+                Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => {
+                    flush(&mut loose, &mut rows);
+                    for tr in self.doc.element_children(child) {
+                        match self.style_of(tr).display {
+                            Display::TableRow => {
+                                flush(&mut loose, &mut rows);
+                                rows.push((Some(tr), self.cells_of(tr)));
+                            }
+                            Display::TableCell => loose.push(tr),
+                            _ => {}
+                        }
+                    }
+                    flush(&mut loose, &mut rows);
+                }
+                Display::TableCell => loose.push(child),
                 _ => {}
             }
         }
+        flush(&mut loose, &mut rows);
         (rows, captions)
     }
 
@@ -6204,7 +6395,7 @@ impl<'a> Engine<'a> {
     /// its share of the width to every column it covers.
     fn table_column_sizes(
         &mut self,
-        rows: &[(NodeId, Vec<NodeId>)],
+        rows: &[(Option<NodeId>, Vec<NodeId>)],
         ncols: usize,
         avail: f32,
     ) -> (Vec<f32>, Vec<f32>, Vec<Option<f32>>) {
@@ -6306,7 +6497,7 @@ impl<'a> Engine<'a> {
         self.doc
             .element_children(row)
             .into_iter()
-            .filter(|c| matches!(self.doc.tag_name(*c), "td" | "th"))
+            .filter(|c| self.style_of(*c).display == Display::TableCell)
             .collect()
     }
 
@@ -6596,7 +6787,15 @@ impl MarginStrut {
 /// Absolute/fixed boxes, floats, inline-blocks, flex/grid items and scroll
 /// containers establish independent formatting contexts: their children's
 /// margins never collapse with their own (CSS 2.1 9.4.1).
+/// A block container with `column-count` above 1 or a `column-width`.
+fn is_multicol(style: &ComputedStyle) -> bool {
+    style.column_count > 1 || style.column_width.is_some()
+}
+
 fn establishes_bfc(style: &ComputedStyle, kind: LayoutKind) -> bool {
+    if is_multicol(style) {
+        return true;
+    }
     // A table cell or caption is a block formatting context root too: the
     // 3px top margin of Hacker News' vote arrow stays inside its cell
     // instead of collapsing out of it.
@@ -7309,6 +7508,69 @@ mod tests {
         assert!((b("c").w - 700.0).abs() < 0.5, "column {}", b("c").w);
         assert_eq!(b("r").h, 86.0);
         assert_eq!(b("a").y, 86.0);
+    }
+
+    #[test]
+    fn multicol_list_balances_into_columns() {
+        let (doc, tree) = build(
+            "<ul id=u><li id=a>1</li><li>2</li><li>3</li><li id=d>4</li><li>5</li><li>6</li><li id=g>7</li><li>8</li></ul>",
+            "body{margin:0} ul{columns:3;column-gap:16px;margin:0;padding:0;list-style:none;width:900px} li{height:19px;margin:0 0 10px}",
+            1000.0,
+        );
+        let b = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()];
+        assert_eq!((b("a").x, b("a").y), (0.0, 0.0));
+        assert!((b("d").x - 305.33).abs() < 0.5 && b("d").y == 0.0, "4th item at {:?}", b("d"));
+        assert!((b("g").x - 610.67).abs() < 0.5 && b("g").y == 0.0, "7th item at {:?}", b("g"));
+        assert_eq!(b("u").h, 77.0);
+    }
+
+    #[test]
+    fn display_table_divs_form_an_anonymous_row() {
+        let (doc, tree) = build(
+            "<div id=t><div id=a style='width:100px'></div><div id=b></div></div>",
+            "body{margin:0} #t{display:table;width:600px;border-spacing:0} #t>div{display:table-cell;height:30px}",
+            1000.0,
+        );
+        let b = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()];
+        assert_eq!((b("a").x, b("a").y), (0.0, 0.0));
+        assert!(b("b").x >= 100.0 && b("b").y == 0.0, "second cell at {:?}", b("b"));
+        assert_eq!(b("t").h, 30.0);
+    }
+
+    #[test]
+    fn quirks_mode_tables_and_image_lines() {
+        // No doctype: quirks mode. Tables reset the inherited font size and
+        // a cell holding only an image is as tall as the image.
+        let (doc, tree) = build(
+            "<div style='font-size:20px'><table cellspacing=0 cellpadding=0><tr><td id=c><img width=50 height=50></td><td id=d>text</td></tr></table></div><form id=f><input></form><p id=p style='margin:0'>x</p>",
+            "body{margin:0}",
+            500.0,
+        );
+        assert!(doc.quirks_mode);
+        let c = tree.boxes[&doc.get_element_by_id("c").unwrap()];
+        assert_eq!(c.h, 50.0);
+        let f = tree.boxes[&doc.get_element_by_id("f").unwrap()];
+        let p = tree.boxes[&doc.get_element_by_id("p").unwrap()];
+        assert_eq!(p.y, f.bottom() + 16.0);
+    }
+
+    #[test]
+    fn vendor_prefixes_percent_positions_and_var_cycles() {
+        let base = Url::parse("https://example.com/").unwrap();
+        let (doc, _) = parse_document("<!DOCTYPE html><span id=s></span><div id=d></div>", base);
+        let mut styles = StyleEngine::new();
+        styles.add_stylesheet(
+            "#s{-webkit-mask-position:center;background-position:50% 25%;mask-size:calc(max(calc(1rem + 4px),10px)) auto}
+             #d{--fm:var(--fm,1rem);width:calc(var(--fm,1rem) + 4px)}",
+            &doc.base_url,
+        );
+        styles.compute(&doc);
+        let s = styles.style(doc.get_element_by_id("s").unwrap());
+        assert_eq!(s.mask_position, (Length::Percent(50.0), Length::Percent(50.0)));
+        assert_eq!(s.background_position, (Length::Percent(50.0), Length::Percent(25.0)));
+        assert!(matches!(s.mask_size, veyra_css::style::BackgroundSize::Explicit(Length::Px(w), Length::Auto) if w == 20.0), "{:?}", s.mask_size);
+        let d = styles.style(doc.get_element_by_id("d").unwrap());
+        assert_eq!(d.width.resolve(0.0), Some(20.0));
     }
 
     #[test]

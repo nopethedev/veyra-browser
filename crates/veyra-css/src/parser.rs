@@ -361,7 +361,13 @@ fn parse_one(text: &str) -> Option<Declaration> {
     } else {
         raw_name.to_ascii_lowercase()
     };
-    if name.is_empty() || !(name.starts_with("--") || name.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)) {
+    // A property name is an identifier: a letter, a custom `--name`, or a
+    // vendor-prefixed `-webkit-…`/`-moz-…`. Rejecting every name that starts
+    // with `-` dropped `-webkit-mask-*`, `-webkit-line-clamp` and
+    // `-webkit-text-fill-color`, which pages rely on.
+    let ident_start = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic());
+    let vendor = name.starts_with('-') && ident_start(name.chars().nth(1));
+    if name.is_empty() || !(name.starts_with("--") || vendor || ident_start(name.chars().next())) {
         return None;
     }
     let mut value = text[colon + 1..].trim().to_string();

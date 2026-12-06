@@ -276,11 +276,17 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
    IANA, Markdown Guide); a DOM-API gap, not a paint one.
 6. **Floats before a block whose top margin collapses through `body`** sit
    16 px too low (also in the old build).
-7. **GOV.UK**: `display: table`/`table-cell` on non-table elements (its
-   search box) and CSS multi-column lists are missing; the page is ~700px
-   too tall. The API test page is 9,982px vs Chromium's 9,975 (4.5% diff);
-   form widgets now paint, without native-picker detail.
-8. **CSS multi-column** (craigslist's site list), large `box-shadow` blur
+7. **Implemented since the second sweep, not yet re-measured**: `display: table`
+   on any element (anonymous rows), multi-column layout (balanced, breaking
+   between child boxes), `mask-image` with size/position/repeat and the `mask`
+   shorthand, vendor-prefixed properties (the parser dropped every `-webkit-*`),
+   `var()` cycles taking their fallback, percentage `background-position`
+   (resolved to 0.5% before), border-box form controls, and quirks mode (table
+   font reset, no strut on text-less lines, form bottom margin). GOV.UK is
+   4,856px vs 4,874; craigslist 6,375 vs 6,344; Paul Graham 22,749 vs 22,703.
+   Still open: Wikipedia's search-field icon and grey tab bar (Wikipedia
+   rate-limited the sandbox), legacy HTML 4 doctypes are not detected as quirks.
+8. Large `box-shadow` blur
    drawn as solid rings (Void Hosting card), `<details>` marker (SQLite).
 9. **Script errors**: GTM hits the step limit on usa.gov; Dawn `items is not
    defined`; Rust Book reads `scrollTop` of undefined; IANA's DataTables never

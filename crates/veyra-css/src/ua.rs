@@ -84,11 +84,10 @@ input, button, select, textarea {
   font-size: 13.333px;
   display: inline-block;
 }
-/* Chromium: text fields and textareas are content-box (a 320px field with
-   6px padding is 336px wide); buttons and selects are border-box. */
-button, select, input[type="button"], input[type="submit"], input[type="reset"],
-input[type="checkbox"], input[type="radio"], input[type="color"], input[type="file"],
-input[type="image"], input[type="range"] {
+/* Chromium computes every form control as border-box: `width: 100px;
+   padding: 6px` is 100px wide, `height: 40px` is 40px tall. An auto-width
+   text field is its intrinsic width plus padding and border. */
+input, button, select, textarea {
   box-sizing: border-box;
 }
 input[type="text"], input[type="search"], input[type="email"], input[type="password"],
@@ -96,7 +95,6 @@ input[type="number"], input[type="tel"], input[type="url"], input:not([type]) {
   border: 2px inset #767676;
   padding: 1px 2px;
   background-color: #ffffff;
-  width: 171px;
   cursor: text;
 }
 /* Chromium's computed defaults; the 2px inset/outset borders paint as its
@@ -121,7 +119,6 @@ textarea {
   border: 1px solid #767676;
   padding: 2px;
   background-color: #ffffff;
-  width: 176px;
   display: inline-block;
   white-space: pre-wrap;
   cursor: text;
@@ -187,4 +184,21 @@ q::after { content: "\0022"; }
 iframe { display: inline-block; box-sizing: content-box; border: 2px inset #999; }
 canvas, video { display: inline-block; }
 br { display: inline; }
+"#;
+
+/// Chromium's quirks-mode additions (html.css `quirks.css`): tables do not
+/// inherit font and text properties from their context, a form keeps a
+/// bottom margin, and aligned images get a little horizontal space.
+pub const QUIRKS_CSS: &str = r#"
+table {
+  white-space: normal;
+  line-height: normal;
+  font-weight: normal;
+  font-size: medium;
+  font-style: normal;
+  text-align: start;
+}
+form { margin-bottom: 1em; }
+img[align="left"] { margin-right: 3px; }
+img[align="right"] { margin-left: 3px; }
 "#;

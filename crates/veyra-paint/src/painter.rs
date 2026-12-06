@@ -502,10 +502,29 @@ impl<'a> Painter<'a> {
     fn paint_background_geometry(&mut self, b: &LayoutBox) {
         let (clip_rect, radius) = self.background_clip_box(b);
         let clip = self.clip_rect();
-        // A masked element paints nothing here: its background is only a source
-        // for the mask. Without a rasteriser the icon tiles (`mask-image`
-        // chevrons and glyphs) would paint as solid `currentcolor` blocks.
-        if b.style.mask_image.is_some() {
+        // A masked element's background shows only where the mask image is
+        // opaque. Icons (Wikipedia's header buttons, chevrons) are a solid
+        // `background-color` under an SVG mask, so the mask is painted as an
+        // image of that colour with the mask's alpha, sized and placed by
+        // `mask-size`/`mask-position`/`mask-repeat`. Until the mask loads,
+        // nothing paints rather than a solid block.
+        if let Some(url) = &b.style.mask_image {
+            let color = b.style.background_color;
+            if color.a == 0 {
+                return;
+            }
+            if let Some(mask) = self.images.get(url) {
+                let tinted = tinted_mask(&mask, color);
+                self.paint_background_image(
+                    &tinted,
+                    b.padding_box(),
+                    clip_rect,
+                    radius,
+                    b.style.mask_position,
+                    b.style.mask_size,
+                    b.style.mask_repeat,
+                );
+            }
             return;
         }
         if b.style.background_color.a > 0 {
@@ -1907,4 +1926,42 @@ fn collect_fixed<'b>(b: &'b LayoutBox, out: &mut Vec<&'b LayoutBox>) {
             collect_fixed(c, out);
         }
     }
+}
+
+/// `color` with the alpha of `mask`, cached per mask image and colour so a
+/// repaint reuses the same image (the GPU path keys its textures on it).
+fn tinted_mask(mask: &Arc<Image>, color: Color) -> Arc<Image> {
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: std::cell::RefCell<HashMap<(usize, u32), (std::sync::Weak<Image>, Arc<Image>)>> =
+            std::cell::RefCell::new(HashMap::new());
+    }
+    let key = (
+        Arc::as_ptr(mask) as usize,
+        u32::from_be_bytes([color.r, color.g, color.b, color.a]),
+    );
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((src, img)) = c.get(&key) {
+            if src.upgrade().is_some_and(|s| Arc::ptr_eq(&s, mask)) {
+                return img.clone();
+            }
+        }
+        if c.len() > 512 {
+            c.retain(|_, (src, _)| src.strong_count() > 0);
+        }
+        let mut pixels = Vec::with_capacity(mask.pixels.len());
+        for px in mask.pixels.chunks_exact(4) {
+            let a = (px[3] as u32 * color.a as u32 + 127) / 255;
+            pixels.extend_from_slice(&[color.r, color.g, color.b, a as u8]);
+        }
+        let img = Arc::new(Image {
+            width: mask.width,
+            height: mask.height,
+            pixels,
+            intrinsic: mask.intrinsic,
+        });
+        c.insert(key, (Arc::downgrade(mask), img.clone()));
+        img
+    })
 }

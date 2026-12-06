@@ -810,6 +810,10 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             }
         }
         "border-radius" => format!("{}px", css_num(style.border_radius)),
+        "mask-image" | "-webkit-mask-image" => match &style.mask_image {
+            Some(url) => format!("url(\"{url}\")"),
+            None => "none".into(),
+        },
         "float" | "css-float" => match style.float {
             veyra_css::values::Float::None => "none",
             veyra_css::values::Float::Left => "left",

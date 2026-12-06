@@ -208,6 +208,8 @@ impl RuleIndex {
 
 pub struct StyleEngine {
     pub ua: Stylesheet,
+    /// Whether `ua` carries the quirks-mode additions.
+    ua_quirks: bool,
     pub author: Vec<Stylesheet>,
     /// Shadow scope for each author sheet (`None` for document sheets).
     pub author_scopes: Vec<Option<NodeId>>,
@@ -262,6 +264,7 @@ impl StyleEngine {
         let ua = parse_stylesheet(UA_CSS, &base, Origin::UserAgent);
         StyleEngine {
             ua,
+            ua_quirks: false,
             author: Vec::new(),
             author_scopes: Vec::new(),
             rule_index: RuleIndex::default(),
@@ -438,6 +441,19 @@ impl StyleEngine {
         // A style pass is a stable snapshot of the DOM, so `:has()` answers
         // can be reused within it and must not survive into the next one.
         veyra_dom::selector::clear_has_cache();
+        // A document without a doctype renders in quirks mode, which adds
+        // Chromium's quirks UA rules (tables reset font inheritance, forms
+        // get a bottom margin).
+        if doc.quirks_mode != self.ua_quirks {
+            let base = Url::parse("about:blank").unwrap();
+            let css = if doc.quirks_mode {
+                format!("{UA_CSS}\n{}", crate::ua::QUIRKS_CSS)
+            } else {
+                UA_CSS.to_string()
+            };
+            self.ua = parse_stylesheet(&css, &base, Origin::UserAgent);
+            self.ua_quirks = doc.quirks_mode;
+        }
         self.rule_index = self.build_rule_index();
         self.layer_ranks = build_layer_ranks(&self.ua, &self.author);
         self.styles.clear();
@@ -1259,8 +1275,25 @@ pub fn resolve_vars(value: &str, props: &HashMap<String, String>, depth: usize) 
 /// that: `--toggle: var(--scheme) #212426` must vanish in light mode so
 /// `var(--toggle, #f7f7f8)` picks the light colour.
 fn resolve_vars_checked(value: &str, props: &HashMap<String, String>, depth: usize) -> Option<String> {
-    if depth > 8 || !value.contains("var(") {
+    resolve_vars_in(value, props, depth, &mut Vec::new())
+}
+
+/// `resolving` holds the custom properties whose values are being expanded.
+/// A property that depends on itself (`--fm: var(--fm, 1rem)`, which
+/// Wikipedia sets on every icon) is a cycle and so guaranteed-invalid: a
+/// `var()` that reads it takes its fallback. Expanding it until a depth
+/// limit left the raw `var(` text in the value and dropped the declaration.
+fn resolve_vars_in(
+    value: &str,
+    props: &HashMap<String, String>,
+    depth: usize,
+    resolving: &mut Vec<String>,
+) -> Option<String> {
+    if !value.contains("var(") {
         return Some(value.to_string());
+    }
+    if depth > 16 {
+        return None;
     }
     let mut out = String::with_capacity(value.len());
     let bytes = value.as_bytes();
@@ -1304,14 +1337,24 @@ fn resolve_vars_checked(value: &str, props: &HashMap<String, String>, depth: usi
             };
             // `--x: initial` is the guaranteed-invalid value, like a property
             // that was never declared; so is one whose own `var()`s fail.
-            let own = props
-                .get(name)
-                .filter(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "initial" | "unset"))
-                .and_then(|v| resolve_vars_checked(v, props, depth + 1));
+            let own = if resolving.iter().any(|n| n == name) {
+                None
+            } else {
+                props
+                    .get(name)
+                    .filter(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "initial" | "unset"))
+                    .cloned()
+                    .and_then(|v| {
+                        resolving.push(name.to_string());
+                        let r = resolve_vars_in(&v, props, depth + 1, resolving);
+                        resolving.pop();
+                        r
+                    })
+            };
             let replacement = match own {
                 Some(v) => v,
                 None => match fallback {
-                    Some(f) => resolve_vars_checked(f, props, depth + 1)?,
+                    Some(f) => resolve_vars_in(f, props, depth + 1, resolving)?,
                     None => return None,
                 },
             };
