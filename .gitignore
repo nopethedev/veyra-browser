@@ -8,3 +8,5 @@
 /tests/conformance/
 /artifacts/testsite-shots/
 /artifacts/svg-lab/
+/artifacts/gpu-sysroot/
+/artifacts/webgl-lab/

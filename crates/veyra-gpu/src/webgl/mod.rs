@@ -1,0 +1,1865 @@
+//! WebGL 1 on wgpu.
+//!
+//! The JavaScript-facing object lives in `veyra-engine`; this module is the
+//! real state machine and renderer.  It owns GL objects, keeps the fixed
+//! function state, translates shaders (see [`glsl`]) and draws into an RGBA8
+//! texture that the engine composites as the canvas image.
+//!
+//! A context is only constructed when a wgpu adapter exists.  There is no
+//! fake software fallback: if [`WebGLState::new`] fails the engine returns
+//! `null` from `getContext("webgl")`.
+
+pub mod glsl;
+mod draw;
+
+use std::collections::HashMap;
+
+use glsl::{GlslType, Translated};
+use naga::ShaderStage;
+
+pub const INVALID_ENUM: u32 = 0x0500;
+pub const INVALID_VALUE: u32 = 0x0501;
+pub const INVALID_OPERATION: u32 = 0x0502;
+pub const OUT_OF_MEMORY: u32 = 0x0505;
+pub const INVALID_FRAMEBUFFER_OPERATION: u32 = 0x0506;
+pub const NO_ERROR: u32 = 0;
+
+pub const DEPTH_BUFFER_BIT: u32 = 0x0000_0100;
+pub const STENCIL_BUFFER_BIT: u32 = 0x0000_0400;
+pub const COLOR_BUFFER_BIT: u32 = 0x0000_4000;
+
+pub const POINTS: u32 = 0;
+pub const LINES: u32 = 1;
+pub const LINE_LOOP: u32 = 2;
+pub const LINE_STRIP: u32 = 3;
+pub const TRIANGLES: u32 = 4;
+pub const TRIANGLE_STRIP: u32 = 5;
+pub const TRIANGLE_FAN: u32 = 6;
+
+pub const ZERO: u32 = 0;
+pub const ONE: u32 = 1;
+pub const SRC_COLOR: u32 = 0x0300;
+pub const ONE_MINUS_SRC_COLOR: u32 = 0x0301;
+pub const SRC_ALPHA: u32 = 0x0302;
+pub const ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
+pub const DST_ALPHA: u32 = 0x0304;
+pub const ONE_MINUS_DST_ALPHA: u32 = 0x0305;
+pub const DST_COLOR: u32 = 0x0306;
+pub const ONE_MINUS_DST_COLOR: u32 = 0x0307;
+pub const SRC_ALPHA_SATURATE: u32 = 0x0308;
+pub const FUNC_ADD: u32 = 0x8006;
+pub const FUNC_SUBTRACT: u32 = 0x800A;
+pub const FUNC_REVERSE_SUBTRACT: u32 = 0x800B;
+pub const MIN: u32 = 0x8007;
+pub const MAX: u32 = 0x8008;
+
+pub const NEVER: u32 = 0x0200;
+pub const LESS: u32 = 0x0201;
+pub const EQUAL: u32 = 0x0202;
+pub const LEQUAL: u32 = 0x0203;
+pub const GREATER: u32 = 0x0204;
+pub const NOTEQUAL: u32 = 0x0205;
+pub const GEQUAL: u32 = 0x0206;
+pub const ALWAYS: u32 = 0x0207;
+
+pub const FRONT: u32 = 0x0404;
+pub const BACK: u32 = 0x0405;
+pub const FRONT_AND_BACK: u32 = 0x0408;
+pub const CW: u32 = 0x0900;
+pub const CCW: u32 = 0x0901;
+
+pub const ARRAY_BUFFER: u32 = 0x8892;
+pub const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
+pub const STREAM_DRAW: u32 = 0x88E0;
+pub const STATIC_DRAW: u32 = 0x88E4;
+pub const DYNAMIC_DRAW: u32 = 0x88E8;
+
+pub const BYTE: u32 = 0x1400;
+pub const UNSIGNED_BYTE: u32 = 0x1401;
+pub const SHORT: u32 = 0x1402;
+pub const UNSIGNED_SHORT: u32 = 0x1403;
+pub const INT: u32 = 0x1404;
+pub const UNSIGNED_INT: u32 = 0x1405;
+pub const FLOAT: u32 = 0x1406;
+
+pub const TEXTURE0: u32 = 0x84C0;
+pub const TEXTURE_2D: u32 = 0x0DE1;
+pub const TEXTURE_CUBE_MAP: u32 = 0x8513;
+pub const RGBA: u32 = 0x1908;
+pub const RGB: u32 = 0x1907;
+pub const LUMINANCE: u32 = 0x1909;
+pub const ALPHA: u32 = 0x1906;
+pub const LUMINANCE_ALPHA: u32 = 0x190A;
+pub const DEPTH_COMPONENT: u32 = 0x1902;
+pub const DEPTH_COMPONENT16: u32 = 0x81A5;
+pub const STENCIL_INDEX8: u32 = 0x8D48;
+pub const FRAMEBUFFER: u32 = 0x8D40;
+pub const RENDERBUFFER: u32 = 0x8D41;
+pub const COLOR_ATTACHMENT0: u32 = 0x8CE0;
+pub const DEPTH_ATTACHMENT: u32 = 0x8D00;
+pub const STENCIL_ATTACHMENT: u32 = 0x8D20;
+pub const FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
+pub const FRAMEBUFFER_INCOMPLETE_ATTACHMENT: u32 = 0x8CD6;
+pub const FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT: u32 = 0x8CD7;
+pub const FRAMEBUFFER_INCOMPLETE_DIMENSIONS: u32 = 0x8CD9;
+pub const FRAMEBUFFER_UNSUPPORTED: u32 = 0x8CDD;
+pub const NONE: u32 = 0;
+
+pub const TEXTURE_MAG_FILTER: u32 = 0x2800;
+pub const TEXTURE_MIN_FILTER: u32 = 0x2801;
+pub const TEXTURE_WRAP_S: u32 = 0x2802;
+pub const TEXTURE_WRAP_T: u32 = 0x2803;
+pub const NEAREST: u32 = 0x2600;
+pub const LINEAR: u32 = 0x2601;
+pub const NEAREST_MIPMAP_NEAREST: u32 = 0x2700;
+pub const LINEAR_MIPMAP_NEAREST: u32 = 0x2701;
+pub const NEAREST_MIPMAP_LINEAR: u32 = 0x2702;
+pub const LINEAR_MIPMAP_LINEAR: u32 = 0x2703;
+pub const REPEAT: u32 = 0x2901;
+pub const CLAMP_TO_EDGE: u32 = 0x812F;
+pub const MIRRORED_REPEAT: u32 = 0x8370;
+
+pub const COMPILE_STATUS: u32 = 0x8B81;
+pub const LINK_STATUS: u32 = 0x8B82;
+pub const VALIDATE_STATUS: u32 = 0x8B83;
+pub const DELETE_STATUS: u32 = 0x8B80;
+pub const SHADER_TYPE: u32 = 0x8B4F;
+pub const ACTIVE_UNIFORMS: u32 = 0x8B86;
+pub const ACTIVE_ATTRIBUTES: u32 = 0x8B89;
+pub const VERTEX_SHADER: u32 = 0x8B31;
+pub const FRAGMENT_SHADER: u32 = 0x8B30;
+pub const INFO_LOG_LENGTH: u32 = 0x8B84;
+pub const CURRENT_PROGRAM: u32 = 0x8B8D;
+
+pub const MAX_TEXTURE_SIZE: u32 = 0x0D33;
+pub const MAX_VIEWPORT_DIMS: u32 = 0x0D3A;
+pub const MAX_VERTEX_ATTRIBS: u32 = 0x8869;
+pub const MAX_TEXTURE_IMAGE_UNITS: u32 = 0x8872;
+pub const MAX_COMBINED_TEXTURE_IMAGE_UNITS: u32 = 0x8B4D;
+pub const MAX_VARYING_VECTORS: u32 = 0x8DFC;
+pub const MAX_FRAGMENT_UNIFORM_VECTORS: u32 = 0x8DFD;
+pub const MAX_VERTEX_UNIFORM_VECTORS: u32 = 0x8DFB;
+pub const MAX_CUBE_MAP_TEXTURE_SIZE: u32 = 0x851C;
+pub const MAX_RENDERBUFFER_SIZE: u32 = 0x84E8;
+pub const ALIASED_LINE_WIDTH_RANGE: u32 = 0x846E;
+pub const ALIASED_POINT_SIZE_RANGE: u32 = 0x846D;
+
+pub const VERSION: u32 = 0x1F02;
+pub const VENDOR: u32 = 0x1F00;
+pub const RENDERER: u32 = 0x1F01;
+pub const SHADING_LANGUAGE_VERSION: u32 = 0x8B8C;
+pub const DEPTH_BITS: u32 = 0x0D56;
+pub const STENCIL_BITS: u32 = 0x0D57;
+pub const RED_BITS: u32 = 0x0D52;
+pub const GREEN_BITS: u32 = 0x0D53;
+pub const BLUE_BITS: u32 = 0x0D54;
+pub const ALPHA_BITS: u32 = 0x0D55;
+pub const VIEWPORT: u32 = 0x0BA2;
+pub const SCISSOR_BOX: u32 = 0x0C10;
+pub const ARRAY_BUFFER_BINDING: u32 = 0x8894;
+pub const ELEMENT_ARRAY_BUFFER_BINDING: u32 = 0x8895;
+pub const FRAMEBUFFER_BINDING: u32 = 0x8CA6;
+pub const RENDERBUFFER_BINDING: u32 = 0x8CA7;
+pub const TEXTURE_BINDING_2D: u32 = 0x8069;
+pub const TEXTURE_BINDING_CUBE_MAP: u32 = 0x8514;
+pub const COLOR_CLEAR_VALUE: u32 = 0x0C22;
+pub const DEPTH_CLEAR_VALUE: u32 = 0x0B73;
+pub const STENCIL_CLEAR_VALUE: u32 = 0x0B91;
+
+pub const BLEND: u32 = 0x0BE2;
+pub const DEPTH_TEST: u32 = 0x0B71;
+pub const CULL_FACE: u32 = 0x0B44;
+pub const SCISSOR_TEST: u32 = 0x0C11;
+pub const STENCIL_TEST: u32 = 0x0B90;
+pub const DITHER: u32 = 0x0BD0;
+pub const POLYGON_OFFSET_FILL: u32 = 0x8037;
+pub const SAMPLE_ALPHA_TO_COVERAGE: u32 = 0x809E;
+pub const SAMPLE_COVERAGE: u32 = 0x80A0;
+
+pub const UNPACK_FLIP_Y_WEBGL: u32 = 0x9240;
+pub const UNPACK_PREMULTIPLY_ALPHA_WEBGL: u32 = 0x9241;
+pub const UNPACK_ALIGNMENT: u32 = 0x0CF5;
+pub const PACK_ALIGNMENT: u32 = 0x0D05;
+
+pub struct WebGLState {
+    pub width: u32,
+    pub height: u32,
+    pub adapter_name: String,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    target: wgpu::Texture,
+    depth: wgpu::Texture,
+    default_texture: wgpu::Texture,
+    has_depth: bool,
+    has_stencil: bool,
+    alpha: bool,
+    pub lost: bool,
+
+    next_id: u32,
+    error: u32,
+    buffers: HashMap<u32, BufferObject>,
+    textures: HashMap<u32, TextureObject>,
+    renderbuffers: HashMap<u32, RenderbufferObject>,
+    framebuffers: HashMap<u32, FramebufferObject>,
+    shaders: HashMap<u32, ShaderObject>,
+    programs: HashMap<u32, ProgramObject>,
+
+    array_buffer: Option<u32>,
+    element_buffer: Option<u32>,
+    current_program: u32,
+    current_framebuffer: u32,
+    active_texture: u32,
+    bound_renderbuffer: u32,
+    texture_units: HashMap<u32, (Option<u32>, u32)>,
+    attribs: [AttribState; 16],
+    viewport: [i32; 4],
+    scissor: [i32; 4],
+    clear_color: [f32; 4],
+    clear_depth: f32,
+    clear_stencil: i32,
+    blend: bool,
+    blend_src: u32,
+    blend_dst: u32,
+    blend_src_alpha: u32,
+    blend_dst_alpha: u32,
+    blend_eq: u32,
+    blend_color: [f32; 4],
+    depth_test: bool,
+    depth_mask: bool,
+    depth_func: u32,
+    cull_face: u32,
+    front_face: u32,
+    scissor_test: bool,
+    color_mask: [bool; 4],
+    unpack_flip_y: bool,
+    unpack_premultiply: bool,
+    unpack_alignment: u32,
+    pack_alignment: u32,
+}
+
+struct BufferObject {
+    buffer: wgpu::Buffer,
+    size: u64,
+    used_bytes: u64,
+    data: Vec<u8>,
+}
+
+struct TextureObject {
+    texture: wgpu::Texture,
+    target: u32,
+    width: u32,
+    height: u32,
+    mip_levels: u32,
+    mips_generated: bool,
+    pixels: Vec<u8>,
+    min_filter: u32,
+    mag_filter: u32,
+    wrap_s: u32,
+    wrap_t: u32,
+}
+
+struct RenderbufferObject {
+    texture: wgpu::Texture,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Clone, Copy)]
+enum Attachment {
+    Texture(u32),
+    Renderbuffer(u32),
+}
+
+struct FramebufferObject {
+    color: Option<Attachment>,
+    depth: Option<Attachment>,
+}
+
+struct ShaderObject {
+    kind: u32,
+    source: String,
+    translated: Option<Translated>,
+    log: String,
+    deleted: bool,
+}
+
+struct Binding {
+    name: String,
+    binding: u32,
+    kind: BindingKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BindingKind {
+    Uniform,
+    Texture2D,
+    TextureCube,
+    Sampler,
+}
+
+struct UniformSlot {
+    ty: GlslType,
+    array_len: usize,
+    values: Vec<f32>,
+    set: bool,
+}
+
+struct ProgramObject {
+    vs: u32,
+    fs: u32,
+    linked: bool,
+    log: String,
+    uniforms: HashMap<String, usize>,
+    uniform_names: Vec<String>,
+    slots: Vec<UniformSlot>,
+    attributes: HashMap<String, u32>,
+    attribute_types: HashMap<String, GlslType>,
+    bindings: Vec<Binding>,
+    bind_group_layout: Option<wgpu::BindGroupLayout>,
+    vertex_module: Option<wgpu::ShaderModule>,
+    fragment_module: Option<wgpu::ShaderModule>,
+}
+
+#[derive(Clone, Copy)]
+struct AttribState {
+    enabled: bool,
+    size: i32,
+    ty: u32,
+    normalized: bool,
+    stride: i32,
+    offset: i64,
+    buffer: Option<u32>,
+    values: [f32; 4],
+}
+
+impl Default for AttribState {
+    fn default() -> Self {
+        AttribState {
+            enabled: false,
+            size: 4,
+            ty: FLOAT,
+            normalized: false,
+            stride: 0,
+            offset: 0,
+            buffer: None,
+            values: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
+struct TargetInfo {
+    color: wgpu::TextureView,
+    depth: Option<wgpu::TextureView>,
+    width: u32,
+    height: u32,
+    format: wgpu::TextureFormat,
+}
+
+impl WebGLState {
+    pub fn new(width: u32, height: u32, alpha: bool, depth: bool, stencil: bool) -> Result<WebGLState, String> {
+        let (device, queue, adapter_name) = crate::headless_device()?;
+        let width = width.max(1);
+        let height = height.max(1);
+        let target = create_color_texture(&device, width, height, "veyra webgl canvas");
+        let depth_texture = create_depth_texture(&device, width, height);
+        let default_texture = create_color_texture(&device, 1, 1, "veyra webgl default texture");
+        queue.write_texture(
+            texture_copy(&default_texture),
+            &[0u8, 0, 0, 0],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
+        Ok(WebGLState {
+            width,
+            height,
+            adapter_name,
+            device,
+            queue,
+            target,
+            depth: depth_texture,
+            default_texture,
+            has_depth: depth,
+            has_stencil: stencil,
+            alpha,
+            lost: false,
+            next_id: 1,
+            error: NO_ERROR,
+            buffers: HashMap::new(),
+            textures: HashMap::new(),
+            renderbuffers: HashMap::new(),
+            framebuffers: HashMap::new(),
+            shaders: HashMap::new(),
+            programs: HashMap::new(),
+            array_buffer: None,
+            element_buffer: None,
+            current_program: 0,
+            current_framebuffer: 0,
+            active_texture: 0,
+            bound_renderbuffer: 0,
+            texture_units: HashMap::new(),
+            attribs: [AttribState::default(); 16],
+            viewport: [0, 0, width as i32, height as i32],
+            scissor: [0, 0, width as i32, height as i32],
+            clear_color: [0.0, 0.0, 0.0, 0.0],
+            clear_depth: 1.0,
+            clear_stencil: 0,
+            blend: false,
+            blend_src: ONE,
+            blend_dst: ZERO,
+            blend_src_alpha: ONE,
+            blend_dst_alpha: ZERO,
+            blend_eq: FUNC_ADD,
+            blend_color: [0.0, 0.0, 0.0, 0.0],
+            depth_test: false,
+            depth_mask: true,
+            depth_func: LESS,
+            cull_face: BACK,
+            front_face: CCW,
+            scissor_test: false,
+            color_mask: [true; 4],
+            unpack_flip_y: false,
+            unpack_premultiply: false,
+            unpack_alignment: 4,
+            pack_alignment: 4,
+        })
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let width = width.max(1);
+        let height = height.max(1);
+        if width == self.width && height == self.height {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        self.target = create_color_texture(&self.device, width, height, "veyra webgl canvas");
+        self.depth = create_depth_texture(&self.device, width, height);
+        self.viewport = [0, 0, width as i32, height as i32];
+        self.scissor = [0, 0, width as i32, height as i32];
+    }
+
+    fn new_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        id
+    }
+
+    fn set_error(&mut self, error: u32) {
+        if self.error == NO_ERROR {
+            self.error = error;
+        }
+    }
+
+    pub fn get_error(&mut self) -> u32 {
+        let e = self.error;
+        self.error = NO_ERROR;
+        e
+    }
+
+    pub fn is_lost(&self) -> bool {
+        self.lost
+    }
+
+    pub fn lose_context(&mut self) {
+        self.lost = true;
+    }
+
+    pub fn restore_context(&mut self) {
+        if self.lost {
+            self.lost = false;
+            self.error = NO_ERROR;
+        }
+    }
+
+    pub fn create_buffer(&mut self) -> u32 {
+        let id = self.new_id();
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("veyra webgl buffer"),
+            size: 4,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.buffers.insert(id, BufferObject { buffer, size: 4, used_bytes: 0, data: Vec::new() });
+        id
+    }
+
+    pub fn delete_buffer(&mut self, id: u32) {
+        self.buffers.remove(&id);
+        if self.array_buffer == Some(id) {
+            self.array_buffer = None;
+        }
+        if self.element_buffer == Some(id) {
+            self.element_buffer = None;
+        }
+    }
+
+    pub fn bind_buffer(&mut self, target: u32, id: u32) {
+        if id != 0 && !self.buffers.contains_key(&id) {
+            self.set_error(INVALID_OPERATION);
+            return;
+        }
+        match target {
+            ARRAY_BUFFER => self.array_buffer = if id == 0 { None } else { Some(id) },
+            ELEMENT_ARRAY_BUFFER => self.element_buffer = if id == 0 { None } else { Some(id) },
+            _ => self.set_error(INVALID_ENUM),
+        }
+    }
+
+    pub fn buffer_data(&mut self, target: u32, data: &[u8], usage: u32) {
+        if self.lost {
+            return;
+        }
+        let id = match target {
+            ARRAY_BUFFER => self.array_buffer,
+            ELEMENT_ARRAY_BUFFER => self.element_buffer,
+            _ => {
+                self.set_error(INVALID_ENUM);
+                return;
+            }
+        };
+        let Some(id) = id else {
+            self.set_error(INVALID_OPERATION);
+            return;
+        };
+        let _ = usage;
+        let size = data.len().max(4) as u64;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("veyra webgl buffer data"),
+            size,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !data.is_empty() {
+            self.queue.write_buffer(&buffer, 0, data);
+        }
+        self.buffers.insert(id, BufferObject { buffer, size, used_bytes: data.len() as u64, data: data.to_vec() });
+    }
+
+    pub fn buffer_sub_data(&mut self, target: u32, offset: i64, data: &[u8]) {
+        if offset < 0 {
+            self.set_error(INVALID_VALUE);
+            return;
+        }
+        let id = match target {
+            ARRAY_BUFFER => self.array_buffer,
+            ELEMENT_ARRAY_BUFFER => self.element_buffer,
+            _ => {
+                self.set_error(INVALID_ENUM);
+                return;
+            }
+        };
+        let Some(id) = id else {
+            self.set_error(INVALID_OPERATION);
+            return;
+        };
+        let Some(obj) = self.buffers.get(&id) else { return };
+        if offset as u64 + data.len() as u64 > obj.size {
+            self.set_error(INVALID_VALUE);
+            return;
+        }
+        self.queue.write_buffer(&obj.buffer, offset as u64, data);
+        if let Some(obj) = self.buffers.get_mut(&id) {
+            obj.used_bytes = obj.used_bytes.max(offset as u64 + data.len() as u64);
+            let at = offset as usize;
+            if obj.data.len() < at + data.len() {
+                obj.data.resize(at + data.len(), 0);
+            }
+            obj.data[at..at + data.len()].copy_from_slice(data);
+        }
+    }
+
+    pub fn create_texture(&mut self) -> u32 {
+        let id = self.new_id();
+        let texture = create_color_texture(&self.device, 1, 1, "veyra webgl texture");
+        self.textures.insert(
+            id,
+            TextureObject {
+                texture,
+                target: TEXTURE_2D,
+                width: 1,
+                height: 1,
+                mip_levels: 1,
+                mips_generated: false,
+                pixels: vec![0, 0, 0, 0],
+                min_filter: NEAREST_MIPMAP_LINEAR,
+                mag_filter: LINEAR,
+                wrap_s: REPEAT,
+                wrap_t: REPEAT,
+            },
+        );
+        id
+    }
+
+    pub fn delete_texture(&mut self, id: u32) {
+        self.textures.remove(&id);
+        for (_, tex) in self.texture_units.iter_mut() {
+            if tex.0 == Some(id) {
+                tex.0 = None;
+            }
+        }
+    }
+
+    pub fn active_texture(&mut self, unit: u32) {
+        if unit >= 32 {
+            self.set_error(INVALID_VALUE);
+            return;
+        }
+        self.active_texture = unit;
+    }
+
+    pub fn bind_texture(&mut self, target: u32, id: u32) {
+        if target != TEXTURE_2D && target != TEXTURE_CUBE_MAP {
+            self.set_error(INVALID_ENUM);
+            return;
+        }
+        if id != 0 && !self.textures.contains_key(&id) {
+            self.set_error(INVALID_OPERATION);
+            return;
+        }
+        self.texture_units
+            .entry(self.active_texture)
+            .or_insert((None, TEXTURE_2D));
+        let entry = self.texture_units.get_mut(&self.active_texture).unwrap();
+        entry.0 = if id == 0 { None } else { Some(id) };
+        entry.1 = target;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn tex_image_2d(
+        &mut self,
+        target: u32,
+        level: i32,
+        internal_format: u32,
+        width: i32,
+        height: i32,
+        format: u32,
+        ty: u32,
+        pixels: Option<&[u8]>,
+    ) {
+        if level < 0 || level > 16 || width < 0 || height < 0 {
+            self.set_error(INVALID_VALUE);
+            return;
+        }
+        if ty != UNSIGNED_BYTE {
+            self.set_error(INVALID_ENUM);
+            return;
+        }
+        let id = self.texture_units.get(&self.active_texture).and_then(|v| v.0);
+        let Some(id) = id else {
+            self.set_error(INVALID_OPERATION);
+            return;
+        };
+        let w = width.max(1) as u32;
+        let h = height.max(1) as u32;
+        let rgba = pixels
+            .map(|p| convert_pixels(p, w, h, format, self.unpack_flip_y, self.unpack_premultiply))
+            .unwrap_or_else(|| vec![0; (w * h * 4) as usize]);
+        let (min_filter, mag_filter, wrap_s, wrap_t) = self
+            .textures
+            .get(&id)
+            .map(|t| (t.min_filter, t.mag_filter, t.wrap_s, t.wrap_t))
+            .unwrap_or((NEAREST_MIPMAP_LINEAR, LINEAR, REPEAT, REPEAT));
+        let mip_levels = 1 + (w.max(h) as f32).log2().floor().max(0.0) as u32;
+        let texture = create_color_texture_with_mips(&self.device, w, h, mip_levels, "veyra webgl texture upload");
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.textures.insert(
+            id,
+            TextureObject {
+                texture,
+                target,
+                width: w,
+                height: h,
+                mip_levels,
+                mips_generated: false,
+                pixels: rgba,
+                min_filter,
+                mag_filter,
+                wrap_s,
+                wrap_t,
+            },
+        );
+        let _ = internal_format;
+        let _ = format;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn tex_sub_image_2d(
+        &mut self,
+        target: u32,
+        level: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        format: u32,
+        ty: u32,
+        pixels: Option<&[u8]>,
+    ) {
+        if level != 0 || ty != UNSIGNED_BYTE || x < 0 || y < 0 || width < 0 || height < 0 {
+            self.set_error(if ty != UNSIGNED_BYTE { INVALID_ENUM } else { INVALID_VALUE });
+            return;
+        }
+        let id = self.texture_units.get(&self.active_texture).and_then(|v| v.0);
+        let Some(id) = id else {
+            self.set_error(INVALID_OPERATION);
+            return;
+        };
+        let Some(obj) = self.textures.get_mut(&id) else { return };
+        let (w, h) = (width as u32, height as u32);
+        if x as u32 + w > obj.width || y as u32 + h > obj.height {
+            self.set_error(INVALID_VALUE);
+            return;
+        }
+        let Some(pixels) = pixels else { return };
+        let rgba = convert_pixels(pixels, w, h, format, false, false);
+        for row in 0..h {
+            let dst = ((y as u32 + row) * obj.width + x as u32) as usize * 4;
+            let src = row as usize * w as usize * 4;
+            if dst + w as usize * 4 <= obj.pixels.len() && src + w as usize * 4 <= rgba.len() {
+                obj.pixels[dst..dst + w as usize * 4].copy_from_slice(&rgba[src..src + w as usize * 4]);
+            }
+        }
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &obj.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: x as u32, y: y as u32, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        let _ = target;
+    }
+}
+
+fn create_color_texture(device: &wgpu::Device, width: u32, height: u32, label: &str) -> wgpu::Texture {
+    create_color_texture_with_mips(device, width, height, 1, label)
+}
+
+fn create_color_texture_with_mips(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    mip_level_count: u32,
+    label: &str,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
+        mip_level_count: mip_level_count.max(1),
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+fn render_view(texture: &wgpu::Texture, label: &str) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some(label),
+        format: None,
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        usage: None,
+        aspect: wgpu::TextureAspect::All,
+        base_mip_level: 0,
+        mip_level_count: Some(1),
+        base_array_layer: 0,
+        array_layer_count: Some(1),
+        ..Default::default()
+    })
+}
+
+fn create_depth_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("veyra webgl depth"),
+        size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+fn texture_copy(texture: &wgpu::Texture) -> wgpu::TexelCopyTextureInfo<'_> {
+    wgpu::TexelCopyTextureInfo {
+        texture,
+        mip_level: 0,
+        origin: wgpu::Origin3d::ZERO,
+        aspect: wgpu::TextureAspect::All,
+    }
+}
+
+fn convert_pixels(src: &[u8], w: u32, h: u32, format: u32, flip_y: bool, premultiply: bool) -> Vec<u8> {
+    let n = (w * h) as usize;
+    let mut out = vec![0u8; n * 4];
+    let channels = match format {
+        RGBA => 4,
+        RGB => 3,
+        LUMINANCE | ALPHA => 1,
+        LUMINANCE_ALPHA => 2,
+        _ => 4,
+    };
+    for i in 0..n {
+        let s = i * channels;
+        let (r, g, b, a) = match format {
+            RGBA => (src.get(s).copied().unwrap_or(0), src.get(s + 1).copied().unwrap_or(0), src.get(s + 2).copied().unwrap_or(0), src.get(s + 3).copied().unwrap_or(255)),
+            RGB => (src.get(s).copied().unwrap_or(0), src.get(s + 1).copied().unwrap_or(0), src.get(s + 2).copied().unwrap_or(0), 255),
+            LUMINANCE => {
+                let l = src.get(s).copied().unwrap_or(0);
+                (l, l, l, 255)
+            }
+            ALPHA => (0, 0, 0, src.get(s).copied().unwrap_or(0)),
+            LUMINANCE_ALPHA => {
+                let l = src.get(s).copied().unwrap_or(0);
+                (l, l, l, src.get(s + 1).copied().unwrap_or(255))
+            }
+            _ => (src.get(s).copied().unwrap_or(0), src.get(s + 1).copied().unwrap_or(0), src.get(s + 2).copied().unwrap_or(0), 255),
+        };
+        let (mut r, mut g, mut b) = (r, g, b);
+        if premultiply {
+            r = ((r as f32) * (a as f32) / 255.0).round() as u8;
+            g = ((g as f32) * (a as f32) / 255.0).round() as u8;
+            b = ((b as f32) * (a as f32) / 255.0).round() as u8;
+        }
+        let dst = if flip_y { ((h - 1 - (i as u32 / w)) * w + (i as u32 % w)) as usize * 4 } else { i * 4 };
+        out[dst..dst + 4].copy_from_slice(&[r, g, b, a]);
+    }
+    out
+}
+
+impl WebGLState {
+    pub fn tex_parameteri(&mut self, target: u32, pname: u32, value: i32) {
+        let id = self.texture_units.get(&self.active_texture).and_then(|v| v.0);
+        let Some(id) = id else {
+            self.set_error(INVALID_OPERATION);
+            return;
+        };
+        let Some(obj) = self.textures.get_mut(&id) else { return };
+        let value = value as u32;
+        match pname {
+            TEXTURE_MIN_FILTER => {
+                if !matches!(value, NEAREST | LINEAR | NEAREST_MIPMAP_NEAREST | LINEAR_MIPMAP_NEAREST | NEAREST_MIPMAP_LINEAR | LINEAR_MIPMAP_LINEAR) {
+                    self.set_error(INVALID_ENUM);
+                } else {
+                    obj.min_filter = value;
+                }
+            }
+            TEXTURE_MAG_FILTER => {
+                if !matches!(value, NEAREST | LINEAR) {
+                    self.set_error(INVALID_ENUM);
+                } else {
+                    obj.mag_filter = value;
+                }
+            }
+            TEXTURE_WRAP_S => obj.wrap_s = value,
+            TEXTURE_WRAP_T => obj.wrap_t = value,
+            _ => self.set_error(INVALID_ENUM),
+        }
+        let _ = target;
+    }
+
+    pub fn generate_mipmap(&mut self, target: u32) {
+        let id = self.texture_units.get(&self.active_texture).and_then(|v| v.0);
+        let Some(id) = id else {
+            self.set_error(INVALID_OPERATION);
+            return;
+        };
+        let Some(obj) = self.textures.get(&id) else { return };
+        if target != TEXTURE_2D || obj.target != TEXTURE_2D {
+            self.set_error(INVALID_ENUM);
+            return;
+        }
+        if !obj.width.is_power_of_two() || !obj.height.is_power_of_two() {
+            self.set_error(INVALID_OPERATION);
+            return;
+        }
+        let mut level = 0u32;
+        let mut w = obj.width;
+        let mut h = obj.height;
+        let mut src = obj.pixels.clone();
+        while w > 1 || h > 1 {
+            let nw = (w / 2).max(1);
+            let nh = (h / 2).max(1);
+            let mut dst = vec![0u8; (nw * nh * 4) as usize];
+            for y in 0..nh {
+                for x in 0..nw {
+                    let mut c = [0u32; 4];
+                    let mut count = 0u32;
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let sx = (x * 2 + dx).min(w - 1);
+                            let sy = (y * 2 + dy).min(h - 1);
+                            let at = ((sy * w + sx) * 4) as usize;
+                            for k in 0..4 {
+                                c[k] += src.get(at + k).copied().unwrap_or(0) as u32;
+                            }
+                            count += 1;
+                        }
+                    }
+                    let at = ((y * nw + x) * 4) as usize;
+                    for k in 0..4 {
+                        dst[at + k] = (c[k] / count.max(1)) as u8;
+                    }
+                }
+            }
+            level += 1;
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &obj.texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &dst,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(nw * 4), rows_per_image: Some(nh) },
+                wgpu::Extent3d { width: nw, height: nh, depth_or_array_layers: 1 },
+            );
+            src = dst;
+            w = nw;
+            h = nh;
+        }
+        if let Some(obj) = self.textures.get_mut(&id) {
+            obj.mips_generated = true;
+        }
+    }
+
+    pub fn create_renderbuffer(&mut self) -> u32 {
+        let id = self.new_id();
+        let texture = create_color_texture(&self.device, 1, 1, "veyra webgl renderbuffer");
+        self.renderbuffers.insert(id, RenderbufferObject { texture, format: wgpu::TextureFormat::Rgba8Unorm, width: 1, height: 1 });
+        id
+    }
+
+    pub fn bind_renderbuffer(&mut self, target: u32, id: u32) {
+        if target != RENDERBUFFER {
+            self.set_error(INVALID_ENUM);
+        } else if id != 0 && !self.renderbuffers.contains_key(&id) {
+            self.set_error(INVALID_OPERATION);
+        } else {
+            self.bound_renderbuffer = id;
+        }
+    }
+
+    pub fn renderbuffer_storage(&mut self, target: u32, format: u32, width: i32, height: i32) {
+        if target != RENDERBUFFER || width < 0 || height < 0 {
+            self.set_error(if target != RENDERBUFFER { INVALID_ENUM } else { INVALID_VALUE });
+            return;
+        }
+        let w = width.max(1) as u32;
+        let h = height.max(1) as u32;
+        let (texture, fmt) = match format {
+            DEPTH_COMPONENT16 | DEPTH_COMPONENT => (create_depth_texture(&self.device, w, h), wgpu::TextureFormat::Depth32Float),
+            STENCIL_INDEX8 => (create_depth_texture(&self.device, w, h), wgpu::TextureFormat::Depth32Float),
+            RGBA | RGB | LUMINANCE | ALPHA | LUMINANCE_ALPHA => {
+                (create_color_texture(&self.device, w, h, "veyra webgl renderbuffer"), wgpu::TextureFormat::Rgba8Unorm)
+            }
+            _ => {
+                self.set_error(INVALID_ENUM);
+                return;
+            }
+        };
+        if let Some(obj) = self.renderbuffers.get_mut(&self.bound_renderbuffer) {
+            obj.texture = texture;
+            obj.format = fmt;
+            obj.width = w;
+            obj.height = h;
+        }
+    }
+
+    pub fn create_framebuffer(&mut self) -> u32 {
+        let id = self.new_id();
+        self.framebuffers.insert(id, FramebufferObject { color: None, depth: None });
+        id
+    }
+
+    pub fn delete_framebuffer(&mut self, id: u32) {
+        self.framebuffers.remove(&id);
+        if self.current_framebuffer == id {
+            self.current_framebuffer = 0;
+        }
+    }
+
+    pub fn bind_framebuffer(&mut self, target: u32, id: u32) {
+        if target != FRAMEBUFFER {
+            self.set_error(INVALID_ENUM);
+        } else if id != 0 && !self.framebuffers.contains_key(&id) {
+            self.set_error(INVALID_OPERATION);
+        } else {
+            self.current_framebuffer = id;
+        }
+    }
+
+    pub fn framebuffer_texture_2d(&mut self, target: u32, attachment: u32, textarget: u32, texture: u32, level: i32) {
+        if target != FRAMEBUFFER || level != 0 {
+            self.set_error(if target != FRAMEBUFFER { INVALID_ENUM } else { INVALID_VALUE });
+            return;
+        }
+        if texture != 0 && !self.textures.contains_key(&texture) {
+            self.set_error(INVALID_OPERATION);
+            return;
+        }
+        let Some(fb) = self.framebuffers.get_mut(&self.current_framebuffer) else { return };
+        if textarget != TEXTURE_2D {
+            self.set_error(INVALID_ENUM);
+            return;
+        }
+        let att = if texture == 0 { None } else { Some(Attachment::Texture(texture)) };
+        match attachment {
+            COLOR_ATTACHMENT0 => fb.color = att,
+            DEPTH_ATTACHMENT => fb.depth = att,
+            _ => self.set_error(INVALID_ENUM),
+        }
+    }
+
+    pub fn framebuffer_renderbuffer(&mut self, target: u32, attachment: u32, renderbuffer_target: u32, renderbuffer: u32) {
+        if target != FRAMEBUFFER || renderbuffer_target != RENDERBUFFER {
+            self.set_error(INVALID_ENUM);
+            return;
+        }
+        let Some(fb) = self.framebuffers.get_mut(&self.current_framebuffer) else { return };
+        let att = if renderbuffer == 0 { None } else { Some(Attachment::Renderbuffer(renderbuffer)) };
+        match attachment {
+            COLOR_ATTACHMENT0 => fb.color = att,
+            DEPTH_ATTACHMENT => fb.depth = att,
+            _ => self.set_error(INVALID_ENUM),
+        }
+    }
+
+    pub fn check_framebuffer_status(&mut self, target: u32) -> u32 {
+        if target != FRAMEBUFFER {
+            self.set_error(INVALID_ENUM);
+            return 0;
+        }
+        let Some(fb) = self.framebuffers.get(&self.current_framebuffer) else {
+            return FRAMEBUFFER_COMPLETE;
+        };
+        if fb.color.is_none() && fb.depth.is_none() {
+            return FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
+        }
+        if let Some(Attachment::Texture(id)) = fb.color {
+            if !self.textures.contains_key(&id) {
+                return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+            }
+        }
+        if let Some(Attachment::Renderbuffer(id)) = fb.color {
+            if !self.renderbuffers.contains_key(&id) {
+                return FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+            }
+        }
+        FRAMEBUFFER_COMPLETE
+    }
+}
+
+impl WebGLState {
+    pub fn create_shader(&mut self, kind: u32) -> u32 {
+        if kind != VERTEX_SHADER && kind != FRAGMENT_SHADER {
+            self.set_error(INVALID_ENUM);
+            return 0;
+        }
+        let id = self.new_id();
+        self.shaders.insert(id, ShaderObject { kind, source: String::new(), translated: None, log: String::new(), deleted: false });
+        id
+    }
+
+    pub fn shader_source(&mut self, id: u32, source: String) {
+        let Some(shader) = self.shaders.get_mut(&id) else { return };
+        shader.source = source;
+        shader.translated = None;
+        shader.log.clear();
+    }
+
+    pub fn compile_shader(&mut self, id: u32) {
+        let Some(shader) = self.shaders.get_mut(&id) else { return };
+        let stage = if shader.kind == VERTEX_SHADER { ShaderStage::Vertex } else { ShaderStage::Fragment };
+        let base = if stage == ShaderStage::Vertex { 0 } else { 64 };
+        match glsl::translate(stage, &shader.source, base) {
+            Ok(t) => {
+                shader.translated = Some(t);
+                shader.log.clear();
+            }
+            Err(e) => {
+                shader.translated = None;
+                shader.log = e;
+            }
+        }
+    }
+
+    pub fn get_shader_log(&self, id: u32) -> String {
+        self.shaders.get(&id).map(|s| s.log.clone()).unwrap_or_default()
+    }
+
+    pub fn get_shader_source(&self, id: u32) -> String {
+        self.shaders.get(&id).map(|s| s.source.clone()).unwrap_or_default()
+    }
+
+    pub fn shader_parameter(&self, id: u32, pname: u32) -> bool {
+        match self.shaders.get(&id) {
+            Some(s) => match pname {
+                COMPILE_STATUS => s.translated.is_some(),
+                DELETE_STATUS => s.deleted,
+                _ => false,
+            },
+            None => false,
+        }
+    }
+
+    pub fn shader_type(&self, id: u32) -> u32 {
+        self.shaders.get(&id).map(|s| s.kind).unwrap_or(0)
+    }
+
+    pub fn delete_shader(&mut self, id: u32) {
+        if let Some(s) = self.shaders.get_mut(&id) {
+            s.deleted = true;
+            s.translated = None;
+        }
+    }
+
+    pub fn create_program(&mut self) -> u32 {
+        let id = self.new_id();
+        self.programs.insert(
+            id,
+            ProgramObject {
+                vs: 0,
+                fs: 0,
+                linked: false,
+                log: String::new(),
+                uniforms: HashMap::new(),
+                uniform_names: Vec::new(),
+                slots: Vec::new(),
+                attributes: HashMap::new(),
+                attribute_types: HashMap::new(),
+                bindings: Vec::new(),
+                bind_group_layout: None,
+                vertex_module: None,
+                fragment_module: None,
+            },
+        );
+        id
+    }
+
+    pub fn attach_shader(&mut self, program: u32, shader: u32) {
+        let Some(sh) = self.shaders.get(&shader) else {
+            self.set_error(INVALID_OPERATION);
+            return;
+        };
+        let kind = sh.kind;
+        let Some(p) = self.programs.get_mut(&program) else {
+            self.set_error(INVALID_OPERATION);
+            return;
+        };
+        if kind == VERTEX_SHADER {
+            p.vs = shader;
+        } else {
+            p.fs = shader;
+        }
+    }
+
+    pub fn detach_shader(&mut self, program: u32, shader: u32) {
+        let Some(p) = self.programs.get_mut(&program) else { return };
+        if p.vs == shader {
+            p.vs = 0;
+        }
+        if p.fs == shader {
+            p.fs = 0;
+        }
+    }
+
+    pub fn link_program(&mut self, program: u32) {
+        let (vs_id, fs_id) = match self.programs.get(&program) {
+            Some(p) => (p.vs, p.fs),
+            None => return,
+        };
+        let v = self.shaders.get(&vs_id).and_then(|s| s.translated.clone());
+        let f = self.shaders.get(&fs_id).and_then(|s| s.translated.clone());
+        let (Some(v), Some(f)) = (v, f) else {
+            let vlog = self.shaders.get(&vs_id).map(|s| s.log.clone()).unwrap_or_default();
+            let flog = self.shaders.get(&fs_id).map(|s| s.log.clone()).unwrap_or_default();
+            let Some(p) = self.programs.get_mut(&program) else { return };
+            p.linked = false;
+            p.log = format!("ERROR: shader compilation failed: {vlog}{flog}");
+            return;
+        };
+        for fv in &f.varyings {
+            if !v.varyings.iter().any(|vv| vv.name == fv.name && vv.ty == fv.ty) {
+                let Some(p) = self.programs.get_mut(&program) else { return };
+                p.linked = false;
+                p.log = format!("ERROR: varying '{}' has no matching vertex output", fv.name);
+                return;
+            }
+        }
+        let vertex_module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("veyra webgl vertex"),
+            source: wgpu::ShaderSource::Wgsl(v.wgsl.clone().into()),
+        });
+        let fragment_module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("veyra webgl fragment"),
+            source: wgpu::ShaderSource::Wgsl(f.wgsl.clone().into()),
+        });
+        let mut bindings = Vec::new();
+        let mut uniforms = HashMap::new();
+        let mut uniform_names = Vec::new();
+        let mut slots = Vec::new();
+        for translated in [&v, &f] {
+            for u in &translated.uniforms {
+                if u.ty.is_sampler() {
+                    bindings.push(Binding {
+                        name: u.name.clone(),
+                        binding: u.binding,
+                        kind: if u.ty == GlslType::SamplerCube { BindingKind::TextureCube } else { BindingKind::Texture2D },
+                    });
+                    bindings.push(Binding {
+                        name: format!("{}__veyra_sampler", u.name),
+                        binding: u.binding + 1,
+                        kind: BindingKind::Sampler,
+                    });
+                } else {
+                    bindings.push(Binding { name: u.name.clone(), binding: u.binding, kind: BindingKind::Uniform });
+                }
+                if !uniforms.contains_key(&u.name) {
+                    let idx = slots.len();
+                    uniforms.insert(u.name.clone(), idx);
+                    uniform_names.push(u.name.clone());
+                    let count = if u.ty.is_sampler() { 1 } else { (u.ty.uniform_size() / 4) * u.array_len };
+                    slots.push(UniformSlot { ty: u.ty, array_len: u.array_len, values: vec![0.0; count], set: false });
+                }
+            }
+        }
+        let mut attributes = HashMap::new();
+        let mut attribute_types = HashMap::new();
+        for a in &v.attributes {
+            attributes.insert(a.name.clone(), a.location);
+            attribute_types.insert(a.name.clone(), a.ty);
+        }
+        let entries: Vec<wgpu::BindGroupLayoutEntry> = bindings
+            .iter()
+            .map(|b| wgpu::BindGroupLayoutEntry {
+                binding: b.binding,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: match b.kind {
+                    BindingKind::Uniform => wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    BindingKind::Texture2D => wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    BindingKind::TextureCube => wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    BindingKind::Sampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                },
+                count: None,
+            })
+            .collect();
+        let layout = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("veyra webgl uniforms"),
+            entries: &entries,
+        });
+        let Some(p) = self.programs.get_mut(&program) else { return };
+        p.linked = true;
+        p.log.clear();
+        p.uniforms = uniforms;
+        p.uniform_names = uniform_names;
+        p.slots = slots;
+        p.attributes = attributes;
+        p.attribute_types = attribute_types;
+        p.bindings = bindings;
+        p.bind_group_layout = Some(layout);
+        p.vertex_module = Some(vertex_module);
+        p.fragment_module = Some(fragment_module);
+    }
+
+    pub fn use_program(&mut self, program: u32) {
+        if program == 0 {
+            self.current_program = 0;
+        } else if self.programs.contains_key(&program) {
+            self.current_program = program;
+        } else {
+            self.set_error(INVALID_OPERATION);
+        }
+    }
+
+    pub fn delete_program(&mut self, program: u32) {
+        self.programs.remove(&program);
+        if self.current_program == program {
+            self.current_program = 0;
+        }
+    }
+
+    pub fn get_program_log(&self, program: u32) -> String {
+        self.programs.get(&program).map(|p| p.log.clone()).unwrap_or_default()
+    }
+
+    pub fn program_parameter(&self, program: u32, pname: u32) -> bool {
+        match self.programs.get(&program) {
+            Some(p) => match pname {
+                LINK_STATUS | VALIDATE_STATUS => p.linked,
+                _ => false,
+            },
+            None => false,
+        }
+    }
+
+    pub fn active_count(&self, program: u32, pname: u32) -> i32 {
+        self.programs
+            .get(&program)
+            .map(|p| match pname {
+                ACTIVE_UNIFORMS => p.slots.len() as i32,
+                ACTIVE_ATTRIBUTES => p.attributes.len() as i32,
+                _ => 0,
+            })
+            .unwrap_or(0)
+    }
+
+    pub fn get_uniform_location(&self, program: u32, name: &str) -> Option<usize> {
+        let p = self.programs.get(&program)?;
+        let base = name.split('[').next().unwrap_or(name);
+        p.uniforms.get(base).copied().or_else(|| p.uniforms.get(name).copied())
+    }
+
+    pub fn attached_shaders(&self, program: u32) -> (u32, u32) {
+        self.programs.get(&program).map(|p| (p.vs, p.fs)).unwrap_or((0, 0))
+    }
+
+    pub fn get_attrib_location(&self, program: u32, name: &str) -> i32 {
+        self.programs
+            .get(&program)
+            .and_then(|p| p.attributes.get(name).copied())
+            .map(|v| v as i32)
+            .unwrap_or(-1)
+    }
+
+    pub fn set_uniform(&mut self, program: u32, slot: usize, values: &[f32]) {
+        let Some(p) = self.programs.get_mut(&program) else { return };
+        let Some(u) = p.slots.get_mut(slot) else { return };
+        let expected = if u.ty.is_sampler() { 1 } else { (u.ty.uniform_size() / 4) * u.array_len };
+        u.values = vec![0.0; expected];
+        if matches!(u.ty, GlslType::Vec3 | GlslType::IVec3 | GlslType::BVec3)
+            && values.len() == 3 * u.array_len
+        {
+            for i in 0..u.array_len {
+                for j in 0..3 {
+                    u.values[i * 4 + j] = values[i * 3 + j];
+                }
+            }
+        } else if matches!(u.ty, GlslType::Vec3 | GlslType::IVec3 | GlslType::BVec3)
+            && values.len() == 4 * u.array_len
+        {
+            u.values.copy_from_slice(values);
+        } else {
+            for (i, v) in values.iter().take(expected).enumerate() {
+                u.values[i] = *v;
+            }
+        }
+        u.set = true;
+    }
+
+    pub fn set_uniform_matrix(&mut self, program: u32, slot: usize, transpose: bool, values: &[f32]) {
+        let dim = match self.programs.get(&program).and_then(|p| p.slots.get(slot)).map(|u| u.ty) {
+            Some(GlslType::Mat2) => 2,
+            Some(GlslType::Mat3) => 3,
+            Some(GlslType::Mat4) => 4,
+            _ => {
+                self.set_error(INVALID_OPERATION);
+                return;
+            }
+        };
+        let mut vals = values.to_vec();
+        if transpose {
+            for col in 0..dim {
+                for row in 0..dim {
+                    if col * dim + row < vals.len() && row * dim + col < values.len() {
+                        vals[col * dim + row] = values[row * dim + col];
+                    }
+                }
+            }
+        }
+        let mut padded = vec![0.0f32; dim * 4 * match self.programs.get(&program).and_then(|p| p.slots.get(slot)).map(|u| u.array_len).unwrap_or(1) {
+            n => n.max(1),
+        }];
+        let array_len = self.programs.get(&program).and_then(|p| p.slots.get(slot)).map(|u| u.array_len).unwrap_or(1);
+        for a in 0..array_len {
+            let src_base = a * dim * dim;
+            let dst_base = a * dim * 4;
+            for col in 0..dim {
+                for row in 0..dim {
+                    if let Some(v) = vals.get(src_base + col * dim + row) {
+                        padded[dst_base + col * 4 + row] = *v;
+                    }
+                }
+            }
+        }
+        self.set_uniform(program, slot, &padded);
+    }
+}
+
+impl WebGLState {
+    pub fn enable(&mut self, cap: u32) {
+        match cap {
+            BLEND => self.blend = true,
+            DEPTH_TEST => self.depth_test = true,
+            CULL_FACE => self.cull_face = BACK,
+            SCISSOR_TEST => self.scissor_test = true,
+            DITHER | POLYGON_OFFSET_FILL | SAMPLE_ALPHA_TO_COVERAGE | SAMPLE_COVERAGE | STENCIL_TEST => {}
+            _ => self.set_error(INVALID_ENUM),
+        }
+    }
+
+    pub fn disable(&mut self, cap: u32) {
+        match cap {
+            BLEND => self.blend = false,
+            DEPTH_TEST => self.depth_test = false,
+            CULL_FACE => self.cull_face = NONE,
+            SCISSOR_TEST => self.scissor_test = false,
+            DITHER | POLYGON_OFFSET_FILL | SAMPLE_ALPHA_TO_COVERAGE | SAMPLE_COVERAGE | STENCIL_TEST => {}
+            _ => self.set_error(INVALID_ENUM),
+        }
+    }
+
+    pub fn is_enabled(&self, cap: u32) -> bool {
+        match cap {
+            BLEND => self.blend,
+            DEPTH_TEST => self.depth_test,
+            CULL_FACE => self.cull_face != NONE,
+            SCISSOR_TEST => self.scissor_test,
+            _ => false,
+        }
+    }
+
+    pub fn blend_func(&mut self, src: u32, dst: u32) {
+        self.blend_src = src;
+        self.blend_dst = dst;
+        self.blend_src_alpha = src;
+        self.blend_dst_alpha = dst;
+    }
+
+    pub fn blend_func_separate(&mut self, src: u32, dst: u32, src_alpha: u32, dst_alpha: u32) {
+        self.blend_src = src;
+        self.blend_dst = dst;
+        self.blend_src_alpha = src_alpha;
+        self.blend_dst_alpha = dst_alpha;
+    }
+
+    pub fn blend_equation(&mut self, mode: u32) {
+        self.blend_eq = mode;
+    }
+
+    pub fn blend_equation_separate(&mut self, rgb: u32, alpha: u32) {
+        self.blend_eq = rgb;
+        let _ = alpha;
+    }
+
+    pub fn blend_color(&mut self, r: f32, g: f32, b: f32, a: f32) {
+        self.blend_color = [r, g, b, a];
+    }
+
+    pub fn depth_func(&mut self, func: u32) {
+        if !matches!(func, NEVER | LESS | EQUAL | LEQUAL | GREATER | NOTEQUAL | GEQUAL | ALWAYS) {
+            self.set_error(INVALID_ENUM);
+        } else {
+            self.depth_func = func;
+        }
+    }
+
+    pub fn depth_mask(&mut self, flag: bool) {
+        self.depth_mask = flag;
+    }
+
+    pub fn cull_face_mode(&mut self, mode: u32) {
+        if mode != FRONT && mode != BACK && mode != FRONT_AND_BACK {
+            self.set_error(INVALID_ENUM);
+        } else {
+            self.cull_face = mode;
+        }
+    }
+
+    pub fn front_face(&mut self, mode: u32) {
+        if mode != CW && mode != CCW {
+            self.set_error(INVALID_ENUM);
+        } else {
+            self.front_face = mode;
+        }
+    }
+
+    pub fn color_mask(&mut self, r: bool, g: bool, b: bool, a: bool) {
+        self.color_mask = [r, g, b, a];
+    }
+
+    pub fn viewport(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        if w < 0 || h < 0 {
+            self.set_error(INVALID_VALUE);
+        } else {
+            self.viewport = [x, y, w, h];
+        }
+    }
+
+    pub fn scissor(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        if w < 0 || h < 0 {
+            self.set_error(INVALID_VALUE);
+        } else {
+            self.scissor = [x, y, w, h];
+        }
+    }
+
+    pub fn clear_color(&mut self, r: f32, g: f32, b: f32, a: f32) {
+        self.clear_color = [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), a.clamp(0.0, 1.0)];
+    }
+
+    pub fn clear_depth(&mut self, depth: f32) {
+        self.clear_depth = depth.clamp(0.0, 1.0);
+    }
+
+    pub fn clear_stencil(&mut self, value: i32) {
+        self.clear_stencil = value;
+    }
+
+    pub fn pixel_storei(&mut self, pname: u32, value: i32) {
+        match pname {
+            UNPACK_ALIGNMENT | PACK_ALIGNMENT => {
+                if matches!(value, 1 | 2 | 4 | 8) {
+                    if pname == UNPACK_ALIGNMENT {
+                        self.unpack_alignment = value as u32;
+                    } else {
+                        self.pack_alignment = value as u32;
+                    }
+                } else {
+                    self.set_error(INVALID_VALUE);
+                }
+            }
+            UNPACK_FLIP_Y_WEBGL => self.unpack_flip_y = value != 0,
+            UNPACK_PREMULTIPLY_ALPHA_WEBGL => self.unpack_premultiply = value != 0,
+            _ => self.set_error(INVALID_ENUM),
+        }
+    }
+
+    pub fn enable_vertex_attrib_array(&mut self, index: u32) {
+        if index >= 16 {
+            self.set_error(INVALID_VALUE);
+        } else {
+            self.attribs[index as usize].enabled = true;
+        }
+    }
+
+    pub fn disable_vertex_attrib_array(&mut self, index: u32) {
+        if index >= 16 {
+            self.set_error(INVALID_VALUE);
+        } else {
+            self.attribs[index as usize].enabled = false;
+        }
+    }
+
+    pub fn vertex_attrib_pointer(&mut self, index: u32, size: i32, ty: u32, normalized: bool, stride: i32, offset: i64) {
+        if index >= 16 || !(1..=4).contains(&size) || stride < 0 || offset < 0 {
+            self.set_error(INVALID_VALUE);
+            return;
+        }
+        if !matches!(ty, BYTE | UNSIGNED_BYTE | SHORT | UNSIGNED_SHORT | INT | UNSIGNED_INT | FLOAT) {
+            self.set_error(INVALID_ENUM);
+            return;
+        }
+        let a = &mut self.attribs[index as usize];
+        a.size = size;
+        a.ty = ty;
+        a.normalized = normalized;
+        a.stride = stride;
+        a.offset = offset;
+        a.buffer = self.array_buffer;
+    }
+
+    pub fn vertex_attrib_value(&mut self, index: u32, values: [f32; 4]) {
+        if index >= 16 {
+            self.set_error(INVALID_VALUE);
+        } else {
+            self.attribs[index as usize].values = values;
+        }
+    }
+
+    pub fn clear(&mut self, mask: u32) {
+        if self.lost {
+            return;
+        }
+        let Some(target) = self.target_info() else {
+            self.set_error(INVALID_FRAMEBUFFER_OPERATION);
+            return;
+        };
+        let mut color_clear = mask & COLOR_BUFFER_BIT != 0;
+        let depth_clear = mask & DEPTH_BUFFER_BIT != 0;
+        // glClear is constrained by the scissor box. wgpu's pass clear covers
+        // the whole attachment, so a partial scissor is applied by patching the
+        // colour target and then clearing only depth in a normal pass.
+        if color_clear && self.scissor_test {
+            let (sx, sy, sw, sh) = (
+                self.scissor[0].max(0),
+                self.scissor[1].max(0),
+                self.scissor[2].max(0),
+                self.scissor[3].max(0),
+            );
+            let full = sx == 0 && sy == 0 && sw >= target.width as i32 && sh >= target.height as i32;
+            if !full && sw > 0 && sh > 0 {
+                let sw = sw.min(target.width as i32) as u32;
+                let sh = sh.min(target.height as i32) as u32;
+                let sx = sx.min(target.width as i32 - 1) as u32;
+                let sy = sy.min(target.height as i32 - 1) as u32;
+                if let Some((texture, _, th)) = self.target_texture() {
+                    let gpu_y = th.saturating_sub(sy + sh);
+                    if let Some(mut pixels) = self.read_texture(texture, sx as i32, gpu_y as i32, sw, sh) {
+                        let c = [
+                            (self.clear_color[0] * 255.0).round() as u8,
+                            (self.clear_color[1] * 255.0).round() as u8,
+                            (self.clear_color[2] * 255.0).round() as u8,
+                            (self.clear_color[3] * 255.0).round() as u8,
+                        ];
+                        for px in pixels.chunks_mut(4) {
+                            px.copy_from_slice(&c);
+                        }
+                        self.queue.write_texture(
+                            texture_copy(texture),
+                            &pixels,
+                            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(sw * 4), rows_per_image: Some(sh) },
+                            wgpu::Extent3d { width: sw, height: sh, depth_or_array_layers: 1 },
+                        );
+                        color_clear = false;
+                    }
+                }
+            }
+        }
+        if !color_clear && !depth_clear {
+            return;
+        }
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("veyra webgl clear") });
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("veyra webgl clear pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target.color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: if color_clear { wgpu::LoadOp::Clear(wgpu::Color { r: self.clear_color[0] as f64, g: self.clear_color[1] as f64, b: self.clear_color[2] as f64, a: self.clear_color[3] as f64 }) } else { wgpu::LoadOp::Load },
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: target.depth.as_ref().map(|view| wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: if depth_clear { wgpu::LoadOp::Clear(self.clear_depth) } else { wgpu::LoadOp::Load },
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
+        self.queue.submit(Some(encoder.finish()));
+        let _ = self.clear_stencil;
+    }
+
+    fn target_info(&self) -> Option<TargetInfo> {
+        if self.current_framebuffer == 0 {
+            let color = self.target.create_view(&wgpu::TextureViewDescriptor::default());
+            let depth = if self.has_depth {
+                Some(self.depth.create_view(&wgpu::TextureViewDescriptor::default()))
+            } else {
+                None
+            };
+            return Some(TargetInfo { color, depth, width: self.width, height: self.height, format: wgpu::TextureFormat::Rgba8Unorm });
+        }
+        let fb = self.framebuffers.get(&self.current_framebuffer)?;
+        let (color_tex, width, height) = match fb.color? {
+            Attachment::Texture(id) => {
+                let t = self.textures.get(&id)?;
+                (&t.texture, t.width, t.height)
+            }
+            Attachment::Renderbuffer(id) => {
+                let r = self.renderbuffers.get(&id)?;
+                (&r.texture, r.width, r.height)
+            }
+        };
+        let color = render_view(color_tex, "veyra webgl framebuffer color");
+        let depth = match fb.depth {
+            Some(Attachment::Texture(id)) => self
+                .textures
+                .get(&id)
+                .filter(|t| t.target == TEXTURE_2D)
+                .map(|t| render_view(&t.texture, "veyra webgl framebuffer depth")),
+            Some(Attachment::Renderbuffer(id)) => self
+                .renderbuffers
+                .get(&id)
+                .map(|r| render_view(&r.texture, "veyra webgl framebuffer depth")),
+            None => None,
+        };
+        Some(TargetInfo { color, depth, width, height, format: wgpu::TextureFormat::Rgba8Unorm })
+    }
+
+    fn target_texture(&self) -> Option<(&wgpu::Texture, u32, u32)> {
+        if self.current_framebuffer == 0 {
+            return Some((&self.target, self.width, self.height));
+        }
+        let fb = self.framebuffers.get(&self.current_framebuffer)?;
+        match fb.color? {
+            Attachment::Texture(id) => self.textures.get(&id).map(|t| (&t.texture, t.width, t.height)),
+            Attachment::Renderbuffer(id) => self.renderbuffers.get(&id).map(|r| (&r.texture, r.width, r.height)),
+        }
+    }
+
+    pub fn canvas_pixels(&self) -> Vec<u8> {
+        let Some((texture, w, h)) = self.target_texture() else { return vec![0; (self.width * self.height * 4) as usize] };
+        self.read_texture(texture, 0, 0, w, h).unwrap_or_else(|| vec![0; (w * h * 4) as usize])
+    }
+
+    pub fn read_pixels(&self, x: i32, y: i32, width: i32, height: i32) -> Option<Vec<u8>> {
+        if x < 0 || y < 0 || width < 0 || height < 0 {
+            return None;
+        }
+        let (texture, tw, th) = self.target_texture()?;
+        if x as u32 + width as u32 > tw || y as u32 + height as u32 > th {
+            return None;
+        }
+        // GL's window origin is bottom-left; the texture is top-down.
+        let gpu_y = th as i32 - y - height;
+        self.read_texture(texture, x, gpu_y, width as u32, height as u32)
+    }
+
+    fn read_texture(&self, texture: &wgpu::Texture, x: i32, y: i32, width: u32, height: u32) -> Option<Vec<u8>> {
+        let w = width.max(1);
+        let h = height.max(1);
+        let row = (w * 4).div_ceil(256) * 256;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("veyra webgl readback"),
+            size: (row * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("veyra webgl readback") });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x: x.max(0) as u32, y: y.max(0) as u32, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit(Some(encoder.finish()));
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let data = slice.get_mapped_range().ok()?;
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for row_index in 0..h {
+            let start = (row_index * row) as usize;
+            out.extend_from_slice(&data[start..start + (w * 4) as usize]);
+        }
+        Some(out)
+    }
+}
+
+impl WebGLState {
+    pub fn record_error(&mut self, code: u32) {
+        self.set_error(code);
+    }
+
+    pub fn current_program_id(&self) -> u32 {
+        self.current_program
+    }
+
+    pub fn bound_array_buffer(&self) -> u32 {
+        self.array_buffer.unwrap_or(0)
+    }
+
+    pub fn bound_element_buffer(&self) -> u32 {
+        self.element_buffer.unwrap_or(0)
+    }
+
+    pub fn bound_framebuffer(&self) -> u32 {
+        self.current_framebuffer
+    }
+
+    pub fn bound_renderbuffer_id(&self) -> u32 {
+        self.bound_renderbuffer
+    }
+
+    pub fn bound_texture_id(&self, target: u32) -> u32 {
+        let id = self.texture_units.get(&self.active_texture).and_then(|v| v.0).unwrap_or(0);
+        if id != 0 {
+            if let Some(t) = self.textures.get(&id) {
+                if (target == TEXTURE_2D && t.target == TEXTURE_2D) || (target == TEXTURE_CUBE_MAP && t.target == TEXTURE_CUBE_MAP) {
+                    return id;
+                }
+            }
+        }
+        0
+    }
+
+    pub fn viewport_values(&self) -> [i32; 4] {
+        self.viewport
+    }
+
+    pub fn scissor_values(&self) -> [i32; 4] {
+        self.scissor
+    }
+
+    pub fn clear_color_values(&self) -> [f32; 4] {
+        self.clear_color
+    }
+
+    pub fn clear_depth_value(&self) -> f32 {
+        self.clear_depth
+    }
+
+    pub fn clear_stencil_value(&self) -> i32 {
+        self.clear_stencil
+    }
+
+    pub fn max_texture_size(&self) -> u32 {
+        self.device.limits().max_texture_dimension_2d
+    }
+
+    pub fn drawing_buffer_width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn drawing_buffer_height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn context_attributes(&self) -> (bool, bool, bool, bool) {
+        (self.alpha, true, self.has_depth, self.has_stencil)
+    }
+
+    pub fn adapter(&self) -> &str {
+        &self.adapter_name
+    }
+}

@@ -1935,7 +1935,54 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         });
     }
     if tag == "canvas" {
-        method(it, obj, "getContext", 1, state, node, |it, st, node, _| Ok(crate::canvas_api::make_canvas_context(it, st, node)));
+        // `canvas.width` / `height` are content attributes, and changing one
+        // resizes the drawing buffer of an existing WebGL context.
+        for (prop, default) in [("width", 300u32), ("height", 150u32)] {
+            getset(
+                it,
+                obj,
+                prop,
+                state,
+                node,
+                move |_, st, n| {
+                    let value = st.borrow().doc.attr(n, prop).and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(default);
+                    Ok(Value::Number(value as f64))
+                },
+                move |it, st, n, v| {
+                    let text = it.to_string(&v)?;
+                    set_attribute(st, n, prop, &text);
+                    let ctx = st.borrow().canvas_contexts.get(&n).cloned();
+                    if let Some(ctx) = ctx {
+                        let is_gl = matches!(it.get_member(ctx.clone(), "__contextType"), Ok(Value::String(s)) if s.as_ref() == "webgl");
+                        if is_gl {
+                            if let Ok(resize) = it.get_member(ctx, "__resize") {
+                                if resize.is_callable() {
+                                    let st2 = st.clone();
+                                    let w = st2.borrow().doc.attr(n, "width").and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(300.0);
+                                    let h = st2.borrow().doc.attr(n, "height").and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(150.0);
+                                    let _ = it.call_value(&resize, Value::Undefined, vec![Value::Number(w), Value::Number(h)]);
+                                }
+                            }
+                        }
+                    }
+                    Ok(())
+                },
+            );
+        }
+        method(it, obj, "getContext", 1, state, node, |it, st, node, args| {
+            let name = it.to_string(&arg(&args, 0)).unwrap_or_default().to_ascii_lowercase();
+            let want = if name == "2d" { "2d" } else if name == "webgl" || name == "experimental-webgl" { "webgl" } else { return Ok(Value::Null) };
+            if let Some(existing) = st.borrow().canvas_context_types.get(&node).cloned() {
+                if existing != want {
+                    return Ok(Value::Null);
+                }
+            }
+            if want == "2d" {
+                Ok(crate::canvas_api::make_canvas_context(it, st, node))
+            } else {
+                Ok(crate::webgl_api::make_webgl_context(it, st, node, &arg(&args, 1)))
+            }
+        });
         method(it, obj, "toDataURL", 0, state, node, |_, st, node, _| {
             let image = st.borrow().canvas_images.get(&node).cloned();
             let (width, height, pixels) = match image {

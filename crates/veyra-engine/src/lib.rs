@@ -9,6 +9,7 @@ pub mod event_api;
 pub mod page;
 pub mod state;
 pub mod style_api;
+pub mod webgl_api;
 
 pub use browser::{Bookmark, Browser, HistoryEntry, Tab};
 pub use page::{fetch_document, key_code_for, live_pages, KeyInput, LoadOptions, LoadStep, LoadedDocument, Page};

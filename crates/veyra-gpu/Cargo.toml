@@ -10,6 +10,7 @@ veyra-common.workspace = true
 veyra-paint.workspace = true
 wgpu = { version = "31", default-features = false, features = ["std", "dx12", "metal", "vulkan", "gles", "wgsl"] }
 pollster = "1"
+naga = { version = "31", features = ["glsl-in", "wgsl-out"] }
 raw-window-handle = "0.6"
 
 [dev-dependencies]

@@ -70,6 +70,8 @@ pub struct DomState {
     /// The context object per canvas, so repeated `getContext('2d')` calls
     /// return the same state.
     pub canvas_contexts: HashMap<NodeId, Value>,
+    /// Which context type each canvas has already returned (`2d`/`webgl`).
+    pub canvas_context_types: HashMap<NodeId, String>,
     pub base: Url,
     /// Author stylesheets fetched from `<link rel=stylesheet>`.
     pub net_css: Vec<String>,
@@ -235,6 +237,7 @@ impl DomState {
             canvas_fonts: None,
             canvas_images: HashMap::new(),
             canvas_contexts: HashMap::new(),
+            canvas_context_types: HashMap::new(),
             base,
             net_css: Vec::new(),
             extra_css: Vec::new(),

@@ -2,6 +2,7 @@
 //! painter's display lists, and a presenter that shows frames in a window.
 
 pub mod presenter;
+pub mod webgl;
 pub mod renderer;
 
 pub use presenter::{GpuPresenter, Presented};

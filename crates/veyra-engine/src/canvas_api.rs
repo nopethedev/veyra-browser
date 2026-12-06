@@ -1567,7 +1567,10 @@ pub fn make_canvas_context(
     // context that has not drawn yet still has to describe a real canvas, not
     // a 1x1 placeholder.
     sync(state, node, &surface);
-    state.borrow_mut().canvas_contexts.insert(node, obj.clone());
+    let mut st = state.borrow_mut();
+    st.canvas_contexts.insert(node, obj.clone());
+    st.canvas_context_types.insert(node, "2d".into());
+    drop(st);
     obj
 }
 

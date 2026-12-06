@@ -60,7 +60,7 @@ Headless screenshots taken 2026-12-05 at 1280×800. The good and the bad are bot
 | Tailwind (compiled stylesheet / CDN CSS) | **Working** — verified with Tailwind v2 CDN and Tailwind v4 precompiled output |
 | Tailwind Play CDN (runtime JIT compiler) | **Working** — the unpatched CDN compiles its stylesheet inside Veyra and the page renders styled, with no script errors |
 | JavaScript | **Substantial subset** — ES5.1 plus much of ES2015–ES2022 syntax and builtins. See limits below. |
-| Three.js / WebGL | **Not supported** — no WebGL/WebGPU context, so Three.js demos cannot run. Static threejs.org pages render. |
+| Three.js / WebGL | **WebGL 1 works** — a real `getContext("webgl")` on the wgpu device when an adapter exists, with GLSL ES 1.00 translation and pixel readback. WebGL 2/WebGPU and the current WebGL2-only Three.js demos still do not run; static threejs.org pages render. |
 | GUI window | **Working, GPU-rendered** — the painter records each frame (page and browser chrome) as a display list, and `wgpu` draws it on the GPU (Direct3D 12 on Windows, Vulkan/OpenGL on Linux): rectangles, rounded boxes and borders with signed-distance anti-aliasing, glyphs from an atlas, images, gradients, opacity and transform layers. Output matches the software rasteriser to within 2/255 per channel on test pages and real sites (`cargo run --release -p veyra-gpu --example gpucompare -- <url>`). Verified here on a virtual X display with a software Vulkan driver. `VEYRA_RENDERER=cpu` uses the software rasteriser; macOS uses it by default until verified there |
 | Android | **Cross-check blocked** — the Rust target is installed, but there is no NDK/SDK here (`ring` needs `aarch64-linux-android-clang`) and the GUI shell's `minifb` backend is X11-only, so no APK can be produced in this environment |
 
@@ -187,7 +187,7 @@ A hand-written lexer, Pratt parser and bytecode VM with a tree-walking fallback 
 | `https://www.google.com` (Chrome UA) | Google serves its modern page; search form, buttons and footer match Chromium's layout within a few pixels | `artifacts/chrome-google.png`, `artifacts/veyra-google.png` |
 | `https://tailwindcss.com` | Visibly styled (hero, nav, image grid); some overflow and code-block glyph garbling | `artifacts/site-tailwindcss3.png` |
 | `https://threejs.org` static gallery | Renders well (images, gradients, layout) | `artifacts/threejs.png` |
-| Three.js WebGL demos | **Do not run** — no WebGL context | — |
+| Three.js WebGL demos | **WebGL 1 only** — WebGL2-only Three.js demos still fail; the standalone shader fixture renders | `testsite/public/webgl/index.html`, `artifacts/webgl-lab/veyra.png` |
 | `https://news.ycombinator.com` | Renders as styled table/list page | `artifacts/site-news_ycombinator_com.png` |
 | `https://en.wikipedia.org` | Renders article layout and images | `artifacts/wikipedia.png`, `artifacts/wikipedia2.png` |
 | MDN docs | Stylesheets apply and grid named lines resolve; the header/nav chrome still differs because site JavaScript never styles it | `artifacts/chrome-mdn.png`, `artifacts/veyra-mdn.png` |
@@ -247,8 +247,12 @@ The fixtures live in `tests/fixtures/`:
 
 ## Known limitations (explicit, not simulated)
 
-- **WebGL / WebGPU**: not implemented. Three.js, Babylon.js, shader demos, WebGL maps
-  and 3D product viewers cannot run. Veyra does not fake a WebGL context.
+- **WebGL 1**: implemented on wgpu when an adapter exists, including context loss,
+  GLSL ES 1.00 translation, textures/mipmaps, FBOs, depth/blend/cull/scissor and
+  `readPixels`/`toDataURL`. Missing: WebGL 2/WebGPU, cube-map faces, programmable
+  point size (the shader is accepted but points are one pixel), vertex array objects
+  and a pipeline cache. With no adapter `getContext` returns null; it does not fake a
+  context that draws nothing.
 - **ES modules**: `<script type="module">`, static `import`/`export`, dynamic `import()`
   and import maps are fetched and evaluated, so module-driven pages render. Module
   namespaces are live: a module that imports itself or sits in a cycle sees the exports
@@ -284,11 +288,10 @@ The fixtures live in `tests/fixtures/`:
   `feComposite`/`feMerge`/`feColorMatrix` filters are supported. Filter regions,
   `textPath` painting, markers and SMIL animation are still skipped.
 - **CSS animation/transition**: parsed and exposed to the JS API, not animated.
-- **`<canvas>` 2D**: software rasterisation into a per-canvas backing store with page
-  compositing: paths, fills and strokes (caps, joins, miterLimit), transforms,
-  linear/radial gradients, text, `drawImage`, `getImageData`/`putImageData` and
-  `createImageData`. Still missing: `clip`, patterns, shadows, filters, compositing
-  modes, `setLineDash`, `arcTo`, `ellipse`, `toDataURL`, and WebGL/WebGPU.
+- **`<canvas>`**: software Canvas 2D with real clip paths, line dash, patterns,
+  shadows, compositing modes, `arcTo`/`ellipse`, image drawing and PNG `toDataURL`;
+  WebGL 1 is GPU-backed through wgpu. Still missing: WebGL 2/WebGPU, media playback,
+  filters, `toBlob`, `Path2D` execution and exact glyph/pattern transforms.
 - **IndexedDB**: implemented in page heap memory only, so a reload loses everything.
   Supported: async `open`/upgrade, object stores, keyPath/autoIncrement, add/put/get/
   getAll/delete/clear/count, `IDBKeyRange`, basic indexes, readonly/readwrite/
