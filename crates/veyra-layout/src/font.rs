@@ -47,11 +47,12 @@ impl FontMetrics {
     }
 
     /// Chromium's used height for `line-height: normal`: each font metric is
-    /// rounded up to a whole pixel and then summed. DejaVu Sans at 16px has
-    /// ascent 14.85 and descent 3.77, which Chromium lays out as 15 + 4 = 19,
-    /// not the 19.2 that a hard-coded 1.2 factor gives.
+    /// rounded to the nearest whole pixel and then summed. DejaVu Sans at
+    /// 16px has ascent 14.85 and descent 3.77, laid out as 15 + 4 = 19; at
+    /// 13.33px (every form control) 12.37 + 3.15 is 12 + 3 = 15. Rounding up
+    /// instead made small text 1-2px taller per line (17px at 13.33px).
     pub fn normal_line_height(&self) -> f32 {
-        self.ascent.ceil() + self.descent.ceil() + self.line_gap.ceil()
+        self.ascent.round() + self.descent.round() + self.line_gap.round()
     }
 }
 

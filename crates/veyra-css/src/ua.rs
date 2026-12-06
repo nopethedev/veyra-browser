@@ -70,11 +70,11 @@ table {
   border-color: #808080;
   text-align: start;
 }
-thead { display: table-header-group; }
-tbody { display: table-row-group; }
-tfoot { display: table-footer-group; }
-tr { display: table-row; }
-td, th { display: table-cell; padding: 1px; vertical-align: middle; }
+thead { display: table-header-group; vertical-align: middle; }
+tbody { display: table-row-group; vertical-align: middle; }
+tfoot { display: table-footer-group; vertical-align: middle; }
+tr { display: table-row; vertical-align: inherit; }
+td, th { display: table-cell; padding: 1px; vertical-align: inherit; }
 th { font-weight: bold; text-align: center; }
 caption { display: table-caption; text-align: center; }
 colgroup { display: table-column-group; }
@@ -93,15 +93,33 @@ input[type="image"], input[type="range"] {
 }
 input[type="text"], input[type="search"], input[type="email"], input[type="password"],
 input[type="number"], input[type="tel"], input[type="url"], input:not([type]) {
-  border: 1px solid #767676;
+  border: 2px inset #767676;
   padding: 1px 2px;
   background-color: #ffffff;
-  width: 179px;
+  width: 171px;
   cursor: text;
 }
+/* Chromium's computed defaults; the 2px inset/outset borders paint as its
+   1px rounded outline (see the painter). */
+input[type="date"], input[type="time"], input[type="datetime-local"],
+input[type="month"], input[type="week"] {
+  border: 2px inset #767676;
+  padding: 0 1px;
+  background-color: #ffffff;
+  cursor: text;
+}
+input[type="color"] {
+  border: 1px solid #000000;
+  padding: 1px 2px;
+  background-color: #efefef;
+  width: 50px;
+  height: 27px;
+  cursor: pointer;
+}
+input[type="file"] { cursor: default; }
 textarea {
   border: 1px solid #767676;
-  padding: 1px 2px;
+  padding: 2px;
   background-color: #ffffff;
   width: 176px;
   display: inline-block;
@@ -109,7 +127,7 @@ textarea {
   cursor: text;
 }
 button {
-  border: 1px solid #767676;
+  border: 2px outset #000000;
   padding: 1px 6px;
   background-color: #efefef;
   text-align: center;
@@ -117,7 +135,7 @@ button {
   min-height: 21px;
 }
 input[type="submit"], input[type="button"], input[type="reset"] {
-  border: 1px solid #767676;
+  border: 2px outset #000000;
   padding: 1px 6px;
   background-color: #efefef;
   text-align: center;
@@ -139,9 +157,10 @@ input[type="file"] { width: auto; border: none; background: transparent; }
 select {
   border: 1px solid #767676;
   background-color: #ffffff;
-  padding: 1px;
+  padding: 0;
   cursor: pointer;
 }
+select[multiple] { padding: 0; border-radius: 2px; }
 option { display: block; padding: 0 2px; }
 fieldset {
   border: 1px solid #808080;

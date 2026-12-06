@@ -47,6 +47,12 @@ pub enum FormControlKind {
     Textarea,
     Range,
     File,
+    /// `<input type=date>`/`datetime-local`/`month`/`week`.
+    Date,
+    Time,
+    Color,
+    /// `<select multiple>` or `<select size>` above 1: a list box.
+    Listbox,
     Other,
 }
 
@@ -60,6 +66,10 @@ pub struct FormInfo {
     pub placeholder: String,
     pub disabled: bool,
     pub options: Vec<String>,
+    /// Which `options` are selected (list boxes).
+    pub selected: Vec<bool>,
+    /// Visible rows of a list box.
+    pub size: u32,
 }
 
 /// Inline `<svg>` subtree carried to paint so it can be rasterised at the
@@ -1113,7 +1123,14 @@ impl<'a> Engine<'a> {
         let ty = self.doc.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
         let kind = match tag {
             "textarea" => FormControlKind::Textarea,
-            "select" => FormControlKind::Select,
+            "select" => {
+                let size = self.doc.attr(node, "size").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(0);
+                if self.doc.attr(node, "multiple").is_some() || size > 1 {
+                    FormControlKind::Listbox
+                } else {
+                    FormControlKind::Select
+                }
+            }
             "button" => FormControlKind::Button,
             _ => match ty.as_str() {
                 "password" => FormControlKind::PasswordInput,
@@ -1123,6 +1140,9 @@ impl<'a> Engine<'a> {
                 "button" | "reset" => FormControlKind::Button,
                 "range" => FormControlKind::Range,
                 "file" => FormControlKind::File,
+                "date" | "datetime-local" | "month" | "week" => FormControlKind::Date,
+                "time" => FormControlKind::Time,
+                "color" => FormControlKind::Color,
                 "text" | "search" | "email" | "url" | "tel" | "number" | "" => FormControlKind::TextInput,
                 _ => FormControlKind::Other,
             },
@@ -1160,6 +1180,29 @@ impl<'a> Engine<'a> {
                     self.rendered_text(node).trim().to_string()
                 }
             }
+            // Chromium shows dates and times in the en-US locale:
+            // `2026-12-05` as 12/05/2026 and `13:37` as 01:37 PM.
+            FormControlKind::Date => {
+                let v = self.doc.attr(node, "value").unwrap_or("").trim().to_string();
+                let parts: Vec<&str> = v.split('T').next().unwrap_or("").split('-').collect();
+                match parts.as_slice() {
+                    [y, m, d] if ty == "date" || ty == "datetime-local" => format!("{m}/{d}/{y}"),
+                    _ if ty == "date" => "mm/dd/yyyy".to_string(),
+                    _ => v,
+                }
+            }
+            FormControlKind::Time => {
+                let v = self.doc.attr(node, "value").unwrap_or("").trim().to_string();
+                let mut it = v.split(':');
+                match (it.next().and_then(|h| h.parse::<u32>().ok()), it.next()) {
+                    (Some(h), Some(m)) if h < 24 => {
+                        let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+                        format!("{h12:02}:{} {}", &m[..m.len().min(2)], if h < 12 { "AM" } else { "PM" })
+                    }
+                    _ => "--:-- --".to_string(),
+                }
+            }
+            FormControlKind::File => "No file chosen".to_string(),
             _ => self.doc.attr(node, "value").unwrap_or("").to_string(),
         };
         let placeholder = self
@@ -1181,6 +1224,19 @@ impl<'a> Engine<'a> {
             .and_then(|v| v.trim().parse::<u32>().ok())
             .filter(|r| *r > 0)
             .unwrap_or(2);
+        let selected = self
+            .doc
+            .children(node)
+            .iter()
+            .filter(|c| self.doc.tag_name(**c) == "option")
+            .map(|c| self.doc.attr(*c, "selected").is_some())
+            .collect();
+        let size = self
+            .doc
+            .attr(node, "size")
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|v| *v > 1)
+            .unwrap_or(4);
         FormInfo {
             rows,
             kind,
@@ -1189,6 +1245,8 @@ impl<'a> Engine<'a> {
             placeholder,
             disabled: self.doc.attr(node, "disabled").is_some(),
             options,
+            selected,
+            size,
         }
     }
 
@@ -1197,17 +1255,31 @@ impl<'a> Engine<'a> {
     /// default), as in Chromium, so a page that enlarges the font or the
     /// padding gets a taller field instead of clipped text.
     fn control_height(&self, form: &FormInfo, style: &ComputedStyle, width: f32) -> f32 {
-        // Chromium's inner editor is the font's line box plus the 1px its
-        // 2px inset border has over the 1px border Veyra paints, per side.
-        let line = style.line_height + 2.0;
+        // The UA border is Chromium's 2px inset one, so a text field's
+        // content is exactly one line of its font.
+        let line = style.line_height;
         match form.kind {
             FormControlKind::Checkbox | FormControlKind::Radio => 13.0f32,
             FormControlKind::Textarea => {
                 let rows = form.rows.max(1) as f32;
-                return rows * style.line_height + 2.0;
+                return rows * style.line_height;
             }
             FormControlKind::TextInput | FormControlKind::PasswordInput | FormControlKind::Other => return line,
-            FormControlKind::Select => return style.line_height,
+            // The date/time editor's fields sit in a box a little taller
+            // than the line (21.33px overall at 13.33px).
+            FormControlKind::Date | FormControlKind::Time => return line + 2.0,
+            // A select ignores `line-height`: its box is the font's normal
+            // line plus 2px (Chromium computes `line-height: normal` for it).
+            FormControlKind::Select => {
+                let normal = self.fonts.metrics(&FontSpec::from_style(style)).normal_line_height();
+                return normal + 2.0;
+            }
+            // List-box rows are 1.2em (rounded) plus 1px.
+            FormControlKind::Listbox => {
+                let row = (style.font_size * 1.2).round() + 1.0;
+                return form.size.max(1) as f32 * row;
+            }
+            FormControlKind::Color => return (27.0 - 4.0 - 2.0f32).max(0.0),
             // One line of text; the caller adds padding and border. A default
             // button is 21px tall in Chromium (its 2px border is 1px here), so
             // the content fills up to that. Adding the edges here as well
@@ -1496,6 +1568,37 @@ impl<'a> Engine<'a> {
                     (transfer_w(h), h)
                 }
             };
+            // With `height: auto`, min/max-width limit the width first and the
+            // height follows through the ratio (CSS 2.1 10.4): a 512px image
+            // under `max-width: 96px` is 96x96, not 96x512. Responsive pages
+            // put `max-width: 100%` on nearly every image.
+            if h_spec.is_none() {
+                if let Some((rw, rh)) = ratio {
+                    let edges = if style.box_sizing == BoxSizing::BorderBox {
+                        style.padding.to_edges(content_w).horizontal() + style.border_edges_width().horizontal()
+                    } else {
+                        0.0
+                    };
+                    let limit = |l: &Length| -> Option<f32> {
+                        if matches!(l, Length::Auto) {
+                            None
+                        } else {
+                            l.resolve(content_w).map(|v| (v - edges).max(0.0))
+                        }
+                    };
+                    let mut cw = fw;
+                    if let Some(mx) = limit(&style.max_width) {
+                        cw = cw.min(mx);
+                    }
+                    if let Some(mn) = limit(&style.min_width) {
+                        cw = cw.max(mn);
+                    }
+                    if (cw - fw).abs() > 0.01 && rw > 0.0 {
+                        fw = cw;
+                        fh = (cw * rh / rw).min(max_h);
+                    }
+                }
+            }
             if fh <= 0.0 && ih > 0.0 {
                 fh = ih;
             }
@@ -3178,18 +3281,28 @@ impl<'a> Engine<'a> {
                             _ => "Submit",
                         };
                         let label = if form.value.is_empty() { default.to_string() } else { form.value.clone() };
-                        // Chromium's default button border is 2px a side, 1px
-                        // here; an author border replaces both.
-                        let border_fix = if border.horizontal() == 2.0 { 2.0 } else { 0.0 };
-                        self.fonts.measure(&label, &FontSpec::from_style(style)) + eh + border_fix
+                        self.fonts.measure(&label, &FontSpec::from_style(style)) + eh
                     }
                     FormControlKind::Checkbox | FormControlKind::Radio => 13.0,
                     // As wide as its widest option, plus the arrow.
                     FormControlKind::Select => {
                         let spec = FontSpec::from_style(style);
                         let widest = form.options.iter().map(|o| self.fonts.measure(o, &spec)).fold(0.0, f32::max);
-                        widest + 17.0 + eh
+                        widest + 20.0 + eh
                     }
+                    FormControlKind::Listbox => {
+                        let spec = FontSpec::from_style(style);
+                        let widest = form.options.iter().map(|o| self.fonts.measure(o, &spec)).fold(0.0, f32::max);
+                        widest + 4.0 + eh
+                    }
+                    // Chromium's fixed-size pickers at the default 13.33px.
+                    FormControlKind::Date | FormControlKind::Time => {
+                        let spec = FontSpec::from_style(style);
+                        let sample = if form.kind == FormControlKind::Date { "mm/dd/yyyy" } else { "--:-- --" };
+                        self.fonts.measure(sample, &spec) + 36.3 + eh
+                    }
+                    FormControlKind::Color => 44.0 + eh,
+                    FormControlKind::File => 272.0 * style.font_size / 13.333 + eh,
                     _ => 170.0 + eh,
                 },
             };
@@ -4751,6 +4864,18 @@ impl<'a> Engine<'a> {
             return (token.height, 0.0);
         };
         let tag = self.doc.tag_name(node);
+        // Chromium aligns a checkbox's or radio's bottom border edge with the
+        // baseline; its bottom margin hangs below. Using the margin edge made
+        // every line holding one 3px taller.
+        if tag == "input"
+            && self
+                .doc
+                .attr(node, "type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("checkbox") || t.eq_ignore_ascii_case("radio"))
+        {
+            let mb = self.resolve_margins(&token.style, max_w).bottom.max(0.0).min(token.height);
+            return (token.height - mb, mb);
+        }
         let has_content = self.doc.rendered_children(node).iter().any(|c| {
             match self.doc.node(*c).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(t)) => !t.trim().is_empty(),
@@ -7060,10 +7185,59 @@ mod tests {
             "body{margin:0} #s{padding:8px 14px;border:0}",
             500.0,
         );
+        // Both are one line of text plus their own edges: 16px of padding,
+        // or the default 1px padding and 2px border a side.
         let h = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()].h;
-        let line = h("s") - 16.0;
-        assert!(line < 20.0, "padded submit {} tall", h("s"));
-        assert!((h("d") - 21.0).abs() < 0.5, "default submit {}", h("d"));
+        assert!(((h("s") - 16.0) - (h("d") - 6.0)).abs() < 0.5, "padded {} default {}", h("s"), h("d"));
+        assert!(h("d") >= 21.0 - 0.01, "default submit {}", h("d"));
+    }
+
+    #[test]
+    fn invalid_required_field_matches_invalid() {
+        let base = Url::parse("https://example.com/").unwrap();
+        let (doc, _) = parse_document(
+            "<input id=a required><input id=b required value=x><input id=c type=email value=nope><input id=d type=number min=1 max=10 value=7>",
+            base,
+        );
+        let mut styles = StyleEngine::new();
+        styles.add_stylesheet(
+            "input{border:1px solid blue} input:invalid{border-color:red} input:valid{border-width:3px}",
+            &doc.base_url,
+        );
+        styles.compute(&doc);
+        let st = |id: &str| styles.style(doc.get_element_by_id(id).unwrap()).clone();
+        assert_eq!(st("a").border_color[0], veyra_common::Color::rgb(255, 0, 0));
+        assert_eq!(st("b").border_color[0], veyra_common::Color::rgb(0, 0, 255));
+        assert_eq!(st("c").border_color[0], veyra_common::Color::rgb(255, 0, 0));
+        assert_eq!(st("d").border_edges_width().top, 3.0);
+    }
+
+    #[test]
+    fn cells_inherit_valign_from_their_row() {
+        let (doc, tree) = build(
+            "<table><tr valign=top><td id=a><i></i></td><td style='height:100px'>x</td></tr><tr><td id=b><i></i></td><td style='height:100px'>x</td></tr></table>",
+            "i{display:block;width:10px;height:10px}",
+            500.0,
+        );
+        let top_gap = |id: &str| {
+            let td = tree.boxes[&doc.get_element_by_id(id).unwrap()];
+            let i = tree.boxes[&doc.children(doc.get_element_by_id(id).unwrap())[0]];
+            i.y - td.y
+        };
+        assert!(top_gap("a") < 5.0, "valign=top cell content at +{}", top_gap("a"));
+        assert!(top_gap("b") > 40.0, "middle cell content at +{}", top_gap("b"));
+    }
+
+    #[test]
+    fn max_width_scales_an_auto_height_image() {
+        // Bootstrap's `.img-fluid`: the height follows the clamped width.
+        let (doc, tree) = build(
+            "<img id=i width=512 height=256 style='max-width:96px;height:auto'>",
+            "body{margin:0}",
+            500.0,
+        );
+        let i = tree.boxes[&doc.get_element_by_id("i").unwrap()];
+        assert_eq!((i.w, i.h), (96.0, 48.0));
     }
 
     #[test]

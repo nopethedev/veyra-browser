@@ -734,6 +734,24 @@ impl<'a> Painter<'a> {
         if widths.iter().all(|w| *w <= 0.0) {
             return;
         }
+        // A form control's default 2px inset/outset border is drawn the way
+        // Chromium's native controls draw it: a 1px #767676 outline with
+        // slightly rounded corners, the background showing in the rest.
+        if b.form.is_some() || b.tag == "button" {
+            let st = b.style.border_style;
+            if st.iter().all(|s| matches!(s, BorderStyle::Inset | BorderStyle::Outset))
+                && widths.iter().all(|w| (*w - 2.0 * self.scale).abs() < 0.01)
+            {
+                self.canvas.stroke_round_rect(
+                    rect,
+                    2.0 * self.scale,
+                    self.scale,
+                    Color::rgb(118, 118, 118),
+                    clip,
+                );
+                return;
+            }
+        }
         let radius = b.style.border_radius * self.scale;
         if radius > 0.5 {
             let max = widths.iter().cloned().fold(0.0, f32::max);
@@ -1118,10 +1136,47 @@ impl<'a> Painter<'a> {
                 self.canvas
                     .fill_circle(thumb_x, cy, (7.0 * self.scale).max(4.0), Color::rgb(0, 120, 215), clip);
             }
-            FormControlKind::Button | FormControlKind::Submit | FormControlKind::File => {
-                let text = if form.kind == FormControlKind::File {
-                    form.value.clone()
-                } else if form.value.is_empty() {
+            FormControlKind::File => {
+                // A "Choose File" button followed by the chosen file's name.
+                let label = "Choose File";
+                let (asc, _) = self.fonts.ascent_descent(&spec);
+                let bw = self.fonts.measure(label, &spec) + 16.0 * self.scale;
+                let bh = content.h.min(21.0 * self.scale);
+                let by = content.y + (content.h - bh) / 2.0;
+                let button = Rect::new(content.x, by, bw, bh);
+                self.canvas.fill_round_rect(button, 2.0 * self.scale, Color::rgb(239, 239, 239), clip);
+                self.canvas.stroke_round_rect(button, 2.0 * self.scale, self.scale, Color::rgb(118, 118, 118), clip);
+                let baseline = by + (bh - spec.size) / 2.0 + asc;
+                self.draw_text(label, content.x + 8.0 * self.scale, baseline, &spec, b.style.color, 1.0, clip);
+                let tx = content.x + bw + 4.0 * self.scale;
+                self.draw_text(&form.value, tx, baseline, &spec, b.style.color, 1.0, clip);
+            }
+            FormControlKind::Color => {
+                // The chosen colour as a swatch with a thin grey frame.
+                let color = veyra_css::values::parse_color_value(form.value.trim(), Color::rgb(0, 0, 0))
+                    .unwrap_or(Color::rgb(0, 0, 0));
+                let inset = 2.0 * self.scale;
+                let sw = Rect::new(content.x + inset, content.y + inset, (content.w - 2.0 * inset).max(0.0), (content.h - 2.0 * inset).max(0.0));
+                self.canvas.fill_rect(sw, Color::rgb(119, 119, 119), clip);
+                let inner = Rect::new(sw.x + self.scale, sw.y + self.scale, (sw.w - 2.0 * self.scale).max(0.0), (sw.h - 2.0 * self.scale).max(0.0));
+                self.canvas.fill_rect(inner, color, clip);
+            }
+            FormControlKind::Listbox => {
+                // Every visible option on its own row; selected ones carry
+                // Chromium's unfocused selection grey.
+                let (asc, desc) = self.fonts.ascent_descent(&spec);
+                let row_h = ((b.style.font_size * 1.2).round() + 1.0) * self.scale;
+                for (i, opt) in form.options.iter().enumerate().take(form.size.max(1) as usize) {
+                    let y = content.y + i as f32 * row_h;
+                    if form.selected.get(i).copied().unwrap_or(false) {
+                        self.canvas.fill_rect(Rect::new(content.x, y, content.w, row_h), Color::rgb(206, 206, 206), clip);
+                    }
+                    let baseline = y + (row_h - (asc + desc)) / 2.0 + asc;
+                    self.draw_text(opt, content.x + 2.0 * self.scale, baseline, &spec, b.style.color, 1.0, clip);
+                }
+            }
+            FormControlKind::Button | FormControlKind::Submit => {
+                let text = if form.value.is_empty() {
                     if form.kind == FormControlKind::Submit {
                         "Submit".to_string()
                     } else {
@@ -1214,6 +1269,24 @@ impl<'a> Painter<'a> {
                     }
                     let _ = max_chars;
                     self.draw_text(&shown, content.x + pad, baseline, &spec, color, 1.0, clip);
+                }
+                if matches!(form.kind, FormControlKind::Date | FormControlKind::Time) {
+                    // The picker indicator at the right edge: a calendar or
+                    // a clock, in the text colour.
+                    let s = self.scale;
+                    let ic = b.style.color;
+                    let cx = content.right() - 9.0 * s;
+                    let cy = content.y + content.h / 2.0;
+                    if form.kind == FormControlKind::Date {
+                        let r = Rect::new(cx - 6.0 * s, cy - 6.0 * s, 12.0 * s, 12.0 * s);
+                        self.canvas.stroke_round_rect(r, 1.0 * s, 1.5 * s, ic, clip);
+                        self.canvas.fill_rect(Rect::new(r.x, r.y, r.w, 3.0 * s), ic, clip);
+                    } else {
+                        self.canvas.draw_line(cx, cy, cx, cy - 4.0 * s, 1.5 * s, ic, clip);
+                        self.canvas.draw_line(cx, cy, cx + 3.0 * s, cy, 1.5 * s, ic, clip);
+                        let r = Rect::new(cx - 6.0 * s, cy - 6.0 * s, 12.0 * s, 12.0 * s);
+                        self.canvas.stroke_round_rect(r, 6.0 * s, 1.5 * s, ic, clip);
+                    }
                 }
                 if form.kind == FormControlKind::Select {
                     let cx = content.right() - 8.0 * self.scale;

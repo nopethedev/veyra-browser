@@ -641,6 +641,32 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
         }
         "border-style" => sides_css(style.border_style.map(border_style_name)),
         "border-color" => sides_css(style.border_color.map(color_css)),
+        // Per-side longhands (`borderTopWidth`, `borderLeftColor`, ...), which
+        // scripts and the comparison harness read directly.
+        "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width"
+        | "border-top-style" | "border-right-style" | "border-bottom-style" | "border-left-style"
+        | "border-top-color" | "border-right-color" | "border-bottom-color" | "border-left-color"
+        | "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            let side = match name.split('-').nth(1).unwrap_or("top") {
+                "top" => 0,
+                "right" => 1,
+                "bottom" => 2,
+                _ => 3,
+            };
+            let b = style.border_edges_width();
+            let width = format!("{}px", css_num([b.top, b.right, b.bottom, b.left][side]));
+            let st = border_style_name(style.border_style[side]).to_string();
+            let color = color_css(style.border_color[side]);
+            if name.ends_with("-width") {
+                width
+            } else if name.ends_with("-style") {
+                st
+            } else if name.ends_with("-color") {
+                color
+            } else {
+                format!("{width} {st} {color}")
+            }
+        }
         "border" => {
             // Chromium only serializes the shorthand when every side agrees;
             // a mixed border reads back as the empty string.

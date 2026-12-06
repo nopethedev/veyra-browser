@@ -1455,6 +1455,10 @@ fn presentation_hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
             }
             cur = doc.parent(p);
         }
+    }
+    // `valign` on a row, row group or cell; cells inherit it from the row
+    // (Paul Graham's `<tr valign=top>` keeps its nav image at the top).
+    if matches!(tag, "td" | "th" | "tr" | "tbody" | "thead" | "tfoot") {
         if let Some(valign) = doc.attr(node, "valign") {
             if matches!(valign.to_ascii_lowercase().as_str(), "top" | "middle" | "bottom" | "baseline") {
                 out.push(hint("vertical-align", valign.to_ascii_lowercase()));

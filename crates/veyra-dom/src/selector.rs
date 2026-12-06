@@ -93,6 +93,8 @@ pub enum PseudoClass {
     Enabled,
     Required,
     Optional,
+    Valid,
+    Invalid,
     Focus,
     Hover,
     Active,
@@ -540,6 +542,8 @@ impl<'a> SelectorParser<'a> {
             "enabled" => PseudoClass::Enabled,
             "required" => PseudoClass::Required,
             "optional" => PseudoClass::Optional,
+            "valid" => PseudoClass::Valid,
+            "invalid" | "user-invalid" => PseudoClass::Invalid,
             "focus" | "focus-visible" => PseudoClass::Focus,
             "focus-within" => PseudoClass::FocusWithin,
             "hover" => PseudoClass::Hover,
@@ -962,7 +966,14 @@ fn matches_pseudo(doc: &Document, node: NodeId, pseudo: &PseudoClass, ctx: &Matc
                 true
             }
         }
-        PseudoClass::PlaceholderShown => doc.attr(node, "placeholder").is_some(),
+        // Only while the field is empty: typing replaces the placeholder.
+        PseudoClass::PlaceholderShown => {
+            matches!(doc.tag_name(node), "input" | "textarea")
+                && doc.attr(node, "placeholder").is_some()
+                && control_value(doc, node).is_empty()
+        }
+        PseudoClass::Valid => validity(doc, node) == Some(true),
+        PseudoClass::Invalid => validity(doc, node) == Some(false),
         PseudoClass::Lang(lang) => {
             let mut cur = Some(node);
             while let Some(n) = cur {
@@ -976,6 +987,78 @@ fn matches_pseudo(doc: &Document, node: NodeId, pseudo: &PseudoClass, ctx: &Matc
         }
         PseudoClass::Any(_) => false,
     }
+}
+
+/// The value constraint validation sees: a textarea's text, a select's
+/// selected (or first) option, an input's `value`.
+fn control_value(doc: &Document, node: NodeId) -> String {
+    match doc.tag_name(node) {
+        "textarea" => doc.text_content(node),
+        "select" => {
+            // Options directly inside the select or inside an optgroup.
+            let mut opts: Vec<NodeId> = Vec::new();
+            for c in doc.children(node).iter().copied() {
+                match doc.tag_name(c) {
+                    "option" => opts.push(c),
+                    "optgroup" => opts.extend(doc.children(c).iter().copied().filter(|o| doc.tag_name(*o) == "option")),
+                    _ => {}
+                }
+            }
+            let pick = opts
+                .iter()
+                .find(|o| doc.attr(**o, "selected").is_some())
+                .or(opts.first())
+                .copied();
+            pick.map(|o| doc.attr(o, "value").map(|v| v.to_string()).unwrap_or_else(|| doc.text_content(o).trim().to_string()))
+                .unwrap_or_default()
+        }
+        _ => doc.attr(node, "value").unwrap_or("").to_string(),
+    }
+}
+
+/// Constraint validation for `:valid`/`:invalid`: `None` for an element
+/// that is not a candidate (not a submittable control, disabled, read-only,
+/// or a button), else whether its value satisfies `required`, the email/url
+/// syntax and number range. Chromium's test page marks the empty required
+/// name field red through `input:invalid`.
+fn validity(doc: &Document, node: NodeId) -> Option<bool> {
+    let tag = doc.tag_name(node);
+    if !matches!(tag, "input" | "select" | "textarea") || doc.attr(node, "disabled").is_some() {
+        return None;
+    }
+    let ty = doc.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
+    if tag == "input" && matches!(ty.as_str(), "hidden" | "submit" | "reset" | "button" | "image") {
+        return None;
+    }
+    if tag != "select" && doc.attr(node, "readonly").is_some() {
+        return None;
+    }
+    let value = control_value(doc, node);
+    let required = doc.attr(node, "required").is_some();
+    if tag == "input" && matches!(ty.as_str(), "checkbox" | "radio") {
+        return Some(!required || doc.attr(node, "checked").is_some() || ty == "radio");
+    }
+    if value.is_empty() {
+        return Some(!required);
+    }
+    let ok = match ty.as_str() {
+        "email" if tag == "input" => value.split(',').all(|v| {
+            let v = v.trim();
+            matches!(v.split_once('@'), Some((a, b)) if !a.is_empty() && !b.is_empty() && !v.contains(' '))
+        }),
+        "url" if tag == "input" => value.split_once(':').is_some_and(|(scheme, _)| {
+            !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+        }),
+        "number" | "range" if tag == "input" => match value.trim().parse::<f64>() {
+            Ok(n) => {
+                let bound = |a: &str| doc.attr(node, a).and_then(|v| v.trim().parse::<f64>().ok());
+                bound("min").is_none_or(|m| n >= m) && bound("max").is_none_or(|m| n <= m)
+            }
+            Err(_) => false,
+        },
+        _ => true,
+    };
+    Some(ok)
 }
 
 fn is_form_control(tag: &str) -> bool {
