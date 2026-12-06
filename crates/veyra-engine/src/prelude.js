@@ -1745,6 +1745,331 @@
   G.XMLHttpRequestUpload = XMLHttpRequestUpload;
 })();
 
+// ---- Streams -------------------------------------------------------------
+// Enough of the WHATWG Streams surface for libraries that pipe responses
+  // through transforms. DocSearch checks `TransformStream` at startup; its
+// absence was an uncaught ReferenceError that stopped the search control
+// from being created at all.
+(function () {
+  'use strict';
+  var G = globalThis;
+  function def(obj, name, value) {
+    if (!obj) return;
+    try { if (name in obj && obj[name] !== undefined) return; } catch (e) { return; }
+    try { Object.defineProperty(obj, name, { value: value, writable: true, configurable: true, enumerable: false }); }
+    catch (e) { try { obj[name] = value; } catch (e2) {} }
+  }
+  function ReadableStream(source, strategy) {
+    if (!(this instanceof ReadableStream)) throw new TypeError("Failed to construct 'ReadableStream': Please use the 'new' operator.");
+    source = source || {};
+    this._source = source;
+    this._queue = [];
+    this._reads = [];
+    this._state = 'readable';
+    this._error = undefined;
+    this._pulling = false;
+    this._locked = false;
+    var self = this;
+    var controller = {
+      enqueue: function (chunk) {
+        if (self._state !== 'readable') throw new TypeError('The stream is not in a state that permits enqueue');
+        var read = self._reads.shift();
+        if (read) read.resolve({ value: chunk, done: false });
+        else self._queue.push(chunk);
+        if (!self._queue.length) self._pull();
+      },
+      close: function () {
+        if (self._state !== 'readable') throw new TypeError('The stream is not in a state that permits close');
+        self._state = 'closed';
+        while (self._reads.length) self._reads.shift().resolve({ value: undefined, done: true });
+      },
+      error: function (e) {
+        if (self._state !== 'readable') return;
+        self._state = 'errored';
+        self._error = e;
+        self._queue.length = 0;
+        while (self._reads.length) self._reads.shift().reject(e);
+      }
+    };
+    Object.defineProperty(controller, 'desiredSize', {
+      get: function () { return self._state === 'errored' ? null : (self._queue.length ? 0 : 1); }
+    });
+    this._controller = controller;
+    if (typeof source.start === 'function') {
+      try { Promise.resolve(source.start(controller)).catch(function (e) { controller.error(e); }); }
+      catch (e) { controller.error(e); }
+    }
+  }
+  ReadableStream.prototype._pull = function () {
+    var self = this;
+    if (this._state !== 'readable' || this._pulling || !this._source.pull) return;
+    if (!this._reads.length && this._queue.length) return;
+    this._pulling = true;
+    try {
+      Promise.resolve(this._source.pull(this._controller)).then(function () {
+        self._pulling = false;
+        if (self._reads.length && !self._queue.length) self._pull();
+      }, function (e) {
+        self._pulling = false;
+        self._controller.error(e);
+      });
+    } catch (e) {
+      this._pulling = false;
+      this._controller.error(e);
+    }
+  };
+  ReadableStream.prototype._read = function () {
+    var self = this;
+    if (this._state === 'errored') return Promise.reject(this._error);
+    if (this._queue.length) {
+      var value = this._queue.shift();
+      return Promise.resolve({ value: value, done: false }).then(function (r) {
+        if (!self._queue.length) self._pull();
+        return r;
+      });
+    }
+    if (this._state === 'closed') return Promise.resolve({ value: undefined, done: true });
+    return new Promise(function (resolve, reject) {
+      self._reads.push({ resolve: resolve, reject: reject });
+      self._pull();
+    });
+  };
+  ReadableStream.prototype.getReader = function () {
+    if (this._locked) throw new TypeError('The stream is locked to a reader');
+    return new ReadableStreamDefaultReader(this);
+  };
+  ReadableStream.prototype.cancel = function (reason) {
+    var self = this;
+    if (this._state === 'closed') return Promise.resolve();
+    this._state = 'closed';
+    while (this._reads.length) this._reads.shift().resolve({ value: undefined, done: true });
+    this._queue.length = 0;
+    if (typeof this._source.cancel === 'function') {
+      try { return Promise.resolve(this._source.cancel(reason)); } catch (e) { return Promise.reject(e); }
+    }
+    return Promise.resolve();
+  };
+  ReadableStream.prototype.pipeTo = function (destination, options) {
+    var self = this;
+    var reader = this.getReader();
+    var writer = destination.getWriter();
+    function pump() {
+      return reader.read().then(function (r) {
+        if (r.done) return writer.close();
+        return writer.write(r.value).then(pump);
+      });
+    }
+    var result = pump();
+    result.then(function () { if (reader.releaseLock) reader.releaseLock(); }, function (e) {
+      if (writer.abort) return writer.abort(e);
+      throw e;
+    });
+    return result;
+  };
+  ReadableStream.prototype.pipeThrough = function (transform, options) {
+    var result = this.pipeTo(transform.writable, options);
+    // The consumer reads errors from the transformed side; do not also report
+    // the piping promise as unhandled.
+    if (result && typeof result.catch === 'function') result.catch(function () {});
+    return transform.readable;
+  };
+  ReadableStream.prototype.tee = function () {
+    var reader = this.getReader(), a = [], b = [], done = false, error = null;
+    var waiters = [];
+    function notify() { waiters.splice(0).forEach(function (w) { w(); }); }
+    function fill() {
+      if (done) return Promise.resolve();
+      return reader.read().then(function (r) {
+        if (r.done) { done = true; } else { a.push(r.value); b.push(r.value); }
+        notify();
+        return fill();
+      }, function (e) { error = e; done = true; notify(); });
+    }
+    fill();
+    function branch(queue) {
+      return new ReadableStream({
+        pull: function (c) {
+          if (queue.length) { c.enqueue(queue.shift()); return; }
+          if (error) { c.error(error); return; }
+          if (done) { c.close(); return; }
+          return new Promise(function (resolve) { waiters.push(resolve); }).then(function () { return branchPull(c, queue); });
+        }
+      });
+    }
+    function branchPull(c, queue) {
+      if (queue.length) c.enqueue(queue.shift());
+      else if (error) c.error(error);
+      else if (done) c.close();
+    }
+    return [branch(a), branch(b)];
+  };
+  Object.defineProperty(ReadableStream.prototype, 'locked', {
+    get: function () { return !!this._locked; }, configurable: true
+  });
+  Object.defineProperty(ReadableStream.prototype, Symbol.toStringTag, { value: 'ReadableStream', configurable: true });
+
+  function ReadableStreamDefaultReader(stream) {
+    this._stream = stream;
+    stream._locked = true;
+    var self = this;
+    this.closed = new Promise(function (resolve, reject) {
+      var check = function () {
+        if (stream._state === 'closed') resolve();
+        else if (stream._state === 'errored') reject(stream._error);
+        else setTimeout(check, 0);
+      };
+      check();
+    });
+  }
+  ReadableStreamDefaultReader.prototype.read = function () { return this._stream._read(); };
+  ReadableStreamDefaultReader.prototype.cancel = function (reason) { return this._stream.cancel(reason); };
+  ReadableStreamDefaultReader.prototype.releaseLock = function () { this._stream._locked = false; };
+  Object.defineProperty(ReadableStreamDefaultReader.prototype, Symbol.toStringTag, { value: 'ReadableStreamDefaultReader', configurable: true });
+
+  function WritableStream(sink, strategy) {
+    if (!(this instanceof WritableStream)) throw new TypeError("Failed to construct 'WritableStream': Please use the 'new' operator.");
+    this._sink = sink || {};
+    this._state = 'writable';
+    this._locked = false;
+    this._chain = Promise.resolve();
+    var self = this;
+    this._controller = {
+      error: function (e) { self._state = 'errored'; self._error = e; }
+    };
+    Object.defineProperty(this._controller, 'desiredSize', {
+      get: function () { return self._state === 'writable' ? 1 : null; }
+    });
+    if (typeof this._sink.start === 'function') {
+      try { Promise.resolve(this._sink.start(this._controller)).catch(function (e) { self._controller.error(e); }); }
+      catch (e) { self._controller.error(e); }
+    }
+  }
+  WritableStream.prototype.getWriter = function () {
+    if (this._locked) throw new TypeError('The stream is locked to a writer');
+    return new WritableStreamDefaultWriter(this);
+  };
+  WritableStream.prototype.abort = function (reason) {
+    this._state = 'errored';
+    this._error = reason;
+    if (typeof this._sink.abort === 'function') {
+      try { return Promise.resolve(this._sink.abort(reason)); } catch (e) { return Promise.reject(e); }
+    }
+    return Promise.resolve();
+  };
+  Object.defineProperty(WritableStream.prototype, 'locked', {
+    get: function () { return !!this._locked; }, configurable: true
+  });
+  Object.defineProperty(WritableStream.prototype, Symbol.toStringTag, { value: 'WritableStream', configurable: true });
+
+  function WritableStreamDefaultWriter(stream) {
+    this._stream = stream;
+    stream._locked = true;
+    this._chain = Promise.resolve();
+    this.closed = Promise.resolve();
+    this.ready = Promise.resolve();
+  }
+  WritableStreamDefaultWriter.prototype.write = function (chunk) {
+    var stream = this._stream;
+    if (stream._state !== 'writable') return Promise.reject(stream._error || new TypeError('The stream is not writable'));
+    this._chain = this._chain.then(function () {
+      if (typeof stream._sink.write === 'function') return stream._sink.write(chunk);
+    });
+    return this._chain;
+  };
+  WritableStreamDefaultWriter.prototype.close = function () {
+    var stream = this._stream;
+    if (stream._state !== 'writable') return Promise.reject(new TypeError('The stream is not writable'));
+    stream._state = 'closing';
+    this._chain = this._chain.then(function () {
+      if (typeof stream._sink.close === 'function') return stream._sink.close();
+    }).then(function () { stream._state = 'closed'; });
+    return this._chain;
+  };
+  WritableStreamDefaultWriter.prototype.abort = function (reason) { return this._stream.abort(reason); };
+  WritableStreamDefaultWriter.prototype.releaseLock = function () { this._stream._locked = false; };
+  Object.defineProperty(WritableStreamDefaultWriter.prototype, Symbol.toStringTag, { value: 'WritableStreamDefaultWriter', configurable: true });
+
+  function TransformStream(transformer, writableStrategy, readableStrategy) {
+    if (!(this instanceof TransformStream)) throw new TypeError("Failed to construct 'TransformStream': Please use the 'new' operator.");
+    transformer = transformer || {};
+    var readController;
+    var readable = new ReadableStream({
+      start: function (c) {
+        readController = c;
+        if (typeof transformer.start === 'function') return transformer.start(c);
+      }
+    });
+    function fail(e) { readController.error(e); throw e; }
+    var writable = new WritableStream({
+      write: function (chunk) {
+        if (typeof transformer.transform !== 'function') { readController.enqueue(chunk); return; }
+        try {
+          return Promise.resolve(transformer.transform(chunk, readController)).catch(fail);
+        } catch (e) { return fail(e); }
+      },
+      close: function () {
+        try {
+          return Promise.resolve(typeof transformer.flush === 'function' ? transformer.flush(readController) : undefined)
+            .then(function () { readController.close(); });
+        } catch (e) { return Promise.reject(e); }
+      },
+      abort: function (reason) { readController.error(reason); }
+    });
+    this.readable = readable;
+    this.writable = writable;
+  }
+  Object.defineProperty(TransformStream.prototype, Symbol.toStringTag, { value: 'TransformStream', configurable: true });
+
+  function TextDecoderStream(label, options) {
+    if (!(this instanceof TextDecoderStream)) throw new TypeError("Failed to construct 'TextDecoderStream': Please use the 'new' operator.");
+    var decoder = label === undefined ? new TextDecoder() : new TextDecoder(label, options || {});
+    var ts = new TransformStream({
+      transform: function (chunk, controller) {
+        var text = decoder.decode(chunk, { stream: true });
+        if (text) controller.enqueue(text);
+      },
+      flush: function (controller) {
+        var text = decoder.decode();
+        if (text) controller.enqueue(text);
+      }
+    });
+    this.readable = ts.readable;
+    this.writable = ts.writable;
+    this.encoding = decoder.encoding;
+    this.fatal = !!(options && options.fatal);
+    this.ignoreBOM = !!(options && options.ignoreBOM);
+  }
+  Object.defineProperty(TextDecoderStream.prototype, Symbol.toStringTag, { value: 'TextDecoderStream', configurable: true });
+
+  function TextEncoderStream() {
+    if (!(this instanceof TextEncoderStream)) throw new TypeError("Failed to construct 'TextEncoderStream': Please use the 'new' operator.");
+    var encoder = new TextEncoder();
+    var ts = new TransformStream({
+      transform: function (chunk, controller) { controller.enqueue(encoder.encode(chunk)); },
+      flush: function (controller) { var bytes = encoder.encode(''); if (bytes.length) controller.enqueue(bytes); }
+    });
+    this.readable = ts.readable;
+    this.writable = ts.writable;
+    this.encoding = 'utf-8';
+  }
+  Object.defineProperty(TextEncoderStream.prototype, Symbol.toStringTag, { value: 'TextEncoderStream', configurable: true });
+
+  function CountQueuingStrategy(init) { this.highWaterMark = init.highWaterMark; }
+  CountQueuingStrategy.prototype.size = function () { return 1; };
+  function ByteLengthQueuingStrategy(init) { this.highWaterMark = init.highWaterMark; }
+  ByteLengthQueuingStrategy.prototype.size = function (chunk) { return chunk.byteLength; };
+
+  def(G, 'ReadableStream', ReadableStream);
+  def(G, 'ReadableStreamDefaultReader', ReadableStreamDefaultReader);
+  def(G, 'WritableStream', WritableStream);
+  def(G, 'WritableStreamDefaultWriter', WritableStreamDefaultWriter);
+  def(G, 'TransformStream', TransformStream);
+  def(G, 'TextDecoderStream', TextDecoderStream);
+  def(G, 'TextEncoderStream', TextEncoderStream);
+  def(G, 'CountQueuingStrategy', CountQueuingStrategy);
+  def(G, 'ByteLengthQueuingStrategy', ByteLengthQueuingStrategy);
+})();
+
 // ---- Constructor prototypes ----------------------------------------------
 // Every constructor has a `prototype` object. Several native ones had none,
 // so `MutationObserver.prototype.observe = …` (performance and analytics

@@ -460,3 +460,34 @@ fn attribute_changes_restyle_only_when_a_rule_can_see_them() {
         "rgb(0, 0, 238)|rgb(255, 0, 0)|50|none|unobserved|also unobserved"
     );
 }
+
+#[test]
+fn streams_pipe_chunks_through_transforms() {
+    let mut page = page_with("<!doctype html><p>x</p>");
+    eval(
+        &mut page,
+        r#"window.__out = [];
+        var bytes = new ReadableStream({
+            start: function (c) {
+                c.enqueue(new Uint8Array([65]));
+                c.enqueue(new Uint8Array([66]));
+                c.close();
+            }
+        });
+        bytes.pipeThrough(new TextDecoderStream())
+            .pipeThrough(new TransformStream({
+                transform: function (chunk, c) { c.enqueue(chunk.toUpperCase()); }
+            }))
+            .pipeTo(new WritableStream({ write: function (chunk) { window.__out.push(chunk); } }))
+            .then(function () { window.__streamDone = window.__out.join(''); },
+                  function (e) { window.__streamDone = 'error:' + e; });
+        window.__out2 = [];
+        var plain = new ReadableStream({ start: function (c) { c.enqueue('x'); c.close(); } });
+        plain.pipeThrough(new TransformStream({ transform: function (v, c) { c.enqueue(v + v); } }))
+            .pipeTo(new WritableStream({ write: function (v) { window.__out2.push(v); } }));
+        "#,
+    );
+    page.run_event_loop_for(500);
+    assert_eq!(eval(&mut page, "window.__streamDone"), "AB");
+    assert_eq!(eval(&mut page, "window.__out2.join('')"), "xx");
+}
