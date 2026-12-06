@@ -1395,6 +1395,29 @@ fn parse_calc(expr: &str, font_size: f32, root_size: f32, viewport: Size) -> Opt
     }
 }
 
+/// Evaluates a `calc()` that reduces to a unitless number.
+///
+/// `calc(1 + 0.8 / var(--font-body-scale))` is a number, not a length, so
+/// `parse_calc` deliberately rejects it; `line-height` still accepts it as a
+/// unitless factor.
+pub fn parse_calc_number(
+    expr: &str,
+    font_size: f32,
+    root_size: f32,
+    viewport: Size,
+) -> Option<f32> {
+    let tokens = calc_tokens(expr);
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut pos = 0usize;
+    let value = calc_add(&tokens, &mut pos, font_size, root_size, viewport)?;
+    if pos != tokens.len() || value.px != 0.0 || value.pct != 0.0 {
+        return None;
+    }
+    Some(value.num)
+}
+
 /// Parses 1–4 length values using CSS's TRBL expansion.
 pub fn parse_four_lengths(text: &str, font_size: f32, root_size: f32, viewport: Size) -> Option<EdgesLength> {
     let mut parts: Vec<&str> = Vec::new();
@@ -1684,6 +1707,11 @@ mod tests {
             parse_length("calc(200px + 2 * 30px)", 16.0, 16.0, Size::new(1280.0, 800.0)),
             Some(Length::Px(260.0))
         );
+        // A calc that reduces to a number is not a length, but it is a valid
+        // unitless line-height (Dawn's `calc(1 + 0.8 / var(--font-body-scale))`).
+        let n = parse_calc_number("1 + 0.8 / 1.15", 16.0, 16.0, Size::new(1280.0, 800.0)).unwrap();
+        assert!((n - 1.6956522).abs() < 0.0001, "{n}");
+        assert_eq!(parse_calc_number("1px + 1", 16.0, 16.0, Size::new(1280.0, 800.0)), None);
     }
 
     #[test]

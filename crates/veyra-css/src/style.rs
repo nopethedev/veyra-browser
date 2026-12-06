@@ -1194,6 +1194,15 @@ impl ComputedStyle {
                     self.line_height_factor = Some(1.2);
                     self.line_height = (self.font_size * 1.2).max(1.0);
                     self.line_height_normal = true;
+                } else if let Some(n) = v
+                    .strip_prefix("calc(")
+                    .and_then(|_| parse_calc_number(v, self.font_size, ctx.root_font_size, vp))
+                {
+                    // A unitless calc() is still a number, so it inherits as a
+                    // factor like a plain unitless line-height.
+                    self.line_height_factor = Some(n);
+                    self.line_height = (n * self.font_size).max(1.0);
+                    self.line_height_normal = false;
                 } else if let Ok(n) = v.parse::<f32>() {
                     // Unitless: keeps inheriting as a factor, not as pixels.
                     self.line_height_factor = Some(n);
@@ -2799,6 +2808,18 @@ mod tests {
         assert_eq!(s.color, Color::rgb(34, 34, 34));
         s.apply("background", "light-dark(white, rgb(0, 0, 0))", &c);
         assert_eq!(s.background_color, Color::rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn unitless_calc_line_height_inherits_as_factor() {
+        let c = ctx();
+        let mut s = ComputedStyle::initial();
+        assert!(s.apply("line-height", "calc(1 + 0.6)", &c));
+        assert_eq!(s.line_height_factor, Some(1.6));
+        assert_eq!(s.line_height, 25.6);
+        let mut child = ComputedStyle::inherit_base(&s);
+        child.apply("font-size", "20px", &c);
+        assert_eq!(child.line_height, 32.0);
     }
 
     #[test]

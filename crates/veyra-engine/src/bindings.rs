@@ -1466,14 +1466,28 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             let observer = observer_for_cb.clone();
             let st = st_observe.clone();
             let notify = it.native("io", 0, move |it, _, _| {
-                let rect = node
-                    .and_then(|n| st.borrow().boxes.get(&n).copied())
-                    .unwrap_or(veyra_common::Rect::new(0.0, 0.0, 0.0, 0.0));
+                let (rect, viewport, scroll) = {
+                    let s = st.borrow();
+                    (
+                        node.and_then(|n| s.boxes.get(&n).copied())
+                            .unwrap_or(veyra_common::Rect::new(0.0, 0.0, 0.0, 0.0)),
+                        s.viewport,
+                        s.scroll,
+                    )
+                };
+                // Only what is actually in the visual viewport intersects. Dawn
+                // defers product recommendations until their section scrolls
+                // near the viewport; treating every target as intersecting
+                // loaded a 449px section Chromium keeps empty on first paint.
+                let visible = rect.bottom() > scroll.y
+                    && rect.y < scroll.y + viewport.h
+                    && rect.right() > scroll.x
+                    && rect.x < scroll.x + viewport.w;
                 let entry = it.object();
                 if let Some(eo) = entry.as_object() {
                     define(eo, "target", target.clone());
-                    define(eo, "isIntersecting", Value::Bool(true));
-                    define(eo, "intersectionRatio", Value::Number(1.0));
+                    define(eo, "isIntersecting", Value::Bool(visible));
+                    define(eo, "intersectionRatio", Value::Number(if visible { 1.0 } else { 0.0 }));
                     define(eo, "time", Value::Number(it.now_ms()));
                     let make_rect = |it: &mut Interp| {
                         let r = it.object();
@@ -1490,7 +1504,21 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
                     };
                     let bounding = make_rect(it);
                     define(eo, "boundingClientRect", bounding);
-                    define(eo, "intersectionRect", make_rect(it));
+                    let intersection = if visible {
+                        make_rect(it)
+                    } else {
+                        let r = it.object();
+                        if let Some(ro) = r.as_object() {
+                            for (k, v) in [
+                                ("x", 0.0), ("y", 0.0), ("top", 0.0), ("left", 0.0),
+                                ("right", 0.0), ("bottom", 0.0), ("width", 0.0), ("height", 0.0),
+                            ] {
+                                define(ro, k, Value::Number(v));
+                            }
+                        }
+                        r
+                    };
+                    define(eo, "intersectionRect", intersection);
                     define(eo, "rootBounds", Value::Null);
                 }
                 let entries = it.array_from(vec![entry]);

@@ -19,7 +19,7 @@
     {
       "name": "Layout",
       "percent": 65,
-      "note": "block, inline, floats, flex, grid, tables, positioning; 104/110 conformance cases"
+      "note": "block, inline, floats, flex, grid, tables, positioning; 110/110 conformance cases"
     },
     {
       "name": "Painting",
@@ -54,7 +54,7 @@
     {
       "name": "Web APIs",
       "percent": 50,
-      "note": "fetch, XHR, Blob, storage, timers; no ReadableStream or workers"
+      "note": "fetch, XHR, Blob, storage, timers; ReadableStream/WritableStream/TransformStream; no workers"
     },
     {
       "name": "Networking",
@@ -74,7 +74,7 @@
     {
       "name": "Site compatibility",
       "percent": 70,
-      "note": "testsite passes 150/150 checks. Re-measured with the restored Playwright Chromium 159: the 1024x768/1440x900 viewport diff is 4.16%/3.43%; scrolled to the SVG lab it is 2.51%/4.71%. The WebGL 1 fixture's first Chromium reference (SwiftShader) is 1.42%. The six-page real-site sweep (Markdown Guide, Dan Luu, NPR text, Dawn product, Grid by Example, Bootstrap docs, both viewports) now measures full-page diffs of 1.23–27.82%, median 8.45%. Grid falls from 24.66%/33.04% to 21.48%/27.82%: its header now matches Chromium at 285 px and the texture paints, so the remaining gap is five/seven cards wrapping one extra 26 px line (130/182 px taller) plus Chromium's visible Twitter follow iframe. Dawn is 1.46%/1.23%: the variant pills list in three 45 px rows and the clip-hidden skip link stays out of paint; its 257–330 px height gap is product copy and accordions. Markdown remains 374–407 px shorter with lazy-image heights open and an ethicalads network 403; Bootstrap's navbar ::after gradient fills only the top ~15 px. Dawn still throws three theme-script errors; fetch, shadow DOM, IndexedDB (heap-only), Canvas 2D and WebGL 1 run. No WebGL 2 is claimed."
+      "note": "testsite passes 150/150 checks and layout conformance 110/110. Real-page sweep on 2026-12-06: 2.74–11.69%, median 8.68%, worst Markdown Guide at 1024x768 (11.69%). Grid is 11.35%/10.99% with exact 11910/7434 px heights and 37/37 card and description heights matching; its remaining diff is texture/glyph rasterisation and the missing visible Twitter iframe, not track sizing or wraps. Dawn is 2.74%/3.18%: description 304 px and accordion 50 px now match, page is 10–11 px tall, and three theme-script errors remain. Dan Luu is 9.72%/6.93%; one long SWE-Bench link row is still 38 px instead of 19 px (unfinished text/line-break work). Markdown is 455/326 px shorter with a lazy-image height gap and an ethicalads 403; Bootstrap is 27 px shorter with its navbar ::after gradient only ~15 px tall. Fetch, shadow DOM, IndexedDB (heap-only), Canvas 2D, Web Streams and WebGL 1 run. No WebGL 2 is claimed."
     }
   ],
   "footnotes": [

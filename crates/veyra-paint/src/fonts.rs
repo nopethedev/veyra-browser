@@ -340,7 +340,7 @@ impl FontSystem {
         let mut out = vec![0.0f32; starts.len()];
         for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
             let idx = starts.partition_point(|b| *b < info.cluster as usize).min(out.len().saturating_sub(1));
-            out[idx] += pos.x_advance as f32 / upem * size;
+            out[idx] += hinted_advance(&rb, info.glyph_id, pos.x_advance, upem, size);
         }
         for v in out.iter_mut() {
             *v += spec.letter_spacing;
@@ -528,10 +528,33 @@ fn shape_width(data: &[u8], text: &str, spec: &FontSpec) -> Option<f32> {
     buf.push_str(text);
     let glyphs = rustybuzz::shape(&face, &[], buf);
     let mut width = 0.0f32;
-    for pos in glyphs.glyph_positions() {
-        width += pos.x_advance as f32;
+    for (info, pos) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
+        width += hinted_advance(&face, info.glyph_id, pos.x_advance, upem, size);
     }
-    Some(width / upem * size + spec.letter_spacing * text.chars().count() as f32)
+    Some(width + spec.letter_spacing * text.chars().count() as f32)
+}
+
+/// One glyph's advance as Chromium lays it out.
+///
+/// FreeType hints the base advance to a whole pixel at 1x, while GPOS kerning
+/// remains fractional. On Assistant 16px that is `T=9`, `h=9`, `i=4`, `s=7`
+/// (raw 8.528/8.64/3.872/6.656), and the per-word sums are what Chromium's wrap
+/// points are built from. Rounding only the run total, or keeping every
+/// advance fractional, made a paragraph 6px narrower and wrapped it one line
+/// early.
+fn hinted_advance(
+    face: &rustybuzz::Face,
+    glyph_id: u32,
+    shaped_advance: i32,
+    upem: f32,
+    size: f32,
+) -> f32 {
+    let raw = face
+        .glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(glyph_id as u16))
+        .unwrap_or(0) as f32;
+    let base = (raw / upem * size).round();
+    let kern = (shaped_advance as f32 - raw) / upem * size;
+    base + kern
 }
 
 impl TextMeasure for FontSystem {
@@ -619,17 +642,20 @@ mod tests {
     }
 
     #[test]
-    fn web_fonts_keep_fractional_advances() {
+    fn web_fonts_use_hinted_base_advances() {
         let fonts = FontSystem::new();
-        // The same bytes registered as a page font: hinting is a property of
-        // the face's origin, not of the glyphs, so the widths must differ.
+        // Chromium hints base advances to whole pixels for downloaded faces
+        // too, so the same bytes must measure almost the same either way; only
+        // the fractional GPOS kern may differ from the embedded kern rounding.
         assert!(fonts.add_web_font("Fixture Sans", 400, false, REGULAR));
         let mut web = spec(14.0);
         web.family = "Fixture Sans".into();
         let embedded = fonts.measure("Handgloves", &spec(14.0));
         let downloaded = fonts.measure("Handgloves", &web);
-        assert!(downloaded < embedded, "downloaded={downloaded} embedded={embedded}");
-        assert!(embedded - downloaded > 0.2, "rounding difference vanished");
+        assert!(
+            (downloaded - embedded).abs() < 0.5,
+            "downloaded={downloaded} embedded={embedded}"
+        );
     }
 
     #[test]

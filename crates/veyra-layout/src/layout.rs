@@ -1574,6 +1574,17 @@ impl<'a> Engine<'a> {
         // `mdn-dropdown` menu buttons never rendered).
         let mut kids: Vec<NodeId> = Vec::new();
         self.flatten_contents(node, &mut kids, 0);
+        // A closed `<details>` shows only its first summary. Chromium keeps
+        // laying out the hidden children but excludes them from the details'
+        // height; laying them out in flow made Dawn's closed accordion 34px
+        // too tall and pushed everything below it down.
+        if self.doc.tag_name(node) == "details" && self.doc.attr(node, "open").is_none() {
+            let summary = kids
+                .iter()
+                .copied()
+                .find(|k| self.doc.tag_name(*k) == "summary");
+            kids.retain(|k| Some(*k) == summary);
+        }
         // Whether any child contributes to the flow. An element with none but
         // with generated content (an icon-only button) still has a line box.
         let mut has_in_flow = false;
@@ -2200,8 +2211,34 @@ impl<'a> Engine<'a> {
                     // to stay on its line and overflow, not wrap before the
                     // span, which every narrow column of text with a link or an
                     // icon was doing.
-                    let can_break =
-                        space > 0.0 || token.style.overflow_wrap == OverflowWrap::Anywhere;
+                    let after_hyphen = current
+                        .last()
+                        .is_some_and(|p| p.token.kind.is_text() && p.token.text.ends_with('-'));
+                    let mut can_break = space > 0.0
+                        || after_hyphen
+                        || token.style.overflow_wrap == OverflowWrap::Anywhere;
+                    // The tokenizer splits a hyphenated word into separate
+                    // tokens, so shaping each token loses the kerning across
+                    // the hyphen and their widths can add up a pixel wider
+                    // than the word's max-content width. A flex item sized to
+                    // that width then broke at the hyphen and grew a second
+                    // line (Dan Luu's "SWE-Bench" row came out 38px tall
+                    // instead of 19). If the two tokens fit when shaped as
+                    // the joined word Chromium sees, keep them together.
+                    if after_hyphen && can_break && !current.is_empty() {
+                        if let (Some(prev), TokenKind::Text { text }) =
+                            (current.last(), &token.kind)
+                        {
+                            if let TokenKind::Text { text: before } = &prev.token.kind {
+                                let mut joined = before.clone();
+                                joined.push_str(text);
+                                let joined_w = self.fonts.measure(&joined, &token.font);
+                                if prev.x + joined_w <= avail {
+                                    can_break = false;
+                                }
+                            }
+                        }
+                    }
                     if !no_wrap && can_break && x + space + tw > avail && !current.is_empty() {
                         flush(&mut current, &mut lines, &mut x);
                         line_top += line_height;
@@ -2211,6 +2248,39 @@ impl<'a> Engine<'a> {
                         // the previous line; browsers do not carry it over, so
                         // the new line does not start with a stray space.
                         extra_space = 0.0;
+                    } else if !no_wrap
+                        && !can_break
+                        && x + space + tw > avail
+                        && !current.is_empty()
+                    {
+                        // This token glues to the preceding one (an NBSP, for
+                        // instance). If it does not fit, the whole unbreakable
+                        // run has to move to the next line, not overflow the
+                        // current one. Move back to the last soft opportunity
+                        // instead of dropping the token.
+                        if let Some(start) = current
+                            .iter()
+                            .rposition(|p| p.space_before > 0.0)
+                            .filter(|start| *start > 0)
+                        {
+                            let moved = current.split_off(start);
+                            flush(&mut current, &mut lines, &mut x);
+                            line_top += line_height;
+                            cur_inset = float_insets(&self.active_floats, line_top, line_height, content);
+                            avail = (max_w - cur_inset.0 - cur_inset.1).max(0.0);
+                            if !moved.is_empty() {
+                                line_insets.push(cur_inset);
+                            }
+                            x = 0.0;
+                            for (i, mut p) in moved.into_iter().enumerate() {
+                                let gap = if i == 0 { 0.0 } else { p.space_before };
+                                p.space_before = gap;
+                                p.x = x + gap;
+                                x = p.x + p.w;
+                                current.push(p);
+                            }
+                            extra_space = 0.0;
+                        }
                     }
                     if !no_wrap && x + space + tw > avail && current.is_empty() && tw > avail {
                         // Break very long words into chunks when allowed.
@@ -2749,7 +2819,7 @@ impl<'a> Engine<'a> {
             });
         };
         let push_space = |out: &mut Vec<InlineToken>| {
-            let w = self.fonts.measure(" ", &font);
+            let w = self.fonts.measure(" ", &font) + style.word_spacing;
             out.push(InlineToken {
                 kind: TokenKind::Space { width: w },
                 text: " ".into(),
@@ -2835,6 +2905,17 @@ impl<'a> Engine<'a> {
                 }
             } else {
                 word.push(ch);
+                // A hyphen offers a line break after it. Keep the hyphen on
+                // the preceding chunk so that chunk's measured width includes
+                // it; the line breaker treats a following text token as a
+                // soft opportunity (see `can_break`).
+                let next_is_space = chars
+                    .peek()
+                    .is_none_or(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{000C}'));
+                if ch == '-' && !next_is_space {
+                    push_text(&word, out);
+                    word.clear();
+                }
                 prev_space = false;
             }
         }
@@ -3105,7 +3186,12 @@ impl<'a> Engine<'a> {
                         // A bare text run in a flex container becomes one
                         // anonymous item: the whitespace around it is not
                         // rendered, so it does not widen the item.
-                        let w = self.max_content_text_width(t.trim(), &FontSpec::from_style(style), style.text_transform);
+                        let w = self.max_content_text_width(
+                            t.trim(),
+                            &FontSpec::from_style(style),
+                            style.text_transform,
+                            style.word_spacing,
+                        );
                         if row {
                             total += w;
                         } else {
@@ -3254,6 +3340,7 @@ impl<'a> Engine<'a> {
                     t.trim(),
                     &FontSpec::from_style(style),
                     style.text_transform,
+                    style.word_spacing,
                 );
                 let c = if flow_column { auto_pos } else { auto_pos % ncols };
                 auto_pos += 1;
@@ -3277,7 +3364,7 @@ impl<'a> Engine<'a> {
             return w;
         }
         let font = FontSpec::from_style(style);
-        let space_w = self.fonts.measure(" ", &font);
+        let space_w = self.fonts.measure(" ", &font) + style.word_spacing;
         let mut total = 0.0f32;
         let mut max = 0.0f32;
         let mut has_text = false;
@@ -3294,7 +3381,12 @@ impl<'a> Engine<'a> {
                     if total > 0.0 && (pending_space || lead) {
                         total += space_w;
                     }
-                    total += self.max_content_text_width(&t, &font, style.text_transform);
+                    total += self.max_content_text_width(
+                        &t,
+                        &font,
+                        style.text_transform,
+                        style.word_spacing,
+                    );
                     pending_space = t.ends_with([' ', '\t', '\n', '\r']);
                 }
                 Some(NodeType::Element(_)) => {
@@ -3348,13 +3440,22 @@ impl<'a> Engine<'a> {
     /// breaker places, so a box sized to its own max-content width wrapped its
     /// last word onto a second line (the GitHub eyebrow banner's 46px pill laid
     /// out 66px tall because of that one pixel).
-    fn max_content_text_width(&mut self, text: &str, font: &FontSpec, transform: TextTransform) -> f32 {
+    fn max_content_text_width(
+        &mut self,
+        text: &str,
+        font: &FontSpec,
+        transform: TextTransform,
+        word_spacing: f32,
+    ) -> f32 {
         let text = apply_text_transform(text, transform);
         let mut total = 0.0f32;
         let mut first = true;
-        for word in text.split_whitespace() {
+        // Only ASCII whitespace separates words for line breaking. `split_whitespace`
+        // also treats NBSP as a separator, which made `foo\u{a0}bar` measure as
+        // two short words instead of one unbreakable one.
+        for word in text.split(is_css_space).filter(|w| !w.is_empty()) {
             if !first {
-                total += self.fonts.measure(" ", font);
+                total += self.fonts.measure(" ", font) + word_spacing;
             }
             total += self.fonts.measure(word, font);
             first = false;
@@ -3497,7 +3598,7 @@ impl<'a> Engine<'a> {
                             widest = widest.max(self.fonts.measure(ch.encode_utf8(&mut buf), &font));
                         }
                     } else {
-                        for word in text.split_whitespace() {
+                        for word in text.split(is_css_space).filter(|w| !w.is_empty()) {
                             widest = widest.max(self.fonts.measure(word, &font));
                         }
                     }
@@ -3532,7 +3633,11 @@ impl<'a> Engine<'a> {
 
     fn flex_text(&self, node: NodeId) -> String {
         match self.doc.node(node).map(|n| n.node_type.clone()) {
-            Some(NodeType::Text(t)) => t.split_whitespace().collect::<Vec<_>>().join(" "),
+            Some(NodeType::Text(t)) => t
+                .split(is_css_space)
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
             _ => String::new(),
         }
     }
@@ -5811,6 +5916,13 @@ struct PlacedToken {
     space_before: f32,
 }
 
+/// ASCII whitespace as CSS collapsible whitespace. Notably NBSP is not here:
+/// it is a non-breaking space and must stay inside a word for measurement and
+/// line breaking.
+fn is_css_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{000C}')
+}
+
 fn collect_box_nodes(b: &LayoutBox, out: &mut Vec<NodeId>) {
     // Generated boxes are not owned by their host: listing the host here made
     // `shift_box` move the host's text fragments along with the icon, so every
@@ -6286,6 +6398,65 @@ mod tests {
     }
 
     #[test]
+    fn closed_details_lay_out_only_the_summary() {
+        let css = "body{margin:0} summary{display:block;height:20px;margin:0}";
+        let (doc, tree) = build(
+            "<details id=d><summary>s</summary><div id=c style='height:50px'></div></details>\
+             <div id=after style='height:10px'></div>",
+            css,
+            500.0,
+        );
+        let details = tree.boxes[&doc.get_element_by_id("d").unwrap()];
+        let after = tree.boxes[&doc.get_element_by_id("after").unwrap()];
+        assert_eq!(details.h, 20.0, "closed details height");
+        assert_eq!(after.y, 20.0, "closed details content leaked into flow");
+        assert!(!tree.boxes.contains_key(&doc.get_element_by_id("c").unwrap()));
+
+        let (doc, tree) = build(
+            "<details id=d open><summary>s</summary><div id=c style='height:50px'></div></details>",
+            css,
+            500.0,
+        );
+        let details = tree.boxes[&doc.get_element_by_id("d").unwrap()];
+        let child = tree.boxes[&doc.get_element_by_id("c").unwrap()];
+        assert_eq!((details.h, child.y, child.h), (70.0, 20.0, 50.0));
+    }
+
+    #[test]
+    fn hyphen_is_a_soft_wrap_opportunity() {
+        let (_, tree) = build(
+            "<p>well-known</p>",
+            "body{margin:0} p{margin:0;font-size:16px;width:50px}",
+            300.0,
+        );
+        let lines: std::collections::HashSet<i32> =
+            tree.texts.iter().map(|t| t.rect.y as i32).collect();
+        assert!(lines.len() >= 2, "hyphenated word did not wrap: {lines:?}");
+    }
+
+    #[test]
+    fn nbsp_is_not_a_word_separator_for_intrinsic_width() {
+        let (doc, tree) = build(
+            "<div id=x>foo\u{00a0}bar</div>",
+            "body{margin:0} #x{width:min-content;font-size:16px}",
+            500.0,
+        );
+        let w = tree.boxes[&doc.get_element_by_id("x").unwrap()].w;
+        assert!(w > 50.0, "NBSP split the word: width {w}");
+    }
+
+    #[test]
+    fn word_spacing_widens_max_content() {
+        let (doc, tree) = build(
+            "<div id=x>a b</div>",
+            "body{margin:0} #x{width:max-content;font-size:16px;word-spacing:20px}",
+            500.0,
+        );
+        let w = tree.boxes[&doc.get_element_by_id("x").unwrap()].w;
+        assert!(w > 35.0, "word-spacing was not measured: width {w}");
+    }
+
+    #[test]
     fn min_max_height_applies_when_parent_height_is_auto() {
         let (doc, tree) = build(
             "<div id=a style='min-height:100px;height:20px'></div>\
@@ -6413,6 +6584,20 @@ mod tests {
         assert!((a.x - (f.x + 10.0)).abs() < 1.0, "a.x {}", a.x);
         assert!((a.w - 140.0).abs() < 1.0, "a.w {}", a.w);
         assert!((b.right() - (f.right() - 10.0)).abs() < 1.0, "b right {}", b.right());
+    }
+
+    #[test]
+    fn hyphenated_flex_item_fits_its_max_content_width() {
+        // "SWE-" + "Bench" shape one pixel wider separately than the joined
+        // word, so a flex item at its max-content width used to break at the
+        // hyphen and double its height.
+        let (doc, tree) = build(
+            "<ul><li id=x><d>07/26</d><a>SWE-Bench</a></li></ul>",
+            "body,ul{margin:0;padding:0} li{display:flex} d{width:64px}",
+            500.0,
+        );
+        let li = tree.boxes[&doc.get_element_by_id("x").unwrap()];
+        assert!((li.h - 19.0).abs() < 1.0, "hyphenated flex item height {}", li.h);
     }
 
     #[test]

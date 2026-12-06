@@ -38,7 +38,7 @@ const SITES = [
     category: 'docs / markdown',
     url: 'https://www.markdownguide.org/basic-syntax/',
     causes: [
-      'Lazy images now keep Chromium’s zero-height placeholder until they approach the viewport, and DocSearch initializes; the document is still ~412 px shorter, and text/glyph rasterisation dominates the remaining diff.',
+      'Lazy images keep Chromium’s zero-height placeholder until they approach the viewport, and DocSearch initializes; the document is 455 px shorter at 1024 (22748 vs 23203) and 326 px at 1440 (21860 vs 22186), and text/glyph rasterisation dominates the remaining diff.',
       'The one remaining console error is ethicalads returning HTTP 403 (a third-party ad request), not a Veyra script failure.',
     ],
   },
@@ -48,8 +48,8 @@ const SITES = [
     category: 'static blog',
     url: 'https://danluu.com/',
     causes: [
-      '`line-height: normal` now resolves to the font’s 19 px height, so the old +26 px accumulation is gone; the document is 7007 px against Chromium’s 7023 px.',
-      'The remaining row offsets are subpixel LayoutUnit accumulation (about 1 px by the fourth screen) and glyph rasterisation; there is no CSS or JS failure.',
+      '`line-height: normal` resolves to the font’s 19 px height; the document is 7026 px against Chromium’s 7023 px.',
+      'One long hyphenated link row still measures 38 px instead of 19 px (the `SWE-Bench` title), shifting later rows by 19 px; this is an unfinished line-breaking/max-content interaction, and glyph rasterisation accounts for the rest. There is no JS failure.',
     ],
   },
   {
@@ -68,9 +68,9 @@ const SITES = [
     category: 'shop product',
     url: 'https://theme-dawn-demo.myshopify.com/products/puff-olive-leaf',
     causes: [
-      'The six variant pills now form three rows of two, 45 px apart, and the `clip: rect(0 0 0 0)` skip link stays out of paint.',
-      'The page is 330 px shorter at 1024 (3126 vs 3456) and 257 px shorter at 1440 (3513 vs 3770); the product description is 209 px against Chromium’s 304 and the first accordion 86 against 52, while the product wrapper matches at 1837.8 px.',
-      'Theme scripts still throw (inline items is not defined, a module await error, portable-wallets parse), but the product image and text now paint.',
+      'The variant pills form three rows of two 45 px apart, the clip-hidden skip link stays out of paint, and the product description now matches Chromium at 304 px (86.4 + 201.6 px paragraphs, 16 px margins); the accordion summary and details are 50 px, matching Chromium.',
+      'The page is 10 px taller at 1024 (3466 vs 3456) and 11 px taller at 1440 (3781 vs 3770), so the description subtree is no longer dropped; product recommendations now stay unloaded until their section enters the viewport, as they do in Chromium.',
+      'Theme scripts still throw three errors (inline items is not defined, a module await error, portable-wallets parse); glyph positions and the image texture account for most remaining differing pixels.',
     ],
   },
   {
@@ -79,9 +79,8 @@ const SITES = [
     category: 'CSS grid',
     url: 'https://gridbyexample.com/examples/',
     causes: [
-      'The header now matches Chromium at both widths (`y=26, h=285`) and its `/img/inflicted.png` texture paints; the nav’s 26 px bottom margin collapses out instead of growing the header.',
-      'Text measurement is the remaining dominant cause: at 1440 seven example cards wrap one extra 26 px line (document 7616 vs 7434), and at 1024 five do (12040 vs 11910). Each affected row pushes every later card down, so most differing pixels sit below y=6500.',
-      'The visible 193x28 Twitter follow iframe Chromium inserts near the header is still absent in Veyra; only the hidden widget iframe exists.',
+      'The header matches Chromium at both widths (`y=26, h=285`) with its `/img/inflicted.png` texture, and all 37 example cards now match: 0 card-height and 0 description-height differences, complete page heights 11910/7434 exactly, tracks 444.797px ×2 at 1024 and 300px ×4 at 1440.',
+      'Remaining differing pixels are texture/glyph rasterisation and the absent visible 193x28 Twitter follow iframe; there is no track-size or wrap error left.',
     ],
   },
   {

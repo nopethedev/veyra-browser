@@ -978,7 +978,6 @@ impl Page {
         // Re-parsing every stylesheet, restyling every element and cloning
         // the whole document on each rebuild was what a page with a ticking
         // timer paid every frame, and why scrolling such pages stuttered.
-        let sheets_changed;
         let sheet_count;
         {
             let mut s = self.state.borrow_mut();
@@ -986,7 +985,6 @@ impl Page {
             let wanted = Size::new(self.viewport.w.max(1.0), self.viewport.h.max(1.0));
             let viewport_changed = s.styles.media.viewport != wanted;
             s.styles.set_viewport(self.viewport.w, self.viewport.h);
-            sheets_changed = s.style_sources_cache.is_none() || s.doc_sheets_dirty || s.full_restyle;
             let t_compute = std::time::Instant::now();
             if viewport_changed || s.style_sources_cache.is_none() || s.styles.styles.is_empty() {
                 if trace {
@@ -1019,17 +1017,21 @@ impl Page {
             }
             s.dirty = false;
         }
-        // `@font-face` rules of inline styles only change when the sheets do.
-        let inline_styles: Vec<String> = if sheets_changed {
+        // Inline `@font-face` rules are part of the document, not of a fetched
+        // sheet, so `fetch_css` never sees them. Scan them on every rebuild
+        // that has one: Shopify Dawn declares Assistant inline, and waiting
+        // for a sheet change meant the browser never loaded it.
+        let inline_styles: Vec<String> = {
             let s = self.state.borrow();
             s.doc
                 .elements_in_document_order()
                 .into_iter()
                 .filter(|n| s.doc.tag_name(*n) == "style")
-                .map(|n| s.doc.text_content(n))
+                .filter_map(|n| {
+                    let css = s.doc.text_content(n);
+                    css.contains("@font-face").then_some(css)
+                })
                 .collect()
-        } else {
-            Vec::new()
         };
         let sources = vec![(); sheet_count];
         if trace { eprintln!("REBUILD styles ms={} sheets={} rss_mb={}", t0.elapsed().as_millis(), sources.len(), rss_mb()); }
@@ -1040,7 +1042,7 @@ impl Page {
         for css in &inline_styles {
             self.queue_font_faces(css, &doc_base);
         }
-        let used_families: HashSet<String> = {
+        let used_faces: HashSet<(String, bool, u16)> = {
             let s = self.state.borrow();
             let mut used = HashSet::new();
             for style in s
@@ -1049,6 +1051,7 @@ impl Page {
                 .values()
                 .chain(s.styles.pseudo.values())
             {
+                let italic = style.font_style != veyra_css::style::FontStyle::Normal;
                 for family in style.font_family.split(',') {
                     let name = family
                         .trim()
@@ -1057,13 +1060,13 @@ impl Page {
                         .trim()
                         .to_ascii_lowercase();
                     if !name.is_empty() {
-                        used.insert(name);
+                        used.insert((name, italic, style.font_weight));
                     }
                 }
             }
             used
         };
-        self.load_pending_fonts(&used_families);
+        self.load_pending_fonts(&used_faces);
         // `ch`/`ex` are font metrics, and the page's own faces are in the
         // FontSystem only now. Refresh the ratios; when they moved, restyle so
         // lengths such as `inline-size: 16ch` resolve against the real font.
@@ -2732,14 +2735,71 @@ impl Page {
     /// first style pass keeps a page that declares dozens of unicode-range
     /// subsets (MDN ships ~30) from spending its whole load budget on fonts
     /// it never draws.
-    fn load_pending_fonts(&mut self, used: &HashSet<String>) {
+    /// Loads the faces a page's styles actually use, best candidates first.
+    ///
+    /// Google Fonts lists ten italic subsets before any upright face. With a
+    /// per-family cap of three, those italics took every slot and regular text
+    /// fell back to DejaVu, which is several percent wider and wrapped a line
+    /// early across whole grids. Upright faces that cover basic Latin and the
+    /// used weights now come first; italic and non-Latin subsets follow.
+    fn load_pending_fonts(&mut self, used: &HashSet<(String, bool, u16)>) {
         const MAX_FONTS: usize = 24;
-        const MAX_PER_FAMILY: usize = 3;
+        const MAX_PER_FAMILY: usize = 8;
+        const DEFAULT_WEIGHT: u16 = 400;
         const BUDGET_MS: u128 = 4000;
         if self.fonts_loaded >= MAX_FONTS || self.fonts_ms >= BUDGET_MS {
             return;
         }
         let debug = std::env::var_os("VEYRA_DEBUG_FONTS").is_some();
+        let family_of = |face: &veyra_css::FontFaceRule| {
+            face.family
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim()
+                .to_ascii_lowercase()
+        };
+        let covers_basic_latin = |face: &veyra_css::FontFaceRule| {
+            face.unicode_range.is_empty()
+                || face
+                    .unicode_range
+                    .iter()
+                    .any(|&(lo, hi)| lo <= 0x007A && hi >= 0x0041)
+        };
+        let face_serves = |face: &veyra_css::FontFaceRule, italic: bool, weight: u16| {
+            if face.italic != italic {
+                return false;
+            }
+            match face.weight_range {
+                Some((lo, hi)) => weight >= lo && weight <= hi,
+                None => face.weight.unwrap_or(DEFAULT_WEIGHT) == weight,
+            }
+        };
+        self.pending_fonts.sort_by_key(|(face, _)| {
+            let family = family_of(face);
+            let family_used = used.iter().any(|(f, _, _)| *f == family);
+            let exact = used
+                .iter()
+                .any(|(f, italic, weight)| *f == family && face_serves(face, *italic, *weight));
+            let used_weight = |italic: bool| {
+                used.iter()
+                    .filter(|(f, i, _)| *f == family && *i == italic)
+                    .map(|(_, _, weight)| *weight)
+                    .min()
+            };
+            let face_weight = face.weight.unwrap_or(DEFAULT_WEIGHT);
+            let distance = used_weight(face.italic)
+                .map(|weight| face_weight.abs_diff(weight))
+                .unwrap_or_else(|| face_weight.abs_diff(DEFAULT_WEIGHT));
+            (
+                !family_used,
+                family,
+                !exact,
+                !covers_basic_latin(face),
+                face.italic,
+                distance,
+            )
+        });
         let mut per_family: HashMap<String, usize> = HashMap::new();
         let mut i = 0usize;
         while i < self.pending_fonts.len() {
@@ -2747,14 +2807,8 @@ impl Page {
                 break;
             }
             let (face, base) = self.pending_fonts[i].clone();
-            let family = face
-                .family
-                .trim()
-                .trim_matches('"')
-                .trim_matches('\'')
-                .trim()
-                .to_ascii_lowercase();
-            if !used.is_empty() && !used.contains(&family) {
+            let family = family_of(&face);
+            if !used.is_empty() && !used.iter().any(|(f, _, _)| *f == family) {
                 i += 1;
                 continue;
             }
@@ -3415,7 +3469,11 @@ impl Page {
             if source.trim().is_empty() {
                 return;
             }
-            if self.script_texts.len() < 80 {
+            // Only inline scripts feed the CSS-chunk harvest below. Third-party
+            // bundles (Shop Pay's preloads.js) list their own checkout
+            // stylesheets, and treating those as page styles leaked checkout
+            // resets into the document.
+            if src.is_none() && self.script_texts.len() < 80 {
                 self.script_texts.push(source.clone());
             }
             self.state.borrow_mut().current_script = Some(script_node);
@@ -3806,7 +3864,12 @@ fn extract_css_urls(text: &str) -> Vec<String> {
         }
         if start < end {
             let candidate = &normalized[start..end];
-            if (candidate.starts_with('/') || candidate.starts_with("http") || candidate.starts_with("./"))
+            // Only root-relative and relative chunk paths. A third-party
+            // bundle may embed an absolute stylesheet URL for its own iframe
+            // or shadow root (Shopify's checkout-web app does this); fetching
+            // that as a document stylesheet leaked its global reset into the
+            // page and zeroed every `<p>` margin.
+            if (candidate.starts_with('/') || candidate.starts_with("./"))
                 && !candidate.contains(' ')
                 && !candidate.contains('\\')
             {
@@ -3916,7 +3979,7 @@ fn collect_background_urls(b: &veyra_layout::LayoutBox, out: &mut Vec<Url>) {
 
 #[cfg(test)]
 mod font_face_tests {
-    use super::font_face_key;
+    use super::{extract_css_urls, font_face_key};
 
     #[test]
     fn one_file_may_back_several_faces() {
@@ -3927,6 +3990,19 @@ mod font_face_tests {
         assert_ne!(font_face_key("Mona Sans", 400, false, src), font_face_key("Mona Sans", 700, false, src));
         // Same family and weight, italic and upright.
         assert_ne!(font_face_key("Mona Sans", 400, false, src), font_face_key("Mona Sans", 400, true, src));
+    }
+
+    #[test]
+    fn css_harvest_keeps_page_chunks_and_drops_embedded_app_sheets() {
+        let script = r#"
+            const a = "/_next/static/css/app.css";
+            const b = "./assets/site.css";
+            const checkout = "https://cdn.example/assets/checkout-web/app.css";
+        "#;
+        let urls = extract_css_urls(script);
+        assert!(urls.iter().any(|u| u == "/_next/static/css/app.css"), "{urls:?}");
+        assert!(urls.iter().any(|u| u == "./assets/site.css"), "{urls:?}");
+        assert!(!urls.iter().any(|u| u.starts_with("https://")), "{urls:?}");
     }
 
     #[test]

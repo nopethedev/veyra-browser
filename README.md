@@ -56,7 +56,7 @@ Headless screenshots taken 2026-12-05 at 1280×800. The good and the bad are bot
 | Windows build | **Built and smoke-tested by CI** — every push produces `veyra-windows-x86_64.exe` on a Windows runner (Actions → the run → Artifacts). The copies in `dist/` are older local cross-builds; CI does not refresh them. |
 | Real HTTPS pages | **Working** — rustls + webpki roots, redirects, gzip/deflate, chunked encoding, cookies, disk cache |
 | Modern CSS (compiled) | **Mostly working** — flexbox, grid, gradients, custom properties, `calc()`, shadows, transforms, `background-clip: text`, media queries (including range syntax), `light-dark()`/`color-scheme`, `scrollbar-gutter: stable` |
-| Layout conformance | **104/110 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, tables, positioning, element metrics, media-query ranges (`scripts/layout_conformance.mjs`) |
+| Layout conformance | **110/110 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, tables, positioning, element metrics, media-query ranges (`scripts/layout_conformance.mjs`) |
 | Tailwind (compiled stylesheet / CDN CSS) | **Working** — verified with Tailwind v2 CDN and Tailwind v4 precompiled output |
 | Tailwind Play CDN (runtime JIT compiler) | **Working** — the unpatched CDN compiles its stylesheet inside Veyra and the page renders styled, with no script errors |
 | JavaScript | **Substantial subset** — ES5.1 plus much of ES2015–ES2022 syntax and builtins. See limits below. |
@@ -211,7 +211,7 @@ node scripts/layout_conformance.mjs margin flex     # one or more groups
 Fixtures are written to `tests/conformance/` and results to
 `artifacts/layout-conformance.json`. Every case compares `getBoundingClientRect`
 and `clientWidth`/`clientHeight`/`scrollWidth`/`scrollHeight` for each sampled
-element against Chromium. The current result is **104/110 cases matching
+element against Chromium. The current result is **110/110 cases matching
 Chromium**.
 
 `scripts/compare_sites.mjs` renders eleven real sites in Playwright Chromium and in
