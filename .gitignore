@@ -10,3 +10,6 @@
 /artifacts/svg-lab/
 /artifacts/gpu-sysroot/
 /artifacts/webgl-lab/
+
+# Wide real-page sweeps: keep the reports, not the screenshots.
+/artifacts/realpages-*/*.png

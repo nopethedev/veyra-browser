@@ -1,4 +1,10 @@
-// Full-page compatibility sweep over a small set of real public pages.
+// Full-page compatibility sweep over real public pages.
+//
+//   --set=wide          add ~25 more pages of many kinds to the six below
+//   --viewports=1024    limit the viewports
+//   --out=DIR           write somewhere other than artifacts/realpages
+//   --veyra=PATH        use another Veyra binary
+//   --chrome-from=DIR   reuse that run's Chromium screenshots
 //
 // For every page and viewport this captures Chromium (Playwright) and Veyra
 // screenshots, records JS/console/network failures from both engines, and runs
@@ -28,7 +34,7 @@ const flag = (name, fallback) => {
 };
 const WAIT = Number(flag('wait', 6000));
 const ONLY = flag('only', '');
-const OUT = path.join('artifacts', 'realpages');
+const OUT = flag('out', path.join('artifacts', 'realpages'));
 fs.mkdirSync(OUT, { recursive: true });
 
 const SITES = [
@@ -93,12 +99,45 @@ const SITES = [
       'The navbar ::after gradient fills only the top ~15 px of the 64 px header instead of stretching to its inset, and the Bootstrap logo/sidebar/TOC icon paths do not paint the same; no JS errors occur.',
     ],
   },
-].filter((s) => !ONLY || s.name === ONLY);
+];
+
+// The wide sweep: ~30 pages across kinds of site, used to rank bugs by how
+// many distinct pages each one affects rather than tuning to the six above.
+// `--set=wide` runs these plus the six; `--viewports=1024` limits viewports.
+const WIDE = [
+  ['lite-cnn', 'CNN Lite — front page', 'news index', 'https://lite.cnn.com/'],
+  ['wikipedia', 'Wikipedia — Rust article', 'wiki', 'https://en.wikipedia.org/wiki/Rust_(programming_language)'],
+  ['hackernews', 'Hacker News — front page', 'forum (table layout)', 'https://news.ycombinator.com/'],
+  ['lobsters', 'Lobsters — front page', 'forum', 'https://lobste.rs/'],
+  ['govuk', 'GOV.UK — home', 'government', 'https://www.gov.uk/'],
+  ['usagov', 'USA.gov — home', 'government', 'https://www.usa.gov/'],
+  ['rust-book', 'Rust Book — chapter (mdBook)', 'docs', 'https://doc.rust-lang.org/book/ch01-01-installation.html'],
+  ['mdn-table', 'MDN — <table> element', 'docs', 'https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/table'],
+  ['python-docs', 'Python docs — datetime', 'docs (tables)', 'https://docs.python.org/3/library/datetime.html'],
+  ['dawn-collection', 'Dawn demo store — collection', 'shop category', 'https://theme-dawn-demo.myshopify.com/collections/all'],
+  ['github-login', 'GitHub — sign in', 'login form', 'https://github.com/login'],
+  ['bootstrap-signin', 'Bootstrap example — sign in', 'login form', 'https://getbootstrap.com/docs/5.3/examples/sign-in/'],
+  ['example', 'example.com', 'plain HTML', 'https://example.com/'],
+  ['cern', 'CERN — the first web page', 'plain HTML', 'http://info.cern.ch/hypertext/WWW/TheProject.html'],
+  ['css2-propidx', 'W3C CSS2 — property index', 'table-heavy', 'https://www.w3.org/TR/CSS2/propidx.html'],
+  ['iana-root', 'IANA — root zone database', 'table-heavy', 'https://www.iana.org/domains/root/db'],
+  ['voidhosting', 'Void Hosting — dashboard', 'web app', 'https://dash.voidhosting.vip'],
+  ['craigslist-sites', 'craigslist — site list', 'link lists', 'https://www.craigslist.org/about/sites'],
+  ['rust-lang', 'rust-lang.org — home', 'marketing', 'https://www.rust-lang.org/'],
+  ['rust-blog', 'Rust blog — index', 'blog index', 'https://blog.rust-lang.org/'],
+  ['tailwind-docs', 'Tailwind CSS — installation', 'docs (utility CSS)', 'https://tailwindcss.com/docs/installation'],
+  ['openbsd-faq', 'OpenBSD — FAQ', 'plain article', 'https://www.openbsd.org/faq/faq1.html'],
+  ['paulgraham', 'Paul Graham — essay', 'old table layout', 'https://www.paulgraham.com/greatwork.html'],
+  ['debian', 'Debian — home', 'org site', 'https://www.debian.org/'],
+  ['sqlite-docs', 'SQLite — datatypes', 'docs', 'https://www.sqlite.org/datatype3.html'],
+].map(([name, label, category, url]) => ({ name, label, category, url, causes: [] }));
+if (flag('set', '') === 'wide') SITES.push(...WIDE);
+const SELECTED = SITES.filter((s) => !ONLY || ONLY.split(',').includes(s.name));
 
 const VIEWPORTS = [
   { width: 1024, height: 768 },
   { width: 1440, height: 900 },
-];
+].filter((v) => !flag('viewports', '') || flag('viewports', '').split(',').includes(String(v.width)));
 // Same UA the existing site-comparison harness sends to Veyra, so Chromium
 // and Veyra receive the same document from UA-sensitive pages.
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
@@ -157,7 +196,7 @@ const report = {
   sites: [],
 };
 
-for (const site of SITES) {
+for (const site of SELECTED) {
   for (const viewport of VIEWPORTS) {
     const size = `${viewport.width}x${viewport.height}`;
     const base = `${site.name}-${size}`;
@@ -177,7 +216,15 @@ for (const site of SITES) {
     };
     console.log(`\n=== ${site.name} ${size}`);
 
-    try {
+    const chromeFrom = flag('chrome-from', '');
+    if (chromeFrom) {
+      // Reuse an earlier run's Chromium captures, so two Veyra builds are
+      // compared against the same pixels (news pages change between runs).
+      const prev = path.join(chromeFrom, `chrome-${base}.png`);
+      if (fs.existsSync(prev)) fs.copyFileSync(prev, chromePng);
+      entry.chrome.size = pngSize(chromePng);
+      entry.chrome.reused = prev;
+    } else try {
       const context = await browser.newContext({
         viewport,
         deviceScaleFactor: 1,
@@ -216,7 +263,7 @@ for (const site of SITES) {
     try {
       const t0 = Date.now();
       const run = spawnSync(
-        './target/release/veyra',
+        flag('veyra', './target/release/veyra'),
         [
           'shot',
           site.url,
