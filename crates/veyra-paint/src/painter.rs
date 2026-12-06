@@ -376,7 +376,7 @@ impl<'a> Painter<'a> {
             rw = ((rw as f32 * factor).round() as usize).max(1);
             rh = ((rh as f32 * factor).round() as usize).max(1);
         }
-        let img = Arc::new(crate::svg::render(markup, rw, rh, color)?);
+        let img = Arc::new(crate::svg::render_with_fonts(markup, rw, rh, color, Some(self.fonts))?);
         if self.svg_cache.len() > 512 {
             self.svg_cache.clear();
         }

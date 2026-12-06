@@ -251,6 +251,29 @@ impl XmlDoc {
 /// Collapses the ASCII whitespace SVG strips by default (`xml:space`
 /// `default`): runs become one space and the ends are trimmed. U+00A0 is not
 /// whitespace here — `&nbsp;` is a glyph with an advance and must stay.
+/// SVG's default whitespace handling: collapse runs, but keep one space at
+/// either edge of a text chunk. A trailing space before a `<tspan>` is how
+/// authors write `SVG <tspan>Text</tspan>`, and trimming it closes the gap.
+fn collapse_text_ws(text: &str) -> String {
+    let mut out = String::new();
+    let mut space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            space = true;
+        } else {
+            if space {
+                out.push(' ');
+                space = false;
+            }
+            out.push(ch);
+        }
+    }
+    if space {
+        out.push(' ');
+    }
+    out
+}
+
 fn collapse_ws(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pending_space = false;
@@ -354,6 +377,28 @@ impl Affine {
             .multiply(&Affine::translate(-cx, -cy))
     }
 
+    /// Inverse of a 2D affine transform, or identity for a singular matrix.
+    fn inverse(&self) -> Affine {
+        let [a, b, c, d, e, f] = self.0;
+        let det = a * d - b * c;
+        if det.abs() < 1e-9 {
+            return Affine::identity();
+        }
+        let id = 1.0 / det;
+        Affine([
+            d * id,
+            -b * id,
+            -c * id,
+            a * id,
+            (c * f - d * e) * id,
+            (b * e - a * f) * id,
+        ])
+    }
+
+    fn axis_scale(&self) -> f32 {
+        self.0[0].abs().max(self.0[3].abs()).max(0.01)
+    }
+
     /// Scale that maps a viewBox into a viewport, honouring `meet` centring.
     fn view_box(vb: (f32, f32, f32, f32), vw: f32, vh: f32, stretch: bool) -> Affine {
         let (x, y, w, h) = vb;
@@ -365,6 +410,159 @@ impl Affine {
         let tx = -x * sx + (vw - w * sx) / 2.0;
         let ty = -y * sy + (vh - h * sy) / 2.0;
         Affine([sx, 0.0, 0.0, sy, tx, ty])
+    }
+}
+
+#[derive(Clone)]
+struct GradientStop {
+    offset: f32,
+    color: Color,
+}
+
+#[derive(Clone)]
+enum GradientKind {
+    Linear { x1: f32, y1: f32, x2: f32, y2: f32 },
+    Radial { cx: f32, cy: f32, r: f32, fx: f32, fy: f32 },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Spread {
+    Pad,
+    Repeat,
+    Reflect,
+}
+
+#[derive(Clone)]
+struct GradientPaint {
+    kind: GradientKind,
+    stops: Vec<GradientStop>,
+    /// Device pixel -> gradient coordinate system.
+    inverse: Affine,
+    spread: Spread,
+}
+
+#[derive(Clone)]
+struct PatternPaint {
+    tile: Rc<Raster>,
+    /// Device pixel -> tile pixel coordinate.
+    inverse: Affine,
+    width: usize,
+    height: usize,
+}
+
+#[derive(Clone)]
+enum Paint {
+    Solid(Color),
+    Gradient(GradientPaint),
+    Pattern(PatternPaint),
+}
+
+fn spread_offset(t: f32, spread: Spread) -> f32 {
+    match spread {
+        Spread::Pad => t.clamp(0.0, 1.0),
+        Spread::Repeat => t - t.floor(),
+        Spread::Reflect => {
+            let u = t - 2.0 * (t / 2.0).floor();
+            if u > 1.0 { 2.0 - u } else { u }
+        }
+    }
+}
+
+fn gradient_color(stops: &[GradientStop], t: f32) -> Color {
+    if stops.is_empty() {
+        return Color::TRANSPARENT;
+    }
+    if t <= stops[0].offset {
+        return stops[0].color;
+    }
+    for pair in stops.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if t <= b.offset {
+            let span = (b.offset - a.offset).max(1e-6);
+            let f = ((t - a.offset) / span).clamp(0.0, 1.0);
+            let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * f).round() as u8;
+            return Color::rgba(
+                mix(a.color.r, b.color.r),
+                mix(a.color.g, b.color.g),
+                mix(a.color.b, b.color.b),
+                mix(a.color.a, b.color.a),
+            );
+        }
+    }
+    stops[stops.len() - 1].color
+}
+
+impl Paint {
+    fn sample(&self, x: f32, y: f32) -> Color {
+        match self {
+            Paint::Solid(color) => *color,
+            Paint::Gradient(g) => {
+                let (x, y) = g.inverse.apply(x, y);
+                let t = match g.kind {
+                    GradientKind::Linear { x1, y1, x2, y2 } => {
+                        let (dx, dy) = (x2 - x1, y2 - y1);
+                        let len2 = dx * dx + dy * dy;
+                        if len2 < 1e-9 {
+                            0.0
+                        } else {
+                            ((x - x1) * dx + (y - y1) * dy) / len2
+                        }
+                    }
+                    GradientKind::Radial { cx, cy, r, fx, fy } => {
+                        let r = r.max(1e-4);
+                        // Parameter along the ray from the focus: 0 at the
+                        // focus, 1 where the ray meets the gradient circle.
+                        // Solving the quadratic is what makes the highlight
+                        // sit at (fx, fy) instead of bending around it.
+                        let dx = x - fx;
+                        let dy = y - fy;
+                        let a = dx * dx + dy * dy;
+                        if a < 1e-8 {
+                            0.0
+                        } else {
+                            let ox = fx - cx;
+                            let oy = fy - cy;
+                            let b = 2.0 * (ox * dx + oy * dy);
+                            let c = ox * ox + oy * oy - r * r;
+                            let disc = b * b - 4.0 * a * c;
+                            if disc < 0.0 {
+                                1.0
+                            } else {
+                                let t = (-b + disc.sqrt()) / (2.0 * a);
+                                if t > 1e-4 { 1.0 / t } else { 1.0 }
+                            }
+                        }
+                    }
+                };
+                gradient_color(&g.stops, spread_offset(t, g.spread))
+            }
+            Paint::Pattern(p) => {
+                if p.width == 0 || p.height == 0 {
+                    return Color::TRANSPARENT;
+                }
+                let (x, y) = p.inverse.apply(x, y);
+                let mut tx = x.floor() as i64 % p.width as i64;
+                let mut ty = y.floor() as i64 % p.height as i64;
+                if tx < 0 { tx += p.width as i64; }
+                if ty < 0 { ty += p.height as i64; }
+                let ix = (tx as usize).min(p.width - 1);
+                let iy = (ty as usize).min(p.height - 1);
+                let i = (iy * p.width + ix) * 4;
+                Color::rgba(
+                    (p.tile.pixels[i].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (p.tile.pixels[i + 1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (p.tile.pixels[i + 2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (p.tile.pixels[i + 3].clamp(0.0, 1.0) * 255.0).round() as u8,
+                )
+            }
+        }
+    }
+
+    fn alpha(&self) -> f32 {
+        match self {
+            Paint::Solid(c) => c.a as f32 / 255.0,
+            _ => 1.0,
+        }
     }
 }
 
@@ -807,8 +1005,12 @@ enum LineCap {
 #[derive(Clone)]
 struct Style {
     fill: Option<Color>,
+    /// `fill="url(#id)"`: resolved against the document at paint time, when
+    /// the shape's user-space box is known.
+    fill_url: Option<String>,
     fill_opacity: f32,
     stroke: Option<Color>,
+    stroke_url: Option<String>,
     stroke_opacity: f32,
     stroke_width: f32,
     even_odd: bool,
@@ -822,6 +1024,11 @@ struct Style {
     font_italic: bool,
     letter_spacing: f32,
     anchor: Anchor,
+    /// Non-inherited paint effects. `render_node` captures these on the
+    /// element that declares them and clears them before walking children.
+    clip_path: Option<String>,
+    mask: Option<String>,
+    filter: Option<String>,
 }
 
 /// Where a text run sits relative to the anchor point, `text-anchor`.
@@ -832,12 +1039,26 @@ enum Anchor {
     End,
 }
 
+/// Extracts the id from `url(#id)` in a paint or effect attribute.
+fn paint_url(value: &str) -> Option<String> {
+    let v = value.trim();
+    if !v.starts_with("url(") {
+        return None;
+    }
+    let inner = v[4..].trim_start().strip_prefix('#')?;
+    let end = inner.find(')').unwrap_or(inner.len());
+    let id = inner[..end].trim();
+    if id.is_empty() { None } else { Some(id.to_string()) }
+}
+
 impl Style {
     fn initial() -> Style {
         Style {
             fill: Some(Color::BLACK),
+            fill_url: None,
             fill_opacity: 1.0,
             stroke: None,
+            stroke_url: None,
             stroke_opacity: 1.0,
             stroke_width: 1.0,
             even_odd: false,
@@ -851,6 +1072,9 @@ impl Style {
             font_italic: false,
             letter_spacing: 0.0,
             anchor: Anchor::Start,
+            clip_path: None,
+            mask: None,
+            filter: None,
         }
     }
 
@@ -890,17 +1114,29 @@ impl Style {
     fn apply(&mut self, doc: &XmlDoc, node: usize, current: Color) {
         let mut set = |name: &str, value: &str| match name {
             "fill" => {
-                self.fill = if value.trim() == "none" {
-                    None
+                if let Some(id) = paint_url(value) {
+                    self.fill_url = Some(id);
+                    self.fill = None;
                 } else {
-                    parse_color_value(value, current)
+                    self.fill_url = None;
+                    self.fill = if value.trim() == "none" {
+                        None
+                    } else {
+                        parse_color_value(value, current)
+                    };
                 }
             }
             "stroke" => {
-                self.stroke = if value.trim() == "none" {
-                    None
+                if let Some(id) = paint_url(value) {
+                    self.stroke_url = Some(id);
+                    self.stroke = None;
                 } else {
-                    parse_color_value(value, current)
+                    self.stroke_url = None;
+                    self.stroke = if value.trim() == "none" {
+                        None
+                    } else {
+                        parse_color_value(value, current)
+                    };
                 }
             }
             "stroke-width" => {
@@ -962,6 +1198,9 @@ impl Style {
                     _ => Anchor::Start,
                 }
             }
+            "clip-path" => self.clip_path = paint_url(value),
+            "mask" => self.mask = paint_url(value),
+            "filter" => self.filter = paint_url(value),
             _ => {}
         };
         for name in [
@@ -979,6 +1218,9 @@ impl Style {
             "font-style",
             "letter-spacing",
             "text-anchor",
+            "clip-path",
+            "mask",
+            "filter",
         ] {
             if let Some(v) = doc.attr(node, name) {
                 set(name, v);
@@ -1001,6 +1243,7 @@ impl Style {
 // Rasteriser
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 struct Raster {
     width: usize,
     height: usize,
@@ -1016,6 +1259,141 @@ impl Raster {
             pixels: vec![0.0; width * height * 4],
             cov: vec![0.0; width * height],
         }
+    }
+
+    /// Source-over composite of a same-sized offscreen raster, optionally
+    /// multiplied by a clip or mask alpha bitmap.
+    fn composite(&mut self, src: &Raster, mask: Option<&[f32]>) {
+        if src.width != self.width || src.height != self.height {
+            return;
+        }
+        for i in 0..self.width * self.height {
+            let mut sa = src.pixels[i * 4 + 3];
+            if let Some(m) = mask {
+                sa *= m[i];
+            }
+            if sa <= 0.0001 {
+                continue;
+            }
+            let da = self.pixels[i * 4 + 3];
+            let oa = sa + da * (1.0 - sa);
+            if oa <= 0.0 {
+                continue;
+            }
+            for c in 0..3 {
+                let sc = src.pixels[i * 4 + c];
+                let dc = self.pixels[i * 4 + c];
+                self.pixels[i * 4 + c] = (sc * sa + dc * da * (1.0 - sa)) / oa;
+            }
+            self.pixels[i * 4 + 3] = oa;
+        }
+        self.cov.iter_mut().for_each(|c| *c = 0.0);
+    }
+
+    fn alpha_bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for y in 0..self.height {
+            for x in 0..self.width {
+                if self.pixels[(y * self.width + x) * 4 + 3] > 0.004 {
+                    x0 = x0.min(x as f32);
+                    y0 = y0.min(y as f32);
+                    x1 = x1.max(x as f32 + 1.0);
+                    y1 = y1.max(y as f32 + 1.0);
+                }
+            }
+        }
+        if x0 == f32::MAX { None } else { Some((x0, y0, x1, y1)) }
+    }
+
+    fn as_alpha_mask(&self) -> Vec<f32> {
+        self.pixels.chunks_exact(4).map(|p| p[3].clamp(0.0, 1.0)).collect()
+    }
+
+    fn as_luminance_mask(&self) -> Vec<f32> {
+        self.pixels
+            .chunks_exact(4)
+            .map(|p| {
+                let lum = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+                (lum * p[3]).clamp(0.0, 1.0)
+            })
+            .collect()
+    }
+
+    fn clone_pixels(&self) -> Raster {
+        Raster { width: self.width, height: self.height, pixels: self.pixels.clone(), cov: vec![0.0; self.width * self.height] }
+    }
+
+    fn alpha_only(&self) -> Raster {
+        let mut out = Raster::new(self.width, self.height);
+        for i in 0..self.width * self.height {
+            let a = self.pixels[i * 4 + 3];
+            out.pixels[i * 4] = a;
+            out.pixels[i * 4 + 1] = a;
+            out.pixels[i * 4 + 2] = a;
+            out.pixels[i * 4 + 3] = a;
+        }
+        out
+    }
+
+    fn flood(width: usize, height: usize, color: Color, alpha: f32) -> Raster {
+        let mut out = Raster::new(width, height);
+        for p in out.pixels.chunks_exact_mut(4) {
+            p[0] = color.r as f32 / 255.0;
+            p[1] = color.g as f32 / 255.0;
+            p[2] = color.b as f32 / 255.0;
+            p[3] = color.a as f32 / 255.0 * alpha;
+        }
+        out
+    }
+
+    fn shifted(&self, dx: i32, dy: i32) -> Raster {
+        let mut out = Raster::new(self.width, self.height);
+        for y in 0..self.height as i32 {
+            let sy = y - dy;
+            if sy < 0 || sy >= self.height as i32 {
+                continue;
+            }
+            for x in 0..self.width as i32 {
+                let sx = x - dx;
+                if sx < 0 || sx >= self.width as i32 {
+                    continue;
+                }
+                let si = (sy as usize * self.width + sx as usize) * 4;
+                let di = (y as usize * self.width + x as usize) * 4;
+                out.pixels[di..di + 4].copy_from_slice(&self.pixels[si..si + 4]);
+            }
+        }
+        out
+    }
+
+    fn blurred(&self, radius: i32) -> Raster {
+        if radius <= 0 {
+            return self.clone_pixels();
+        }
+        let n = self.width * self.height;
+        let mut planes = [vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]];
+        for i in 0..n {
+            let a = self.pixels[i * 4 + 3];
+            planes[0][i] = self.pixels[i * 4] * a;
+            planes[1][i] = self.pixels[i * 4 + 1] * a;
+            planes[2][i] = self.pixels[i * 4 + 2] * a;
+            planes[3][i] = a;
+        }
+        for plane in &mut planes {
+            crate::blur::box_blur_alpha(plane, self.width, self.height, radius);
+        }
+        let mut out = Raster::new(self.width, self.height);
+        for i in 0..n {
+            let a = planes[3][i].clamp(0.0, 1.0);
+            if a <= 0.0001 {
+                continue;
+            }
+            out.pixels[i * 4] = (planes[0][i] / a).clamp(0.0, 1.0);
+            out.pixels[i * 4 + 1] = (planes[1][i] / a).clamp(0.0, 1.0);
+            out.pixels[i * 4 + 2] = (planes[2][i] / a).clamp(0.0, 1.0);
+            out.pixels[i * 4 + 3] = a;
+        }
+        out
     }
 
     fn blend_pixel(&mut self, x: usize, y: usize, color: Color, alpha: f32) {
@@ -1068,6 +1446,21 @@ impl Raster {
     }
 
     fn fill_polys(&mut self, polys: &[Vec<(f32, f32)>], color: Color, even_odd: bool, alpha: f32) {
+        let paint = Paint::Solid(color);
+        self.fill_polys_paint(polys, &paint, even_odd, alpha, None);
+    }
+
+    /// Fills polygons with a paint server, optionally multiplied by a clip or
+    /// mask alpha bitmap. The paint is sampled in device space, so gradients
+    /// and patterns are already mapped through their units and transforms.
+    fn fill_polys_paint(
+        &mut self,
+        polys: &[Vec<(f32, f32)>],
+        paint: &Paint,
+        even_odd: bool,
+        alpha: f32,
+        mask: Option<&[f32]>,
+    ) {
         self.cov.iter_mut().for_each(|c| *c = 0.0);
         let mut edges: Vec<(f32, f32, f32, f32, i32)> = Vec::new();
         for poly in polys {
@@ -1132,15 +1525,27 @@ impl Raster {
         }
         for py in 0..self.height {
             for px in 0..self.width {
-                let c = self.cov[py * self.width + px];
+                let mut c = self.cov[py * self.width + px].min(1.0);
+                if let Some(m) = mask {
+                    c *= m[py * self.width + px];
+                }
                 if c > 0.002 {
-                    self.blend_pixel(px, py, color, c.min(1.0) * alpha);
+                    let color = paint.sample(px as f32 + 0.5, py as f32 + 0.5);
+                    self.blend_pixel(px, py, color, c * alpha * paint.alpha());
                 }
             }
         }
     }
 
-    fn stroke_polys(&mut self, polys: &[Vec<(f32, f32)>], width: f32, cap: LineCap, color: Color, alpha: f32) {
+    fn stroke_polys_paint(
+        &mut self,
+        polys: &[Vec<(f32, f32)>],
+        width: f32,
+        cap: LineCap,
+        paint: &Paint,
+        alpha: f32,
+        mask: Option<&[f32]>,
+    ) {
         let hw = (width / 2.0).max(0.35);
         for poly in polys {
             for i in 0..poly.len().saturating_sub(1) {
@@ -1158,14 +1563,14 @@ impl Raster {
                     (b.0 - nx, b.1 - ny),
                     (a.0 - nx, a.1 - ny),
                 ];
-                self.fill_polys(&[quad], color, false, alpha);
+                self.fill_polys_paint(&[quad], paint, false, alpha, mask);
                 if matches!(cap, LineCap::Round) {
-                    self.fill_polys(&[circle_poly(b.0, b.1, hw)], color, false, alpha);
+                    self.fill_polys_paint(&[circle_poly(b.0, b.1, hw)], paint, false, alpha, mask);
                 }
             }
             if matches!(cap, LineCap::Round) {
                 for p in poly {
-                    self.fill_polys(&[circle_poly(p.0, p.1, hw)], color, false, alpha);
+                    self.fill_polys_paint(&[circle_poly(p.0, p.1, hw)], paint, false, alpha, mask);
                 }
             }
         }
@@ -1266,6 +1671,14 @@ struct Renderer<'a> {
     raster: Raster,
     current: Color,
     depth: u32,
+    /// Page fonts, so SVG text uses the same face and metrics as HTML text.
+    fonts: Option<&'a FontSystem>,
+    /// The SVG viewport in the root user coordinate system, for percentage
+    /// lengths in `userSpaceOnUse` paint servers.
+    viewport: (f32, f32),
+    /// Temporary rasterisation of a clipPath: every shape contributes its
+    /// geometry, regardless of the fill or stroke it declares.
+    clip_mode: bool,
 }
 
 impl<'a> Renderer<'a> {
@@ -1276,11 +1689,34 @@ impl<'a> Renderer<'a> {
     }
 
     fn render_node(&mut self, node: usize, parent: &Style, ctm: Affine) {
+        self.render_node_inner(node, parent, ctm, true, false);
+    }
+
+    fn new_like(&self, raster: Raster) -> Renderer<'a> {
+        Renderer {
+            doc: self.doc,
+            raster,
+            current: self.current,
+            depth: self.depth,
+            fonts: self.fonts,
+            viewport: self.viewport,
+            clip_mode: self.clip_mode,
+        }
+    }
+
+    fn render_node_inner(
+        &mut self,
+        node: usize,
+        parent: &Style,
+        ctm: Affine,
+        decorations: bool,
+        force: bool,
+    ) {
         if self.depth > 48 {
             return;
         }
         let tag = self.doc.nodes[node].tag.clone();
-        if SKIP.contains(&tag.as_str()) {
+        if SKIP.contains(&tag.as_str()) && !force {
             return;
         }
         let mut style = parent.clone();
@@ -1294,24 +1730,151 @@ impl<'a> Renderer<'a> {
         {
             return;
         }
+        let own_clip = style.clip_path.take();
+        let own_mask = style.mask.take();
+        let own_filter = style.filter.take();
+        let parent_ctm = ctm;
         let mut ctm = ctm;
         if let Some(t) = self.doc.attr(node, "transform") {
             ctm = ctm.multiply(&parse_transform(t));
         }
+        if decorations && (own_clip.is_some() || own_mask.is_some() || own_filter.is_some()) {
+            let (w, h) = (self.raster.width, self.raster.height);
+            let mut off = self.new_like(Raster::new(w, h));
+            off.depth = self.depth;
+            off.render_node_inner(node, parent, parent_ctm, false, force);
+            let mut source = off.raster;
+            let bbox = source
+                .alpha_bounds()
+                .map(|(x0, y0, x1, y1)| {
+                    let inv = ctm.inverse();
+                    let (ux0, uy0) = inv.apply(x0, y0);
+                    let (ux1, uy1) = inv.apply(x1, y1);
+                    (ux0.min(ux1), uy0.min(uy1), (ux1 - ux0).abs(), (uy1 - uy0).abs())
+                })
+                .unwrap_or((0.0, 0.0, 1.0, 1.0));
+            let mut combined: Option<Vec<f32>> = None;
+            let add_mask = |m: Vec<f32>, combined: &mut Option<Vec<f32>>| {
+                if let Some(existing) = combined {
+                    for (a, b) in existing.iter_mut().zip(m) {
+                        *a *= b;
+                    }
+                } else {
+                    *combined = Some(m);
+                }
+            };
+            if let Some(id) = own_clip {
+                if let Some(m) = self.clip_mask(&id, bbox, ctm) {
+                    add_mask(m, &mut combined);
+                }
+            }
+            if let Some(id) = own_mask {
+                if let Some(m) = self.mask_alpha(&id, bbox, ctm) {
+                    add_mask(m, &mut combined);
+                }
+            }
+            if let Some(id) = own_filter {
+                source = self.apply_filter(&id, source, bbox, ctm);
+            }
+            self.raster.composite(&source, combined.as_deref());
+            return;
+        }
         match tag.as_str() {
-            "g" | "a" | "svg" | "switch" => {
+            "g" | "a" | "svg" | "switch" | "symbol" | "defs" => {
                 if tag == "svg" {
                     let x = self.doc.number(node, "x").unwrap_or(0.0);
                     let y = self.doc.number(node, "y").unwrap_or(0.0);
                     ctm = ctm.multiply(&Affine::translate(x, y));
                 }
                 self.depth += 1;
-                self.render_nodes(node, &style, ctm);
+                if tag == "switch" {
+                    self.render_switch(node, &style, ctm);
+                } else {
+                    self.render_nodes(node, &style, ctm);
+                }
                 self.depth -= 1;
             }
             "use" => self.render_use(node, &style, ctm),
+            "text" | "tspan" | "textpath" | "tref" => self.render_text(node, &style, ctm),
+            "image" => self.render_image(node, &style, ctm),
             _ => self.render_shape(node, &tag, &style, ctm),
         }
+    }
+
+    fn render_switch(&mut self, node: usize, style: &Style, ctm: Affine) {
+        for &child in &self.doc.nodes[node].children {
+            let tag = self.doc.nodes[child].tag.as_str();
+            if tag == "defs" || tag == "style" || tag == "script" {
+                continue;
+            }
+            if let Some(ext) = self.doc.attr(child, "requiredextensions") {
+                if !ext.trim().is_empty() {
+                    continue;
+                }
+            }
+            if let Some(features) = self.doc.attr(child, "requiredfeatures") {
+                // Veyra implements none of the optional feature strings.
+                if !features.trim().is_empty() {
+                    continue;
+                }
+            }
+            if let Some(lang) = self.doc.attr(child, "systemlanguage") {
+                if !lang
+                    .split(',')
+                    .any(|l| l.trim().is_empty() || l.trim().to_ascii_lowercase().starts_with("en"))
+                {
+                    continue;
+                }
+            }
+            self.render_node(child, style, ctm);
+            break;
+        }
+    }
+
+    fn clip_mask(&self, id: &str, bbox: (f32, f32, f32, f32), ctm: Affine) -> Option<Vec<f32>> {
+        let node = *self.doc.ids.get(id)?;
+        if self.doc.nodes[node].tag != "clippath" {
+            return None;
+        }
+        let object = self
+            .doc
+            .attr(node, "clippathunits")
+            .map(|v| v.trim().eq_ignore_ascii_case("objectboundingbox"))
+            .unwrap_or(false);
+        let units = if object {
+            Affine::translate(bbox.0, bbox.1).multiply(&Affine::scale(bbox.2.max(1e-4), bbox.3.max(1e-4)))
+        } else {
+            Affine::identity()
+        };
+        let transform = self.doc.attr(node, "transform").map(parse_transform).unwrap_or_else(Affine::identity);
+        let mut mask = self.new_like(Raster::new(self.raster.width, self.raster.height));
+        mask.clip_mode = true;
+        let mut style = Style::initial();
+        style.fill = Some(Color::WHITE);
+        style.stroke = None;
+        mask.render_nodes(node, &style, ctm.multiply(&units).multiply(&transform));
+        Some(mask.raster.as_alpha_mask())
+    }
+
+    fn mask_alpha(&self, id: &str, bbox: (f32, f32, f32, f32), ctm: Affine) -> Option<Vec<f32>> {
+        let node = *self.doc.ids.get(id)?;
+        if self.doc.nodes[node].tag != "mask" {
+            return None;
+        }
+        let object = self
+            .doc
+            .attr(node, "maskcontentunits")
+            .map(|v| v.trim().eq_ignore_ascii_case("objectboundingbox"))
+            .unwrap_or(false);
+        let units = if object {
+            Affine::translate(bbox.0, bbox.1).multiply(&Affine::scale(bbox.2.max(1e-4), bbox.3.max(1e-4)))
+        } else {
+            Affine::identity()
+        };
+        let mut mask = self.new_like(Raster::new(self.raster.width, self.raster.height));
+        let style = Style::initial();
+        mask.render_nodes(node, &style, ctm.multiply(&units));
+        Some(mask.raster.as_luminance_mask())
     }
 
     fn render_use(&mut self, node: usize, style: &Style, ctm: Affine) {
@@ -1339,8 +1902,554 @@ impl<'a> Renderer<'a> {
             ctm = ctm.multiply(&Affine::view_box(vb, h * vb.2 / vb.3, h, false));
         }
         self.depth += 1;
-        self.render_node(target, &style, ctm);
+        self.render_node_inner(target, &style, ctm, true, true);
         self.depth -= 1;
+    }
+
+    /// Advance width and glyph count of a text subtree, used for
+    /// `text-anchor` and `textLength`.
+    fn text_metrics(&self, node: usize, style: &Style) -> (f32, usize) {
+        let Some(fonts) = self.fonts else { return (0.0, 0) };
+        let spec = style.font_spec();
+        let mut width = 0.0;
+        let mut count = 0;
+        for (_, chunk) in &self.doc.nodes[node].text {
+            for ch in collapse_text_ws(chunk).chars() {
+                width += fonts.measure(&ch.to_string(), &spec) + style.letter_spacing;
+                count += 1;
+            }
+        }
+        for &child in &self.doc.nodes[node].children {
+            let tag = self.doc.nodes[child].tag.as_str();
+            if !matches!(tag, "text" | "tspan" | "textpath" | "tref" | "a") {
+                continue;
+            }
+            let mut child_style = style.clone();
+            child_style.apply(self.doc, child, self.current);
+            let (w, n) = self.text_metrics(child, &child_style);
+            width += w;
+            count += n;
+        }
+        (width, count)
+    }
+
+    fn draw_glyph(
+        &mut self,
+        glyph: &crate::fonts::Glyph,
+        origin: (f32, f32),
+        ctm: Affine,
+        paint: &Paint,
+        alpha: f32,
+        mask: Option<&[f32]>,
+    ) {
+        if glyph.width == 0 || glyph.height == 0 || alpha <= 0.0 {
+            return;
+        }
+        let corners = [
+            ctm.apply(origin.0, origin.1),
+            ctm.apply(origin.0 + glyph.width as f32, origin.1),
+            ctm.apply(origin.0, origin.1 + glyph.height as f32),
+            ctm.apply(origin.0 + glyph.width as f32, origin.1 + glyph.height as f32),
+        ];
+        let min_x = corners.iter().fold(f32::MAX, |a, p| a.min(p.0)).floor().max(0.0) as usize;
+        let min_y = corners.iter().fold(f32::MAX, |a, p| a.min(p.1)).floor().max(0.0) as usize;
+        let max_x = corners.iter().fold(f32::MIN, |a, p| a.max(p.0)).ceil().min(self.raster.width as f32) as usize;
+        let max_y = corners.iter().fold(f32::MIN, |a, p| a.max(p.1)).ceil().min(self.raster.height as f32) as usize;
+        let inverse = ctm.inverse();
+        for py in min_y..max_y {
+            for px in min_x..max_x {
+                let (ux, uy) = inverse.apply(px as f32 + 0.5, py as f32 + 0.5);
+                let gx = (ux - origin.0).floor() as i32;
+                let gy = (uy - origin.1).floor() as i32;
+                if gx < 0 || gy < 0 || gx >= glyph.width as i32 || gy >= glyph.height as i32 {
+                    continue;
+                }
+                let coverage = glyph.bitmap[gy as usize * glyph.width + gx as usize] as f32 / 255.0;
+                if coverage <= 0.002 {
+                    continue;
+                }
+                let mut a = coverage * alpha * paint.alpha();
+                if let Some(m) = mask {
+                    a *= m[py * self.raster.width + px];
+                }
+                if a <= 0.002 {
+                    continue;
+                }
+                let color = paint.sample(px as f32 + 0.5, py as f32 + 0.5);
+                self.raster.blend_pixel(px, py, color, a);
+            }
+        }
+    }
+
+    fn render_text(&mut self, node: usize, style: &Style, ctm: Affine) {
+        if self.fonts.is_none() {
+            return;
+        }
+        let mut pen = (self.doc.number(node, "x").unwrap_or(0.0), self.doc.number(node, "y").unwrap_or(0.0));
+        let (width, count) = self.text_metrics(node, style);
+        if style.anchor != Anchor::Start {
+            pen.0 -= match style.anchor {
+                Anchor::Middle => width / 2.0,
+                Anchor::End => width,
+                Anchor::Start => 0.0,
+            };
+        }
+        let extra = self
+            .doc
+            .number(node, "textlength")
+            .filter(|_| count > 1 && width > 0.0)
+            .map(|length| (length - width) / (count - 1) as f32)
+            .unwrap_or(0.0);
+        self.render_text_subtree(node, style, ctm, &mut pen, extra, true);
+    }
+
+    fn render_text_subtree(
+        &mut self,
+        node: usize,
+        style: &Style,
+        ctm: Affine,
+        pen: &mut (f32, f32),
+        extra: f32,
+        top: bool,
+    ) {
+        let Some(fonts) = self.fonts else { return };
+        let mut style = style.clone();
+        style.apply(self.doc, node, self.current);
+        if !top {
+            if let Some(x) = self.doc.number(node, "x") {
+                pen.0 = x;
+            }
+            if let Some(y) = self.doc.number(node, "y") {
+                pen.1 = y;
+            }
+            if let Some(dx) = self.doc.number(node, "dx") {
+                pen.0 += dx;
+            }
+            if let Some(dy) = self.doc.number(node, "dy") {
+                pen.1 += dy;
+            }
+        }
+        let spec = style.font_spec();
+        let metrics = fonts.metrics(&spec);
+        let bbox = (pen.0, pen.1 - metrics.ascent, self.raster.width as f32, metrics.ascent + metrics.descent);
+        let fill_paint = self.shape_paint(&style, &style.fill_url, style.fill, bbox, ctm);
+        let stroke_paint = self.shape_paint(&style, &style.stroke_url, style.stroke, bbox, ctm);
+        if fill_paint.is_none() && stroke_paint.is_none() {
+            return;
+        }
+        let alpha = style.opacity;
+        let stroke_radius = (style.stroke_width * ctm.axis_scale() / 2.0).max(0.0);
+        let children = self.doc.nodes[node].children.clone();
+        let chunks = self.doc.nodes[node].text.clone();
+        let mut next_chunk = 0;
+        for pos in 0..=children.len() {
+            while next_chunk < chunks.len() && chunks[next_chunk].0 <= pos {
+                let run = collapse_text_ws(&chunks[next_chunk].1);
+                next_chunk += 1;
+                for ch in run.chars() {
+                    let g = fonts.glyph(&spec, ch);
+                    let origin = (pen.0 + g.xmin as f32, pen.1 - g.ymin as f32 - g.height as f32);
+                    // SVG text strokes the glyph outline. Drawing the glyph
+                    // around a small circle first approximates that outline;
+                    // fill goes on top and keeps its crisp interior.
+                    if let Some(paint) = &stroke_paint {
+                        if stroke_radius > 0.0 && style.stroke_width >= 0.75 {
+                            let r = stroke_radius / ctm.axis_scale().max(0.01);
+                            let step = r.max(0.6);
+                            for (ox, oy) in [
+                                (-step, 0.0), (step, 0.0), (0.0, -step), (0.0, step),
+                                (-step * 0.7, -step * 0.7), (step * 0.7, -step * 0.7),
+                                (-step * 0.7, step * 0.7), (step * 0.7, step * 0.7),
+                            ] {
+                                self.draw_glyph(
+                                    &g,
+                                    (origin.0 + ox, origin.1 + oy),
+                                    ctm,
+                                    paint,
+                                    alpha * style.stroke_opacity * 0.5,
+                                    None,
+                                );
+                            }
+                        }
+                    }
+                    if let Some(paint) = &fill_paint {
+                        self.draw_glyph(&g, origin, ctm, paint, alpha * style.fill_opacity, None);
+                    } else if stroke_radius <= 0.0 {
+                        if let Some(paint) = &stroke_paint {
+                            self.draw_glyph(&g, origin, ctm, paint, alpha * style.stroke_opacity, None);
+                        }
+                    }
+                    pen.0 += fonts.measure(&ch.to_string(), &spec) + style.letter_spacing + extra;
+                }
+            }
+            if pos < children.len() {
+                let child = children[pos];
+                let tag = self.doc.nodes[child].tag.as_str();
+                if matches!(tag, "tspan" | "textpath" | "tref" | "a") {
+                    self.render_text_subtree(child, &style, ctm, pen, extra, false);
+                }
+            }
+        }
+    }
+
+    fn coord(
+        &self,
+        node: usize,
+        name: &str,
+        default: f32,
+        object_units: bool,
+        axis: usize,
+    ) -> f32 {
+        let Some(raw) = self.doc.attr(node, name) else { return default };
+        let value = parse_number(raw).unwrap_or(default);
+        if raw.trim().ends_with('%') {
+            if object_units {
+                value / 100.0
+            } else if axis == 0 {
+                value / 100.0 * self.viewport.0
+            } else {
+                value / 100.0 * self.viewport.1
+            }
+        } else {
+            value
+        }
+    }
+
+    /// Resolves `url(#id)` into a gradient, pattern or solid fallback. The
+    /// bounding box is the shape's user-space box, which is what
+    /// `gradientUnits="objectBoundingBox"` maps through.
+    fn resolve_paint(&mut self, url: &str, bbox: (f32, f32, f32, f32), ctm: Affine, style: &Style) -> Option<Paint> {
+        let id = url.strip_prefix('#')?;
+        let node = *self.doc.ids.get(id)?;
+        match self.doc.nodes[node].tag.as_str() {
+            "lineargradient" | "radialgradient" => self.gradient(node, bbox, ctm),
+            "pattern" => self.pattern(node, bbox, ctm, style),
+            _ => None,
+        }
+    }
+
+    fn gradient(&self, node: usize, bbox: (f32, f32, f32, f32), ctm: Affine) -> Option<Paint> {
+        let object_units = self
+            .doc
+            .attr(node, "gradientunits")
+            .map(|v| !v.trim().eq_ignore_ascii_case("userspaceonuse"))
+            .unwrap_or(true);
+        let units = if object_units {
+            Affine::translate(bbox.0, bbox.1).multiply(&Affine::scale(bbox.2.max(1e-4), bbox.3.max(1e-4)))
+        } else {
+            Affine::identity()
+        };
+        let grad_transform = self
+            .doc
+            .attr(node, "gradienttransform")
+            .map(parse_transform)
+            .unwrap_or_else(Affine::identity);
+        let transform = ctm.multiply(&units).multiply(&grad_transform);
+        let kind = if self.doc.nodes[node].tag == "lineargradient" {
+            let x1 = self.coord(node, "x1", 0.0, object_units, 0);
+            let y1 = self.coord(node, "y1", 0.0, object_units, 1);
+            let x2 = self.coord(node, "x2", if object_units { 1.0 } else { self.viewport.0 }, object_units, 0);
+            let y2 = self.coord(node, "y2", 0.0, object_units, 1);
+            GradientKind::Linear { x1, y1, x2, y2 }
+        } else {
+            let cx = self.coord(node, "cx", if object_units { 0.5 } else { self.viewport.0 * 0.5 }, object_units, 0);
+            let cy = self.coord(node, "cy", if object_units { 0.5 } else { self.viewport.1 * 0.5 }, object_units, 1);
+            let r_default = if object_units { 0.5 } else { self.viewport.0.max(self.viewport.1) * 0.5 };
+            let r = self.coord(node, "r", r_default, object_units, 0).abs();
+            let fx = self.coord(node, "fx", cx, object_units, 0);
+            let fy = self.coord(node, "fy", cy, object_units, 1);
+            GradientKind::Radial { cx, cy, r, fx, fy }
+        };
+        let mut stops = Vec::new();
+        for &child in &self.doc.nodes[node].children {
+            if self.doc.nodes[child].tag != "stop" {
+                continue;
+            }
+            let offset = self
+                .doc
+                .attr(child, "offset")
+                .map(|v| {
+                    let n = parse_number(v).unwrap_or(0.0);
+                    if v.trim().ends_with('%') { n / 100.0 } else { n }
+                })
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0);
+            let color = self
+                .doc
+                .attr(child, "stop-color")
+                .and_then(|v| parse_color_value(v, self.current))
+                .unwrap_or(Color::BLACK);
+            let alpha = self
+                .doc
+                .attr(child, "stop-opacity")
+                .and_then(parse_number)
+                .unwrap_or(1.0)
+                .clamp(0.0, 1.0);
+            stops.push(GradientStop {
+                offset,
+                color: Color::rgba(color.r, color.g, color.b, (color.a as f32 * alpha).round() as u8),
+            });
+        }
+        if stops.is_empty() {
+            return None;
+        }
+        stops.sort_by(|a, b| a.offset.partial_cmp(&b.offset).unwrap_or(std::cmp::Ordering::Equal));
+        let spread = match self.doc.attr(node, "spreadmethod").unwrap_or("").trim() {
+            v if v.eq_ignore_ascii_case("repeat") => Spread::Repeat,
+            v if v.eq_ignore_ascii_case("reflect") => Spread::Reflect,
+            _ => Spread::Pad,
+        };
+        Some(Paint::Gradient(GradientPaint { kind, stops, inverse: transform.inverse(), spread }))
+    }
+
+    fn pattern(&mut self, node: usize, bbox: (f32, f32, f32, f32), ctm: Affine, _style: &Style) -> Option<Paint> {
+        let object_units = self
+            .doc
+            .attr(node, "patternunits")
+            .map(|v| !v.trim().eq_ignore_ascii_case("userspaceonuse"))
+            .unwrap_or(true);
+        let units = if object_units {
+            Affine::translate(bbox.0, bbox.1).multiply(&Affine::scale(bbox.2.max(1e-4), bbox.3.max(1e-4)))
+        } else {
+            Affine::identity()
+        };
+        let x = self.coord(node, "x", 0.0, object_units, 0);
+        let y = self.coord(node, "y", 0.0, object_units, 1);
+        let w = self.coord(node, "width", if object_units { 0.25 } else { self.viewport.0 * 0.25 }, object_units, 0).abs();
+        let h = self.coord(node, "height", if object_units { 0.25 } else { self.viewport.1 * 0.25 }, object_units, 1).abs();
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let pattern_transform = self.doc.attr(node, "patterntransform").map(parse_transform).unwrap_or_else(Affine::identity);
+        let tile_to_device = ctm.multiply(&units).multiply(&pattern_transform);
+        let scale = tile_to_device.axis_scale();
+        let tw = (w * scale).round().clamp(1.0, 2048.0) as usize;
+        let th = (h * scale).round().clamp(1.0, 2048.0) as usize;
+        let content_object = self
+            .doc
+            .attr(node, "patterncontentunits")
+            .map(|v| !v.trim().eq_ignore_ascii_case("userspaceonuse"))
+            .unwrap_or(false);
+        let content_units = if content_object {
+            Affine::scale(tw as f32, th as f32)
+        } else {
+            Affine::scale(tw as f32 / w, th as f32 / h)
+        };
+        let content_ctm = content_units.multiply(&Affine::translate(-x, -y));
+        let mut tile = Raster::new(tw, th);
+        {
+            let mut renderer = Renderer {
+                doc: self.doc,
+                raster: std::mem::replace(&mut tile, Raster::new(1, 1)),
+                current: self.current,
+                depth: self.depth,
+                fonts: self.fonts,
+                viewport: self.viewport,
+                clip_mode: false,
+            };
+            let pattern_style = Style::initial();
+            renderer.render_nodes(node, &pattern_style, content_ctm);
+            tile = std::mem::replace(&mut renderer.raster, Raster::new(1, 1));
+        }
+        // Device -> pattern user -> tile pixels.
+        let inv = Affine::scale(tw as f32 / w, th as f32 / h)
+            .multiply(&Affine::translate(-x, -y))
+            .multiply(&tile_to_device.inverse());
+        Some(Paint::Pattern(PatternPaint { tile: Rc::new(tile), inverse: inv, width: tw, height: th }))
+    }
+
+    fn shape_paint(&mut self, style: &Style, url: &Option<String>, color: Option<Color>, bbox: (f32, f32, f32, f32), ctm: Affine) -> Option<Paint> {
+        if let Some(id) = url {
+            if let Some(paint) = self.resolve_paint(&format!("#{id}"), bbox, ctm, style) {
+                return Some(paint);
+            }
+        }
+        color.map(Paint::Solid)
+    }
+
+    fn render_image(&mut self, node: usize, style: &Style, ctm: Affine) {
+        let href = self
+            .doc
+            .attr(node, "href")
+            .or_else(|| self.doc.attr(node, "xlink:href"))
+            .unwrap_or("");
+        let bytes = if href.trim_start().starts_with("data:") {
+            match veyra_common::util::parse_data_url(href) {
+                Some(data) => data.bytes,
+                None => return,
+            }
+        } else {
+            // Resource loading lives in the page layer; an inline SVG cannot
+            // fetch external files synchronously.
+            return;
+        };
+        let Some(image) = Image::decode(&bytes) else { return };
+        let x = self.doc.number(node, "x").unwrap_or(0.0);
+        let y = self.doc.number(node, "y").unwrap_or(0.0);
+        let (iw, ih) = image.layout_size();
+        let w = self.doc.number(node, "width").unwrap_or(iw);
+        let h = self.doc.number(node, "height").unwrap_or(ih);
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let preserve = self
+            .doc
+            .attr(node, "preserveaspectratio")
+            .map(|v| !v.trim().eq_ignore_ascii_case("none"))
+            .unwrap_or(true);
+        let (dx, dy, dw, dh) = if preserve {
+            let s = (w / iw).min(h / ih);
+            (x + (w - iw * s) / 2.0, y + (h - ih * s) / 2.0, iw * s, ih * s)
+        } else {
+            (x, y, w, h)
+        };
+        let corners = [
+            ctm.apply(dx, dy),
+            ctm.apply(dx + dw, dy),
+            ctm.apply(dx, dy + dh),
+            ctm.apply(dx + dw, dy + dh),
+        ];
+        let min_x = corners.iter().fold(f32::MAX, |a, p| a.min(p.0)).floor().max(0.0) as usize;
+        let min_y = corners.iter().fold(f32::MAX, |a, p| a.min(p.1)).floor().max(0.0) as usize;
+        let max_x = corners.iter().fold(f32::MIN, |a, p| a.max(p.0)).ceil().min(self.raster.width as f32) as usize;
+        let max_y = corners.iter().fold(f32::MIN, |a, p| a.max(p.1)).ceil().min(self.raster.height as f32) as usize;
+        let inverse = ctm.inverse();
+        let nearest = self
+            .doc
+            .attr(node, "image-rendering")
+            .map(|v| v.trim().eq_ignore_ascii_case("pixelated") || v.trim().eq_ignore_ascii_case("crisp-edges"))
+            .unwrap_or(false);
+        for py in min_y..max_y {
+            for px in min_x..max_x {
+                let (ux, uy) = inverse.apply(px as f32 + 0.5, py as f32 + 0.5);
+                if ux < dx || uy < dy || ux >= dx + dw || uy >= dy + dh {
+                    continue;
+                }
+                let sx = (ux - dx) / dw * image.width as f32;
+                let sy = (uy - dy) / dh * image.height as f32;
+                let color = if nearest {
+                    image.sample(sx as usize, sy as usize)
+                } else {
+                    image.sample_bilinear(sx - 0.5, sy - 0.5)
+                };
+                self.raster.blend_pixel(px, py, color, style.opacity);
+            }
+        }
+    }
+
+    /// Applies an SVG filter graph. Primitives read `in`/`in2` from the named
+    /// results (or the previous primitive), and filter regions are the whole
+    /// element raster: enough for the common blur/shadow/merge graphs without a
+    /// second clipping coordinate system.
+    fn apply_filter(&mut self, id: &str, source: Raster, _bbox: (f32, f32, f32, f32), ctm: Affine) -> Raster {
+        let Some(&node) = self.doc.ids.get(id) else { return source };
+        if self.doc.nodes[node].tag != "filter" {
+            return source;
+        }
+        let source = Rc::new(source);
+        let mut results: HashMap<String, Rc<Raster>> = HashMap::new();
+        results.insert("SourceGraphic".to_string(), source.clone());
+        results.insert("SourceAlpha".to_string(), Rc::new(source.alpha_only()));
+        let mut last = "SourceGraphic".to_string();
+        let mut made: HashMap<String, usize> = HashMap::new();
+        for &child in &self.doc.nodes[node].children {
+            let tag = self.doc.nodes[child].tag.as_str();
+            if !tag.starts_with("fe") {
+                continue;
+            }
+            let input_name = self.doc.attr(child, "in").unwrap_or(&last).to_string();
+            let input = results
+                .get(&input_name)
+                .cloned()
+                .unwrap_or_else(|| source.clone());
+            let result_name = self.doc.attr(child, "result").map(str::to_string);
+            let out = match tag {
+                "fegaussianblur" => {
+                    let raw = self.doc.attr(child, "stddeviation").unwrap_or("0");
+                    let mut vals = number_list(raw).into_iter();
+                    let sx = vals.next().unwrap_or(0.0).abs();
+                    let sy = vals.next().unwrap_or(sx).abs();
+                    let scale = ctm.axis_scale();
+                    let radius = ((sx.max(sy) * scale * 2.0).round() as i32).max(0);
+                    Rc::new((*input).blurred(radius))
+                }
+                "feoffset" => {
+                    let scale = ctm.axis_scale();
+                    let dx = self.doc.number(child, "dx").unwrap_or(0.0) * scale;
+                    let dy = self.doc.number(child, "dy").unwrap_or(0.0) * scale;
+                    Rc::new((*input).shifted(dx.round() as i32, dy.round() as i32))
+                }
+                "feflood" => {
+                    let color = self
+                        .doc
+                        .attr(child, "flood-color")
+                        .and_then(|v| parse_color_value(v, self.current))
+                        .unwrap_or(Color::BLACK);
+                    let alpha = self.doc.number(child, "flood-opacity").unwrap_or(1.0).clamp(0.0, 1.0);
+                    Rc::new(Raster::flood(source.width, source.height, color, alpha))
+                }
+                "fecomposite" => {
+                    let second = self
+                        .doc
+                        .attr(child, "in2")
+                        .and_then(|name| results.get(name))
+                        .cloned()
+                        .unwrap_or_else(|| source.clone());
+                    let op = self.doc.attr(child, "operator").unwrap_or("over");
+                    if op.trim().eq_ignore_ascii_case("arithmetic") {
+                        let k = [
+                            self.doc.number(child, "k1").unwrap_or(0.0),
+                            self.doc.number(child, "k2").unwrap_or(0.0),
+                            self.doc.number(child, "k3").unwrap_or(0.0),
+                            self.doc.number(child, "k4").unwrap_or(0.0),
+                        ];
+                        Rc::new(arithmetic_raster(&input, &second, k))
+                    } else {
+                        Rc::new(composite_raster(&input, &second, op))
+                    }
+                }
+                "feblend" => {
+                    let second = self
+                        .doc
+                        .attr(child, "in2")
+                        .and_then(|name| results.get(name))
+                        .cloned()
+                        .unwrap_or_else(|| source.clone());
+                    let mode = self.doc.attr(child, "mode").unwrap_or("normal");
+                    Rc::new(blend_raster(&input, &second, mode))
+                }
+                "femerge" => {
+                    let mut merged = Raster::new(source.width, source.height);
+                    for &merge_node in &self.doc.nodes[child].children {
+                        if self.doc.nodes[merge_node].tag != "femergenode" {
+                            continue;
+                        }
+                        let name = self.doc.attr(merge_node, "in").unwrap_or("SourceGraphic");
+                        if let Some(item) = results.get(name) {
+                            merged.composite(item, None);
+                        }
+                    }
+                    Rc::new(merged)
+                }
+                "fecolormatrix" => Rc::new(color_matrix(&input, self.doc.attr(child, "type").unwrap_or("matrix"), self.doc.attr(child, "values").unwrap_or(""))),
+                _ => continue,
+            };
+            let key = if let Some(name) = result_name {
+                results.insert(name.clone(), out.clone());
+                name
+            } else {
+                let n = made.entry(tag.to_string()).or_insert(0);
+                *n += 1;
+                let key = format!("{tag}-{n}");
+                results.insert(key.clone(), out);
+                key
+            };
+            last = key;
+        }
+        results
+            .get(&last)
+            .map(|r| (**r).clone())
+            .unwrap_or_else(|| (*source).clone())
     }
 
     fn render_shape(&mut self, node: usize, tag: &str, style: &Style, ctm: Affine) {
@@ -1402,32 +2511,48 @@ impl<'a> Renderer<'a> {
         if polys.is_empty() {
             return;
         }
+        let mut bbox = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for poly in &polys {
+            for &(x, y) in poly {
+                bbox.0 = bbox.0.min(x);
+                bbox.1 = bbox.1.min(y);
+                bbox.2 = bbox.2.max(x);
+                bbox.3 = bbox.3.max(y);
+            }
+        }
+        let bbox = (bbox.0, bbox.1, bbox.2 - bbox.0, bbox.3 - bbox.1);
         // Map every point into device space once.
         let mut mapped: Vec<Vec<(f32, f32)>> = Vec::with_capacity(polys.len());
         for poly in polys {
             mapped.push(poly.into_iter().map(|(x, y)| ctm.apply(x, y)).collect());
         }
         let alpha = style.opacity;
-        if let Some(fill) = style.fill {
-            if tag != "line" && tag != "polyline" {
-                if (style.fill_opacity - 1.0).abs() > 0.001 {
-                    let c = fill;
-                    let f = style.fill_opacity;
-                    let faded = Color::rgba(c.r, c.g, c.b, (c.a as f32 * f) as u8);
-                    self.raster.fill_polys(&mapped, faded, style.even_odd, alpha);
-                } else {
-                    self.raster.fill_polys(&mapped, fill, style.even_odd, alpha);
-                }
+        if self.clip_mode {
+            self.raster.fill_polys(&mapped, Color::WHITE, style.even_odd, 1.0);
+            return;
+        }
+        if tag != "line" && tag != "polyline" {
+            if let Some(paint) = self.shape_paint(style, &style.fill_url, style.fill, bbox, ctm) {
+                self.raster.fill_polys_paint(
+                    &mapped,
+                    &paint,
+                    style.even_odd,
+                    alpha * style.fill_opacity,
+                    None,
+                );
             }
         }
-        if let Some(stroke) = style.stroke {
-            if style.stroke_width > 0.0 {
+        if style.stroke_width > 0.0 {
+            if let Some(paint) = self.shape_paint(style, &style.stroke_url, style.stroke, bbox, ctm) {
                 let scale = ctm.0[0].abs().max(ctm.0[3].abs()).max(0.01);
-                let c = stroke;
-                let a = style.stroke_opacity;
-                let col = Color::rgba(c.r, c.g, c.b, (c.a as f32 * a) as u8);
-                self.raster
-                    .stroke_polys(&mapped, style.stroke_width * scale, style.cap, col, alpha);
+                self.raster.stroke_polys_paint(
+                    &mapped,
+                    style.stroke_width * scale,
+                    style.cap,
+                    &paint,
+                    alpha * style.stroke_opacity,
+                    None,
+                );
             }
         }
     }
@@ -1435,6 +2560,18 @@ impl<'a> Renderer<'a> {
 
 /// Renders SVG markup into an RGBA image of the given pixel size.
 pub fn render(markup: &str, width: usize, height: usize, current: Color) -> Option<Image> {
+    render_with_fonts(markup, width, height, current, None)
+}
+
+/// Renders SVG with the page font stack, so `<text>` shares HTML's metrics
+/// and fallbacks. External SVG images have no page context and pass `None`.
+pub fn render_with_fonts(
+    markup: &str,
+    width: usize,
+    height: usize,
+    current: Color,
+    fonts: Option<&FontSystem>,
+) -> Option<Image> {
     if width == 0 || height == 0 {
         return None;
     }
@@ -1451,13 +2588,21 @@ pub fn render(markup: &str, width: usize, height: usize, current: Color) -> Opti
     })?;
     let stretch = doc
         .attr(root, "preserveaspectratio")
-        .map(|v| v.trim().starts_with("none"))
+        .map(|v| v.trim().eq_ignore_ascii_case("none"))
         .unwrap_or(false);
     let raster = Raster::new(width, height);
     let mut root_style = Style::initial();
     root_style.apply(&doc, root, current);
     let ctm = Affine::view_box(vb, width as f32, height as f32, stretch);
-    let mut renderer = Renderer { doc: &doc, raster, current, depth: 0 };
+    let mut renderer = Renderer {
+        doc: &doc,
+        raster,
+        current,
+        depth: 0,
+        fonts,
+        viewport: (vb.2, vb.3),
+        clip_mode: false,
+    };
     renderer.render_nodes(root, &root_style, ctm);
     let mut raster = renderer.raster;
     let mut pixels = vec![0u8; width * height * 4];
@@ -2155,7 +3300,7 @@ pub fn element_boxes_with(
     };
     let stretch = doc
         .attr(root, "preserveaspectratio")
-        .map(|v| v.trim().starts_with("none"))
+        .map(|v| v.trim().eq_ignore_ascii_case("none"))
         .unwrap_or(false);
     let ctm = Affine::view_box(vb, width, height, stretch);
     let mut m = Measurer {
@@ -2174,6 +3319,197 @@ pub fn element_boxes_with(
         *first = SvgBox { x: 0.0, y: 0.0, w: width, h: height };
     }
     m.out
+}
+
+fn arithmetic_raster(a: &Raster, b: &Raster, k: [f32; 4]) -> Raster {
+    let mut out = Raster::new(a.width, a.height);
+    for i in 0..a.width * a.height {
+        for c in 0..4 {
+            let av = a.pixels[i * 4 + c];
+            let bv = b.pixels[i * 4 + c];
+            out.pixels[i * 4 + c] = (k[0] * av * bv + k[1] * av + k[2] * bv + k[3]).clamp(0.0, 1.0);
+        }
+    }
+    out
+}
+
+fn composite_raster(a: &Raster, b: &Raster, op: &str) -> Raster {
+    let mut out = Raster::new(a.width, a.height);
+    let n = a.width * a.height;
+    let op = op.trim().to_ascii_lowercase();
+    for i in 0..n {
+        let aa = a.pixels[i * 4 + 3];
+        let ba = b.pixels[i * 4 + 3];
+        let (fa, fb) = match op.as_str() {
+            "in" => (ba, 0.0),
+            "out" => (1.0 - ba, 0.0),
+            "atop" => (ba, 1.0 - aa),
+            "xor" => (1.0 - ba, 1.0 - aa),
+            "arithmetic" => (1.0, 1.0),
+            _ => (1.0, 1.0),
+        };
+        let mut out_a = aa * fa + ba * fb;
+        if op == "arithmetic" {
+            out_a = (aa + ba).clamp(0.0, 1.0);
+        }
+        out_a = out_a.clamp(0.0, 1.0);
+        if out_a <= 0.0001 {
+            continue;
+        }
+        for c in 0..3 {
+            let av = a.pixels[i * 4 + c];
+            let bv = b.pixels[i * 4 + c];
+            out.pixels[i * 4 + c] = match op.as_str() {
+                "in" | "out" => av,
+                "atop" => (av * ba + bv * (1.0 - aa)) / out_a.max(0.001),
+                "xor" => (av * (1.0 - ba) + bv * (1.0 - aa)) / out_a.max(0.001),
+                "arithmetic" => (av + bv).clamp(0.0, 1.0),
+                _ => (av * aa + bv * ba * (1.0 - aa)) / out_a.max(0.001),
+            };
+        }
+        out.pixels[i * 4 + 3] = out_a;
+    }
+    out
+}
+
+fn blend_channel(a: f32, b: f32, mode: &str) -> f32 {
+    match mode {
+        "multiply" => a * b,
+        "screen" => 1.0 - (1.0 - a) * (1.0 - b),
+        "darken" => a.min(b),
+        "lighten" => a.max(b),
+        "overlay" => if a < 0.5 { 2.0 * a * b } else { 1.0 - 2.0 * (1.0 - a) * (1.0 - b) },
+        "hard-light" => if b < 0.5 { 2.0 * a * b } else { 1.0 - 2.0 * (1.0 - a) * (1.0 - b) },
+        "soft-light" => {
+            if b <= 0.5 { a - (1.0 - 2.0 * b) * a * (1.0 - a) } else { a + (2.0 * b - 1.0) * ((if a <= 0.25 { ((16.0 * a - 12.0) * a + 4.0) * a } else { a.sqrt() }) - a) }
+        }
+        "difference" => (a - b).abs(),
+        "exclusion" => a + b - 2.0 * a * b,
+        "color-dodge" => if b >= 1.0 { 1.0 } else { (a / (1.0 - b)).min(1.0) },
+        "color-burn" => if b <= 0.0 { 0.0 } else { 1.0 - ((1.0 - a) / b).min(1.0) },
+        _ => a,
+    }
+}
+
+fn blend_raster(a: &Raster, b: &Raster, mode: &str) -> Raster {
+    let mut out = Raster::new(a.width, a.height);
+    let mode = mode.trim().to_ascii_lowercase();
+    for i in 0..a.width * a.height {
+        let aa = a.pixels[i * 4 + 3];
+        let ba = b.pixels[i * 4 + 3];
+        let oa = aa + ba * (1.0 - aa);
+        if oa <= 0.0001 {
+            continue;
+        }
+        for c in 0..3 {
+            let av = a.pixels[i * 4 + c];
+            let bv = b.pixels[i * 4 + c];
+            let blended = blend_channel(av, bv, &mode);
+            out.pixels[i * 4 + c] = (blended * ba + av * (1.0 - ba)).clamp(0.0, 1.0);
+        }
+        out.pixels[i * 4 + 3] = oa.min(1.0);
+    }
+    out
+}
+
+fn to_linear(v: f32) -> f32 {
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+fn from_linear(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn color_matrix(source: &Raster, kind: &str, values: &str) -> Raster {
+    let mut m = [0.0f32; 20];
+    let n = number_list(values);
+    let kind = kind.trim().to_ascii_lowercase();
+    match kind.as_str() {
+        "huerotate" => {
+            let angle = n.first().copied().unwrap_or(0.0).to_radians();
+            let (s, c) = angle.sin_cos();
+            let (lr, lg, lb) = (0.213f32, 0.715f32, 0.072f32);
+            m = [
+                lr + c * (1.0 - lr) + s * -lr,
+                lg + c * -lg + s * -lg,
+                lb + c * -lb + s * (1.0 - lb),
+                0.0, 0.0,
+                lr + c * -lr + s * 0.143,
+                lg + c * (1.0 - lg) + s * 0.140,
+                lb + c * -lb + s * -0.283,
+                0.0, 0.0,
+                lr + c * -lr + s * -(1.0 - lr),
+                lg + c * -lg + s * lg,
+                lb + c * (1.0 - lb) + s * lb,
+                0.0, 0.0,
+                0.0, 0.0, 0.0, 1.0, 0.0,
+            ];
+        }
+        "saturate" => {
+            let s = n.first().copied().unwrap_or(1.0);
+            let (lr, lg, lb) = (0.213f32, 0.715f32, 0.072f32);
+            m = [
+                lr + (1.0 - lr) * s, lg - lg * s, lb - lb * s, 0.0, 0.0,
+                lr - lr * s, lg + (1.0 - lg) * s, lb - lb * s, 0.0, 0.0,
+                lr - lr * s, lg - lg * s, lb + (1.0 - lb) * s, 0.0, 0.0,
+                0.0, 0.0, 0.0, 1.0, 0.0,
+            ];
+        }
+        "luminancetoalpha" => {
+            m = [0.0; 20];
+            m[3] = 1.0;
+            m[8] = 1.0;
+            m[13] = 1.0;
+            m[18] = 0.0;
+            m[15] = 0.2126;
+            m[16] = 0.7152;
+            m[17] = 0.0722;
+            m[19] = 1.0;
+        }
+        _ => {
+            for (i, v) in n.iter().take(20).enumerate() {
+                m[i] = *v;
+            }
+            if n.len() < 20 {
+                m = [
+                    1.0, 0.0, 0.0, 0.0, 0.0,
+                    0.0, 1.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 1.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 1.0, 0.0,
+                ];
+            }
+        }
+    }
+    if kind == "luminancetoalpha" {
+        let mut out = Raster::new(source.width, source.height);
+        for i in 0..source.width * source.height {
+            let r = to_linear(source.pixels[i * 4]);
+            let g = to_linear(source.pixels[i * 4 + 1]);
+            let b = to_linear(source.pixels[i * 4 + 2]);
+            out.pixels[i * 4 + 3] = (0.2126 * r + 0.7152 * g + 0.0722 * b) * source.pixels[i * 4 + 3];
+        }
+        return out;
+    }
+    let mut out = Raster::new(source.width, source.height);
+    for i in 0..source.width * source.height {
+        let r = source.pixels[i * 4];
+        let g = source.pixels[i * 4 + 1];
+        let b = source.pixels[i * 4 + 2];
+        let a = source.pixels[i * 4 + 3];
+        // SVG filters default to linearRGB; colour matrices on sRGB values
+        // (especially hueRotate) otherwise look muddy and brown.
+        let (lr, lg, lb) = (to_linear(r), to_linear(g), to_linear(b));
+        let nr = m[0] * lr + m[1] * lg + m[2] * lb + m[3] * a + m[4] / 255.0;
+        let ng = m[5] * lr + m[6] * lg + m[7] * lb + m[8] * a + m[9] / 255.0;
+        let nb = m[10] * lr + m[11] * lg + m[12] * lb + m[13] * a + m[14] / 255.0;
+        let na = m[15] * lr + m[16] * lg + m[17] * lb + m[18] * a + m[19] / 255.0;
+        out.pixels[i * 4] = from_linear(nr);
+        out.pixels[i * 4 + 1] = from_linear(ng);
+        out.pixels[i * 4 + 2] = from_linear(nb);
+        out.pixels[i * 4 + 3] = na.clamp(0.0, 1.0);
+    }
+    out
 }
 
 /// Sniffs whether a resource is an SVG document.
@@ -2201,6 +3537,77 @@ mod tests {
         assert_eq!(img.sample(4, 4), Color::rgb(255, 0, 0));
         let blue = img.sample(17, 17);
         assert!(blue.b > 180 && blue.r < 60, "blue pixel {blue:?}");
+    }
+
+    #[test]
+    fn a_mask_multiplies_by_luminance() {
+        let svg = r##"<svg width="320" height="240" viewBox="0 0 320 240"><defs><linearGradient id="fade" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></linearGradient><mask id="fm" maskUnits="userSpaceOnUse" x="0" y="0" width="320" height="240"><rect width="320" height="240" fill="url(#fade)"/></mask></defs><g mask="url(#fm)" transform="translate(0 150)"><rect x="10" y="0" width="300" height="66" fill="#059669"/></g></svg>"##;
+        let img = render(svg, 320, 240, Color::BLACK).expect("render");
+        let left = img.sample(20, 180);
+        let right = img.sample(300, 180);
+        assert_eq!(left.g, 150, "left {left:?}");
+        assert!(left.a > 200, "left alpha {left:?}");
+        assert!(right.a < left.a / 4, "right should fade out: {right:?}");
+    }
+
+    #[test]
+    fn a_pattern_repeats_its_tile() {
+        let svg = r##"<svg width="320" height="240" viewBox="0 0 320 240"><defs><pattern id="dots" patternUnits="userSpaceOnUse" width="20" height="20"><rect width="20" height="20" fill="#e0e7ff"/><circle cx="6" cy="6" r="3.5" fill="#4338ca"/></pattern></defs><rect x="10" y="10" width="100" height="80" fill="url(#dots)"/></svg>"##;
+        let img = render(svg, 320, 240, Color::BLACK).expect("render");
+        for (x, y) in [(26, 26), (46, 26), (26, 46), (46, 46)] {
+            let c = img.sample(x, y);
+            assert!(c.b > 150 && c.b as i32 > c.r as i32 + 60, "dot at {x},{y}: {c:?}");
+        }
+        let bg = img.sample(31, 31);
+        assert!(bg.r > 200 && bg.b > 240, "background between dots {bg:?}");
+    }
+
+    #[test]
+    fn a_linear_gradient_uses_the_shapes_bounding_box() {
+        let svg = r##"<svg width="100" height="20" viewBox="0 0 100 20"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs><rect width="100" height="20" fill="url(#g)"/></svg>"##;
+        let img = render(svg, 100, 20, Color::BLACK).expect("render");
+        let left = img.sample(3, 10);
+        let mid = img.sample(50, 10);
+        let right = img.sample(96, 10);
+        assert!(left.r > 200 && left.b < 40, "left {left:?}");
+        assert!(mid.r > 80 && mid.r < 190 && mid.b > 80, "mid {mid:?}");
+        assert!(right.b > 200 && right.r < 40, "right {right:?}");
+    }
+
+    #[test]
+    fn a_clip_path_limits_the_drawn_area() {
+        let svg = r##"<svg width="100" height="100" viewBox="0 0 100 100"><defs><clipPath id="c"><rect x="25" y="25" width="50" height="50"/></clipPath></defs><rect width="100" height="100" fill="#e11d48" clip-path="url(#c)"/></svg>"##;
+        let img = render(svg, 100, 100, Color::BLACK).expect("render");
+        assert_eq!(img.sample(50, 50).r, 225);
+        assert_eq!(img.sample(10, 10).a, 0);
+        assert_eq!(img.sample(90, 90).a, 0);
+    }
+
+    #[test]
+    fn a_gaussian_blur_softens_the_edge() {
+        let svg = r##"<svg width="100" height="100" viewBox="0 0 100 100"><defs><filter id="b" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4"/></filter></defs><circle cx="50" cy="50" r="20" fill="#2563eb" filter="url(#b)"/></svg>"##;
+        let img = render(svg, 100, 100, Color::BLACK).expect("render");
+        let center = img.sample(50, 50);
+        assert!(center.a > 240 && center.b > 180, "center {center:?}");
+        let edge = img.sample(73, 50);
+        assert!(edge.a > 10 && edge.a < 200, "blurred edge {edge:?}");
+        assert_eq!(img.sample(2, 50).a, 0);
+    }
+
+    #[test]
+    fn text_paints_glyphs_with_fill_and_tspan_colour() {
+        let svg = r##"<svg width="200" height="60" viewBox="0 0 200 60"><text x="5" y="30" font-family="DejaVu Sans" font-size="24" fill="#1d4ed8">SVG <tspan fill="#dc2626">Text</tspan></text></svg>"##;
+        let fonts = FontSystem::new();
+        let img = render_with_fonts(svg, 200, 60, Color::BLACK, Some(&fonts)).expect("render");
+        assert!(ink(&img) > 150, "text ink {}", ink(&img));
+        let mut blue = 0;
+        let mut red = 0;
+        for p in img.pixels.chunks_exact(4) {
+            if p[3] > 128 && p[2] > 150 && p[0] < 100 { blue += 1; }
+            if p[3] > 128 && p[0] > 150 && p[2] < 100 { red += 1; }
+        }
+        assert!(blue > 20, "blue glyphs {blue}");
+        assert!(red > 20, "red tspan glyphs {red}");
     }
 
     #[test]

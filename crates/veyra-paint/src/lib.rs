@@ -4,6 +4,7 @@
 mod arabic_tables;
 pub mod canvas;
 pub mod display_list;
+pub mod blur;
 pub mod fonts;
 pub mod images;
 pub mod painter;

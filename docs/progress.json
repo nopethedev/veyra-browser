@@ -24,7 +24,7 @@
     {
       "name": "Painting",
       "percent": 55,
-      "note": "stacking contexts, gradients, shadows, images; no mask-image, no SVG text"
+      "note": "stacking contexts, gradients, shadows, images; no mask-image or backdrop-filter"
     },
     {
       "name": "Text & fonts",
@@ -33,8 +33,8 @@
     },
     {
       "name": "SVG",
-      "percent": 30,
-      "note": "shapes, paths, sizing; text and filters missing"
+      "percent": 55,
+      "note": "shapes, paths, nested transforms; text and tspans with anchors/textLength; linear/radial gradients, objectBoundingBox vs userSpaceOnUse units, spreadMethod and patterns; clipPath units, masks and luminance; blur/offset/flood/blend/composite/merge/colour-matrix filters sharing the Canvas blur kernel; use/symbol/switch and data-URI images. 6 SVG pixel tests; textPath painting, markers and filter regions still missing"
     },
     {
       "name": "JS parser",
@@ -69,12 +69,12 @@
     {
       "name": "Performance",
       "percent": 38,
-      "note": "inline caches keyed on receiver shape and value version, plus the bytecode VM on by default; release bench_members medians (1M iterations): arith 323→257 ms, get 345→307, get2 453→382, miss 358→295, method 902→869, call 1101→1058, array 341→343. A focused 5-run method/call pair gave 883→840 and 1139→1006. Testsite still passes 150/150; a 120 ms load spent 3 ms in script (2.5%) and 6 ms in style+layout (5%), with paint after load not separately instrumented"
+      "note": "inline caches keyed on receiver shape and value version, plus the bytecode VM on by default; release bench_members medians (1M iterations): arith 323\u2192257 ms, get 345\u2192307, get2 453\u2192382, miss 358\u2192295, method 902\u2192869, call 1101\u21921058, array 341\u2192343. A focused 5-run method/call pair gave 883\u2192840 and 1139\u21921006. Testsite still passes 150/150; a 120 ms load spent 3 ms in script (2.5%) and 6 ms in style+layout (5%), with paint after load not separately instrumented"
     },
     {
       "name": "Site compatibility",
       "percent": 70,
-      "note": "testsite passes 150/150 checks; screenshot diff vs Chromium is 3.98% at 1024x768 and 3.33% at 1440x900 (headless software path). Masking text leaves 1.26%/1.30% non-text, so the remainder is glyph rasterisation: fonts resolve to the same DejaVu faces and long text runs match except 14px/600 table headers (~1.3% narrower without FreeType hinting). Fixed border-box max-width and break-all table columns; fetch, shadow DOM, IndexedDB (heap-only) and Canvas 2D run."
+      "note": "testsite passes 150/150 checks. The 1024x768/1440x900 viewport diff stays 4.08%/3.39% because the new SVG lab sits below the captured viewport; scrolled to the lab it is 2.50%/4.07%. Per-fixture Chromium diffs moved to text 5.22%, gradients 3.83%, clip/mask 3.15%, filters 5.62%, use/symbol 2.57% (from 5.25, 73.55, 34.19, 13.75, 8.79). The page remainder is still glyph rasterisation; fetch, shadow DOM, IndexedDB (heap-only) and Canvas 2D run."
     }
   ],
   "footnotes": [

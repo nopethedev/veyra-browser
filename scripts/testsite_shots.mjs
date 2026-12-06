@@ -32,6 +32,7 @@ const flag = (name, fallback) => {
 const WAIT = Number(flag('wait', 8000));
 const ONLY = flag('only', '');
 const MASK = flag('mask', '');
+const SECTION = flag('section', '');
 const PORT = Number(flag('port', 7123));
 const OUT = path.join('artifacts', 'testsite-shots');
 const VIEWPORTS = [
@@ -76,7 +77,7 @@ const report = { url: shotUrl, waitMs: WAIT, mask: MASK || null, viewports: [] }
 
 for (const viewport of VIEWPORTS) {
   const size = `${viewport.width}x${viewport.height}`;
-  const tag = MASK ? `mask-${size}` : size;
+  const tag = `${MASK ? `mask-${size}` : size}${SECTION ? `-${SECTION}` : ''}`;
   const chromePng = path.join(OUT, `chrome-${tag}.png`);
   const veyraPng = path.join(OUT, `veyra-${tag}.png`);
   const prefix = path.join(OUT, `diff-${tag}`);
@@ -85,19 +86,43 @@ for (const viewport of VIEWPORTS) {
   const page = await context.newPage();
   await page.goto(shotUrl, { waitUntil: 'load', timeout: 60000 });
   await page.waitForTimeout(WAIT);
+  let scroll = 0;
+  if (SECTION) {
+    scroll = await page.evaluate((id) => {
+      const el = document.getElementById(id);
+      return el ? Math.max(0, el.getBoundingClientRect().top + window.scrollY - 16) : 0;
+    }, SECTION);
+    await page.evaluate((y) => window.scrollTo(0, y), scroll);
+    await page.waitForTimeout(300);
+  }
   await page.screenshot({ path: chromePng });
   await context.close();
+
+  // Veyra's layout can be a few pixels shorter than Chromium's, so its own
+  // DOM position is the only scroll offset that lands on the same section.
+  let veyraScroll = scroll;
+  if (SECTION) {
+    const js = `JSON.stringify(Math.max(0, document.getElementById(${JSON.stringify(SECTION)}).getBoundingClientRect().top + scrollY - 16))`;
+    const raw = sh('./target/release/veyra', [
+      'eval', shotUrl, js,
+      '--width', String(viewport.width),
+      '--height', String(viewport.height),
+      '--wait', String(WAIT),
+    ], { timeout: 300000 }).trim().split('\n').filter((line) => /^\d+(?:\.\d+)?$/.test(line.trim())).pop();
+    if (raw) veyraScroll = Number(JSON.parse(raw));
+  }
 
   sh('./target/release/veyra', [
     'shot', shotUrl, veyraPng,
     '--width', String(viewport.width),
     '--height', String(viewport.height),
     '--wait', String(WAIT),
+    ...(SECTION ? ['--scroll', String(Math.round(veyraScroll))] : []),
   ], { timeout: 300000 });
 
   const diff = sh(shotdiff, [chromePng, veyraPng, prefix]);
   console.log(`\n${size}:\n${diff.trimEnd()}`);
-  report.viewports.push({ size, chrome: chromePng, veyra: veyraPng, diff: `${prefix}-contact.png`, output: diff });
+  report.viewports.push({ size, section: SECTION || null, scroll, veyraScroll, chrome: chromePng, veyra: veyraPng, diff: `${prefix}-contact.png`, output: diff });
 }
 
 await browser.close();

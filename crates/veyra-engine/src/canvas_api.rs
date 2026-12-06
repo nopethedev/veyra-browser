@@ -277,43 +277,6 @@ impl CanvasSurface {
         self.state.clip = Some(Arc::new(mask));
     }
 
-    fn box_blur_alpha(alpha: &mut [f32], width: usize, height: usize, radius: i32) {
-        if radius <= 0 {
-            return;
-        }
-        let mut tmp = vec![0.0f32; alpha.len()];
-        let r = radius as isize;
-        for y in 0..height {
-            let mut sum = 0.0f32;
-            for x in -r..=r {
-                if x >= 0 && (x as usize) < width {
-                    sum += alpha[y * width + x as usize];
-                }
-            }
-            for x in 0..width {
-                tmp[y * width + x] = sum / (r * 2 + 1) as f32;
-                let out = x as isize - r;
-                let add = x as isize + r + 1;
-                if out >= 0 { sum -= alpha[y * width + out as usize]; }
-                if add < width as isize { sum += alpha[y * width + add as usize]; }
-            }
-        }
-        for x in 0..width {
-            let mut sum = 0.0f32;
-            for y in -r..=r {
-                if y >= 0 && (y as usize) < height {
-                    sum += tmp[y as usize * width + x];
-                }
-            }
-            for y in 0..height {
-                alpha[y * width + x] = sum / (r * 2 + 1) as f32;
-                let out = y as isize - r;
-                let add = y as isize + r + 1;
-                if out >= 0 { sum -= tmp[out as usize * width + x]; }
-                if add < height as isize { sum += tmp[add as usize * width + x]; }
-            }
-        }
-    }
 
     fn paint_shadow(&mut self, evenodd: bool, alpha: f32) {
         if self.state.shadow_color.a == 0 {
@@ -331,7 +294,7 @@ impl CanvasSurface {
                 }
             }
         }
-        Self::box_blur_alpha(&mut mask, self.width, self.height, (blur * 0.5).round() as i32);
+        veyra_paint::blur::box_blur_alpha(&mut mask, self.width, self.height, (blur * 0.5).round() as i32);
         let ox = self.state.shadow_offset_x.round() as i32;
         let oy = self.state.shadow_offset_y.round() as i32;
         let color = self.state.shadow_color;

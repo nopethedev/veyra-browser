@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SVG clip and mask fixture</title>
+<style>html,body{margin:0;background:#fff}svg{display:block}</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240" viewBox="0 0 320 240">
+  <defs>
+    <clipPath id="clipUser" clipPathUnits="userSpaceOnUse">
+      <rect x="20" y="24" width="124" height="120" rx="22" transform="rotate(12 82 84)"/>
+    </clipPath>
+    <clipPath id="clipBox" clipPathUnits="objectBoundingBox">
+      <circle cx="0.5" cy="0.5" r="0.48"/>
+    </clipPath>
+    <linearGradient id="stripe" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#1e3a8a"/>
+      <stop offset="0.5" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#f472b6"/>
+    </linearGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.55" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#000000"/>
+    </linearGradient>
+    <mask id="fadeMask" maskUnits="userSpaceOnUse" x="0" y="0" width="320" height="240">
+      <rect x="0" y="0" width="320" height="240" fill="url(#fade)"/>
+    </mask>
+  </defs>
+
+  <g clip-path="url(#clipUser)">
+    <rect x="0" y="0" width="180" height="180" fill="url(#stripe)"/>
+    <path d="M-10 150 L200 20 M-10 100 L200 -30 M-10 220 L200 90" stroke="#ffffff" stroke-width="10" fill="none"/>
+  </g>
+
+  <g clip-path="url(#clipBox)" transform="translate(180 12)">
+    <rect x="0" y="0" width="128" height="128" fill="#f59e0b"/>
+    <circle cx="34" cy="40" r="38" fill="#ef4444"/>
+    <circle cx="92" cy="88" r="46" fill="#4f46e5"/>
+  </g>
+
+  <g mask="url(#fadeMask)" transform="translate(0 150)">
+    <rect x="10" y="0" width="300" height="66" rx="12" fill="#059669"/>
+    <circle cx="60" cy="33" r="24" fill="#facc15"/>
+    <circle cx="150" cy="33" r="24" fill="#f97316"/>
+    <circle cx="240" cy="33" r="24" fill="#e11d48"/>
+  </g>
+</svg>
+</body>
+</html>

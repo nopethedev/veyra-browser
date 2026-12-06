@@ -276,9 +276,13 @@ The fixtures live in `tests/fixtures/`:
   back-end; an APK would need a native-activity/EGL surface plus an Android SDK
   (aapt2/d8/apksigner) to package it. Neither exists here, so no APK is shipped and
   no Android runtime behaviour is claimed.
-- **SVG**: inline `<svg>` shapes, paths, transforms, groups and `<use>` rasterize (the
-  same rasteriser draws SVG images such as favicons). SVG text is measured but not
-  painted; filters, masks and SMIL animation are skipped.
+- **SVG**: inline `<svg>` shapes, paths, nested transforms, `<text>`/`<tspan>`,
+  `<use>`/`<symbol>`/`<switch>` and data-URI `<image>` rasterize (the same
+  rasteriser draws SVG images such as favicons). Paint servers include linear and
+  radial gradients with units, spread and transforms, and patterns; clip paths,
+  luminance masks and the common `feGaussianBlur`/`feOffset`/`feFlood`/`feBlend`/
+  `feComposite`/`feMerge`/`feColorMatrix` filters are supported. Filter regions,
+  `textPath` painting, markers and SMIL animation are still skipped.
 - **CSS animation/transition**: parsed and exposed to the JS API, not animated.
 - **`<canvas>` 2D**: software rasterisation into a per-canvas backing store with page
   compositing: paths, fills and strokes (caps, joins, miterLimit), transforms,

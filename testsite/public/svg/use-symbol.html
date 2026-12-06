@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SVG use and symbol fixtures</title>
+<style>html,body{margin:0;background:#fff}svg{display:block}</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="320" height="240" viewBox="0 0 320 240">
+  <defs>
+    <symbol id="pin" viewBox="0 0 24 24">
+      <path d="M12 2c-4 0-7 3-7 7 0 5 7 13 7 13s7-8 7-13c0-4-3-7-7-7z" fill="#e11d48"/>
+      <circle cx="12" cy="9" r="2.6" fill="#ffffff"/>
+    </symbol>
+    <g id="badge">
+      <rect x="0" y="0" width="44" height="24" rx="7" fill="#0f766e"/>
+      <path d="M8 12 l7 7 13-15" fill="none" stroke="#ffffff" stroke-width="3"/>
+    </g>
+  </defs>
+
+  <use href="#pin" x="16" y="16" width="58" height="58"/>
+  <use xlink:href="#pin" x="92" y="16" width="46" height="46"/>
+  <use href="#badge" x="154" y="24"/>
+
+  <g transform="translate(246 20) rotate(18 22 22) scale(1.15)">
+    <use href="#pin" width="40" height="40"/>
+  </g>
+
+  <switch>
+    <g requiredExtensions="http://example.com/veyra-does-not-support-this">
+      <rect x="22" y="96" width="92" height="54" rx="8" fill="#dc2626"/>
+    </g>
+    <g>
+      <rect x="22" y="96" width="92" height="54" rx="8" fill="#16a34a"/>
+      <path d="M34 123 l18 0 10-12 10 24 10-12" fill="none" stroke="#ffffff" stroke-width="3"/>
+    </g>
+  </switch>
+
+  <g transform="translate(142 104) rotate(-12 40 28)">
+    <rect x="0" y="0" width="80" height="56" rx="10" fill="#f59e0b"/>
+    <circle cx="40" cy="28" r="14" fill="#ffffff"/>
+  </g>
+
+  <g transform="translate(232 104) rotate(15 36 28)">
+    <use href="#badge" x="4" y="8"/>
+  </g>
+
+  <image x="22" y="166" width="44" height="44" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAsICBkYHh////DAAbnwSeV1P3pgAAAABJRU5ErkJggg==" image-rendering="pixelated"/>
+  <g transform="translate(82 166) scale(2.2)">
+    <image width="20" height="20" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP4z8DAsICBkYHh////DAAbnwSeV1P3pgAAAABJRU5ErkJggg=="/>
+  </g>
+
+  <g transform="translate(150 170) rotate(90 50 20)">
+    <rect x="0" y="0" width="100" height="40" rx="8" fill="#1d4ed8"/>
+    <circle cx="22" cy="20" r="10" fill="#93c5fd"/>
+    <circle cx="50" cy="20" r="10" fill="#bfdbfe"/>
+    <circle cx="78" cy="20" r="10" fill="#dbeafe"/>
+  </g>
+</svg>
+</body>
+</html>
