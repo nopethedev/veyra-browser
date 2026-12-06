@@ -1146,10 +1146,18 @@ impl<'a> Engine<'a> {
                 .unwrap_or_default(),
             FormControlKind::Button | FormControlKind::Submit => {
                 let attr = self.doc.attr(node, "value").map(|v| v.to_string()).unwrap_or_default();
-                if attr.is_empty() {
-                    self.rendered_text(node).trim().to_string()
-                } else {
+                if !attr.is_empty() {
                     attr
+                } else if tag == "input" {
+                    // An `<input>` button with no value shows its type's
+                    // default label (a reset button says "Reset").
+                    match self.doc.attr(node, "type").map(|t| t.to_ascii_lowercase()).as_deref() {
+                        Some("reset") => "Reset".to_string(),
+                        Some("submit") | None => "Submit".to_string(),
+                        _ => String::new(),
+                    }
+                } else {
+                    self.rendered_text(node).trim().to_string()
                 }
             }
             _ => self.doc.attr(node, "value").unwrap_or("").to_string(),
@@ -1193,17 +1201,22 @@ impl<'a> Engine<'a> {
         // 2px inset border has over the 1px border Veyra paints, per side.
         let line = style.line_height + 2.0;
         match form.kind {
-            FormControlKind::Checkbox | FormControlKind::Radio => 13.0,
+            FormControlKind::Checkbox | FormControlKind::Radio => 13.0f32,
             FormControlKind::Textarea => {
                 let rows = form.rows.max(1) as f32;
                 return rows * style.line_height + 2.0;
             }
             FormControlKind::TextInput | FormControlKind::PasswordInput | FormControlKind::Other => return line,
             FormControlKind::Select => return style.line_height,
+            // One line of text; the caller adds padding and border. A default
+            // button is 21px tall in Chromium (its 2px border is 1px here), so
+            // the content fills up to that. Adding the edges here as well
+            // counted the padding twice: the test page's `padding: 8px 14px`
+            // submit buttons were 53px tall instead of 31.
             FormControlKind::Button | FormControlKind::Submit => {
                 let edges = style.padding.to_edges(0.0).vertical()
                     + style.border_edges_width().vertical();
-                (style.line_height + edges + 4.0).max(21.0)
+                return style.line_height.max(21.0 - edges);
             }
             FormControlKind::File => 21.0,
             _ => 21.0,
@@ -3159,8 +3172,16 @@ impl<'a> Engine<'a> {
                 Some(w) => if border_box { w } else { w + eh },
                 None => match form.kind {
                     FormControlKind::Button | FormControlKind::Submit => {
-                        let label = if form.value.is_empty() { "Submit".to_string() } else { form.value.clone() };
-                        self.fonts.measure(&label, &FontSpec::from_style(style)) + eh + 4.0
+                        let default = match self.doc.attr(node, "type").map(|t| t.to_ascii_lowercase()) {
+                            Some(t) if t == "reset" => "Reset",
+                            Some(t) if t == "button" => "",
+                            _ => "Submit",
+                        };
+                        let label = if form.value.is_empty() { default.to_string() } else { form.value.clone() };
+                        // Chromium's default button border is 2px a side, 1px
+                        // here; an author border replaces both.
+                        let border_fix = if border.horizontal() == 2.0 { 2.0 } else { 0.0 };
+                        self.fonts.measure(&label, &FontSpec::from_style(style)) + eh + border_fix
                     }
                     FormControlKind::Checkbox | FormControlKind::Radio => 13.0,
                     // As wide as its widest option, plus the arrow.
@@ -3559,7 +3580,12 @@ impl<'a> Engine<'a> {
                         pending_space = false;
                         continue;
                     }
-                    let w = self.max_content_width(child, &cs, depth + 1);
+                    // Margins are part of a child's contribution: a checkbox's
+                    // 3px side margins were left out, so a flex item
+                    // `<label><input type=checkbox> HTML</label>` came out
+                    // 6px too narrow and wrapped its text.
+                    let m = self.resolve_margins(&cs, 0.0);
+                    let w = self.max_content_width(child, &cs, depth + 1) + m.horizontal();
                     if cs.display.is_inline_level() {
                         if pending_space {
                             total += space_w;
@@ -4885,7 +4911,9 @@ impl<'a> Engine<'a> {
         }
         let mut cells: Vec<Cell> = Vec::new();
         let mut occupied: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
-        let mut auto_items: Vec<(NodeId, usize, usize)> = Vec::new();
+        // Items with an automatic row: (item, column span, row span, the
+        // column it is locked to, if any).
+        let mut auto_items: Vec<(NodeId, usize, usize, Option<usize>)> = Vec::new();
         // Resolve every item's placement before placing any: the spec puts all
         // items with a definite row before items that only name a column, so
         // document order alone is wrong (MDN's homepage starts with a
@@ -5015,10 +5043,15 @@ impl<'a> Engine<'a> {
             for s in &staged {
                 let has_row = s.row.is_some();
                 let has_col = s.col.is_some();
+                // In row flow, column-locked items join the auto-placed ones
+                // below: CSS Grid 8.5 places both in document order with one
+                // cursor. Placing them first put the test page's
+                // `.actions{grid-column:2}` buttons in row 1, above the
+                // fields they belong to.
                 let wanted = match phase {
                     0 => has_row && has_col,
                     1 => has_row && !has_col,
-                    _ => !has_row && has_col,
+                    _ => !has_row && has_col && column_flow,
                 };
                 if !wanted {
                     continue;
@@ -5089,8 +5122,8 @@ impl<'a> Engine<'a> {
             }
         }
         for s in &staged {
-            if s.row.is_none() && s.col.is_none() {
-                auto_items.push((s.item, s.span, s.row_span.max(1)));
+            if s.row.is_none() && (s.col.is_none() || !column_flow) {
+                auto_items.push((s.item, s.span, s.row_span.max(1), s.col));
             }
         }
         // Auto-placement starts at the first cell that is not taken by an
@@ -5103,7 +5136,7 @@ impl<'a> Engine<'a> {
         // Every cell an item covers is taken, rows included: an item with
         // `grid-row-end: span 2` (MDN's footer link columns) keeps both rows,
         // and pushing it as one row lost the span altogether.
-        for (item, span, row_span) in auto_items {
+        for (item, span, row_span, locked_col) in auto_items {
             let fits = |occupied: &std::collections::HashSet<(usize, usize)>, r: usize, c: usize| {
                 (0..row_span).all(|dr| (0..span).all(|dc| !occupied.contains(&(r + dr, c + dc))))
             };
@@ -5131,6 +5164,24 @@ impl<'a> Engine<'a> {
                         }
                         break;
                     }
+                    cursor_row += 1;
+                }
+                continue;
+            }
+            if let Some(c0) = locked_col {
+                // The cursor jumps to the item's column, moving to the next
+                // row when that is behind it, then down past taken cells.
+                if c0 < cursor_col {
+                    cursor_row += 1;
+                }
+                while !fits(&occupied, cursor_row, c0) {
+                    cursor_row += 1;
+                }
+                take(&mut occupied, cursor_row, c0);
+                cells.push(Cell { item, row: cursor_row, col: c0, span, row_span });
+                cursor_col = c0 + span;
+                if cursor_col >= ncols {
+                    cursor_col = 0;
                     cursor_row += 1;
                 }
                 continue;
@@ -6988,6 +7039,31 @@ mod tests {
         );
         let w = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()].w;
         assert!((w("a") - w("b")).abs() < 0.5 && (w("b") - w("c")).abs() < 0.5, "{} {} {}", w("a"), w("b"), w("c"));
+    }
+
+    #[test]
+    fn column_locked_grid_items_follow_document_order() {
+        // `.actions{grid-column:2}` after two label/field rows goes to row 3.
+        let (doc, tree) = build(
+            "<form id=f><b>a</b><i>x</i><b>b</b><i>y</i><div id=act></div></form>",
+            "body{margin:0} #f{display:grid;grid-template-columns:100px 1fr} b,i,div{display:block;height:10px} #act{grid-column:2}",
+            500.0,
+        );
+        let act = tree.boxes[&doc.get_element_by_id("act").unwrap()];
+        assert_eq!((act.x, act.y), (100.0, 20.0));
+    }
+
+    #[test]
+    fn padded_submit_input_counts_its_padding_once() {
+        let (doc, tree) = build(
+            "<input type=submit id=s value=Go><input type=submit id=d value=Go>",
+            "body{margin:0} #s{padding:8px 14px;border:0}",
+            500.0,
+        );
+        let h = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()].h;
+        let line = h("s") - 16.0;
+        assert!(line < 20.0, "padded submit {} tall", h("s"));
+        assert!((h("d") - 21.0).abs() < 0.5, "default submit {}", h("d"));
     }
 
     #[test]

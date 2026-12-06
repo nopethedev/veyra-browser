@@ -263,12 +263,18 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
    IANA, Markdown Guide); a DOM-API gap, not a paint one.
 6. **Floats before a block whose top margin collapses through `body`** sit
    16 px too low (also in the old build).
-7. **CSS multi-column** (craigslist's site list), large `box-shadow` blur
+7. **Form widgets on the deployed API test page** (`testsite`, also live on Void
+   Hosting): date/time inputs paint no value, `<input type=color>` has no
+   swatch, `<input type=file>` has no "Choose File" button, `<select multiple>`
+   draws as a dropdown, `:invalid` styling is not applied, and `line-height:
+   normal` at 13.33px is 17px against Chromium's 15px. Layout of the page now
+   matches Chromium's height exactly (9,975px; 5.7% pixel diff).
+8. **CSS multi-column** (craigslist's site list), large `box-shadow` blur
    drawn as solid rings (Void Hosting card), `<details>` marker (SQLite).
-8. **Script errors**: GTM hits the step limit on usa.gov; Dawn `items is not
+9. **Script errors**: GTM hits the step limit on usa.gov; Dawn `items is not
    defined`; Rust Book reads `scrollTop` of undefined; IANA's DataTables never
    initializes.
-9. Engine gaps from the previous checkpoint still stand: WebGL 2/WebGPU,
+10. Engine gaps from the previous checkpoint still stand: WebGL 2/WebGPU,
    media playback, workers, WebAssembly, HTTP/2, WebSocket, CSS animations,
    `mask-image`/`backdrop-filter`, subgrid. No hardware-GPU validation.
 
