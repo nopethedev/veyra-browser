@@ -416,3 +416,186 @@ fn integer_uniform_reaches_the_shader_as_an_int() {
     if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
     assert_eq!(out, "[255,0,0]", "integer uniform: {out}");
 }
+
+#[test]
+fn programmable_point_size_and_point_coord() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(&mut page, r#"
+    (function(){
+      var c = document.createElement('canvas'); c.width = 64; c.height = 64;
+      var gl = c.getContext('webgl'); if (!gl) return 'no-gpu';
+      var vs = gl.createShader(gl.VERTEX_SHADER);
+      gl.shaderSource(vs, 'attribute vec2 a_pos; uniform float u_size; void main(){ gl_PointSize = u_size; gl_Position = vec4(a_pos, 0.0, 1.0); }');
+      gl.compileShader(vs);
+      var vlog = gl.getShaderInfoLog(vs);
+      var fs = gl.createShader(gl.FRAGMENT_SHADER);
+      gl.shaderSource(fs, 'precision mediump float; void main(){ gl_FragColor = vec4(gl_PointCoord, 0.25, 1.0); }');
+      gl.compileShader(fs);
+      var flog = gl.getShaderInfoLog(fs);
+      var p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+      var linked = gl.getProgramParameter(p, gl.LINK_STATUS);
+      var plog = gl.getProgramInfoLog(p);
+      var b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0,0]), gl.STATIC_DRAW);
+      gl.useProgram(p);
+      var loc = gl.getAttribLocation(p, 'a_pos');
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      gl.uniform1f(gl.getUniformLocation(p, 'u_size'), 24.0);
+      gl.clearColor(0,0,0,1); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.drawArrays(gl.POINTS, 0, 1);
+      gl.viewport(0,0,32,32); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.POINTS, 0, 1);
+      function px(x,y){ var a = new Uint8Array(4); gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,a); return [a[0],a[1],a[2],a[3]]; }
+      var small_inside = px(26,16), small_outside = px(30,16);
+      gl.viewport(0,0,64,64); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.POINTS, 0, 1);
+      return JSON.stringify({
+        vlog: vlog, flog: flog, linked: linked, plog: plog,
+        center: px(32,32), inside: px(39,39), outside: px(48,32),
+        small_inside: small_inside, small_outside: small_outside,
+        top_left: px(27,37), bottom_right: px(37,27), err: gl.getError()
+      });
+    })();
+    "#);
+    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    let v: Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(v["linked"], true, "shader/program: {out}");
+    assert_eq!(v["err"], 0, "GL error: {out}");
+    assert!(v["center"][3].as_u64().unwrap() > 200, "point center is drawn: {out}");
+    assert!(v["inside"][3].as_u64().unwrap() > 200, "24px point reaches x=39: {out}");
+    assert_eq!(v["outside"][0].as_u64().unwrap(), 0, "point does not cover x=48: {out}");
+    assert_eq!(v["outside"][1].as_u64().unwrap(), 0, "point does not cover x=48: {out}");
+    assert!(v["small_inside"][0].as_u64().unwrap() > 0, "point size is in viewport pixels, inside x=26: {out}");
+    assert_eq!(v["small_outside"][0].as_u64().unwrap(), 0, "half viewport does not double point size: {out}");
+    let tl = v["top_left"].clone();
+    let br = v["bottom_right"].clone();
+    assert!(br[0].as_u64().unwrap() > tl[0].as_u64().unwrap(), "gl_PointCoord.x grows right: {out}");
+    assert!(br[1].as_u64().unwrap() > tl[1].as_u64().unwrap(), "gl_PointCoord.y grows down: {out}");
+}
+
+#[test]
+fn vertex_array_objects_keep_attribute_state() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(&mut page, r#"
+    (function(){
+      var c = document.createElement('canvas'); c.width = 64; c.height = 64;
+      var gl = c.getContext('webgl'); if (!gl) return 'no-gpu';
+      var vs = gl.createShader(gl.VERTEX_SHADER);
+      gl.shaderSource(vs, 'attribute vec2 a_pos; void main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }'); gl.compileShader(vs);
+      var fs = gl.createShader(gl.FRAGMENT_SHADER);
+      gl.shaderSource(fs, 'precision mediump float; void main(){ gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }'); gl.compileShader(fs);
+      var p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+      gl.useProgram(p);
+      var loc = gl.getAttribLocation(p, 'a_pos');
+      var a = gl.createVertexArray(), b = gl.createVertexArray();
+      var left = gl.createBuffer(); gl.bindVertexArray(a); gl.bindBuffer(gl.ARRAY_BUFFER, left);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 0,-1, -1,1]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      var ia = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ia); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0,1,2]), gl.STATIC_DRAW);
+      var right = gl.createBuffer(); gl.bindVertexArray(b); gl.bindBuffer(gl.ARRAY_BUFFER, right);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0,-1, 1,-1, 1,1]), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      var ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0,1,2]), gl.STATIC_DRAW);
+
+      function px(x){ var v = new Uint8Array(4); gl.readPixels(x,32,1,1,gl.RGBA,gl.UNSIGNED_BYTE,v); return v[1]; }
+      gl.bindVertexArray(a); gl.clearColor(0,0,0,1); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0);
+      var aLeft = px(10), aRight = px(54);
+      gl.bindVertexArray(b); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 0);
+      var bLeft = px(10), bRight = px(54);
+      var bound = gl.getParameter(gl.VERTEX_ARRAY_BINDING) !== null;
+      var is = gl.isVertexArray(b);
+      gl.deleteVertexArray(b);
+      var deleted = gl.isVertexArray(b);
+      gl.bindVertexArray(null);
+      return JSON.stringify([aLeft,aRight,bLeft,bRight,bound,is,deleted,gl.getError()]);
+    })();
+    "#);
+    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    assert_eq!(out, "[255,0,0,255,true,true,false,0]", "VAO attribute state: {out}");
+}
+
+#[test]
+fn cube_map_faces_are_sampled_by_direction() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(&mut page, r#"
+    (function(){
+      var c = document.createElement('canvas'); c.width = 16; c.height = 16;
+      var gl = c.getContext('webgl'); if (!gl) return 'no-gpu';
+      var vs = gl.createShader(gl.VERTEX_SHADER);
+      gl.shaderSource(vs, 'attribute vec2 a_pos; void main(){ gl_Position = vec4(a_pos, 0.0, 1.0); }'); gl.compileShader(vs);
+      var fs = gl.createShader(gl.FRAGMENT_SHADER);
+      gl.shaderSource(fs, 'precision mediump float; uniform samplerCube u_cube; uniform vec3 u_dir; void main(){ gl_FragColor = textureCube(u_cube, u_dir); }'); gl.compileShader(fs);
+      var p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+      var linked = gl.getProgramParameter(p, gl.LINK_STATUS), plog = gl.getProgramInfoLog(p);
+      gl.useProgram(p);
+      var b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+      var loc = gl.getAttribLocation(p, 'a_pos');
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      var tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex);
+      gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      var faces = [gl.TEXTURE_CUBE_MAP_POSITIVE_X, gl.TEXTURE_CUBE_MAP_NEGATIVE_X, gl.TEXTURE_CUBE_MAP_POSITIVE_Y, gl.TEXTURE_CUBE_MAP_NEGATIVE_Y, gl.TEXTURE_CUBE_MAP_POSITIVE_Z, gl.TEXTURE_CUBE_MAP_NEGATIVE_Z];
+      var colors = [[255,0,0,255],[0,255,0,255],[0,0,255,255],[255,255,0,255],[255,0,255,255],[0,255,255,255]];
+      for (var i=0;i<6;i++) {
+        var c = colors[i], texels = [];
+        for (var k=0;k<4;k++) texels = texels.concat(c);
+        gl.texImage2D(faces[i], 0, gl.RGBA, 2, 2, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(texels));
+      }
+      gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
+      var mipErr = gl.getError();
+      var u = gl.getUniformLocation(p, 'u_dir');
+      var dirs = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
+      var got = [];
+      for (var i=0;i<6;i++) {
+        gl.clearColor(0,0,0,1); gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.uniform3f(u, dirs[i][0], dirs[i][1], dirs[i][2]);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        var a = new Uint8Array(4); gl.readPixels(8,8,1,1,gl.RGBA,gl.UNSIGNED_BYTE,a);
+        got.push([a[0],a[1],a[2]]);
+      }
+      return JSON.stringify({linked: linked, plog: plog, got: got, mipErr: mipErr, err: gl.getError()});
+    })();
+    "#);
+    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    let v: Value = serde_json::from_str(&out).expect("json");
+    assert_eq!(v["linked"], true, "cube shader/program: {out}");
+    assert_eq!(v["err"], 0, "GL error: {out}");
+    assert_eq!(v["mipErr"], 0, "cube generateMipmap: {out}");
+    let got = v["got"].as_array().unwrap();
+    let expected = [[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255]];
+    for (i, e) in expected.iter().enumerate() {
+        for (j, c) in e.iter().enumerate() {
+            assert!(got[i][j].as_u64().unwrap() > 200 || (*c == 0 && got[i][j].as_u64().unwrap() < 40),
+                "cube face {i} channel {j}: {out}");
+        }
+    }
+}
+
+#[test]
+fn frag_coord_uses_the_gl_bottom_left_origin() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(&mut page, r#"
+    (function(){
+      var c = document.createElement('canvas'); c.width = 64; c.height = 64;
+      var gl = c.getContext('webgl'); if (!gl) return 'no-gpu';
+      var vs = gl.createShader(gl.VERTEX_SHADER);
+      gl.shaderSource(vs, 'attribute vec2 p; void main(){ gl_Position = vec4(p, 0.0, 1.0); }'); gl.compileShader(vs);
+      var fs = gl.createShader(gl.FRAGMENT_SHADER);
+      gl.shaderSource(fs, 'precision mediump float; void main(){ gl_FragColor = vec4(gl_FragCoord.y / 64.0, 0.0, 0.0, 1.0); }'); gl.compileShader(fs);
+      var p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+      var b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+      gl.useProgram(p); var loc = gl.getAttribLocation(p, 'p');
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      function red(x,y){ var a = new Uint8Array(4); gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,a); return a[0]; }
+      return JSON.stringify([red(32,8), red(32,56), gl.getError()]);
+    })();
+    "#);
+    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    let v: Value = serde_json::from_str(&out).expect("json");
+    let low = v[0].as_u64().unwrap();
+    let high = v[1].as_u64().unwrap();
+    assert!(low < 50, "bottom fragment has GL y near 8: {out}");
+    assert!(high > 200, "top fragment has GL y near 56: {out}");
+    assert_eq!(v[2].as_u64().unwrap(), 0, "GL error: {out}");
+}

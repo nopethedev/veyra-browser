@@ -110,28 +110,88 @@ pub struct Translated {
     pub uniforms: Vec<UniformDecl>,
     pub attributes: Vec<InterfaceVar>,
     pub varyings: Vec<InterfaceVar>,
+    pub point_corner_location: Option<u32>,
     pub log: String,
 }
 
 pub fn translate(stage: ShaderStage, source: &str, binding_base: u32) -> Result<Translated, String> {
+    translate_with(stage, source, binding_base, false)
+}
+
+/// Translate a point-sprite variant of a shader.  WebGL can write
+/// `gl_PointSize`, but wgpu's point topology always draws one pixel.  This
+/// variant keeps the size and point coordinate builtins and expands each point
+/// into six vertices in the wrapper; the draw path duplicates the attributes
+/// six times so the user's vertex main sees the same inputs for every corner.
+pub fn translate_points(stage: ShaderStage, source: &str, binding_base: u32) -> Result<Translated, String> {
+    translate_with(stage, source, binding_base, true)
+}
+
+fn translate_with(stage: ShaderStage, source: &str, binding_base: u32, point_sprites: bool) -> Result<Translated, String> {
     if source.trim().is_empty() {
         return Err("ERROR: 0:0: empty shader source".to_string());
     }
     let mut cleaned = normalize_statements(&strip_comments(source));
     if stage == ShaderStage::Vertex {
-        // wgpu's point list has no programmable point size; keep the shader
-        // valid and draw one-pixel points instead of failing the whole program.
-        cleaned = cleaned
-            .lines()
-            .filter(|line| !line.contains("gl_PointSize"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        if point_sprites {
+            cleaned = replace_ident(&cleaned, "gl_PointSize", "_veyra_point_size");
+            cleaned = format!(
+                "float _veyra_point_size = 1.0;\nvarying vec2 _veyra_point_coord;\n{cleaned}"
+            );
+        } else {
+            // Without the point-sprite variant the shader still has to link.
+            cleaned = cleaned
+                .lines()
+                .filter(|line| !line.contains("gl_PointSize"))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
         // WebGL's clip-space Z range is [-1, 1] while wgpu's depth range is
         // [0, 1]. Naga keeps gl_Position unchanged, so wrap the user's main and
         // remap Z after it writes the position.
         if cleaned.contains("void main") {
             cleaned = cleaned.replace("void main", "void veyra_main");
-            cleaned.push_str("\nvoid main() {\n    veyra_main();\n    gl_Position.z = gl_Position.z * 0.5 + 0.5 * gl_Position.w;\n}\n");
+            if point_sprites {
+                cleaned.push_str(
+                    "\nuniform vec2 _veyra_target_size;\n\
+                     uniform vec2 _veyra_point_viewport;\n\
+                     attribute float _veyra_corner_value;\n\
+                     void main() {\n\
+                         veyra_main();\n\
+                         gl_Position.z = gl_Position.z * 0.5 + 0.5 * gl_Position.w;\n\
+                         int _veyra_corner = int(_veyra_corner_value + 0.5);\n\
+                         vec2 _veyra_xy = vec2(\n\
+                             float(_veyra_corner == 1 || _veyra_corner == 3 || _veyra_corner == 4),\n\
+                             float(_veyra_corner == 2 || _veyra_corner == 4 || _veyra_corner == 5));\n\
+                         gl_Position.xy += (_veyra_xy - vec2(0.5)) * _veyra_point_size * 2.0 / _veyra_point_viewport * gl_Position.w;\n\
+                         _veyra_point_coord = vec2(_veyra_xy.x, 1.0 - _veyra_xy.y);\n\
+                     }\n",
+                );
+            } else {
+                cleaned.push_str("\nvoid main() {\n    veyra_main();\n    gl_Position.z = gl_Position.z * 0.5 + 0.5 * gl_Position.w;\n}\n");
+            }
+        }
+    }
+    if stage == ShaderStage::Fragment {
+        if point_sprites {
+            cleaned = replace_ident(&cleaned, "gl_PointCoord", "_veyra_point_coord");
+            cleaned = format!("varying vec2 _veyra_point_coord;\n{cleaned}");
+        } else if contains_ident(&cleaned, "gl_PointCoord") {
+            // The normal triangle pipeline has no point coordinate; keep the
+            // shader valid so the program can still link, while the point
+            // pipeline uses the real interpolated value above.
+            cleaned = replace_ident(&cleaned, "gl_PointCoord", "vec2(0.0)");
+        }
+        // GL window coordinates have their origin at the bottom-left; wgpu's
+        // fragment position has it at the top-left.  Expose the GL value so a
+        // shader's gl_FragCoord is not vertically mirrored.
+        if contains_ident(&cleaned, "gl_FragCoord") {
+            cleaned = replace_ident(
+                &cleaned,
+                "gl_FragCoord",
+                "vec4(gl_FragCoord.x, _veyra_target_size.y - gl_FragCoord.y, gl_FragCoord.z, gl_FragCoord.w)",
+            );
+            cleaned = format!("uniform vec2 _veyra_target_size;\n{cleaned}");
         }
     }
     let mut uniforms = Vec::new();
@@ -273,9 +333,54 @@ pub fn translate(stage: ShaderStage, source: &str, binding_base: u32) -> Result<
         .map_err(|e| format!("ERROR: 0: {}", clean_error(&format!("{e:?}"))))?;
     let wgsl = wgsl::write_string(&module, &info, wgsl::WriterFlags::empty())
         .map_err(|e| format!("ERROR: 0: WGSL output failed: {e}"))?;
-    Ok(Translated { wgsl, uniforms, attributes, varyings, log: String::new() })
+    let point_corner_location = if point_sprites && stage == ShaderStage::Vertex {
+        attributes.iter().find(|a| a.name == "_veyra_corner_value").map(|a| a.location)
+    } else {
+        None
+    };
+    Ok(Translated { wgsl, uniforms, attributes, varyings, point_corner_location, log: String::new() })
 }
 
+
+fn contains_ident(source: &str, ident: &str) -> bool {
+    let bytes = source.as_bytes();
+    let needle = ident.as_bytes();
+    let mut i = 0;
+    while i + needle.len() <= bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let before = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            let after = i + needle.len() == bytes.len()
+                || !(bytes[i + needle.len()].is_ascii_alphanumeric() || bytes[i + needle.len()] == b'_');
+            if before && after {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn replace_ident(source: &str, from: &str, to: &str) -> String {
+    let bytes = source.as_bytes();
+    let needle = from.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + needle.len() <= bytes.len() && &bytes[i..i + needle.len()] == needle {
+            let before = i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+            let after = i + needle.len() == bytes.len()
+                || !(bytes[i + needle.len()].is_ascii_alphanumeric() || bytes[i + needle.len()] == b'_');
+            if before && after {
+                out.push_str(to);
+                i += needle.len();
+                continue;
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
 
 /// Put each top-level statement on its own line.  WebGL shaders are commonly
 /// written as one line (`attribute vec2 p; void main(){...}`); the declaration
@@ -491,4 +596,36 @@ mod extra_tests {
         assert!(t.wgsl.contains("mat3x3<f32>"), "{}", t.wgsl);
         assert!(t.uniforms.iter().any(|u| u.name == "u_rot" && u.ty == GlslType::Mat3));
     }
+    #[test]
+    fn translates_programmable_point_size_and_point_coord() {
+        let vs = r#"#version 100
+attribute vec2 a_pos;
+uniform float u_size;
+void main() {
+  gl_PointSize = u_size;
+  gl_Position = vec4(a_pos, 0.0, 1.0);
+}"#;
+        let fs = r#"#version 100
+precision mediump float;
+void main() { gl_FragColor = vec4(gl_PointCoord, 0.0, 1.0); }"#;
+        let v = translate_points(ShaderStage::Vertex, vs, 0).expect("vertex points");
+        assert!(v.wgsl.contains("_veyra_point_size"), "{}", v.wgsl);
+        assert!(v.uniforms.iter().any(|u| u.name == "_veyra_target_size"), "{}", v.wgsl);
+        assert!(v.wgsl.contains("_veyra_corner_value"), "{}", v.wgsl);
+        assert_eq!(v.point_corner_location, Some(1));
+        let f = translate_points(ShaderStage::Fragment, fs, 64).expect("fragment points");
+        assert!(f.wgsl.contains("_veyra_point_coord"), "{}", f.wgsl);
+        assert_eq!(f.varyings[0].name, "_veyra_point_coord");
+    }
+
+    #[test]
+    fn exposes_bottom_left_frag_coord() {
+        let fs = r#"#version 100
+precision mediump float;
+void main() { gl_FragColor = vec4(gl_FragCoord.xy / vec2(64.0), 0.0, 1.0); }"#;
+        let t = translate(ShaderStage::Fragment, fs, 64).expect("frag coord");
+        assert!(t.wgsl.contains("_veyra_target_size"), "{}", t.wgsl);
+        assert!(t.uniforms.iter().any(|u| u.name == "_veyra_target_size"), "{}", t.wgsl);
+    }
+
 }

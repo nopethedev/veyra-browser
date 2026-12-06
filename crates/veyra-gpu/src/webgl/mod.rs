@@ -12,7 +12,10 @@
 pub mod glsl;
 mod draw;
 
+use std::cell::{Cell, RefCell};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use glsl::{GlslType, Translated};
 use naga::ShaderStage;
@@ -85,6 +88,12 @@ pub const FLOAT: u32 = 0x1406;
 pub const TEXTURE0: u32 = 0x84C0;
 pub const TEXTURE_2D: u32 = 0x0DE1;
 pub const TEXTURE_CUBE_MAP: u32 = 0x8513;
+pub const TEXTURE_CUBE_MAP_POSITIVE_X: u32 = 0x8515;
+pub const TEXTURE_CUBE_MAP_NEGATIVE_X: u32 = 0x8516;
+pub const TEXTURE_CUBE_MAP_POSITIVE_Y: u32 = 0x8517;
+pub const TEXTURE_CUBE_MAP_NEGATIVE_Y: u32 = 0x8518;
+pub const TEXTURE_CUBE_MAP_POSITIVE_Z: u32 = 0x8519;
+pub const TEXTURE_CUBE_MAP_NEGATIVE_Z: u32 = 0x851A;
 pub const RGBA: u32 = 0x1908;
 pub const RGB: u32 = 0x1907;
 pub const LUMINANCE: u32 = 0x1909;
@@ -162,6 +171,7 @@ pub const FRAMEBUFFER_BINDING: u32 = 0x8CA6;
 pub const RENDERBUFFER_BINDING: u32 = 0x8CA7;
 pub const TEXTURE_BINDING_2D: u32 = 0x8069;
 pub const TEXTURE_BINDING_CUBE_MAP: u32 = 0x8514;
+pub const VERTEX_ARRAY_BINDING: u32 = 0x85B5;
 pub const COLOR_CLEAR_VALUE: u32 = 0x0C22;
 pub const DEPTH_CLEAR_VALUE: u32 = 0x0B73;
 pub const STENCIL_CLEAR_VALUE: u32 = 0x0B91;
@@ -190,6 +200,7 @@ pub struct WebGLState {
     target: wgpu::Texture,
     depth: wgpu::Texture,
     default_texture: wgpu::Texture,
+    default_cube_texture: wgpu::Texture,
     has_depth: bool,
     has_stencil: bool,
     alpha: bool,
@@ -203,7 +214,11 @@ pub struct WebGLState {
     framebuffers: HashMap<u32, FramebufferObject>,
     shaders: HashMap<u32, ShaderObject>,
     programs: HashMap<u32, ProgramObject>,
+    pipeline_cache: RefCell<HashMap<u64, wgpu::RenderPipeline>>,
+    pipeline_creations: Cell<u64>,
+    vertex_arrays: HashMap<u32, VertexArrayObject>,
 
+    vertex_array: u32,
     array_buffer: Option<u32>,
     element_buffer: Option<u32>,
     current_program: u32,
@@ -237,9 +252,20 @@ pub struct WebGLState {
     pack_alignment: u32,
 }
 
+#[derive(Clone)]
+struct VertexArrayObject {
+    attribs: [AttribState; 16],
+    element_buffer: Option<u32>,
+}
+
+impl Default for VertexArrayObject {
+    fn default() -> Self {
+        VertexArrayObject { attribs: [AttribState::default(); 16], element_buffer: None }
+    }
+}
+
 struct BufferObject {
     buffer: wgpu::Buffer,
-    size: u64,
     used_bytes: u64,
     data: Vec<u8>,
 }
@@ -256,6 +282,9 @@ struct TextureObject {
     mag_filter: u32,
     wrap_s: u32,
     wrap_t: u32,
+    /// Six face images for a cube map, indexed by GL positive-X..negative-Z.
+    face_pixels: Vec<Vec<u8>>,
+    uploaded_faces: [bool; 6],
 }
 
 struct RenderbufferObject {
@@ -319,6 +348,14 @@ struct ProgramObject {
     bind_group_layout: Option<wgpu::BindGroupLayout>,
     vertex_module: Option<wgpu::ShaderModule>,
     fragment_module: Option<wgpu::ShaderModule>,
+    vertex_points: Option<wgpu::ShaderModule>,
+    fragment_points: Option<wgpu::ShaderModule>,
+    point_corner_location: Option<u32>,
+    link_generation: u64,
+    vertex_wgsl: String,
+    fragment_wgsl: String,
+    point_vertex_wgsl: String,
+    point_fragment_wgsl: String,
 }
 
 #[derive(Clone, Copy)]
@@ -364,6 +401,7 @@ impl WebGLState {
         let target = create_color_texture(&device, width, height, "veyra webgl canvas");
         let depth_texture = create_depth_texture(&device, width, height);
         let default_texture = create_color_texture(&device, 1, 1, "veyra webgl default texture");
+        let default_cube_texture = create_cube_texture(&device, 1, 1, "veyra webgl default cube texture");
         queue.write_texture(
             texture_copy(&default_texture),
             &[0u8, 0, 0, 0],
@@ -379,6 +417,7 @@ impl WebGLState {
             target,
             depth: depth_texture,
             default_texture,
+            default_cube_texture,
             has_depth: depth,
             has_stencil: stencil,
             alpha,
@@ -391,6 +430,10 @@ impl WebGLState {
             framebuffers: HashMap::new(),
             shaders: HashMap::new(),
             programs: HashMap::new(),
+            pipeline_cache: RefCell::new(HashMap::new()),
+            pipeline_creations: Cell::new(0),
+            vertex_arrays: HashMap::from([(0, VertexArrayObject::default())]),
+            vertex_array: 0,
             array_buffer: None,
             element_buffer: None,
             current_program: 0,
@@ -480,7 +523,7 @@ impl WebGLState {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        self.buffers.insert(id, BufferObject { buffer, size: 4, used_bytes: 0, data: Vec::new() });
+        self.buffers.insert(id, BufferObject { buffer, used_bytes: 0, data: Vec::new() });
         id
     }
 
@@ -523,7 +566,7 @@ impl WebGLState {
             return;
         };
         let _ = usage;
-        let size = data.len().max(4) as u64;
+        let size = (data.len().max(4) as u64).div_ceil(4) * 4;
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("veyra webgl buffer data"),
             size,
@@ -531,9 +574,11 @@ impl WebGLState {
             mapped_at_creation: false,
         });
         if !data.is_empty() {
-            self.queue.write_buffer(&buffer, 0, data);
+            let mut padded = data.to_vec();
+            padded.resize(size as usize, 0);
+            self.queue.write_buffer(&buffer, 0, &padded);
         }
-        self.buffers.insert(id, BufferObject { buffer, size, used_bytes: data.len() as u64, data: data.to_vec() });
+        self.buffers.insert(id, BufferObject { buffer, used_bytes: data.len() as u64, data: data.to_vec() });
     }
 
     pub fn buffer_sub_data(&mut self, target: u32, offset: i64, data: &[u8]) {
@@ -554,11 +599,16 @@ impl WebGLState {
             return;
         };
         let Some(obj) = self.buffers.get(&id) else { return };
-        if offset as u64 + data.len() as u64 > obj.size {
+        if offset as u64 + data.len() as u64 > obj.used_bytes {
             self.set_error(INVALID_VALUE);
             return;
         }
-        self.queue.write_buffer(&obj.buffer, offset as u64, data);
+        let start = (offset as u64 / 4) * 4;
+        let end = (offset as u64 + data.len() as u64).div_ceil(4) * 4;
+        let mut aligned = vec![0u8; (end - start) as usize];
+        let at = (offset as u64 - start) as usize;
+        aligned[at..at + data.len()].copy_from_slice(data);
+        self.queue.write_buffer(&obj.buffer, start, &aligned);
         if let Some(obj) = self.buffers.get_mut(&id) {
             obj.used_bytes = obj.used_bytes.max(offset as u64 + data.len() as u64);
             let at = offset as usize;
@@ -586,6 +636,8 @@ impl WebGLState {
                 mag_filter: LINEAR,
                 wrap_s: REPEAT,
                 wrap_t: REPEAT,
+                face_pixels: Vec::new(),
+                uploaded_faces: [false; 6],
             },
         );
         id
@@ -650,6 +702,68 @@ impl WebGLState {
             self.set_error(INVALID_OPERATION);
             return;
         };
+        if is_cube_face(target) {
+            let face = (target - TEXTURE_CUBE_MAP_POSITIVE_X) as usize;
+            let bound_cube = self.texture_units.get(&self.active_texture).map(|v| v.1) == Some(TEXTURE_CUBE_MAP);
+            if !bound_cube {
+                self.set_error(INVALID_OPERATION);
+                return;
+            }
+            if level != 0 || width != height || width <= 0 {
+                self.set_error(if width != height || width <= 0 { INVALID_VALUE } else { INVALID_OPERATION });
+                return;
+            }
+            let size = width as u32;
+            let rgba = pixels
+                .map(|p| convert_pixels(p, size, size, format, self.unpack_flip_y, self.unpack_premultiply))
+                .unwrap_or_else(|| vec![0; (size * size * 4) as usize]);
+            let mip_levels = 1 + (size as f32).log2().floor().max(0.0) as u32;
+            let existing = self.textures.get(&id);
+            let needs_new = existing
+                .map(|t| t.target != TEXTURE_CUBE_MAP || t.width != size || t.height != size)
+                .unwrap_or(true);
+            if needs_new {
+                let texture = create_cube_texture(&self.device, size, mip_levels, "veyra webgl cube texture");
+                let (min_filter, mag_filter, wrap_s, wrap_t) = existing
+                    .map(|t| (t.min_filter, t.mag_filter, t.wrap_s, t.wrap_t))
+                    .unwrap_or((NEAREST_MIPMAP_LINEAR, LINEAR, REPEAT, REPEAT));
+                self.textures.insert(
+                    id,
+                    TextureObject {
+                        texture,
+                        target: TEXTURE_CUBE_MAP,
+                        width: size,
+                        height: size,
+                        mip_levels,
+                        mips_generated: false,
+                        pixels: Vec::new(),
+                        min_filter,
+                        mag_filter,
+                        wrap_s,
+                        wrap_t,
+                        face_pixels: vec![Vec::new(); 6],
+                        uploaded_faces: [false; 6],
+                    },
+                );
+            }
+            let Some(obj) = self.textures.get_mut(&id) else { return };
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &obj.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: face as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &rgba,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size * 4), rows_per_image: Some(size) },
+                wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            );
+            obj.face_pixels[face] = rgba;
+            obj.uploaded_faces[face] = true;
+            obj.mips_generated = false;
+            let _ = internal_format;
+            return;
+        }
         let w = width.max(1) as u32;
         let h = height.max(1) as u32;
         let rgba = pixels
@@ -687,6 +801,8 @@ impl WebGLState {
                 mag_filter,
                 wrap_s,
                 wrap_t,
+                face_pixels: Vec::new(),
+                uploaded_faces: [false; 6],
             },
         );
         let _ = internal_format;
@@ -715,7 +831,45 @@ impl WebGLState {
             self.set_error(INVALID_OPERATION);
             return;
         };
+        let cube_face = is_cube_face(target).then(|| (target - TEXTURE_CUBE_MAP_POSITIVE_X) as usize);
+        if target != TEXTURE_2D && cube_face.is_none() {
+            self.set_error(INVALID_ENUM);
+            return;
+        }
         let Some(obj) = self.textures.get_mut(&id) else { return };
+        if let Some(face) = cube_face {
+            if obj.target != TEXTURE_CUBE_MAP {
+                self.set_error(INVALID_OPERATION);
+                return;
+            }
+            let (w, h) = (width as u32, height as u32);
+            if x as u32 + w > obj.width || y as u32 + h > obj.height {
+                self.set_error(INVALID_VALUE);
+                return;
+            }
+            let Some(pixels) = pixels else { return };
+            let rgba = convert_pixels(pixels, w, h, format, false, false);
+            for row in 0..h {
+                let dst = ((y as u32 + row) * obj.width + x as u32) as usize * 4;
+                let src = row as usize * w as usize * 4;
+                if dst + w as usize * 4 <= obj.face_pixels[face].len() && src + w as usize * 4 <= rgba.len() {
+                    obj.face_pixels[face][dst..dst + w as usize * 4].copy_from_slice(&rgba[src..src + w as usize * 4]);
+                }
+            }
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &obj.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: x as u32, y: y as u32, z: face as u32 },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &rgba,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+            obj.mips_generated = false;
+            return;
+        }
         let (w, h) = (width as u32, height as u32);
         if x as u32 + w > obj.width || y as u32 + h > obj.height {
             self.set_error(INVALID_VALUE);
@@ -745,6 +899,34 @@ impl WebGLState {
     }
 }
 
+fn downsample_rgba(src: &[u8], w: u32, h: u32) -> (u32, u32, Vec<u8>) {
+    let nw = (w / 2).max(1);
+    let nh = (h / 2).max(1);
+    let mut dst = vec![0u8; (nw * nh * 4) as usize];
+    for y in 0..nh {
+        for x in 0..nw {
+            let mut c = [0u32; 4];
+            let mut count = 0u32;
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let sx = (x * 2 + dx).min(w - 1);
+                    let sy = (y * 2 + dy).min(h - 1);
+                    let at = ((sy * w + sx) * 4) as usize;
+                    for k in 0..4 {
+                        c[k] += src.get(at + k).copied().unwrap_or(0) as u32;
+                    }
+                    count += 1;
+                }
+            }
+            let at = ((y * nw + x) * 4) as usize;
+            for k in 0..4 {
+                dst[at + k] = (c[k] / count.max(1)) as u8;
+            }
+        }
+    }
+    (nw, nh, dst)
+}
+
 fn create_color_texture(device: &wgpu::Device, width: u32, height: u32, label: &str) -> wgpu::Texture {
     create_color_texture_with_mips(device, width, height, 1, label)
 }
@@ -770,6 +952,24 @@ fn create_color_texture_with_mips(
         view_formats: &[],
         texture_binding_view_dimension: None,
     })
+}
+
+fn create_cube_texture(device: &wgpu::Device, size: u32, mip_level_count: u32, label: &str) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: size.max(1), height: size.max(1), depth_or_array_layers: 6 },
+        mip_level_count: mip_level_count.max(1),
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+fn is_cube_face(target: u32) -> bool {
+    (TEXTURE_CUBE_MAP_POSITIVE_X..=TEXTURE_CUBE_MAP_NEGATIVE_Z).contains(&target)
 }
 
 fn render_view(texture: &wgpu::Texture, label: &str) -> wgpu::TextureView {
@@ -886,6 +1086,47 @@ impl WebGLState {
             return;
         };
         let Some(obj) = self.textures.get(&id) else { return };
+        if target == TEXTURE_CUBE_MAP {
+            if obj.target != TEXTURE_CUBE_MAP || !obj.uploaded_faces.iter().all(|v| *v) {
+                self.set_error(INVALID_OPERATION);
+                return;
+            }
+            if !obj.width.is_power_of_two() || !obj.height.is_power_of_two() {
+                self.set_error(INVALID_OPERATION);
+                return;
+            }
+            let texture = obj.texture.clone();
+            let faces = obj.face_pixels.clone();
+            let size = obj.width;
+            for (face, pixels) in faces.iter().enumerate() {
+                let mut level = 0u32;
+                let mut w = size;
+                let mut h = size;
+                let mut src = pixels.clone();
+                while w > 1 || h > 1 {
+                    let (nw, nh, dst) = downsample_rgba(&src, w, h);
+                    level += 1;
+                    self.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &texture,
+                            mip_level: level,
+                            origin: wgpu::Origin3d { x: 0, y: 0, z: face as u32 },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &dst,
+                        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(nw * 4), rows_per_image: Some(nh) },
+                        wgpu::Extent3d { width: nw, height: nh, depth_or_array_layers: 1 },
+                    );
+                    src = dst;
+                    w = nw;
+                    h = nh;
+                }
+            }
+            if let Some(obj) = self.textures.get_mut(&id) {
+                obj.mips_generated = true;
+            }
+            return;
+        }
         if target != TEXTURE_2D || obj.target != TEXTURE_2D {
             self.set_error(INVALID_ENUM);
             return;
@@ -1153,6 +1394,14 @@ impl WebGLState {
                 bind_group_layout: None,
                 vertex_module: None,
                 fragment_module: None,
+                vertex_points: None,
+                fragment_points: None,
+                point_corner_location: None,
+                link_generation: 0,
+                vertex_wgsl: String::new(),
+                fragment_wgsl: String::new(),
+                point_vertex_wgsl: String::new(),
+                point_fragment_wgsl: String::new(),
             },
         );
         id
@@ -1216,24 +1465,45 @@ impl WebGLState {
             label: Some("veyra webgl fragment"),
             source: wgpu::ShaderSource::Wgsl(f.wgsl.clone().into()),
         });
-        let mut bindings = Vec::new();
+        let vertex_source = self.shaders.get(&vs_id).map(|s| s.source.clone()).unwrap_or_default();
+        let fragment_source = self.shaders.get(&fs_id).map(|s| s.source.clone()).unwrap_or_default();
+        let vertex_points = glsl::translate_points(ShaderStage::Vertex, &vertex_source, 0).ok();
+        let fragment_points = glsl::translate_points(ShaderStage::Fragment, &fragment_source, 64).ok();
+        let vertex_points_module = vertex_points.as_ref().map(|t| self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("veyra webgl vertex points"),
+            source: wgpu::ShaderSource::Wgsl(t.wgsl.clone().into()),
+        }));
+        let fragment_points_module = fragment_points.as_ref().map(|t| self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("veyra webgl fragment points"),
+            source: wgpu::ShaderSource::Wgsl(t.wgsl.clone().into()),
+        }));
+        let mut bindings: Vec<Binding> = Vec::new();
         let mut uniforms = HashMap::new();
         let mut uniform_names = Vec::new();
         let mut slots = Vec::new();
-        for translated in [&v, &f] {
+        let mut translated_refs: Vec<&Translated> = vec![&v, &f];
+        if let Some(vp) = &vertex_points {
+            translated_refs.push(vp);
+        }
+        if let Some(fp) = &fragment_points {
+            translated_refs.push(fp);
+        }
+        for translated in translated_refs {
             for u in &translated.uniforms {
                 if u.ty.is_sampler() {
-                    bindings.push(Binding {
-                        name: u.name.clone(),
-                        binding: u.binding,
-                        kind: if u.ty == GlslType::SamplerCube { BindingKind::TextureCube } else { BindingKind::Texture2D },
-                    });
-                    bindings.push(Binding {
-                        name: format!("{}__veyra_sampler", u.name),
-                        binding: u.binding + 1,
-                        kind: BindingKind::Sampler,
-                    });
-                } else {
+                    if !bindings.iter().any(|b| b.binding == u.binding) {
+                        bindings.push(Binding {
+                            name: u.name.clone(),
+                            binding: u.binding,
+                            kind: if u.ty == GlslType::SamplerCube { BindingKind::TextureCube } else { BindingKind::Texture2D },
+                        });
+                        bindings.push(Binding {
+                            name: format!("{}__veyra_sampler", u.name),
+                            binding: u.binding + 1,
+                            kind: BindingKind::Sampler,
+                        });
+                    }
+                } else if !bindings.iter().any(|b| b.binding == u.binding) {
                     bindings.push(Binding { name: u.name.clone(), binding: u.binding, kind: BindingKind::Uniform });
                 }
                 if !uniforms.contains_key(&u.name) {
@@ -1293,6 +1563,14 @@ impl WebGLState {
         p.bind_group_layout = Some(layout);
         p.vertex_module = Some(vertex_module);
         p.fragment_module = Some(fragment_module);
+        p.vertex_points = vertex_points_module;
+        p.fragment_points = fragment_points_module;
+        p.point_corner_location = vertex_points.as_ref().and_then(|t| t.point_corner_location);
+        p.vertex_wgsl = v.wgsl;
+        p.fragment_wgsl = f.wgsl;
+        p.point_vertex_wgsl = vertex_points.as_ref().map(|t| t.wgsl.clone()).unwrap_or_default();
+        p.point_fragment_wgsl = fragment_points.as_ref().map(|t| t.wgsl.clone()).unwrap_or_default();
+        p.link_generation = p.link_generation.saturating_add(1);
     }
 
     pub fn use_program(&mut self, program: u32) {
@@ -1353,6 +1631,13 @@ impl WebGLState {
             .and_then(|p| p.attributes.get(name).copied())
             .map(|v| v as i32)
             .unwrap_or(-1)
+    }
+
+    pub(crate) fn set_builtin_uniform(&mut self, name: &str, values: &[f32]) {
+        let program = self.current_program;
+        if program == 0 { return; }
+        let Some(slot) = self.programs.get(&program).and_then(|p| p.uniforms.get(name).copied()) else { return };
+        self.set_uniform(program, slot, values);
     }
 
     pub fn set_uniform(&mut self, program: u32, slot: usize, values: &[f32]) {
@@ -1556,6 +1841,45 @@ impl WebGLState {
             UNPACK_PREMULTIPLY_ALPHA_WEBGL => self.unpack_premultiply = value != 0,
             _ => self.set_error(INVALID_ENUM),
         }
+    }
+
+    pub fn create_vertex_array(&mut self) -> u32 {
+        let id = self.new_id();
+        self.vertex_arrays.insert(id, VertexArrayObject::default());
+        id
+    }
+
+    pub fn delete_vertex_array(&mut self, id: u32) {
+        if id == 0 || self.vertex_arrays.remove(&id).is_none() {
+            return;
+        }
+        if self.vertex_array == id {
+            self.bind_vertex_array(0);
+        }
+    }
+
+    pub fn bind_vertex_array(&mut self, id: u32) {
+        if !self.vertex_arrays.contains_key(&id) {
+            self.set_error(INVALID_OPERATION);
+            return;
+        }
+        if let Some(current) = self.vertex_arrays.get_mut(&self.vertex_array) {
+            current.attribs = self.attribs;
+            current.element_buffer = self.element_buffer;
+        }
+        if let Some(next) = self.vertex_arrays.get(&id).cloned() {
+            self.attribs = next.attribs;
+            self.element_buffer = next.element_buffer;
+            self.vertex_array = id;
+        }
+    }
+
+    pub fn is_vertex_array(&self, id: u32) -> bool {
+        id == 0 || self.vertex_arrays.contains_key(&id)
+    }
+
+    pub fn bound_vertex_array(&self) -> u32 {
+        self.vertex_array
     }
 
     pub fn enable_vertex_attrib_array(&mut self, index: u32) {
@@ -1793,6 +2117,12 @@ impl WebGLState {
 
     pub fn current_program_id(&self) -> u32 {
         self.current_program
+    }
+
+    /// Number of render pipelines this context has actually built.  A cache
+    /// hit must not increment it; tests use this to prove repeated draws reuse.
+    pub fn pipeline_creation_count(&self) -> u64 {
+        self.pipeline_creations.get()
     }
 
     pub fn bound_array_buffer(&self) -> u32 {

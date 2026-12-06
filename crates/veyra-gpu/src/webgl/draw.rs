@@ -68,6 +68,14 @@ impl WebGLState {
         if self.lost {
             return;
         }
+        let Some(target) = self.target_info() else {
+            self.set_error(INVALID_FRAMEBUFFER_OPERATION);
+            return;
+        };
+        self.set_builtin_uniform("_veyra_target_size", &[target.width as f32, target.height as f32]);
+        let vp_w = self.viewport[2].max(1).min(target.width as i32) as f32;
+        let vp_h = self.viewport[3].max(1).min(target.height as i32) as f32;
+        self.set_builtin_uniform("_veyra_point_viewport", &[vp_w, vp_h]);
         let Some(program) = self.programs.get(&self.current_program) else {
             self.set_error(INVALID_OPERATION);
             return;
@@ -76,19 +84,50 @@ impl WebGLState {
             self.set_error(INVALID_OPERATION);
             return;
         }
-        let Some(target) = self.target_info() else {
-            self.set_error(INVALID_FRAMEBUFFER_OPERATION);
-            return;
+        let point_ids: Option<Vec<u32>> = if mode == POINTS {
+            Some(match indices {
+                Some((ty, offset)) => {
+                    let Some(b) = self.element_buffer.and_then(|id| self.buffers.get(&id)) else {
+                        self.set_error(INVALID_OPERATION);
+                        return;
+                    };
+                    let width = match ty { UNSIGNED_BYTE => 1, UNSIGNED_SHORT => 2, _ => 4 };
+                    (0..count as usize)
+                        .map(|i| read_element_index(&b.data, offset as usize + i * width, width))
+                        .collect()
+                }
+                None => (first as u32..(first as u32 + count as u32)).collect(),
+            })
+        } else {
+            None
         };
-        let (vertex_module, fragment_module, layout) = match (
-            program.vertex_module.as_ref(),
-            program.fragment_module.as_ref(),
-            program.bind_group_layout.as_ref(),
-        ) {
-            (Some(v), Some(f), Some(l)) => (v, f, l),
-            _ => {
-                self.set_error(INVALID_OPERATION);
-                return;
+        let point_mode = point_ids.is_some()
+            && program.vertex_points.is_some()
+            && program.fragment_points.is_some()
+            && program.point_corner_location.is_some();
+        let (vertex_module, fragment_module, layout) = if point_mode {
+            match (
+                program.vertex_points.as_ref(),
+                program.fragment_points.as_ref(),
+                program.bind_group_layout.as_ref(),
+            ) {
+                (Some(v), Some(f), Some(l)) => (v, f, l),
+                _ => {
+                    self.set_error(INVALID_OPERATION);
+                    return;
+                }
+            }
+        } else {
+            match (
+                program.vertex_module.as_ref(),
+                program.fragment_module.as_ref(),
+                program.bind_group_layout.as_ref(),
+            ) {
+                (Some(v), Some(f), Some(l)) => (v, f, l),
+                _ => {
+                    self.set_error(INVALID_OPERATION);
+                    return;
+                }
             }
         };
 
@@ -116,11 +155,13 @@ impl WebGLState {
                 let (format, components) = default_vertex_format(*shader_ty);
                 let stride_bytes = (components * 4) as usize;
                 let vertices = ((source.data.len() + stride.max(1) - 1) / stride.max(1)).max(1);
-                let mut bytes = vec![0u8; vertices * stride_bytes];
-                for i in 0..vertices {
+                let out_count = point_ids.as_ref().map(|ids| ids.len() * 6).unwrap_or(vertices);
+                let mut bytes = vec![0u8; out_count * stride_bytes];
+                for i in 0..out_count {
+                    let source_index = point_ids.as_ref().map(|ids| ids[i / 6] as usize).unwrap_or(i);
                     for c in 0..components as usize {
                         let v = if c < attr.size as usize {
-                            vertex_component(&source.data, attr.offset.max(0) as usize + i * stride + c * vertex_type_size(attr.ty), attr.ty, attr.normalized)
+                            vertex_component(&source.data, attr.offset.max(0) as usize + source_index * stride + c * vertex_type_size(attr.ty), attr.ty, attr.normalized)
                         } else if c == 3 {
                             1.0
                         } else {
@@ -143,8 +184,9 @@ impl WebGLState {
             } else {
                 let (format, components) = default_vertex_format(*shader_ty);
                 let stride = (components * 4) as u64;
-                let mut bytes = vec![0u8; (vertex_count as u64 * stride) as usize];
-                for i in 0..vertex_count as usize {
+                let out_vertices = point_ids.as_ref().map(|ids| ids.len() * 6).unwrap_or(vertex_count as usize);
+                let mut bytes = vec![0u8; out_vertices * stride as usize];
+                for i in 0..out_vertices {
                     for c in 0..components as usize {
                         let v = attr.values.get(c).copied().unwrap_or(if c == 3 { 1.0 } else { 0.0 });
                         let at = i * stride as usize + c * 4;
@@ -161,6 +203,26 @@ impl WebGLState {
                 temp_buffers.push(buffer);
                 vbuf_sources.push(VertexSource::Temp { index: temp_buffers.len() - 1, offset: 0 });
                 owned_layouts.push((stride.max(4), vec![wgpu::VertexAttribute { format, offset: 0, shader_location: *loc }]));
+            }
+        }
+        if point_mode {
+            if let Some(loc) = program.point_corner_location {
+                let n = point_ids.as_ref().map(|ids| ids.len() * 6).unwrap_or(0);
+                let mut bytes = vec![0u8; n * 4];
+                for i in 0..n {
+                    let corner = (i % 6) as f32;
+                    bytes[i * 4..i * 4 + 4].copy_from_slice(&corner.to_le_bytes());
+                }
+                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("veyra webgl point corners"),
+                    size: bytes.len().max(4) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.queue.write_buffer(&buffer, 0, &bytes);
+                temp_buffers.push(buffer);
+                vbuf_sources.push(VertexSource::Temp { index: temp_buffers.len() - 1, offset: 0 });
+                owned_layouts.push((4, vec![wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 0, shader_location: loc }]));
             }
         }
         let layouts: Vec<wgpu::VertexBufferLayout> = owned_layouts
@@ -198,14 +260,18 @@ impl WebGLState {
                         .and_then(|i| program.slots.get(*i))
                         .map(|s| s.values.first().copied().unwrap_or(0.0).max(0.0) as u32)
                         .unwrap_or(0);
+                    let cube = matches!(b.kind, BindingKind::TextureCube);
                     let tex_id = self.texture_units.get(&unit).and_then(|v| v.0);
                     let ok = tex_id.and_then(|id| self.textures.get(&id)).map(texture_complete).unwrap_or(false);
                     let view = if ok {
-                        self.textures
-                            .get(&tex_id.unwrap())
-                            .unwrap()
-                            .texture
-                            .create_view(&wgpu::TextureViewDescriptor::default())
+                        let t = self.textures.get(&tex_id.unwrap()).unwrap();
+                        if cube && t.target == TEXTURE_CUBE_MAP {
+                            cube_view(&t.texture)
+                        } else {
+                            t.texture.create_view(&wgpu::TextureViewDescriptor::default())
+                        }
+                    } else if cube {
+                        cube_view(&self.default_cube_texture)
                     } else {
                         self.default_texture.create_view(&wgpu::TextureViewDescriptor::default())
                     };
@@ -273,49 +339,78 @@ impl WebGLState {
                 | (if self.color_mask[3] { 8 } else { 0 }),
         );
         let layouts_owned: Vec<Option<wgpu::VertexBufferLayout>> = layouts.into_iter().map(Some).collect();
-        let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("veyra webgl"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: vertex_module,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                buffers: &layouts_owned,
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: fragment_module,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: target.format, blend, write_mask })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: primitive_topology(mode),
-                strip_index_format: None,
-                front_face: if self.front_face == CW { wgpu::FrontFace::Cw } else { wgpu::FrontFace::Ccw },
-                cull_mode: match self.cull_face {
-                    FRONT => Some(wgpu::Face::Front),
-                    BACK => Some(wgpu::Face::Back),
-                    FRONT_AND_BACK => Some(wgpu::Face::Front),
-                    _ => None,
+        let cache_key = pipeline_key(
+            program,
+            self.current_program,
+            mode,
+            &layouts_owned,
+            target.format,
+            target.depth.is_some(),
+            self.front_face,
+            self.cull_face,
+            self.depth_test,
+            self.depth_mask,
+            self.depth_func,
+            self.blend,
+            self.blend_src,
+            self.blend_dst,
+            self.blend_src_alpha,
+            self.blend_dst_alpha,
+            self.blend_eq,
+            self.color_mask,
+            point_mode,
+        );
+        let cached = { self.pipeline_cache.borrow().get(&cache_key).cloned() };
+        let pipeline = if let Some(cached) = cached {
+            cached
+        } else {
+            let created = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("veyra webgl"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: vertex_module,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    buffers: &layouts_owned,
                 },
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-                unclipped_depth: false,
-            },
-            depth_stencil: target.depth.as_ref().map(|_| wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(self.depth_mask),
-                depth_compare: Some(if self.depth_test { depth_compare(self.depth_func) } else { wgpu::CompareFunction::Always }),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+                fragment: Some(wgpu::FragmentState {
+                    module: fragment_module,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: target.format, blend, write_mask })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: if point_mode { wgpu::PrimitiveTopology::TriangleList } else { primitive_topology(mode) },
+                    strip_index_format: None,
+                    front_face: if self.front_face == CW { wgpu::FrontFace::Cw } else { wgpu::FrontFace::Ccw },
+                    cull_mode: if point_mode { None } else { match self.cull_face {
+                        FRONT => Some(wgpu::Face::Front),
+                        BACK => Some(wgpu::Face::Back),
+                        FRONT_AND_BACK => Some(wgpu::Face::Front),
+                        _ => None,
+                    } },
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                    unclipped_depth: false,
+                },
+                depth_stencil: target.depth.as_ref().map(|_| wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(self.depth_mask),
+                    depth_compare: Some(if self.depth_test { depth_compare(self.depth_func) } else { wgpu::CompareFunction::Always }),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+            self.pipeline_creations.set(self.pipeline_creations.get() + 1);
+            self.pipeline_cache.borrow_mut().insert(cache_key, created.clone());
+            created
+        };
 
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("veyra webgl draw") });
-        let mut converted_index_buffer: Option<wgpu::Buffer> = None;
+        let converted_index_buffer: Option<wgpu::Buffer>;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("veyra webgl draw"),
@@ -358,7 +453,10 @@ impl WebGLState {
                     pass.set_scissor_rect(self.scissor[0].max(0) as u32, sy as u32, sw, sh);
                 }
             }
-            if let Some((ty, offset)) = indices {
+            if point_mode {
+                let n = point_ids.as_ref().map(|ids| ids.len() * 6).unwrap_or(0);
+                pass.draw(0..n as u32, 0..1);
+            } else if let Some((ty, offset)) = indices {
                 if let Some(id) = self.element_buffer {
                     if let Some(b) = self.buffers.get(&id) {
                         let index_width = match ty {
@@ -462,7 +560,19 @@ fn round_up(value: usize, align: usize) -> usize {
     if align <= 1 { value } else { value.div_ceil(align) * align }
 }
 
+fn cube_view(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        label: Some("veyra webgl cube view"),
+        dimension: Some(wgpu::TextureViewDimension::Cube),
+        array_layer_count: Some(6),
+        ..Default::default()
+    })
+}
+
 fn texture_complete(t: &TextureObject) -> bool {
+    if t.target == TEXTURE_CUBE_MAP && (t.width != t.height || !t.uploaded_faces.iter().all(|v| *v)) {
+        return false;
+    }
     let pot = t.width.is_power_of_two() && t.height.is_power_of_two();
     let mip = matches!(t.min_filter, NEAREST_MIPMAP_NEAREST | LINEAR_MIPMAP_NEAREST | NEAREST_MIPMAP_LINEAR | LINEAR_MIPMAP_LINEAR);
     if !pot {
@@ -645,4 +755,75 @@ fn vertex_component(data: &[u8], at: usize, ty: u32, normalized: bool) -> f32 {
         FLOAT => f32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]),
         _ => 0.0,
     }
+}
+
+fn read_element_index(data: &[u8], at: usize, width: usize) -> u32 {
+    match width {
+        1 => data.get(at).copied().unwrap_or(0) as u32,
+        2 => u16::from_le_bytes([data.get(at).copied().unwrap_or(0), data.get(at + 1).copied().unwrap_or(0)]) as u32,
+        _ => u32::from_le_bytes([
+            data.get(at).copied().unwrap_or(0),
+            data.get(at + 1).copied().unwrap_or(0),
+            data.get(at + 2).copied().unwrap_or(0),
+            data.get(at + 3).copied().unwrap_or(0),
+        ]),
+    }
+}
+
+fn pipeline_key(
+    program: &ProgramObject,
+    program_id: u32,
+    mode: u32,
+    layouts: &[Option<wgpu::VertexBufferLayout>],
+    target_format: wgpu::TextureFormat,
+    has_depth: bool,
+    front_face: u32,
+    cull_face: u32,
+    depth_test: bool,
+    depth_mask: bool,
+    depth_func: u32,
+    blend: bool,
+    blend_src: u32,
+    blend_dst: u32,
+    blend_src_alpha: u32,
+    blend_dst_alpha: u32,
+    blend_eq: u32,
+    color_mask: [bool; 4],
+    point_mode: bool,
+) -> u64 {
+    let mut h = DefaultHasher::new();
+    program_id.hash(&mut h);
+    program.link_generation.hash(&mut h);
+    program.vertex_wgsl.hash(&mut h);
+    program.fragment_wgsl.hash(&mut h);
+    program.point_vertex_wgsl.hash(&mut h);
+    program.point_fragment_wgsl.hash(&mut h);
+    mode.hash(&mut h);
+    has_depth.hash(&mut h);
+    format!("{:?}", target_format).hash(&mut h);
+    front_face.hash(&mut h);
+    cull_face.hash(&mut h);
+    depth_test.hash(&mut h);
+    depth_mask.hash(&mut h);
+    depth_func.hash(&mut h);
+    blend.hash(&mut h);
+    blend_src.hash(&mut h);
+    blend_dst.hash(&mut h);
+    blend_src_alpha.hash(&mut h);
+    blend_dst_alpha.hash(&mut h);
+    blend_eq.hash(&mut h);
+    color_mask.hash(&mut h);
+    point_mode.hash(&mut h);
+    for layout in layouts {
+        if let Some(layout) = layout {
+            layout.array_stride.hash(&mut h);
+            layout.step_mode.hash(&mut h);
+            for a in layout.attributes {
+                a.shader_location.hash(&mut h);
+                a.offset.hash(&mut h);
+                format!("{:?}", a.format).hash(&mut h);
+            }
+        }
+    }
+    h.finish()
 }

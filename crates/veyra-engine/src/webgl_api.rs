@@ -21,6 +21,7 @@ const METHODS: &[&str] = &[
     "getContextAttributes", "isContextLost", "getError", "getParameter", "getExtension",
     "getSupportedExtensions", "getShaderPrecisionFormat", "makeCurrent", "flush", "finish",
     "createBuffer", "deleteBuffer", "bindBuffer", "bufferData", "bufferSubData",
+    "createVertexArray", "deleteVertexArray", "bindVertexArray", "isVertexArray",
     "createTexture", "deleteTexture", "bindTexture", "activeTexture", "texImage2D",
     "texSubImage2D", "texParameteri", "texParameterf", "generateMipmap",
     "createRenderbuffer", "deleteRenderbuffer", "bindRenderbuffer", "renderbufferStorage",
@@ -67,7 +68,14 @@ const CONSTANTS: &[(&str, u32)] = &[
     ("DYNAMIC_DRAW", v::DYNAMIC_DRAW), ("BYTE", v::BYTE), ("UNSIGNED_BYTE", v::UNSIGNED_BYTE),
     ("SHORT", v::SHORT), ("UNSIGNED_SHORT", v::UNSIGNED_SHORT), ("INT", v::INT),
     ("UNSIGNED_INT", v::UNSIGNED_INT), ("FLOAT", v::FLOAT), ("TEXTURE0", v::TEXTURE0), ("TEXTURE_2D", v::TEXTURE_2D),
-    ("TEXTURE_CUBE_MAP", v::TEXTURE_CUBE_MAP), ("RGBA", v::RGBA), ("RGB", v::RGB),
+    ("TEXTURE_CUBE_MAP", v::TEXTURE_CUBE_MAP),
+    ("TEXTURE_CUBE_MAP_POSITIVE_X", v::TEXTURE_CUBE_MAP_POSITIVE_X),
+    ("TEXTURE_CUBE_MAP_NEGATIVE_X", v::TEXTURE_CUBE_MAP_NEGATIVE_X),
+    ("TEXTURE_CUBE_MAP_POSITIVE_Y", v::TEXTURE_CUBE_MAP_POSITIVE_Y),
+    ("TEXTURE_CUBE_MAP_NEGATIVE_Y", v::TEXTURE_CUBE_MAP_NEGATIVE_Y),
+    ("TEXTURE_CUBE_MAP_POSITIVE_Z", v::TEXTURE_CUBE_MAP_POSITIVE_Z),
+    ("TEXTURE_CUBE_MAP_NEGATIVE_Z", v::TEXTURE_CUBE_MAP_NEGATIVE_Z),
+    ("RGBA", v::RGBA), ("RGB", v::RGB),
     ("LUMINANCE", v::LUMINANCE), ("ALPHA", v::ALPHA), ("LUMINANCE_ALPHA", v::LUMINANCE_ALPHA),
     ("DEPTH_COMPONENT", v::DEPTH_COMPONENT), ("DEPTH_COMPONENT16", v::DEPTH_COMPONENT16),
     ("STENCIL_INDEX8", v::STENCIL_INDEX8), ("FRAMEBUFFER", v::FRAMEBUFFER),
@@ -112,6 +120,7 @@ const CONSTANTS: &[(&str, u32)] = &[
     ("RENDERBUFFER_BINDING", v::RENDERBUFFER_BINDING),
     ("TEXTURE_BINDING_2D", v::TEXTURE_BINDING_2D),
     ("TEXTURE_BINDING_CUBE_MAP", v::TEXTURE_BINDING_CUBE_MAP),
+    ("VERTEX_ARRAY_BINDING", v::VERTEX_ARRAY_BINDING),
     ("COLOR_CLEAR_VALUE", v::COLOR_CLEAR_VALUE), ("DEPTH_CLEAR_VALUE", v::DEPTH_CLEAR_VALUE),
     ("STENCIL_CLEAR_VALUE", v::STENCIL_CLEAR_VALUE), ("BLEND", v::BLEND),
     ("DEPTH_TEST", v::DEPTH_TEST), ("CULL_FACE", v::CULL_FACE),
@@ -355,6 +364,16 @@ fn call_gl(
             gl.borrow_mut().buffer_sub_data(target, offset, &bytes);
             Ok(Value::Undefined)
         }
+        "createVertexArray" => Ok(handle(it, "vertex_array", gl.borrow_mut().create_vertex_array())),
+        "deleteVertexArray" => {
+            gl.borrow_mut().delete_vertex_array(id(it, 0, "vertex_array"));
+            Ok(Value::Undefined)
+        }
+        "bindVertexArray" => {
+            gl.borrow_mut().bind_vertex_array(id(it, 0, "vertex_array"));
+            Ok(Value::Undefined)
+        }
+        "isVertexArray" => Ok(Value::Bool(gl.borrow().is_vertex_array(id(it, 0, "vertex_array")))),
         "createTexture" => Ok(handle(it, "texture", gl.borrow_mut().create_texture())),
         "deleteTexture" => {
             gl.borrow_mut().delete_texture(id(it, 0, "texture"));
@@ -774,6 +793,7 @@ fn get_parameter(it: &mut Interp, gl: &Rc<RefCell<WebGLState>>, pname: u32) -> R
             let id = g.bound_texture_id(v::TEXTURE_2D);
             Some(if id == 0 { Value::Null } else { handle(it, "texture", id) })
         }
+        v::VERTEX_ARRAY_BINDING => Some(Value::Number(g.bound_vertex_array() as f64)),
         v::TEXTURE_BINDING_CUBE_MAP => {
             let id = g.bound_texture_id(v::TEXTURE_CUBE_MAP);
             Some(if id == 0 { Value::Null } else { handle(it, "texture", id) })
