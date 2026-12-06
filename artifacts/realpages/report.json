@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-06T06:05:05.231Z",
+  "generatedAt": "2026-12-06T07:26:26.452Z",
   "method": "Full-page screenshots at each viewport. Veyra keeps the requested layout viewport and paints its whole layout content height; Chromium uses Playwright fullPage. shotdiff --pad compares the larger canvas.",
   "waitMs": 6000,
   "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
@@ -27,7 +27,7 @@
           "bodyHeight": 23203,
           "documentWidth": 1024
         },
-        "ms": 6983,
+        "ms": 6913,
         "size": {
           "width": 1024,
           "height": 23203,
@@ -37,20 +37,20 @@
       "veyra": {
         "screenshot": "artifacts/realpages/veyra-markdown-guide-1024x768.png",
         "errors": [
-          "script https://server.ethicalads.io/api/v1/decision/?publisher=markdownguide&ad_types=image-v1&div_ids=ad_1796537163264_216394902&callback=ad_1796537171501_610264&keywords=linux&campaign_types=paid%7Cpublisher-house%7Ccommunity%7Chouse&format=jsonp&client_version=2.6.0&placement_index=0&url=https%3A%2F%2Fwww.markdownguide.org%2Fbasic-syntax%2F: HTTP 403"
+          "script https://server.ethicalads.io/api/v1/decision/?publisher=markdownguide&ad_types=image-v1&div_ids=ad_1796542023296_216394902&callback=ad_1796542029367_610264&keywords=linux&campaign_types=paid%7Cpublisher-house%7Ccommunity%7Chouse&format=jsonp&client_version=2.6.0&placement_index=0&url=https%3A%2F%2Fwww.markdownguide.org%2Fbasic-syntax%2F: HTTP 403"
         ],
         "consoles": [
           "error: Ad decision request blocked or invalid."
         ],
-        "stdout": "url: https://www.markdownguide.org/basic-syntax/\nstatus: 200\ntitle: Basic Syntax | Markdown Guide\nviewport: 1024x768\nelements: 1359\nlayout boxes: 1218\nscripts: 10 run, 0 modules skipped\nstylesheets: 1 network, 4 inserted\nimages: 8 cached\nerrors: 1\n\nsaved artifacts/realpages/veyra-markdown-guide-1024x768.png (6810526 bytes)\n",
-        "stderr": "console: error: Ad decision request blocked or invalid.\nerror: script https://server.ethicalads.io/api/v1/decision/?publisher=markdownguide&ad_types=image-v1&div_ids=ad_1796537163264_216394902&callback=ad_1796537171501_610264&keywords=linux&campaign_types=paid%7Cpublisher-house%7Ccommunity%7Chouse&format=jsonp&client_version=2.6.0&placement_index=0&url=https%3A%2F%2Fwww.markdownguide.org%2Fbasic-syntax%2F: HTTP 403\n",
+        "stdout": "url: https://www.markdownguide.org/basic-syntax/\nstatus: 200\ntitle: Basic Syntax | Markdown Guide\nviewport: 1024x768\nelements: 1359\nlayout boxes: 1218\nscripts: 10 run, 0 modules skipped\nstylesheets: 1 network, 4 inserted\nimages: 8 cached\nerrors: 1\n\nsaved artifacts/realpages/veyra-markdown-guide-1024x768.png (6810740 bytes)\n",
+        "stderr": "console: error: Ad decision request blocked or invalid.\nerror: script https://server.ethicalads.io/api/v1/decision/?publisher=markdownguide&ad_types=image-v1&div_ids=ad_1796542023296_216394902&callback=ad_1796542029367_610264&keywords=linux&campaign_types=paid%7Cpublisher-house%7Ccommunity%7Chouse&format=jsonp&client_version=2.6.0&placement_index=0&url=https%3A%2F%2Fwww.markdownguide.org%2Fbasic-syntax%2F: HTTP 403\n",
         "exitStatus": 0,
         "reportedErrorCount": 1,
-        "ms": 86324,
+        "ms": 59631,
         "size": {
           "width": 1024,
-          "height": 22791,
-          "bytes": 6810526
+          "height": 22796,
+          "bytes": 6810740
         },
         "failureKinds": {
           "network": 1
@@ -110,7 +110,7 @@
             "y": 22336,
             "width": 1024,
             "height": 672,
-            "differingPixels": 179182,
+            "differingPixels": 179776,
             "worstDelta": 255
           },
           {
@@ -168,7 +168,7 @@
             "worstDelta": 255
           }
         ],
-        "text": "artifacts/realpages/chrome-markdown-guide-1024x768.png vs artifacts/realpages/veyra-markdown-guide-1024x768.png: 1024x23203, 11.26% of pixels differ by more than 24\n  #1  x=32    y=16032 w=704  h=2784 pixels=370886 worst_delta=255\n  #2  x=32    y=4032  w=800  h=2560 pixels=357143 worst_delta=255\n  #3  x=32    y=832   w=704  h=3072 pixels=354186 worst_delta=255\n  #4  x=32    y=7488  w=704  h=4256 pixels=344912 worst_delta=255\n  #5  x=32    y=13888 w=704  h=2112 pixels=204312 worst_delta=255\n  #6  x=0     y=22336 w=1024 h=672  pixels=179182 worst_delta=255\n  #7  x=32    y=20448 w=704  h=1440 pixels=165649 worst_delta=255\n  #8  x=0     y=23072 w=1024 h=131  pixels=132096 worst_delta=255\n  #9  x=32    y=11776 w=704  h=1440 pixels=100198 worst_delta=255\n  #10 x=32    y=19808 w=704  h=352  pixels=79825  worst_delta=255\n  #11 x=32    y=19168 w=928  h=608  pixels=74024  worst_delta=255\n  #12 x=32    y=6688  w=704  h=768  pixels=65755  worst_delta=255"
+        "text": "artifacts/realpages/chrome-markdown-guide-1024x768.png vs artifacts/realpages/veyra-markdown-guide-1024x768.png: 1024x23203, 11.26% of pixels differ by more than 24\n  #1  x=32    y=16032 w=704  h=2784 pixels=370886 worst_delta=255\n  #2  x=32    y=4032  w=800  h=2560 pixels=357143 worst_delta=255\n  #3  x=32    y=832   w=704  h=3072 pixels=354186 worst_delta=255\n  #4  x=32    y=7488  w=704  h=4256 pixels=344912 worst_delta=255\n  #5  x=32    y=13888 w=704  h=2112 pixels=204312 worst_delta=255\n  #6  x=0     y=22336 w=1024 h=672  pixels=179776 worst_delta=255\n  #7  x=32    y=20448 w=704  h=1440 pixels=165649 worst_delta=255\n  #8  x=0     y=23072 w=1024 h=131  pixels=132096 worst_delta=255\n  #9  x=32    y=11776 w=704  h=1440 pixels=100198 worst_delta=255\n  #10 x=32    y=19808 w=704  h=352  pixels=79825  worst_delta=255\n  #11 x=32    y=19168 w=928  h=608  pixels=74024  worst_delta=255\n  #12 x=32    y=6688  w=704  h=768  pixels=65755  worst_delta=255"
       },
       "error": null
     },
@@ -195,85 +195,67 @@
           "bodyHeight": 22186,
           "documentWidth": 1440
         },
-        "ms": 7497,
+        "ms": 7018,
         "size": {
           "width": 1440,
           "height": 22186,
-          "bytes": 1736572
+          "bytes": 1737222
         }
       },
       "veyra": {
         "screenshot": "artifacts/realpages/veyra-markdown-guide-1440x900.png",
         "errors": [
-          "script https://server.ethicalads.io/api/v1/decision/?publisher=markdownguide&ad_types=image-v1&div_ids=ad_1796537253066_216394902&callback=ad_1796537259939_610264&keywords=linux&campaign_types=paid%7Cpublisher-house%7Ccommunity%7Chouse&format=jsonp&client_version=2.6.0&placement_index=0&url=https%3A%2F%2Fwww.markdownguide.org%2Fbasic-syntax%2F: HTTP 403"
+          "script https://server.ethicalads.io/api/v1/decision/?publisher=markdownguide&ad_types=image-v1&div_ids=ad_1796542105810_216394902&callback=ad_1796542111530_610264&keywords=linux&campaign_types=paid%7Cpublisher-house%7Ccommunity%7Chouse&format=jsonp&client_version=2.6.0&placement_index=0&url=https%3A%2F%2Fwww.markdownguide.org%2Fbasic-syntax%2F: HTTP 403"
         ],
         "consoles": [
           "error: Ad decision request blocked or invalid."
         ],
-        "stdout": "url: https://www.markdownguide.org/basic-syntax/\nstatus: 200\ntitle: Basic Syntax | Markdown Guide\nviewport: 1440x900\nelements: 1359\nlayout boxes: 1218\nscripts: 10 run, 0 modules skipped\nstylesheets: 1 network, 4 inserted\nimages: 8 cached\nerrors: 1\n\nsaved artifacts/realpages/veyra-markdown-guide-1440x900.png (6984104 bytes)\n",
-        "stderr": "console: error: Ad decision request blocked or invalid.\nerror: script https://server.ethicalads.io/api/v1/decision/?publisher=markdownguide&ad_types=image-v1&div_ids=ad_1796537253066_216394902&callback=ad_1796537259939_610264&keywords=linux&campaign_types=paid%7Cpublisher-house%7Ccommunity%7Chouse&format=jsonp&client_version=2.6.0&placement_index=0&url=https%3A%2F%2Fwww.markdownguide.org%2Fbasic-syntax%2F: HTTP 403\n",
+        "stdout": "url: https://www.markdownguide.org/basic-syntax/\nstatus: 200\ntitle: Basic Syntax | Markdown Guide\nviewport: 1440x900\nelements: 1359\nlayout boxes: 1218\nscripts: 10 run, 0 modules skipped\nstylesheets: 1 network, 4 inserted\nimages: 8 cached\nerrors: 1\n\nsaved artifacts/realpages/veyra-markdown-guide-1440x900.png (6984464 bytes)\n",
+        "stderr": "console: error: Ad decision request blocked or invalid.\nerror: script https://server.ethicalads.io/api/v1/decision/?publisher=markdownguide&ad_types=image-v1&div_ids=ad_1796542105810_216394902&callback=ad_1796542111530_610264&keywords=linux&campaign_types=paid%7Cpublisher-house%7Ccommunity%7Chouse&format=jsonp&client_version=2.6.0&placement_index=0&url=https%3A%2F%2Fwww.markdownguide.org%2Fbasic-syntax%2F: HTTP 403\n",
         "exitStatus": 0,
         "reportedErrorCount": 1,
-        "ms": 83149,
+        "ms": 73429,
         "size": {
           "width": 1440,
-          "height": 21803,
-          "bytes": 6984104
+          "height": 21812,
+          "bytes": 6984464
         },
         "failureKinds": {
           "network": 1
         }
       },
       "diff": {
-        "diffPct": 9,
+        "diffPct": 9.02,
         "regions": [
           {
             "rank": 1,
-            "x": 0,
-            "y": 20896,
-            "width": 1440,
-            "height": 1088,
-            "differingPixels": 273630,
+            "x": 160,
+            "y": 640,
+            "width": 896,
+            "height": 6048,
+            "differingPixels": 761502,
             "worstDelta": 255
           },
           {
             "rank": 2,
             "x": 160,
-            "y": 3712,
-            "width": 896,
-            "height": 2016,
-            "differingPixels": 269829,
+            "y": 16544,
+            "width": 1024,
+            "height": 2944,
+            "differingPixels": 418264,
             "worstDelta": 255
           },
           {
             "rank": 3,
-            "x": 160,
-            "y": 832,
-            "width": 832,
-            "height": 1920,
-            "differingPixels": 230893,
+            "x": 0,
+            "y": 19648,
+            "width": 1440,
+            "height": 2336,
+            "differingPixels": 395020,
             "worstDelta": 255
           },
           {
             "rank": 4,
-            "x": 160,
-            "y": 14784,
-            "width": 832,
-            "height": 1472,
-            "differingPixels": 225238,
-            "worstDelta": 255
-          },
-          {
-            "rank": 5,
-            "x": 160,
-            "y": 18272,
-            "width": 1024,
-            "height": 1216,
-            "differingPixels": 187360,
-            "worstDelta": 255
-          },
-          {
-            "rank": 6,
             "x": 0,
             "y": 22048,
             "width": 1440,
@@ -282,61 +264,79 @@
             "worstDelta": 255
           },
           {
+            "rank": 5,
+            "x": 160,
+            "y": 13376,
+            "width": 832,
+            "height": 1376,
+            "differingPixels": 175993,
+            "worstDelta": 255
+          },
+          {
+            "rank": 6,
+            "x": 160,
+            "y": 7712,
+            "width": 832,
+            "height": 1408,
+            "differingPixels": 116617,
+            "worstDelta": 255
+          },
+          {
             "rank": 7,
             "x": 160,
-            "y": 16960,
+            "y": 15584,
             "width": 832,
-            "height": 1280,
-            "differingPixels": 181368,
+            "height": 672,
+            "differingPixels": 110806,
             "worstDelta": 255
           },
           {
             "rank": 8,
             "x": 160,
-            "y": 13376,
+            "y": 10432,
             "width": 832,
-            "height": 1376,
-            "differingPixels": 176824,
+            "height": 832,
+            "differingPixels": 99130,
             "worstDelta": 255
           },
           {
             "rank": 9,
             "x": 160,
-            "y": 7712,
+            "y": 9440,
             "width": 832,
-            "height": 1696,
-            "differingPixels": 149090,
+            "height": 960,
+            "differingPixels": 90086,
             "worstDelta": 255
           },
           {
             "rank": 10,
             "x": 160,
-            "y": 2784,
+            "y": 15328,
             "width": 832,
-            "height": 896,
-            "differingPixels": 131378,
+            "height": 224,
+            "differingPixels": 67344,
             "worstDelta": 255
           },
           {
             "rank": 11,
             "x": 160,
-            "y": 19648,
+            "y": 19520,
             "width": 832,
-            "height": 1216,
-            "differingPixels": 118921,
+            "height": 96,
+            "differingPixels": 61614,
             "worstDelta": 255
           },
           {
             "rank": 12,
             "x": 160,
-            "y": 9440,
+            "y": 14784,
             "width": 832,
-            "height": 960,
-            "differingPixels": 85343,
+            "height": 512,
+            "differingPixels": 47811,
             "worstDelta": 255
           }
         ],
-        "text": "artifacts/realpages/chrome-markdown-guide-1440x900.png vs artifacts/realpages/veyra-markdown-guide-1440x900.png: 1440x22186, 9.00% of pixels differ by more than 24\n  #1  x=0     y=20896 w=1440 h=1088 pixels=273630 worst_delta=255\n  #2  x=160   y=3712  w=896  h=2016 pixels=269829 worst_delta=255\n  #3  x=160   y=832   w=832  h=1920 pixels=230893 worst_delta=255\n  #4  x=160   y=14784 w=832  h=1472 pixels=225238 worst_delta=255\n  #5  x=160   y=18272 w=1024 h=1216 pixels=187360 worst_delta=255\n  #6  x=0     y=22048 w=1440 h=138  pixels=185760 worst_delta=255\n  #7  x=160   y=16960 w=832  h=1280 pixels=181368 worst_delta=255\n  #8  x=160   y=13376 w=832  h=1376 pixels=176824 worst_delta=255\n  #9  x=160   y=7712  w=832  h=1696 pixels=149090 worst_delta=255\n  #10 x=160   y=2784  w=832  h=896  pixels=131378 worst_delta=255\n  #11 x=160   y=19648 w=832  h=1216 pixels=118921 worst_delta=255\n  #12 x=160   y=9440  w=832  h=960  pixels=85343  worst_delta=255"
+        "text": "artifacts/realpages/chrome-markdown-guide-1440x900.png vs artifacts/realpages/veyra-markdown-guide-1440x900.png: 1440x22186, 9.02% of pixels differ by more than 24\n  #1  x=160   y=640   w=896  h=6048 pixels=761502 worst_delta=255\n  #2  x=160   y=16544 w=1024 h=2944 pixels=418264 worst_delta=255\n  #3  x=0     y=19648 w=1440 h=2336 pixels=395020 worst_delta=255\n  #4  x=0     y=22048 w=1440 h=138  pixels=185760 worst_delta=255\n  #5  x=160   y=13376 w=832  h=1376 pixels=175993 worst_delta=255\n  #6  x=160   y=7712  w=832  h=1408 pixels=116617 worst_delta=255\n  #7  x=160   y=15584 w=832  h=672  pixels=110806 worst_delta=255\n  #8  x=160   y=10432 w=832  h=832  pixels=99130  worst_delta=255\n  #9  x=160   y=9440  w=832  h=960  pixels=90086  worst_delta=255\n  #10 x=160   y=15328 w=832  h=224  pixels=67344  worst_delta=255\n  #11 x=160   y=19520 w=832  h=96   pixels=61614  worst_delta=255\n  #12 x=160   y=14784 w=832  h=512  pixels=47811  worst_delta=255"
       },
       "error": null
     },
@@ -363,7 +363,7 @@
           "bodyHeight": 7023,
           "documentWidth": 1024
         },
-        "ms": 6378,
+        "ms": 6344,
         "size": {
           "width": 1024,
           "height": 7023,
@@ -378,7 +378,7 @@
         "stderr": "",
         "exitStatus": 0,
         "reportedErrorCount": 0,
-        "ms": 6290,
+        "ms": 6304,
         "size": {
           "width": 1024,
           "height": 7007,
@@ -453,7 +453,7 @@
           "bodyHeight": 7023,
           "documentWidth": 1440
         },
-        "ms": 6433,
+        "ms": 6487,
         "size": {
           "width": 1440,
           "height": 7023,
@@ -468,7 +468,7 @@
         "stderr": "",
         "exitStatus": 0,
         "reportedErrorCount": 0,
-        "ms": 6344,
+        "ms": 6427,
         "size": {
           "width": 1440,
           "height": 7007,
@@ -543,7 +543,7 @@
           "bodyHeight": 2212,
           "documentWidth": 1024
         },
-        "ms": 7205,
+        "ms": 9562,
         "size": {
           "width": 1024,
           "height": 2244,
@@ -558,7 +558,7 @@
         "stderr": "",
         "exitStatus": 0,
         "reportedErrorCount": 0,
-        "ms": 6322,
+        "ms": 6806,
         "size": {
           "width": 1024,
           "height": 2222,
@@ -633,7 +633,7 @@
           "bodyHeight": 2212,
           "documentWidth": 1440
         },
-        "ms": 7366,
+        "ms": 7551,
         "size": {
           "width": 1440,
           "height": 2244,
@@ -648,7 +648,7 @@
         "stderr": "",
         "exitStatus": 0,
         "reportedErrorCount": 0,
-        "ms": 6225,
+        "ms": 6275,
         "size": {
           "width": 1440,
           "height": 2222,
@@ -680,8 +680,8 @@
       "url": "https://theme-dawn-demo.myshopify.com/products/puff-olive-leaf",
       "viewport": "1024x768",
       "causes": [
-        "The six variant pills overlap vertically instead of forming a spaced swatch list, so the product info block is squashed.",
-        "Quantity and Add-to-cart separators sit at the wrong offsets, and the off-screen skip link is visible at the top-left.",
+        "The six variant pills now form three rows of two, 45 px apart, and the `clip: rect(0 0 0 0)` skip link stays out of paint.",
+        "The page is 330 px shorter at 1024 (3126 vs 3456) and 257 px shorter at 1440 (3513 vs 3770); the product description is 209 px against Chromium’s 304 and the first accordion 86 against 52, while the product wrapper matches at 1837.8 px.",
         "Theme scripts still throw (inline items is not defined, a module await error, portable-wallets parse), but the product image and text now paint."
       ],
       "chrome": {
@@ -694,13 +694,13 @@
         ],
         "failedRequests": [
           {
-            "url": "https://shop.app/pay/hop?analytics_trace_id=be3cbef6-c41b-4100-9caa-ab1ec7d2a445&target_origin=https%3A%2F%2Ftheme-dawn-demo.myshopify.com&client_handle=theme-dawn-demo.myshopify.com",
+            "url": "https://shop.app/pay/hop?analytics_trace_id=770dbb23-12b9-4b09-a80c-3cf0324267c1&target_origin=https%3A%2F%2Ftheme-dawn-demo.myshopify.com&client_handle=theme-dawn-demo.myshopify.com",
             "failure": "net::ERR_BLOCKED_BY_RESPONSE"
           }
         ],
         "httpErrors": [
           {
-            "url": "https://shop.app/pay/hop?analytics_trace_id=be3cbef6-c41b-4100-9caa-ab1ec7d2a445&target_origin=https%3A%2F%2Ftheme-dawn-demo.myshopify.com&client_handle=theme-dawn-demo.myshopify.com",
+            "url": "https://shop.app/pay/hop?analytics_trace_id=770dbb23-12b9-4b09-a80c-3cf0324267c1&target_origin=https%3A%2F%2Ftheme-dawn-demo.myshopify.com&client_handle=theme-dawn-demo.myshopify.com",
             "status": 403
           }
         ],
@@ -710,7 +710,7 @@
           "bodyHeight": 3456,
           "documentWidth": 1024
         },
-        "ms": 6690,
+        "ms": 6603,
         "size": {
           "width": 1024,
           "height": 3456,
@@ -728,22 +728,22 @@
           "error: 🚫 Error initializing PerfKit: value is not a function: performance.setResourceTimingBufferSize",
           "🚫 Error initializing PerfKit: value is not a function: performance.setResourceTimingBufferSize"
         ],
-        "stdout": "url: https://theme-dawn-demo.myshopify.com/products/puff-olive-leaf\nstatus: 200\ntitle: Puff – theme-dawn-demo\nviewport: 1024x768\nelements: 1419\nlayout boxes: 521\nscripts: 51 run, 0 modules skipped\nstylesheets: 38 network, 0 inserted\nimages: 11 cached\nerrors: 3\n\nsaved artifacts/realpages/veyra-dawn-product-1024x768.png (401191 bytes)\n",
+        "stdout": "url: https://theme-dawn-demo.myshopify.com/products/puff-olive-leaf\nstatus: 200\ntitle: Puff – theme-dawn-demo\nviewport: 1024x768\nelements: 1419\nlayout boxes: 513\nscripts: 51 run, 0 modules skipped\nstylesheets: 38 network, 0 inserted\nimages: 11 cached\nerrors: 3\n\nsaved artifacts/realpages/veyra-dawn-product-1024x768.png (431573 bytes)\n",
         "stderr": "console: error: 🚫 Error initializing PerfKit: value is not a function: performance.setResourceTimingBufferSize\nconsole: 🚫 Error initializing PerfKit: value is not a function: performance.setResourceTimingBufferSize\nerror: script error [inline:?] throw: TypeError: items is not defined [stack: at anonymous:1[inline-script-1]; at anonymous:1[inline-script-1]; at Rn:1[inline-script-1]; at anonymous:1[inline-script-1]] [source: (()=>{var i=Function.prototype.bind.bind(Function.prototype.call),un=(]\nerror: module error [inline:module:58]: module inline:module:58: __Suspend: await [line 2] []\nerror: module error [https://theme-dawn-demo.myshopify.com/cdn/shopifycloud/portable-wallets/latest/portable-wallets.en.js]: module https://theme-dawn-demo.myshopify.com/cdn/shopifycloud/portable-wallets/latest/portable-wallets.en.js: line 1: expected a name, found `.`\n",
         "exitStatus": 0,
         "reportedErrorCount": 3,
-        "ms": 12161,
+        "ms": 10252,
         "size": {
           "width": 1024,
           "height": 3126,
-          "bytes": 401191
+          "bytes": 431573
         },
         "failureKinds": {
           "js": 3
         }
       },
       "diff": {
-        "diffPct": 1.31,
+        "diffPct": 1.46,
         "regions": [
           {
             "rank": 1,
@@ -751,7 +751,7 @@
             "y": 160,
             "width": 320,
             "height": 832,
-            "differingPixels": 34381,
+            "differingPixels": 40403,
             "worstDelta": 238
           },
           {
@@ -846,15 +846,15 @@
           },
           {
             "rank": 12,
-            "x": 128,
-            "y": 160,
-            "width": 64,
+            "x": 704,
+            "y": 1216,
+            "width": 32,
             "height": 32,
-            "differingPixels": 128,
-            "worstDelta": 225
+            "differingPixels": 103,
+            "worstDelta": 233
           }
         ],
-        "text": "artifacts/realpages/chrome-dawn-product-1024x768.png vs artifacts/realpages/veyra-dawn-product-1024x768.png: 1024x3456, 1.31% of pixels differ by more than 24\n  #1  x=672   y=160   w=320  h=832  pixels=34381  worst_delta=238\n  #2  x=384   y=0     w=256  h=32   pixels=1313   worst_delta=237\n  #3  x=192   y=64    w=256  h=32   pixels=1024   worst_delta=178\n  #4  x=672   y=1024  w=192  h=64   pixels=1003   worst_delta=237\n  #5  x=672   y=1120  w=160  h=64   pixels=839    worst_delta=237\n  #6  x=448   y=416   w=64   h=64   pixels=312    worst_delta=179\n  #7  x=32    y=64    w=96   h=32   pixels=245    worst_delta=121\n  #8  x=896   y=64    w=64   h=32   pixels=214    worst_delta=237\n  #9  x=384   y=640   w=64   h=32   pixels=203    worst_delta=82\n  #10 x=256   y=576   w=32   h=64   pixels=158    worst_delta=81\n  #11 x=320   y=192   w=64   h=32   pixels=145    worst_delta=185\n  #12 x=128   y=160   w=64   h=32   pixels=128    worst_delta=225"
+        "text": "artifacts/realpages/chrome-dawn-product-1024x768.png vs artifacts/realpages/veyra-dawn-product-1024x768.png: 1024x3456, 1.46% of pixels differ by more than 24\n  #1  x=672   y=160   w=320  h=832  pixels=40403  worst_delta=238\n  #2  x=384   y=0     w=256  h=32   pixels=1313   worst_delta=237\n  #3  x=192   y=64    w=256  h=32   pixels=1024   worst_delta=178\n  #4  x=672   y=1024  w=192  h=64   pixels=1003   worst_delta=237\n  #5  x=672   y=1120  w=160  h=64   pixels=839    worst_delta=237\n  #6  x=448   y=416   w=64   h=64   pixels=312    worst_delta=179\n  #7  x=32    y=64    w=96   h=32   pixels=245    worst_delta=121\n  #8  x=896   y=64    w=64   h=32   pixels=214    worst_delta=237\n  #9  x=384   y=640   w=64   h=32   pixels=203    worst_delta=82\n  #10 x=256   y=576   w=32   h=64   pixels=158    worst_delta=81\n  #11 x=320   y=192   w=64   h=32   pixels=145    worst_delta=185\n  #12 x=704   y=1216  w=32   h=32   pixels=103    worst_delta=233"
       },
       "error": null
     },
@@ -865,8 +865,8 @@
       "url": "https://theme-dawn-demo.myshopify.com/products/puff-olive-leaf",
       "viewport": "1440x900",
       "causes": [
-        "The six variant pills overlap vertically instead of forming a spaced swatch list, so the product info block is squashed.",
-        "Quantity and Add-to-cart separators sit at the wrong offsets, and the off-screen skip link is visible at the top-left.",
+        "The six variant pills now form three rows of two, 45 px apart, and the `clip: rect(0 0 0 0)` skip link stays out of paint.",
+        "The page is 330 px shorter at 1024 (3126 vs 3456) and 257 px shorter at 1440 (3513 vs 3770); the product description is 209 px against Chromium’s 304 and the first accordion 86 against 52, while the product wrapper matches at 1837.8 px.",
         "Theme scripts still throw (inline items is not defined, a module await error, portable-wallets parse), but the product image and text now paint."
       ],
       "chrome": {
@@ -879,13 +879,13 @@
         ],
         "failedRequests": [
           {
-            "url": "https://shop.app/pay/hop?analytics_trace_id=e67f3d21-6770-4c38-a6cb-e4691e64a340&target_origin=https%3A%2F%2Ftheme-dawn-demo.myshopify.com&client_handle=theme-dawn-demo.myshopify.com",
+            "url": "https://shop.app/pay/hop?analytics_trace_id=24905d9c-91fa-4575-862d-2af863791fc1&target_origin=https%3A%2F%2Ftheme-dawn-demo.myshopify.com&client_handle=theme-dawn-demo.myshopify.com",
             "failure": "net::ERR_BLOCKED_BY_RESPONSE"
           }
         ],
         "httpErrors": [
           {
-            "url": "https://shop.app/pay/hop?analytics_trace_id=e67f3d21-6770-4c38-a6cb-e4691e64a340&target_origin=https%3A%2F%2Ftheme-dawn-demo.myshopify.com&client_handle=theme-dawn-demo.myshopify.com",
+            "url": "https://shop.app/pay/hop?analytics_trace_id=24905d9c-91fa-4575-862d-2af863791fc1&target_origin=https%3A%2F%2Ftheme-dawn-demo.myshopify.com&client_handle=theme-dawn-demo.myshopify.com",
             "status": 403
           }
         ],
@@ -895,7 +895,7 @@
           "bodyHeight": 3770,
           "documentWidth": 1440
         },
-        "ms": 6565,
+        "ms": 6525,
         "size": {
           "width": 1440,
           "height": 3770,
@@ -913,43 +913,34 @@
           "error: 🚫 Error initializing PerfKit: value is not a function: performance.setResourceTimingBufferSize",
           "🚫 Error initializing PerfKit: value is not a function: performance.setResourceTimingBufferSize"
         ],
-        "stdout": "url: https://theme-dawn-demo.myshopify.com/products/puff-olive-leaf\nstatus: 200\ntitle: Puff – theme-dawn-demo\nviewport: 1440x900\nelements: 1419\nlayout boxes: 521\nscripts: 51 run, 0 modules skipped\nstylesheets: 38 network, 0 inserted\nimages: 11 cached\nerrors: 3\n\nsaved artifacts/realpages/veyra-dawn-product-1440x900.png (593969 bytes)\n",
+        "stdout": "url: https://theme-dawn-demo.myshopify.com/products/puff-olive-leaf\nstatus: 200\ntitle: Puff – theme-dawn-demo\nviewport: 1440x900\nelements: 1419\nlayout boxes: 513\nscripts: 51 run, 0 modules skipped\nstylesheets: 38 network, 0 inserted\nimages: 11 cached\nerrors: 3\n\nsaved artifacts/realpages/veyra-dawn-product-1440x900.png (596943 bytes)\n",
         "stderr": "console: error: 🚫 Error initializing PerfKit: value is not a function: performance.setResourceTimingBufferSize\nconsole: 🚫 Error initializing PerfKit: value is not a function: performance.setResourceTimingBufferSize\nerror: script error [inline:?] throw: TypeError: items is not defined [stack: at anonymous:1[inline-script-1]; at anonymous:1[inline-script-1]; at Rn:1[inline-script-1]; at anonymous:1[inline-script-1]] [source: (()=>{var i=Function.prototype.bind.bind(Function.prototype.call),un=(]\nerror: module error [inline:module:58]: module inline:module:58: __Suspend: await [line 2] []\nerror: module error [https://theme-dawn-demo.myshopify.com/cdn/shopifycloud/portable-wallets/latest/portable-wallets.en.js]: module https://theme-dawn-demo.myshopify.com/cdn/shopifycloud/portable-wallets/latest/portable-wallets.en.js: line 1: expected a name, found `.`\n",
         "exitStatus": 0,
         "reportedErrorCount": 3,
-        "ms": 10997,
+        "ms": 12305,
         "size": {
           "width": 1440,
           "height": 3513,
-          "bytes": 593969
+          "bytes": 596943
         },
         "failureKinds": {
           "js": 3
         }
       },
       "diff": {
-        "diffPct": 1.21,
+        "diffPct": 1.23,
         "regions": [
           {
             "rank": 1,
             "x": 896,
             "y": 160,
             "width": 384,
-            "height": 448,
-            "differingPixels": 32662,
+            "height": 768,
+            "differingPixels": 52263,
             "worstDelta": 238
           },
           {
             "rank": 2,
-            "x": 928,
-            "y": 640,
-            "width": 352,
-            "height": 288,
-            "differingPixels": 17981,
-            "worstDelta": 230
-          },
-          {
-            "rank": 3,
             "x": 416,
             "y": 608,
             "width": 352,
@@ -958,7 +949,7 @@
             "worstDelta": 190
           },
           {
-            "rank": 4,
+            "rank": 3,
             "x": 576,
             "y": 0,
             "width": 288,
@@ -967,7 +958,7 @@
             "worstDelta": 237
           },
           {
-            "rank": 5,
+            "rank": 4,
             "x": 288,
             "y": 64,
             "width": 256,
@@ -976,7 +967,7 @@
             "worstDelta": 178
           },
           {
-            "rank": 6,
+            "rank": 5,
             "x": 928,
             "y": 1024,
             "width": 128,
@@ -985,7 +976,7 @@
             "worstDelta": 237
           },
           {
-            "rank": 7,
+            "rank": 6,
             "x": 928,
             "y": 960,
             "width": 160,
@@ -994,7 +985,7 @@
             "worstDelta": 237
           },
           {
-            "rank": 8,
+            "rank": 7,
             "x": 640,
             "y": 672,
             "width": 128,
@@ -1003,7 +994,7 @@
             "worstDelta": 121
           },
           {
-            "rank": 9,
+            "rank": 8,
             "x": 320,
             "y": 800,
             "width": 192,
@@ -1012,7 +1003,7 @@
             "worstDelta": 178
           },
           {
-            "rank": 10,
+            "rank": 9,
             "x": 640,
             "y": 480,
             "width": 96,
@@ -1021,7 +1012,7 @@
             "worstDelta": 193
           },
           {
-            "rank": 11,
+            "rank": 10,
             "x": 352,
             "y": 480,
             "width": 96,
@@ -1030,16 +1021,25 @@
             "worstDelta": 176
           },
           {
-            "rank": 12,
+            "rank": 11,
             "x": 160,
             "y": 64,
             "width": 96,
             "height": 32,
             "differingPixels": 265,
             "worstDelta": 121
+          },
+          {
+            "rank": 12,
+            "x": 1152,
+            "y": 64,
+            "width": 64,
+            "height": 32,
+            "differingPixels": 233,
+            "worstDelta": 237
           }
         ],
-        "text": "artifacts/realpages/chrome-dawn-product-1440x900.png vs artifacts/realpages/veyra-dawn-product-1440x900.png: 1440x3770, 1.21% of pixels differ by more than 24\n  #1  x=896   y=160   w=384  h=448  pixels=32662  worst_delta=238\n  #2  x=928   y=640   w=352  h=288  pixels=17981  worst_delta=230\n  #3  x=416   y=608   w=352  h=224  pixels=2306   worst_delta=190\n  #4  x=576   y=0     w=288  h=32   pixels=1399   worst_delta=237\n  #5  x=288   y=64    w=256  h=32   pixels=1044   worst_delta=178\n  #6  x=928   y=1024  w=128  h=64   pixels=781    worst_delta=237\n  #7  x=928   y=960   w=160  h=32   pixels=680    worst_delta=237\n  #8  x=640   y=672   w=128  h=64   pixels=578    worst_delta=121\n  #9  x=320   y=800   w=192  h=32   pixels=464    worst_delta=178\n  #10 x=640   y=480   w=96   h=64   pixels=369    worst_delta=193\n  #11 x=352   y=480   w=96   h=64   pixels=290    worst_delta=176\n  #12 x=160   y=64    w=96   h=32   pixels=265    worst_delta=121"
+        "text": "artifacts/realpages/chrome-dawn-product-1440x900.png vs artifacts/realpages/veyra-dawn-product-1440x900.png: 1440x3770, 1.23% of pixels differ by more than 24\n  #1  x=896   y=160   w=384  h=768  pixels=52263  worst_delta=238\n  #2  x=416   y=608   w=352  h=224  pixels=2306   worst_delta=190\n  #3  x=576   y=0     w=288  h=32   pixels=1399   worst_delta=237\n  #4  x=288   y=64    w=256  h=32   pixels=1044   worst_delta=178\n  #5  x=928   y=1024  w=128  h=64   pixels=781    worst_delta=237\n  #6  x=928   y=960   w=160  h=32   pixels=680    worst_delta=237\n  #7  x=640   y=672   w=128  h=64   pixels=578    worst_delta=121\n  #8  x=320   y=800   w=192  h=32   pixels=464    worst_delta=178\n  #9  x=640   y=480   w=96   h=64   pixels=369    worst_delta=193\n  #10 x=352   y=480   w=96   h=64   pixels=290    worst_delta=176\n  #11 x=160   y=64    w=96   h=32   pixels=265    worst_delta=121\n  #12 x=1152  y=64    w=64   h=32   pixels=233    worst_delta=237"
       },
       "error": null
     },
@@ -1050,9 +1050,9 @@
       "url": "https://gridbyexample.com/examples/",
       "viewport": "1024x768",
       "causes": [
-        "The header texture (CSS background-image /img/inflicted.png) is not painted; the header is flat black instead of the dark grid.",
-        "The header is 26 px taller: the nav’s 26 px bottom margin is included instead of collapsing through the header, shifting every row.",
-        "The sticky buy-sell-ads iframe lands at a different y, and line wrapping/row heights accumulate another ~180 px by the footer at 1440."
+        "The header now matches Chromium at both widths (`y=26, h=285`) and its `/img/inflicted.png` texture paints; the nav’s 26 px bottom margin collapses out instead of growing the header.",
+        "Text measurement is the remaining dominant cause: at 1440 seven example cards wrap one extra 26 px line (document 7616 vs 7434), and at 1024 five do (12040 vs 11910). Each affected row pushes every later card down, so most differing pixels sit below y=6500.",
+        "The visible 193x28 Twitter follow iframe Chromium inserts near the header is still absent in Veyra; only the hidden widget iframe exists."
       ],
       "chrome": {
         "screenshot": "artifacts/realpages/chrome-gridbyexample-1024x768.png",
@@ -1074,11 +1074,11 @@
           "bodyHeight": 11884,
           "documentWidth": 1024
         },
-        "ms": 7110,
+        "ms": 7172,
         "size": {
           "width": 1024,
           "height": 11910,
-          "bytes": 879565
+          "bytes": 880563
         }
       },
       "veyra": {
@@ -1087,120 +1087,120 @@
           "script https://d36ee2fcip1434.cloudfront.net/track.js: network error: failed to lookup address information: No address associated with hostname"
         ],
         "consoles": [],
-        "stdout": "url: https://gridbyexample.com/examples/\nstatus: 200\ntitle: Grid by Example - Usage examples of CSS Grid Layout\nviewport: 1024x768\nelements: 590\nlayout boxes: 562\nscripts: 4 run, 0 modules skipped\nstylesheets: 2 network, 0 inserted\nimages: 34 cached\nerrors: 1\n\nsaved artifacts/realpages/veyra-gridbyexample-1024x768.png (4028929 bytes)\n",
+        "stdout": "url: https://gridbyexample.com/examples/\nstatus: 200\ntitle: Grid by Example - Usage examples of CSS Grid Layout\nviewport: 1024x768\nelements: 590\nlayout boxes: 562\nscripts: 4 run, 0 modules skipped\nstylesheets: 2 network, 0 inserted\nimages: 34 cached\nerrors: 1\n\nsaved artifacts/realpages/veyra-gridbyexample-1024x768.png (3973211 bytes)\n",
         "stderr": "error: script https://d36ee2fcip1434.cloudfront.net/track.js: network error: failed to lookup address information: No address associated with hostname\n",
         "exitStatus": 0,
         "reportedErrorCount": 1,
-        "ms": 11607,
+        "ms": 11031,
         "size": {
           "width": 1024,
-          "height": 12066,
-          "bytes": 4028929
+          "height": 12040,
+          "bytes": 3973211
         },
         "failureKinds": {
           "network": 1
         }
       },
       "diff": {
-        "diffPct": 24.66,
+        "diffPct": 21.48,
         "regions": [
           {
             "rank": 1,
-            "x": 0,
-            "y": 9376,
-            "width": 1024,
-            "height": 2690,
-            "differingPixels": 1029660,
-            "worstDelta": 255
+            "x": 32,
+            "y": 10208,
+            "width": 928,
+            "height": 1344,
+            "differingPixels": 317135,
+            "worstDelta": 221
           },
           {
             "rank": 2,
-            "x": 32,
-            "y": 7456,
-            "width": 928,
-            "height": 896,
-            "differingPixels": 219482,
+            "x": 0,
+            "y": 11584,
+            "width": 1024,
+            "height": 456,
+            "differingPixels": 307898,
             "worstDelta": 255
           },
           {
             "rank": 3,
             "x": 32,
-            "y": 8384,
-            "width": 448,
-            "height": 1408,
-            "differingPixels": 193057,
+            "y": 7520,
+            "width": 928,
+            "height": 864,
+            "differingPixels": 167127,
             "worstDelta": 255
           },
           {
             "rank": 4,
             "x": 32,
-            "y": 416,
-            "width": 992,
-            "height": 704,
-            "differingPixels": 134432,
-            "worstDelta": 255
+            "y": 9792,
+            "width": 928,
+            "height": 384,
+            "differingPixels": 140211,
+            "worstDelta": 221
           },
           {
             "rank": 5,
-            "x": 32,
-            "y": 2080,
-            "width": 960,
-            "height": 448,
-            "differingPixels": 127948,
+            "x": 512,
+            "y": 6560,
+            "width": 448,
+            "height": 896,
+            "differingPixels": 108430,
             "worstDelta": 221
           },
           {
             "rank": 6,
-            "x": 32,
-            "y": 4736,
-            "width": 928,
-            "height": 512,
-            "differingPixels": 122468,
+            "x": 512,
+            "y": 3872,
+            "width": 448,
+            "height": 864,
+            "differingPixels": 104759,
             "worstDelta": 255
           },
           {
             "rank": 7,
-            "x": 512,
-            "y": 6560,
+            "x": 32,
+            "y": 9024,
             "width": 448,
-            "height": 864,
-            "differingPixels": 108113,
-            "worstDelta": 221
+            "height": 608,
+            "differingPixels": 92718,
+            "worstDelta": 255
           },
           {
             "rank": 8,
-            "x": 512,
-            "y": 3872,
-            "width": 448,
-            "height": 704,
-            "differingPixels": 97335,
+            "x": 32,
+            "y": 4768,
+            "width": 928,
+            "height": 480,
+            "differingPixels": 89531,
             "worstDelta": 255
           },
           {
             "rank": 9,
             "x": 32,
-            "y": 1152,
+            "y": 10208,
             "width": 448,
-            "height": 640,
-            "differingPixels": 89816,
+            "height": 512,
+            "differingPixels": 75949,
             "worstDelta": 221
           },
           {
             "rank": 10,
-            "x": 512,
-            "y": 1152,
-            "width": 448,
-            "height": 640,
-            "differingPixels": 87873,
-            "worstDelta": 221
+            "x": 32,
+            "y": 416,
+            "width": 992,
+            "height": 448,
+            "differingPixels": 72537,
+            "worstDelta": 255
           },
           {
             "rank": 11,
             "x": 32,
-            "y": 3424,
-            "width": 896,
-            "height": 448,
-            "differingPixels": 82949,
+            "y": 2528,
+            "width": 448,
+            "height": 416,
+            "differingPixels": 59232,
             "worstDelta": 221
           },
           {
@@ -1208,12 +1208,12 @@
             "x": 32,
             "y": 6976,
             "width": 448,
-            "height": 544,
-            "differingPixels": 68449,
+            "height": 448,
+            "differingPixels": 55482,
             "worstDelta": 221
           }
         ],
-        "text": "artifacts/realpages/chrome-gridbyexample-1024x768.png vs artifacts/realpages/veyra-gridbyexample-1024x768.png: 1024x12066, 24.66% of pixels differ by more than 24\n  #1  x=0     y=9376  w=1024 h=2690 pixels=1029660 worst_delta=255\n  #2  x=32    y=7456  w=928  h=896  pixels=219482 worst_delta=255\n  #3  x=32    y=8384  w=448  h=1408 pixels=193057 worst_delta=255\n  #4  x=32    y=416   w=992  h=704  pixels=134432 worst_delta=255\n  #5  x=32    y=2080  w=960  h=448  pixels=127948 worst_delta=221\n  #6  x=32    y=4736  w=928  h=512  pixels=122468 worst_delta=255\n  #7  x=512   y=6560  w=448  h=864  pixels=108113 worst_delta=221\n  #8  x=512   y=3872  w=448  h=704  pixels=97335  worst_delta=255\n  #9  x=32    y=1152  w=448  h=640  pixels=89816  worst_delta=221\n  #10 x=512   y=1152  w=448  h=640  pixels=87873  worst_delta=221\n  #11 x=32    y=3424  w=896  h=448  pixels=82949  worst_delta=221\n  #12 x=32    y=6976  w=448  h=544  pixels=68449  worst_delta=221"
+        "text": "artifacts/realpages/chrome-gridbyexample-1024x768.png vs artifacts/realpages/veyra-gridbyexample-1024x768.png: 1024x12040, 21.48% of pixels differ by more than 24\n  #1  x=32    y=10208 w=928  h=1344 pixels=317135 worst_delta=221\n  #2  x=0     y=11584 w=1024 h=456  pixels=307898 worst_delta=255\n  #3  x=32    y=7520  w=928  h=864  pixels=167127 worst_delta=255\n  #4  x=32    y=9792  w=928  h=384  pixels=140211 worst_delta=221\n  #5  x=512   y=6560  w=448  h=896  pixels=108430 worst_delta=221\n  #6  x=512   y=3872  w=448  h=864  pixels=104759 worst_delta=255\n  #7  x=32    y=9024  w=448  h=608  pixels=92718  worst_delta=255\n  #8  x=32    y=4768  w=928  h=480  pixels=89531  worst_delta=255\n  #9  x=32    y=10208 w=448  h=512  pixels=75949  worst_delta=221\n  #10 x=32    y=416   w=992  h=448  pixels=72537  worst_delta=255\n  #11 x=32    y=2528  w=448  h=416  pixels=59232  worst_delta=221\n  #12 x=32    y=6976  w=448  h=448  pixels=55482  worst_delta=221"
       },
       "error": null
     },
@@ -1224,9 +1224,9 @@
       "url": "https://gridbyexample.com/examples/",
       "viewport": "1440x900",
       "causes": [
-        "The header texture (CSS background-image /img/inflicted.png) is not painted; the header is flat black instead of the dark grid.",
-        "The header is 26 px taller: the nav’s 26 px bottom margin is included instead of collapsing through the header, shifting every row.",
-        "The sticky buy-sell-ads iframe lands at a different y, and line wrapping/row heights accumulate another ~180 px by the footer at 1440."
+        "The header now matches Chromium at both widths (`y=26, h=285`) and its `/img/inflicted.png` texture paints; the nav’s 26 px bottom margin collapses out instead of growing the header.",
+        "Text measurement is the remaining dominant cause: at 1440 seven example cards wrap one extra 26 px line (document 7616 vs 7434), and at 1024 five do (12040 vs 11910). Each affected row pushes every later card down, so most differing pixels sit below y=6500.",
+        "The visible 193x28 Twitter follow iframe Chromium inserts near the header is still absent in Veyra; only the hidden widget iframe exists."
       ],
       "chrome": {
         "screenshot": "artifacts/realpages/chrome-gridbyexample-1440x900.png",
@@ -1248,11 +1248,11 @@
           "bodyHeight": 7408,
           "documentWidth": 1440
         },
-        "ms": 6934,
+        "ms": 6716,
         "size": {
           "width": 1440,
           "height": 7434,
-          "bytes": 800743
+          "bytes": 802183
         }
       },
       "veyra": {
@@ -1261,133 +1261,133 @@
           "script https://d36ee2fcip1434.cloudfront.net/track.js: network error: failed to lookup address information: No address associated with hostname"
         ],
         "consoles": [],
-        "stdout": "url: https://gridbyexample.com/examples/\nstatus: 200\ntitle: Grid by Example - Usage examples of CSS Grid Layout\nviewport: 1440x900\nelements: 590\nlayout boxes: 562\nscripts: 4 run, 0 modules skipped\nstylesheets: 2 network, 0 inserted\nimages: 35 cached\nerrors: 1\n\nsaved artifacts/realpages/veyra-gridbyexample-1440x900.png (3040065 bytes)\n",
+        "stdout": "url: https://gridbyexample.com/examples/\nstatus: 200\ntitle: Grid by Example - Usage examples of CSS Grid Layout\nviewport: 1440x900\nelements: 590\nlayout boxes: 562\nscripts: 4 run, 0 modules skipped\nstylesheets: 2 network, 0 inserted\nimages: 36 cached\nerrors: 1\n\nsaved artifacts/realpages/veyra-gridbyexample-1440x900.png (4260263 bytes)\n",
         "stderr": "error: script https://d36ee2fcip1434.cloudfront.net/track.js: network error: failed to lookup address information: No address associated with hostname\n",
         "exitStatus": 0,
         "reportedErrorCount": 1,
-        "ms": 11961,
+        "ms": 12177,
         "size": {
           "width": 1440,
-          "height": 7642,
-          "bytes": 3040065
+          "height": 7616,
+          "bytes": 4260263
         },
         "failureKinds": {
           "network": 1
         }
       },
       "diff": {
-        "diffPct": 33.04,
+        "diffPct": 27.82,
         "regions": [
           {
             "rank": 1,
             "x": 0,
-            "y": 3744,
+            "y": 7104,
             "width": 1440,
-            "height": 3898,
-            "differingPixels": 1415707,
+            "height": 512,
+            "differingPixels": 571236,
             "worstDelta": 255
           },
           {
             "rank": 2,
-            "x": 0,
-            "y": 0,
-            "width": 1440,
-            "height": 352,
-            "differingPixels": 381014,
+            "x": 64,
+            "y": 5184,
+            "width": 640,
+            "height": 1632,
+            "differingPixels": 395768,
             "worstDelta": 255
           },
           {
             "rank": 3,
             "x": 736,
-            "y": 5664,
+            "y": 3136,
             "width": 640,
-            "height": 1120,
-            "differingPixels": 276416,
-            "worstDelta": 221
+            "height": 2016,
+            "differingPixels": 381063,
+            "worstDelta": 255
           },
           {
             "rank": 4,
             "x": 736,
-            "y": 3552,
+            "y": 5664,
             "width": 640,
-            "height": 896,
-            "differingPixels": 162901,
+            "height": 1120,
+            "differingPixels": 341781,
             "worstDelta": 221
           },
           {
             "rank": 5,
-            "x": 736,
-            "y": 2592,
+            "x": 64,
+            "y": 4096,
             "width": 640,
-            "height": 1632,
-            "differingPixels": 160733,
+            "height": 1056,
+            "differingPixels": 277910,
             "worstDelta": 255
           },
           {
             "rank": 6,
-            "x": 736,
-            "y": 4480,
+            "x": 64,
+            "y": 3168,
             "width": 640,
-            "height": 768,
-            "differingPixels": 138382,
+            "height": 896,
+            "differingPixels": 140416,
             "worstDelta": 255
           },
           {
             "rank": 7,
             "x": 64,
-            "y": 3168,
-            "width": 640,
+            "y": 6560,
+            "width": 320,
             "height": 512,
-            "differingPixels": 137052,
-            "worstDelta": 255
+            "differingPixels": 77266,
+            "worstDelta": 221
           },
           {
             "rank": 8,
-            "x": 1056,
-            "y": 5664,
-            "width": 320,
-            "height": 480,
-            "differingPixels": 84095,
-            "worstDelta": 221
-          },
-          {
-            "rank": 9,
             "x": 736,
-            "y": 736,
+            "y": 672,
             "width": 704,
-            "height": 416,
-            "differingPixels": 77735,
+            "height": 384,
+            "differingPixels": 72914,
             "worstDelta": 255
           },
           {
-            "rank": 10,
+            "rank": 9,
             "x": 64,
-            "y": 1184,
-            "width": 640,
-            "height": 480,
-            "differingPixels": 70779,
+            "y": 416,
+            "width": 800,
+            "height": 448,
+            "differingPixels": 57974,
             "worstDelta": 221
+          },
+          {
+            "rank": 10,
+            "x": 1056,
+            "y": 2144,
+            "width": 288,
+            "height": 448,
+            "differingPixels": 55612,
+            "worstDelta": 255
           },
           {
             "rank": 11,
             "x": 1056,
-            "y": 1888,
+            "y": 2624,
             "width": 320,
-            "height": 672,
-            "differingPixels": 67219,
-            "worstDelta": 255
+            "height": 480,
+            "differingPixels": 51430,
+            "worstDelta": 221
           },
           {
             "rank": 12,
             "x": 64,
-            "y": 416,
-            "width": 800,
-            "height": 608,
-            "differingPixels": 63111,
-            "worstDelta": 221
+            "y": 2144,
+            "width": 320,
+            "height": 192,
+            "differingPixels": 38183,
+            "worstDelta": 187
           }
         ],
-        "text": "artifacts/realpages/chrome-gridbyexample-1440x900.png vs artifacts/realpages/veyra-gridbyexample-1440x900.png: 1440x7642, 33.04% of pixels differ by more than 24\n  #1  x=0     y=3744  w=1440 h=3898 pixels=1415707 worst_delta=255\n  #2  x=0     y=0     w=1440 h=352  pixels=381014 worst_delta=255\n  #3  x=736   y=5664  w=640  h=1120 pixels=276416 worst_delta=221\n  #4  x=736   y=3552  w=640  h=896  pixels=162901 worst_delta=221\n  #5  x=736   y=2592  w=640  h=1632 pixels=160733 worst_delta=255\n  #6  x=736   y=4480  w=640  h=768  pixels=138382 worst_delta=255\n  #7  x=64    y=3168  w=640  h=512  pixels=137052 worst_delta=255\n  #8  x=1056  y=5664  w=320  h=480  pixels=84095  worst_delta=221\n  #9  x=736   y=736   w=704  h=416  pixels=77735  worst_delta=255\n  #10 x=64    y=1184  w=640  h=480  pixels=70779  worst_delta=221\n  #11 x=1056  y=1888  w=320  h=672  pixels=67219  worst_delta=255\n  #12 x=64    y=416   w=800  h=608  pixels=63111  worst_delta=221"
+        "text": "artifacts/realpages/chrome-gridbyexample-1440x900.png vs artifacts/realpages/veyra-gridbyexample-1440x900.png: 1440x7616, 27.82% of pixels differ by more than 24\n  #1  x=0     y=7104  w=1440 h=512  pixels=571236 worst_delta=255\n  #2  x=64    y=5184  w=640  h=1632 pixels=395768 worst_delta=255\n  #3  x=736   y=3136  w=640  h=2016 pixels=381063 worst_delta=255\n  #4  x=736   y=5664  w=640  h=1120 pixels=341781 worst_delta=221\n  #5  x=64    y=4096  w=640  h=1056 pixels=277910 worst_delta=255\n  #6  x=64    y=3168  w=640  h=896  pixels=140416 worst_delta=255\n  #7  x=64    y=6560  w=320  h=512  pixels=77266  worst_delta=221\n  #8  x=736   y=672   w=704  h=384  pixels=72914  worst_delta=255\n  #9  x=64    y=416   w=800  h=448  pixels=57974  worst_delta=221\n  #10 x=1056  y=2144  w=288  h=448  pixels=55612  worst_delta=255\n  #11 x=1056  y=2624  w=320  h=480  pixels=51430  worst_delta=221\n  #12 x=64    y=2144  w=320  h=192  pixels=38183  worst_delta=187"
       },
       "error": null
     },
@@ -1414,31 +1414,31 @@
           "bodyHeight": 5427,
           "documentWidth": 1024
         },
-        "ms": 6426,
+        "ms": 6396,
         "size": {
           "width": 1024,
           "height": 5427,
-          "bytes": 570466
+          "bytes": 569111
         }
       },
       "veyra": {
         "screenshot": "artifacts/realpages/veyra-bootstrap-docs-1024x768.png",
         "errors": [],
         "consoles": [],
-        "stdout": "url: https://getbootstrap.com/docs/5.3/getting-started/introduction/\nstatus: 200\ntitle: Get started with Bootstrap · Bootstrap v5.3\nviewport: 1024x768\nelements: 1102\nlayout boxes: 935\nscripts: 8 run, 0 modules skipped\nstylesheets: 2 network, 0 inserted\nimages: 3 cached\nerrors: 0\n\nsaved artifacts/realpages/veyra-bootstrap-docs-1024x768.png (1873875 bytes)\n",
+        "stdout": "url: https://getbootstrap.com/docs/5.3/getting-started/introduction/\nstatus: 200\ntitle: Get started with Bootstrap · Bootstrap v5.3\nviewport: 1024x768\nelements: 1102\nlayout boxes: 935\nscripts: 8 run, 0 modules skipped\nstylesheets: 2 network, 0 inserted\nimages: 3 cached\nerrors: 0\n\nsaved artifacts/realpages/veyra-bootstrap-docs-1024x768.png (1871015 bytes)\n",
         "stderr": "",
         "exitStatus": 0,
         "reportedErrorCount": 0,
-        "ms": 7254,
+        "ms": 7371,
         "size": {
           "width": 1024,
           "height": 5400,
-          "bytes": 1873875
+          "bytes": 1871015
         },
         "failureKinds": {}
       },
       "diff": {
-        "diffPct": 9.67,
+        "diffPct": 9.54,
         "regions": [
           {
             "rank": 1,
@@ -1454,8 +1454,8 @@
             "x": 0,
             "y": 0,
             "width": 1024,
-            "height": 768,
-            "differingPixels": 76152,
+            "height": 384,
+            "differingPixels": 64605,
             "worstDelta": 255
           },
           {
@@ -1518,7 +1518,7 @@
             "y": 5056,
             "width": 224,
             "height": 224,
-            "differingPixels": 11331,
+            "differingPixels": 10987,
             "worstDelta": 250
           },
           {
@@ -1526,9 +1526,9 @@
             "x": 864,
             "y": 416,
             "width": 128,
-            "height": 288,
-            "differingPixels": 8376,
-            "worstDelta": 245
+            "height": 256,
+            "differingPixels": 10236,
+            "worstDelta": 255
           },
           {
             "rank": 11,
@@ -1549,7 +1549,7 @@
             "worstDelta": 215
           }
         ],
-        "text": "artifacts/realpages/chrome-bootstrap-docs-1024x768.png vs artifacts/realpages/veyra-bootstrap-docs-1024x768.png: 1024x5427, 9.67% of pixels differ by more than 24\n  #1  x=192   y=352   w=640  h=2656 pixels=229289 worst_delta=255\n  #2  x=0     y=0     w=1024 h=768  pixels=76152  worst_delta=255\n  #3  x=192   y=4448  w=640  h=480  pixels=53988  worst_delta=255\n  #4  x=192   y=3712  w=608  h=384  pixels=32032  worst_delta=255\n  #5  x=192   y=4128  w=640  h=288  pixels=28485  worst_delta=255\n  #6  x=192   y=3040  w=608  h=384  pixels=28151  worst_delta=255\n  #7  x=192   y=3456  w=640  h=224  pixels=24673  worst_delta=255\n  #8  x=224   y=128   w=576  h=192  pixels=12612  worst_delta=255\n  #9  x=32    y=5056  w=224  h=224  pixels=11331  worst_delta=250\n  #10 x=864   y=416   w=128  h=288  pixels=8376   worst_delta=245\n  #11 x=512   y=5056  w=288  h=224  pixels=8312   worst_delta=215\n  #12 x=832   y=5056  w=128  h=256  pixels=5438   worst_delta=215"
+        "text": "artifacts/realpages/chrome-bootstrap-docs-1024x768.png vs artifacts/realpages/veyra-bootstrap-docs-1024x768.png: 1024x5427, 9.54% of pixels differ by more than 24\n  #1  x=192   y=352   w=640  h=2656 pixels=229289 worst_delta=255\n  #2  x=0     y=0     w=1024 h=384  pixels=64605  worst_delta=255\n  #3  x=192   y=4448  w=640  h=480  pixels=53988  worst_delta=255\n  #4  x=192   y=3712  w=608  h=384  pixels=32032  worst_delta=255\n  #5  x=192   y=4128  w=640  h=288  pixels=28485  worst_delta=255\n  #6  x=192   y=3040  w=608  h=384  pixels=28151  worst_delta=255\n  #7  x=192   y=3456  w=640  h=224  pixels=24673  worst_delta=255\n  #8  x=224   y=128   w=576  h=192  pixels=12612  worst_delta=255\n  #9  x=32    y=5056  w=224  h=224  pixels=10987  worst_delta=250\n  #10 x=864   y=416   w=128  h=256  pixels=10236  worst_delta=255\n  #11 x=512   y=5056  w=288  h=224  pixels=8312   worst_delta=215\n  #12 x=832   y=5056  w=128  h=256  pixels=5438   worst_delta=215"
       },
       "error": null
     },
@@ -1576,31 +1576,31 @@
           "bodyHeight": 4857,
           "documentWidth": 1440
         },
-        "ms": 6374,
+        "ms": 6350,
         "size": {
           "width": 1440,
           "height": 4857,
-          "bytes": 568209
+          "bytes": 566656
         }
       },
       "veyra": {
         "screenshot": "artifacts/realpages/veyra-bootstrap-docs-1440x900.png",
         "errors": [],
         "consoles": [],
-        "stdout": "url: https://getbootstrap.com/docs/5.3/getting-started/introduction/\nstatus: 200\ntitle: Get started with Bootstrap · Bootstrap v5.3\nviewport: 1440x900\nelements: 1102\nlayout boxes: 935\nscripts: 8 run, 0 modules skipped\nstylesheets: 2 network, 0 inserted\nimages: 3 cached\nerrors: 0\n\nsaved artifacts/realpages/veyra-bootstrap-docs-1440x900.png (1954915 bytes)\n",
+        "stdout": "url: https://getbootstrap.com/docs/5.3/getting-started/introduction/\nstatus: 200\ntitle: Get started with Bootstrap · Bootstrap v5.3\nviewport: 1440x900\nelements: 1102\nlayout boxes: 935\nscripts: 8 run, 0 modules skipped\nstylesheets: 2 network, 0 inserted\nimages: 3 cached\nerrors: 0\n\nsaved artifacts/realpages/veyra-bootstrap-docs-1440x900.png (1951614 bytes)\n",
         "stderr": "",
         "exitStatus": 0,
         "reportedErrorCount": 0,
-        "ms": 7578,
+        "ms": 7353,
         "size": {
           "width": 1440,
           "height": 4830,
-          "bytes": 1954915
+          "bytes": 1951614
         },
         "failureKinds": {}
       },
       "diff": {
-        "diffPct": 8.37,
+        "diffPct": 8.14,
         "regions": [
           {
             "rank": 1,
@@ -1616,8 +1616,8 @@
             "x": 0,
             "y": 0,
             "width": 1440,
-            "height": 896,
-            "differingPixels": 104931,
+            "height": 384,
+            "differingPixels": 89998,
             "worstDelta": 255
           },
           {
@@ -1667,21 +1667,21 @@
           },
           {
             "rank": 8,
-            "x": 1152,
-            "y": 416,
-            "width": 192,
-            "height": 288,
-            "differingPixels": 15355,
-            "worstDelta": 255
-          },
-          {
-            "rank": 9,
             "x": 64,
             "y": 4480,
             "width": 320,
             "height": 192,
-            "differingPixels": 11462,
+            "differingPixels": 10936,
             "worstDelta": 250
+          },
+          {
+            "rank": 9,
+            "x": 1152,
+            "y": 448,
+            "width": 192,
+            "height": 288,
+            "differingPixels": 10725,
+            "worstDelta": 252
           },
           {
             "rank": 10,
@@ -1711,7 +1711,7 @@
             "worstDelta": 215
           }
         ],
-        "text": "artifacts/realpages/chrome-bootstrap-docs-1440x900.png vs artifacts/realpages/veyra-bootstrap-docs-1440x900.png: 1440x4857, 8.37% of pixels differ by more than 24\n  #1  x=320   y=1184  w=832  h=1888 pixels=206941 worst_delta=255\n  #2  x=0     y=0     w=1440 h=896  pixels=104931 worst_delta=255\n  #3  x=320   y=256   w=800  h=896  pixels=67839  worst_delta=255\n  #4  x=320   y=3968  w=800  h=384  pixels=52922  worst_delta=255\n  #5  x=320   y=3328  w=800  h=352  pixels=33152  worst_delta=255\n  #6  x=320   y=3712  w=800  h=224  pixels=29379  worst_delta=255\n  #7  x=320   y=3104  w=800  h=192  pixels=24087  worst_delta=255\n  #8  x=1152  y=416   w=192  h=288  pixels=15355  worst_delta=255\n  #9  x=64    y=4480  w=320  h=192  pixels=11462  worst_delta=250\n  #10 x=1152  y=4480  w=192  h=224  pixels=5635   worst_delta=215\n  #11 x=736   y=4480  w=128  h=224  pixels=4119   worst_delta=215\n  #12 x=928   y=4480  w=160  h=224  pixels=3959   worst_delta=215"
+        "text": "artifacts/realpages/chrome-bootstrap-docs-1440x900.png vs artifacts/realpages/veyra-bootstrap-docs-1440x900.png: 1440x4857, 8.14% of pixels differ by more than 24\n  #1  x=320   y=1184  w=832  h=1888 pixels=206941 worst_delta=255\n  #2  x=0     y=0     w=1440 h=384  pixels=89998  worst_delta=255\n  #3  x=320   y=256   w=800  h=896  pixels=67839  worst_delta=255\n  #4  x=320   y=3968  w=800  h=384  pixels=52922  worst_delta=255\n  #5  x=320   y=3328  w=800  h=352  pixels=33152  worst_delta=255\n  #6  x=320   y=3712  w=800  h=224  pixels=29379  worst_delta=255\n  #7  x=320   y=3104  w=800  h=192  pixels=24087  worst_delta=255\n  #8  x=64    y=4480  w=320  h=192  pixels=10936  worst_delta=250\n  #9  x=1152  y=448   w=192  h=288  pixels=10725  worst_delta=252\n  #10 x=1152  y=4480  w=192  h=224  pixels=5635   worst_delta=215\n  #11 x=736   y=4480  w=128  h=224  pixels=4119   worst_delta=215\n  #12 x=928   y=4480  w=160  h=224  pixels=3959   worst_delta=215"
       },
       "error": null
     }

@@ -68,8 +68,8 @@ const SITES = [
     category: 'shop product',
     url: 'https://theme-dawn-demo.myshopify.com/products/puff-olive-leaf',
     causes: [
-      'The six variant pills overlap vertically instead of forming a spaced swatch list, so the product info block is squashed.',
-      'Quantity and Add-to-cart separators sit at the wrong offsets, and the off-screen skip link is visible at the top-left.',
+      'The six variant pills now form three rows of two, 45 px apart, and the `clip: rect(0 0 0 0)` skip link stays out of paint.',
+      'The page is 330 px shorter at 1024 (3126 vs 3456) and 257 px shorter at 1440 (3513 vs 3770); the product description is 209 px against Chromium’s 304 and the first accordion 86 against 52, while the product wrapper matches at 1837.8 px.',
       'Theme scripts still throw (inline items is not defined, a module await error, portable-wallets parse), but the product image and text now paint.',
     ],
   },
@@ -79,9 +79,9 @@ const SITES = [
     category: 'CSS grid',
     url: 'https://gridbyexample.com/examples/',
     causes: [
-      'The header texture (CSS background-image /img/inflicted.png) is not painted; the header is flat black instead of the dark grid.',
-      'The header is 26 px taller: the nav’s 26 px bottom margin is included instead of collapsing through the header, shifting every row.',
-      'The sticky buy-sell-ads iframe lands at a different y, and line wrapping/row heights accumulate another ~180 px by the footer at 1440.',
+      'The header now matches Chromium at both widths (`y=26, h=285`) and its `/img/inflicted.png` texture paints; the nav’s 26 px bottom margin collapses out instead of growing the header.',
+      'Text measurement is the remaining dominant cause: at 1440 seven example cards wrap one extra 26 px line (document 7616 vs 7434), and at 1024 five do (12040 vs 11910). Each affected row pushes every later card down, so most differing pixels sit below y=6500.',
+      'The visible 193x28 Twitter follow iframe Chromium inserts near the header is still absent in Veyra; only the hidden widget iframe exists.',
     ],
   },
   {
@@ -285,13 +285,13 @@ const lines = [
   '',
   'Full-page screenshots, Chromium via Playwright and Veyra via `veyra shot --full-page`. Diffs use `shotdiff --pad`; document heights can differ.',
   '',
-  '| page | viewport | diff % | Veyra JS / network errors | Chromium uncaught | Chromium failed requests | causes |',
-  '|---|---|---:|---:|---:|---:|---|',
+  '| page | viewport | diff % | Chromium height | Veyra height | Veyra JS / network errors | Chromium uncaught | Chromium failed requests | causes |',
+  '|---|---|---:|---:|---:|---:|---:|---:|---|',
 ];
 for (const e of report.sites) {
   const js = status(e.veyra.errors, (m) => classifyVeyra(m) === 'js');
   const net = status(e.veyra.errors, (m) => classifyVeyra(m) === 'network');
-  lines.push(`| ${e.label} | ${e.viewport} | ${e.diff?.diffPct ?? '—'} | ${js} / ${net} | ${e.chrome.pageErrors.length} | ${e.chrome.failedRequests.length + e.chrome.httpErrors.length} | ${(e.causes || []).join(' ')} |`);
+  lines.push(`| ${e.label} | ${e.viewport} | ${e.diff?.diffPct ?? '—'} | ${e.chrome.size?.height ?? '—'} | ${e.veyra.size?.height ?? '—'} | ${js} / ${net} | ${e.chrome.pageErrors.length} | ${e.chrome.failedRequests.length + e.chrome.httpErrors.length} | ${(e.causes || []).join(' ')} |`);
 }
 lines.push('', 'JSON with every error message, request failure and diff region: `report.json`.');
 fs.writeFileSync(path.join(OUT, 'report.md'), lines.join('\n') + '\n');
