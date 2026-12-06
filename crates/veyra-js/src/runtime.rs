@@ -881,13 +881,23 @@ impl Interp {
         self.hoist(&module.body, &env);
         self.flush_module_exports(module, &env, namespace);
         let mut failure = None;
-        for stmt in &module.body {
+        self.async_suspend = None;
+        self.async_override = None;
+        for (i, stmt) in module.body.iter().enumerate() {
             match self.exec_stmt(stmt, &env) {
                 Ok(completion) => {
                     self.flush_module_exports(module, &env, namespace);
                     if completion == Completion::Return {
                         break;
                     }
+                }
+                Err(e) if e.kind == "__Suspend" && self.async_suspend.is_some() => {
+                    // Top-level `await`: the rest of the module runs when the
+                    // awaited promise settles. The exports defined so far are
+                    // returned now and the namespace keeps filling in.
+                    let module = Rc::new(module.clone());
+                    self.suspend_module(module, env.clone(), url.to_string(), namespace.cloned(), i);
+                    break;
                 }
                 Err(e) => {
                     failure = Some(e);
@@ -906,6 +916,81 @@ impl Interp {
             }
         }
         Ok(out)
+    }
+
+    /// Waits for the promise a module's top-level `await` suspended on, then
+    /// re-runs statement `at` with its value and continues the module.
+    fn suspend_module(
+        &mut self,
+        module: Rc<crate::ast::ModuleAst>,
+        env: EnvRef,
+        url: String,
+        namespace: Option<Value>,
+        at: usize,
+    ) {
+        let Some(awaited) = self.async_suspend.take() else { return };
+        self.async_override = None;
+        let Some(pd) = awaited.as_object().and_then(|o| match &o.borrow().kind {
+            ObjKind::Promise(p) => Some(p.clone()),
+            _ => None,
+        }) else {
+            return;
+        };
+        let make = |it: &mut Interp, fulfilled: bool| {
+            let module = module.clone();
+            let env = env.clone();
+            let url = url.clone();
+            let namespace = namespace.clone();
+            it.native("moduleResume", 1, move |it: &mut Interp, _this, args| {
+                let value = args.first().cloned().unwrap_or(Value::Undefined);
+                let settled = if fulfilled { Ok(value) } else { Err(value) };
+                it.resume_module(module.clone(), env.clone(), url.clone(), namespace.clone(), at, settled)
+            })
+        };
+        let on_ok = make(self, true);
+        let on_err = make(self, false);
+        self.promise_then(&pd, on_ok, on_err);
+    }
+
+    fn resume_module(
+        &mut self,
+        module: Rc<crate::ast::ModuleAst>,
+        env: EnvRef,
+        url: String,
+        namespace: Option<Value>,
+        start: usize,
+        settled: Result<Value, Value>,
+    ) -> Result<Value, JsError> {
+        let _registry_guard = self.enter_registry();
+        let prev_source = std::mem::replace(&mut self.current_source, Some(url.clone()));
+        self.async_suspend = None;
+        self.async_override = Some(settled);
+        let mut result = Ok(Value::Undefined);
+        for (i, stmt) in module.body.iter().enumerate().skip(start) {
+            let step = self.exec_stmt(stmt, &env);
+            if i == start {
+                self.async_override = None;
+            }
+            match step {
+                Ok(completion) => {
+                    self.flush_module_exports(&module, &env, namespace.as_ref());
+                    if completion == Completion::Return {
+                        break;
+                    }
+                }
+                Err(e) if e.kind == "__Suspend" && self.async_suspend.is_some() => {
+                    self.suspend_module(module.clone(), env.clone(), url.clone(), namespace.clone(), i);
+                    break;
+                }
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        self.async_override = None;
+        self.current_source = prev_source;
+        result
     }
 
     fn flush_module_exports(
@@ -5350,9 +5435,17 @@ impl Interp {
                 let lp = self.to_primitive(&left, false)?;
                 let rp = self.to_primitive(&right, false)?;
                 if matches!(lp, Value::String(_)) || matches!(rp, Value::String(_)) {
-                    let mut s = self.to_string(&lp)?;
-                    s.push_str(&self.to_string(&rp)?);
-                    Ok(Value::string(s))
+                    // Link the two strings instead of copying them (see
+                    // `JsStr`), so building a string in a loop stays linear.
+                    let a = match lp {
+                        Value::String(s) => s,
+                        other => crate::value::JsStr::from(self.to_string(&other)?),
+                    };
+                    let b = match rp {
+                        Value::String(s) => s,
+                        other => crate::value::JsStr::from(self.to_string(&other)?),
+                    };
+                    Ok(Value::String(crate::value::JsStr::concat(&a, &b)))
                 } else if let (Value::BigInt(a), Value::BigInt(b)) = (&lp, &rp) {
                     a.checked_add(*b)
                         .map(Value::BigInt)

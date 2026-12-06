@@ -843,3 +843,28 @@ fn error_names_come_from_the_prototype_chain() {
     "#);
     assert_eq!(out, "V: m|V|TypeError: t|TypeError|false|Error|{}");
 }
+
+#[test]
+fn long_string_concatenation_builds_ropes() {
+    // `+=` in a loop links strings instead of copying them; reading the
+    // result flattens it once. Mixed sides, comparison and slicing still
+    // see ordinary string values.
+    let out = eval(r#"
+        let s = '';
+        for (let i = 0; i < 300000; i++) s += 'ab' + (i % 10);
+        let t = 'x'.repeat(300) + 1 + 'y'.repeat(300);
+        result = [s.length, s.slice(0, 6), s.slice(-3), s === s + '', t.length, t[300],
+                  ('a'.repeat(300) + 'b') < ('a'.repeat(300) + 'c'), typeof s].join(',');
+    "#);
+    assert_eq!(out, "900000,ab0ab1,ab9,true,601,1,true,string");
+}
+
+#[test]
+fn async_function_exports_parse() {
+    let m = veyra_js::parser::parse_module(
+        "export async function mount() { await 1 }\nexport default async function () {}\nawait 0;",
+    )
+    .expect("module parses");
+    let names: Vec<_> = m.exports.iter().map(|(e, _)| e.as_str()).collect();
+    assert!(names.contains(&"mount") && names.contains(&"default"), "{names:?}");
+}

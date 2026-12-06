@@ -270,7 +270,11 @@ impl Parser {
                     module.body.push(stmt);
                     return Ok(());
                 }
-                if self.eat_kw("async") {
+                if (self.peek().is_keyword("async")
+                    || matches!(self.peek(), Tok::Ident(s) if s == "async"))
+                    && self.peek_at(1).is_keyword("function")
+                {
+                    self.bump();
                     let mut node = match self.parse_function_expr(true)? {
                         Expr::Function(f) => f,
                         _ => return self.err("invalid default export"),
@@ -352,7 +356,11 @@ impl Parser {
                 module.body.push(stmt);
                 return Ok(());
             }
-            if self.peek().is_keyword("async") && self.peek_at(1).is_keyword("function") {
+            // `async` lexes as an identifier, so `export async function`
+            // (Void Hosting's dashboard views) never matched as a keyword.
+            if (self.peek().is_keyword("async") || matches!(self.peek(), Tok::Ident(s) if s == "async"))
+                && self.peek_at(1).is_keyword("function")
+            {
                 self.bump();
                 let stmt = self.parse_function_decl(true)?;
                 if let Stmt::FuncDecl(f) = &stmt {

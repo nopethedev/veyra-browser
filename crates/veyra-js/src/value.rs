@@ -29,13 +29,21 @@ pub type NativeImpl = dyn Fn(&mut Interp, Value, Vec<Value>) -> Result<Value, Js
 pub struct ObjectRegistry {
     objects: RefCell<Vec<std::rc::Weak<RefCell<Object>>>>,
     envs: RefCell<Vec<std::rc::Weak<RefCell<Env>>>>,
+    /// Lengths at which the lists are next compacted.
+    objects_limit: std::cell::Cell<usize>,
+    envs_limit: std::cell::Cell<usize>,
 }
+
+/// Smallest compaction limit for the registry lists.
+const COMPACT_MIN: usize = 131_072;
 
 impl ObjectRegistry {
     pub fn new() -> Rc<ObjectRegistry> {
         Rc::new(ObjectRegistry {
             objects: RefCell::new(Vec::new()),
             envs: RefCell::new(Vec::new()),
+            objects_limit: std::cell::Cell::new(COMPACT_MIN),
+            envs_limit: std::cell::Cell::new(COMPACT_MIN),
         })
     }
 
@@ -44,16 +52,22 @@ impl ObjectRegistry {
         // Periodically drop the entries whose object has already died, so a
         // long-lived page pays for live objects, not every object it ever
         // allocated.
-        if objects.len() >= 131_072 {
+        // The limit doubles past the live count, so compaction stays
+        // amortised O(1); a fixed limit rescanned the whole list on every
+        // allocation once a page held more live objects than it (usa.gov
+        // stalled for minutes).
+        if objects.len() >= self.objects_limit.get() {
             objects.retain(|w| w.strong_count() > 0);
+            self.objects_limit.set((objects.len() * 2).max(COMPACT_MIN));
         }
         objects.push(Rc::downgrade(object));
     }
 
     fn register_env(&self, env: &EnvRef) {
         let mut envs = self.envs.borrow_mut();
-        if envs.len() >= 131_072 {
+        if envs.len() >= self.envs_limit.get() {
             envs.retain(|w| w.strong_count() > 0);
+            self.envs_limit.set((envs.len() * 2).max(COMPACT_MIN));
         }
         envs.push(Rc::downgrade(env));
     }
@@ -156,6 +170,185 @@ pub fn string_to_well_formed(s: &str) -> String {
         .collect()
 }
 
+/// A JavaScript string value.
+///
+/// Concatenation builds a rope instead of copying: `s += x` in a loop was
+/// quadratic, and usa.gov's analytics script spent over three minutes
+/// building one string. A rope is flattened the first time its text is read
+/// and then behaves like a flat string; short results are copied directly.
+#[derive(Clone)]
+pub struct JsStr(Rc<StrNode>);
+
+struct StrNode {
+    flat: std::cell::OnceCell<Box<str>>,
+    parts: RefCell<Option<(JsStr, JsStr)>>,
+    len: usize,
+}
+
+impl JsStr {
+    /// Results shorter than this are copied instead of linked.
+    const ROPE_MIN: usize = 256;
+
+    fn flat(text: Box<str>) -> JsStr {
+        let len = text.len();
+        let flat = std::cell::OnceCell::new();
+        let _ = flat.set(text);
+        JsStr(Rc::new(StrNode { flat, parts: RefCell::new(None), len }))
+    }
+
+    /// `a + b`, without copying either side when the result is long.
+    pub fn concat(a: &JsStr, b: &JsStr) -> JsStr {
+        if b.0.len == 0 {
+            return a.clone();
+        }
+        if a.0.len == 0 {
+            return b.clone();
+        }
+        let len = a.0.len + b.0.len;
+        if len < Self::ROPE_MIN {
+            let mut s = String::with_capacity(len);
+            s.push_str(a);
+            s.push_str(b);
+            return JsStr::flat(s.into_boxed_str());
+        }
+        JsStr(Rc::new(StrNode {
+            flat: std::cell::OnceCell::new(),
+            parts: RefCell::new(Some((a.clone(), b.clone()))),
+            len,
+        }))
+    }
+
+    /// Byte length, known without flattening.
+    pub fn byte_len(&self) -> usize {
+        self.0.len
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.0.flat.get_or_init(|| {
+            // Walk the rope left to right with an explicit stack: a string
+            // built one character at a time is a chain as deep as it is long.
+            let mut out = String::with_capacity(self.0.len);
+            let mut stack: Vec<JsStr> = Vec::new();
+            if let Some((a, b)) = self.0.parts.borrow().as_ref() {
+                stack.push(b.clone());
+                stack.push(a.clone());
+            }
+            while let Some(node) = stack.pop() {
+                if let Some(text) = node.0.flat.get() {
+                    out.push_str(text);
+                } else if let Some((a, b)) = node.0.parts.borrow().as_ref() {
+                    stack.push(b.clone());
+                    stack.push(a.clone());
+                }
+            }
+            out.into_boxed_str()
+        });
+        // The pieces are no longer needed once the text is flat.
+        let parts = self.0.parts.borrow_mut().take();
+        drop(parts);
+        self.0.flat.get().map(|s| &**s).unwrap_or("")
+    }
+}
+
+impl Drop for StrNode {
+    fn drop(&mut self) {
+        // Dropping a deep rope recursively would overflow the stack; unlink
+        // uniquely owned children iteratively instead.
+        let mut stack: Vec<JsStr> = Vec::new();
+        if let Some((a, b)) = self.parts.get_mut().take() {
+            stack.push(a);
+            stack.push(b);
+        }
+        while let Some(node) = stack.pop() {
+            if let Ok(mut inner) = Rc::try_unwrap(node.0) {
+                if let Some((a, b)) = inner.parts.get_mut().take() {
+                    stack.push(a);
+                    stack.push(b);
+                }
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for JsStr {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for JsStr {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::borrow::Borrow<str> for JsStr {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq for JsStr {
+    fn eq(&self, other: &JsStr) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || (self.0.len == other.0.len && self.as_str() == other.as_str())
+    }
+}
+impl Eq for JsStr {}
+
+impl PartialOrd for JsStr {
+    fn partial_cmp(&self, other: &JsStr) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for JsStr {
+    fn cmp(&self, other: &JsStr) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl std::hash::Hash for JsStr {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.as_str().hash(h)
+    }
+}
+
+impl fmt::Debug for JsStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl fmt::Display for JsStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl From<String> for JsStr {
+    fn from(s: String) -> JsStr {
+        JsStr::flat(s.into_boxed_str())
+    }
+}
+
+impl From<&str> for JsStr {
+    fn from(s: &str) -> JsStr {
+        JsStr::flat(s.into())
+    }
+}
+
+impl From<Rc<str>> for JsStr {
+    fn from(s: Rc<str>) -> JsStr {
+        JsStr::flat((*s).into())
+    }
+}
+
+impl From<JsStr> for Rc<str> {
+    fn from(s: JsStr) -> Rc<str> {
+        Rc::from(s.as_str())
+    }
+}
+
 #[derive(Clone)]
 pub enum Value {
     Undefined,
@@ -163,13 +356,13 @@ pub enum Value {
     Bool(bool),
     Number(f64),
     BigInt(i128),
-    String(Rc<str>),
+    String(JsStr),
     Object(ObjRef),
 }
 
 impl Value {
     pub fn string(s: impl Into<String>) -> Value {
-        Value::String(Rc::from(s.into().as_str()))
+        Value::String(JsStr::from(s.into()))
     }
 
     pub fn is_undefined(&self) -> bool {
