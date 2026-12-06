@@ -25,6 +25,20 @@ pub struct Glyph {
     pub bitmap: Vec<u8>,
 }
 
+/// One glyph of a shaped run: what to rasterise, where it sits relative to the
+/// pen, and how far the pen moves after it. Drawing these directly is what
+/// lets a ligature (`fi`) paint as its single substituted glyph instead of a
+/// missing `i` under the next character.
+#[derive(Debug, Clone, Copy)]
+pub struct ShapedGlyph {
+    /// Index into the combined embedded + downloaded face list.
+    pub face: usize,
+    pub glyph_id: u32,
+    pub x_advance: f32,
+    pub x_offset: f32,
+    pub y_offset: f32,
+}
+
 /// A font downloaded from a page's `@font-face` rule.
 pub struct WebFace {
     pub family: String,
@@ -333,7 +347,7 @@ impl FontSystem {
         ]);
         let mut buf = rustybuzz::UnicodeBuffer::new();
         buf.push_str(text);
-        let shaped = rustybuzz::shape(&rb, &no_ligatures(), buf);
+        let shaped = rustybuzz::shape(&rb, &[], buf);
         // Byte offset of each char -> its index, so cluster advances land on
         // the first character of their cluster.
         let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
@@ -346,6 +360,90 @@ impl FontSystem {
             *v += spec.letter_spacing;
         }
         Some(out)
+    }
+
+    /// The shaped glyphs of a run entirely drawn by one downloaded face, in
+    /// visual order. `None` means the caller should keep the per-character
+    /// embedded-font path. Layout and painting both use rustybuzz here, so a
+    /// standard ligature is one glyph in both the advance and the bitmap.
+    pub fn shaped_glyphs(&self, text: &str, spec: &FontSpec) -> Option<Vec<ShapedGlyph>> {
+        let web = self.web.read().unwrap();
+        if web.is_empty() || text.is_empty() {
+            return None;
+        }
+        let base = self.fonts.len();
+        let mut face = None;
+        for ch in text.chars() {
+            let f = self.face_for(&web, spec, ch);
+            if f < base || face.map(|x| x != f).unwrap_or(false) {
+                return None;
+            }
+            face = Some(f);
+        }
+        let face = face?;
+        let wf = &web[face - base];
+        let size = (spec.size * wf.desc.size_adjust).max(0.1);
+        use rustybuzz::ttf_parser::Tag;
+        let mut rb = rustybuzz::Face::from_slice(&wf.data, 0)?;
+        let upem = rb.units_per_em() as f32;
+        if upem <= 0.0 {
+            return None;
+        }
+        rb.set_variations(&[
+            rustybuzz::Variation { tag: Tag::from_bytes(b"wght"), value: spec.weight as f32 },
+            rustybuzz::Variation { tag: Tag::from_bytes(b"opsz"), value: size },
+        ]);
+        let mut buf = rustybuzz::UnicodeBuffer::new();
+        buf.push_str(text);
+        let shaped = rustybuzz::shape(&rb, &[], buf);
+        let mut out = Vec::with_capacity(shaped.len());
+        for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+            out.push(ShapedGlyph {
+                face,
+                glyph_id: info.glyph_id,
+                x_advance: hinted_advance(&rb, info.glyph_id, pos.x_advance, upem, size)
+                    + spec.letter_spacing,
+                x_offset: pos.x_offset as f32 / upem * size,
+                // Positive y offsets move the glyph up, away from the baseline.
+                y_offset: pos.y_offset as f32 / upem * size,
+            });
+        }
+        Some(out)
+    }
+
+    /// Rasterises one glyph id from a shaped downloaded-face run.
+    pub fn glyph_by_id(&self, spec: &FontSpec, face: usize, glyph_id: u32) -> Arc<Glyph> {
+        let size_q = ((spec.size.max(1.0)) * 2.0).round().clamp(2.0, 800.0) as u32;
+        let web = self.web.read().unwrap();
+        let base = self.fonts.len();
+        if face < base || face - base >= web.len() {
+            return self.glyph(spec, '\u{FFFD}');
+        }
+        let cache_key = (face as u32, 0x8000_0000 | (glyph_id & 0x7fff_ffff), size_q);
+        if let Some(g) = self.cache.lock().unwrap().get(&cache_key) {
+            return g.clone();
+        }
+        let wf = &web[face - base];
+        let px = size_q as f32 / 2.0 * wf.desc.size_adjust;
+        let (metrics, bitmap) = wf.font.rasterize_indexed(glyph_id as u16, px);
+        let glyph = Arc::new(Glyph {
+            width: metrics.width,
+            height: metrics.height,
+            xmin: metrics.xmin,
+            ymin: metrics.ymin,
+            advance: metrics.advance_width,
+            bitmap,
+        });
+        drop(web);
+        let mut cache = self.cache.lock().unwrap();
+        if cache.len() >= GLYPH_CACHE_LIMIT {
+            cache.retain(|_, g| Arc::strong_count(g) > 1);
+            if cache.len() >= GLYPH_CACHE_LIMIT {
+                cache.clear();
+            }
+        }
+        cache.insert(cache_key, glyph.clone());
+        glyph
     }
 
     pub fn glyph(&self, spec: &FontSpec, ch: char) -> Arc<Glyph> {
@@ -526,26 +624,12 @@ fn shape_width(data: &[u8], text: &str, spec: &FontSpec) -> Option<f32> {
     ]);
     let mut buf = rustybuzz::UnicodeBuffer::new();
     buf.push_str(text);
-    let glyphs = rustybuzz::shape(&face, &no_ligatures(), buf);
+    let glyphs = rustybuzz::shape(&face, &[], buf);
     let mut width = 0.0f32;
     for (info, pos) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
         width += hinted_advance(&face, info.glyph_id, pos.x_advance, upem, size);
     }
     Some(width + spec.letter_spacing * text.chars().count() as f32)
-}
-
-/// Shaping features for measuring text that is painted one character at a
-/// time. A ligature gives its whole advance to the first character of the
-/// cluster and zero to the rest, so the per-character painter drew the "i"
-/// of "fi" under the next letter ("f nd" on GOV.UK and the Rust Book).
-/// Standard ligatures have the advance of their parts, so turning them off
-/// keeps the widths and paints every character where it belongs.
-fn no_ligatures() -> [rustybuzz::Feature; 2] {
-    use rustybuzz::ttf_parser::Tag;
-    [
-        rustybuzz::Feature::new(Tag::from_bytes(b"liga"), 0, ..),
-        rustybuzz::Feature::new(Tag::from_bytes(b"clig"), 0, ..),
-    ]
 }
 
 /// One glyph's advance as Chromium lays it out.
@@ -670,6 +754,18 @@ mod tests {
             (downloaded - embedded).abs() < 0.5,
             "downloaded={downloaded} embedded={embedded}"
         );
+    }
+
+    #[test]
+    fn shaped_glyphs_keep_standard_ligatures_as_one_glyph() {
+        let fonts = FontSystem::new();
+        assert!(fonts.add_web_font("Ligature Fixture", 400, false, REGULAR));
+        let mut s = spec(16.0);
+        s.family = "Ligature Fixture".into();
+        let glyphs = fonts.shaped_glyphs("fi", &s).expect("shaped run");
+        assert_eq!(glyphs.len(), 1, "liga should substitute one glyph for fi");
+        let g = fonts.glyph_by_id(&s, glyphs[0].face, glyphs[0].glyph_id);
+        assert!(!g.bitmap.is_empty(), "ligature glyph should rasterise");
     }
 
     #[test]

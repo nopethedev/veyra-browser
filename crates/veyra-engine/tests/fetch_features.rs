@@ -46,6 +46,7 @@ fn handle(mut s: TcpStream) -> std::io::Result<()> {
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .unwrap_or("/");
+    let path_only = path.split('?').next().unwrap_or(path);
     let length: usize = head
         .lines()
         .find_map(|l| {
@@ -66,15 +67,44 @@ fn handle(mut s: TcpStream) -> std::io::Result<()> {
         body.extend_from_slice(&chunk[..n]);
     }
     let body = String::from_utf8_lossy(&body).to_string();
-    let (status, extra, out) = if path.starts_with("/redirect") {
+    let (status, extra, out) = if path_only == "/import" {
+        (
+            "200 OK",
+            "",
+            "<!doctype html><html><head><link rel=stylesheet href=\"/main.css\"></head><body><div id=target>x</div></body></html>".to_string(),
+        )
+    } else if path_only == "/lazy" {
+        (
+            "200 OK",
+            "",
+            "<!doctype html><html><head><link rel=stylesheet href=\"/lazy.css\" media=print onload=\"this.media='all'\"></head><body><div id=target>x</div></body></html>".to_string(),
+        )
+    } else if path_only == "/lazy.css" {
+        ("200 OK", "", "#target { width: 45px; height: 33px }" .to_string())
+    } else if path_only == "/main.css" {
+        (
+            "200 OK",
+            "",
+            "@import url('/imported.css'); @import url('/print.css') print; #target { width: 123px }"
+                .to_string(),
+        )
+    } else if path_only == "/imported.css" {
+        (
+            "200 OK",
+            "",
+            "#target { width: 321px; height: 67px }" .to_string(),
+        )
+    } else if path_only == "/print.css" {
+        ("200 OK", "", "#target { height: 999px }" .to_string())
+    } else if path_only == "/redirect" {
         (
             "302 Found",
             "Location: /final\r\n",
             String::new(),
         )
-    } else if path.starts_with("/final") {
+    } else if path_only == "/final" {
         ("200 OK", "", "{\"ok\":true}".to_string())
-    } else if path.starts_with("/echo") {
+    } else if path_only == "/echo" {
         let names = body.matches("Content-Disposition: form-data; name=\"").count();
         let ok = body.contains("name=\"a\"")
             && body.contains("name=\"f\"; filename=\"f.txt\"")
@@ -87,9 +117,16 @@ fn handle(mut s: TcpStream) -> std::io::Result<()> {
     } else {
         ("200 OK", "", "slow".to_string())
     };
+    let content_type = if path_only.ends_with(".css") {
+        "text/css"
+    } else if path_only == "/import" || path_only == "/lazy" {
+        "text/html"
+    } else {
+        "application/json"
+    };
     write!(
         s,
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{out}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{out}",
         out.len()
     )?;
     Ok(())
@@ -195,6 +232,37 @@ fn signal_reason_and_throw_if_aborted() {
     assert_eq!(
         out, r#"[true,true,"custom reason","custom reason",true,"AbortError"]"#,
         "signal reason and throwIfAborted"
+    );
+}
+
+#[test]
+fn imported_stylesheets_apply_in_source_order() {
+    let port = serve();
+    let mut page = Page::load(
+        &format!("http://127.0.0.1:{port}/import"),
+        LoadOptions::default(),
+    );
+    let out = eval(
+        &mut page,
+        "JSON.stringify((function(){var r=document.getElementById('target').getBoundingClientRect();return [Math.round(r.width),Math.round(r.height)];})())",
+    );
+    assert_eq!(
+        out, r#"[123,67]"#,
+        "imported sheet applies before the importing sheet, print import is skipped"
+    );
+}
+
+#[test]
+fn print_stylesheet_with_onload_activates() {
+    let port = serve();
+    let mut page = Page::load(&format!("http://127.0.0.1:{port}/lazy"), LoadOptions::default());
+    let out = eval(
+        &mut page,
+        "JSON.stringify((function(){var r=document.getElementById('target').getBoundingClientRect();return [Math.round(r.width),Math.round(r.height)];})())",
+    );
+    assert_eq!(
+        out, r#"[45,33]"#,
+        "a media=print stylesheet with an onload activation hook must be fetched and applied"
     );
 }
 

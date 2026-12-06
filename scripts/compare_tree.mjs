@@ -19,7 +19,7 @@ import { execFileSync } from 'node:child_process';
 const args = process.argv.slice(2);
 const url = args.find((a) => !a.startsWith('--'));
 if (!url) {
-  console.error('usage: node scripts/compare_tree.mjs <url> [--top=N] [--min=px] [--wait=ms]');
+  console.error('usage: node scripts/compare_tree.mjs <url> [--top=N] [--min=px] [--wait=ms] [--width=px] [--height=px] [--by-height]');
   process.exit(2);
 }
 const flag = (name, fallback) => {
@@ -31,6 +31,9 @@ const MIN = flag('min', 1);
 const WAIT = flag('wait', 6000);
 const MAX = flag('max', 4000);
 const FIRST = flag('first', 0);
+const BY_HEIGHT = args.includes('--by-height');
+const WIDTH = flag('width', 1280);
+const HEIGHT = flag('height', 800);
 
 // Two copies of the same sampler; the Veyra CLI returns whatever the script
 // evaluates to, so this has to be self-contained and side-effect free. One
@@ -66,7 +69,7 @@ const pw = await chromium.launch();
 const page = await pw.newPage({
   userAgent:
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
-  viewport: { width: 1280, height: 800 },
+  viewport: { width: WIDTH, height: HEIGHT },
   deviceScaleFactor: 1,
 });
 await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -78,7 +81,7 @@ await pw.close();
 // VEYRA_BIN compares another build (an older commit, say) against Chromium.
 const out = execFileSync(
   process.env.VEYRA_BIN || './target/release/veyra',
-  ['eval', url, SAMPLER, '--wait', String(WAIT), '--width', '1280', '--height', '800'],
+  ['eval', url, SAMPLER, '--wait', String(WAIT), '--width', String(WIDTH), '--height', String(HEIGHT)],
   { encoding: 'utf8', timeout: 270000, maxBuffer: 64 * 1024 * 1024 },
 );
 const line = out.split('\n').reverse().find((l) => l.startsWith('{"url"'));
@@ -124,8 +127,9 @@ for (const a of theirs.nodes) {
   }
   if (diffs.length + svgDiffs.length > 20000) break;
 }
-diffs.sort((a, b) => b.worst - a.worst);
-svgDiffs.sort((a, b) => b.worst - a.worst);
+const rank = (e) => (BY_HEIGHT ? Math.abs(e.d.h) : e.worst);
+diffs.sort((a, b) => rank(b) - rank(a));
+svgDiffs.sort((a, b) => rank(b) - rank(a));
 
 const share = (list, k) => `${list.filter((x) => Math.abs(x.d[k]) >= 1).length}`;
 console.log(`${url}`);

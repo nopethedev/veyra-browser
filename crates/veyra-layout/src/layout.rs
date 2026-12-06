@@ -971,7 +971,34 @@ impl<'a> Engine<'a> {
                             None
                         }
                     });
-                svg = Some(InlineSvg { markup: Rc::from(self.doc.outer_html(node)), view_box: vb });
+                // An inline SVG is rasterised on its own, so a `<use>` pointing
+                // at a `<symbol>` in another SVG (the usual hidden sprite at the
+                // top of the page) would resolve to nothing. Carry the document's
+                // symbols into the fragment that references them.
+                let mut markup = self.doc.outer_html(node);
+                if markup.contains("<use") {
+                    let mut defs = String::new();
+                    for i in 0..self.doc.len() {
+                        let id = NodeId(i as u32);
+                        if id == node || self.doc.is_ancestor(node, id) {
+                            continue;
+                        }
+                        let is_symbol = self
+                            .doc
+                            .node(id)
+                            .map(|n| matches!(&n.node_type, NodeType::Element(t) if t == "symbol"))
+                            .unwrap_or(false);
+                        if is_symbol {
+                            defs.push_str(&self.doc.outer_html(id));
+                        }
+                    }
+                    if !defs.is_empty() {
+                        if let Some(end) = markup.find('>') {
+                            markup.insert_str(end + 1, &format!("<defs>{defs}</defs>"));
+                        }
+                    }
+                }
+                svg = Some(InlineSvg { markup: Rc::from(markup), view_box: vb });
             }
         } else if matches!(kind, LayoutKind::Form) {
             form = Some(self.form_info(node, &style, &tag));
@@ -6270,12 +6297,42 @@ impl<'a> Engine<'a> {
         let flow: Vec<usize> = (0..kids.len())
             .filter(|i| !kids[*i].style.position.is_out_of_flow() && kids[*i].style.float == Float::None)
             .collect();
+        // A column box often wraps its items in one block (`<div class=columns>
+        // <ol>…</ol></div>`, as Wikipedia's reference list does). Fragmentation
+        // runs through that block, so the items to deal are its children rather
+        // than the single wrapper, which would leave the list in one column.
+        let mut nested_in = None;
+        let mut flow = flow;
         if flow.len() < 2 {
-            return (kids, h);
+            if flow.len() == 1 {
+                let p = flow[0];
+                let inner: Vec<usize> = (0..kids[p].children.len())
+                    .filter(|i| {
+                        let c = &kids[p].children[*i];
+                        !c.style.position.is_out_of_flow() && c.style.float == Float::None
+                    })
+                    .collect();
+                if inner.len() >= 2 {
+                    nested_in = Some(p);
+                    flow = inner;
+                }
+            }
+            if nested_in.is_none() {
+                return (kids, h);
+            }
         }
         // Border-box top and bottom of each in-flow child: the margins at a
         // column's ends are truncated, so they do not count.
-        let ext: Vec<(f32, f32)> = flow.iter().map(|i| (kids[*i].rect.y, kids[*i].rect.bottom())).collect();
+        let ext: Vec<(f32, f32)> = flow
+            .iter()
+            .map(|i| {
+                let b = match nested_in {
+                    Some(p) => &kids[p].children[*i],
+                    None => &kids[*i],
+                };
+                (b.rect.y, b.rect.bottom())
+            })
+            .collect();
         let tallest = ext.iter().map(|(t, b)| b - t).fold(0.0f32, f32::max);
         // Deal the boxes into columns no taller than `limit`: each box's
         // column and the tallest column, or None when more than `n` columns
@@ -6338,7 +6395,21 @@ impl<'a> Engine<'a> {
             }
             let dx = c as f32 * (cw + gap);
             let dy = -col_shift[c];
-            shift_box(&mut kids[i], &mut self.texts, &mut self.images_out, dx, dy);
+            match nested_in {
+                Some(p) => shift_box(
+                    &mut kids[p].children[i],
+                    &mut self.texts,
+                    &mut self.images_out,
+                    dx,
+                    dy,
+                ),
+                None => shift_box(&mut kids[i], &mut self.texts, &mut self.images_out, dx, dy),
+            }
+        }
+        if let Some(p) = nested_in {
+            // The wrapper block holds the fragments, so stretch it over the
+            // dealt columns even though it was laid out as one narrow column.
+            kids[p].rect.h = (content.y + used - kids[p].rect.y).max(0.0);
         }
         let first_top = ext[0].0 - content.y;
         (kids, (used + first_top).max(0.0))
@@ -7522,6 +7593,44 @@ mod tests {
         assert!((b("d").x - 305.33).abs() < 0.5 && b("d").y == 0.0, "4th item at {:?}", b("d"));
         assert!((b("g").x - 610.67).abs() < 0.5 && b("g").y == 0.0, "7th item at {:?}", b("g"));
         assert_eq!(b("u").h, 77.0);
+    }
+
+    #[test]
+    fn inline_svg_finds_symbols_from_a_document_sprite() {
+        // Dawn's header icons: symbols live in a hidden SVG at the top of the
+        // body, while the visible `<use>` is in another inline SVG.
+        let (doc, tree) = build(
+            "<svg style='display:none'><symbol id=s viewBox='0 0 10 10'><path d='M0 0h10v10z'/></symbol></svg><svg id=u width=20 height=20><use href='#s'/></svg>",
+            "body{margin:0}",
+            500.0,
+        );
+        let target = doc.get_element_by_id("u").unwrap();
+        fn find<'a>(b: &'a LayoutBox, node: NodeId) -> Option<&'a LayoutBox> {
+            if b.node == Some(node) {
+                return Some(b);
+            }
+            b.children.iter().find_map(|c| find(c, node))
+        }
+        let u = find(tree.root.as_ref().unwrap(), target).expect("svg box");
+        let markup = u.svg.as_ref().expect("inline svg").markup.to_string();
+        assert!(markup.contains("<symbol id=\"s\""), "sprite symbol not carried: {markup}");
+    }
+
+    #[test]
+    fn multicol_wrapper_fragments_a_single_block_child() {
+        // Wikipedia's references: the column box wraps one <ol>, whose items
+        // are the fragments that balance across the columns.
+        let (doc, tree) = build(
+            "<div id=w><ol id=o><li id=a>1</li><li>2</li><li>3</li><li id=d>4</li><li>5</li><li>6</li><li id=g>7</li><li>8</li></ol></div>",
+            "body{margin:0} #w{columns:3;column-gap:16px;width:900px} ol{margin:0;padding:0;list-style:none} li{height:19px;margin:0 0 10px}",
+            1000.0,
+        );
+        let b = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()];
+        assert_eq!((b("a").x, b("a").y), (0.0, 0.0));
+        assert!((b("d").x - 305.33).abs() < 0.5 && b("d").y == 0.0, "4th item at {:?}", b("d"));
+        assert!((b("g").x - 610.67).abs() < 0.5 && b("g").y == 0.0, "7th item at {:?}", b("g"));
+        assert_eq!(b("w").h, 77.0);
+        assert_eq!(b("o").h, 77.0);
     }
 
     #[test]

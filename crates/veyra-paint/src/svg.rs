@@ -654,6 +654,25 @@ impl<'a> PathScanner<'a> {
         self.s.get(self.i).copied()
     }
 
+    /// SVG path arc flags are single characters, not numbers: in
+    /// `a3 3 0 116 0` the two flags are `1` and `1` and the endpoint is `6 0`.
+    /// Reading them with `number()` consumed `116` as the large-arc flag and
+    /// lost the endpoint, collapsing minified icons to a dot.
+    fn flag(&mut self) -> Option<bool> {
+        self.skip_sep();
+        match self.s.get(self.i) {
+            Some(b'0') => {
+                self.i += 1;
+                Some(false)
+            }
+            Some(b'1') => {
+                self.i += 1;
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
     fn number(&mut self) -> Option<f32> {
         self.skip_sep();
         let start = self.i;
@@ -862,6 +881,14 @@ fn parse_path(d: &str) -> Vec<Cmd> {
                 }
             };
         }
+        macro_rules! flag {
+            () => {
+                match s.flag() {
+                    Some(v) => v,
+                    None => break,
+                }
+            };
+        }
         match cmd {
             b'M' => {
                 let x = num!();
@@ -958,8 +985,8 @@ fn parse_path(d: &str) -> Vec<Cmd> {
                 let rx = num!();
                 let ry = num!();
                 let rot = num!();
-                let large = num!() != 0.0;
-                let sweep = num!() != 0.0;
+                let large = flag!();
+                let sweep = flag!();
                 let x = num!();
                 let y = num!();
                 let (x, y) = if rel { (cur.0 + x, cur.1 + y) } else { (x, y) };
@@ -1627,7 +1654,10 @@ fn number_list(text: &str) -> Vec<f32> {
 }
 
 fn view_box_of(doc: &XmlDoc, node: usize) -> Option<(f32, f32, f32, f32)> {
-    let n = number_list(doc.attr(node, "viewbox")?);
+    // HTML parsers adjust the SVG spelling to `viewBox`, but the XML parser
+    // also feeds us source that literally says `viewbox` (Dawn's search
+    // symbol). Both spellings name the same attribute.
+    let n = number_list(doc.attr(node, "viewBox").or_else(|| doc.attr(node, "viewbox"))?);
     if n.len() == 4 && n[2] > 0.0 && n[3] > 0.0 {
         Some((n[0], n[1], n[2], n[3]))
     } else {
@@ -3629,6 +3659,23 @@ mod tests {
         assert_eq!(intrinsic_size(one_axis), Some((32.0, 16.0)));
         let percent = r##"<svg width="100%" height="100%" viewBox="0 0 24 24"></svg>"##;
         assert_eq!(intrinsic_size(percent), Some((24.0, 24.0)));
+    }
+
+    #[test]
+    fn symbol_accepts_the_html_adjusted_lowercase_viewbox() {
+        let svg = r##"<svg width="20" height="20"><symbol id="s" viewbox="0 0 20 20"><circle cx="10" cy="10" r="8" fill="#000"/></symbol><use href="#s"/></svg>"##;
+        let img = render(svg, 80, 80, Color::BLACK).expect("render");
+        assert!(ink(&img) > 1500, "lowercase viewbox symbol ink {}", ink(&img));
+    }
+
+    #[test]
+    fn compact_arc_flags_do_not_consume_the_endpoint() {
+        // Dawn's account/search icons use `a3 3 0 116 0`: the flags are `1`
+        // and `1`, then the endpoint `6 0`. Treating `116` as one number left
+        // the path without an endpoint and painted only a dot.
+        let svg = r##"<svg width="20" height="20" viewBox="0 0 20 20"><path d="M2 10a8 8 0 1116 0 8 8 0 01-16 0" fill="#000"/></svg>"##;
+        let img = render(svg, 80, 80, Color::BLACK).expect("render");
+        assert!(ink(&img) > 1500, "compact arc ink {}", ink(&img));
     }
 
     #[test]

@@ -259,33 +259,85 @@ rust-lang), top-level `await` (MDN, Dawn ×2), table rows/cells (HN, IANA, W3C),
 compaction (usa.gov), `export async function` (Void Hosting), `<a>` without
 href styled as a link, SVG `em` sizes (CNN), Dan Luu's 38 px SWE-Bench row.
 
+### Fourth round, 2026-12-06 (same Chromium captures)
+
+`artifacts/realpages-baseline/` (before this round) and `artifacts/realpages-after/`
+(final build) were both diffed against the fresh baseline Chromium captures with
+`--chrome-from`. The compact visual index is `artifacts/realpages-contact.png`
+(31 pages, Chrome vs Veyra, regenerate with `scripts/realpages_contact.mjs`).
+
+- **Median over 60 stable combinations: 8.625% → 8.620%** (6 better, 10 worse,
+  44 effectively unchanged). All 62 measured combinations report 8.625% → 9.025%,
+  but CNN is not comparable: its live “Latest Stories” list gained one headline
+  between the Chromium and Veyra captures, shifting the whole list by 32 px. The
+  handoff warning about news pages still applies.
+- Median absolute document-height error: 0.367% → 0.367%; most pages were already
+  close, and the large Wikipedia correction is balanced by small moves elsewhere.
+- Four of the five named height outliers are now within 21 px of Chromium:
+  rust-lang.org 3,731 vs 3,743 (1024) and 3,478 vs 3,490 (1440); Tailwind
+  3,358 vs 3,379 and 2,498 vs 2,547; Paul Graham 22,749 vs 22,733; GOV.UK
+  4,856 vs 4,874 and 4,905 vs 4,923. **Debian remains 59-74 px shorter**:
+  1,899 vs 1,958 and 2,005 vs 2,079 (it was 102/87 px too tall before the
+  `@import` fix).
+- Wikipedia was the largest remaining height outlier, not the old handoff list:
+  37,457 vs 30,227 at 1024 before, **29,909 vs 30,227 (−1.1%) after**. Its pixel
+  diff rose 14.35% → 17.40% because the references now balance into two correct
+  columns about 900 px above Chromium's, while the sections above them are still
+  shorter. The layout is right; the vertical offset is not.
+
+Fixes this round, ranked by pages where the sweep showed an effect:
+
+1. **Multi-column fragmentation through one wrapper block** (Wikipedia, 2/31
+   combinations): a column box wrapping one `<ol>`/`<ul>` now deals that list's
+   items, rather than seeing one child and falling back to a single column.
+2. **Recursive `@import` stylesheet loading and lazy print stylesheets** (Debian,
+   2/31 combinations, −9.31 and −10.55 points; Python docs gained about 1 point):
+   imported sheets apply in source order, cycles and media are handled, and
+   `media="print" onload="this.media='all'"` links activate after load.
+3. **SVG compact arc flags and lowercase `viewbox`** (Dawn, 2/31 combinations):
+   account and cart header icons paint again; the net pixel score was flat because
+   the reference shape metrics moved at the same time. The **search icon is still
+   blank** — the cross-SVG `<symbol>` support added here works on a local sprite
+   fixture, but did not restore Dawn's icon and could not be diagnosed further
+   because `dawn.dev` DNS stopped resolving during the pass.
+4. **Shaped-glyph painting** (every page using a downloaded web face, in
+   principle): measurement and painting now share one Rustybuzz run and standard
+   ligatures stay on; the `fi` glyph-id rasterisation has a unit test. On this
+   sweep the headline median was neutral; HN +0.90 and Lobsters +0.65 are the main
+   regressions, while the sampled GOV.UK/Rust Book/Tailwind pages were flat.
+5. **Cross-SVG symbol sprites** (unproven on the sweep, 0/31 visible changes): a
+   hidden document sprite is copied into any inline SVG with `<use>`, with a
+   layout fixture and a local Chrome/Veyra screenshot check. Treat this as a
+   correctness fix awaiting a live sprite page that actually exercises it.
+
 ## Known gaps, ranked by impact
 
 Ranked by how many of the 31 sweep pages each one visibly affects.
 
-1. **Glyph rasterization and text metrics** — every page. Ligatures are now
-   off in shaping because glyphs are painted per character; painting real
-   ligature glyphs needs glyph-id rasterization in `veyra-paint/src/fonts.rs`.
-2. **Missing icons** — Wikipedia (CSS `mask-image` is absent), Dawn product and
-   collection (header SVG icons draw as a dot), Lobsters logo.
+1. **Glyph metrics and text layout** — every page. Shaped runs now keep
+   ligatures and paint their glyph ids; what remains is font metrics, kerning and
+   the small HN/Lobsters width drift seen in this round.
+2. **Missing icons** — Wikipedia's masked icons and grey tab bar, Dawn's search
+   icon (account/cart now paint; the search sprite is still unresolved), Lobsters
+   logo.
 3. **Lazy/late images** — Markdown Guide, Dawn collection product images,
    Debian's DebConf photo, Paul Graham's image-map nav.
-4. **Page structure collapses** — GOV.UK (half height, cookie banner overlaps),
-   Debian header, MDN sidebar, Tailwind sidebar and step list, OpenBSD.
+4. **Page structure differences** — MDN's table page is 12.8% shorter than
+   Chromium, usa.gov is 5.8% shorter with its 46.8% pixel diff, IANA is 5.0%
+   shorter; Debian header, Tailwind sidebar/step list and OpenBSD still collapse.
 5. **`tbody`/`thead` `getBoundingClientRect` is 0×0** — every table page (HN,
    IANA, Markdown Guide); a DOM-API gap, not a paint one.
 6. **Floats before a block whose top margin collapses through `body`** sit
    16 px too low (also in the old build).
-7. **Implemented since the second sweep, not yet re-measured**: `display: table`
-   on any element (anonymous rows), multi-column layout (balanced, breaking
-   between child boxes), `mask-image` with size/position/repeat and the `mask`
-   shorthand, vendor-prefixed properties (the parser dropped every `-webkit-*`),
-   `var()` cycles taking their fallback, percentage `background-position`
-   (resolved to 0.5% before), border-box form controls, and quirks mode (table
-   font reset, no strut on text-less lines, form bottom margin). GOV.UK is
-   4,856px vs 4,874; craigslist 6,375 vs 6,344; Paul Graham 22,749 vs 22,703.
-   Still open: Wikipedia's search-field icon and grey tab bar (Wikipedia
-   rate-limited the sandbox), legacy HTML 4 doctypes are not detected as quirks.
+7. **Implemented in the last two sweeps**: `display: table` on any element
+   (anonymous rows), multi-column layout (balanced, breaking between child boxes
+   and through a single wrapper block), `mask-image` with size/position/repeat
+   and the `mask` shorthand, vendor-prefixed properties, `var()` cycles taking
+   their fallback, percentage `background-position`, border-box form controls,
+   quirks mode, recursive `@import`, lazy print stylesheets and cross-SVG symbol
+   sprites. GOV.UK is 4,856 vs 4,874; craigslist 6,375 vs 6,344; Paul Graham
+   22,749 vs 22,733. Still open: Wikipedia's search-field icon and grey tab bar,
+   Dawn's search icon, and legacy HTML 4 doctypes are not detected as quirks.
 8. Large `box-shadow` blur
    drawn as solid rings (Void Hosting card), `<details>` marker (SQLite).
 9. **Script errors**: GTM hits the step limit on usa.gov; Dawn `items is not
@@ -293,18 +345,21 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
    initializes.
 10. Engine gaps from the previous checkpoint still stand: WebGL 2/WebGPU,
    media playback, workers, WebAssembly, HTTP/2, WebSocket, CSS animations,
-   `mask-image`/`backdrop-filter`, subgrid. No hardware-GPU validation.
+   `backdrop-filter`, subgrid. No hardware-GPU validation.
 
 ## Next three chunks
 
-1. **The worst outliers' height errors** — rust-lang.org (+360 px), Tailwind
-   (+4,000 px), Paul Graham (+3,000 px), Debian, GOV.UK (half height). Use
-   `node scripts/compare_tree.mjs <url> --first=40` to find the first box that
-   diverges; fix the generic cause, then re-run the wide sweep with
-   `--chrome-from` to compare against the same captures.
-2. **Icons**: `mask-image` (Wikipedia) and Dawn's inline header SVGs.
-3. **Ligature glyphs**: paint shaped glyph ids so ligatures can be turned back
-   on, keeping measurement and painting on the same shaped run.
+1. **The remaining height outliers** — MDN's table page (−12.8% at 1024),
+   usa.gov (−5.8%) and IANA (−5.0%). Run
+   `node scripts/compare_tree.mjs <url> --by-height` to see the boxes that set
+   the height, then check whether a missing layout box, table row group or late
+   image is responsible. Re-run the wide sweep with `--chrome-from` after each fix.
+2. **usa.gov's 46.8% pixel diff** — still the worst page. Its heights are close
+   (−5.8%) but content is laid out very differently; GTM also hits the step
+   limit. Root-cause the first large divergence with `--first=80`.
+3. **The last icons and lazy media** — Dawn's search icon (inspect its sprite on
+   a day DNS resolves), Wikipedia's masked icons/tab bar, Lobsters' logo, and the
+   below-fold lazy images (Markdown Guide, Dawn collection, Debian, Paul Graham).
 
 ## Things a new person will trip on
 

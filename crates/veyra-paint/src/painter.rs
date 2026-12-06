@@ -1046,6 +1046,19 @@ impl<'a> Painter<'a> {
             }
             return;
         }
+        if !rtl {
+            if let Some(glyphs) = self.fonts.shaped_glyphs(text, spec) {
+                let mut pen = left;
+                for sg in glyphs {
+                    let g = self.fonts.glyph_by_id(spec, sg.face, sg.glyph_id);
+                    let gx = (pen + sg.x_offset + g.xmin as f32).round() as i32;
+                    let gy = (baseline - sg.y_offset - g.ymin as f32 - g.height as f32).round() as i32;
+                    self.canvas.draw_glyph(&g, gx, gy, color, clip, opacity);
+                    pen += sg.x_advance;
+                }
+                return;
+            }
+        }
         let mut pen = left;
         let mut prev: Option<char> = None;
         // A run in a downloaded font follows the advances layout shaped it
@@ -1413,6 +1426,17 @@ impl<'a> Painter<'a> {
         opacity: f32,
         clip: Rect,
     ) {
+        if let Some(glyphs) = self.fonts.shaped_glyphs(text, spec) {
+            let mut pen = x;
+            for sg in glyphs {
+                let g = self.fonts.glyph_by_id(spec, sg.face, sg.glyph_id);
+                let gx = (pen + sg.x_offset + g.xmin as f32).round() as i32;
+                let gy = (baseline - sg.y_offset - g.ymin as f32 - g.height as f32).round() as i32;
+                self.canvas.draw_glyph(&g, gx, gy, color, clip, opacity);
+                pen += sg.x_advance;
+            }
+            return;
+        }
         let mut pen = x;
         let mut prev: Option<char> = None;
         // Web fonts are placed with the shaped advances layout measured them

@@ -351,7 +351,7 @@ struct ModuleJob {
 /// Work left in a load, advanced by `Page::poll_load`.
 struct LoadJobs {
     phase: LoadPhase,
-    links: std::vec::IntoIter<(Url, String)>,
+    links: std::vec::IntoIter<(Url, String, bool)>,
     scripts: std::vec::IntoIter<ScriptJob>,
     modules: std::vec::IntoIter<ModuleJob>,
     import_map_done: bool,
@@ -840,9 +840,10 @@ impl Page {
     fn load_step_once(&mut self, jobs: &mut LoadJobs) -> LoadStep {
         match jobs.phase {
             LoadPhase::Stylesheets => {
-                if let Some((url, media)) = jobs.links.next() {
+                if let Some((url, media, activates_on_load)) = jobs.links.next() {
                     if media.is_empty()
                         || crate::style_api::media_matches(&media, self.viewport, false)
+                        || activates_on_load
                     {
                         self.fetch_css(url);
                     }
@@ -2322,8 +2323,10 @@ impl Page {
         }
     }
 
-    /// Every `<link rel=stylesheet>` in document order, with its media query.
-    fn stylesheet_links(&self) -> Vec<(Url, String)> {
+    /// Every `<link rel=stylesheet>` in document order, with its media query
+    /// and whether an `onload` handler will activate it (the common
+    /// `media="print" onload="this.media='all'"` lazy-loading pattern).
+    fn stylesheet_links(&self) -> Vec<(Url, String, bool)> {
         {
             let s = self.state.borrow();
             s.doc
@@ -2336,7 +2339,11 @@ impl Page {
                         return None;
                     }
                     let href = s.doc.attr(n, "href")?;
-                    Some((s.base.resolve(href), s.doc.attr(n, "media").unwrap_or("").to_string()))
+                    Some((
+                        s.base.resolve(href),
+                        s.doc.attr(n, "media").unwrap_or("").to_string(),
+                        s.doc.attr(n, "onload").is_some(),
+                    ))
                 })
                 // A page may ship any number of stylesheet links (GitHub's
                 // marketing home sends 37, with the component CSS last). The
@@ -2349,8 +2356,11 @@ impl Page {
     fn collect_stylesheets(&mut self) {
         let links = self.stylesheet_links();
         self.css_link_count = links.len();
-        for (url, media) in links {
-            if !media.is_empty() && !crate::style_api::media_matches(&media, self.viewport, false) {
+        for (url, media, activates_on_load) in links {
+            if !media.is_empty()
+                && !crate::style_api::media_matches(&media, self.viewport, false)
+                && !activates_on_load
+            {
                 continue;
             }
             self.fetch_css(url);
@@ -2894,6 +2904,14 @@ impl Page {
     }
 
     fn fetch_css(&mut self, url: Url) {
+        self.fetch_css_imports(url, 0);
+    }
+
+    /// Fetches one stylesheet and, before recording it, the sheets it imports.
+    /// CSS imports behave as if their rules were written at the `@import`,
+    /// which in practice is before the importing sheet's own rules. Pushing the
+    /// imported sheet first preserves that order in `net_css`.
+    fn fetch_css_imports(&mut self, url: Url, depth: usize) {
         let key = url.to_string();
         if !self.css_seen.insert(key.clone()) {
             return;
@@ -2902,6 +2920,27 @@ impl Page {
             Ok(resp) => {
                 if resp.body.len() <= 5_000_000 {
                     let css = String::from_utf8_lossy(&resp.body).to_string();
+                    if depth < 8 && css.contains("@import") {
+                        let imported = veyra_css::parser::parse_stylesheet(
+                            &css,
+                            &resp.url,
+                            veyra_css::Origin::Author,
+                        );
+                        let env = veyra_css::values::MediaEnv {
+                            viewport: self.viewport,
+                            prefers_dark: self.state.borrow().media_dark,
+                            ..Default::default()
+                        };
+                        for rule in imported.imports {
+                            if !veyra_css::parser::media_matches(&rule.media, &env) {
+                                continue;
+                            }
+                            let import_url = resp.url.resolve(&rule.url);
+                            if import_url.scheme == "http" || import_url.scheme == "https" {
+                                self.fetch_css_imports(import_url, depth + 1);
+                            }
+                        }
+                    }
                     // Relative `src` URLs belong to this sheet, so its font
                     // rules are resolved now, while its URL is known.
                     self.queue_font_faces(&css, &resp.url);
