@@ -1,38 +1,78 @@
-//! Minimal NativeActivity shell for Veyra.
+//! Minimal GameActivity shell for Veyra.
 //!
-//! There is deliberately no browser chrome: the page owns the screen. A tap
-//! opens the soft keyboard only when a text field took focus, a drag scrolls,
-//! and Android's back key walks the tab history.
+//! The page is drawn into a software RGBA surface. AndroidX GameActivity owns
+//! the window and supplies a real `InputConnection`; the shell mirrors the
+//! focused page field (or the URL bar) into GameTextInput so the on-screen
+//! keyboard can compose and commit text. A small chrome strip holds Back, the
+//! current URL, and a loading bar; there are still no tabs or settings.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use android_activity::input::{InputEvent, KeyAction, KeyMapChar, Keycode, MotionAction, TextInputAction};
+use android_activity::input::{
+    ImeOptions, InputEvent, InputType, KeyAction, Keycode, MotionAction, TextInputAction,
+    TextInputState, TextSpan,
+};
 use android_activity::ndk::hardware_buffer_format::HardwareBufferFormat;
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
-use veyra_common::Size;
+use veyra_common::{Color, Point, Rect, Size};
 use veyra_engine::{Browser, KeyInput, Page};
+use veyra_layout::FontSpec;
+use veyra_paint::{Canvas, FontSystem};
 
 const DEFAULT_URL: &str = "https://example.com/";
+const CHROME_DP: f32 = 56.0;
+const CHROME_MIN_PX: f32 = 64.0;
+const CHROME_MAX_PX: f32 = 180.0;
+const LOADING_FRAME: Duration = Duration::from_millis(90);
 
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info),
     );
-    log::info!("Veyra android_main starting");
-
-    // android-activity's NativeActivity backend must poll events on the
-    // thread that owns the Android looper. Keep the whole iteration loop here.
+    log::info!("Veyra GameActivity android_main starting");
     run(app);
+}
+
+struct PageInput {
+    text: String,
+    caret: usize,
+    anchor: usize,
+    multiline: bool,
+}
+
+/// An owned snapshot of the chrome for one paint, so the page borrow and the
+/// chrome borrow do not overlap.
+struct ChromeView {
+    width: f32,
+    height: f32,
+    scale: f32,
+    url: String,
+    url_focus: bool,
+    url_draft: String,
+    ime_selection: (usize, usize),
+    can_back: bool,
+    loading: bool,
+    loading_phase: f32,
 }
 
 struct State {
     browser: Option<Browser>,
     viewport: (usize, usize),
+    scale: f32,
+    chrome_h: f32,
     drag_start: Option<(f32, f32)>,
     last_touch: (f32, f32),
     dragging: bool,
+    /// The URL bar owns the IME instead of a page field.
+    url_focus: bool,
+    /// A page text field owns the IME.
+    page_focus: bool,
+    url_draft: String,
     ime_text: String,
+    ime_selection: (usize, usize),
+    loading_phase: f32,
+    last_loading_frame: Instant,
     needs_render: bool,
 }
 
@@ -41,10 +81,18 @@ impl State {
         State {
             browser: None,
             viewport: (0, 0),
+            scale: 1.0,
+            chrome_h: CHROME_MIN_PX,
             drag_start: None,
             last_touch: (0.0, 0.0),
             dragging: false,
+            url_focus: false,
+            page_focus: false,
+            url_draft: String::new(),
             ime_text: String::new(),
+            ime_selection: (0, 0),
+            loading_phase: 0.0,
+            last_loading_frame: Instant::now(),
             needs_render: true,
         }
     }
@@ -52,12 +100,15 @@ impl State {
     fn resize(&mut self, width: usize, height: usize) {
         let width = width.max(1);
         let height = height.max(1);
-        if self.viewport == (width, height) {
+        let chrome = (CHROME_DP * self.scale).clamp(CHROME_MIN_PX, CHROME_MAX_PX);
+        self.chrome_h = chrome.round();
+        let page_h = height.saturating_sub(self.chrome_h as usize).max(1);
+        if self.viewport == (width, page_h) {
             return;
         }
-        self.viewport = (width, height);
+        self.viewport = (width, page_h);
         if let Some(browser) = self.browser.as_mut() {
-            browser.set_viewport(Size::new(width as f32, height as f32));
+            browser.set_viewport(Size::new(width as f32, page_h as f32));
         }
         self.needs_render = true;
     }
@@ -75,91 +126,184 @@ impl State {
         self.browser.as_mut()?.active_page_mut()
     }
 
+    fn current_url(&self) -> String {
+        self.browser
+            .as_ref()
+            .and_then(|b| b.active_tab())
+            .map(|t| t.url())
+            .unwrap_or_default()
+    }
+
+    fn chrome_view(&self) -> ChromeView {
+        ChromeView {
+            width: self.viewport.0 as f32,
+            height: self.chrome_h,
+            scale: self.scale,
+            url: self.current_url(),
+            url_focus: self.url_focus,
+            url_draft: self.url_draft.clone(),
+            ime_selection: self.ime_selection,
+            can_back: self.can_back(),
+            loading: self
+                .browser
+                .as_ref()
+                .map(|b| b.is_loading())
+                .unwrap_or(false),
+            loading_phase: self.loading_phase,
+        }
+    }
+
+    fn can_back(&self) -> bool {
+        self.browser
+            .as_ref()
+            .and_then(|b| b.active_tab())
+            .map(|t| t.can_go_back())
+            .unwrap_or(false)
+    }
+
     fn navigate(&mut self, url: &str) {
         self.browser().navigate(url);
-        self.ime_text.clear();
         self.needs_render = true;
     }
 
     fn back(&mut self) {
-        let can_back = self
-            .browser
-            .as_ref()
-            .and_then(|b| b.active_tab())
-            .map(|t| t.can_go_back())
-            .unwrap_or(false);
-        if can_back {
+        if self.can_back() {
             self.browser().back();
-            self.ime_text.clear();
-            self.needs_render = true;
         }
+        self.needs_render = true;
     }
 
-    fn focused_editable(&self) -> bool {
-        let Some(page) = self.browser.as_ref().and_then(|b| b.active_tab().map(|t| &t.page)) else {
-            return false;
+    fn dismiss_ime(&mut self, app: &AndroidApp) {
+        if self.url_focus || self.page_focus {
+            app.hide_soft_input(false);
+        }
+        self.url_focus = false;
+        self.page_focus = false;
+        self.url_draft.clear();
+        self.ime_text.clear();
+        self.needs_render = true;
+    }
+
+    fn focus_url(&mut self, app: &AndroidApp) {
+        self.url_focus = true;
+        self.page_focus = false;
+        self.url_draft = self.current_url();
+        self.ime_text = self.url_draft.clone();
+        let n = self.url_draft.chars().count();
+        self.ime_selection = (n, n);
+
+        let mut options = ImeOptions::empty();
+        options.set_action(TextInputAction::Go);
+        app.set_ime_editor_info(
+            InputType::TYPE_CLASS_TEXT
+                | InputType::TYPE_TEXT_VARIATION_URI
+                | InputType::TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+            TextInputAction::Go,
+            options,
+        );
+        app.set_text_input_state(TextInputState {
+            text: self.url_draft.clone(),
+            selection: TextSpan { start: n, end: n },
+            compose_region: None,
+        });
+        app.show_soft_input(false);
+        self.needs_render = true;
+    }
+
+    fn focus_page(&mut self, app: &AndroidApp) {
+        let Some(input) = focused_page_input(self.browser.as_ref()) else {
+            return;
         };
-        let state = page.state.borrow();
-        let Some(node) = state.focused else { return false };
-        matches!(state.doc.tag_name(node), "input" | "textarea")
-    }
+        self.url_focus = false;
+        self.page_focus = true;
+        self.ime_text = input.text.clone();
+        self.ime_selection = (input.caret, input.anchor);
 
-    fn tap(&mut self, x: f32, y: f32) {
-        let nav = self
-            .browser()
-            .active_page_mut()
-            .and_then(|page| page.handle_click(x, y));
-        if let Some(url) = nav {
-            self.navigate(&url.to_string());
+        let mut input_type = InputType::TYPE_CLASS_TEXT
+            | InputType::TYPE_TEXT_VARIATION_WEB_EDIT_TEXT
+            | InputType::TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        let action = if input.multiline {
+            input_type |= InputType::TYPE_TEXT_FLAG_MULTI_LINE;
+            TextInputAction::None
         } else {
-            self.needs_render = true;
-        }
-    }
-
-    fn scroll(&mut self, dy: f32) {
-        if let Some(page) = self.page() {
-            page.scroll_by(0.0, dy);
-        }
+            TextInputAction::Go
+        };
+        let mut options = ImeOptions::empty();
+        options.set_action(action);
+        app.set_ime_editor_info(input_type, action, options);
+        app.set_text_input_state(TextInputState {
+            text: input.text.clone(),
+            selection: TextSpan { start: input.caret, end: input.anchor },
+            compose_region: None,
+        });
+        app.show_soft_input(false);
         self.needs_render = true;
     }
 
-    fn text(&mut self, new: &str) {
-        let old = std::mem::take(&mut self.ime_text);
-        if let Some(inserted) = new.strip_prefix(old.as_str()) {
-            if !inserted.is_empty() {
+    fn apply_ime(&mut self, state: &TextInputState) {
+        log::info!(
+            "ime state: {} chars, url={}, page={}",
+            state.text.chars().count(),
+            self.url_focus,
+            self.page_focus
+        );
+        if self.url_focus {
+            self.url_draft = state.text.clone();
+        } else if self.page_focus {
+            let Some(input) = focused_page_input(self.browser.as_ref()) else {
+                return;
+            };
+            if input.text != state.text {
                 if let Some(page) = self.page() {
-                    page.handle_text_input(inserted);
+                    // The engine's public editing path is selection + insertion;
+                    // an IME owns the whole field value, so replacing it is the
+                    // honest mapping (and exercises the same input events).
+                    page.handle_key_input(&KeyInput {
+                        key: "a".into(),
+                        code: "KeyA".into(),
+                        ctrl: true,
+                        shift: false,
+                        alt: false,
+                        repeat: false,
+                    });
+                    if state.text.is_empty() {
+                        page.handle_key("Backspace", false);
+                    } else {
+                        page.handle_text_input(&state.text);
+                    }
                 }
             }
-            self.ime_text = new.to_string();
-        } else if old.starts_with(new) {
-            for _ in new.len()..old.len() {
-                if let Some(page) = self.page() {
-                    page.handle_key("Backspace", false);
-                }
-            }
-            self.ime_text = new.to_string();
-        } else {
-            // Selection replacement or an IME rewrite: select all in the
-            // focused field and insert the new state through the normal input
-            // path so the page's value and events stay authoritative.
-            if let Some(page) = self.page() {
-                page.handle_key_input(&KeyInput {
-                    key: "a".into(),
-                    code: "KeyA".into(),
-                    ctrl: true,
-                    shift: false,
-                    alt: false,
-                    repeat: false,
-                });
-                page.handle_text_input(new);
-            }
-            self.ime_text = new.to_string();
         }
+        self.ime_text = state.text.clone();
+        self.ime_selection = (state.selection.start, state.selection.end);
         self.needs_render = true;
     }
 
-    fn enter(&mut self) {
+    fn submit_url(&mut self, app: &AndroidApp) {
+        let typed = self.url_draft.trim().to_string();
+        if typed.is_empty() {
+            self.dismiss_ime(app);
+            return;
+        }
+        let url = if typed.contains("://") || typed.starts_with("about:") {
+            typed
+        } else if typed.starts_with('/') {
+            format!("file://{typed}")
+        } else if typed == "localhost"
+            || typed.starts_with("localhost:")
+            || typed.starts_with("localhost/")
+        {
+            // Local development pages are plain HTTP; a public host would use
+            // HTTPS by default.
+            format!("http://{typed}")
+        } else {
+            format!("https://{typed}")
+        };
+        self.navigate(&url);
+        self.dismiss_ime(app);
+    }
+
+    fn submit_page(&mut self, app: &AndroidApp) {
         let nav = if let Some(page) = self.page() {
             page.handle_key("Enter", false);
             page.take_navigation()
@@ -169,13 +313,276 @@ impl State {
         if let Some(url) = nav {
             self.navigate(&url.to_string());
         }
+        self.dismiss_ime(app);
     }
+
+    fn enter(&mut self, app: &AndroidApp) {
+        if self.url_focus {
+            self.submit_url(app);
+        } else if self.page_focus {
+            self.submit_page(app);
+        }
+    }
+
+    fn tap(&mut self, app: &AndroidApp, x: f32, y: f32) {
+        log::info!("tap at {x:.0},{y:.0} (chrome_h {:.0})", self.chrome_h);
+        if y < self.chrome_h {
+            let (back, bar) = chrome_rects(self.viewport.0 as f32, self.chrome_h, self.scale);
+            if back.contains(Point::new(x, y)) || (x < bar.x && y < self.chrome_h) {
+                if self.url_focus || self.page_focus {
+                    self.dismiss_ime(app);
+                } else {
+                    self.back();
+                }
+            } else if bar.contains(Point::new(x, y)) {
+                if !self.url_focus {
+                    self.focus_url(app);
+                }
+            } else {
+                self.dismiss_ime(app);
+            }
+            return;
+        }
+
+        let page_y = y - self.chrome_h;
+        let nav = self
+            .browser()
+            .active_page_mut()
+            .and_then(|page| page.handle_click(x, page_y));
+        if let Some(url) = nav {
+            self.dismiss_ime(app);
+            self.navigate(&url.to_string());
+            return;
+        }
+        if focused_page_input(self.browser.as_ref()).is_some() {
+            log::info!("page input focused, showing IME");
+            self.focus_page(app);
+        } else {
+            log::info!("no page input focused after click");
+            self.dismiss_ime(app);
+        }
+        self.needs_render = true;
+    }
+
+    fn scroll(&mut self, dy: f32) {
+        if let Some(page) = self.page() {
+            page.scroll_by(0.0, dy);
+        }
+        self.needs_render = true;
+    }
+}
+
+fn focused_page_input(browser: Option<&Browser>) -> Option<PageInput> {
+    let page = browser?.active_tab().map(|t| &t.page)?;
+    let s = page.state.borrow();
+    let node = s.focused?;
+    let tag = s.doc.tag_name(node);
+    let editable = match tag {
+        "textarea" => true,
+        "input" => matches!(
+            s.doc
+                .attr(node, "type")
+                .unwrap_or("text")
+                .to_ascii_lowercase()
+                .as_str(),
+            "text" | "search" | "email" | "url" | "tel" | "password" | "number" | ""
+        ),
+        _ => false,
+    };
+    let blocked =
+        s.doc.attr(node, "disabled").is_some() || s.doc.attr(node, "readonly").is_some();
+    if !editable || blocked {
+        return None;
+    }
+    let text = s.form_values.get(&node).cloned().unwrap_or_else(|| {
+        if tag == "textarea" {
+            s.doc.text_content(node)
+        } else {
+            s.doc.attr(node, "value").unwrap_or("").to_string()
+        }
+    });
+    let n = text.chars().count();
+    let (caret, anchor) = s.carets.get(&node).copied().unwrap_or((n, n));
+    Some(PageInput {
+        text,
+        caret: caret.min(n),
+        anchor: anchor.min(n),
+        multiline: tag == "textarea",
+    })
+}
+
+fn chrome_rects(width: f32, height: f32, scale: f32) -> (Rect, Rect) {
+    let pad = (7.0 * scale).max(6.0);
+    let size = (height - pad * 2.0).max(1.0);
+    let back = Rect::new(pad, pad, size, size);
+    let x = back.right() + (9.0 * scale).max(6.0);
+    let bar = Rect::new(
+        x,
+        pad,
+        (width - x - pad).max(1.0),
+        (height - pad * 2.0).max(1.0),
+    );
+    (back, bar)
+}
+
+fn draw_text(
+    canvas: &mut Canvas,
+    fonts: &FontSystem,
+    spec: &FontSpec,
+    text: &str,
+    x: f32,
+    baseline: f32,
+    color: Color,
+    clip: Rect,
+) -> f32 {
+    let mut pen = x;
+    for ch in text.chars() {
+        let g = fonts.glyph(spec, ch);
+        let gx = (pen + g.xmin as f32).round() as i32;
+        let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
+        canvas.draw_glyph(&g, gx, gy, color, clip, 1.0);
+        pen += g.advance.round() + spec.letter_spacing;
+    }
+    pen
+}
+
+fn text_width(fonts: &FontSystem, spec: &FontSpec, text: &str) -> f32 {
+    text.chars()
+        .map(|ch| fonts.glyph(spec, ch).advance.round() + spec.letter_spacing)
+        .sum()
+}
+
+fn paint_chrome(view: &ChromeView, fonts: &FontSystem) -> Canvas {
+    let width = view.width;
+    let height = view.height;
+    let mut canvas = Canvas::new(width as usize, height as usize);
+    let clip = Rect::new(0.0, 0.0, width, height);
+    canvas.fill_rect(clip, Color::rgb(232, 234, 237), clip);
+
+    let (back, bar) = chrome_rects(width, height, view.scale);
+    let back_color = if view.can_back {
+        Color::rgb(60, 64, 67)
+    } else {
+        Color::rgb(154, 160, 166)
+    };
+    canvas.fill_round_rect(back, back.w * 0.5, Color::rgb(248, 249, 250), clip);
+    let back_spec = FontSpec {
+        family: "sans-serif".into(),
+        size: 26.0 * view.scale,
+        weight: 700,
+        italic: false,
+        letter_spacing: 0.0,
+    };
+    let chevron = "<";
+    let cw = text_width(fonts, &back_spec, chevron);
+    draw_text(
+        &mut canvas,
+        fonts,
+        &back_spec,
+        chevron,
+        back.x + (back.w - cw) * 0.5,
+        back.y + back.h * 0.5 + back_spec.size * 0.34,
+        back_color,
+        clip,
+    );
+
+    if view.url_focus {
+        canvas.fill_round_rect(bar, 18.0 * view.scale, Color::WHITE, clip);
+        canvas.stroke_round_rect(
+            bar,
+            18.0 * view.scale,
+            2.0 * view.scale,
+            Color::rgb(26, 115, 232),
+            clip,
+        );
+    } else {
+        canvas.fill_round_rect(bar, 18.0 * view.scale, Color::rgb(255, 255, 255), clip);
+        canvas.stroke_round_rect(
+            bar,
+            18.0 * view.scale,
+            1.0,
+            Color::rgb(218, 220, 224),
+            clip,
+        );
+    }
+
+    let text_spec = FontSpec {
+        family: "sans-serif".into(),
+        size: 16.0 * view.scale,
+        weight: 400,
+        italic: false,
+        letter_spacing: 0.0,
+    };
+    let text = if view.url_focus {
+        view.url_draft.clone()
+    } else {
+        view.url.clone()
+    };
+    let padding = 14.0 * view.scale;
+    let available = (bar.w - padding * 2.0).max(1.0);
+    let full_width = text_width(fonts, &text_spec, &text);
+    // URLs are right-aligned once they overflow, so the host and path stay
+    // readable; the left side is clipped by the bar's clip rectangle.
+    let tx = if full_width > available {
+        bar.right() - padding - full_width
+    } else {
+        bar.x + padding
+    };
+    let baseline = bar.y + bar.h * 0.5 + text_spec.size * 0.34;
+    let text_clip = Rect::new(
+        bar.x + padding,
+        bar.y + 2.0,
+        available,
+        (bar.h - 4.0).max(1.0),
+    );
+    draw_text(
+        &mut canvas,
+        fonts,
+        &text_spec,
+        &text,
+        tx,
+        baseline,
+        Color::rgb(32, 33, 36),
+        text_clip,
+    );
+
+    if view.url_focus {
+        let (start, end) = view.ime_selection;
+        let caret_char = start.min(end);
+        let prefix: String = text.chars().take(caret_char).collect();
+        let cx = tx + text_width(fonts, &text_spec, &prefix);
+        if cx >= text_clip.x && cx <= text_clip.right() - 1.0 {
+            canvas.fill_rect(
+                Rect::new(cx, bar.y + 8.0 * view.scale, 2.0, bar.h - 16.0 * view.scale),
+                Color::rgb(26, 115, 232),
+                text_clip,
+            );
+        }
+    }
+
+    if view.loading {
+        let track = Rect::new(0.0, height - (3.0 * view.scale).max(2.0), width, 3.0 * view.scale);
+        canvas.fill_rect(track, Color::rgb(189, 193, 198), clip);
+        let seg = width * 0.28;
+        let x = (width + seg) * view.loading_phase - seg;
+        canvas.fill_rect(
+            Rect::new(x, track.y, seg, track.h),
+            Color::rgb(26, 115, 232),
+            clip,
+        );
+    }
+
+    canvas
 }
 
 fn run(app: AndroidApp) {
     let mut state = State::new();
+    state.scale = (app.config().density().unwrap_or(160) as f32 / 160.0).clamp(1.0, 4.0);
     if let Some(window) = app.native_window() {
-        state.resize(window.width().max(1) as usize, window.height().max(1) as usize);
+        state.resize(
+            window.width().max(1) as usize,
+            window.height().max(1) as usize,
+        );
     }
     state.browser();
 
@@ -183,9 +590,16 @@ fn run(app: AndroidApp) {
         app.poll_events(Some(Duration::from_millis(16)), |event| match event {
             PollEvent::Timeout | PollEvent::Wake => {}
             PollEvent::Main(event) => match event {
-                MainEvent::InitWindow { .. } | MainEvent::WindowResized { .. } => {
+                MainEvent::InitWindow { .. }
+                | MainEvent::WindowResized { .. }
+                | MainEvent::ConfigChanged { .. } => {
+                    state.scale =
+                        (app.config().density().unwrap_or(160) as f32 / 160.0).clamp(1.0, 4.0);
                     if let Some(window) = app.native_window() {
-                        state.resize(window.width().max(1) as usize, window.height().max(1) as usize);
+                        state.resize(
+                            window.width().max(1) as usize,
+                            window.height().max(1) as usize,
+                        );
                     }
                 }
                 MainEvent::ContentRectChanged { .. } => {
@@ -224,7 +638,7 @@ fn run(app: AndroidApp) {
                                         state.dragging = true;
                                     }
                                 }
-                                if state.dragging && dy.abs() > 0.5 {
+                                if state.dragging && dy.abs() > 0.5 && y >= state.chrome_h {
                                     state.scroll(dy);
                                 }
                             }
@@ -233,12 +647,7 @@ fn run(app: AndroidApp) {
                                 state.drag_start = None;
                                 state.dragging = false;
                                 if tap {
-                                    state.tap(x, y);
-                                    if state.focused_editable() {
-                                        app.show_soft_input(false);
-                                    } else {
-                                        app.hide_soft_input(false);
-                                    }
+                                    state.tap(&app, x, y);
                                 }
                             }
                             MotionAction::Cancel => {
@@ -253,37 +662,22 @@ fn run(app: AndroidApp) {
                         if key.action() == KeyAction::Down {
                             match key.key_code() {
                                 Keycode::Back => back = true,
-                                Keycode::Enter => state.enter(),
+                                Keycode::Enter => state.enter(&app),
                                 Keycode::Del => {
-                                    if let Some(page) = state.page() {
-                                        page.handle_key("Backspace", false);
-                                    }
-                                    state.needs_render = true;
-                                }
-                                _ => {
-                                    // NativeActivity cannot host a full IME
-                                    // InputConnection, but soft keyboards still
-                                    // deliver key events for basic text. Map them
-                                    // through the device's key character map.
-                                    if let Ok(map) = app.device_key_character_map(key.device_id()) {
-                                        if let Ok(KeyMapChar::Unicode(ch)) =
-                                            map.get(key.key_code(), key.meta_state())
-                                        {
-                                            if state.focused_editable() {
-                                                if let Some(page) = state.page() {
-                                                    page.handle_text_input(&ch.to_string());
-                                                }
-                                                state.needs_render = true;
-                                            }
+                                    if state.page_focus {
+                                        if let Some(page) = state.page() {
+                                            page.handle_key("Backspace", false);
                                         }
+                                        state.needs_render = true;
                                     }
                                 }
+                                _ => {}
                             }
                         }
                         InputStatus::Handled
                     }
                     InputEvent::TextEvent(text) => {
-                        state.text(&text.text);
+                        state.apply_ime(&text);
                         InputStatus::Handled
                     }
                     InputEvent::TextAction(action) => {
@@ -294,8 +688,7 @@ fn run(app: AndroidApp) {
                                 | TextInputAction::Done
                                 | TextInputAction::Send
                         ) {
-                            state.enter();
-                            app.hide_soft_input(false);
+                            state.enter(&app);
                         }
                         InputStatus::Handled
                     }
@@ -307,18 +700,32 @@ fn run(app: AndroidApp) {
             }
         }
         if back {
-            if state.focused_editable() {
-                app.hide_soft_input(false);
+            if state.url_focus || state.page_focus {
+                state.dismiss_ime(&app);
             } else {
                 state.back();
             }
         }
 
+        // GameActivity normally emits TextEvent, but the state is also readable
+        // at any time. Poll it so a missed event can never leave a focused
+        // field out of sync with the IME.
+        if state.url_focus || state.page_focus {
+            let ime = app.text_input_state();
+            if ime.text != state.ime_text
+                || (ime.selection.start, ime.selection.end) != state.ime_selection
+            {
+                state.apply_ime(&ime);
+            }
+        }
+
         let mut nav = None;
+        let mut loading = false;
         if let Some(browser) = state.browser.as_mut() {
             if browser.poll() {
                 state.needs_render = true;
             }
+            loading = browser.is_loading();
             if let Some(page) = browser.active_page_mut() {
                 page.run_timers_once();
                 if page.needs_paint() {
@@ -330,22 +737,37 @@ fn run(app: AndroidApp) {
         if let Some(url) = nav {
             state.navigate(&url.to_string());
         }
+        if loading {
+            let now = Instant::now();
+            if now.duration_since(state.last_loading_frame) >= LOADING_FRAME {
+                state.last_loading_frame = now;
+                state.loading_phase = (state.loading_phase + 0.06) % 1.0;
+                state.needs_render = true;
+            }
+        } else {
+            state.loading_phase = 0.0;
+        }
 
         if state.needs_render {
+            let view = state.chrome_view();
             if let Some(page) = state.browser.as_mut().and_then(|b| b.active_page_mut()) {
-                present(&app, page, &mut state.needs_render);
+                present(&app, page, &view);
+                state.needs_render = false;
             }
         }
     }
 }
 
-fn present(app: &AndroidApp, page: &mut Page, needs_render: &mut bool) {
+fn present(app: &AndroidApp, page: &mut Page, view: &ChromeView) {
     let Some(window) = app.native_window() else { return };
     let win_w = window.width().max(1) as usize;
     let win_h = window.height().max(1) as usize;
+    let fonts = page.fonts.clone();
+    let chrome = paint_chrome(view, &fonts);
     let canvas = page.paint();
     let w = win_w.min(canvas.width.max(1));
     let h = win_h.min(canvas.height.max(1));
+    let chrome_h = view.height as usize;
     if w == 0 || h == 0 {
         return;
     }
@@ -361,25 +783,47 @@ fn present(app: &AndroidApp, page: &mut Page, needs_render: &mut bool) {
         return;
     };
     let stride = buffer.stride();
-    let height = buffer.height().min(h);
-    let width = buffer.width().min(w);
+    let height = buffer.height().min(win_h);
+    let width = buffer.width().min(win_w);
     let bits = buffer.bits().cast::<u32>();
     if bits.is_null() {
         return;
     }
     for y in 0..height {
-        let src = y * canvas.width;
         let dst = y * stride;
-        for x in 0..width {
+        if y < chrome_h {
+            let src = y * chrome.width;
+            for x in 0..width.min(chrome.width) {
+                let i = (src + x) * 4;
+                let r = chrome.pixels[i] as u32;
+                let g = chrome.pixels[i + 1] as u32;
+                let b = chrome.pixels[i + 2] as u32;
+                unsafe {
+                    *bits.add(dst + x) = r | (g << 8) | (b << 16) | 0xff00_0000;
+                }
+            }
+            // A narrow window can leave the right side of the chrome row
+            // unpainted; keep it the chrome background instead of stale pixels.
+            for x in chrome.width..width {
+                unsafe {
+                    *bits.add(dst + x) = 0xffe8eaed;
+                }
+            }
+            continue;
+        }
+        let src_row = y - chrome_h;
+        if src_row >= canvas.height {
+            continue;
+        }
+        let src = src_row * canvas.width;
+        for x in 0..width.min(canvas.width) {
             let i = (src + x) * 4;
             let r = canvas.pixels[i] as u32;
             let g = canvas.pixels[i + 1] as u32;
             let b = canvas.pixels[i + 2] as u32;
-            // RGBA_8888 memory order is R,G,B,A on little endian.
             unsafe {
                 *bits.add(dst + x) = r | (g << 8) | (b << 16) | 0xff00_0000;
             }
         }
     }
-    *needs_render = false;
 }

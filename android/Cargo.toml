@@ -5,43 +5,23 @@ name = "veyra-android"
 version = "0.1.0-alpha.2"
 edition = "2021"
 license = "MIT"
-description = "Minimal Android shell for the Veyra engine"
+description = "Minimal Android GameActivity shell for the Veyra engine"
 
 [lib]
 name = "veyra_android"
 crate-type = ["cdylib"]
 
 [dependencies]
-android-activity = { version = "0.6.1", features = ["native-activity"] }
+android-activity = { version = "0.6.1", features = ["game-activity"] }
 android_logger = "0.14"
 log = "0.4"
 veyra-common = { path = "../crates/veyra-common" }
 veyra-engine = { path = "../crates/veyra-engine" }
+veyra-layout = { path = "../crates/veyra-layout" }
+veyra-paint = { path = "../crates/veyra-paint" }
 
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-
-[package.metadata.android]
-package = "org.veyra.browser"
-apk_name = "veyra"
-build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
-strip = "strip"
-
-[package.metadata.android.signing.release]
-path = "veyra-release.keystore"
-keystore_password = "veyraandroid"
-
-[package.metadata.android.sdk]
-min_sdk_version = 24
-target_sdk_version = 34
-
-[package.metadata.android.application]
-label = "Veyra"
-theme = "@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
-debuggable = true
-
-[[package.metadata.android.uses_permission]]
-name = "android.permission.INTERNET"

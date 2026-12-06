@@ -3,7 +3,34 @@
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
 below. Several fidelity fixes in this checkpoint are deliberately incomplete; the
-one known active regression is called out in [Known gaps](#known-gaps-ranked-by-impact).
+open blockers are listed first, and the ranked engine gaps are in
+[Known gaps](#known-gaps-ranked-by-impact).
+
+## Hard parts / open blockers
+
+Read this before trusting a screenshot or a sweep number.
+
+- **Text advance and wrap divergence is still the top sweep cause.** Runs are
+  shaped once and painted by glyph id, but advances still drift from Chromium
+  (HN and Lobsters are the clearest small examples), and those wrong advances
+  change where lines wrap. That is the largest single source of height and pixel
+  error across the 31-page sweep. It is not one bug: font metrics, fallback
+  selection and line-breaking all contribute.
+- **GTM's callback chain runs away on usa.gov.** The page now renders instead of
+  timing out, but GTM still reports two step-limit errors and its timer/tag queue
+  is the known runaway callback. The interpreter resets the budget per callback;
+  the underlying re-arm loop has not been root-caused. usa.gov remains the worst
+  page at 46.8% pixel diff.
+- **IANA's table rows are still wrong, and its DataTables never initialise.**
+  Rows and cells paint, but widths/row heights still differ (IANA is 5.0% shorter
+  than Chromium with an 8.2% pixel diff), and the TLD page's search/filter is
+  dead because the DataTables script fails. Treat this as two gaps: table layout
+  and the missing DOM/JS surface the script expects.
+- **Android is usable but unfinished.** GameActivity now provides a real editor:
+  typing a URL and typing into a page field with the on-screen keyboard both
+  work, including Go submission and backspace. Not done: IME composition styling,
+  Bing (stack overflow in the 1 MB `android_main` thread), physical ARM testing,
+  text selection, and most browser chrome. See [Android](#android).
 
 ## What this is
 
@@ -312,35 +339,51 @@ Fixes this round, ranked by pages where the sweep showed an effect:
 
 ## Android
 
-Veyra has a minimal, intentionally chrome-less Android app: one NativeActivity,
-the real engine, a software RGBA surface, touch/scroll, text-field focus, and
-Back for history. It is not the desktop shell ported to Android; `veyra-shell`
-stays desktop-only (see the table below). The system soft keyboard is blocked by
-the NativeActivity backend; the exact failure and the smallest unblockers are
-recorded under "What is actually verified".
+The Android app is a separate target, not the desktop shell ported over:
+`veyra-shell` stays desktop-only, while `android/` is a small GameActivity
+shell that embeds the real engine and paints into a software RGBA surface.
 
-### Android target setup (reproducible)
+It currently has exactly three chrome pieces: a URL bar that shows the committed
+URL, a shell Back button, and a loading bar. There are no tabs, settings, zoom,
+persistence or favicons. The page viewport starts below the chrome.
 
-Pinned versions: **NDK r27c**, API **24**, JDK **17**, Android SDK
-**build-tools 34.0.0 / platform 34**, `cargo-apk 0.10.0`. The NDK archive URL
-is immutable:
+### Activity and IME path
+
+The app uses **AndroidX `GameActivity`** through `android-activity`'s
+`game-activity` feature, not NativeActivity and not the hidden-`EditText`
+fallback. `GameActivity` owns a real editor/`InputConnection`, which is what
+makes the system keyboard stay up. Rust receives `TextInputState` and routes it
+to whichever owner has focus:
+
+- **URL bar focus:** the draft is the IME state. Go commits it; empty input
+  dismisses the keyboard. A bare `localhost` (or `localhost:port`) is treated as
+  `http://` because it is a development host.
+- **Page field focus:** the focused page input is mirrored into the IME editor.
+  Because the engine's public editing API is selection + insertion, the bridge
+  selects the field (Ctrl+A) and inserts the IME's full current text; an empty
+  state sends Backspace. This is honest but blunt: caret/selection inside a page
+  field and IME composition styling are not preserved.
+- **Actions:** non-multiline fields use `TextInputAction::Go`; the same action
+  submits the URL bar and submits a focused page form. Multiline fields request
+  no action.
+- **Window:** `adjustResize` plus a fullscreen AppCompat theme; Back on the shell
+  calls history back.
+
+### Pinned versions and reproducible build
+
+Pinned: **NDK r27c**, API **24**, JDK **17**, Android SDK **platform 34 /
+build-tools 34.0.0**, **Gradle 8.7**, **AGP 8.5.2**, AndroidX
+**games-activity 4.4.0**, `android-activity` **0.6.1** (`game-activity`
+feature), and `android_logger` 0.14. The NDK archive URL is immutable.
+
+Prerequisites are JDK 17, the SDK packages, and the two Rust targets:
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
 curl -fL https://dl.google.com/android/repository/android-ndk-r27c-linux.zip -o /tmp/android-ndk-r27c-linux.zip
 unzip -q /tmp/android-ndk-r27c-linux.zip -d /tmp
 rm /tmp/android-ndk-r27c-linux.zip
-export ANDROID_NDK_HOME=/tmp/android-ndk-r27c
-source scripts/android-env.sh
-```
 
-`scripts/android-env.sh` checks for the pinned NDK and downloads/extracts it if
-missing; `.cargo/config.toml` supplies the two target linkers and `CC`/`AR`.
-
-JDK 17 and the Android command-line tools can be installed under `/tmp` (no root
-needed):
-
-```sh
 curl -fL "https://api.adoptium.net/v3/binary/latest/17/ga/linux/x64/jdk/hotspot/normal/eclipse" -o /tmp/jdk17.tar.gz
 mkdir -p /tmp/jdk17 && tar xzf /tmp/jdk17.tar.gz -C /tmp/jdk17 --strip-components=1
 
@@ -351,103 +394,74 @@ mkdir -p "$ANDROID_HOME/cmdline-tools"
 curl -fL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline-tools.zip
 unzip -q /tmp/cmdline-tools.zip -d "$ANDROID_HOME/cmdline-tools"
 mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
-
 export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses
 "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" \
   "platform-tools" "platforms;android-34" "build-tools;34.0.0"
-
-cargo install cargo-apk --version 0.10.0 --locked
 ```
 
-### Stage 1 cross-compile table
-
-Measured with the pinned NDK, `cargo check -p <crate> --lib --target
-aarch64-linux-android` (the root binary with `--bins`):
-
-| Crate | Result | Exact blocker / note | Native dependency? |
-| --- | --- | --- | --- |
-| `veyra-common` | builds | — | Rust-only |
-| `veyra-net` | builds | ring's C/asm is built by NDK clang; rustls roots are embedded | Native (ring), but cross-compiles |
-| `veyra-dom` | builds | — | Rust-only |
-| `veyra-html` | builds | — | Rust-only |
-| `veyra-css` | builds | — | Rust-only |
-| `veyra-layout` | builds | — | Rust-only |
-| `veyra-paint` | builds | uses the repo's pure-Rust font raster path, not fontconfig/FreeType | Rust-only |
-| `veyra-js` | builds | — | Rust-only |
-| `veyra-engine` | builds | — | Rust + the above |
-| `veyra-gpu` | builds | wgpu 31 compiles; the Vulkan loader is loaded at runtime, so this is not a device test | Native (wgpu/Vulkan), but cross-compiles |
-| `veyra-shell` | **does not build** | `error[E0432]: unresolved import rustix::shm` at `wayland-cursor-0.31.14/src/lib.rs:62:5` — rustix gates `shm` out for Android | Native (minifb/winit + X11/Wayland + arboard) |
-| root `veyra` binary | **does not build** | same `wayland-cursor` / `rustix::shm` error through `veyra-shell` | Native, via `veyra-shell` |
-| `android` / `veyra-android` | builds (arm64 + x86_64) | new cdylib; depends on `veyra-engine`/`veyra-paint`, not `veyra-shell` | Android glue only |
-
-`veyra-shell` is not stubbed or silently skipped: it is a desktop-only crate and
-is excluded from the Android dependency graph. The Android app uses the existing
-software raster/Canvas path directly, which is why no new rendering library was
-added. Android-only dependencies are `android-activity` 0.6.1 (NativeActivity
-lifecycle, input, IME), `android_logger`, and `log`; `ndk`/`ndk-sys` arrive
-transitively with `android-activity` and are used for the window surface.
-
-### Build and install the APK
-
-From the repository root:
+Then one command at the repository root:
 
 ```sh
-export ANDROID_NDK_HOME=/tmp/android-ndk-r27c
-export JAVA_HOME=/tmp/jdk17
-export ANDROID_HOME=/tmp/android-sdk
-export ANDROID_SDK_ROOT=/tmp/android-sdk
+export ANDROID_NDK_HOME="$PWD/android/android-ndk-r27c"
 ./scripts/android-apk.sh
 ```
 
-Output: `android/target/release/apk/veyra.apk`, a signed universal APK (~16 MB)
-with `arm64-v8a` (phone) and `x86_64` (emulator) libraries. The script creates a
-local self-signed key at `android/veyra-release.keystore` on first use and never
-commits it; it is for sideloading, not Play Store distribution.
+`scripts/android-apk.sh` builds both Rust ABIs (`arm64-v8a` and `x86_64`),
+copies the libraries into the Gradle module, packages and signs the APK, and
+copies it to `android/target/release/apk/veyra.apk`. It downloads Gradle 8.7 to
+`/tmp` if it is missing and creates a local debug-only signing keystore under
+`android/` on first use. Neither the keystore nor `jniLibs` is committed.
 
-Manifest: package `org.veyra.browser`, activity
-`android.app.NativeActivity`, `minSdkVersion 24` (Android 7.0), `targetSdkVersion
-34` (Android 14), INTERNET permission. Launcher label **Veyra**.
-
-Sideload over USB:
+The current APK is **19,207,504 bytes** (about 18.3 MiB), signed with APK
+signature v2. It is a universal APK carrying both ABI libraries. The
+package is `org.veyra.browser`; the launcher activity is
+`com.google.androidgamesdk.GameActivity`.
 
 ```sh
 adb install -r android/target/release/apk/veyra.apk
-adb shell am start -n org.veyra.browser/android.app.NativeActivity
+adb shell am start -n org.veyra.browser/com.google.androidgamesdk.GameActivity
 ```
 
-Or copy `veyra.apk` to the phone and open it, allowing install from that file
-manager. The first page is `https://example.com/`; tap a link to navigate, drag
-to scroll, and Back to return through history. Tapping a text field focuses it,
-but the system soft keyboard does **not** attach (see below).
+### What was actually verified
 
-### What is actually verified
+Verified on a headless **API 34 x86_64 emulator** (1080x2340), not on a phone:
 
-The APK was installed and launched on a headless **Android 34 x86_64 emulator**
-(API 34, AOSP image). It rendered `https://example.com/`, navigated by tapping
-the IANA link, returned via Back, loaded IANA's Root Zone and Top-Level Domains
-pages, and a vertical drag visibly scrolled the long TLD table. The engine's
-background navigation kept the app alive while that multi-thousand-row page was
-built. The APK has **not** been tested on a physical ARM phone. The emulator has
-no ARM translation, which is why the APK carries an x86_64 library as well as
-arm64.
+- **URL-bar IME:** tapped the URL bar, typed `example.com` and `iana.org` by
+  tapping the on-screen keyboard, and submitted with the keyboard Go arrow.
+  `dumpsys input_method` reported `mInputShown=true`; both pages loaded and the
+  URL bar showed the committed `https://` URL. Screenshots:
+  [keyboard up while typing `iana.org`](android/ime-url.png) and the
+  [loaded page](android/iana-loaded.png).
+- **Page-field IME:** loaded a local form, tapped its text input, observed the
+  caret and `mInputShown=true`, typed `com` on the software keyboard, watched
+  the field update to `com`, pressed Go, and saw the form submit to
+  `/search?q=com`. Backspace changed `com` to `co` with the keyboard still up.
+  Logcat showed `url=false, page=true` for each state. Screenshots:
+  [field focused, keyboard up, `com` typed](android/ime-page.png),
+  [form submitted](android/page-submitted.png), and
+  [backspace to `co`](android/page-backspace.png).
+- **Chrome:** the URL bar tracked `http://localhost/` and
+  `http://localhost/search?q=com`; the shell Back button returned from the
+  search result to the form; the loading bar was visible while the IANA TLD
+  table was still building. Screenshots:
+  [loading bar](android/loading.png) and
+  [shell Back returned to the form](android/shell-back.png).
+- **Navigation:** example.com, iana.org, IANA's Root Zone page and the TLD table
+  all rendered; tapping IANA links and a vertical drag worked.
 
-**The soft keyboard is blocked by the NativeActivity backend.** Tapping the TLD
-page's search box does focus the page input, but Android logs
-`ImeTracker: ... onRequestHide ... HIDE_SAME_WINDOW_FOCUSED_WITHOUT_EDITOR` and
-`mInputShown=false`: NativeActivity exposes no `InputConnection`/editor, so the
-system IME refuses to stay up. Physical keyboards still work through key events,
-and key events from a soft keyboard are mapped through `KeyCharacterMap`, but a
-normal on-screen keyboard cannot be used. This is a platform limitation, not a
-missing tap handler.
+Not verified, or known broken:
 
-Known limits of this first shell: no URL bar, tabs, settings, zoom, fling,
-persistence or loading indicator; tapping into a text field gives focus and a
-caret but no usable system IME. The smallest unblocker for text entry is to move
-the activity to `GameActivity` (AndroidX + Gradle) or add a Java `EditText` /
-custom `InputConnection` bridge; NativeActivity alone cannot provide it. The next
-smallest step to a browser a person recognizes remains an address bar plus a
-visible loading/title state, then favicon and tab UI.
+- Physical ARM phone, hardware keyboard, non-Latin/IME composition and preedit
+  styling, page-field caret/selection, and IME actions other than Go.
+- `bing.com` crashes the app with a SIGSEGV: "stack pointer is not in a rw map;
+  likely due to stack overflow" on the 1 MB `android_main` stack. Desktop
+  `veyra boxes bing.com` succeeds, so this is an Android entry-thread stack
+  limit, not the engine's network path.
+- The emulator's `/system/etc/hosts` is read-only, so local-host tests use
+  `adb reverse` and the `localhost` URL rule instead.
+- The APK is large and signed only with a local development key; no Play Store packaging,
+  adaptive icon, splash screen, crash reporting or 64-bit-only split was done.
 
 ## Known gaps, ranked by impact
 
