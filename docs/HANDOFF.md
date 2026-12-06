@@ -214,6 +214,19 @@ It writes:
 Screenshots use Chromium full-page capture and Veyra's whole layout height; diffs use
 `shotdiff --pad`, so differing document heights are not treated as a crash.
 
+### Second round, 2026-12-06 (fresh captures)
+
+`artifacts/realpages-r3/` (new build) and `artifacts/realpages-r3prev/` (the
+first round's build) were diffed against the same fresh Chromium captures:
+**median 9.71% → 9.20%** over 62 combinations (15 better, 12 worse), median
+document-height error **2.00% → 1.07%**. That build had the small-text
+line-height, form-control, `valign` and `:invalid` fixes; the image
+`max-width`, `dvh`, clipped-overflow, float-width and clearfix fixes landed
+after it and are not in these numbers (rust-lang.org 4,064 → 3,736 px vs
+3,703; Tailwind 7,465 → 3,358 vs 3,379; GOV.UK 2,409 → 5,562 vs 4,874).
+Reusing old Chromium captures for news pages is unreliable: CNN's
+headlines change within hours.
+
 ### Last measured sweep: 2026-12-06 (wide, 31 sites)
 
 `node scripts/realpages_shots.mjs --set=wide` runs the six pages below plus 25
@@ -263,12 +276,10 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
    IANA, Markdown Guide); a DOM-API gap, not a paint one.
 6. **Floats before a block whose top margin collapses through `body`** sit
    16 px too low (also in the old build).
-7. **Form widgets on the deployed API test page** (`testsite`, also live on Void
-   Hosting): date/time inputs paint no value, `<input type=color>` has no
-   swatch, `<input type=file>` has no "Choose File" button, `<select multiple>`
-   draws as a dropdown, `:invalid` styling is not applied, and `line-height:
-   normal` at 13.33px is 17px against Chromium's 15px. Layout of the page now
-   matches Chromium's height exactly (9,975px; 5.7% pixel diff).
+7. **GOV.UK**: `display: table`/`table-cell` on non-table elements (its
+   search box) and CSS multi-column lists are missing; the page is ~700px
+   too tall. The API test page is 9,982px vs Chromium's 9,975 (4.5% diff);
+   form widgets now paint, without native-picker detail.
 8. **CSS multi-column** (craigslist's site list), large `box-shadow` blur
    drawn as solid rings (Void Hosting card), `<details>` marker (SQLite).
 9. **Script errors**: GTM hits the step limit on usa.gov; Dawn `items is not
