@@ -38,9 +38,8 @@ const SITES = [
     category: 'docs / markdown',
     url: 'https://www.markdownguide.org/basic-syntax/',
     causes: [
-      'Veyra lays out lazy images that Chromium leaves as zero-height placeholders below the fold; from the Images section down the page is ~1.1k px taller and every row shifts.',
-      'docsearch.min.js throws ReferenceError: TransformStream is not defined, then the inline init throws docsearch is not defined; the search control is absent.',
-      'Anchor-link glyphs paint as tofu boxes and ethicalads returns 403.',
+      'Lazy images now keep Chromium’s zero-height placeholder until they approach the viewport, and DocSearch initializes; the document is still ~412 px shorter, and text/glyph rasterisation dominates the remaining diff.',
+      'The one remaining console error is ethicalads returning HTTP 403 (a third-party ad request), not a Veyra script failure.',
     ],
   },
   {
@@ -49,8 +48,8 @@ const SITES = [
     category: 'static blog',
     url: 'https://danluu.com/',
     causes: [
-      'Each link row is about 1 px taller in Veyra (font metric and line-height rounding), accumulating +26 px down the page so every entry drifts.',
-      'Link underline thickness/offset and glyph weight differ; there is no CSS or JS failure on this page.',
+      '`line-height: normal` now resolves to the font’s 19 px height, so the old +26 px accumulation is gone; the document is 7007 px against Chromium’s 7023 px.',
+      'The remaining row offsets are subpixel LayoutUnit accumulation (about 1 px by the fourth screen) and glyph rasterisation; there is no CSS or JS failure.',
     ],
   },
   {
@@ -59,8 +58,8 @@ const SITES = [
     category: 'news article',
     url: 'https://text.npr.org/nx-s1-6066553',
     causes: [
-      'Text line boxes are 1–2 px taller in Veyra from the headline onward, so the byline, date and article rows drift despite the same wrapping.',
-      'The fallback sans font has different advances and the rule under the date is a slightly different width; no JS or network failure occurs.',
+      'Line heights now match; list rows differ by at most 1 px from fractional margin accumulation, and the document is 2222 px against Chromium’s 2244 px.',
+      'Glyph rasterisation accounts for most differing pixels; no JS or network failure occurs.',
     ],
   },
   {
@@ -91,9 +90,8 @@ const SITES = [
     category: 'flexbox + sticky header',
     url: 'https://getbootstrap.com/docs/5.3/getting-started/introduction/',
     causes: [
-      'The navbar ::after gradient fills only the top ~15 px of the 64 px header instead of stretching to its inset.',
-      'The .bd-layout grid container gets 12 px inline padding instead of Chromium’s 24 px, so the content column is 16 px wider and wraps differently.',
-      'The Bootstrap logo path and sidebar/TOC icon glyphs do not paint the same; no JS errors occur.',
+      'The 3rem gutter now resolves: .bd-layout padding is 24 px and the document is 5400 px against Chromium’s 5427 px (4830 vs 4857 at 1440).',
+      'The navbar ::after gradient fills only the top ~15 px of the 64 px header instead of stretching to its inset, and the Bootstrap logo/sidebar/TOC icon paths do not paint the same; no JS errors occur.',
     ],
   },
 ].filter((s) => !ONLY || s.name === ONLY);
