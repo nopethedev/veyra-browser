@@ -45,6 +45,14 @@ impl FontMetrics {
     pub fn height(&self) -> f32 {
         self.ascent + self.descent + self.line_gap
     }
+
+    /// Chromium's used height for `line-height: normal`: each font metric is
+    /// rounded up to a whole pixel and then summed. DejaVu Sans at 16px has
+    /// ascent 14.85 and descent 3.77, which Chromium lays out as 15 + 4 = 19,
+    /// not the 19.2 that a hard-coded 1.2 factor gives.
+    pub fn normal_line_height(&self) -> f32 {
+        self.ascent.ceil() + self.descent.ceil() + self.line_gap.ceil()
+    }
 }
 
 pub trait TextMeasure {

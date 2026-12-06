@@ -644,4 +644,25 @@ mod tests {
         s.weight = 700;
         assert_eq!(fonts.font_index(&s), 1);
     }
+
+    #[test]
+    fn generic_families_resolve_to_the_same_faces_as_the_harness_fontconfig() {
+        let fonts = FontSystem::new();
+        let index = |family: &str| {
+            let mut s = spec(16.0);
+            s.family = family.into();
+            fonts.font_index(&s)
+        };
+        // 0 = DejaVu Sans, 3 = DejaVu Serif, 4 = DejaVu Sans Mono: the faces
+        // artifacts/fonts.conf aliases these requests to for Chromium.
+        for family in ["sans-serif", "Arial", "Helvetica", "Times New Roman"] {
+            assert_eq!(index(family), 0, "{family}");
+        }
+        for family in ["serif", "Times New Roman, serif", "Unknown XYZ, serif"] {
+            assert_eq!(index(family), 3, "{family}");
+        }
+        for family in ["monospace", "NoSuchFont, monospace", "Courier New"] {
+            assert_eq!(index(family), 4, "{family}");
+        }
+    }
 }

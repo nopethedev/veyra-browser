@@ -14,7 +14,7 @@ use veyra_html::parse_document;
 use veyra_js::value::define;
 use veyra_js::{FetchResponse, Host, Interp, Value};
 use veyra_layout::font::ImageInfo;
-use veyra_layout::{layout_document, FormControlKind, LayoutBox, LayoutTree};
+use veyra_layout::{layout_document, FontSpec, FormControlKind, LayoutBox, LayoutTree, TextMeasure};
 use veyra_net::{Client, Request, ResourceType, Response};
 use veyra_paint::{
     page_background, paint_page, paint_region, Canvas, FixedMode, FontSystem, ImageCache,
@@ -1087,6 +1087,10 @@ impl Page {
             styles.compute(doc);
             s.styles_seq = s.mutation_seq;
         }
+        {
+            let mut s = self.state.borrow_mut();
+            resolve_normal_line_heights(&mut s.styles, &*self.fonts);
+        }
         let t1 = std::time::Instant::now();
         veyra_css::values::begin_container_pass();
         let mut tree = {
@@ -1109,6 +1113,7 @@ impl Page {
                 s.styles.set_viewport(self.viewport.w, self.viewport.h);
                 let DomState { styles, doc, .. } = &mut *s;
                 styles.compute(doc);
+                resolve_normal_line_heights(styles, &*self.fonts);
                 s.styles_seq = s.mutation_seq;
             }
             veyra_css::values::begin_container_pass();
@@ -2426,7 +2431,8 @@ impl Page {
         self.fetch_images(urls, budget_ms)
     }
 
-    /// Every image source the document references.
+    /// Every image source the document references. A `loading=lazy` image is
+    /// left for `ensure_layout_images` once a layout can say where it is.
     fn image_urls(&self) -> Vec<Url> {
         let urls: Vec<Url> = {
             let s = self.state.borrow();
@@ -2436,7 +2442,10 @@ impl Page {
                 .filter(|n| {
                     let tag = s.doc.tag_name(*n);
                     match &*tag {
-                        "img" => true,
+                        "img" => !s
+                            .doc
+                            .attr(*n, "loading")
+                            .is_some_and(|v| v.eq_ignore_ascii_case("lazy")),
                         // `<source>` names an image only inside <picture>; under
                         // <video>/<audio> it points at a movie, and decoding
                         // those as bitmaps only burns the fetch budget.
@@ -2474,6 +2483,18 @@ impl Page {
                 self.viewport.h * 3.0,
             );
             for p in &layout.images {
+                // Deferred images stay unfetched until they come near the
+                // viewport (HTML's lazy-loading distance); a below-fold image
+                // must not reserve height before it loads.
+                let lazy = self
+                    .state
+                    .borrow()
+                    .doc
+                    .attr(p.node, "loading")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("lazy"));
+                if lazy && !p.rect.intersects(&near) {
+                    continue;
+                }
                 if p.rect.intersects(&near) {
                     visible.push(p.url.clone());
                 } else {
@@ -2643,7 +2664,27 @@ impl Page {
                                 self.state.borrow_mut().images.mark_failed(&key);
                             } else {
                                 self.paint_cache = None;
-        self.layout_generation += 1;
+                                self.layout_generation += 1;
+                                // A deferred image got its pixels after the
+                                // placeholder layout: it now has an intrinsic
+                                // size, so the page must reflow on the next
+                                // frame (this is Chromium's lazy-image shift).
+                                let lazy_node = {
+                                    let s = self.state.borrow();
+                                    s.doc.elements_in_document_order().into_iter().find(|n| {
+                                        s.doc.tag_name(*n) == "img"
+                                            && s.doc
+                                                .attr(*n, "loading")
+                                                .is_some_and(|v| v.eq_ignore_ascii_case("lazy"))
+                                            && s.doc
+                                                .image_source(*n)
+                                                .map(|src| s.resolve(&src).to_string() == key)
+                                                .unwrap_or(false)
+                                    })
+                                };
+                                if let Some(node) = lazy_node {
+                                    self.state.borrow_mut().mark_node_dirty(node);
+                                }
                             }
                         }
                         Err(e) => {
@@ -3830,6 +3871,30 @@ fn image_step_budget_ms() -> u128 {
         .ok()
         .and_then(|v| v.parse::<u128>().ok())
         .unwrap_or(120)
+}
+
+/// Resolves `line-height: normal` to the font's own metrics, once styles are
+/// final and the page's fonts are loaded. The cascade cannot do this: it has
+/// no font data, so it stores a 1.2 placeholder. Chromium's normal line box is
+/// the font's integer-rounded ascent and descent (DejaVu Sans 16px is 15 + 4 =
+/// 19px, not 19.2), and that 0.2px per line is what accumulated into a
+/// one-screen drift on Dan Luu, NPR and Bootstrap.
+fn resolve_normal_line_heights(styles: &mut veyra_css::StyleEngine, fonts: &dyn TextMeasure) {
+    let resolve = |style: &mut Rc<veyra_css::ComputedStyle>| {
+        if !style.line_height_normal {
+            return;
+        }
+        let used = fonts.metrics(&FontSpec::from_style(style)).normal_line_height();
+        if (used - style.line_height).abs() > 0.01 {
+            Rc::make_mut(style).line_height = used;
+        }
+    };
+    for style in styles.styles.values_mut() {
+        resolve(style);
+    }
+    for style in styles.pseudo.values_mut() {
+        resolve(style);
+    }
 }
 
 /// Collects the `background-image` URL of every box in the tree. These are

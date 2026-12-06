@@ -1,0 +1,13 @@
+<!doctype html>
+<!-- Regression fixture: `line-height: normal` is the font's own metrics,
+     rounded to whole pixels like Chromium, not a hard-coded 1.2 factor.
+     DejaVu Sans at 16px is 15 + 4 = 19px; 1.2 would make it 19.2px. -->
+<style>
+  html, body { margin: 0; font-family: "DejaVu Sans"; }
+  .normal { font-size: 16px; line-height: normal; }
+  .explicit { font-size: 16px; line-height: 1.2; }
+  .serif-normal { font-size: 100px; line-height: normal; font-family: serif; }
+</style>
+<p class="normal" id="normal">One line of text</p>
+<p class="explicit" id="explicit">One line of text</p>
+<p class="serif-normal" id="serif-normal">Hg</p>

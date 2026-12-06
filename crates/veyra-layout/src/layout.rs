@@ -1338,9 +1338,20 @@ impl<'a> Engine<'a> {
         // for inline SVG means 100% of its containing block, not the 300x150
         // default a replaced element gets. Chromium measures such an icon as
         // 0 wide inside a shrink-to-fit box, so the indefinite case passes 0.
+        // A deferred (`loading=lazy`) image that has not been fetched has no
+        // intrinsic size. Chromium lays the empty box out as 0x0; reserving
+        // the 300x150 replaced-element fallback pushed every later section
+        // down by a screen the moment the page opened.
+        let lazy_unloaded = tag == "img"
+            && intrinsic.is_none()
+            && self
+                .doc
+                .attr(node, "loading")
+                .is_some_and(|v| v.eq_ignore_ascii_case("lazy"));
         let (iw, ih) = match intrinsic {
             Some(s) => (s.w, s.h),
             None if tag == "svg" => (0.0, 0.0),
+            None if lazy_unloaded => (0.0, 0.0),
             None => (300.0, 150.0),
         };
         // An inline `<svg>` has no intrinsic size of its own; its `viewBox`
@@ -6194,6 +6205,21 @@ mod tests {
         styles.compute(&doc);
         let tree = layout_document(&doc, &styles, &crate::font::SimpleMeasure, &crate::font::NoImages, Size::new(width, 800.0));
         (doc, tree)
+    }
+
+    #[test]
+    fn unloaded_lazy_image_has_no_placeholder_height() {
+        let (doc, tree) = build(
+            "<img id=l loading=lazy src=a.png><img id=e src=b.png>",
+            "body{margin:0}",
+            500.0,
+        );
+        let l = tree.boxes[&doc.get_element_by_id("l").unwrap()];
+        let e = tree.boxes[&doc.get_element_by_id("e").unwrap()];
+        // Chromium leaves a deferred image with no dimensions at 0x0 until it
+        // is fetched; an eager image keeps the replaced-element placeholder.
+        assert_eq!((l.w, l.h), (0.0, 0.0), "lazy image reserved space");
+        assert_eq!((e.w, e.h), (300.0, 150.0), "eager placeholder changed");
     }
 
     #[test]

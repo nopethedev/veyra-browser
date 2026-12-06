@@ -129,3 +129,20 @@ fn image_width_percentage_attribute_is_resolved_against_the_container() {
     // 20% of the 400px containing block, and the square intrinsic ratio.
     assert_eq!(out, "[80,80]", "image width attribute percentage");
 }
+
+#[test]
+fn normal_line_height_uses_integer_font_metrics() {
+    let mut page = fixture("line-height-normal.html");
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const h = (id) => Math.round(document.getElementById(id).getBoundingClientRect().height * 10) / 10;
+            return JSON.stringify([h('normal'), h('explicit'), h('serif-normal')]);
+        })();
+        "#,
+    );
+    // DejaVu Sans 16px: ceil(14.85) + ceil(3.77) = 19; an explicit 1.2 is
+    // 19.2; DejaVu Serif 100px: 93 + 24 = 117.
+    assert_eq!(out, "[19,19.2,117]", "normal line height");
+}
