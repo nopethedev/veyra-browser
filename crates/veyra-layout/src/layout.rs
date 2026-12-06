@@ -1291,8 +1291,27 @@ impl<'a> Engine<'a> {
         }
         let w = style.width.resolve(content_w);
         let h = style.height.resolve(content_w);
-        let attr_w = self.doc.attr(node, "width").and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
-        let attr_h = self.doc.attr(node, "height").and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok());
+        // `width="20%"` is a presentation hint resolved against the
+        // containing block, not an intrinsic size. Markdown Guide's tux image
+        // carries it; ignoring it rendered a 1080 px image in a 690 px column
+        // and pushed every following section down by more than a screen.
+        let attr_len = |name: &str| -> Option<f32> {
+            let v = self.doc.attr(node, name)?.trim();
+            if let Some(p) = v.strip_suffix('%') {
+                // A percentage hint on the width resolves against the
+                // containing block width. The height's percentage basis is not
+                // available here, so leave it unresolved rather than assuming
+                // the width is its basis.
+                if name != "width" {
+                    return None;
+                }
+                let pct = p.trim().parse::<f32>().ok()?;
+                return Some((content_w * pct / 100.0).max(0.0));
+            }
+            v.trim_end_matches("px").trim().parse::<f32>().ok().filter(|n| *n >= 0.0)
+        };
+        let attr_w = attr_len("width");
+        let attr_h = attr_len("height");
         let intrinsic = if tag == "img" {
             let cached = self.img_size_cache.borrow().get(&node).copied();
             match cached {
@@ -1502,6 +1521,11 @@ impl<'a> Engine<'a> {
         let mut strut = MarginStrut::zero();
         let mut first_block = true;
         let mut last_was_inline = false;
+        // A split inline box (an inline holding block children) keeps its
+        // margins inside the parent: Chrome reports a 226px figure for a
+        // 200px image carrying a 26px bottom margin. Letting that margin
+        // escape made Grid by Example's cards 26px short.
+        let mut last_was_split_inline = false;
         let mut float_bottom = content.y;
         let mut floats: Vec<(Rect, Float)> = Vec::new();
         // Self-collapsing boxes are positioned once the next margin is known:
@@ -1634,9 +1658,23 @@ impl<'a> Engine<'a> {
                     // every adjoining margin (previous sibling's, its own, and
                     // any that escaped its children) into one strut.
                     let provisional_y = y + strut.value();
+                    // An inline box that holds block-level children is split
+                    // around them by browsers; the piece we lay out must be a
+                    // block container, or its margins never reach the parent.
+                    // Grid by Example wraps each card image in `<a>` and gives
+                    // every `*` a 26px bottom margin: as an inline box the
+                    // anchor swallowed that margin and every card was 26px
+                    // short against Chromium.
+                    let blockified_inline = cs.display == Display::Inline
+                        && self.inline_holds_block(child);
+                    let kind = if blockified_inline {
+                        LayoutKind::Block
+                    } else {
+                        kind_for(&cs, self.doc.tag_name(child))
+                    };
                     let mut b = self.layout_element(
                         child, None, content.x, provisional_y, content.w, cb_height, None, None,
-                        kind_for(&cs, self.doc.tag_name(child)), depth + 1,
+                        kind, depth + 1,
                     );
                     let lead = strut.add(m.top).add_strut(MarginStrut::new(b.collapsed_top));
                     let top = if first_block && allow_top_escape {
@@ -1699,6 +1737,7 @@ impl<'a> Engine<'a> {
                         MarginStrut::new(m.bottom).add_strut(MarginStrut::new(b.collapsed_bottom));
                     first_block = false;
                     last_was_inline = false;
+                    last_was_split_inline = blockified_inline;
                     children.push(b);
                 }
                 _ => {}
@@ -1747,7 +1786,8 @@ impl<'a> Engine<'a> {
         }
 
         let trailing = strut.value();
-        let escapes_bottom = allow_bottom_escape && !last_was_inline && bottom_edge <= 0.0;
+        let escapes_bottom =
+            allow_bottom_escape && !last_was_inline && !last_was_split_inline && bottom_edge <= 0.0;
         let mut height = y - content.y;
         let mut escaped_bottom = 0.0;
         if escapes_bottom {
@@ -3968,6 +4008,22 @@ impl<'a> Engine<'a> {
                     };
                     if let Some(w) = cs.width.resolve(content.w) {
                         floor = floor.min(w + pad_h);
+                    }
+                    // The maximum size caps the automatic minimum too. A
+                    // `flex:0 0 75%;max-width:75%` column whose code lines are
+                    // wider than the container has a min-content floor above
+                    // its max-width; using that floor placed the next column
+                    // past the right edge (Markdown Guide's sidebar at x=1022
+                    // in a 960px row).
+                    if let Some(w) = cs.max_width.resolve(content.w) {
+                        // `max-width` is a border-box limit when the item is
+                        // `border-box`, so the padding is already inside it.
+                        let cap = if cs.box_sizing == BoxSizing::BorderBox {
+                            w
+                        } else {
+                            w + pad_h
+                        };
+                        floor = floor.min(cap);
                     }
                     // An item's minimum may exceed the container; it overflows.
                     floors.push(floor + m.horizontal());

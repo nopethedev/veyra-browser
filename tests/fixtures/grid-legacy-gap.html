@@ -1,0 +1,20 @@
+<!doctype html>
+<!-- Regression fixture: the legacy `grid-gap` aliases size grid tracks the
+     same way `gap` does. Grid by Example sets `grid-gap: 2rem`, which Veyra
+     dropped, so `repeat(auto-fill,minmax(300px,1fr))` packed 3 columns into a
+     921.6px list where Chromium fits 2. -->
+<style>
+  html, body { margin: 0; }
+  .list {
+    display: grid;
+    width: 900px;
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    grid-gap: 20px 32px;
+  }
+  .item { height: 20px; }
+</style>
+<div class="list" id="list">
+  <div class="item" id="a"></div>
+  <div class="item" id="b"></div>
+  <div class="item" id="c"></div>
+</div>

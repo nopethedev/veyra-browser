@@ -920,6 +920,36 @@ impl StyleEngine {
                 apply_declaration(&mut style, parent, &d.name, &value, ctx);
             }
         }
+        // A static page has no animation clock. Paint finite animations at
+        // their final keyframe so content that starts at `opacity:.01` or a
+        // transform (Dawn's product info) is visible, as it is in Chromium
+        // after the animation finishes. Infinite animations (spinners) are left
+        // alone: their final frame is not a resting state.
+        if let Some(name) = style.animation_name.clone() {
+            if !style.animation_infinite {
+                let final_declarations = std::iter::once(&self.ua)
+                    .chain(self.author.iter())
+                    .rev()
+                    .find_map(|sheet| {
+                        sheet
+                            .keyframes
+                            .iter()
+                            .rev()
+                            .find(|k| k.name == name)
+                            .map(|k| k.final_declarations.clone())
+                    });
+                if let Some(declarations) = final_declarations {
+                    for d in declarations {
+                        if d.important {
+                            continue;
+                        }
+                        let value = resolve_vars(&d.value, &style.custom_properties, 0);
+                        let ctx = self.ctx(&style, doc);
+                        apply_declaration(&mut style, parent, &d.name, &value, ctx);
+                    }
+                }
+            }
+        }
         if debug_here {
             eprintln!(
                 "STYLE-TRACE result font-size={} line-height={} (factor {:?} normal {}) opacity={}",

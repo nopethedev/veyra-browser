@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- Regression fixture: an inline `<a>` holding a block-level image is split
+     around it by browsers. The split piece is a block container, so the
+     anchor's bottom margin reaches the figure. Grid by Example's cards wrap
+     each image in `<a>`; its `*{margin:0 0 26px}` made every card 26px short
+     because the margin died inside the inline anchor. -->
+<style>
+  html, body { margin: 0; font: 16px/26px sans-serif; }
+  * { box-sizing: border-box; margin: 0 0 26px; }
+  .figure { width: 445px; }
+  .figure img {
+    display: block;
+    width: 350px;
+    height: 200px;
+    border: 1px solid #ccc;
+    padding: 10px;
+  }
+</style>
+<figure class="figure" id="figure"><a href="#" id="anchor"><img id="image" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="></a></figure>

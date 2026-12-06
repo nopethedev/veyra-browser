@@ -1,0 +1,20 @@
+<!doctype html>
+<!-- Regression fixture: a finite animation has no clock in a static render, so
+     its final keyframe is applied instead. Dawn's product info starts at
+     opacity:.01 and is only made visible by its slideIn animation. Infinite
+     animations must not take their final frame (that is not a resting state). -->
+<style>
+  html, body { margin: 0; }
+  .box { opacity: 0.01; animation: fadeIn 0.6s ease forwards; }
+  .spin { opacity: 0.2; animation: spin 1s linear infinite; }
+  @keyframes fadeIn {
+    from { opacity: 0.01; }
+    to { opacity: 1; }
+  }
+  @keyframes spin {
+    from { opacity: 0.2; }
+    to { opacity: 1; }
+  }
+</style>
+<div class="box" id="box">visible</div>
+<div class="spin" id="spin">spinner</div>

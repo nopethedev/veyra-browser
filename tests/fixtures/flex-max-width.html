@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- Regression fixture: a flex item's automatic minimum size must not grow
+     past its max-width. Markdown Guide's `.col-md-9` is `flex:0 0 75%` with
+     `max-width:75%`; code lines wider than the row made its min-content floor
+     990px, so the 25% sidebar was placed at x=1022 in a 960px row. -->
+<style>
+  html, body { margin: 0; }
+  .row { display: flex; width: 960px; }
+  .main {
+    flex: 0 0 75%;
+    max-width: 75%;
+    box-sizing: border-box;
+    padding: 0 15px;
+  }
+  .side {
+    flex: 0 0 25%;
+    max-width: 25%;
+    box-sizing: border-box;
+    padding: 0 15px;
+  }
+</style>
+<div class="row" id="row">
+  <div class="main" id="main"><div style="width:990px;height:10px"></div></div>
+  <div class="side" id="side"></div>
+</div>

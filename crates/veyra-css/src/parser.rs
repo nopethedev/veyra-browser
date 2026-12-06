@@ -171,6 +171,14 @@ pub struct ImportRule {
 
 /// One `@font-face` rule. The engine fetches `urls` in order and registers the
 /// first one it can decode under `family`.
+#[derive(Debug, Clone)]
+pub struct KeyframesRule {
+    pub name: String,
+    /// Declarations of the final (`to`/`100%`) step. Veyra has no animation
+    /// clock, so a finite animation is rendered at its end state.
+    pub final_declarations: Vec<Declaration>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FontFaceRule {
     pub family: String,
@@ -191,6 +199,7 @@ pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
     pub imports: Vec<ImportRule>,
     pub font_faces: Vec<FontFaceRule>,
+    pub keyframes: Vec<KeyframesRule>,
     pub origin: Origin,
     pub base_url: Url,
     pub errors: Vec<String>,
@@ -208,6 +217,7 @@ impl Stylesheet {
             rules: Vec::new(),
             imports: Vec::new(),
             font_faces: Vec::new(),
+            keyframes: Vec::new(),
             origin,
             base_url: Url::parse("about:blank").unwrap(),
             errors: Vec::new(),
@@ -240,6 +250,7 @@ pub fn parse_stylesheet(text: &str, base_url: &Url, origin: Origin) -> Styleshee
         rules: Vec::new(),
         imports: Vec::new(),
         font_faces: Vec::new(),
+        keyframes: Vec::new(),
         origin,
         base_url: base_url.clone(),
         errors: Vec::new(),
@@ -739,7 +750,17 @@ impl<'a> Scanner<'a> {
                             self.order = inner.order;
                         }
                     }
-                    "keyframes" | "-webkit-keyframes" | "page" | "property" | "counter-style" => {
+                    "keyframes" | "-webkit-keyframes" => {
+                        let name = prelude
+                            .trim()
+                            .trim_matches(|c| c == '"' || c == '\'')
+                            .to_string();
+                        let final_declarations = final_keyframe_declarations(&block);
+                        if !name.is_empty() && !final_declarations.is_empty() {
+                            sheet.keyframes.push(KeyframesRule { name, final_declarations });
+                        }
+                    }
+                    "page" | "property" | "counter-style" => {
                         sheet.errors.push(format!("unsupported at-rule: @{}", name));
                     }
                     _ => {}
@@ -749,6 +770,60 @@ impl<'a> Scanner<'a> {
             _ => return,
         }
     }
+}
+
+/// Declarations of the last step of an `@keyframes` block. Only the end state
+/// is kept: Veyra paints a static page, so a finite animation is shown after it
+/// has finished (Dawn's product info starts at `opacity:.01` and is only made
+/// visible by its `slideIn` animation).
+fn final_keyframe_declarations(block: &str) -> Vec<Declaration> {
+    let bytes = block.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(open_rel) = block[i..].find('{') else { break };
+        let open = i + open_rel;
+        let selector = block[i..open].trim().trim_end_matches(',').trim();
+        let mut depth = 0i32;
+        let mut quote: Option<u8> = None;
+        let mut close = None;
+        let mut j = open;
+        while j < bytes.len() {
+            let b = bytes[j];
+            match quote {
+                Some(q) => {
+                    if b == b'\\' {
+                        j += 1;
+                    } else if b == q {
+                        quote = None;
+                    }
+                }
+                None => match b {
+                    b'"' | b'\'' => quote = Some(b),
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(j);
+                            break;
+                        }
+                    }
+                    _ => {}
+                },
+            }
+            j += 1;
+        }
+        let Some(close) = close else { break };
+        let last = selector
+            .split(',')
+            .map(|s| s.trim())
+            .any(|s| s == "to" || s == "100%");
+        if last {
+            out = parse_declarations(&block[open + 1..close]);
+        }
+        i = close + 1;
+    }
+    out
 }
 
 /// Finds every `@font-face` rule in a stylesheet so the engine can fetch the

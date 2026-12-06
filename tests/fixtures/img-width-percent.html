@@ -1,0 +1,11 @@
+<!doctype html>
+<!-- Regression fixture: an image's presentational width attribute may be a
+     percentage. Markdown Guide's tux image is width="20%"; ignoring the
+     percentage rendered it at its 1080px intrinsic width. -->
+<style>
+  html, body { margin: 0; }
+  .box { width: 400px; }
+  img { display: block; }
+</style>
+<div class="box"><img id="pic" width="20%" alt="one pixel"
+  src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="></div>

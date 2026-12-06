@@ -413,6 +413,11 @@ pub struct ComputedStyle {
     pub content: Option<String>,
     pub transform: Option<Transform2D>,
     pub transform_origin: (Length, Length),
+    /// First animation name, and whether any animation repeats forever. A
+    /// finite animation is painted at its final keyframe because the engine has
+    /// no animation clock; an infinite one is left at its declared style.
+    pub animation_name: Option<String>,
+    pub animation_infinite: bool,
     pub box_shadows: Vec<BoxShadow>,
     /// Custom properties in scope. Shared with the parent until this element
     /// changes one: Wikipedia's `:root` defines ~200 variables, and an owned
@@ -567,6 +572,8 @@ impl ComputedStyle {
             content: None,
             transform: None,
             transform_origin: (Length::percent(50.0), Length::percent(50.0)),
+            animation_name: None,
+            animation_infinite: false,
             box_shadows: Vec::new(),
             custom_properties: std::rc::Rc::new(HashMap::new()),
         }
@@ -1351,8 +1358,21 @@ impl ComputedStyle {
             "flex" => {
                 parse_flex_shorthand(self, v, ctx);
             }
+            "animation-name" => {
+                let first = v.split(',').next().unwrap_or("").trim();
+                self.animation_name = if first.is_empty() || first == "none" {
+                    None
+                } else {
+                    Some(first.trim_matches(|c| c == '"' || c == '\'').to_string())
+                };
+            }
+            "animation" => {
+                let first = v.split(',').next().unwrap_or("").trim();
+                self.animation_infinite = first.split_whitespace().any(|t| t == "infinite");
+                self.animation_name = animation_name(first);
+            }
             "order" => self.order = v.parse::<i32>().unwrap_or(0),
-            "gap" => {
+            "gap" | "grid-gap" => {
                 let parts: Vec<&str> = v.split_whitespace().collect();
                 if let Some(r) = parts.first().and_then(|p| len(p)) {
                     self.row_gap = r;
@@ -1363,12 +1383,12 @@ impl ComputedStyle {
                     self.column_gap = r;
                 }
             }
-            "row-gap" => {
+            "row-gap" | "grid-row-gap" => {
                 if let Some(l) = len(v) {
                     self.row_gap = l;
                 }
             }
-            "column-gap" => {
+            "column-gap" | "grid-column-gap" => {
                 if let Some(l) = len(v) {
                     self.column_gap = l;
                 }
@@ -1615,7 +1635,7 @@ impl ComputedStyle {
             }
             // Properties we knowingly ignore but do not treat as errors.
             "transition" | "transition-property" | "transition-duration" | "transition-timing-function"
-            | "animation" | "animation-name" | "animation-duration"
+            | "animation-duration"
             | "text-shadow" | "filter" | "backdrop-filter" | "will-change"
             | "user-select" | "-webkit-user-select" | "pointer-events" | "outline" | "outline-offset"
             | "outline-color" | "outline-style" | "outline-width" | "caret-color" | "appearance"
@@ -1628,7 +1648,7 @@ impl ComputedStyle {
             | "-webkit-font-smoothing" | "zoom" | "translate" | "rotate" | "scale" | "offset"
             | "background-blend-mode" | "background-origin" | "backface-visibility"
             | "perspective" | "perspective-origin" | "transform-style"
-            | "grid-gap" | "grid-row-gap" | "grid-column-gap" | "place-self"
+            | "place-self"
             | "scrollbar-width" | "scrollbar-color" | "accent-color" | "writing-mode"
             | "text-orientation" | "float-defer" | "shape-outside" | "shape-margin" | "contain-intrinsic-size"
             | "anchor-name" | "position-anchor" => {}
@@ -2031,6 +2051,45 @@ impl EdgesLength {
             _ => self.left.resolve_or(0.0, 0.0),
         }
     }
+}
+
+/// Picks the animation-name out of an `animation` shorthand. Timing
+/// functions, durations, counts and the other keywords are not names; an
+/// unresolved `var()` is skipped rather than treated as one.
+fn animation_name(value: &str) -> Option<String> {
+    const KEYWORDS: &[&str] = &[
+        "none",
+        "normal",
+        "reverse",
+        "alternate",
+        "alternate-reverse",
+        "forwards",
+        "backwards",
+        "both",
+        "running",
+        "paused",
+        "infinite",
+        "linear",
+        "ease",
+        "ease-in",
+        "ease-out",
+        "ease-in-out",
+        "step-start",
+        "step-end",
+    ];
+    for token in value.split_whitespace() {
+        let lower = token.to_ascii_lowercase();
+        if KEYWORDS.contains(&lower.as_str())
+            || token.contains('(')
+            || token.parse::<f32>().is_ok()
+            || token.ends_with("ms")
+            || (token.ends_with('s') && token[..token.len() - 1].parse::<f32>().is_ok())
+        {
+            continue;
+        }
+        return Some(token.trim_matches(|c| c == '"' || c == '\'').to_string());
+    }
+    None
 }
 
 fn parse_flex_shorthand(style: &mut ComputedStyle, value: &str, ctx: &StyleCtx) {

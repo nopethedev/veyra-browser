@@ -915,7 +915,12 @@ fn accept_for(kind: ResourceType) -> String {
         ResourceType::Document => "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8".into(),
         ResourceType::StyleSheet => "text/css,*/*;q=0.1".into(),
         ResourceType::Script => "*/*".into(),
-        ResourceType::Image => "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8,*/*;q=0.5".into(),
+        // Only formats the decoder can actually read. Advertising AVIF made
+        // Shopify's CDN answer with AVIF for every product photo, and every one
+        // of them then failed to decode (Dawn's product page rendered blank).
+        ResourceType::Image => {
+            "image/webp,image/png,image/jpeg,image/gif,image/*;q=0.8,*/*;q=0.5".into()
+        }
         ResourceType::Font => "font/woff2,font/woff,font/ttf,*/*;q=0.5".into(),
         ResourceType::Fetch => "*/*".into(),
         ResourceType::Other => "*/*".into(),
@@ -1033,4 +1038,20 @@ pub fn response_is_stale(headers: &[(String, String)]) -> bool {
         .map(|v| v.to_ascii_lowercase().contains("no-cache") || v.to_ascii_lowercase().contains("no-store"))
         .unwrap_or(false)
         || header_get(headers, "expires").and_then(parse_http_date).map(|e| e < now_unix()).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_accept_only_advertises_formats_the_decoder_reads() {
+        let accept = accept_for(ResourceType::Image);
+        for supported in ["image/webp", "image/png", "image/jpeg", "image/gif"] {
+            assert!(accept.contains(supported), "missing {supported}: {accept}");
+        }
+        // `veyra-paint`'s image decoder has no AVIF support, so asking for it
+        // forced CDNs to serve bytes that could never be painted.
+        assert!(!accept.contains("avif"), "advertises undecodable AVIF: {accept}");
+    }
 }
