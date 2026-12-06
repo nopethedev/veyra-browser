@@ -1646,6 +1646,10 @@ mod tests {
             Some(Length::Px(32.0))
         );
         assert_eq!(
+            parse_length("calc(3rem * .5)", 16.0, 16.0, vp),
+            Some(Length::Px(24.0))
+        );
+        assert_eq!(
             parse_length("calc((100% - 20px) / 2)", 16.0, 16.0, vp),
             Some(Length::Calc { px: -10.0, pct: 50.0 })
         );

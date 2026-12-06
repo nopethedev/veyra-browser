@@ -882,7 +882,12 @@ impl StyleEngine {
                 rank_key(*origin, d.important, *layer, *spec, *order)
             });
         for (d, spec, origin, order, layer) in &matched {
-            if d.name == "font-size" || d.name == "color-scheme" {
+            // Custom properties were already collected in cascade order above.
+            // Re-applying them here would make a declaration in between resolve
+            // against an earlier value: Bootstrap's `.container-xxl` padding
+            // (`calc(var(--bs-gutter-x) * .5)`) then read its own 1.5rem before
+            // `.bd-gutter`'s 3rem, giving a 12px gutter instead of 24px.
+            if d.name == "font-size" || d.name == "color-scheme" || d.name.starts_with("--") {
                 continue;
             }
             let value = resolve_vars(&d.value, &style.custom_properties, 0);
@@ -1621,6 +1626,19 @@ mod tests {
         );
         let p = doc.get_element_by_id("p").unwrap();
         assert_eq!(engine.style(p).color, Color::rgb(255, 0, 0));
+    }
+
+    #[test]
+    fn later_custom_property_override_is_visible_to_every_declaration() {
+        // Bootstrap `.container-xxl` + `.bd-gutter`: the padding declaration
+        // sits between the two `--bs-gutter-x` declarations in cascade order.
+        let (doc, engine) = styled(
+            "<div id=d class=\"container gutter\"></div>",
+            ".container { --bs-gutter-x: 1.5rem; padding-left: calc(var(--bs-gutter-x) * .5) }\
+             .gutter { --bs-gutter-x: 3rem }",
+        );
+        let d = doc.get_element_by_id("d").unwrap();
+        assert_eq!(engine.style(d).padding.left, Length::px(24.0));
     }
 
     #[test]
