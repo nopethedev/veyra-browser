@@ -979,8 +979,13 @@ impl<'a> Engine<'a> {
             // A top border or padding separates a box's margin from its
             // first child's; without one the margins are adjoining.
             let top_edge = padding.top + border.top;
+            let bottom_edge = padding.bottom + border.bottom;
             let allow_top = !bfc && !is_root && top_edge <= 0.0;
-            let allow_bottom = allow_top && explicit_h.is_none();
+            // Top padding only separates the top margin; it says nothing
+            // about the bottom edge. Grid by Example's header has 8px of top
+            // padding and no bottom edge, so its nav's 26px bottom margin
+            // still collapses through the header.
+            let allow_bottom = !bfc && !is_root && bottom_edge <= 0.0 && explicit_h.is_none();
             let (kids, h, ctop, cbottom) = match kind {
                 LayoutKind::Flex => {
                     let (k, h) = self.layout_flex(node, &style, content_rect, child_cb_height, depth);
@@ -1385,6 +1390,16 @@ impl<'a> Engine<'a> {
         let attr_h = if style.size_declared & 2 != 0 { None } else { attr_h };
         let w_spec = w.or(attr_w);
         let h_spec = h.or(attr_h);
+        // An iframe has a 300x150 intrinsic size but no intrinsic aspect
+        // ratio: a width alone leaves the other axis at its default (150),
+        // unlike an image where the explicit width re-derives the height.
+        // `width`/`height` attributes are presentation hints, overridden by
+        // CSS; percentages resolve against the containing block.
+        if tag == "iframe" {
+            let fw = w_spec.unwrap_or(iw).max(0.0);
+            let fh = h_spec.unwrap_or(ih).max(0.0);
+            return (fw, fh);
+        }
         let Some((vw, vh)) = view_box else {
             // Replaced elements keep their aspect ratio on the axis that is
             // `auto`, and a `max-height` that clamps the definite axis feeds
@@ -1594,19 +1609,10 @@ impl<'a> Engine<'a> {
                         continue;
                     }
                     if cs.position.is_out_of_flow() {
-                        self.flush_inline_if_any(
-                            &mut inline_items,
-                            &mut children,
-                            content,
-                            style,
-                            node,
-                            &mut y,
-                            &mut strut,
-                            &mut last_was_inline,
-                            &mut deferred,
-                            &mut first_block,
-                            depth,
-                        );
+                        // Out-of-flow boxes do not interrupt a line box. The
+                        // hidden radios between Dawn's variant labels are
+                        // absolutely positioned; flushing here put every label
+                        // on its own line and stacked the pills.
                         let cb = self.containing_block();
                         let mut static_y = y + strut.value();
                         let b = self.layout_absolute(child, None, &cs, cb, &mut static_y, content, depth);
@@ -2418,10 +2424,11 @@ impl<'a> Engine<'a> {
                         };
                         let start_texts = self.texts.len();
                         let start_images = self.images_out.len();
-                        // `placed.w` is a border-box width, which is exactly
-                        // what `layout_element` takes for every box-sizing
-                        // value (it subtracts the padding itself).
-                        let forced_w = placed.w;
+                        let margins = self.resolve_margins(&st, max_w);
+                        // `placed.w` is the margin-box width: subtract the
+                        // side margins before handing layout a border-box
+                        // width. `layout_element` adds the margins to x/y itself.
+                        let forced_w = (placed.w - margins.left - margins.right).max(0.0);
                         let mut b = self.layout_element(
                             node,
                             None,
@@ -2434,7 +2441,9 @@ impl<'a> Engine<'a> {
                             kind_for(&st, self.doc.tag_name(node)),
                             depth + 1,
                         );
-                        let dy = ay - b.rect.y;
+                        // `ay` is the margin-box top; `layout_element` has
+                        // already added margin-top to the border box.
+                        let dy = ay + margins.top - b.rect.y;
                         if dy.abs() > 0.01 {
                             self.translate_subtree(&mut b, 0.0, dy, start_texts, start_images);
                         }
@@ -2638,13 +2647,18 @@ impl<'a> Engine<'a> {
                 {
                     let cb_w = self.inline_cb_w.unwrap_or_else(|| self.containing_block().w);
                     let (w, h) = self.measure_atomic(node, &style, cb_w);
+                    // Vertical and horizontal margins of an inline-block are
+                    // part of the line box: Dawn's pill labels are 36px tall
+                    // with 7px top and 2px bottom margins, so each row is 45px.
+                    // Leaving them out stacked the three rows 36px apart.
+                    let margins = self.resolve_margins(&style, cb_w);
                     out.push(InlineToken {
                         kind: TokenKind::Atomic { node },
                         text: String::new(),
-                        width: w,
+                        width: w + margins.left + margins.right,
                         font: FontSpec::from_style(&style),
                         line_height: style.line_height,
-                        height: h,
+                        height: h + margins.top + margins.bottom,
                         style: style.clone(),
                         node: Some(node),
                         ancestors: ancestors.clone(),
@@ -2874,8 +2888,25 @@ impl<'a> Engine<'a> {
         if is_replaced_tag(&tag) {
             // Percentages resolve against the containing block, not the
             // viewport (`<svg style="width:50%">` in a 500px column is 250px).
+            // The token is a border box: an iframe's 300x150 content plus its
+            // 2px UA border is 304x154, not 300x150.
             let (iw, ih) = self.replaced_size(node, style, &tag, cb_width);
-            return (iw, ih);
+            let pad = style.padding.to_edges(cb_width);
+            let border = style.border_edges_width();
+            let border_box = style.box_sizing == BoxSizing::BorderBox;
+            let w_declared = style.width.resolve(cb_width).is_some();
+            let h_declared = style.height.resolve(cb_width).is_some();
+            let w = if border_box && w_declared {
+                iw
+            } else {
+                iw + pad.horizontal() + border.horizontal()
+            };
+            let h = if border_box && h_declared {
+                ih
+            } else {
+                ih + pad.vertical() + border.vertical()
+            };
+            return (w, h);
         }
         if is_form_control(&tag) && tag != "button" {
             // Returns the border box. A specified size is converted from the
@@ -4410,7 +4441,10 @@ impl<'a> Engine<'a> {
         let m = self.fonts.metrics(&token.font);
         let leading = token.line_height - (m.ascent + m.descent);
         let inner = leading / 2.0 + m.ascent;
-        let top = token.style.padding.to_edges(max_w).top + token.style.border_edges_width().top;
+        let margin = self.resolve_margins(&token.style, max_w);
+        let top = margin.top
+            + token.style.padding.to_edges(max_w).top
+            + token.style.border_edges_width().top;
         let ascent = (top + inner).clamp(0.0, token.height);
         (ascent, (token.height - ascent).max(0.0))
     }
@@ -6499,6 +6533,135 @@ mod tests {
         assert_eq!(p.y, 40.0, "parent margin did not collapse with child");
         assert_eq!(c.y, 40.0);
         assert_eq!(p.h, 20.0, "child margin leaked into the parent height");
+    }
+
+    #[test]
+    fn parent_and_last_child_margins_collapse_even_with_top_padding() {
+        let (doc, tree) = build(
+            "<div id=p><div id=n style='height:43px;margin-bottom:26px'></div></div><div id=after style='height:10px'></div>",
+            "body{margin:0} #p{padding-top:8px}",
+            500.0,
+        );
+        let p = tree.boxes[&doc.get_element_by_id("p").unwrap()];
+        let after = tree.boxes[&doc.get_element_by_id("after").unwrap()];
+        // The top padding separates the top margin only; the nav's bottom
+        // margin still collapses through the header.
+        assert_eq!(p.h, 51.0, "header kept the child's bottom margin");
+        assert_eq!(after.y, 77.0, "collapsed bottom margin disappeared");
+    }
+
+    #[test]
+    fn bottom_padding_or_explicit_height_contains_last_child_margin() {
+        let (doc, tree) = build(
+            "<div id=p><div style='height:20px;margin-bottom:26px'></div></div><div id=a style='height:1px'></div><div id=q><div style='height:20px;margin-bottom:26px'></div></div><div id=b style='height:1px'></div>",
+            "body{margin:0} #p{padding-bottom:8px} #q{height:40px}",
+            500.0,
+        );
+        let p = tree.boxes[&doc.get_element_by_id("p").unwrap()];
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let q = tree.boxes[&doc.get_element_by_id("q").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        assert_eq!(p.h, 54.0, "bottom padding must contain the margin");
+        assert_eq!(a.y, 54.0, "margin escaped through padding");
+        assert_eq!(q.h, 40.0);
+        assert_eq!(b.y, q.bottom(), "margin escaped an explicit height");
+    }
+
+    #[test]
+    fn adjacent_sibling_margins_take_the_larger() {
+        let (doc, tree) = build(
+            "<div id=a style='height:20px;margin-bottom:30px'></div><div id=b style='height:20px;margin-top:10px'></div>",
+            "body{margin:0}",
+            500.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        assert_eq!(b.y, a.bottom() + 30.0);
+    }
+
+    #[test]
+    fn top_padding_prevents_first_child_margin_from_escaping() {
+        let (doc, tree) = build(
+            "<div id=p><div style='height:20px;margin-top:20px'></div></div>",
+            "body{margin:0} #p{padding-top:8px}",
+            500.0,
+        );
+        let p = tree.boxes[&doc.get_element_by_id("p").unwrap()];
+        assert_eq!(p.y, 0.0);
+        assert_eq!(p.h, 48.0, "first child margin escaped through top padding");
+    }
+
+    #[test]
+    fn overflow_flex_and_grid_contain_child_margins() {
+        let (doc, tree) = build(
+            "<div id=o><div style='height:20px;margin-top:20px'></div></div>\
+             <div id=f><div style='height:20px;width:10px;margin-top:20px'></div></div>\
+             <div id=g><div style='height:20px;width:10px;margin-top:20px'></div></div>",
+            "body{margin:0} #o{overflow:hidden} #f{display:flex} #g{display:grid}",
+            500.0,
+        );
+        let o = tree.boxes[&doc.get_element_by_id("o").unwrap()];
+        let f = tree.boxes[&doc.get_element_by_id("f").unwrap()];
+        let g = tree.boxes[&doc.get_element_by_id("g").unwrap()];
+        assert_eq!(o.h, 40.0, "overflow BFC let the margin escape");
+        assert_eq!(f.h, 40.0, "flex container let the item's margin escape");
+        assert_eq!(g.h, 40.0, "grid container let the item's margin escape");
+    }
+
+    #[test]
+    fn bfc_contains_a_float_and_its_margin() {
+        let (doc, tree) = build(
+            "<div id=p><div style='float:left;width:10px;height:20px;margin-top:10px'></div></div><div id=after style='height:1px'></div>",
+            "body{margin:0} #p{overflow:hidden}",
+            500.0,
+        );
+        let p = tree.boxes[&doc.get_element_by_id("p").unwrap()];
+        let after = tree.boxes[&doc.get_element_by_id("after").unwrap()];
+        assert_eq!(p.h, 30.0, "float margin was not contained");
+        assert_eq!(after.y, 30.0);
+    }
+
+    #[test]
+    fn inline_block_margins_are_part_of_the_line_box() {
+        let (doc, tree) = build(
+            "<div id=box><div id=a>x</div><div id=b>y</div></div>",
+            "body{margin:0} #box{width:200px} #a,#b{display:inline-block;width:20px;height:20px;margin:7px 5px 2px 3px}",
+            300.0,
+        );
+        let container = tree.boxes[&doc.get_element_by_id("box").unwrap()];
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        assert_eq!(container.h, 29.0, "line box should include vertical margins");
+        assert_eq!(a.x, 3.0, "margin-left should move the border box");
+        assert_eq!(a.y, 7.0, "margin-top should move the border box");
+        assert_eq!(b.x, a.right() + 5.0 + 3.0, "side margins should separate the boxes");
+    }
+
+    #[test]
+    fn iframe_default_attributes_and_css_sizes_do_not_share_a_ratio() {
+        let (doc, tree) = build(
+            "<iframe id=d></iframe><iframe id=a width=400 height=200></iframe>\
+             <iframe id=w width=400></iframe><iframe id=h height=200></iframe>\
+             <iframe id=c style='width:120px'></iframe><iframe id=ch style='height:90px'></iframe>\
+             <iframe id=o width=400 height=200 style='width:200px'></iframe>\
+             <iframe id=p style='width:50%'></iframe>",
+            "body{margin:0}",
+            500.0,
+        );
+        let size = |id: &str| {
+            let b = tree.boxes[&doc.get_element_by_id(id).unwrap()];
+            (b.w, b.h)
+        };
+        // Chromium's UA iframe has a 2px inset border and content-box sizing,
+        // so these are the outer (border-box) sizes.
+        assert_eq!(size("d"), (304.0, 154.0), "default iframe size");
+        assert_eq!(size("a"), (404.0, 204.0), "attribute size");
+        assert_eq!(size("w"), (404.0, 154.0), "width alone kept the 2:1 ratio");
+        assert_eq!(size("h"), (304.0, 204.0), "height alone kept the 2:1 ratio");
+        assert_eq!(size("c"), (124.0, 154.0), "CSS width alone");
+        assert_eq!(size("ch"), (304.0, 94.0), "CSS height alone");
+        assert_eq!(size("o"), (204.0, 204.0), "CSS width did not override the attribute");
+        assert_eq!(size("p"), (254.0, 154.0), "percentage width");
     }
 
     #[test]

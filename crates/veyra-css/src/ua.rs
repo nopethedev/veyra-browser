@@ -165,7 +165,7 @@ dialog:not([open]) { display: none; }
 slot { display: contents; }
 q::before { content: "\0022"; }
 q::after { content: "\0022"; }
-iframe { display: inline-block; width: 300px; height: 150px; border: 2px inset #999; }
+iframe { display: inline-block; box-sizing: content-box; border: 2px inset #999; }
 canvas, video { display: inline-block; }
 br { display: inline; }
 "#;
