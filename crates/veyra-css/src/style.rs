@@ -89,6 +89,13 @@ pub enum BackgroundClip {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundOrigin {
+    BorderBox,
+    PaddingBox,
+    ContentBox,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackgroundRepeat {
     Repeat,
     NoRepeat,
@@ -396,9 +403,17 @@ pub struct ComputedStyle {
     /// empty list means `repeat` for every layer.
     pub background_repeats: Vec<BackgroundRepeat>,
     pub background_clip: BackgroundClip,
+    /// `background-origin` values, one per layer in the declared list. An
+    /// empty list means the initial `padding-box` for every layer.
+    pub background_origins: Vec<BackgroundOrigin>,
     /// `background-size` values, one per layer in the declared list. An empty
     /// list means `auto` for every layer.
     pub background_sizes: Vec<BackgroundSize>,
+    /// `background-position` values, one per layer in the declared list. An
+    /// empty list means `0% 0%` for every layer.
+    pub background_positions: Vec<(Length, Length)>,
+    /// Kept for style serialization and older callers; the per-layer list is
+    /// what painting uses.
     pub background_position: (Length, Length),
     pub background_fixed: bool,
 
@@ -449,6 +464,8 @@ impl ComputedStyle {
         c.background_repeats = self.background_repeats.clone();
         c.background_sizes = self.background_sizes.clone();
         c.background_position = self.background_position;
+        c.background_positions = self.background_positions.clone();
+        c.background_origins = self.background_origins.clone();
         c.background_clip = self.background_clip;
         c.box_shadows = self.box_shadows.clone();
         c.cursor = self.cursor;
@@ -559,7 +576,9 @@ impl ComputedStyle {
             mask_image: None,
             background_repeats: Vec::new(),
             background_clip: BackgroundClip::BorderBox,
+            background_origins: Vec::new(),
             background_sizes: Vec::new(),
+            background_positions: Vec::new(),
             background_position: (Length::percent(0.0), Length::percent(0.0)),
             background_fixed: false,
             list_style_type: ListStyleType::Disc,
@@ -591,6 +610,25 @@ impl ComputedStyle {
 
     /// The size for layer `i`. CSS lists repeat cyclically, and an empty list
     /// means the initial `auto`.
+    /// The positioning area for layer `i`. CSS defaults it to the padding
+    /// box; the border box is used for layers that explicitly ask for it.
+    pub fn background_origin_at(&self, i: usize) -> BackgroundOrigin {
+        if self.background_origins.is_empty() {
+            BackgroundOrigin::PaddingBox
+        } else {
+            self.background_origins[i % self.background_origins.len()]
+        }
+    }
+
+    /// The position for layer `i`. Lists repeat cyclically.
+    pub fn background_position_at(&self, i: usize) -> (Length, Length) {
+        if self.background_positions.is_empty() {
+            (Length::percent(0.0), Length::percent(0.0))
+        } else {
+            self.background_positions[i % self.background_positions.len()]
+        }
+    }
+
     pub fn background_size_at(&self, i: usize) -> BackgroundSize {
         if self.background_sizes.is_empty() {
             BackgroundSize::Auto
@@ -960,9 +998,11 @@ impl ComputedStyle {
             }
             "background-image" => {
                 // The value is a comma-separated layer list preserving order;
-                // the first layer paints on top. One image and one gradient
-                // are kept, and `none` keeps an empty layer so the repeat and
-                // size lists stay aligned with it.
+                // the first layer paints on top. Every layer is kept, including
+                // repeated images and gradients, so a pair such as
+                // `url(texture.png), linear-gradient(...)` paints the texture
+                // over the gradient; `none` keeps an empty layer so the other
+                // per-layer lists stay aligned with it.
                 self.background_layers.clear();
                 for layer in split_commas(v) {
                     let trimmed = layer.trim();
@@ -971,18 +1011,16 @@ impl ComputedStyle {
                         continue;
                     }
                     if let Some(url) = crate::parser::parse_url_value(&layer, &ctx.base_url) {
-                        if !self.background_layers.iter().any(|l| l.image.is_some()) {
-                            self.background_layers.push(BackgroundLayer { image: Some(url), gradient: None });
-                        }
+                        self.background_layers.push(BackgroundLayer { image: Some(url), gradient: None });
                         continue;
                     }
                     if let Some(g) = parse_linear_gradient(&layer) {
-                        if !self.background_layers.iter().any(|l| l.gradient.is_some()) {
-                            self.background_layers.push(BackgroundLayer {
-                                image: None,
-                                gradient: Some((g.0, g.1)),
-                            });
-                        }
+                        self.background_layers.push(BackgroundLayer {
+                            image: None,
+                            gradient: Some((g.0, g.1)),
+                        });
+                    } else {
+                        self.background_layers.push(BackgroundLayer { image: None, gradient: None });
                     }
                 }
             }
@@ -1012,42 +1050,35 @@ impl ComputedStyle {
                     self.background_sizes = sizes;
                 }
             }
+            "background-origin" => {
+                let origins: Vec<BackgroundOrigin> = split_commas(v)
+                    .into_iter()
+                    .map(|layer| match layer.trim() {
+                        "border-box" => BackgroundOrigin::BorderBox,
+                        "content-box" => BackgroundOrigin::ContentBox,
+                        _ => BackgroundOrigin::PaddingBox,
+                    })
+                    .collect();
+                if !origins.is_empty() {
+                    self.background_origins = origins;
+                }
+            }
             "background-position" => {
-                let parts: Vec<&str> = v.split_whitespace().collect();
-                let mut x = Length::percent(0.0);
-                let mut y = Length::percent(0.0);
-                for (i, p) in parts.iter().enumerate() {
-                    let l = match *p {
-                        "left" => Some(Length::percent(0.0)),
-                        "center" => Some(Length::percent(50.0)),
-                        "right" => Some(Length::percent(100.0)),
-                        "top" => None,
-                        "bottom" => None,
-                        other => len(other),
-                    };
-                    if let Some(l) = l {
-                        if i == 0 {
-                            x = l;
-                        } else {
-                            y = l;
-                        }
-                    }
+                let positions: Vec<(Length, Length)> = split_commas(v)
+                    .into_iter()
+                    .map(|layer| parse_background_position(&layer))
+                    .collect();
+                if !positions.is_empty() {
+                    self.background_position = positions[0];
+                    self.background_positions = positions;
                 }
-                if parts.first() == Some(&"top") {
-                    y = Length::percent(0.0);
-                    if parts.get(1) == Some(&"bottom") {
-                        y = Length::percent(100.0);
-                    }
-                }
-                if parts.first() == Some(&"bottom") {
-                    y = Length::percent(100.0);
-                }
-                self.background_position = (x, y);
             }
             "background" => {
                 self.background_layers.clear();
                 self.background_repeats.clear();
                 self.background_sizes.clear();
+                self.background_origins.clear();
+                self.background_positions.clear();
                 self.background_color = Color::TRANSPARENT;
                 // A top-level comma starts the next layer, so
                 // `url(icon.svg) no-repeat, linear-gradient(...)` gives each
@@ -1646,7 +1677,7 @@ impl ComputedStyle {
             | "line-clamp" | "-webkit-line-clamp" | "unicode-bidi" | "tab-size" | "hyphens"
             | "font-variant" | "font-feature-settings" | "font-stretch" | "text-rendering"
             | "-webkit-font-smoothing" | "zoom" | "translate" | "rotate" | "scale" | "offset"
-            | "background-blend-mode" | "background-origin" | "backface-visibility"
+            | "background-blend-mode" | "backface-visibility"
             | "perspective" | "perspective-origin" | "transform-style"
             | "place-self"
             | "scrollbar-width" | "scrollbar-color" | "accent-color" | "writing-mode"
@@ -2849,6 +2880,37 @@ mod tests {
     }
 
     #[test]
+    fn background_position_and_origin_take_per_layer_lists() {
+        let mut c = ctx();
+        c.base_url = Url::parse("https://example.test/").unwrap();
+        let mut s = ComputedStyle::initial();
+        assert!(s.apply(
+            "background-image",
+            "url(a.png), linear-gradient(#fff, #000), url(b.png)",
+            &c
+        ));
+        // All three layers survive, including two images of the same kind.
+        assert_eq!(s.background_layers.len(), 3);
+        assert!(s.background_layers[0].image.is_some());
+        assert!(s.background_layers[1].gradient.is_some());
+        assert!(s.background_layers[2].image.is_some());
+        assert!(s.apply("background-position", "10px 20px, center top, right bottom", &c));
+        assert_eq!(s.background_position_at(0), (Length::Px(10.0), Length::Px(20.0)));
+        assert_eq!(
+            s.background_position_at(1),
+            (Length::Percent(50.0), Length::Percent(0.0))
+        );
+        assert_eq!(
+            s.background_position_at(2),
+            (Length::Percent(100.0), Length::Percent(100.0))
+        );
+        assert!(s.apply("background-origin", "border-box, content-box", &c));
+        assert_eq!(s.background_origin_at(0), BackgroundOrigin::BorderBox);
+        assert_eq!(s.background_origin_at(1), BackgroundOrigin::ContentBox);
+        assert_eq!(s.background_origin_at(2), BackgroundOrigin::BorderBox);
+    }
+
+    #[test]
     fn two_keyword_repeat_normalizes_like_chromium() {
         let c = ctx();
         let mut s = ComputedStyle::initial();
@@ -2920,6 +2982,76 @@ mod tests {
 /// `repeat no-repeat` pair back to the shorthand keyword (`repeat-x`), so that
 /// is all the painter needs. `space`/`round` are not implemented and fall back
 /// to `repeat`.
+fn background_position_length(v: &str) -> Option<Length> {
+    let v = v.trim();
+    if let Some(p) = v.strip_suffix('%') {
+        return p.trim().parse::<f32>().ok().map(|p| Length::percent(p / 100.0));
+    }
+    v.trim_end_matches("px")
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .map(Length::px)
+}
+
+/// Parses one layer of `background-position`. A lone length is the x
+/// position with `center` y; a lone vertical keyword centres x; a lone
+/// horizontal keyword centres y. Two values may be in either order when they
+/// name different axes (`top center`, `right bottom`).
+fn parse_background_position(v: &str) -> (Length, Length) {
+    let parts: Vec<&str> = v.split_whitespace().collect();
+    let keyword = |p: &str| -> Option<(bool, Length)> {
+        match p {
+            "left" => Some((true, Length::percent(0.0))),
+            "right" => Some((true, Length::percent(100.0))),
+            "top" => Some((false, Length::percent(0.0))),
+            "bottom" => Some((false, Length::percent(100.0))),
+            "center" => Some((true, Length::percent(50.0))),
+            _ => None,
+        }
+    };
+    let mut x = None;
+    let mut y = None;
+    let mut lengths = Vec::new();
+    for part in &parts {
+        if *part == "center" {
+            if x.is_none() {
+                x = Some(Length::percent(50.0));
+            } else if y.is_none() {
+                y = Some(Length::percent(50.0));
+            } else {
+                x = Some(Length::percent(50.0));
+            }
+        } else if let Some((horizontal, l)) = keyword(part) {
+            if horizontal {
+                if x.is_none() {
+                    x = Some(l);
+                } else if y.is_none() {
+                    y = Some(Length::percent(50.0));
+                    x = Some(l);
+                }
+            } else if y.is_none() {
+                y = Some(l);
+            }
+        } else if let Some(l) = background_position_length(part) {
+            lengths.push(l);
+        }
+    }
+    // Bare lengths fill x then y. If a keyword already claimed an axis, the
+    // next length belongs to the other one.
+    for l in lengths {
+        if x.is_none() {
+            x = Some(l);
+        } else if y.is_none() {
+            y = Some(l);
+        }
+    }
+    (
+        x.unwrap_or_else(|| Length::percent(50.0)),
+        y.unwrap_or_else(|| Length::percent(50.0)),
+    )
+}
+
 fn parse_background_repeat(v: &str) -> BackgroundRepeat {
     let tokens: Vec<&str> = v.split_whitespace().collect();
     let keyword = |t: &str| match t {

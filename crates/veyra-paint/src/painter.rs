@@ -2,12 +2,12 @@
 //! shadows, images, text, form controls, clipping, scrolling, opacity and
 //! 2D transforms.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use veyra_common::{Color, Point, Rect, Size};
-use veyra_css::style::{BackgroundClip, BackgroundRepeat, BackgroundSize, Transform2D};
+use veyra_css::style::{BackgroundClip, BackgroundOrigin, BackgroundRepeat, BackgroundSize, Transform2D};
 use veyra_css::style::TextDecoration;
 use veyra_css::values::{BorderStyle, Overflow, Position, TextAlign};
 use veyra_dom::NodeId;
@@ -147,6 +147,10 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
     for t in &cfg.tree.texts {
         texts.entry(t.owner).or_default().push(t);
     }
+    let mut hidden = HashSet::new();
+    if let Some(root) = &cfg.tree.root {
+        collect_hidden_nodes(root, false, &mut hidden);
+    }
     let mut painter = Painter {
         canvas,
         fonts: cfg.fonts,
@@ -157,6 +161,7 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
         clip: vec![clip],
         texts,
         all_texts: &cfg.tree.texts,
+        hidden,
         layer_budget: 6,
         svg_cache: HashMap::new(),
         fixed_mode: mode,
@@ -180,6 +185,10 @@ struct Painter<'a> {
     clip: Vec<Rect>,
     texts: HashMap<Option<NodeId>, Vec<&'a TextFragment>>,
     all_texts: &'a [TextFragment],
+    /// Nodes inside a `clip: rect(0 0 0 0)` subtree. Layout can contain more
+    /// than one box for such a node; consulting the node set keeps every copy
+    /// (and the text fragments it owns) out of painting.
+    hidden: HashSet<NodeId>,
     layer_budget: u32,
     /// Rasterised inline SVG artwork keyed by source identity, pixel size and
     /// colour, so a repeated icon is only drawn once.
@@ -233,7 +242,7 @@ impl<'a> Painter<'a> {
     fn paint_box(&mut self, b: &LayoutBox, skip_layer: bool) {
         // `clip: rect(0,0,0,0)` takes the box and its subtree out of painting
         // while leaving it in the DOM (and readable to assistive tech).
-        if b.style.clip_hidden {
+        if b.style.clip_hidden || b.node.is_some_and(|n| self.hidden.contains(&n)) {
             return;
         }
         match self.fixed_mode {
@@ -491,8 +500,7 @@ impl<'a> Painter<'a> {
     }
 
     fn paint_background_geometry(&mut self, b: &LayoutBox) {
-        let rect = self.map(b.rect);
-        let radius = b.style.border_radius * self.scale;
+        let (clip_rect, radius) = self.background_clip_box(b);
         let clip = self.clip_rect();
         // A masked element paints nothing here: its background is only a source
         // for the mask. Without a rasteriser the icon tiles (`mask-image`
@@ -501,35 +509,127 @@ impl<'a> Painter<'a> {
             return;
         }
         if b.style.background_color.a > 0 {
-            self.canvas
-                .fill_round_rect(rect, radius, b.style.background_color, clip);
+            // `background_clip_box` is in document coordinates; the canvas
+            // draw call needs the scrolled, scaled rect. Without `map` the
+            // colour stayed at the document origin and scrolling tore it away
+            // from its box (only a full repaint at a non-zero scroll showed it).
+            self.canvas.fill_round_rect(
+                self.map(clip_rect),
+                radius,
+                b.style.background_color,
+                clip,
+            );
         }
         // Later layers paint first, so the first layer ends up on top.
         for (i, layer) in b.style.background_layers.iter().enumerate().rev() {
+            let area = self.background_area(b, i);
+            let position = b.style.background_position_at(i);
+            let size = b.style.background_size_at(i);
             if let Some((angle, stops)) = &layer.gradient {
-                self.canvas
-                    .fill_gradient(rect, *angle, stops, clip, radius);
+                let dst = self.background_layer_rect(area, size, position);
+                let layer_radius = if Self::same_rect(dst, clip_rect) {
+                    radius
+                } else {
+                    0.0
+                };
+                self.canvas.fill_gradient(
+                    self.map(dst),
+                    *angle,
+                    stops,
+                    clip,
+                    layer_radius,
+                );
             }
             if let Some(url) = &layer.image {
                 if let Some(img) = self.images.get(url) {
-                    let size = b.style.background_size_at(i);
                     let repeat = b.style.background_repeat_at(i);
-                    self.paint_background_image(b, &img, radius, size, repeat);
+                    self.paint_background_image(
+                        &img,
+                        area,
+                        clip_rect,
+                        radius,
+                        position,
+                        size,
+                        repeat,
+                    );
                 }
             }
         }
     }
 
+    /// The box a background is clipped to, before the scroll clip. The
+    /// radius shrinks with the box so a padding-box background does not leak
+    /// past the rounded border.
+    fn background_clip_box(&self, b: &LayoutBox) -> (Rect, f32) {
+        let radius = b.style.border_radius * self.scale;
+        let border = b.border.top.max(b.border.right).max(b.border.bottom).max(b.border.left);
+        match b.style.background_clip {
+            BackgroundClip::PaddingBox => (b.padding_box(), (radius - border).max(0.0)),
+            BackgroundClip::ContentBox => {
+                let pad = b
+                    .padding
+                    .top
+                    .max(b.padding.right)
+                    .max(b.padding.bottom)
+                    .max(b.padding.left);
+                (b.content, (radius - border - pad).max(0.0))
+            }
+            _ => (b.rect, radius),
+        }
+    }
+
+    /// The area `background-position` and percentage sizes resolve against.
+    fn background_area(&self, b: &LayoutBox, i: usize) -> Rect {
+        match b.style.background_origin_at(i) {
+            BackgroundOrigin::BorderBox => b.rect,
+            BackgroundOrigin::ContentBox => b.content,
+            BackgroundOrigin::PaddingBox => b.padding_box(),
+        }
+    }
+
+    fn same_rect(a: Rect, b: Rect) -> bool {
+        (a.x - b.x).abs() < 0.01
+            && (a.y - b.y).abs() < 0.01
+            && (a.w - b.w).abs() < 0.01
+            && (a.h - b.h).abs() < 0.01
+    }
+
+    /// Destination rect for a gradient layer. A gradient has no intrinsic
+    /// dimensions, so `auto` is the positioning area; an explicit size still
+    /// applies, and one auto axis follows the area.
+    fn background_layer_rect(
+        &self,
+        area: Rect,
+        size: BackgroundSize,
+        position: (veyra_css::values::Length, veyra_css::values::Length),
+    ) -> Rect {
+        let (iw, ih) = match size {
+            BackgroundSize::Auto | BackgroundSize::Cover | BackgroundSize::Contain => {
+                (area.w.max(1.0), area.h.max(1.0))
+            }
+            BackgroundSize::Explicit(w, h) => {
+                let wv = w.resolve(area.w);
+                let hv = h.resolve(area.h);
+                (wv.unwrap_or(area.w).max(0.0), hv.unwrap_or(area.h).max(0.0))
+            }
+        };
+        let px = position.0.resolve(area.w - iw).unwrap_or(0.0);
+        let py = position.1.resolve(area.h - ih).unwrap_or(0.0);
+        Rect::new(area.x + px, area.y + py, iw, ih)
+    }
+
     fn paint_background_image(
         &mut self,
-        b: &LayoutBox,
         img: &Arc<Image>,
+        area: Rect,
+        clip_box: Rect,
         radius: f32,
+        position: (veyra_css::values::Length, veyra_css::values::Length),
         size: BackgroundSize,
         repeat: BackgroundRepeat,
     ) {
-        let avail_w = b.rect.w.max(1.0);
-        let avail_h = b.rect.h.max(1.0);
+        let avail_w = area.w.max(1.0);
+        let avail_h = area.h.max(1.0);
         let (iw0, ih0) = (img.width as f32, img.height as f32);
         if iw0 <= 0.0 || ih0 <= 0.0 {
             return;
@@ -562,20 +662,8 @@ impl<'a> Painter<'a> {
             iw = iw.min(avail_w);
             ih = ih.min(avail_h);
         }
-        let px = b
-            .style
-            .background_position
-            .0
-            .resolve(avail_w - iw)
-            .unwrap_or(0.0)
-            .clamp(-avail_w, avail_w);
-        let py = b
-            .style
-            .background_position
-            .1
-            .resolve(avail_h - ih)
-            .unwrap_or(0.0)
-            .clamp(-avail_h, avail_h);
+        let px = position.0.resolve(avail_w - iw).unwrap_or(0.0);
+        let py = position.1.resolve(avail_h - ih).unwrap_or(0.0);
 
         let repeat_x = matches!(
             repeat,
@@ -585,21 +673,42 @@ impl<'a> Painter<'a> {
             repeat,
             BackgroundRepeat::Repeat | BackgroundRepeat::RepeatY
         );
-        let box_clip = self.map(b.rect).intersection(&self.clip_rect());
+        let mapped_clip = self.map(clip_box).intersection(&self.clip_rect());
         if !repeat_x && !repeat_y {
-            let dst = self.map(Rect::new(b.rect.x + px, b.rect.y + py, iw, ih));
-            let clip = self.clip_rect();
+            let dst = self.map(Rect::new(area.x + px, area.y + py, iw, ih));
+            let layer_radius = if Self::same_rect(
+                Rect::new(area.x + px, area.y + py, iw, ih),
+                clip_box,
+            ) {
+                radius
+            } else {
+                0.0
+            };
             self.canvas
-                .draw_image_shared(img, dst, clip, radius, 1.0, true);
+                .draw_image_shared(img, dst, self.clip_rect(), layer_radius, 1.0, true);
             return;
         }
+        // A repeated layer's tile lattice starts at the background position
+        // and extends in both directions, so a positive position does not
+        // leave a strip of the background colour at the left/top edge.
+        let start_x = if repeat_x {
+            px - iw * (px / iw).ceil()
+        } else {
+            px
+        };
+        let start_y = if repeat_y {
+            py - ih * (py / ih).ceil()
+        } else {
+            py
+        };
         let mut tiles = 0;
-        let mut y = py;
+        let mut y = start_y;
         while y < avail_h && tiles < 400 {
-            let mut x = px;
-            while x < avail_w && tiles < 400 {
-                let dst = self.map(Rect::new(b.rect.x + x, b.rect.y + y, iw, ih));
-                self.canvas.draw_image_shared(img, dst, box_clip, 0.0, 1.0, true);
+            let mut x = start_x;
+            while x < avail_w && x + iw > 0.0 && tiles < 400 {
+                let dst = self.map(Rect::new(area.x + x, area.y + y, iw, ih));
+                self.canvas
+                    .draw_image_shared(img, dst, mapped_clip, 0.0, 1.0, true);
                 tiles += 1;
                 if !repeat_x {
                     break;
@@ -1432,19 +1541,22 @@ mod tests {
     use veyra_layout::{layout_document, NoImages};
 
     fn render(html: &str, css: &str) -> Canvas {
+        render_with_images(html, css, &ImageCache::new())
+    }
+
+    fn render_with_images(html: &str, css: &str, images: &ImageCache) -> Canvas {
         let base = Url::parse("https://example.test/").unwrap();
-        let (mut doc, _) = parse_document(html, base.clone());
+        let (doc, _) = parse_document(html, base);
         let mut styles = StyleEngine::new();
         styles.set_viewport(600.0, 400.0);
-        styles.add_stylesheet(css, &base);
+        styles.add_stylesheet(css, &doc.base_url);
         styles.compute(&doc);
         let fonts = FontSystem::new();
-        let images = ImageCache::new();
         let tree = layout_document(&doc, &styles, &fonts, &NoImages, Size::new(600.0, 400.0));
         let cfg = PaintConfig {
             tree: &tree,
             fonts: &fonts,
-            images: &images,
+            images,
             viewport: Size::new(600.0, 400.0),
             scroll: Point::ZERO,
             scale: 1.0,
@@ -1453,6 +1565,14 @@ mod tests {
             canvases: None,
         };
         paint_page(&cfg)
+    }
+
+    fn solid_image(color: Color) -> Arc<Image> {
+        let mut pixels = Vec::with_capacity(16);
+        for _ in 0..4 {
+            pixels.extend_from_slice(&[color.r, color.g, color.b, color.a]);
+        }
+        Arc::new(Image::from_rgba(2, 2, pixels))
     }
 
     fn ink(c: &Canvas) -> usize {
@@ -1509,6 +1629,107 @@ mod tests {
     }
 
     #[test]
+    fn background_layers_paint_first_on_top_and_keep_the_gradient_underlay() {
+        let mut images = ImageCache::new();
+        images.insert("https://example.test/red.png", solid_image(Color::rgb(255, 0, 0)));
+        images.insert("https://example.test/blue.png", solid_image(Color::rgb(0, 0, 255)));
+        let c = render_with_images(
+            "<body><div class='box'></div></body>",
+            "body{margin:0;background:#fff}.box{width:40px;height:40px;margin:10px;background-color:#0f0;background-image:url(red.png),url(blue.png);background-size:40px 40px;background-repeat:no-repeat;background-position:0 0}",
+            &images,
+        );
+        assert_eq!(c.get(30, 30), Color::rgb(255, 0, 0), "second image painted over the first");
+
+        let c = render_with_images(
+            "<body><div class='box'></div></body>",
+            "body{margin:0;background:#fff}.box{width:40px;height:40px;margin:10px;background-color:#00f;background-image:url(red.png),linear-gradient(90deg,#0f0,#0f0);background-size:10px 10px,auto;background-repeat:no-repeat,no-repeat;background-position:0 0}",
+            &images,
+        );
+        assert_eq!(c.get(15, 15), Color::rgb(255, 0, 0), "texture layer should cover the gradient");
+        assert_eq!(c.get(40, 40), Color::rgb(0, 255, 0), "gradient underlay should show around the texture");
+    }
+
+    #[test]
+    fn clip_rect_zero_removes_the_box_and_its_text() {
+        let c = render(
+            "<body><div class='hide'>Skip to content</div></body>",
+            "body{margin:0;background:#fff}.hide{position:absolute;left:20px;top:20px;width:120px;height:40px;font-size:20px;background:#fff;clip:rect(0 0 0 0)}",
+        );
+        let ink = c
+            .pixels
+            .chunks_exact(4)
+            .filter(|p| p[0] < 200 || p[1] < 200 || p[2] < 200)
+            .count();
+        assert_eq!(ink, 0, "clip: rect(0 0 0 0) should paint nothing");
+    }
+
+    #[test]
+    fn failed_background_image_leaves_the_colour_visible() {
+        let images = ImageCache::new();
+        let c = render_with_images(
+            "<body><div class='box'></div></body>",
+            "body{margin:0;background:#fff}.box{width:40px;height:40px;margin:10px;background-color:#00f;background-image:url(missing.png);background-repeat:no-repeat}",
+            &images,
+        );
+        assert_eq!(c.get(30, 30), Color::rgb(0, 0, 255));
+    }
+
+    #[test]
+    fn background_clip_and_origin_use_border_padding_and_content_boxes() {
+        let c = render_with_images(
+            "<body><div class='pad'></div><div class='border'></div></body>",
+            "body{margin:0;background:#fff}.pad{width:40px;height:40px;margin:20px;border:5px solid transparent;padding:10px;background:#f00;background-clip:padding-box}.border{width:40px;height:40px;margin:40px;border:5px solid transparent;padding:10px;background:#f00;background-clip:border-box}",
+            &ImageCache::new(),
+        );
+        // padding-box leaves the 5px border area transparent
+        assert_eq!(c.get(22, 22), Color::rgb(255, 255, 255));
+        assert_eq!(c.get(27, 27), Color::rgb(255, 0, 0));
+        // border-box paints under the transparent border
+        assert_eq!(c.get(42, 42), Color::rgb(255, 0, 0));
+    }
+
+    #[test]
+    fn background_origin_controls_the_positioning_box() {
+        let mut images = ImageCache::new();
+        images.insert("https://example.test/red.png", solid_image(Color::rgb(255, 0, 0)));
+        let c = render_with_images(
+            "<body><div class='default'></div><div class='border'></div></body>",
+            "body{margin:0;background:#fff}.default,.border{width:50px;height:50px;margin:20px;border:5px solid transparent;padding:10px;background-color:#00f;background-image:url(red.png);background-repeat:no-repeat;background-position:0 0;background-size:10px 10px}.border{background-origin:border-box}",
+            &images,
+        );
+        // padding-box origin: the 10px tile starts inside the border
+        assert_eq!(c.get(22, 22), Color::rgb(0, 0, 255));
+        assert_eq!(c.get(27, 27), Color::rgb(255, 0, 0));
+        // border-box origin: it starts at the border edge of the second box
+        assert_eq!(c.get(22, 122), Color::rgb(255, 0, 0));
+    }
+
+    #[test]
+    fn repeated_background_position_starts_the_lattice_at_the_position() {
+        let mut images = ImageCache::new();
+        images.insert("https://example.test/red.png", solid_image(Color::rgb(255, 0, 0)));
+        let c = render_with_images(
+            "<body><div class='box'></div></body>",
+            "body{margin:0;background:#fff}.box{width:40px;height:40px;margin:10px;background-color:#00f;background-image:url(red.png);background-size:10px 10px;background-repeat:repeat;background-position:5px 0}",
+            &images,
+        );
+        assert_eq!(c.get(10, 15), Color::rgb(255, 0, 0), "repeat left a gap before the first tile");
+    }
+
+    #[test]
+    fn background_image_is_clipped_to_rounded_corners() {
+        let mut images = ImageCache::new();
+        images.insert("https://example.test/red.png", solid_image(Color::rgb(255, 0, 0)));
+        let c = render_with_images(
+            "<body><div class='box'></div></body>",
+            "body{margin:0;background:#fff}.box{width:40px;height:40px;margin:10px;border-radius:20px;background-color:#00f;background-image:url(red.png);background-size:40px 40px;background-repeat:no-repeat}",
+            &images,
+        );
+        assert_eq!(c.get(11, 11), Color::rgb(255, 255, 255), "image ignored the rounded corner");
+        assert_eq!(c.get(30, 30), Color::rgb(255, 0, 0));
+    }
+
+    #[test]
     fn background_clip_text_paints_gradient_through_glyphs() {
         let base = Url::parse("https://example.test/").unwrap();
         let (doc, _) = parse_document(
@@ -1559,6 +1780,20 @@ mod tests {
             red > 20 && blue > 20,
             "gradient should show through the text: red {red}, blue {blue}"
         );
+    }
+}
+
+/// Marks every node in a `clip: rect(0 0 0 0)` subtree, including the box
+/// that carries the declaration.
+fn collect_hidden_nodes(b: &LayoutBox, inherited: bool, out: &mut HashSet<NodeId>) {
+    let hidden = inherited || b.style.clip_hidden;
+    if hidden {
+        if let Some(n) = b.node {
+            out.insert(n);
+        }
+    }
+    for c in &b.children {
+        collect_hidden_nodes(c, hidden, out);
     }
 }
 

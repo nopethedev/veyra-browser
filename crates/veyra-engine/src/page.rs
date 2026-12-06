@@ -2482,6 +2482,13 @@ impl Page {
                 self.viewport.w * 3.0,
                 self.viewport.h * 3.0,
             );
+            // CSS background images come first. A page with many content
+            // images can spend the whole per-call budget before reaching the
+            // URLs appended after them, leaving an above-the-fold header
+            // texture unpainted only at wider viewports where more images fit.
+            if let Some(root) = &layout.root {
+                collect_background_urls(root, &mut visible);
+            }
             for p in &layout.images {
                 // Deferred images stay unfetched until they come near the
                 // viewport (HTML's lazy-loading distance); a below-fold image
@@ -2500,9 +2507,6 @@ impl Page {
                 } else {
                     urls.push(p.url.clone());
                 }
-            }
-            if let Some(root) = &layout.root {
-                collect_background_urls(root, &mut urls);
             }
         }
         for url in &visible {
