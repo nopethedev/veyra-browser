@@ -2,9 +2,11 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. Snapshot: `d191570` plus this docs commit, verified 2026-12-07 — workspace
-tests green, testsite 150/150, conformance 115/115, medians 8.345/8.345/8.375%
-and height error 0.489/0.555/0.489%; the auto-column attempt is not landed.
+below. Snapshot: `1fb462a` plus this docs commit, verified 2026-12-07 — workspace
+tests green (467), testsite 150/150, conformance 115/115. Latest sweep (tenth
+round, same Chromium captures as its baseline): all-62 median 8.995 → 8.950%,
+54-stable 8.850 → 8.845%, median height error 0.468 → 0.355%, total Veyra capture
+time 891 → 753 s. The auto-column attempt is still not landed.
 Several fidelity fixes in this checkpoint are deliberately incomplete; the open
 blockers are listed first, and the ranked engine gaps are in
 [Known gaps](#known-gaps-ranked-by-impact).
@@ -113,7 +115,13 @@ Read this before trusting a screenshot or a sweep number.
   is the known runaway callback. The interpreter resets the budget per callback;
   the underlying re-arm loop has not been root-caused. usa.gov remains the worst
   page: 42.4% pixel diff at 1440 and 46.8% at 1024.
-- **IANA's table rows are still wrong, and its DataTables never initialise.**
+- **IANA's rows are fixed (tenth round); its DataTables still never initialise.**
+  The 2px-short rows were the `inline-flex` status labels: their baseline comes
+  from the first item (a 16px icon, synthesized from its bottom edge), not the
+  text. The page is now 59,279 px vs Chromium's 59,389 (was 56,407) and its
+  tbody height matches exactly (58,595). The rest of this entry is the
+  pre-fix record:
+  **IANA's table rows are still wrong, and its DataTables never initialise.**
   Its table width is exactly 922px, but its 283 rows are each 2px short
   (55,792/56,228px tall vs Chromium's 58,638), which is the real source of the
   83→283 geometry-root growth. Rows and cells paint, but row heights differ and
@@ -694,6 +702,80 @@ increase (IANA's table is 922×55,814 under both old and new binaries); over the
 other 52 captures roots are 1,111→1,108 and off 17,318→17,344. Do not read the
 live capture swing as table layout. Next table lever: auto column distribution.
 
+### Tenth round, 2026-12-07 (leading, flex baselines, page-load performance)
+
+Reports: `artifacts/realpages-r5/` (Chromium captures plus the first fixes),
+`artifacts/realpages-r5base/` (`264424d`, the previous checkpoint) and
+`artifacts/realpages-r5final/` (this round's layout build), the latter two with
+`--chrome-from=artifacts/realpages-r5`, so all three use the same Chromium
+screenshots. The later performance commit (`1fb462a`) was checked to be
+output-neutral instead: Debian, python.org, Python docs, GOV.UK and MDN render
+byte-identical screenshots with and without it.
+
+- **All 62: 8.995% → 8.950%. 54 stable (lite-cnn, dawn-product, Wikipedia
+  and HN excluded as live content): 8.850% → 8.845%** (19 better, 7 worse,
+  28 within 0.05pp). Median height error **0.468% → 0.355%**.
+- **Total Veyra capture time over the sweep: 891 s → 753 s**; IANA 78.7 s → 28.0 s.
+- Better: Debian 16.39 → 15.54 (1440) and 14.13 → 13.59 (1024); Bootstrap Docs
+  7.23 → 6.64 / 5.82 → 5.45; Rust blog 4.46 → 3.92 / 3.53 → 3.16; IANA 1024
+  8.30 → 7.86; Markdown Guide 1024 8.09 → 7.76; Python docs 13.34 → 13.11 /
+  10.14 → 9.98.
+- Worse: IANA 1440 5.89 → 6.33 (its height is now right, 59,259 vs 59,389,
+  so the rows below the header now overlap Chromium's differently); Lobsters
+  15.74 → 16.04 / 11.20 → 11.42 (a same-time A/B on the first change set gave
+  +0.17pp at 1024 with the page 1800 → 1798 px vs Chromium's 1792, i.e. text
+  moved by the leading fix); MDN table 1440 7.01 → 7.20; Tailwind 1024 9.83 → 9.96.
+  **Debian is now 19–27 px shorter than before** (2019/1904 vs Chromium's
+  2079/1958): its community columns now have Chromium's widths, so the text
+  column is wider and wraps less, while the separate 27 px block-height gap
+  below remains.
+
+Layout fixes, each verified against Chromium on a fixture first:
+
+1. **Half-leading.** Chromium rounds the font's ascent and descent to whole
+   pixels and gives the top half-leading `floor(leading / 2)`; Veyra split it
+   evenly. At `line-height: 24px` text sat 0.54 px lower than Chromium (2.539
+   vs 2.000), with every image on the line; all fixture offsets now match.
+2. **`inline-flex`/`inline-grid` baseline** comes from the first item, and an
+   item without text synthesizes it from its bottom edge (CSS Flexbox §8.5).
+   IANA's status labels put a 16 px icon first, so each of its ~1,400 rows was
+   2 px short.
+3. **Row groups** (`tbody`/`thead`/`tfoot`) report the union of their rows
+   instead of 0×0.
+4. **Compressible replaced elements**: an image with a percentage `max-width`
+   contributes no min-content width. Debian's community column is 121 px as in
+   Chromium (was 301).
+5. **`<input size=N>`** is `round(avg)·N + round(max) − round(avg)` from the
+   font's OS/2 average and bounding-box width: exact for 13.33 px fields
+   (46/53/109/137/179/319 px at size 1/2/10/14/20/40); 16/20/10 px and
+   monospace fields are 1–2 px narrow (Chromium rounds differently there,
+   not modelled).
+6. **Generated flex items** measured the raw CSS `content` value, quotes and
+   escapes included: Lobsters' upvote arrows were 36 px, Chromium 20.
+
+Performance (profiled with callgrind on a 200-row IANA copy; 24.1 G → 13.8 G
+instructions):
+
+- `Document::effective_base` walked the whole tree per image (27% of a load).
+- `shift_box` did a linear node lookup per fragment and table cells rescanned
+  every fragment laid out so far; flex lines computed baselines by scanning
+  all fragments even with no baseline-aligned item.
+- rustybuzz rebuilt its shape plan and re-parsed the face for every run;
+  plans, parsed faces and measured widths are now cached per font system.
+- **DOM wrappers** carried ~200 own closures each (≈86 µs and ~15 KB per
+  node). They now inherit from one shared API object per (node kind, tag,
+  class prototype); methods read their node from the receiver, a non-node
+  receiver is "Illegal invocation" as in Chromium, and swapping a wrapper's
+  prototype copies the API onto it first. First walk over 500 nodes 43 → 2 ms;
+  IANA peak RSS 1,473 → 424 MB.
+- Node-keyed maps use a multiplicative hasher; the cascade rejects
+  descendant-selector candidates with an ancestor Bloom filter (75 → 18
+  candidate rules per element on IANA; disabled when shadow roots exist).
+
+IANA's TLD page end to end: **74.7 s → 25.5 s**; layout 14.8 s → 1.3 s. What is
+left there is DataTables itself (~15 s of script on the live page) and the full
+restyles its row insertion triggers.
+
 ## Android
 
 The Android app is a separate target, not the desktop shell ported over:
@@ -835,8 +917,9 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
 4. **Page structure differences** — MDN's table page is 12.8% shorter than
    Chromium, usa.gov is 5.8% shorter with its 46.8% pixel diff, IANA is 5.0%
    shorter; Debian header, Tailwind sidebar/step list and OpenBSD still collapse.
-5. **`tbody`/`thead` `getBoundingClientRect` is 0×0** — every table page (HN,
-   IANA, Markdown Guide); a DOM-API gap, not a paint one.
+5. **JavaScript-heavy loads are slow.** IANA spends ~15 s in DataTables'
+   script; the interpreter and full restyles after bulk DOM insertion are the
+   cost (row groups' 0×0 rects were fixed in the tenth round).
 6. **Floats before a block whose top margin collapses through `body`** sit
    16 px too low (also in the old build).
 7. **Implemented in the last two sweeps**: `display: table` on any element
@@ -873,6 +956,14 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
    page. Its heights are close (−5.8%) but content is laid out differently; GTM
    hits the step limit. Root-cause the first large divergence with `--first=80`,
    then fix the callback/tag re-arm loop rather than papering over pixels.
+4. **Script-driven restyles.** After the tenth round, IANA's remaining load is
+   DataTables plus full restyles: more than 256 dirty nodes falls back to
+   restyling the whole document. Restyling only the inserted subtrees (and
+   their sibling-selector dependents) is the next page-load lever; profile with
+   `valgrind --tool=callgrind` on a reduced local copy (`<base href>` keeps its
+   CSS and scripts live) and confirm screenshots stay byte-identical.
+5. **Debian's remaining 27 px block gap** (`div [1/1/0/0]`, 501.7 vs 529.1 px
+   in `compare_tree.mjs`), now that its column widths match.
 
 ## Things a new person will trip on
 
@@ -911,17 +1002,19 @@ Copy the fenced block below into a fresh session:
 
 ```text
 You are taking over Veyra, an independent Rust browser engine. The clean baseline
-is commit d191570 ("Model border-collapse shared edges for layout and paint") plus
-this handoff-docs commit. Do not use uncommitted experiments; the interrupted
+is commit 1fb462a ("Cache parsed shaping faces, hash node maps cheaply, filter
+rules by ancestors") plus this handoff-docs commit; the tenth round (leading,
+flex baselines, page-load performance) is described in docs/HANDOFF.md. Do not use uncommitted experiments; the interrupted
 automatic-table-column-distribution round was reverted and its evidence is in the
 hard-parts section of docs/HANDOFF.md.
 
-Verified on 2026-12-07: cargo test --workspace is green, layout conformance is
-115/115 cases, testsite is 150/150 checks. Real-page medians are 8.345% over all
-62 captures, 8.345% over the 60 stable captures, 8.375% over the 58 comparable
-captures; document-height error is 0.489% / 0.555% / 0.489%. These are the
-collapse-round numbers. An unlanded auto-column attempt measured 8.620/8.395/
-8.620 and must not be reported as an improvement.
+Verified on 2026-12-07: cargo test --workspace is green (467), layout conformance
+is 115/115 cases, testsite is 150/150 checks. Tenth-round sweep against shared
+Chromium captures: all-62 median 8.995 -> 8.950%, 54-stable 8.850 -> 8.845%,
+height error 0.468 -> 0.355% (absolute medians move with live content between
+capture days; compare builds only against the same Chromium captures). An
+unlanded auto-column attempt from an earlier round must not be reported as an
+improvement.
 
 Build: cargo build --release -p veyra
 Test:  cargo test --workspace
