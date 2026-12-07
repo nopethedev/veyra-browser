@@ -69,6 +69,12 @@ pub trait TextMeasure {
     fn shape(&self, text: &str, _font: &FontSpec) -> String {
         text.to_string()
     }
+    /// The face's average and maximum character widths in pixels at the
+    /// spec's size (OS/2 `xAvgCharWidth` and the head bounding-box width),
+    /// which size `<input size>` fields. None when the face has no OS/2 data.
+    fn char_widths(&self, _font: &FontSpec) -> Option<(f32, f32)> {
+        None
+    }
 }
 
 pub trait ImageInfo {

@@ -573,6 +573,7 @@ impl Drop for Page {
                     .chain(s.interface_protos.values().cloned())
                     .chain(s.element_protos.values().cloned())
                     .chain(s.svg_element_protos.values().cloned())
+                    .chain(s.dom_api_objects.values().map(|o| veyra_js::Value::Object(o.clone())))
                     .chain(s.constructing_element.iter().cloned())
                     .collect();
                 for observer in &s.observers {
@@ -588,6 +589,7 @@ impl Drop for Page {
         self.js.shutdown_with_roots(&js_roots);
         if let Ok(mut s) = self.state.try_borrow_mut() {
             s.wrappers.clear();
+            s.dom_api_objects.clear();
             s.listeners.clear();
             s.observers.clear();
             s.custom_elements.clear();
@@ -1285,6 +1287,9 @@ impl Page {
                 s.layout_key = Some((s.mutation_seq, s.styles_seq));
                 return;
             }
+        }
+        if std::env::var_os("VEYRA_DEBUG_FLUSH").is_some() {
+            eprintln!("FLUSH layout seq={}", state.borrow().mutation_seq);
         }
         let tree = {
             let s = state.borrow();

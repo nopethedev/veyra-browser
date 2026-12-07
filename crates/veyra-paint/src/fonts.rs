@@ -136,7 +136,20 @@ pub struct FontSystem {
     /// re-walk the family list for every measured word.
     resolved: Mutex<HashMap<(String, u16, bool), usize>>,
     cache: Mutex<HashMap<(u32, u32, u32), Arc<Glyph>>>,
+    /// Compiled rustybuzz shape plans per face and segment properties.
+    /// Building a plan walks the font's GSUB/GPOS lookups; doing it for
+    /// every measured word was about a seventh of IANA's load time.
+    plans: Mutex<HashMap<PlanKey, Arc<rustybuzz::ShapePlan>>>,
+    /// Measured widths. Layout measures the same words many times per pass
+    /// (intrinsic sizes, then the real layout, then every re-layout a script
+    /// forces); on IANA's TLD table measuring was 30% of the load.
+    widths: Mutex<HashMap<(String, String, u32, u16, bool, u32), f32>>,
 }
+
+const WIDTH_CACHE_LIMIT: usize = 200_000;
+
+/// (face index, weight, size in quarter pixels, direction, script tag, language).
+type PlanKey = (usize, u16, u32, u8, u32, String);
 
 impl FontSystem {
     pub fn new() -> FontSystem {
@@ -145,6 +158,8 @@ impl FontSystem {
             web: RwLock::new(Vec::new()),
             resolved: Mutex::new(HashMap::new()),
             cache: Mutex::new(HashMap::new()),
+            plans: Mutex::new(HashMap::new()),
+            widths: Mutex::new(HashMap::new()),
         }
     }
 
@@ -203,6 +218,7 @@ impl FontSystem {
             }
         }
         self.resolved.lock().unwrap().clear();
+        self.widths.lock().unwrap().clear();
         true
     }
 
@@ -300,6 +316,55 @@ impl FontSystem {
         idx
     }
 
+    /// `rustybuzz::shape`, with the plan compiled once per face and segment
+    /// properties instead of once per call.
+    fn shape_cached(
+        &self,
+        face_idx: usize,
+        rb: &rustybuzz::Face,
+        weight: u16,
+        size: f32,
+        text: &str,
+    ) -> rustybuzz::GlyphBuffer {
+        let mut buf = rustybuzz::UnicodeBuffer::new();
+        buf.push_str(text);
+        buf.guess_segment_properties();
+        let dir = buf.direction();
+        let script = buf.script();
+        // `script()` reports an unguessed script (digits, punctuation) as
+        // Unknown; the plan `shape` would build sees None.
+        let script_opt = (script != rustybuzz::script::UNKNOWN).then_some(script);
+        let lang = buf.language();
+        let key: PlanKey = (
+            face_idx,
+            weight,
+            (size * 4.0).round() as u32,
+            match dir {
+                rustybuzz::Direction::LeftToRight => 0,
+                rustybuzz::Direction::RightToLeft => 1,
+                rustybuzz::Direction::TopToBottom => 2,
+                rustybuzz::Direction::BottomToTop => 3,
+                rustybuzz::Direction::Invalid => 4,
+            },
+            u32::from_be_bytes(script.tag().to_bytes()),
+            lang.as_ref().map(|l| l.as_str().to_string()).unwrap_or_default(),
+        );
+        let cached = self.plans.lock().unwrap().get(&key).cloned();
+        let plan = match cached {
+            Some(p) => p,
+            None => {
+                let p = Arc::new(rustybuzz::ShapePlan::new(rb, dir, script_opt, lang.as_ref(), &[]));
+                let mut plans = self.plans.lock().unwrap();
+                if plans.len() > RESOLVED_LIMIT {
+                    plans.clear();
+                }
+                plans.insert(key, p.clone());
+                p
+            }
+        };
+        rustybuzz::shape_with_plan(rb, &plan, buf)
+    }
+
     /// The face that covers `ch`, as an index into the combined face list.
     fn face_for(&self, web: &[WebFace], spec: &FontSpec, ch: char) -> usize {
         if web.is_empty() {
@@ -345,9 +410,7 @@ impl FontSystem {
             rustybuzz::Variation { tag: Tag::from_bytes(b"wght"), value: spec.weight as f32 },
             rustybuzz::Variation { tag: Tag::from_bytes(b"opsz"), value: size },
         ]);
-        let mut buf = rustybuzz::UnicodeBuffer::new();
-        buf.push_str(text);
-        let shaped = rustybuzz::shape(&rb, &[], buf);
+        let shaped = self.shape_cached(face?, &rb, spec.weight, size, text);
         // Byte offset of each char -> its index, so cluster advances land on
         // the first character of their cluster.
         let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
@@ -393,9 +456,7 @@ impl FontSystem {
             rustybuzz::Variation { tag: Tag::from_bytes(b"wght"), value: spec.weight as f32 },
             rustybuzz::Variation { tag: Tag::from_bytes(b"opsz"), value: size },
         ]);
-        let mut buf = rustybuzz::UnicodeBuffer::new();
-        buf.push_str(text);
-        let shaped = rustybuzz::shape(&rb, &[], buf);
+        let shaped = self.shape_cached(face, &rb, spec.weight, size, text);
         let mut out = Vec::with_capacity(shaped.len());
         for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
             out.push(ShapedGlyph {
@@ -496,6 +557,7 @@ impl FontSystem {
     pub fn clear(&self) {
         self.cache.lock().unwrap().clear();
         self.resolved.lock().unwrap().clear();
+        self.widths.lock().unwrap().clear();
         self.web.write().unwrap().clear();
     }
 
@@ -553,7 +615,7 @@ impl FontSystem {
             } else {
                 spec
             };
-            if let Some(w) = shape_width(&web_face.data, run, spec) {
+            if let Some(w) = self.shape_width(face, &web_face.data, run, spec) {
                 return w;
             }
             return run
@@ -608,7 +670,8 @@ impl Default for FontSystem {
 /// heading) and the font kerns through GPOS. Shaping the run applies all
 /// three: the axes, the pair adjustments and any ligature. Returns `None` when
 /// the bytes do not shape, so the caller can fall back to fontdue.
-fn shape_width(data: &[u8], text: &str, spec: &FontSpec) -> Option<f32> {
+impl FontSystem {
+fn shape_width(&self, face_idx: usize, data: &[u8], text: &str, spec: &FontSpec) -> Option<f32> {
     use rustybuzz::ttf_parser::Tag;
     let mut face = rustybuzz::Face::from_slice(data, 0)?;
     let upem = face.units_per_em() as f32;
@@ -622,14 +685,13 @@ fn shape_width(data: &[u8], text: &str, spec: &FontSpec) -> Option<f32> {
         rustybuzz::Variation { tag: Tag::from_bytes(b"wght"), value: spec.weight as f32 },
         rustybuzz::Variation { tag: Tag::from_bytes(b"opsz"), value: size },
     ]);
-    let mut buf = rustybuzz::UnicodeBuffer::new();
-    buf.push_str(text);
-    let glyphs = rustybuzz::shape(&face, &[], buf);
+    let glyphs = self.shape_cached(face_idx, &face, spec.weight, size, text);
     let mut width = 0.0f32;
     for (info, pos) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
         width += hinted_advance(&face, info.glyph_id, pos.x_advance, upem, size);
     }
     Some(width + spec.letter_spacing * text.chars().count() as f32)
+}
 }
 
 /// One glyph's advance as Chromium lays it out.
@@ -657,29 +719,24 @@ fn hinted_advance(
 
 impl TextMeasure for FontSystem {
     fn measure(&self, text: &str, spec: &FontSpec) -> f32 {
-        let web = self.web.read().unwrap();
-        let size = spec.size.max(0.1);
-        // Split the text into runs by resolved face so each run can be shaped
-        // on its own; a page font usually covers the whole string, and the
-        // embedded faces keep their independently rounded advances.
-        let mut width = 0.0f32;
-        let mut run = String::new();
-        let mut run_face = usize::MAX;
-        for ch in text.chars() {
-            let face = self.face_for(&web, spec, ch);
-            if face != run_face {
-                if !run.is_empty() {
-                    width += self.measure_run(&web, &run, run_face, spec, size);
-                    run.clear();
-                }
-                run_face = face;
-            }
-            run.push(ch);
+        let key = (
+            text.to_string(),
+            spec.family.clone(),
+            spec.size.to_bits(),
+            spec.weight,
+            spec.italic,
+            spec.letter_spacing.to_bits(),
+        );
+        if let Some(w) = self.widths.lock().unwrap().get(&key) {
+            return *w;
         }
-        if !run.is_empty() {
-            width += self.measure_run(&web, &run, run_face, spec, size);
+        let w = self.measure_uncached(text, spec);
+        let mut widths = self.widths.lock().unwrap();
+        if widths.len() >= WIDTH_CACHE_LIMIT {
+            widths.clear();
         }
-        width
+        widths.insert(key, w);
+        w
     }
 
     fn shape(&self, text: &str, spec: &FontSpec) -> String {
@@ -693,6 +750,27 @@ impl TextMeasure for FontSystem {
             &web[idx - self.fonts.len()].font
         };
         crate::shape::shape(text, |c| font.lookup_glyph_index(c) != 0)
+    }
+
+    fn char_widths(&self, spec: &FontSpec) -> Option<(f32, f32)> {
+        let idx = self.font_index(spec);
+        let web = self.web.read().unwrap();
+        let (data, adjust): (&[u8], f32) = if idx < self.fonts.len() {
+            ([REGULAR, BOLD, OBLIQUE, SERIF, MONO].get(idx).copied()?, 1.0)
+        } else {
+            let f = &web[idx - self.fonts.len()];
+            (&f.data[..], f.desc.size_adjust)
+        };
+        let face = rustybuzz::ttf_parser::Face::parse(data, 0).ok()?;
+        let os2 = face.raw_face().table(rustybuzz::ttf_parser::Tag::from_bytes(b"OS/2"))?;
+        let avg = i16::from_be_bytes([*os2.get(2)?, *os2.get(3)?]) as f32;
+        let upem = face.units_per_em() as f32;
+        if avg <= 0.0 || upem <= 0.0 {
+            return None;
+        }
+        let bbox = face.global_bounding_box();
+        let scale = spec.size * adjust / upem;
+        Some((avg * scale, (bbox.x_max as f32 - bbox.x_min as f32) * scale))
     }
 
     fn metrics(&self, spec: &FontSpec) -> FontMetrics {
@@ -716,6 +794,34 @@ impl TextMeasure for FontSystem {
                 line_gap: 0.0,
             },
         }
+    }
+}
+
+impl FontSystem {
+    fn measure_uncached(&self, text: &str, spec: &FontSpec) -> f32 {
+        let web = self.web.read().unwrap();
+        let size = spec.size.max(0.1);
+        // Split the text into runs by resolved face so each run can be shaped
+        // on its own; a page font usually covers the whole string, and the
+        // embedded faces keep their independently rounded advances.
+        let mut width = 0.0f32;
+        let mut run = String::new();
+        let mut run_face = usize::MAX;
+        for ch in text.chars() {
+            let face = self.face_for(&web, spec, ch);
+            if face != run_face {
+                if !run.is_empty() {
+                    width += self.measure_run(&web, &run, run_face, spec, size);
+                    run.clear();
+                }
+                run_face = face;
+            }
+            run.push(ch);
+        }
+        if !run.is_empty() {
+            width += self.measure_run(&web, &run, run_face, spec, size);
+        }
+        width
     }
 }
 

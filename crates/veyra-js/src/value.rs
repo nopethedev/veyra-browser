@@ -1027,6 +1027,29 @@ pub fn has_property(obj: &ObjRef, key: &str) -> bool {
 }
 
 pub fn set_object_proto(obj: &ObjRef, proto: Option<ObjRef>) {
+    // A DOM wrapper inherits its node API from a shared object marked
+    // `__veyra_dom_api` (the host's equivalent of own properties). A page
+    // that swaps the wrapper's prototype (a custom-element polyfill) must
+    // not lose that API, so it is copied onto the wrapper first.
+    let old = obj.borrow().proto.clone();
+    if let Some(old) = old {
+        let same = proto.as_ref().is_some_and(|p| Rc::ptr_eq(p, &old));
+        if !same && old.borrow().props.contains_key("__veyra_dom_api") {
+            let inherited: Vec<(String, Prop)> = old
+                .borrow()
+                .props
+                .iter()
+                .filter(|(k, _)| k.as_str() != "__veyra_dom_api")
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let mut o = obj.borrow_mut();
+            for (k, v) in inherited {
+                if !o.props.contains_key(&k) {
+                    o.props.insert(k, v);
+                }
+            }
+        }
+    }
     let mut o = obj.borrow_mut();
     o.proto = proto;
     bump_shape(&mut o);

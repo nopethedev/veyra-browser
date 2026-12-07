@@ -119,9 +119,8 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     // assumes every DOM wrapper already has an object there when its
     // MutationObserver callback runs. Supplying the store at wrapper creation
     // keeps that contract without relying on the polyfill's patched getters.
-    if !obj.borrow().props.contains_key("__shady") {
-        define(obj, "__shady", it.object());
-    }
+    // `__shady` (ShadyDOM's per-node store) is defined on each wrapper by
+    // `wrap`: this object may be shared by every node of one kind.
     getter(it, obj, "nodeType", state, node, |_, st, n| {
         let s = st.borrow();
         let t = s.doc.node(n).map(|x| match &x.node_type {
@@ -2264,9 +2263,9 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
             define(&o, "getBoundingClientRect", it.native("getBoundingClientRect", 0, move |it, _, _| {
                 let node = r4.borrow().node.clone();
                 if !node.is_null() {
-                    if let Ok(f) = it.get_member(node, "getBoundingClientRect") {
+                    if let Ok(f) = it.get_member(node.clone(), "getBoundingClientRect") {
                         if f.is_callable() {
-                            if let Ok(rect) = it.call_value(&f, Value::Undefined, vec![]) {
+                            if let Ok(rect) = it.call_value(&f, node, vec![]) {
                                 return Ok(rect);
                             }
                         }
@@ -2279,9 +2278,9 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
                 let node = r5.borrow().node.clone();
                 let mut rect = Value::Null;
                 if !node.is_null() {
-                    if let Ok(f) = it.get_member(node, "getBoundingClientRect") {
+                    if let Ok(f) = it.get_member(node.clone(), "getBoundingClientRect") {
                         if f.is_callable() {
-                            if let Ok(r) = it.call_value(&f, rect.clone(), vec![]) {
+                            if let Ok(r) = it.call_value(&f, node, vec![]) {
                                 rect = r;
                             }
                         }

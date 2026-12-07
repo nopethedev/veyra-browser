@@ -569,7 +569,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
 
     install_dom_prototypes(it, &state);
     dom_api::install_prototype_methods(it, &state);
-    refresh_wrapper_protos(&state);
+    refresh_wrapper_protos(it, &state);
 
     // DOM events. Dispatch only reads `type`, but page code constructs events
     // (and reads `detail`, `key`, coordinates) before dispatching them.
@@ -2195,14 +2195,60 @@ fn wrapper_proto(state: &Rc<RefCell<DomState>>, node: NodeId) -> Option<Value> {
 
 /// Re-applies the prototype after the interface table was populated. The
 /// document wrapper exists before install() has built the constructors.
-fn refresh_wrapper_protos(state: &Rc<RefCell<DomState>>) {
+fn refresh_wrapper_protos(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
     let entries: Vec<(NodeId, Value)> = state.borrow().wrappers.iter().map(|(k, v)| (*k, v.clone())).collect();
     for (node, value) in entries {
         let proto = wrapper_proto(state, node).and_then(|p| p.as_object().cloned());
         if let (Some(obj), Some(proto)) = (value.as_object().cloned(), proto) {
-            obj.borrow_mut().proto = Some(proto);
+            set_wrapper_class(it, state, &obj, node, proto);
         }
     }
+}
+
+/// Gives an existing wrapper a new class prototype (interface install,
+/// custom-element upgrade) while keeping the shared node API between them.
+pub(crate) fn set_wrapper_class(it: &mut Interp, state: &Rc<RefCell<DomState>>, obj: &ObjRef, node: NodeId, class: ObjRef) {
+    let shared = obj.borrow().proto.as_ref().is_some_and(is_dom_api_object);
+    if shared {
+        let api = dom_api_object(it, state, node, Some(class));
+        obj.borrow_mut().proto = Some(api);
+    } else {
+        obj.borrow_mut().proto = Some(class);
+    }
+}
+
+pub(crate) fn is_dom_api_object(o: &ObjRef) -> bool {
+    o.borrow().props.contains_key("__veyra_dom_api")
+}
+
+/// The shared node API for `node`'s kind under `class`. Everything
+/// `define_node_api` decides at definition time depends only on the node
+/// type, the tag and whether it is a shadow root, so those plus the class
+/// prototype key the cache.
+fn dom_api_object(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId, class: Option<ObjRef>) -> ObjRef {
+    let kind = {
+        let s = state.borrow();
+        let base = match s.doc.node(node).map(|n| &n.node_type) {
+            Some(NodeType::Element(tag)) => format!("e:{tag}"),
+            Some(NodeType::Text(_)) => "#text".to_string(),
+            Some(NodeType::Comment(_)) => "#comment".to_string(),
+            Some(NodeType::Doctype(_)) => "#doctype".to_string(),
+            Some(NodeType::Document) => "#document".to_string(),
+            None => "#none".to_string(),
+        };
+        if s.doc.is_shadow_root(node) { format!("{base}|shadow") } else { base }
+    };
+    let key = (kind, class.as_ref().map(|c| Rc::as_ptr(c) as usize).unwrap_or(0));
+    if let Some(api) = state.borrow().dom_api_objects.get(&key) {
+        return api.clone();
+    }
+    let api = new_object(Some(class.unwrap_or_else(|| it.intrinsics.object_proto.clone())));
+    define_with(&api, "__veyra_dom_api", Value::Bool(true), false, false, false);
+    let was = SHARED_API.with(|c| c.replace(true));
+    dom_api::define_node_api(it, &api, state, node);
+    SHARED_API.with(|c| c.set(was));
+    state.borrow_mut().dom_api_objects.insert(key, api.clone());
+    api
 }
 
 /// Names ShadyDOM replaces on the DOM interface prototypes. A node wrapper's
@@ -2231,6 +2277,11 @@ fn shady_active(it: &mut Interp) -> bool {
 fn nearest_proto_prop(obj: &ObjRef, name: &str) -> Option<Prop> {
     let mut proto = obj.borrow().proto.clone();
     while let Some(p) = proto {
+        // The shared node API stands in for the wrapper's own properties.
+        if is_dom_api_object(&p) {
+            proto = p.borrow().proto.clone();
+            continue;
+        }
         if let Some(prop) = own_prop(&p, name) {
             return Some(prop);
         }
@@ -2245,6 +2296,16 @@ fn same_function(a: &Option<Value>, b: &Option<Value>) -> bool {
         (Some(Value::Object(x)), Some(Value::Object(y))) => Rc::ptr_eq(x, y),
         _ => false,
     }
+}
+
+/// A property of the wrapper itself or of its shared node API, which
+/// stands in for what used to be the wrapper's own properties.
+fn wrapper_prop(obj: &ObjRef, name: &str) -> Option<Prop> {
+    if let Some(p) = own_prop(obj, name) {
+        return Some(p);
+    }
+    let proto = obj.borrow().proto.clone()?;
+    if is_dom_api_object(&proto) { own_prop(&proto, name) } else { None }
 }
 
 fn copy_shady_props(it: &mut Interp, obj: &ObjRef) {
@@ -2264,9 +2325,9 @@ fn copy_shady_props(it: &mut Interp, obj: &ObjRef) {
         // node has no logical entry yet. Native browser interfaces provide
         // those aliases from their own accessor descriptors; our wrappers
         // carry the accessors themselves, so preserve them here.
-        if let Some(own) = own_prop(obj, name) {
+        if let Some(own) = wrapper_prop(obj, name) {
             let alias = format!("__shady_native_{name}");
-            if own_prop(obj, &alias).is_none() && own.get.is_some() {
+            if wrapper_prop(obj, &alias).is_none() && own.get.is_some() {
                 define_accessor(obj, &alias, own.get.clone(), own.set.clone(), false);
             }
         }
@@ -2274,7 +2335,7 @@ fn copy_shady_props(it: &mut Interp, obj: &ObjRef) {
         if proto_prop.get.is_none() {
             continue;
         }
-        let own = own_prop(obj, name);
+        let own = wrapper_prop(obj, name);
         if let Some(own) = own {
             if same_function(&own.get, &proto_prop.get) && same_function(&own.set, &proto_prop.set) {
                 continue;
@@ -2316,19 +2377,25 @@ pub fn wrap(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) -> Val
     }
     let obj = it.object();
     let obj_ref = obj.as_object().unwrap().clone();
-    if let Some(proto) = wrapper_proto(state, node) {
-        if let Some(proto_ref) = proto.as_object().cloned() {
-            obj_ref.borrow_mut().proto = Some(proto_ref);
-        }
-    }
     define(&obj_ref, "__node", Value::Number(node.0 as f64));
-    dom_api::define_node_api(it, &obj_ref, state, node);
+    define(&obj_ref, "__shady", it.object());
     let is_doc = state
         .borrow()
         .doc
         .node(node)
         .map(|n| matches!(n.node_type, NodeType::Document))
         .unwrap_or(false);
+    let class_proto = wrapper_proto(state, node).and_then(|p| p.as_object().cloned());
+    if is_doc {
+        // The one document keeps its own copy of the node API.
+        if let Some(proto_ref) = class_proto {
+            obj_ref.borrow_mut().proto = Some(proto_ref);
+        }
+        dom_api::define_node_api(it, &obj_ref, state, node);
+    } else {
+        let api = dom_api_object(it, state, node, class_proto);
+        obj_ref.borrow_mut().proto = Some(api);
+    }
     if is_doc {
         dom_api::define_document_api(it, &obj_ref, state, node);
         let st = state.clone();
@@ -2624,7 +2691,7 @@ pub(crate) fn upgrade_element(it: &mut Interp, state: &Rc<RefCell<DomState>>, no
         }
     }
     if let (Some(obj), Some(proto)) = (wrapper.as_object().cloned(), proto) {
-        obj.borrow_mut().proto = Some(proto);
+        set_wrapper_class(it, state, &obj, node, proto);
     }
     // Observed attributes are read once so attribute changes can be filtered.
     let observed = it
@@ -2844,12 +2911,41 @@ pub(crate) fn queue_mutation_delivery(it: &mut Interp, state: &Rc<RefCell<DomSta
     }
 }
 
+thread_local! {
+    /// Set while `define_node_api` fills a shared API object: the helpers
+    /// below then take their node from the receiver instead of capturing it.
+    static SHARED_API: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The node a DOM method was called on. Methods on a shared API object read
+/// it from the receiver's `__node`, so `Element.prototype.x.call(el)` and
+/// `el.x()` both work; any other receiver is an illegal invocation, as in
+/// Chromium. Methods defined for one node (the document's) keep that node.
+fn receiver(this: &Value, captured: Option<NodeId>) -> Result<NodeId, JsError> {
+    if let Some(n) = captured {
+        return Ok(n);
+    }
+    if let Value::Object(o) = this {
+        if let Some(p) = o.borrow().props.get("__node") {
+            if let Value::Number(n) = p.value {
+                return Ok(NodeId(n as u32));
+            }
+        }
+    }
+    Err(JsError::type_error("Illegal invocation"))
+}
+
+fn captured_node(node: NodeId) -> Option<NodeId> {
+    if SHARED_API.with(|c| c.get()) { None } else { Some(node) }
+}
+
 pub(crate) fn getter<F>(it: &mut Interp, obj: &ObjRef, name: &str, state: &Rc<RefCell<DomState>>, node: NodeId, f: F)
 where
     F: Fn(&mut Interp, &Rc<RefCell<DomState>>, NodeId) -> Result<Value, JsError> + 'static,
 {
     let st = state.clone();
-    let fun = it.native(name, 0, move |it, _, _| f(it, &st, node));
+    let cap = captured_node(node);
+    let fun = it.native(name, 0, move |it, this, _| f(it, &st, receiver(&this, cap)?));
     define_accessor(obj, name, Some(fun), None, false);
 }
 
@@ -2866,10 +2962,11 @@ pub(crate) fn getset<F, S>(
     S: Fn(&mut Interp, &Rc<RefCell<DomState>>, NodeId, Value) -> Result<(), JsError> + 'static,
 {
     let st = state.clone();
-    let g = it.native(name, 0, move |it, _, _| get(it, &st, node));
+    let cap = captured_node(node);
+    let g = it.native(name, 0, move |it, this, _| get(it, &st, receiver(&this, cap)?));
     let st = state.clone();
-    let s = it.native(name, 1, move |it, _, args| {
-        let r = set(it, &st, node, arg(&args, 0)).map(|_| Value::Undefined);
+    let s = it.native(name, 1, move |it, this, args| {
+        let r = set(it, &st, receiver(&this, cap)?, arg(&args, 0)).map(|_| Value::Undefined);
         queue_mutation_delivery(it, &st);
         r
     });
@@ -2888,8 +2985,9 @@ pub(crate) fn method<F>(
     F: Fn(&mut Interp, &Rc<RefCell<DomState>>, NodeId, Vec<Value>) -> Result<Value, JsError> + 'static,
 {
     let st = state.clone();
-    let fun = it.native(name, len, move |it, _, args| {
-        let r = f(it, &st, node, args);
+    let cap = captured_node(node);
+    let fun = it.native(name, len, move |it, this, args| {
+        let r = f(it, &st, receiver(&this, cap)?, args);
         queue_mutation_delivery(it, &st);
         r
     });

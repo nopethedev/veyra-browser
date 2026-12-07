@@ -81,6 +81,12 @@ pub struct DomState {
     /// Constructed sheets adopted on the document (`None`) or a shadow root.
     pub adopted_sheets: Vec<(Option<NodeId>, String)>,
     pub wrappers: HashMap<NodeId, Value>,
+    /// Shared DOM API objects, one per (node kind and tag, class
+    /// prototype). A wrapper inherits its methods and accessors from one
+    /// instead of carrying ~200 own closures: creating those per node cost
+    /// ~86us and ~15 KB, and a script that builds 64,000 table cells (IANA)
+    /// spent seconds and a gigabyte on them.
+    pub dom_api_objects: HashMap<(String, usize), veyra_js::value::ObjRef>,
     pub listeners: Vec<Listener>,
     pub observers: Vec<Observer>,
     pub next_observer: u64,
@@ -245,6 +251,7 @@ impl DomState {
             extra_css: Vec::new(),
             adopted_sheets: Vec::new(),
             wrappers: HashMap::new(),
+            dom_api_objects: HashMap::new(),
             constructing_element: None,
             listeners: Vec::new(),
             observers: Vec::new(),

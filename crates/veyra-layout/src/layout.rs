@@ -17,7 +17,7 @@ use veyra_css::values::*;
 use veyra_css::{ComputedStyle, PseudoElement, StyleEngine};
 use veyra_dom::{Document, NodeId, NodeType};
 
-use crate::font::{FontSpec, ImageInfo, TextMeasure};
+use crate::font::{FontMetrics, FontSpec, ImageInfo, TextMeasure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutKind {
@@ -279,6 +279,8 @@ pub fn layout_document(
         fitting_buttons: Vec::new(),
         cell_border: None,
         atomic_cache: HashMap::new(),
+        flex_baselines: HashMap::new(),
+        base_url_cache: std::cell::OnceCell::new(),
         img_size_cache: std::cell::RefCell::new(HashMap::new()),
         inline_cb_w: None,
         max_content_cache: HashMap::new(),
@@ -381,6 +383,19 @@ pub fn layout_document(
         }
         for (node, g) in generated {
             boxes.entry(node).or_insert(g);
+        }
+        // Row groups get no box of their own (rows are laid out straight
+        // into the table), but scripts measure them: `tbody` was 0x0 on
+        // every table page. Their border box spans their rows.
+        let mut groups: HashMap<NodeId, Rect> = HashMap::new();
+        for (node, rect) in &boxes {
+            let Some(parent) = engine.doc.parent(*node) else { continue };
+            if matches!(engine.doc.tag_name(parent), "tbody" | "thead" | "tfoot") && !own.contains_key(&parent) {
+                groups.entry(parent).and_modify(|r| *r = r.union(rect)).or_insert(*rect);
+            }
+        }
+        for (node, r) in groups {
+            boxes.insert(node, r);
         }
         collect_metrics(root, &text_bounds, &mut Vec::new(), &mut metrics);
     }
@@ -681,6 +696,13 @@ struct Engine<'a> {
     /// Per-pass memo of intrinsic measurements; the DOM and styles cannot
     /// change during one layout pass.
     atomic_cache: HashMap<(NodeId, u32, Option<u32>), (f32, f32)>,
+    /// First baseline of each measured inline flex/grid container, from its
+    /// border-box top, taken from its first item (CSS Flexbox §8.5).
+    flex_baselines: HashMap<NodeId, f32>,
+    /// The document's `<base href>`, found once per pass: looking it up walks
+    /// the whole tree, and doing that per image made IANA's 1,400-row table
+    /// (two images a row) quadratic.
+    base_url_cache: std::cell::OnceCell<Url>,
     /// Intrinsic image sizes for this pass. Tables and shrink-to-fit boxes
     /// measure an image many times; each lookup re-read `srcset` and
     /// re-resolved the URL.
@@ -805,6 +827,20 @@ fn used_line_height(fonts: &dyn TextMeasure, style: &ComputedStyle) -> f32 {
     }
 }
 
+/// Where a line of text in `m` sits inside a `line_height`-tall inline box:
+/// (ascent, descent) measured from the baseline, leading included. Chromium
+/// rounds the font's ascent and descent to whole pixels and gives the top
+/// half-leading `floor(leading / 2)`, the bottom the rest; an even split put
+/// every line of text on a `line-height: 24px` page 0.54px lower than
+/// Chromium (and every image on that line with it).
+pub(crate) fn text_extents(m: &FontMetrics, line_height: f32) -> (f32, f32) {
+    let ascent = m.ascent.round();
+    let descent = m.descent.round();
+    let leading = line_height - (ascent + descent);
+    let top = (leading / 2.0).floor();
+    (ascent + top, descent + leading - top)
+}
+
 impl<'a> Engine<'a> {
     fn style_of(&self, node: NodeId) -> Rc<ComputedStyle> {
         self.styles.style_rc(node)
@@ -812,6 +848,10 @@ impl<'a> Engine<'a> {
 
     fn line_height(&self, style: &ComputedStyle) -> f32 {
         used_line_height(self.fonts, style)
+    }
+
+    fn base_url(&self) -> Url {
+        self.base_url_cache.get_or_init(|| self.doc.effective_base()).clone()
     }
 
     fn resolve_margins(&self, style: &ComputedStyle, cb_width: f32) -> Edges {
@@ -1090,7 +1130,7 @@ impl<'a> Engine<'a> {
                 }
             }
             if let Some(src) = self.doc.image_source(node) {
-                let url = self.doc.effective_base().resolve(&src);
+                let url = self.base_url().resolve(&src);
                 if url.is_http() || url.scheme == "data" || url.scheme == "file" {
                     image = Some(url.clone());
                     if self.measuring == 0 {
@@ -1655,7 +1695,7 @@ impl<'a> Engine<'a> {
                     let size = self
                         .doc
                         .image_source(node)
-                        .and_then(|src| self.images.image_size(&self.doc.effective_base().resolve(&src)));
+                        .and_then(|src| self.images.image_size(&self.base_url().resolve(&src)));
                     self.img_size_cache.borrow_mut().insert(node, size);
                     size
                 }
@@ -1856,7 +1896,7 @@ impl<'a> Engine<'a> {
             box_.content.x - width - 7.0
         };
         let line_height = self.line_height(&style);
-        let baseline = box_.content.y + self.fonts.metrics(&font).ascent.max(line_height * 0.8);
+        let baseline = box_.content.y + text_extents(&self.fonts.metrics(&font), line_height).0;
         if self.measuring == 0 {
             self.texts.push(TextFragment {
                 text,
@@ -2615,8 +2655,8 @@ impl<'a> Engine<'a> {
                         // wide, as tall as the font (not the line box) and
                         // centred in the line by half-leading.
                         let m = self.fonts.metrics(&token.font);
-                        let fh = m.ascent + m.descent;
-                        let top = line_top + (line_height - fh) / 2.0;
+                        let fh = m.ascent.round() + m.descent.round();
+                        let top = line_top + text_extents(&m, line_height).0 - m.ascent.round();
                         let rect = Rect::new(content.x + x, top, 0.0, fh.max(0.0));
                         unions
                             .entry(node)
@@ -2823,9 +2863,7 @@ impl<'a> Engine<'a> {
             // the negative value clamped away, every line of a 56px/61.6px
             // heading was 78.96px tall and GitHub's two-line h1 measured 158px
             // instead of Chromium's 123px.
-            let strut_leading = line_height - (strut_m.ascent + strut_m.descent);
-            let mut max_ascent = strut_m.ascent + strut_leading / 2.0;
-            let mut max_descent = strut_m.descent + strut_leading / 2.0;
+            let (mut max_ascent, mut max_descent) = text_extents(&strut_m, line_height);
             // Quirks mode's line-height quirk: a line with no text has no
             // strut, so a line of images is exactly as tall as the images
             // (no gap under a sliced-image table layout, as on Paul Graham's
@@ -2882,9 +2920,7 @@ impl<'a> Engine<'a> {
                     }
                     TokenKind::Text { .. } => {
                         let m = self.fonts.metrics(&placed.token.font);
-                        let lh = placed.token.line_height;
-                        let leading = lh - (m.ascent + m.descent);
-                        (m.ascent + leading / 2.0, m.descent + leading / 2.0)
+                        text_extents(&m, placed.token.line_height)
                     }
                     _ => (0.0, 0.0),
                 };
@@ -3571,7 +3607,17 @@ impl<'a> Engine<'a> {
                             .filter(|v| *v > 0)
                             .unwrap_or(20);
                         let spec = FontSpec::from_style(style);
-                        self.fonts.measure("0", &spec) * size as f32 + eh
+                        // Chromium: the rounded average character width per
+                        // character, plus the rounded maximum character
+                        // width minus one average (46px at `size=1`, +7px
+                        // per character in 13.33px DejaVu Sans).
+                        match self.fonts.char_widths(&spec) {
+                            Some((avg, max)) => {
+                                let (avg, max) = (avg.round(), max.round());
+                                avg * size as f32 + (max - avg).max(0.0) + eh
+                            }
+                            None => self.fonts.measure("0", &spec) * size as f32 + eh,
+                        }
                     }
                 },
             };
@@ -3618,7 +3664,54 @@ impl<'a> Engine<'a> {
             0,
         );
         self.measuring -= 1;
+        if matches!(style.display, Display::InlineFlex | Display::InlineGrid) {
+            if let Some(v) = self.first_item_baseline(&b) {
+                self.flex_baselines.insert(node, v);
+            }
+        }
         (b.rect.w.max(avail).min(cb_width.max(avail)), b.rect.h)
+    }
+
+    /// A flex or grid container's first baseline comes from its first in-flow
+    /// item. An item with no text has no baseline, so one is synthesized
+    /// from its bottom border edge: IANA's status labels (`inline-flex`,
+    /// a centred 16px icon first) sit on the icon's bottom, which made each
+    /// of its 1,600 table rows 2px taller in Chromium than in Veyra.
+    fn first_item_baseline(&self, b: &LayoutBox) -> Option<f32> {
+        let item = b.children.iter().find(|c| !c.style.position.is_out_of_flow())?;
+        let has_text = match item.node {
+            Some(n) if item.tag == "#text" => self.doc.node(n).is_some_and(|d| matches!(&d.node_type, NodeType::Text(t) if !t.trim().is_empty())),
+            Some(n) => self.subtree_has_baseline(n, 0),
+            None => true,
+        };
+        let top = item.rect.y - b.rect.y;
+        if !has_text {
+            return Some(top + item.rect.h);
+        }
+        let m = self.fonts.metrics(&FontSpec::from_style(&item.style));
+        let edges = item.border.top + item.padding.top;
+        Some(top + edges + text_extents(&m, self.line_height(&item.style)).0)
+    }
+
+    fn subtree_has_baseline(&self, node: NodeId, depth: u32) -> bool {
+        if depth > 32 {
+            return true;
+        }
+        let tag = self.doc.tag_name(node);
+        if matches!(tag, "input" | "select" | "textarea" | "button") {
+            return true;
+        }
+        if is_replaced_tag(tag) {
+            return false;
+        }
+        self.doc.rendered_children(node).into_iter().any(|c| match self.doc.node(c).map(|n| &n.node_type) {
+            Some(NodeType::Text(t)) => !t.trim().is_empty(),
+            Some(NodeType::Element(_)) => {
+                let st = self.style_of(c);
+                st.display.generates_box() && !st.position.is_out_of_flow() && self.subtree_has_baseline(c, depth + 1)
+            }
+            _ => false,
+        })
     }
 
     /// Whether `node` (an inline box) has a block-level child in normal flow.
@@ -4143,6 +4236,22 @@ impl<'a> Engine<'a> {
         }
         let tag = self.doc.tag_name(node);
         if is_replaced_tag(tag) {
+            // A replaced element whose `max-width` is a percentage is
+            // "compressible" (CSS Sizing 3 §5.2.2): for its min-content
+            // contribution the percentage resolves against zero. Debian's
+            // community logos (`max-width: 96%`) let their flex column
+            // shrink to 121px in Chromium; counting the logo's full width
+            // made the column 301px and pushed the text beside it down.
+            let pct_max = match style.max_width {
+                Length::Percent(_) => true,
+                Length::Calc { pct, .. } | Length::Clamped { pct, .. } => pct != 0.0,
+                _ => false,
+            };
+            if pct_max {
+                let floor = style.max_width.resolve(0.0).unwrap_or(0.0).max(0.0);
+                let (w, _) = self.replaced_size(node, style, tag, 1000.0);
+                return w.min(floor) + extra;
+            }
             let (w, _) = self.replaced_size(node, style, tag, 1000.0);
             return w + extra;
         }
@@ -4287,7 +4396,7 @@ impl<'a> Engine<'a> {
         }
         let h = forced_h.unwrap_or_else(|| self.line_height(parent_style)).max(0.0);
         let rect = Rect::new(x, y, w, h);
-        let baseline = y + self.fonts.metrics(&font).ascent.max(h * 0.8);
+        let baseline = y + text_extents(&self.fonts.metrics(&font), h).0;
         if self.measuring == 0 && !text.is_empty() {
             self.texts.push(TextFragment {
                 text,
@@ -4461,7 +4570,15 @@ impl<'a> Engine<'a> {
 
     /// Content-box size of a generated pseudo box.
     fn pseudo_intrinsic_size(&mut self, ps: &ComputedStyle, cb_w: f32, cb_h: Option<f32>) -> (f32, f32) {
-        let text = ps.content.clone().unwrap_or_default();
+        // `content` holds the CSS value (`"\25b3"`, quotes and escapes
+        // included); measuring it raw made every generated flex item two
+        // quote marks too wide (Lobsters' upvote arrows: 36px, not 20).
+        let text = ps
+            .content
+            .as_deref()
+            .and_then(veyra_css::style::content_text)
+            .map(|t| apply_text_transform(&t, ps.text_transform))
+            .unwrap_or_default();
         let measured_w = if text.is_empty() {
             0.0
         } else {
@@ -5005,7 +5122,19 @@ impl<'a> Engine<'a> {
 
             // Cross-axis alignment. Baseline alignment needs every item's
             // first baseline before any of them can move.
-            let baselines: Vec<f32> = items_line.iter().map(|(_, b, _, _)| self.box_baseline(b)).collect();
+            // Finding a baseline scans every text fragment laid out so far,
+            // so skip it for lines with no baseline-aligned item (it was a
+            // tenth of IANA's load, for centred labels).
+            let wants_baseline = items_line.iter().any(|(item, _, _, _)| {
+                let cs = self.flex_item_style(*item, style);
+                let a = if cs.align_self != Align::Auto { cs.align_self } else { style.align_items };
+                matches!(a, Align::Baseline)
+            });
+            let baselines: Vec<f32> = if wants_baseline {
+                items_line.iter().map(|(_, b, _, _)| self.box_baseline(b)).collect()
+            } else {
+                vec![0.0; items_line.len()]
+            };
             let max_baseline = baselines.iter().copied().fold(0.0f32, f32::max);
             for (k, (item, mut b, cross, main_border)) in items_line.into_iter().enumerate() {
                 let cs = self.flex_item_style(item, style);
@@ -5183,10 +5312,16 @@ impl<'a> Engine<'a> {
             let border = token.style.border_edges_width();
             let inner = token.height - margin.vertical() - pad.vertical() - border.vertical();
             let line = token.line_height;
-            let half_leading = (line - (m.ascent + m.descent)) / 2.0;
-            let ascent = margin.top + border.top + pad.top + (inner - line) / 2.0 + half_leading + m.ascent;
+            let ascent = margin.top + border.top + pad.top + (inner - line) / 2.0 + text_extents(&m, line).0;
             let ascent = ascent.clamp(0.0, token.height);
             return (ascent, token.height - ascent);
+        }
+        if matches!(token.style.display, Display::InlineFlex | Display::InlineGrid) {
+            if let Some(v) = self.flex_baselines.get(&node) {
+                let top = self.resolve_margins(&token.style, max_w).top;
+                let ascent = (top + v).clamp(0.0, token.height);
+                return (ascent, token.height - ascent);
+            }
         }
         let has_content = self.doc.rendered_children(node).iter().any(|c| {
             match self.doc.node(*c).map(|n| n.node_type.clone()) {
@@ -5208,8 +5343,7 @@ impl<'a> Engine<'a> {
             return (token.height, 0.0);
         }
         let m = self.fonts.metrics(&token.font);
-        let leading = token.line_height - (m.ascent + m.descent);
-        let inner = leading / 2.0 + m.ascent;
+        let inner = text_extents(&m, token.line_height).0;
         let margin = self.resolve_margins(&token.style, max_w);
         let top = margin.top
             + token.style.padding.to_edges(max_w).top
@@ -5223,6 +5357,7 @@ impl<'a> Engine<'a> {
     fn box_baseline(&self, b: &LayoutBox) -> f32 {
         let mut nodes = Vec::new();
         collect_box_nodes(b, &mut nodes);
+        let nodes: std::collections::HashSet<NodeId> = nodes.into_iter().collect();
         let mut best: Option<f32> = None;
         for t in &self.texts {
             let inside = t.node.is_some_and(|n| nodes.contains(&n))
@@ -6444,6 +6579,10 @@ impl<'a> Engine<'a> {
                 content.x + spacing
             };
             let mut row_children = Vec::new();
+            // Where each cell's text and image fragments start, so aligning a
+            // cell moves only what it produced instead of rescanning every
+            // fragment laid out so far (quadratic on a 1,400-row table).
+            let mut row_marks: Vec<(usize, usize)> = Vec::new();
             let mut row_h = 0.0f32;
             let mut cidx = 0usize;
             for cell in &cells {
@@ -6464,6 +6603,7 @@ impl<'a> Engine<'a> {
                     ));
                 }
                 let forced = width.max(0.0);
+                let mark = (self.texts.len(), self.images_out.len());
                 let mut b = self.layout_element(
                     *cell,
                     None,
@@ -6482,6 +6622,7 @@ impl<'a> Engine<'a> {
                 row_h = row_h.max(b.rect.h + b.margin.vertical());
                 x += width + spacing;
                 row_children.push(b);
+                row_marks.push(mark);
                 cidx += span;
             }
             // An anonymous row (cells straight inside a `display: table`)
@@ -6500,7 +6641,7 @@ impl<'a> Engine<'a> {
             // content inside the extra height. Leaving cells at their content
             // height painted short cell backgrounds and top-aligned middle
             // cells.
-            for b in &mut row_children {
+            for (b, &(t0, i0)) in row_children.iter_mut().zip(&row_marks) {
                 let extra = row_h - (b.rect.h + b.margin.vertical());
                 if extra <= 0.01 {
                     continue;
@@ -6512,7 +6653,9 @@ impl<'a> Engine<'a> {
                 };
                 if dy != 0.0 {
                     let (rect, content) = (b.rect, b.content);
-                    shift_box(b, &mut self.texts, &mut self.images_out, 0.0, dy);
+                    let t0 = t0.min(self.texts.len());
+                    let i0 = i0.min(self.images_out.len());
+                    shift_box(b, &mut self.texts[t0..], &mut self.images_out[i0..], 0.0, dy);
                     b.rect = rect;
                     b.content = content;
                 }
@@ -7305,9 +7448,12 @@ fn shift_box(
     if dx == 0.0 && dy == 0.0 {
         return;
     }
+    // A linear `contains` per fragment was nodes x fragments: shifting a
+    // whole table (a collapsed margin above it) took seconds.
+    let set: std::collections::HashSet<NodeId> = nodes.iter().copied().collect();
     for t in texts.iter_mut() {
-        let inside = t.node.is_some_and(|n| nodes.contains(&n))
-            || t.owner.is_some_and(|n| nodes.contains(&n));
+        let inside = t.node.is_some_and(|n| set.contains(&n))
+            || t.owner.is_some_and(|n| set.contains(&n));
         if inside {
             t.rect.x += dx;
             t.rect.y += dy;
@@ -7315,7 +7461,7 @@ fn shift_box(
         }
     }
     for i in images.iter_mut() {
-        if nodes.contains(&i.node) {
+        if set.contains(&i.node) {
             i.rect.x += dx;
             i.rect.y += dy;
         }
@@ -8689,5 +8835,65 @@ mod tests {
         let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
         let expected = f.y + (f.h - a.h) / 2.0;
         assert!((a.y - expected).abs() < 1.0, "centered y {} (expected {expected})", a.y);
+    }
+
+    #[test]
+    fn half_leading_is_floored_after_rounding_the_font_metrics() {
+        let m = FontMetrics { ascent: 14.85, descent: 3.77, line_gap: 0.0 };
+        // 24px line: 5px of leading, 2 above and 3 below (Chromium), not 2.5/2.5.
+        assert_eq!(text_extents(&m, 24.0), (17.0, 7.0));
+        // Negative leading floors too: -1.5 becomes -2 above, -1 below.
+        assert_eq!(text_extents(&m, 16.0), (13.0, 3.0));
+    }
+
+    #[test]
+    fn inline_flex_with_an_icon_first_sits_on_the_icon_bottom() {
+        let (doc, tree) = build(
+            "<div id=d>x<span id=l><span id=i></span>y</span></div>",
+            "body{margin:0;font-size:16px} #l{display:inline-flex;align-items:center} \
+             #i{display:inline-block;width:16px;height:16px}",
+            400.0,
+        );
+        let d = tree.boxes[&doc.get_element_by_id("d").unwrap()];
+        // Strut 13 up/3 down; the label's baseline is the icon's bottom, 16px
+        // below its top, so the line is 16 + 3 tall (not the text's 16).
+        assert!((d.h - 19.0).abs() < 0.01, "line height {}", d.h);
+    }
+
+    #[test]
+    fn row_groups_report_the_box_of_their_rows() {
+        let (doc, tree) = build(
+            "<table><thead><tr><td>a</td></tr></thead><tbody id=b><tr id=r1><td>b</td></tr><tr id=r2><td>c</td></tr></tbody></table>",
+            "body{margin:0}",
+            400.0,
+        );
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        let r1 = tree.boxes[&doc.get_element_by_id("r1").unwrap()];
+        let r2 = tree.boxes[&doc.get_element_by_id("r2").unwrap()];
+        assert!(b.h > 0.0 && (b.y - r1.y).abs() < 0.01 && (b.bottom() - r2.bottom()).abs() < 0.01, "{b:?}");
+    }
+
+    #[test]
+    fn generated_flex_item_measures_its_text_not_the_quoted_value() {
+        let (doc, tree) = build(
+            "<a id=a></a>",
+            "body{margin:0;font-size:16px} #a{display:inline-flex;flex-direction:column} #a::before{content:\"XY\"}",
+            400.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let spec = FontSpec { family: "sans-serif".into(), size: 16.0, weight: 400, italic: false, letter_spacing: 0.0 };
+        let expected = crate::font::SimpleMeasure.measure("XY", &spec);
+        assert!((a.w - expected).abs() < 0.5, "width {} (expected {expected})", a.w);
+    }
+
+    #[test]
+    fn percentage_max_width_image_contributes_no_min_content() {
+        let (doc, tree) = build(
+            "<div id=row><div id=a><img src=a.png width=300 height=100 style='height:60px;max-width:96%'></div><div id=b>x</div></div>",
+            "body{margin:0} #row{display:flex;width:600px} #a{flex:1;display:flex;flex-direction:column} #b{flex:4}",
+            800.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        assert!((a.w - 120.0).abs() < 0.5, "column width {}", a.w);
     }
 }
