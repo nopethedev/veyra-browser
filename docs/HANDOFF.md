@@ -2,15 +2,17 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. Snapshot: `1ac2650` plus the performance and scroll rounds, verified
+below. Snapshot: `1ac2650` plus the performance, scroll and damage rounds, verified
 2026-12-07 — workspace tests green (476), testsite 150/150, conformance 115/115.
-Latest fidelity sweep (`artifacts/realpages-final`, 62 captures, final binaries):
-all-capture median **8.30%** differing pixels at both viewports, 1024x768 9.77%,
-1440x900 7.34%. The previous round was 8.950% all-62 on its own captures; pages
-drift between rounds (see the scroll-round section), so only paired runs
-compare. Scroll frame p95 on the current set: css2-propidx 26.6 ms, usagov
-59.1 ms (six full rebuilds), MDN 14.5 ms, Wikipedia 10-11 ms, dawn and rust-book
-under 3 ms. A performance sweep measures the same 31 pages for load phases and
+Latest fidelity sweep (`artifacts/realpages-final5`, 62 captures, final
+binaries): all-capture median **8.34%** differing pixels, 1024x768 9.77%,
+1440x900 7.34% — identical to the previous round's medians. 49 of 62 captures
+have byte-identical diff values; the two captures more than 0.5 pp worse are
+drift (Wikipedia 1024: Veyra PNG unchanged, Chromium PNG changed) or a
+pre-existing outlier (dawn-product 1024: the pre-round binary also measures
+4.98% against the same Chromium PNG). Scroll frame p95 on the current set:
+usagov 25 ms (six scroll-time rebuilds, was 60-117 ms), css2-propidx 29-31 ms,
+MDN 15-22 ms, Wikipedia 10-11 ms, dawn and rust-book under 3 ms. A performance sweep measures the same 31 pages for load phases and
 scroll frames; its baseline is in
 [Performance harness and baseline](#performance-harness-and-baseline-2026-12-07-measurement-round).
 The auto-column attempt is still not landed.
@@ -932,11 +934,106 @@ pixels are the same (usagov 46.80% both ways, dawn-product 4.98 -> 4.29 in the
 new binary's favour). The cause ranking moved with it: advance-width areas
 17.6M -> 14.7M px, block-offset pages 24 -> 20, genuine-size-mismatch 53 pages.
 
-**Still the next lever:** a genuinely geometry-changing class toggle (usagov's
-scroll-spy, six times per 48 frames) still pays a full relayout and a full
-repaint (~55 ms), and band rasterisation is ~26 ms per 120 px band on
-css2-propidx. Incremental layout with damage rectangles would address both;
-neither is a small patch.
+### Damage-rect repaint for rebuilds, 2026-12-07 (third round)
+
+Same harness and paired-run rule as above. This round separates "the layout
+changed" from "the viewport must be repainted", and gives a rebuild the same
+damage treatment a scroll already had.
+
+**Per-fixed-box shadow margins (`ba20c0c`).** The ghost strip and the fixed-box
+cover used the page-wide largest shadow reach (198 px); each box now uses its
+own reach plus 2 px safety. css2-propidx at 1024: frame p95 **34.7 -> 30.8 ms**
+(cumulative paint 34.4 -> 30.6 ms), ghost strip 198 -> 146 px (52 fewer rows);
+usagov 60.3 -> 59.5 ms; danluu control 0.6 -> 0.6 ms. At 1440: css2 35.6 ->
+34.5 ms, usagov interleaved medians 127.2 vs 123.3 ms (seven rebuilds, noise),
+danluu 0.8 -> 0.7 ms. New test
+`scroll_damage_uses_each_fixed_boxs_own_shadow_reach`.
+
+**Rebuild damage (`9aa17db`).** `DomState` now classifies every
+restyled node as paint-only or geometry-changing per node (not per batch), and
+marks a rebuild "full" only when rectangle damage cannot describe the pixels:
+a `z-index`/`transform`/`position` change, a changed `::before`/`::after`, a new
+stylesheet, a canvas update, or a restyled subtree too large to snapshot. A
+rebuild then compares the old and new layout (every box rect, plus the union of
+text fragment rects per owner, plus paint-only nodes) and repaints only those
+rectangles over the previous bitmap, through the same backdrop + content
+(Skip) + fixed (Only) passes the scroll path uses. It falls back to a full
+paint above 64 rects or 55% of the viewport. `perf_page` reports the new
+`damage_paints` counter.
+
+usagov's class toggles now produce 0-2 damage rects each. Frame p95 at 1024:
+**60.1 -> 25.2 ms** (cumulative paint 898 -> 598 ms); at 1440: **113.5 -> 24.8
+ms** (paint 1,480 -> 778 ms); three paired runs per viewport on the final
+binaries. Cumulative layout is unchanged (25 -> 25 ms at 1024, 28 -> 28 ms at
+1440), so this is repaint removed, not relayout: 3 of 6 rebuilds at 1024 and 4
+of 7 at 1440 took the damage path. css2-propidx and the
+danluu control have one rebuild each and are unchanged (30.5 vs 28.9 ms, 0.8 vs
+0.8 ms at 1024). `--scrollcheck` compares every incremental frame with a full
+repaint: usagov 0 differing bytes at both viewports; css2 still shows the
+pre-existing 484-byte (121 px) difference at (987,718) that both margin
+versions share.
+
+Paint-only restyles still drop the bitmap and full-paint. Damage-repainting
+them was tried and reverted: a Wikipedia `--paintcheck` mismatch appeared with
+it, and although the mismatch turned out to be the deferred-image bug below,
+the paint-only path was not re-proven, so it stays a full paint. The pixel-exact
+suite is now 9 tests, including `geometry_class_changes_match_a_full_repaint`
+(fixed header/footer, shadows, a class toggle that moves boxes, paint-only tint).
+
+Every one of those rectangles is checked against reality by
+`perf_page --paintcheck=1`: it holds the cached frame, invalidates it, repaints
+fully, and counts differing bytes (a second invalidated paint also separates
+layout damage from page state that changed mid-check). usagov, dawn and
+Wikipedia at both viewports report 0 after the fix below; `VEYRA_NO_DAMAGE=1`
+bypasses the damage path for A/B checks.
+
+**Deferred images were invisible to incremental paints (`f93d2c3`).** Wikipedia's
+`--paintcheck` was 7,014 bytes off in the infobox after scrolling: a flag image
+whose bytes had arrived through the image fetcher was loaded by
+`paint_full`/`ensure_layout_images`, but the incremental paths never polled the
+fetcher, so the bitmap kept painting without it. `paint()` now calls
+`ensure_layout_images` before deciding to reuse a frame and falls back to a full
+paint when an image landed; Wikipedia, dawn and usagov all report
+`paint_check_diff: 0` at 1024 and 1440. This bug predates the damage round
+(any frame that reused the scroll blit could miss a late image); it showed up
+now because rebuilds used to invalidate the whole bitmap.
+
+**Attempted and reverted: `visibility` as paint-only.** Treating `visibility`
+as layout-neutral is semantically right and was tried again now that paint-only
+changes no longer force a full repaint; usagov's toggles also flip
+`display:none` and `position`, so the 7 rebuilds and frame p95 stayed at ~30 ms.
+Reverted under the neutral-change rule.
+
+**GTM's memory cost, named (not changed).** Peak RSS of one usagov run against
+the step cap: 1M steps 271 MB, 5M 359 MB, 10M 616 MB, 25M 785 MB, 50M
+1,130 MB (50M is the default cap; one GTM script errors at the lower caps, both
+scripts at 10M and above). A synthetic page whose whole script is
+`while(true){ a++ }` stays at **97.2 / 97.2 / 97.1 MB** at 1M / 5M / 50M steps.
+So the cost is neither the cap itself nor bytecode size (same bundle at 5M and
+50M): it is ~18 bytes per executed step of state the GTM bundle allocates and
+keeps, times both scripts running to the cap. Step counting increments only on
+jumps (`bytecode.rs`, `Op::Jump`), so a "step" here is a loop iteration, and
+the cap bounds a runaway rather than causing it. No JS semantics were changed.
+
+**Fidelity after the round.** The 31-page sweep was captured again with the
+final binaries at both viewports (`artifacts/realpages-final5`, 62/62 pairs, no
+capture errors): all-capture median **8.34%** differing pixels, 1024x768
+**9.77%**, 1440x900 **7.34%** — the same medians as before the round. 49 of 62
+captures are byte-identical in diff value. The two captures more than 0.5 pp
+worse are not engine regressions: Wikipedia 1024 (17.52 -> 18.28%) has a
+byte-identical Veyra PNG and a changed Chromium PNG, and dawn-product 1024
+(4.29 -> 4.98%) measures 4.98% with the pre-round binary as well when both are
+diffed against the same Chromium PNG. usagov's Veyra full-page PNG is
+byte-identical across the last three sweeps while its Chromium PNG changed.
+This round changes only incremental frame painting; full-page captures do not
+use it.
+
+**What is still not incremental:** `layout_document` still runs for every
+genunine reflow (27-34 ms per usagov toggle; the damage path only removes the
+repaint). Subtree relayout needs a layout-crate entry point that can lay out a
+dirty subtree in its containing block and reuse clean boxes; there is currently
+only a full-document entry, so it is the next biggest cost together with band
+rasterisation (~30 ms per 120 px band on css2-propidx).
 
 WebGL lead from this round: the "thin white streak and no shadows" three.js
 observation predates `0cbddd5`/`e5ab691`. The current tree renders three.js r162
