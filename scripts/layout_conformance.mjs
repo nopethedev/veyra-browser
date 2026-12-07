@@ -525,6 +525,40 @@ const CASES = [
     html: page('table{border-spacing:0}', `<table data-t=t>
       <tr><td data-t=a style="padding:10px">a</td></tr></table>`),
   },
+  {
+    name: 'table-collapse-1px-border', group: 'table',
+    html: page('table{border-collapse:collapse;border-spacing:0;border:1px solid #000}' +
+      'td{padding:7px;border:1px solid #333}', `<table data-t=t>
+      <tr><td data-t=a>short</td><td data-t=b>a considerably longer cell</td></tr>
+      <tr><td data-t=c>next</td><td data-t=d>row</td></tr></table>`),
+  },
+  {
+    name: 'table-collapse-conflict-2px-vs-1px', group: 'table',
+    html: page('table{border-collapse:collapse;border-spacing:0;border:1px solid #000}' +
+      'td{padding:4px}', `<table data-t=t><tr>
+      <td data-t=a style="border-right:2px solid red">wide side</td>
+      <td data-t=b style="border-left:1px solid blue">narrow side</td></tr></table>`),
+  },
+  {
+    name: 'table-collapse-none-loses-conflict', group: 'table',
+    html: page('table{border-collapse:collapse;border-spacing:0}' +
+      'td{padding:4px}', `<table data-t=t><tr>
+      <td data-t=a style="border-right:none">no right border</td>
+      <td data-t=b style="border-left:3px solid green">wins</td></tr></table>`),
+  },
+  {
+    name: 'table-collapse-colspan-rows', group: 'table',
+    html: page('table{border-collapse:collapse;border-spacing:0;border:1px solid #000}' +
+      'td{padding:3px;border:1px solid #555}', `<table data-t=t>
+      <tr><td data-t=a>alpha</td><td data-t=b>beta</td></tr>
+      <tr><td data-t=c span=2>spans two columns</td></tr></table>`),
+  },
+  {
+    name: 'table-collapse-cell-padding', group: 'table',
+    html: page('table{border-collapse:collapse;border-spacing:0;border:2px solid #000}' +
+      'td{padding:9px 5px;border:1px solid #222}', `<table data-t=t>
+      <tr><td data-t=a>one</td><td data-t=b>two words</td></tr></table>`),
+  },
 
   // ---- positioning -----------------------------------------------------
   {

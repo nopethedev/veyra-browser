@@ -356,6 +356,12 @@ impl<'a> Painter<'a> {
             self.paint_flow_children(b);
             self.paint_own_text(b);
         }
+        // Collapsed table borders belong above every cell background, so the
+        // table paints them after its children, once each, on the shared grid
+        // line rather than four times from four neighbouring cells.
+        if !b.collapsed_edges.is_empty() {
+            self.paint_collapsed_edges(b);
+        }
 
         if b.clip {
             self.clip.pop();
@@ -742,6 +748,9 @@ impl<'a> Painter<'a> {
     }
 
     fn paint_borders(&mut self, b: &LayoutBox) {
+        if !b.paint_border {
+            return;
+        }
         let clip = self.clip_rect();
         let rect = self.map(b.rect);
         let widths = [
@@ -867,6 +876,73 @@ impl<'a> Painter<'a> {
                     }
                 }
                 _ => self.canvas.fill_rect(r, color, clip),
+            }
+        }
+    }
+
+    fn paint_collapsed_edges(&mut self, b: &LayoutBox) {
+        let clip = self.clip_rect();
+        for e in &b.collapsed_edges {
+            let r = self.map(e.rect);
+            if r.w <= 0.0 || r.h <= 0.0 {
+                continue;
+            }
+            match e.style {
+                BorderStyle::None | BorderStyle::Hidden => {}
+                BorderStyle::Dashed => {
+                    let along_x = e.horizontal;
+                    let total = if along_x { r.w } else { r.h };
+                    let dash = (e.width * 3.0 * self.scale).max(4.0);
+                    let gap = (e.width * 2.0 * self.scale).max(4.0);
+                    let mut t = 0.0;
+                    while t < total {
+                        let len = dash.min(total - t);
+                        let d = if along_x {
+                            Rect::new(r.x + t, r.y, len, r.h)
+                        } else {
+                            Rect::new(r.x, r.y + t, r.w, len)
+                        };
+                        self.canvas.fill_rect(d, e.color, clip);
+                        t += dash + gap;
+                    }
+                }
+                BorderStyle::Dotted => {
+                    let along_x = e.horizontal;
+                    let total = if along_x { r.w } else { r.h };
+                    let step = (e.width * 2.0 * self.scale).max(3.0);
+                    let mut t = 0.0;
+                    while t < total {
+                        let (cx, cy) = if along_x {
+                            (r.x + t + r.w.min(step) / 2.0, r.y + r.h / 2.0)
+                        } else {
+                            (r.x + r.w / 2.0, r.y + t + step / 2.0)
+                        };
+                        let radius = if along_x { r.h / 2.0 } else { r.w / 2.0 };
+                        self.canvas.fill_circle(cx, cy, radius, e.color, clip);
+                        t += step;
+                    }
+                }
+                BorderStyle::Double => {
+                    let t = (r.h / 3.0).max(1.0 / self.scale);
+                    if e.horizontal {
+                        self.canvas
+                            .fill_rect(Rect::new(r.x, r.y, r.w, t), e.color, clip);
+                        self.canvas.fill_rect(
+                            Rect::new(r.x, r.bottom() - t, r.w, t),
+                            e.color,
+                            clip,
+                        );
+                    } else {
+                        self.canvas
+                            .fill_rect(Rect::new(r.x, r.y, t, r.h), e.color, clip);
+                        self.canvas.fill_rect(
+                            Rect::new(r.right() - t, r.y, t, r.h),
+                            e.color,
+                            clip,
+                        );
+                    }
+                }
+                _ => self.canvas.fill_rect(r, e.color, clip),
             }
         }
     }

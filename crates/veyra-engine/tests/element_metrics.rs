@@ -290,9 +290,9 @@ fn single_line_table_cell_height_matches_the_used_line_box() {
     // border-collapse: collapse. Both engines use a 21.000px line box
     // (font ascent 12.995 + descent 3.302, half-leading 2.3515), so the cell
     // is 21 + 6 + 6 + 1 = 34px and offsetHeight/clientHeight are 34/33.
-    // Chromium's `th.getBoundingClientRect()` reports 33.5 because a collapsed
-    // border snaps the rect to a half pixel, while its offsetHeight is still
-    // 34; that is a rect-reporting artifact, not a different used height.
+    // A collapsed border centers the edge on the grid line, so the cell's
+    // border box starts at 0.5 and its rect is 33.5px; offsetHeight rounds to
+    // 34 and clientHeight is 33, exactly as Chromium reports them.
     let mut page = Page::load("veyra://newtab", LoadOptions::default());
     let out = eval(
         &mut page,
@@ -320,7 +320,7 @@ fn single_line_table_cell_height_matches_the_used_line_box() {
     );
     assert_eq!(
         out,
-        r#"{"cell":34,"lineBox":16,"lineHeight":"21px","padding":"6px","offset":34,"client":33}"#,
+        r#"{"cell":33.5,"lineBox":16,"lineHeight":"21px","padding":"6px","offset":34,"client":33}"#,
         "single-line cell metrics"
     );
 }

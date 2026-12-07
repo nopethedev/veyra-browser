@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-07T02:15:06.284Z",
+  "generatedAt": "2026-12-07T03:37:16.110Z",
   "viewport": "1280x800",
   "tolerance": 1.5,
   "cases": [
@@ -6162,6 +6162,491 @@
             "ch": 39,
             "sw": 30,
             "sh": 39
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "table-collapse-1px-border",
+      "group": "table",
+      "file": "tests/conformance/table--table-collapse-1px-border.html",
+      "chrome": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 276,
+            "h": 69,
+            "cw": 276,
+            "ch": 69,
+            "sw": 276,
+            "sh": 69
+          },
+          "a": {
+            "x": 0.5,
+            "y": 0.5,
+            "w": 56,
+            "h": 34,
+            "cw": 55,
+            "ch": 33,
+            "sw": 55,
+            "sh": 33
+          },
+          "b": {
+            "x": 56.5,
+            "y": 0.5,
+            "w": 219,
+            "h": 34,
+            "cw": 218,
+            "ch": 33,
+            "sw": 218,
+            "sh": 33
+          },
+          "c": {
+            "x": 0.5,
+            "y": 34.5,
+            "w": 56,
+            "h": 34,
+            "cw": 55,
+            "ch": 33,
+            "sw": 55,
+            "sh": 33
+          },
+          "d": {
+            "x": 56.5,
+            "y": 34.5,
+            "w": 219,
+            "h": 34,
+            "cw": 218,
+            "ch": 33,
+            "sw": 218,
+            "sh": 33
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 276,
+            "h": 69,
+            "cw": 276,
+            "ch": 69,
+            "sw": 276,
+            "sh": 69
+          },
+          "a": {
+            "x": 0.5,
+            "y": 0.5,
+            "w": 56,
+            "h": 34,
+            "cw": 55,
+            "ch": 33,
+            "sw": 55,
+            "sh": 33
+          },
+          "b": {
+            "x": 56.5,
+            "y": 0.5,
+            "w": 219,
+            "h": 34,
+            "cw": 218,
+            "ch": 33,
+            "sw": 218,
+            "sh": 33
+          },
+          "c": {
+            "x": 0.5,
+            "y": 34.5,
+            "w": 56,
+            "h": 34,
+            "cw": 55,
+            "ch": 33,
+            "sw": 55,
+            "sh": 33
+          },
+          "d": {
+            "x": 56.5,
+            "y": 34.5,
+            "w": 219,
+            "h": 34,
+            "cw": 218,
+            "ch": 33,
+            "sw": 218,
+            "sh": 33
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "table-collapse-conflict-2px-vs-1px",
+      "group": "table",
+      "file": "tests/conformance/table--table-collapse-conflict-2px-vs-1px.html",
+      "chrome": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 188,
+            "h": 29,
+            "cw": 188,
+            "ch": 29,
+            "sw": 188,
+            "sh": 29
+          },
+          "a": {
+            "x": 0.5,
+            "y": 0.5,
+            "w": 83.5,
+            "h": 28,
+            "cw": 82,
+            "ch": 27,
+            "sw": 82,
+            "sh": 27
+          },
+          "b": {
+            "x": 84,
+            "y": 0.5,
+            "w": 103.5,
+            "h": 28,
+            "cw": 102,
+            "ch": 27,
+            "sw": 102,
+            "sh": 27
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 188,
+            "h": 29,
+            "cw": 188,
+            "ch": 29,
+            "sw": 188,
+            "sh": 29
+          },
+          "a": {
+            "x": 0.5,
+            "y": 0.5,
+            "w": 83.5,
+            "h": 28,
+            "cw": 82,
+            "ch": 27,
+            "sw": 82,
+            "sh": 27
+          },
+          "b": {
+            "x": 84,
+            "y": 0.5,
+            "w": 103.5,
+            "h": 28,
+            "cw": 102,
+            "ch": 27,
+            "sw": 102,
+            "sh": 27
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "table-collapse-none-loses-conflict",
+      "group": "table",
+      "file": "tests/conformance/table--table-collapse-none-loses-conflict.html",
+      "chrome": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 175,
+            "h": 27,
+            "cw": 175,
+            "ch": 27,
+            "sw": 175,
+            "sh": 27
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 130.5,
+            "h": 27,
+            "cw": 129,
+            "ch": 27,
+            "sw": 129,
+            "sh": 27
+          },
+          "b": {
+            "x": 130.5,
+            "y": 0,
+            "w": 44.5,
+            "h": 27,
+            "cw": 43,
+            "ch": 27,
+            "sw": 43,
+            "sh": 27
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 175,
+            "h": 27,
+            "cw": 175,
+            "ch": 27,
+            "sw": 175,
+            "sh": 27
+          },
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 130.5,
+            "h": 27,
+            "cw": 129,
+            "ch": 27,
+            "sw": 129,
+            "sh": 27
+          },
+          "b": {
+            "x": 130.5,
+            "y": 0,
+            "w": 44.5,
+            "h": 27,
+            "cw": 43,
+            "ch": 27,
+            "sw": 43,
+            "sh": 27
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "table-collapse-colspan-rows",
+      "group": "table",
+      "file": "tests/conformance/table--table-collapse-colspan-rows.html",
+      "chrome": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 203,
+            "h": 53,
+            "cw": 203,
+            "ch": 53,
+            "sw": 203,
+            "sh": 53
+          },
+          "a": {
+            "x": 0.5,
+            "y": 0.5,
+            "w": 159,
+            "h": 26,
+            "cw": 158,
+            "ch": 25,
+            "sw": 158,
+            "sh": 25
+          },
+          "b": {
+            "x": 159.5,
+            "y": 0.5,
+            "w": 43,
+            "h": 26,
+            "cw": 42,
+            "ch": 25,
+            "sw": 42,
+            "sh": 25
+          },
+          "c": {
+            "x": 0.5,
+            "y": 26.5,
+            "w": 159,
+            "h": 26,
+            "cw": 158,
+            "ch": 25,
+            "sw": 158,
+            "sh": 25
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 203,
+            "h": 53,
+            "cw": 203,
+            "ch": 53,
+            "sw": 203,
+            "sh": 53
+          },
+          "a": {
+            "x": 0.5,
+            "y": 0.5,
+            "w": 159,
+            "h": 26,
+            "cw": 158,
+            "ch": 25,
+            "sw": 158,
+            "sh": 25
+          },
+          "b": {
+            "x": 159.5,
+            "y": 0.5,
+            "w": 43,
+            "h": 26,
+            "cw": 42,
+            "ch": 25,
+            "sw": 42,
+            "sh": 25
+          },
+          "c": {
+            "x": 0.5,
+            "y": 26.5,
+            "w": 159,
+            "h": 26,
+            "cw": 158,
+            "ch": 25,
+            "sw": 158,
+            "sh": 25
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "table-collapse-cell-padding",
+      "group": "table",
+      "file": "tests/conformance/table--table-collapse-cell-padding.html",
+      "chrome": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 137,
+            "h": 41,
+            "cw": 137,
+            "ch": 41,
+            "sw": 136,
+            "sh": 40
+          },
+          "a": {
+            "x": 1,
+            "y": 1,
+            "w": 41.5,
+            "h": 39,
+            "cw": 40,
+            "ch": 37,
+            "sw": 40,
+            "sh": 37
+          },
+          "b": {
+            "x": 42.5,
+            "y": 1,
+            "w": 93.5,
+            "h": 39,
+            "cw": 92,
+            "ch": 37,
+            "sw": 92,
+            "sh": 37
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "t": {
+            "x": 0,
+            "y": 0,
+            "w": 137,
+            "h": 41,
+            "cw": 137,
+            "ch": 41,
+            "sw": 137,
+            "sh": 41
+          },
+          "a": {
+            "x": 1,
+            "y": 1,
+            "w": 41.5,
+            "h": 39,
+            "cw": 40,
+            "ch": 37,
+            "sw": 40,
+            "sh": 37
+          },
+          "b": {
+            "x": 42.5,
+            "y": 1,
+            "w": 93.5,
+            "h": 39,
+            "cw": 92,
+            "ch": 37,
+            "sw": 92,
+            "sh": 37
           }
         },
         "doc": {

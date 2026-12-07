@@ -41,17 +41,36 @@ Read this before trusting a screenshot or a sweep number.
   snapping:** the pre-change and current binaries produce byte-identical HN
   screenshots on the same live page (`md5 c9efece73d914d104a62a92aa35b8833`),
   so that swing was the front page changing between captures.
-- **Table sizing is in progress.** The measured split was: CSS2's 100-row auto
-  table was 1,051px wide in a 938px container because cells measured hyphenated
-  property names as unbreakable (min/max-content contribution); the fixed
-  fixture rendered empty because `colgroup` closed its table, then laid out its
-  100/200/300px columns as 101.36/188.01/310.63 (fixed algorithm missing);
-  border-collapse tables still over-count collapsed edges by about 1px per row
-  and 2px per table (Markdown Guide rows +1px, its three tables +8/+4/+3px tall;
-  the auto fixture 738px vs Chromium's 736px; HN's inner table 860.8 vs 856.8).
-  The first three are fixed: CSS2's table is now 938px and the fixed fixture is
-  exactly 100/200/300. **The next table lever is border-collapse edge math**
-  (half-border offsets and collapsed row heights), not the auto distribution.
+- **Border-collapse shared-edge geometry is in place; auto column distribution is the remaining table gap.**
+  A collapsed table now resolves each shared edge once (widest wins, style priority
+  breaks ties, `none`/`hidden` lose), puts the grid line at the edge centre and gives
+  each cell only the half inside its own box. The table owns the full edge strip and
+  paints it after cell backgrounds, so cell rects and paint use the same numbers.
+  The auto fixture matches Chromium cell-for-cell: 736px table, cells at x=0.5,
+  56.5 and 574.5, 56/518/161 wide and 37.3906 high, table 38.3906. The 1,051px
+  CSS2 overflow and the empty/101.36-188.01-310.63 fixed fixture remain fixed from
+  the previous round.
+  Markdown Guide's +1px header rows are gone and 22 of its 26 table heights now
+  match exactly; the other four differ by ±24px because a 2.4px column-width
+  difference changes one line's wrap point, not because of a collapsed edge.
+  Table-column roots fell 549→535: Markdown 1024 82→64 and 1440 81→85. HN and
+  CSS2 are `border-collapse: separate`, so their roots are unchanged; HN's inner
+  860.8 vs 856.8 is a `cellspacing=2` separate-table available-width issue, not a
+  collapsed edge. **The next table lever is auto column distribution** (CSS2's 99
+  table-column roots and the Markdown ±24px wraps), not another edge model.
+- **Dawn's Shopify bot challenge can corrupt a capture.** In this round
+  dawn-product returned a 768px/900px page with zero stylesheets while Chromium
+  had 3,456/3,770px. Treat that capture as excluded, not as a layout regression;
+  the 58-capture comparisons exist for that reason.
+- **Three live table-heavy geometry captures move between runs.** IANA's fresh
+  capture is the clearest: its table is 922×55,814 under both old and new
+  binaries, yet classification went 83→283 roots and 941→3,341 off elements;
+  page pixels barely moved (8.11→8.12 / 5.89→5.90). Wikipedia kept 23/29 roots
+  and its document height while off elements went 573→3,274 with pixels
+  −0.03/−0.01pp. Python's widths now match at 716.8px, but its seven tables
+  still distribute rows differently, so off elements rose while pixels worsened
+  0.25/0.11pp. Do not read the aggregate root swing as border-collapse work;
+  the other 52 captures are 1,111→1,108 roots and 17,318→17,344 off.
 - **Remaining line-break differences are layout-driven, not shaping.** NPR,
   CERN and OpenBSD rows differ where a container's width or vertical position
   differs; the text itself advances correctly. Treat further wrap work as a
@@ -242,7 +261,7 @@ node scripts/layout_conformance.mjs margin flex # selected groups
 
 This writes fixtures to `tests/conformance/` and results to
 `artifacts/layout-conformance.json`. The final run in this checkpoint reported
-**110/110 cases matching Chromium** at a 1.5px tolerance.
+**115/115 cases matching Chromium** at a 1.5px tolerance.
 
 Run one Rust regression directly with a test-name filter, for example:
 
@@ -549,7 +568,7 @@ Fixes this round:
    135.9/197.4/124.2/142.6 vs Chromium's 132.5/209.3/121.8/138.4 (width fixed,
    distribution still off), table height 7,457 vs 7,362.
 
-Remaining table gap: **border-collapse half-border math**. The auto fixture is
+Remaining table gap then (fixed in the eighth round below): **border-collapse half-border math**. The auto fixture is
 still 738 vs 736 and 1px taller per row; Markdown Guide's rows are still +1px;
 HN's inner table is still +4px wide. That is the next lever, not another
 min-content change.
@@ -590,6 +609,35 @@ screenshots reused for both Veyra captures):
   its vertical root. Dawn collection 1024 is the one live-content outlier in the
   other direction (3→10 roots, 8→570 off elements as more of the page loaded);
   dawn-product's 2 captures are the Shopify challenge, not layout.
+
+### Eighth round, 2026-12-07 (border-collapse shared edges)
+
+Collapsed borders are no longer approximated by drawing each cell's full border.
+The table resolves each shared edge once (max width, CSS style priority, `none`
+and `hidden` losing), places the grid line at the edge centre, gives each cell
+half of the edge inside its box, and paints the full strip once after the cell
+backgrounds. The auto fixture now matches Chromium cell-for-cell (736px table,
+cells 56/518/161 at x=0.5/56.5/574.5, 37.3906px high), and five new conformance
+cases cover 1px collapse, 2px-vs-1px conflict, `none` losing, colspan rows and
+cell padding under collapse (115/115 total). Markdown Guide's +1px header rows
+are gone and 22/26 table heights match; the four ±24px differences are one line
+wrap changed by a 2.4px auto-column difference. Table-column roots are 549→535
+(Markdown 1024 82→64, 1440 81→85). HN and CSS2 are separate-border tables and
+unchanged; HN's inner 860.8 is `cellspacing=2`, not a collapsed edge.
+
+Sweep (`artifacts/realpages-geometry/`, 62 captures): pixel median **8.935% →
+8.345% all 62**, **8.620% → 8.345% over 60 stable**, **8.935% → 8.375% over the
+58 comparable**. Height error is unchanged at 0.489% all, 0.555% over 60 and
+0.489% over 58; dawn-product is the Shopify bot challenge and is excluded from
+the 58. The one table code win >0.2pp is Markdown Guide (10.19→8.16 at 1024,
+9.30→8.69 at 1440). HN/Lobsters/USA.gov moves are live content or page scripts
+with unchanged Veyra heights.
+
+Raw geometry roots at 58 captures are 1,335→1,734 and off elements
+21,996→37,272, but IANA/Wikipedia/Python-docs fresh captures account for the
+increase (IANA's table is 922×55,814 under both old and new binaries); over the
+other 52 captures roots are 1,111→1,108 and off 17,318→17,344. Do not read the
+live capture swing as table layout. Next table lever: auto column distribution.
 
 ## Android
 

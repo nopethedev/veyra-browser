@@ -80,6 +80,18 @@ pub struct InlineSvg {
     pub view_box: Option<(f32, f32)>,
 }
 
+/// One used border between two collapsed table cells (or the table's outer
+/// edge), already resolved by width, style and colour. Its rect is the visible
+/// strip centered on the grid line, so geometry and paint share one model.
+#[derive(Debug, Clone, Copy)]
+pub struct CollapsedEdge {
+    pub rect: Rect,
+    pub width: f32,
+    pub color: veyra_common::Color,
+    pub style: BorderStyle,
+    pub horizontal: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct LayoutBox {
     pub node: Option<NodeId>,
@@ -93,6 +105,11 @@ pub struct LayoutBox {
     pub padding: Edges,
     pub margin: Edges,
     pub children: Vec<LayoutBox>,
+    /// Collapsed table edges, painted once by the table after its cell
+    /// backgrounds. Empty for every other box.
+    pub collapsed_edges: Vec<CollapsedEdge>,
+    /// False on cells in a collapsed table: the table paints their borders.
+    pub paint_border: bool,
     pub clip: bool,
     pub form: Option<FormInfo>,
     pub image: Option<Url>,
@@ -260,6 +277,7 @@ pub fn layout_document(
         pending_indent: 0.0,
         suppress_auto_margins: false,
         fitting_buttons: Vec::new(),
+        cell_border: None,
         atomic_cache: HashMap::new(),
         img_size_cache: std::cell::RefCell::new(HashMap::new()),
         inline_cb_w: None,
@@ -656,6 +674,10 @@ struct Engine<'a> {
     /// Buttons whose shrink-to-fit width is being measured; measuring lays
     /// the button out again, which must not ask for its fit width anew.
     fitting_buttons: Vec<NodeId>,
+    /// Half-widths of the collapsed edges around the cell currently being
+    /// laid out. `layout_element` consumes it once, so cell content starts
+    /// inside half of each shared edge while the table paints the full edge.
+    cell_border: Option<Edges>,
     /// Per-pass memo of intrinsic measurements; the DOM and styles cannot
     /// change during one layout pass.
     atomic_cache: HashMap<(NodeId, u32, Option<u32>), (f32, f32)>,
@@ -672,6 +694,89 @@ struct Engine<'a> {
     /// few items. Read once, because the lock behind `env::var_os` is orders of
     /// magnitude slower than the check it guards.
     debug_grid: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EdgeSpec {
+    width: f32,
+    style: BorderStyle,
+    color: veyra_common::Color,
+    hidden: bool,
+}
+
+impl EdgeSpec {
+    fn none() -> Self {
+        EdgeSpec {
+            width: 0.0,
+            style: BorderStyle::None,
+            color: veyra_common::Color::TRANSPARENT,
+            hidden: false,
+        }
+    }
+
+    fn from(cs: &ComputedStyle, side: usize) -> Self {
+        let style = cs.border_style[side];
+        if style == BorderStyle::Hidden {
+            return EdgeSpec { hidden: true, ..EdgeSpec::none() };
+        }
+        if !style.visible() {
+            return EdgeSpec::none();
+        }
+        let widths = cs.border_edges_width();
+        let width = match side {
+            0 => widths.top,
+            1 => widths.right,
+            2 => widths.bottom,
+            _ => widths.left,
+        };
+        if width <= 0.0 {
+            return EdgeSpec::none();
+        }
+        EdgeSpec { width, style, color: cs.border_color[side], hidden: false }
+    }
+
+    /// CSS 2.1 17.6.2.1 border conflict resolution: hidden suppresses the
+    /// whole edge, then width decides, then style priority.
+    fn combine(self, other: EdgeSpec) -> EdgeSpec {
+        if self.hidden || other.hidden {
+            return EdgeSpec { hidden: true, ..EdgeSpec::none() };
+        }
+        if other.width <= 0.0 {
+            return self;
+        }
+        if self.width <= 0.0 {
+            return other;
+        }
+        if (other.width - self.width).abs() > 0.01 {
+            return if other.width > self.width { other } else { self };
+        }
+        if border_priority(other.style) >= border_priority(self.style) {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+fn border_priority(style: BorderStyle) -> u8 {
+    match style {
+        BorderStyle::Hidden => 9,
+        BorderStyle::Double => 8,
+        BorderStyle::Solid => 7,
+        BorderStyle::Dashed => 6,
+        BorderStyle::Dotted => 5,
+        BorderStyle::Ridge => 4,
+        BorderStyle::Outset => 3,
+        BorderStyle::Groove => 2,
+        BorderStyle::Inset => 1,
+        BorderStyle::None => 0,
+    }
+}
+
+struct CollapseModel {
+    row_v: Vec<Vec<EdgeSpec>>,
+    h_line: Vec<EdgeSpec>,
+    v_width: Vec<f32>,
 }
 
 /// Blink keeps used lengths in LayoutUnits of 1/64 px. It reaches that unit
@@ -800,7 +905,10 @@ impl<'a> Engine<'a> {
         } else {
             self.resolve_margins(&style, cb_width)
         };
-        let border = style.border_edges_width();
+        // A collapsed cell's used border is half of each shared edge: its box
+        // meets the neighbouring box on the edge's centerline. The table owns
+        // the full-width edge for painting.
+        let border = self.cell_border.take().unwrap_or_else(|| style.border_edges_width());
         let padding = style.padding.to_edges(cb_width);
         let inner_extra = padding.horizontal() + border.horizontal();
         let vertical_extra = padding.vertical() + border.vertical();
@@ -953,6 +1061,7 @@ impl<'a> Engine<'a> {
         let mut scroll_size = Size::ZERO;
         let mut collapsed_top = 0.0f32;
         let mut collapsed_bottom = 0.0f32;
+        let mut table_edges = Vec::new();
 
         let is_replaced = matches!(kind, LayoutKind::Replaced);
         if is_replaced {
@@ -1096,7 +1205,8 @@ impl<'a> Engine<'a> {
                     (k, h, 0.0, 0.0)
                 }
                 LayoutKind::Table => {
-                    let (k, h) = self.layout_table(node, &style, content_rect, depth);
+                    let (k, h, edges) = self.layout_table(node, &style, content_rect, depth);
+                    table_edges = edges;
                     (k, h, 0.0, 0.0)
                 }
                 _ if is_multicol(&style) => {
@@ -1141,6 +1251,8 @@ impl<'a> Engine<'a> {
             scroll_size.h = scroll_size.h.max(content_h);
         }
         let clip = style.clips_children();
+        let paint_border = !style.border_collapse || kind != LayoutKind::Table;
+        let collapsed_table = style.border_collapse && kind == LayoutKind::Table;
         let mut box_ = LayoutBox {
             node: Some(node),
             pseudo,
@@ -1149,10 +1261,16 @@ impl<'a> Engine<'a> {
             kind,
             rect,
             content,
-            border,
+            // A collapsed table's border is the outer half of its edge grid,
+            // not a padding-box inset. Chromium reports the table's client box
+            // as the full 736px border box for a 736px table with 1px borders,
+            // while a cell still subtracts its one collapsed border width.
+            border: if collapsed_table { Edges::ZERO } else { border },
             padding,
             margin,
             children,
+            collapsed_edges: table_edges,
+            paint_border,
             clip,
             form,
             image,
@@ -2985,6 +3103,8 @@ impl<'a> Engine<'a> {
                 margin: Edges::ZERO,
                 children: Vec::new(),
                 clip: false,
+                collapsed_edges: Vec::new(),
+                paint_border: true,
                 form: None,
                 image: None,
                 svg: None,
@@ -4154,6 +4274,8 @@ impl<'a> Engine<'a> {
                 margin: Edges::ZERO,
                 children,
                 clip: false,
+                collapsed_edges: Vec::new(),
+                paint_border: true,
                 form: None,
                 image: None,
                 svg: None,
@@ -4196,6 +4318,8 @@ impl<'a> Engine<'a> {
             margin: Edges::ZERO,
             children: Vec::new(),
             clip: false,
+            collapsed_edges: Vec::new(),
+            paint_border: true,
             form: None,
             image: None,
             svg: None,
@@ -6191,7 +6315,7 @@ impl<'a> Engine<'a> {
         style: &ComputedStyle,
         content: Rect,
         depth: u32,
-    ) -> (Vec<LayoutBox>, f32) {
+    ) -> (Vec<LayoutBox>, f32, Vec<CollapsedEdge>) {
         let spacing = if style.border_collapse { 0.0 } else { style.border_spacing };
         let (rows, captions) = self.table_rows(node);
         if rows.is_empty() {
@@ -6200,7 +6324,7 @@ impl<'a> Engine<'a> {
             // flow layout and keep the child boxes.
             let (kids, h, _, _) =
                 self.layout_flow(node, style, content, None, depth, false, false, true);
-            return (kids, h);
+            return (kids, h, Vec::new());
         }
         let ncols = rows
             .iter()
@@ -6208,13 +6332,39 @@ impl<'a> Engine<'a> {
             .max()
             .unwrap_or(1)
             .max(1);
-        // Auto table layout: each column gets at least its min-content width
-        // and prefers its max-content width, then leftover space is shared.
-        let avail = (content.w - spacing * (ncols + 1) as f32).max(0.0);
+        let border = style.border_edges_width();
+        let padding = style.padding.to_edges(content.w);
+        let table_border_x = content.x - padding.left - border.left;
+        let table_border_y = content.y - padding.top - border.top;
+        let table_border_box_w = content.w + padding.horizontal() + border.horizontal();
+        // Border-collapse and border-spacing are mutually exclusive. In a
+        // collapsed table the cell grid spans the table's border box minus one
+        // half-edge at each outer side, and each cell owns half of every edge
+        // it touches. This is the geometry Chromium reports: a 736px table with
+        // 1px borders has 735px of cells starting at x=0.5.
+        let collapse = if style.border_collapse {
+            Some(self.collapse_model(style, &rows, ncols))
+        } else {
+            None
+        };
+        let outer_half = collapse
+            .as_ref()
+            .map(|m| (m.v_width[0] + m.v_width[ncols]) / 2.0)
+            .unwrap_or(0.0);
+        let avail = if collapse.is_some() {
+            (table_border_box_w - outer_half).max(0.0)
+        } else {
+            (content.w - spacing * (ncols + 1) as f32).max(0.0)
+        };
         let col_w = if style.table_layout == TableLayout::Fixed {
             self.table_fixed_column_widths(node, &rows, ncols, avail)
         } else {
-            let (min_w, max_w, fixed) = self.table_column_sizes(&rows, ncols, avail);
+            let (min_w, max_w, fixed) = self.table_column_sizes(
+                &rows,
+                ncols,
+                avail,
+                collapse.as_ref().map(|m| m.v_width.as_slice()),
+            );
             // Definite-width columns are pinned; the remaining width is shared
             // among the auto columns only, as Chromium does.
             let pinned: f32 = fixed.iter().flatten().sum();
@@ -6269,7 +6419,11 @@ impl<'a> Engine<'a> {
             col_w
         };
         let mut children = Vec::new();
-        let mut y = content.y + spacing;
+        let mut y = if let Some(m) = &collapse {
+            table_border_y + m.h_line[0].width / 2.0
+        } else {
+            content.y + spacing
+        };
         let mut caption_h = 0.0;
         for cap in captions {
             let b = self.layout_element(
@@ -6280,8 +6434,15 @@ impl<'a> Engine<'a> {
             y += b.rect.h;
             children.push(b);
         }
-        for (row_node, cells) in rows {
-            let mut x = content.x + spacing;
+        let mut row_tops = Vec::new();
+        let mut row_heights = Vec::new();
+        for (ri, (row_node, cells)) in rows.into_iter().enumerate() {
+            row_tops.push(y);
+            let mut x = if let Some(m) = &collapse {
+                table_border_x + m.v_width[0] / 2.0
+            } else {
+                content.x + spacing
+            };
             let mut row_children = Vec::new();
             let mut row_h = 0.0f32;
             let mut cidx = 0usize;
@@ -6292,13 +6453,18 @@ impl<'a> Engine<'a> {
                 let span = self.colspan(*cell).min(ncols - cidx).max(1);
                 let width = col_w[cidx..(cidx + span)].iter().sum::<f32>()
                     + spacing * (span - 1) as f32;
-                let cs = self.style_of(*cell);
-                let pad_h = cs.padding.to_edges(width).horizontal()
-                    + cs.border_edges_width().horizontal();
-                // The column width is the cell's border-box width.
-                let _ = pad_h;
+                if let Some(m) = &collapse {
+                    let left = m.row_v[ri][cidx].width;
+                    let right = m.row_v[ri][cidx + span].width;
+                    self.cell_border = Some(Edges::new(
+                        m.h_line[ri].width / 2.0,
+                        right / 2.0,
+                        m.h_line[ri + 1].width / 2.0,
+                        left / 2.0,
+                    ));
+                }
                 let forced = width.max(0.0);
-                let b = self.layout_element(
+                let mut b = self.layout_element(
                     *cell,
                     None,
                     x,
@@ -6310,6 +6476,9 @@ impl<'a> Engine<'a> {
                     LayoutKind::TableCell,
                     depth + 1,
                 );
+                if collapse.is_some() {
+                    b.paint_border = false;
+                }
                 row_h = row_h.max(b.rect.h + b.margin.vertical());
                 x += width + spacing;
                 row_children.push(b);
@@ -6350,6 +6519,7 @@ impl<'a> Engine<'a> {
                 b.rect.h += extra;
                 b.content.h += extra;
             }
+            row_heights.push(row_h);
             if row_node.is_none() {
                 // No element, no row box: the cells belong to the table.
                 y += row_h + spacing;
@@ -6370,6 +6540,8 @@ impl<'a> Engine<'a> {
                 padding: Edges::ZERO,
                 margin: Edges::ZERO,
                 children: row_children,
+                collapsed_edges: Vec::new(),
+                paint_border: true,
                 clip: false,
                 form: None,
                 image: None,
@@ -6382,7 +6554,64 @@ impl<'a> Engine<'a> {
             y += row_h + spacing;
             children.push(row_box);
         }
-        (children, (y - content.y).max(caption_h))
+        if collapse.is_none() {
+            return (children, (y - content.y).max(caption_h), Vec::new());
+        }
+        let model = collapse.unwrap();
+        let nrows = row_tops.len();
+        let mut x_lines = Vec::with_capacity(ncols + 1);
+        x_lines.push(table_border_x + model.v_width[0] / 2.0);
+        for j in 0..ncols {
+            let prev = *x_lines.last().unwrap();
+            x_lines.push(prev + col_w[j] + if j + 1 < ncols { spacing } else { 0.0 });
+        }
+        let mut edges = Vec::new();
+        for ri in 0..nrows {
+            for (j, spec) in model.row_v[ri].iter().enumerate() {
+                if spec.width <= 0.0 || !spec.style.visible() {
+                    continue;
+                }
+                edges.push(CollapsedEdge {
+                    rect: Rect::new(
+                        x_lines[j] - spec.width / 2.0,
+                        row_tops[ri],
+                        spec.width,
+                        row_heights[ri],
+                    ),
+                    width: spec.width,
+                    color: spec.color,
+                    style: spec.style,
+                    horizontal: false,
+                });
+            }
+        }
+        for r in 0..=nrows {
+            let spec = model.h_line[r];
+            if spec.width <= 0.0 || !spec.style.visible() {
+                continue;
+            }
+            let left = x_lines[0] - model.v_width[0] / 2.0;
+            let right = x_lines[ncols] + model.v_width[ncols] / 2.0;
+            let cy = if r == 0 {
+                row_tops[0]
+            } else if r == nrows {
+                row_tops[nrows - 1] + row_heights[nrows - 1]
+            } else {
+                row_tops[r]
+            };
+            edges.push(CollapsedEdge {
+                rect: Rect::new(left, cy - spec.width / 2.0, right - left, spec.width),
+                width: spec.width,
+                color: spec.color,
+                style: spec.style,
+                horizontal: true,
+            });
+        }
+        let last_bottom = row_tops[nrows - 1] + row_heights[nrows - 1];
+        let table_box_h = last_bottom + model.h_line[nrows].width / 2.0 - table_border_y;
+        let content_h =
+            (table_box_h - border.vertical() - padding.vertical()).max(caption_h);
+        (children, content_h, edges)
     }
 
     /// Rows and captions of a table, descending through row groups.
@@ -6678,6 +6907,7 @@ impl<'a> Engine<'a> {
         rows: &[(Option<NodeId>, Vec<NodeId>)],
         ncols: usize,
         avail: f32,
+        v_width: Option<&[f32]>,
     ) -> (Vec<f32>, Vec<f32>, Vec<Option<f32>>) {
         let mut min_w = vec![0.0f32; ncols];
         let mut max_w = vec![0.0f32; ncols];
@@ -6694,7 +6924,13 @@ impl<'a> Engine<'a> {
                 // single-span cell (`.res { width: 70px }`) instead of growing
                 // it with the table. A colspan cell's width is not a column
                 // width, so it only contributes content sizes.
-                let min_c = self.min_content_width(*cell, &cs, 0);
+                let full_border = cs.border_edges_width().horizontal();
+                let collapsed_border = v_width
+                    .map(|v| v[cidx] / 2.0 + v[(cidx + span).min(ncols)] / 2.0)
+                    .unwrap_or(full_border);
+                let min_c = (self.min_content_width(*cell, &cs, 0) - full_border
+                    + collapsed_border)
+                    .max(0.0);
                 if span == 1 {
                     let definite = match cs.width {
                         Length::Px(w) => Some(w),
@@ -6708,8 +6944,7 @@ impl<'a> Engine<'a> {
                     // width: Hacker News' `width:18px; padding-right:4px`
                     // logo cell holding a 20px image is 24px wide.
                     if let Some(w) = definite.filter(|w| *w > 0.0) {
-                        let edges = cs.padding.to_edges(avail).horizontal()
-                            + cs.border_edges_width().horizontal();
+                        let edges = cs.padding.to_edges(avail).horizontal() + collapsed_border;
                         let border_w = if cs.box_sizing == BoxSizing::BorderBox {
                             w
                         } else {
@@ -6727,7 +6962,9 @@ impl<'a> Engine<'a> {
                 // table's surplus in proportion to preferred widths. Treating
                 // the preferred width as the one-character minimum collapsed
                 // the column and wrapped its header onto two lines.
-                let max_c = self.max_content_width(*cell, &cs, 0).max(min_c);
+                let max_c = (self.max_content_width(*cell, &cs, 0) - full_border
+                    + collapsed_border)
+                    .max(min_c);
                 let share = span as f32;
                 for c in cidx..cidx + span {
                     min_w[c] = min_w[c].max(min_c / share);
@@ -6756,7 +6993,17 @@ impl<'a> Engine<'a> {
             .unwrap_or(0)
             .max(1);
         let spacing = if style.border_collapse { 0.0 } else { style.border_spacing };
-        let (min_w, max_w, fixed) = self.table_column_sizes(&rows, ncols, available);
+        let v_width = if style.border_collapse {
+            Some(self.collapse_model(style, &rows, ncols).v_width)
+        } else {
+            None
+        };
+        let (min_w, max_w, fixed) = self.table_column_sizes(
+            &rows,
+            ncols,
+            available,
+            v_width.as_deref(),
+        );
         let pinned: f32 = fixed.iter().flatten().sum();
         let sum_min: f32 = pinned
             + (0..ncols)
@@ -6770,7 +7017,69 @@ impl<'a> Engine<'a> {
                 .map(|i| max_w[i])
                 .sum::<f32>()
             + spacing * (ncols + 1) as f32;
-        sum_max.min(available).max(sum_min)
+        if let Some(v) = &v_width {
+            // `raw` is the centre-to-centre span of the cell columns. The
+            // table's border box adds one half-edge at each outer side, while
+            // its content box excludes the whole table border. `available` is
+            // already a content width, so widen the cell-span limit before
+            // converting back; clamping to `available` first made every
+            // collapsed 100%-width table one pixel narrow (Python docs).
+            let outer_half = (v[0] + v[ncols]) / 2.0;
+            let table_border = style.border_edges_width().horizontal();
+            let max_span = available + table_border - outer_half;
+            let raw = sum_max.min(max_span).max(sum_min);
+            (raw + outer_half - table_border).max(0.0)
+        } else {
+            sum_max.min(available).max(sum_min)
+        }
+    }
+
+    /// Resolve every shared edge in a collapsed table once. The grid line sits
+    /// at the centre of the winning border; a cell owns the half inside its
+    /// own box, and the table owns the full strip for painting. Both layout
+    /// and paint consume this model, so their numbers cannot drift apart.
+    fn collapse_model(
+        &self,
+        table: &ComputedStyle,
+        rows: &[(Option<NodeId>, Vec<NodeId>)],
+        ncols: usize,
+    ) -> CollapseModel {
+        let mut row_v = vec![vec![EdgeSpec::none(); ncols + 1]; rows.len()];
+        let mut h_line = vec![EdgeSpec::none(); rows.len() + 1];
+        let table_side = |side: usize| EdgeSpec::from(table, side);
+        for (ri, (_, cells)) in rows.iter().enumerate() {
+            let mut cidx = 0usize;
+            for cell in cells {
+                if cidx >= ncols {
+                    break;
+                }
+                let span = self.colspan(*cell).min(ncols - cidx).max(1);
+                let cs = self.style_of(*cell);
+                row_v[ri][cidx] = row_v[ri][cidx].combine(EdgeSpec::from(&cs, 3));
+                row_v[ri][cidx + span] =
+                    row_v[ri][cidx + span].combine(EdgeSpec::from(&cs, 1));
+                h_line[ri] = h_line[ri].combine(EdgeSpec::from(&cs, 0));
+                h_line[ri + 1] = h_line[ri + 1].combine(EdgeSpec::from(&cs, 2));
+                cidx += span;
+            }
+        }
+        // The table's own border competes with the outermost cells' edges.
+        for ri in 0..rows.len() {
+            row_v[ri][0] = row_v[ri][0].combine(table_side(3));
+            row_v[ri][ncols] = row_v[ri][ncols].combine(table_side(1));
+        }
+        if !rows.is_empty() {
+            h_line[0] = h_line[0].combine(table_side(0));
+            let last = rows.len();
+            h_line[last] = h_line[last].combine(table_side(2));
+        }
+        let mut v_width = vec![0.0f32; ncols + 1];
+        for r in &row_v {
+            for (j, spec) in r.iter().enumerate() {
+                v_width[j] = v_width[j].max(spec.width);
+            }
+        }
+        CollapseModel { row_v, h_line, v_width }
     }
 
     fn cells_of(&self, row: NodeId) -> Vec<NodeId> {
