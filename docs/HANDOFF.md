@@ -2,15 +2,18 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. Snapshot: `1ac2650` plus this docs commit, verified 2026-12-07 — workspace
-tests green (476), testsite 150/150, conformance 115/115. Latest fidelity sweep
-(tenth round, same Chromium captures as its baseline): all-62 median 8.995 →
-8.950%, 54-stable 8.850 → 8.845%, median height error 0.468 → 0.355%, total
-Veyra capture time 891 → 753 s. A performance sweep now measures the same 31
-pages for load phases and scroll frames; its baseline is in
+below. Snapshot: `1ac2650` plus the performance and scroll rounds, verified
+2026-12-07 — workspace tests green (476), testsite 150/150, conformance 115/115.
+Latest fidelity sweep (`artifacts/realpages-final`, 62 captures, final binaries):
+all-capture median **8.30%** differing pixels at both viewports, 1024x768 9.77%,
+1440x900 7.34%. The previous round was 8.950% all-62 on its own captures; pages
+drift between rounds (see the scroll-round section), so only paired runs
+compare. Scroll frame p95 on the current set: css2-propidx 26.6 ms, usagov
+59.1 ms (six full rebuilds), MDN 14.5 ms, Wikipedia 10-11 ms, dawn and rust-book
+under 3 ms. A performance sweep measures the same 31 pages for load phases and
+scroll frames; its baseline is in
 [Performance harness and baseline](#performance-harness-and-baseline-2026-12-07-measurement-round).
-No rendering code changed in that round. The auto-column attempt is still not
-landed.
+The auto-column attempt is still not landed.
 Several fidelity fixes in this checkpoint are deliberately incomplete; the open
 blockers are listed first, and the ranked engine gaps are in
 [Known gaps](#known-gaps-ranked-by-impact).
@@ -856,6 +859,84 @@ not interchangeable.
 Peak memory is concentrated too: usagov reaches **1.13 GB** RSS with the worst
 load (18.0 s), markdown-guide 361 MB, IANA 433 MB. Median peak across the set is
 129 MB.
+
+### Scroll damage and DOM mutation fixes, 2026-12-07 (second round)
+
+Three stages on top of the measurement round above, with the same harness (48
+frames, 6 s settle, one process per page, 1024x768 unless noted). Every
+comparison is a paired run of the pre-change and post-change binaries, because
+page content and third-party scripts drift between rounds.
+
+**Same-value attribute writes (`64e722c`).** The DOM spec returns from "change
+an attribute" before queueing a record when the value is unchanged; Veyra
+queued one anyway. MDN's lit `mdn-button` reflects `href` with `setAttribute` on
+every render, so its `MutationObserver` re-rendered in a loop: **6,571 `href`
+writes in six seconds**, 96 rebuilds in 48 scroll frames, 4.3 s of cumulative
+layout. The spec no-op leaves **1 rebuild** and 44-51 ms of cumulative layout;
+frame p95 falls from **85-113 ms to 14-15.5 ms**. `removeAttribute` on an
+absent attribute is a no-op too.
+
+**Fixed-element damage (`dc6666b`).** A scroll blit drags fixed pixels along
+with the content, and the repair repainted the union of the old and moved
+rects from the backdrop up, then painted the box again. Only the dragged-through
+strip is real damage; the box's own pixels come back by painting the box.
+Content is painted first and fixed boxes last, with overlapping fixed regions
+merged, so a translucent header is never composited twice. css2's fixed
+992x122 header: frame p95 **55.8 -> 26.6 ms**, cumulative scroll paint
+**2,107 -> 1,105 ms**. The pixel-exact `scroll_repaint_matches_a_full_repaint*`
+tests (plain, shadows, translucent fixed header/footer, horizontal, image) still
+pass.
+
+**usagov memory, reported not fixed.** Its 1.13 GB peak is not retained engine
+state: RSS goes 215 MB -> 953 MB inside the *one* post-load pump round that runs
+`googletagmanager.com/gtm.js` and `gtag/js`, both of which end in `RangeError:
+script exceeded its step limit`; the page has 466 elements and 11 images
+totalling 0.1 MB. That is the interpreter executing a large minified
+third-party bundle until its step cap, not a cache or a leak, so it was left
+alone.
+
+**Attempted and reverted: compositing-only restyles.** `ComputedStyle::same_layout`
+treated `opacity`, `transform`, `visibility` and `z-index` as layout-affecting,
+so the paint-only fast path never applied to a transition or a reveal
+animation. Ignoring them is semantically right (layout reads `transform` only
+for hit testing) and the pixel-exact suite passed, but on the 31-page set it
+changed no measured frame: usagov's six scroll-time rebuilds toggle classes
+that really do move boxes. Reverted under the neutral-change rule rather than
+carried unproven.
+
+**Wikipedia drifted.** The morning baseline measured 9,914 elements and a
+29,096 px document; by the afternoon the same URL served 2,451 elements and
+3,561 px. Its 209 ms frame p95 and 75 rebuilds do not reproduce (10-11 ms, 4
+rebuilds on this tree). Read the baseline table above as a record of that
+morning, and compare only paired runs.
+
+Per-page scroll frame p95, pre-round -> now (paired runs, 48 frames):
+
+| page | before | after |
+|---|---:|---:|
+| css2-propidx | 55.8 | 26.6 |
+| usagov | 66.3 | 59.1 |
+| mdn (before the attribute fix) | 85-113 | 14.5 |
+| wikipedia (page changed) | 11.3 | 10.1 |
+| dawn-collection | 0.0 | 0.0 |
+| danluu (control) | 0.6 | 0.7 |
+
+**Fidelity after the round.** The 31-page sweep was re-captured at both
+viewports with the final binaries (`artifacts/realpages-final`, 62/62 pairs):
+all-capture median **8.30%** differing pixels against 8.95% in the tenth round,
+1024x768 median 9.77% and 1440x900 7.34%. Read that as "no regression plus page
+drift", not as a rendering win: neither commit changes a full-page paint. Twelve
+captures improved by more than 1 pp and three look worse; the three were
+re-shot with the pre-round binary and the same Chromium PNG, and the engine
+pixels are the same (usagov 46.80% both ways, dawn-product 4.98 -> 4.29 in the
+new binary's favour). The cause ranking moved with it: advance-width areas
+17.6M -> 14.7M px, block-offset pages 24 -> 20, genuine-size-mismatch 53 pages.
+
+**Still the next lever:** a genuinely geometry-changing class toggle (usagov's
+scroll-spy, six times per 48 frames) still pays a full relayout and a full
+repaint (~55 ms), and band rasterisation is ~26 ms per 120 px band on
+css2-propidx. Incremental layout with damage rectangles would address both;
+neither is a small patch.
 
 WebGL lead from this round: the "thin white streak and no shadows" three.js
 observation predates `0cbddd5`/`e5ab691`. The current tree renders three.js r162

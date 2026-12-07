@@ -140,6 +140,9 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "rss_mb": (rss_kb("VmRSS:") as f64 / 1024.0 * 10.0).round() / 10.0,
         "peak_rss_mb": (rss_kb("VmHWM:") as f64 / 1024.0 * 10.0).round() / 10.0,
         "errors": page.errors.len(),
+        "scripts_run": page.scripts_run,
+        "modules_skipped": page.modules_skipped,
+        "error_sample": page.errors.iter().take(3).map(|e| e.chars().take(220).collect::<String>()).collect::<Vec<_>>(),
     })
     .to_string()
 }
