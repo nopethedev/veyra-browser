@@ -121,6 +121,10 @@ pub struct DomState {
     /// Elements restyled since the paint tree was built whose new styles only
     /// change pixels; the paint tree takes their styles without a relayout.
     pub paint_patch: HashSet<NodeId>,
+    /// A geometry change whose pixels cannot be described by the union of the
+    /// changed boxes (a stacking or transform change, a changed pseudo box, a
+    /// new stylesheet): the next repaint has to cover the viewport.
+    pub layout_full: bool,
     pub full_restyle: bool,
     /// A `<style>` inside a shadow tree changed (see `update_scoped_sheets`).
     pub sheets_dirty: bool,
@@ -273,6 +277,7 @@ impl DomState {
             geom_epoch: 1,
             boxes_epoch: 0,
             paint_patch: HashSet::new(),
+            layout_full: false,
             full_restyle: true,
             sheets_dirty: false,
             carets: HashMap::new(),
@@ -406,6 +411,7 @@ impl DomState {
     pub fn mark_sheets_dirty(&mut self) {
         self.dirty = true;
         self.geom_epoch += 1;
+        self.layout_full = true;
         self.doc_sheets_dirty = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
     }
@@ -427,6 +433,7 @@ impl DomState {
         }
         self.dirty = true;
         self.geom_epoch += 1;
+        self.layout_full = true;
         self.full_restyle = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
     }
@@ -538,6 +545,7 @@ impl DomState {
             self.dirty_nodes.clear();
             self.full_restyle = false;
             self.geom_epoch += 1;
+            self.layout_full = true;
             return;
         }
         // A node whose ancestor is also queued is restyled with it.
@@ -563,25 +571,79 @@ impl DomState {
         // Compare old and new styles so a restyle that only changes pixels
         // keeps the current geometry. Shadow trees are restyled through their
         // hosts in ways this walk does not follow, so they always relayout.
-        let mut paint_only = self.doc.shadow_roots.is_empty();
+        let mut geom = false;
+        let mut full = !self.doc.shadow_roots.is_empty();
         let mut patched: Vec<NodeId> = Vec::new();
         for node in nodes {
-            let snapshot = if paint_only { self.style_snapshot(node) } else { None };
+            let snapshot = self.style_snapshot(node);
             if snapshot.is_none() {
-                paint_only = false;
+                if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
+                    eprintln!(
+                        "[damage] full: no style snapshot for {node:?} <{}> id={:?} class={:?}",
+                        self.doc.tag_name(node),
+                        self.doc.attr(node, "id"),
+                        self.doc.attr(node, "class")
+                    );
+                }
+                geom = true;
+                full = true;
             }
             let DomState { styles, doc, .. } = self;
             styles.restyle_subtree(doc, node);
             if let Some(snapshot) = snapshot {
-                if !self.paint_only_change(&snapshot, &mut patched) {
-                    paint_only = false;
+                let mut node_patch = Vec::new();
+                if self.paint_only_change(&snapshot, &mut node_patch) {
+                    patched.extend(node_patch);
+                } else {
+                    geom = true;
+                    // Rectangle damage can only describe moved boxes. A change
+                    // to stacking, a transform or the box's positioning
+                    // repaints where no rect says it should, and a changed
+                    // ::before/::after has no box entry at all: those need a
+                    // full repaint.
+                    use veyra_css::cascade::PseudoElement;
+                    for snap in &snapshot {
+                        if let (Some(old), Some(new)) = (&snap.style, self.styles.styles.get(&snap.node)) {
+                            if !Rc::ptr_eq(old, new)
+                                && (old.z_index != new.z_index
+                                    || old.transform != new.transform
+                                    || old.position != new.position)
+                            {
+                                if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
+                                    eprintln!("[damage] full: {node:?} z/transform/position changed");
+                                }
+                                full = true;
+                            }
+                        }
+                        let same = |a: &Option<Rc<veyra_css::ComputedStyle>>, b: Option<&Rc<veyra_css::ComputedStyle>>| match (a, b) {
+                            (None, None) => true,
+                            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || format!("{a:?}") == format!("{b:?}"),
+                            _ => false,
+                        };
+                        if !same(&snap.before, self.styles.pseudo.get(&(snap.node, PseudoElement::Before)))
+                            || !same(&snap.after, self.styles.pseudo.get(&(snap.node, PseudoElement::After)))
+                            || !same(&snap.marker, self.styles.pseudo.get(&(snap.node, PseudoElement::Marker)))
+                        {
+                            if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
+                                eprintln!("[damage] full: {node:?} pseudo box changed");
+                            }
+                            full = true;
+                        }
+                    }
                 }
             }
         }
-        if paint_only {
+        if geom {
+            self.geom_epoch += 1;
+            if full {
+                self.layout_full = true;
+            }
+            // A changed element with no box of its own (an SVG's contents) is
+            // repainted through the nearest ancestor box, which the paint pass
+            // resolves from these ids.
             self.paint_patch.extend(patched);
         } else {
-            self.geom_epoch += 1;
+            self.paint_patch.extend(patched);
         }
         self.styles_seq = seq;
     }
@@ -591,20 +653,13 @@ impl DomState {
     /// paint data is resolved at layout time.
     fn style_snapshot(&self, node: NodeId) -> Option<Vec<StyleSnap>> {
         use veyra_css::cascade::PseudoElement;
-        let mut cur = Some(node);
-        while let Some(n) = cur {
-            if self.doc.tag_name(n) == "svg" {
-                return None;
-            }
-            cur = self.doc.parent(n);
-        }
         let mut out = Vec::new();
         let mut stack = vec![node];
         while let Some(n) = stack.pop() {
             if !self.doc.is_element(n) {
                 continue;
             }
-            if out.len() >= 2000 || matches!(self.doc.tag_name(n), "svg" | "input" | "textarea" | "select" | "button") {
+            if out.len() >= 2000 {
                 return None;
             }
             out.push(StyleSnap {
@@ -636,6 +691,16 @@ impl DomState {
                 (Some(old), Some(new)) => {
                     if !Rc::ptr_eq(old, new) {
                         if !old.same_layout(new) {
+                            if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
+                                eprintln!(
+                                    "[damage] layout-affecting change on <{}> id={:?} class={:?} style={:?} -> {:?}",
+                                    self.doc.tag_name(snap.node),
+                                    self.doc.attr(snap.node, "id"),
+                                    self.doc.attr(snap.node, "class"),
+                                    self.doc.attr(snap.node, "style"),
+                                    self.doc.attr(snap.node, "hidden")
+                                );
+                            }
                             return false;
                         }
                         patched.push(snap.node);

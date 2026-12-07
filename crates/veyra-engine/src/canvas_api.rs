@@ -835,6 +835,7 @@ fn sync(state: &Rc<RefCell<DomState>>, node: veyra_dom::NodeId, surface: &Rc<Ref
     st.dirty = true;
     st.mutation_seq = st.mutation_seq.wrapping_add(1);
     st.geom_epoch = st.geom_epoch.wrapping_add(1);
+    st.layout_full = true;
 }
 
 fn property(

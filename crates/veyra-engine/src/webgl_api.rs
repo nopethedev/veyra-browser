@@ -342,6 +342,7 @@ fn sync_canvas(state: &Rc<RefCell<DomState>>, node: veyra_dom::NodeId, width: u3
     st.dirty = true;
     st.mutation_seq = st.mutation_seq.wrapping_add(1);
     st.geom_epoch = st.geom_epoch.wrapping_add(1);
+    st.layout_full = true;
 }
 
 /// A draw changed the canvas: repaint it, reading the frame back lazily

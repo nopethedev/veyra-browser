@@ -67,6 +67,9 @@ pub struct PageTimings {
     pub paint_ms: u64,
     pub rebuilds: u64,
     pub paints: u64,
+    /// Paints that repaired only a rebuild's damage rectangles instead of
+    /// rasterising the whole viewport.
+    pub damage_paints: u64,
 }
 
 /// Resolves a possibly relative request URL against the document base URL.
@@ -289,6 +292,12 @@ pub struct Page {
     /// How far ink from a box can reach outside its own rectangle (shadows),
     /// so a band repaint also redraws the boxes just outside it.
     paint_margin: f32,
+    /// Page-space rectangles a rebuild invalidated, or `None` when the change
+    /// cannot be described as rectangles. Only meaningful while `paint_stale`.
+    rebuild_damage: Option<Vec<Rect>>,
+    /// The cached bitmap predates the document. `paint_full` may repair only
+    /// `rebuild_damage` instead of rasterising the whole viewport.
+    paint_stale: bool,
     /// True while the initial document load is still running. Style/layout is
     /// deferred to the single rebuild at the end instead of being recomputed
     /// after every timer and observer turn.
@@ -528,6 +537,19 @@ fn collect_fixed_rects(b: &LayoutBox, out: &mut Vec<(Rect, f32)>, texts: &[veyra
     for c in &b.children {
         collect_fixed_rects(c, out, texts);
     }
+}
+
+/// Union of every text fragment's rect per owning element. Rebuild damage
+/// compares these between the old and new layout, so a line that re-wrapped
+/// or moved inside an unchanged box still repaints its pixels.
+fn text_owner_rects(tree: &LayoutTree) -> HashMap<veyra_dom::NodeId, Rect> {
+    let mut out: HashMap<veyra_dom::NodeId, Rect> = HashMap::new();
+    for t in &tree.texts {
+        if let Some(owner) = t.owner {
+            out.entry(owner).and_modify(|r| *r = r.union(&t.rect)).or_insert(t.rect);
+        }
+    }
+    out
 }
 
 fn fixed_ink(b: &LayoutBox, ink: &mut Option<Rect>, nodes: &mut HashSet<veyra_dom::NodeId>, reach: &mut f32) {
@@ -816,6 +838,8 @@ impl Page {
             paint_viewport: Size::new(0.0, 0.0),
             paint_background: veyra_common::Color::WHITE,
             paint_margin: 12.0,
+            rebuild_damage: None,
+            paint_stale: false,
             image_attempts: HashSet::new(),
             painted_caret: None,
             loading: true,
@@ -1018,6 +1042,18 @@ impl Page {
     pub fn rebuild(&mut self) {
         let trace = std::env::var_os("VEYRA_DEBUG_LOAD").is_some();
         let t0 = std::time::Instant::now();
+        // What the last painted frame covered, so the new layout can be
+        // compared box by box and only the moved ones repainted. Keeping the
+        // bitmap when there is no old layout (a load) or the viewport changed
+        // is pointless: those rebuilds repaint everything.
+        let damage_source = if self.paint_cache.is_some() {
+            self.layout
+                .as_ref()
+                .filter(|l| l.viewport == self.viewport)
+                .map(|l| (l.boxes.clone(), text_owner_rects(l)))
+        } else {
+            None
+        };
         // Style pass. Only the first build and a viewport change (media
         // queries, `vw`) need the whole cascade; everything else goes through
         // the incremental path that DOM mutations and getComputedStyle use.
@@ -1202,15 +1238,105 @@ impl Page {
             s.scroll = Point::new(s.scroll.x.clamp(0.0, max.x), s.scroll.y.clamp(0.0, max.y));
         }
         self.layout = Some(tree);
+        let debug_damage = std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some();
+        if debug_damage {
+            eprintln!(
+                "DAMAGE rebuild cache={} viewport_match={}",
+                self.paint_cache.is_some(),
+                self.layout.as_ref().map(|l| l.viewport == self.viewport).unwrap_or(false)
+            );
+        }
+        self.rebuild_damage = match (damage_source, &self.layout) {
+            (Some((old_boxes, old_texts)), Some(tree)) => {
+                let s = self.state.borrow();
+                let full = s.layout_full;
+                let patch: Vec<veyra_dom::NodeId> = s.paint_patch.iter().copied().collect();
+                drop(s);
+                if full {
+                    if debug_damage {
+                        eprintln!("DAMAGE rebuild layout_full");
+                    }
+                    None
+                } else {
+                    let new_texts = text_owner_rects(tree);
+                    let mut rects: Vec<Rect> = Vec::new();
+                    for (node, r) in &tree.boxes {
+                        match old_boxes.get(node) {
+                            Some(old) if old == r => {}
+                            Some(old) => rects.push(old.union(r)),
+                            None => rects.push(*r),
+                        }
+                    }
+                    for (node, r) in &old_boxes {
+                        if !tree.boxes.contains_key(node) {
+                            rects.push(*r);
+                        }
+                    }
+                    for (node, r) in &new_texts {
+                        match old_texts.get(node) {
+                            Some(old) if old == r => {}
+                            Some(old) => rects.push(old.union(r)),
+                            None => rects.push(*r),
+                        }
+                    }
+                    for (node, r) in &old_texts {
+                        if !new_texts.contains_key(node) {
+                            rects.push(*r);
+                        }
+                    }
+                    // A node restyled for paint only (a recolour next to a
+                    // sibling's resize) repaints inside its box without moving.
+                    // Nodes with no box of their own (inside an SVG) repaint
+                    // through their nearest ancestor that has one.
+                    {
+                        let s = self.state.borrow();
+                        for node in patch {
+                            match (old_boxes.get(&node), tree.boxes.get(&node)) {
+                                (Some(a), Some(b)) => {
+                                    if a == b {
+                                        rects.push(*a);
+                                    }
+                                }
+                                (None, None) => {
+                                    let mut cur = s.doc.parent(node);
+                                    while let Some(n) = cur {
+                                        if let Some(r) = tree.boxes.get(&n) {
+                                            rects.push(*r);
+                                            break;
+                                        }
+                                        cur = s.doc.parent(n);
+                                    }
+                                }
+                                // A box that moved is already covered by the
+                                // rectangle diff above.
+                                _ => {}
+                            }
+                        }
+                    }
+                    if debug_damage {
+                        eprintln!("DAMAGE rects={} first={:?}", rects.len(), rects.iter().take(3).collect::<Vec<_>>());
+                    }
+                    // Beyond a few dozen rects a full paint is cheaper than
+                    // the per-region clip setup.
+                    if rects.len() > 64 {
+                        None
+                    } else {
+                        Some(rects)
+                    }
+                }
+            }
+            _ => None,
+        };
         {
             let mut s = self.state.borrow_mut();
             self.layout_epoch = s.geom_epoch;
             s.boxes_epoch = s.geom_epoch;
             s.paint_patch.clear();
+            s.layout_full = false;
         }
         // The document changed under the painted bitmap; an idle shell that
         // reused it would skip the frame that shows the new layout.
-        self.paint_cache = None;
+        self.paint_stale = true;
         self.layout_generation += 1;
     }
 
@@ -1290,12 +1416,29 @@ impl Page {
                 }
             }
         }
+        // The new styles only changed pixels, so the existing bitmap stays
+        // valid outside the patched elements' boxes: repaint just those.
+        let mut rects: Vec<Rect> = Vec::new();
+        let patched: Vec<veyra_dom::NodeId> = s.paint_patch.iter().copied().collect();
+        if let Some(layout) = self.layout.as_ref() {
+            for node in patched {
+                let mut cur = Some(node);
+                while let Some(n) = cur {
+                    if let Some(b) = layout.boxes.get(&n) {
+                        rects.push(*b);
+                        break;
+                    }
+                    cur = s.doc.parent(n);
+                }
+            }
+        }
         s.paint_patch.clear();
         s.dirty = false;
         s.layout_key = Some((s.mutation_seq, s.styles_seq));
         s.boxes_epoch = s.geom_epoch;
         drop(s);
-        self.paint_cache = None;
+        self.rebuild_damage = if rects.len() <= 64 { Some(rects) } else { None };
+        self.paint_stale = true;
         self.layout_generation += 1;
         true
     }
@@ -1447,7 +1590,7 @@ impl Page {
     /// converting the framebuffer at 60 fps forever.
     pub fn needs_paint(&self) -> bool {
         let state = self.state.borrow();
-        if state.dirty {
+        if state.dirty || self.paint_stale {
             return true;
         }
         let caret = self.focused_caret();
@@ -1478,7 +1621,7 @@ impl Page {
         self.layout_generation += 1;
         }
         if self.paint_cache.is_some() && !dirty && self.paint_viewport == self.viewport {
-            if self.paint_scroll == scroll {
+            if self.paint_scroll == scroll && !self.paint_stale {
                 return self.paint_cache.as_ref().expect("paint cache");
             }
             let dx = scroll.x - self.paint_scroll.x;
@@ -1548,6 +1691,8 @@ impl Page {
     /// a ground-truth repaint.
     pub fn invalidate_paint(&mut self) {
         self.paint_cache = None;
+        self.paint_stale = false;
+        self.rebuild_damage = None;
         self.layout_generation += 1;
     }
 
@@ -1562,6 +1707,75 @@ impl Page {
         }
         let scroll = self.state.borrow().scroll;
         let caret_now = self.focused_caret();
+        // A rebuild that moved a bounded set of boxes can be repaired in place:
+        // everywhere the damage rectangles do not cover is still exactly what a
+        // full repaint would draw. Only the damaged rects get a backdrop fill
+        // and a fresh paint, the same way a scroll band does.
+        if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
+            eprintln!(
+                "DAMAGE paint_full stale={} cache={} vp_ok={} scroll_ok={} caret_ok={} damage={:?}",
+                self.paint_stale,
+                self.paint_cache.is_some(),
+                self.paint_viewport == self.viewport,
+                self.paint_scroll == scroll,
+                self.painted_caret == caret_now,
+                self.rebuild_damage.as_ref().map(|d| d.len())
+            );
+        }
+        if self.paint_stale
+            && self.paint_cache.is_some()
+            && self.paint_viewport == self.viewport
+            && self.paint_scroll == scroll
+            && self.painted_caret == caret_now
+        {
+            if let Some(damage) = self.rebuild_damage.take() {
+                if let Some(mut canvas) = self.paint_cache.take() {
+                    let (background, margin, bounds, regions) = {
+                        let layout = self.layout.as_ref().expect("layout");
+                        let bounds = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
+                        let margin = ink_margin(layout);
+                        let regions: Vec<Rect> = damage
+                            .iter()
+                            .map(|r| expand_rect(Rect::new(r.x - scroll.x, r.y - scroll.y, r.w, r.h), margin + 16.0, &bounds))
+                            .collect();
+                        (page_background(layout, veyra_common::Color::WHITE), margin, bounds, regions)
+                    };
+                    let area: f32 = regions.iter().map(|r| r.w * r.h).sum();
+                    if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
+                        eprintln!(
+                            "DAMAGE candidate rects={} area={:.0} bg_same={} caret_same={}",
+                            regions.len(), area, background == self.paint_background, self.painted_caret == caret_now
+                        );
+                    }
+                    if background == self.paint_background
+                        && !regions.is_empty()
+                        && area <= bounds.w * bounds.h * 0.55
+                        && regions.len() <= 64
+                    {
+                        self.paint_margin = margin;
+                        let mut fixed = Vec::new();
+                        if let Some(layout) = &self.layout {
+                            if let Some(root) = &layout.root {
+                                collect_fixed_rects(root, &mut fixed, &layout.texts);
+                            }
+                        }
+                        if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
+                            eprintln!("DAMAGE paint regions={} area={:.0} viewport={:.0}", regions.len(), area, bounds.w * bounds.h);
+                        }
+                        canvas = self.repaint_regions(canvas, regions, &fixed);
+                        self.paint_cache = Some(canvas);
+                        self.paint_scroll = scroll;
+                        self.paint_viewport = self.viewport;
+                        self.painted_caret = caret_now;
+                        self.paint_stale = false;
+                        self.timings.damage_paints += 1;
+                        self.state.borrow_mut().dirty = false;
+                        return;
+                    }
+                    self.paint_cache = Some(canvas);
+                }
+            }
+        }
         let layout = self.layout.as_ref().expect("layout");
         let (canvas, background) = {
             let state = self.state.borrow();
@@ -1587,6 +1801,8 @@ impl Page {
         self.paint_scroll = scroll;
         self.paint_viewport = self.viewport;
         self.painted_caret = caret_now;
+        self.paint_stale = false;
+        self.rebuild_damage = None;
         self.state.borrow_mut().dirty = false;
     }
 
@@ -1606,12 +1822,43 @@ impl Page {
             self.paint_full();
             return;
         };
+        // A rebuild that moved a bounded set of boxes: repaint those rects in
+        // this same pass. If it cannot describe its damage (a stacking change,
+        // a new sheet) the whole viewport has to be rasterised instead.
+        let mut damage = Vec::new();
+        let stale = self.paint_stale;
+        if self.paint_stale {
+            let margin = self.layout.as_ref().map(|l| ink_margin(l)).unwrap_or(self.paint_margin);
+            match self.rebuild_damage.take() {
+                Some(rects) => {
+                    let scroll_now = self.state.borrow().scroll;
+                    let bounds = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
+                    damage = rects
+                        .iter()
+                        .map(|r| expand_rect(Rect::new(r.x - scroll_now.x, r.y - scroll_now.y, r.w, r.h), margin + 16.0, &bounds))
+                        .collect();
+                    let area: f32 = damage.iter().map(|r| r.w * r.h).sum();
+                    if damage.len() > 64 || area > bounds.w * bounds.h * 0.55 {
+                        self.paint_cache = Some(canvas);
+                        self.paint_full();
+                        return;
+                    }
+                }
+                None => {
+                    self.paint_cache = Some(canvas);
+                    self.paint_full();
+                    return;
+                }
+            }
+        }
         let scroll = self.state.borrow().scroll;
         let bounds = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
         // Content moves opposite to the scroll offset.
         canvas.scroll_blit(-dx, -dy, self.paint_background);
 
-        let regions = exposed_regions(dx, dy, bounds.w, bounds.h);
+        let damaged = !damage.is_empty();
+        let mut regions = exposed_regions(dx, dy, bounds.w, bounds.h);
+        regions.extend(damage);
         let mut fixed = Vec::new();
         if let Some(layout) = &self.layout {
             if let Some(root) = &layout.root {
@@ -1627,83 +1874,98 @@ impl Page {
         // pixels are covered by painting the box back on top. css2's 992x122
         // fixed header made a 312 px full-width region of that union, most of
         // it a pointless backdrop fill plus content repaint under the header.
-        let mut content_regions = regions;
         for (r, reach) in &fixed {
             let moved = Rect::new(r.x - dx as f32, r.y - dy as f32, r.w, r.h);
-            content_regions.push(expand_rect(moved, *reach, &bounds));
+            regions.push(expand_rect(moved, *reach, &bounds));
         }
-        // A region entirely inside another would paint the same pixels twice.
-        content_regions.retain(|r| !r.is_empty());
-        let mut kept: Vec<Rect> = Vec::with_capacity(content_regions.len());
-        for r in content_regions {
+        let canvas = self.repaint_regions(canvas, regions, &fixed);
+        self.paint_cache = Some(canvas);
+        self.paint_scroll = scroll;
+        self.paint_viewport = self.viewport;
+        self.paint_stale = false;
+        if stale && damaged {
+            self.timings.damage_paints += 1;
+        }
+        self.state.borrow_mut().dirty = false;
+    }
+
+    /// Repaints `regions` (viewport coordinates) from scratch over `canvas`:
+    /// backdrop, then content, then every fixed box that touches a region.
+    /// A full repaint paints in the same order, so each region ends up
+    /// byte-identical to what a full repaint would put there.
+    fn repaint_regions(&mut self, mut canvas: Canvas, mut regions: Vec<Rect>, fixed: &[(Rect, f32)]) -> Canvas {
+        let scroll = self.state.borrow().scroll;
+        let caret_now = self.focused_caret();
+        let bounds = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
+        regions.retain(|r| !r.is_empty());
+        let mut kept: Vec<Rect> = Vec::with_capacity(regions.len());
+        for r in regions {
             if !kept.iter().any(|k| k.contains_rect(&r)) {
                 kept.retain(|k| !r.contains_rect(k));
                 kept.push(r);
             }
         }
-
+        if kept.is_empty() {
+            return canvas;
+        }
         if std::env::var_os("VEYRA_DEBUG_SCROLL").is_some() {
-            eprintln!("SCROLL dx={dx} dy={dy} scroll={scroll:?} regions={kept:?} fixed={fixed:?}");
+            eprintln!("PAINT regions={kept:?} fixed={fixed:?}");
         }
-        if !kept.is_empty() {
-            let layout = self.layout.as_ref().expect("layout");
-            let state = self.state.borrow();
-            let config = PaintConfig {
-                tree: layout,
-                fonts: &self.fonts,
-                images: &state.images,
-                viewport: self.viewport,
-                scroll,
-                scale: 1.0,
-                background: veyra_common::Color::WHITE,
-                caret: caret_now,
-                canvases: Some(&state.canvas_images),
-            };
-            // Content first, fixed boxes last: a full repaint paints them in
-            // that order too, so doing it per region instead would let a later
-            // region's backdrop erase an earlier region's fixed pixels.
+        let layout = self.layout.as_ref().expect("layout");
+        let state = self.state.borrow();
+        let config = PaintConfig {
+            tree: layout,
+            fonts: &self.fonts,
+            images: &state.images,
+            viewport: self.viewport,
+            scroll,
+            scale: 1.0,
+            background: veyra_common::Color::WHITE,
+            caret: caret_now,
+            canvases: Some(&state.canvas_images),
+        };
+        // Content first, fixed boxes last: a full repaint paints them in that
+        // order too, so doing it per region instead would let a later region's
+        // backdrop erase an earlier region's fixed pixels.
+        for region in &kept {
+            canvas.fill_rect(*region, self.paint_background, bounds);
+            canvas = paint_region(&config, canvas, *region, FixedMode::Skip);
+        }
+        if !fixed.is_empty() {
+            // Fixed pixels must be painted exactly once: a translucent header
+            // painted twice turns 0.86 alpha into 0.98. Start from the boxes'
+            // own rects, add every region a fixed box crosses (it was erased
+            // there too), then union the overlapping ones so the passes are
+            // disjoint.
+            let mut cover: Vec<Rect> = fixed.iter().map(|(r, reach)| expand_rect(*r, *reach, &bounds)).collect();
             for region in &kept {
-                canvas.fill_rect(*region, self.paint_background, bounds);
-                canvas = paint_region(&config, canvas, *region, FixedMode::Skip);
+                if fixed.iter().any(|(r, reach)| {
+                    !expand_rect(*r, *reach, &bounds).intersection(region).is_empty()
+                }) {
+                    cover.push(*region);
+                }
             }
-            if !fixed.is_empty() {
-                // Fixed pixels must be painted exactly once: a translucent
-                // header painted twice turns 0.86 alpha into 0.98. Start from
-                // the boxes' own rects, add every band or ghost strip a fixed
-                // box crosses (it was erased there too), then union the
-                // overlapping ones so the passes are disjoint.
-                let mut cover: Vec<Rect> = fixed.iter().map(|(r, reach)| expand_rect(*r, *reach, &bounds)).collect();
-                for region in &kept {
-                    if fixed.iter().any(|(r, reach)| {
-                        !expand_rect(*r, *reach, &bounds).intersection(&region).is_empty()
-                    }) {
-                        cover.push(*region);
+            cover.retain(|r| !r.is_empty());
+            let mut merged: Vec<Rect> = Vec::with_capacity(cover.len());
+            for r in cover {
+                let mut r = r;
+                let mut i = 0;
+                while i < merged.len() {
+                    if !merged[i].intersection(&r).is_empty() {
+                        r = r.union(&merged[i]);
+                        merged.remove(i);
+                        i = 0;
+                        continue;
                     }
+                    i += 1;
                 }
-                cover.retain(|r| !r.is_empty());
-                let mut merged: Vec<Rect> = Vec::with_capacity(cover.len());
-                for r in cover {
-                    let mut r = r;
-                    let mut i = 0;
-                    while i < merged.len() {
-                        if !merged[i].intersection(&r).is_empty() {
-                            r = r.union(&merged[i]);
-                            merged.remove(i);
-                            i = 0;
-                            continue;
-                        }
-                        i += 1;
-                    }
-                    merged.push(r);
-                }
-                for rect in merged {
-                    canvas = paint_region(&config, canvas, rect, FixedMode::Only);
-                }
+                merged.push(r);
+            }
+            for rect in merged {
+                canvas = paint_region(&config, canvas, rect, FixedMode::Only);
             }
         }
-        self.paint_cache = Some(canvas);
-        self.paint_scroll = scroll;
-        self.paint_viewport = self.viewport;
+        canvas
     }
 
     pub fn screenshot_png(&mut self) -> Vec<u8> {

@@ -162,6 +162,7 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "style_ms": timings.style_ms,
         "layout_ms": timings.layout_ms,
         "rebuilds": timings.rebuilds,
+        "damage_paints": timings.damage_paints,
         "first_paint_ms": (first_paint_ms * 10.0).round() / 10.0,
         "paint_ms": timings.paint_ms,
         "paints": timings.paints,

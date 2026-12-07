@@ -257,6 +257,49 @@ fn full_repaint_is_scroll_invariant() {
     assert_eq!(diffs, 0, "painting is not translation-invariant");
 }
 
+/// A class that moves boxes triggers the rebuild path, and the rebuild must
+/// repaint only the damaged rectangles over the previous frame. The result has
+/// to match a full repaint exactly, with fixed content and shadows in play.
+#[test]
+fn geometry_class_changes_match_a_full_repaint() {
+    let html = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><style>\
+         body{{margin:0;font-family:system-ui;font-size:14px;background:#eef1f5}}\
+         header{{position:fixed;top:0;left:0;right:0;height:44px;background:#123;color:#fff;\
+         box-shadow:0 6px 18px rgba(0,0,0,.35)}}\
+         footer{{position:fixed;bottom:0;left:0;right:0;height:30px;background:#223;color:#fff}}\
+         main{{padding:70px 18px 50px}}\
+         .card{{background:#fff;border:1px solid #ddd;padding:12px;margin-bottom:10px;\
+         box-shadow:0 6px 20px rgba(20,30,50,.2)}}\
+         .grow{{padding:34px 12px}}\
+         .tint{{background:#fed;color:#900}}\
+         </style></head><body><header>Fixed</header><main>{}</main><footer>Fixed</footer></body></html>",
+        (0..30).map(|i| format!("<div class=card id=c{i}>card {i} text that wraps over a line or two in the column</div>")).collect::<String>()
+    );
+    let mut page = load("geometry-damage", &html);
+    page.set_scroll(Point::new(0.0, 240.0));
+    page.paint();
+    for step in 0..4 {
+        let id = format!("c{}", step + 3);
+        page.run_js(&format!(
+            "document.getElementById('{id}').classList.toggle('grow');document.getElementById('c{}').classList.toggle('tint')",
+            step
+        ))
+        .unwrap();
+        let incremental = page.paint().pixels.clone();
+        page.invalidate_paint();
+        let full = page.paint().pixels.clone();
+        if incremental != full {
+            let diffs: Vec<usize> = incremental.chunks(4).zip(full.chunks(4)).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+            let i = diffs[0];
+            panic!(
+                "step {step}: {} pixels differ, first ({},{}) incremental {:?} full {:?}",
+                diffs.len(), i % 1000, i / 1000, &incremental[i * 4..i * 4 + 4], &full[i * 4..i * 4 + 4]
+            );
+        }
+    }
+}
+
 #[test]
 fn needs_paint_tracks_scrolling_and_document_changes() {
     let mut page = load("needs", "<!doctype html><style>body{height:2000px}</style><p>text</p>");
