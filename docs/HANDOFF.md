@@ -14,8 +14,8 @@ Read this before trusting a screenshot or a sweep number.
   font probe on DejaVu Serif/Sans at 16, 18, 19 and 13.33px returns identical
   Chrome/Veyra advance widths, and a per-character probe returns the same
   integer x positions for every non-space character. Splitting the old
-  `text-size-weight` bucket by band geometry gives **text-rasterisation 22, advance-width 16,
-  genuine-size-mismatch 12, line-wrap-breakpoint 10, font-fallback 0** over the
+  `text-size-weight` bucket by band geometry gives **text-rasterisation 22, advance-width 17,
+  genuine-size-mismatch 11, line-wrap-breakpoint 10, font-fallback 0** over the
   60 stable captures (one dominant sub-class per capture). The advance bands are
   icons, Arabic ligature edges and block offsets; no Latin advance bug is visible.
   Same-position glyphs still differ in coverage because fontdue does not hint
@@ -27,7 +27,16 @@ Read this before trusting a screenshot or a sweep number.
   stores 1.2em as a placeholder, but layout now asks the font system for the
   rounded ascent + descent + line gap everywhere (line boxes, form controls,
   list markers, flex text). Median document-height error moved 0.446% → 0.367%
-  on the last sweep, but the stable pixel median was unchanged (8.620%).
+  on that sweep; the geometry round below then measured 0.391% all / 0.440%
+  stable, with the stable pixel median unchanged (8.620%).
+- **Fractional line-heights were accumulating vertical error.** Blink stores
+  used lengths in 1/64px LayoutUnits; Veyra kept the computed float. On
+  blog.rust-lang.org `line-height: 43.2px` made every one of its 404 post rows
+  0.0125px too tall, drifting 5px past Chromium by the end of the list. Layout
+  now truncates the used line-height to 1/64px; the same probe returns the exact
+  Chromium document height (28,752.172px), and the dedicated regression test
+  asserts 43.2px becomes 43.1875px. This is the first geometry sub-class fixed
+  from the box classifier, not a text-rasterisation change.
 - **Remaining line-break differences are layout-driven, not shaping.** NPR,
   CERN and OpenBSD rows differ where a container's width or vertical position
   differs; the text itself advances correctly. Treat further wrap work as a
@@ -145,6 +154,15 @@ export FONTCONFIG_FILE="$PWD/artifacts/fonts.conf"
 
 `FONTCONFIG_FILE` is not optional: without it Chromium has no usable fonts in this
 sandbox and every text/layout comparison tests a different font than Veyra.
+
+The box-geometry classifier runs over an existing sweep report and writes one
+dominant sub-class per capture:
+
+```bash
+node scripts/geometry_sweep.mjs \
+  --report=artifacts/realpages-text/report.json --out=artifacts/geometry-text
+```
+
 
 ### Software Vulkan / WebGL
 
@@ -374,9 +392,11 @@ numbers.
   character x positions match at integers, and normal line-height matches 19/19/15/22px
   after the fix (before it, Veyra returned 19.2/19.2/16/22.8).
 - **Worse pages:** Lobsters 1024 **16.58% → 16.77% (+2,815 px)** and 1440
-  **11.79% → 11.93% (+2,941 px)**. Its Veyra height moved 1800 → 1796 px against
-  Chromium's unchanged 1792, so the line-height change helped total height but
-  changed its layout; the added pixels are not localized. Wikipedia 1024 moved
+  **11.79% → 11.93% (+2,941 px)**. A same-content A/B with the pre-change binary
+  (`dc7542e`) produced byte-identical screenshots (md5
+  `f37b704f7e5ea1f7d009391066697c82`) and identical geometry (`doc=1799`,
+  `ol=1556.98046875`, first eight `li` heights equal), so the 4px move from
+  1800 to 1796 was live Lobsters content, not a code regression. Wikipedia 1024 moved
   17.67% → 18.10% (+246,896 px), but Chromium's own capture height changed
   30,227 → 30,841 px between runs, so that is live content. Gridbyexample
   (+0.01 pp, 1,071–1,219 px), Bootstrap Docs 1024 (+0.04 pp, 2,223 px) and MDN
@@ -399,6 +419,74 @@ What changed in the engine:
    dominant class is written to `report.json`. `font-fallback` stays zero because
    the sweep has only DejaVu installed and pixels cannot separate a missing face
    from FreeType/fontdue rasterisation.
+
+### Sixth round, 2026-12-07 (geometry sub-classes and fractional line-height)
+
+`scripts/geometry_sweep.mjs` samples every element's client rect in Chromium and
+Veyra for the 60 stable captures, matches them by child-index path, rejects a
+capture when more than 1% of matched tags disagree, and assigns every **root**
+divergence (an off box whose parent is not off) to one sub-class. A table column
+counts only when the table's own width agrees within 2px; an auto table that
+changed width is following its content, not redistributing a fixed width. MDN
+table was rejected for unstable DOM, leaving 58 captures. Baseline report:
+`artifacts/geometry-text/`.
+
+| sub-class | pages | pages hit |
+|---|---:|---|
+| other | 25 | IANA, CSS2 property index, craigslist, Shopify, Python docs, GOV.UK, USAGov, Tailwind, Paul Graham, SQLite … |
+| flex-sizing | 12 | Danluu, Lobsters, Rust Book, Dawn collection, GitHub login, Voidhosting, rust-lang |
+| vertical-offset | 10 | Rust blog, OpenBSD FAQ, NPR, CERN, Dawn collection, Voidhosting |
+| table-column-width | 5 | Markdown Guide, Hacker News, CSS2 property index (1440) |
+| percentage-auto-width | 4 | Bootstrap Docs, Debian |
+| margin-collapsing | 2 | Grid by Example |
+
+`other` is the largest bucket but not one mechanism: 282 of its roots are IANA's
+uninitialised table/header geometry, 102 are CSS2's auto table width, 65 are
+craigslist's Leaflet pins, and the rest are container heights. The largest named
+class was flex-sizing (12), but its roots are mostly 1–8px width changes on
+text-bearing flex items (Tailwind's nav rows, Danluu's links), i.e. text advance
+inside a flex item, not a shared basis/grow/shrink error. The first class with one
+proven mechanism was **vertical-offset**.
+
+What was actually wrong: Blink stores used lengths in LayoutUnits of 1/64px and
+truncates a fractional computed line-height. Blog.rust-lang.org sets
+`line-height: 43.2px`; Veyra used 43.2, Chromium 43.1875, so each of the 404 post
+rows was 0.0125px too tall and the list ended 5px lower than Chromium. Layout now
+truncates the used line-height to 1/64px (`quantize_line_height`). A same-page
+probe after the change returns the exact Chromium document height
+(28,752.172px); the regression test asserts 43.2px becomes 43.1875px.
+
+`artifacts/realpages-geometry/` is this build, against fresh Chromium captures:
+
+- **Median over 60 stable combinations: 8.620% → 8.620%**; all 62 combinations
+  also 8.620% → 8.620%. Over the 60 stable captures 13 got better, 9 got worse
+  and 38 were unchanged.
+- **Median absolute document-height error: 0.367% → 0.391% all 62;
+  0.429% → 0.440% over the 60 stable.** Rust blog improved from +6px to +1px at
+  both widths; Lobsters moved 1796 → 1799px (+7 vs Chromium's 1792, from +4), and
+  Python docs 1024 moved −14px. The headline median is flat; this is a correctness
+  fix, not a median win.
+- **Worse pages:** Hacker News 1024 **9.95% → 10.40% (+5,589 px)** and 1440
+  **7.15% → 7.47% (+5,607 px)**; both engines re-captured at 1210px height, so the
+  move is code-attributable to the changed line boxes. rust-lang 1440
+  **5.35% → 5.45% (+4,799 px)**, MDN table 1024 **9.35% → 9.38% (+6,466 px)** and
+  Grid by Example 1024 **11.32% → 11.36% (+5,663 px)** keep the same document
+  heights in both engines. USAGov +0.04pp (+1,440/+1,756 px), Bootstrap Docs 1024
+  +0.02pp (+851 px), Debian 1440 +0.01pp (+171 px).
+- **Better pages:** Rust blog 1024 **5.55% → 3.61% (−1.94 pp)** and 1440
+  **3.90% → 2.47% (−1.43 pp)**, heights 29,479/29,383 against Chromium's
+  29,478/29,382; Wikipedia 1024 18.10% → 17.52% (Chromium's own height fell 614px,
+  Veyra 6px; live content); MDN table 1440 7.35% → 7.11%; Lobsters 16.77% → 16.55%
+  and 11.93% → 11.77%; Bootstrap Docs 1440 5.85% → 5.74%; Python docs 1440
+  10.03% → 9.96%.
+- Text classes on the same run: **text-rasterisation 22, advance-width 17,
+  genuine-size-mismatch 11, line-wrap-breakpoint 10, font-fallback 0**.
+
+The Lobsters 4px questioned after the fifth round was **not** a bug and not a
+rounding fix: replaying the pre-change and current binaries on the same live page
+gave identical screenshots (md5 `f37b704f7e5ea1f7d009391066697c82`) and identical
+geometry (`doc=1799`, `ol=1556.98046875`), so the old 1800 → 1796 swing was the
+page's live content. The new 1799 above is the same +7px that build always had.
 
 ## Android
 

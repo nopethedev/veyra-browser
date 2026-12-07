@@ -143,6 +143,7 @@ fn normal_line_height_uses_integer_font_metrics() {
         "#,
     );
     // DejaVu Sans 16px: ceil(14.85) + ceil(3.77) = 19; an explicit 1.2 is
-    // 19.2; DejaVu Serif 100px: 93 + 24 = 117.
+    // computed as 19.2 (19.1875 after the 1/64px truncation, rounded to one
+    // decimal here); DejaVu Serif 100px: 93 + 24 = 117.
     assert_eq!(out, "[19,19.2,117]", "normal line height");
 }

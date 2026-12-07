@@ -674,6 +674,15 @@ struct Engine<'a> {
     debug_grid: bool,
 }
 
+/// Blink keeps used lengths in LayoutUnits of 1/64 px and truncates a
+/// fractional computed line-height on the way in. Truncating here is not
+/// cosmetic: blog.rust-lang.org sets `line-height: 43.2px`, which Chromium
+/// uses as 43.1875px. Without the truncation each of its 404 post rows was
+/// 0.0125px too tall and the list drifted 5px past Chromium's.
+fn quantize_line_height(v: f32) -> f32 {
+    (v * 64.0).floor() / 64.0
+}
+
 /// The line height Chromium uses. `line-height: normal` is not 1.2em: it is
 /// the font's ascent, descent and line gap, each rounded to whole pixels. The
 /// cascade stores 1.2em as a placeholder because it has no font data; layout
@@ -682,7 +691,7 @@ fn used_line_height(fonts: &dyn TextMeasure, style: &ComputedStyle) -> f32 {
     if style.line_height_normal {
         fonts.metrics(&FontSpec::from_style(style)).normal_line_height()
     } else {
-        style.line_height
+        quantize_line_height(style.line_height)
     }
 }
 
@@ -7494,6 +7503,20 @@ mod tests {
         assert!((b("c2").h - 19.0).abs() < 0.5, "stretched cell {}", b("c2").h);
         assert!((b("c3").w - 24.0).abs() < 0.5, "fixed cell {}", b("c3").w);
         assert!((b("t").h - 54.0).abs() < 0.5, "table {}", b("t").h);
+    }
+
+    #[test]
+    fn fractional_line_height_truncates_to_layout_unit() {
+        // Blink stores used lengths in 1/64px units. `line-height: 43.2px`
+        // becomes 43.1875px; keeping 43.2 made blog.rust-lang.org's 404 post
+        // rows accumulate five extra pixels of height.
+        let (doc, tree) = build(
+            "<div id=a>x</div>",
+            "body{margin:0} #a{font-size:27px;line-height:43.2px}",
+            500.0,
+        );
+        let h = tree.boxes[&doc.get_element_by_id("a").unwrap()].h;
+        assert!((h - 43.1875).abs() < 1e-4, "line box {h}");
     }
 
     #[test]

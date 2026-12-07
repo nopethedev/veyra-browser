@@ -19,7 +19,7 @@
     {
       "name": "Layout",
       "percent": 65,
-      "note": "block, inline, floats (stacking beside/below earlier floats), flex, grid, tables, positioning, multi-column fragmentation through a wrapper block; 110/110 conformance cases"
+      "note": "block, inline, floats (stacking beside/below earlier floats), flex, grid, tables, positioning, multi-column fragmentation through a wrapper block, and Blink-style 1/64px truncation of fractional line-heights; 110/110 conformance cases"
     },
     {
       "name": "Painting",
@@ -29,7 +29,7 @@
     {
       "name": "Text & fonts",
       "percent": 57,
-      "note": "web fonts, shaped runs with standard ligatures kept on and painted by glyph id (measurement and paint share the run, pixel-tested), RTL, Chromium's fixed 13px default for a monospace family at the medium keyword, and `line-height: normal` resolved from rounded font metrics (19/15/22px at 16/13.33/19px DejaVu, matching Chromium). A per-character probe returns the same integer x positions as Chromium for non-space characters; the remaining text pixel difference is unhinted fontdue coverage against FreeType, not advance width"
+      "note": "web fonts, shaped runs with standard ligatures kept on and painted by glyph id (measurement and paint share the run, pixel-tested), RTL, Chromium's fixed 13px default for a monospace family at the medium keyword, and `line-height: normal` resolved from rounded font metrics (19/15/22px at 16/13.33/19px DejaVu, matching Chromium). A per-character probe returns the same integer x positions as Chromium for non-space characters; the remaining text pixel difference is unhinted fontdue coverage against FreeType, not advance width; fractional computed line-heights (e.g. 43.2px) are truncated to Blink LayoutUnits (43.1875px) so long lists no longer accumulate vertical drift"
     },
     {
       "name": "SVG",
@@ -69,18 +69,18 @@
     {
       "name": "Performance",
       "percent": 38,
-      "note": "inline caches keyed on receiver shape and value version, plus the bytecode VM on by default; release bench_members medians (1M iterations): arith 323→257 ms, get 345→307, get2 453→382, miss 358→295, method 902→869, call 1101→1058, array 341→343. A focused 5-run method/call pair gave 883→840 and 1139→1006. Testsite still passes 150/150; a 120 ms load spent 3 ms in script (2.5%) and 6 ms in style+layout (5%), with paint after load not separately instrumented"
+      "note": "inline caches keyed on receiver shape and value version, plus the bytecode VM on by default; release bench_members medians (1M iterations): arith 323\u2192257 ms, get 345\u2192307, get2 453\u2192382, miss 358\u2192295, method 902\u2192869, call 1101\u21921058, array 341\u2192343. A focused 5-run method/call pair gave 883\u2192840 and 1139\u21921006. Testsite still passes 150/150; a 120 ms load spent 3 ms in script (2.5%) and 6 ms in style+layout (5%), with paint after load not separately instrumented"
     },
     {
       "name": "Site compatibility",
       "percent": 70,
-      "note": "testsite passes 150/150 checks and layout conformance 110/110. Real-page sweep on 2026-12-06 over 31 sites x 2 viewports against fresh Chromium captures: median 8.620% over all 62 combinations and 8.620% over the 60 with stable content; the previous build measured 8.935% all / 8.620% stable, and the all-capture move is CNN's content stabilising (19.84%/14.04% -> 9.94%/7.20%), not this change. Median absolute document-height error moved 0.446% -> 0.367%. Text sub-classes on stable captures: rasterisation 22, advance-width 16, genuine-size 12, line-wrap 10, font-fallback 0. Lobsters regressed by 0.19/0.14 points (+2,815/+2,941 px) while its height moved 1800 -> 1796 vs Chromium's 1792. Worst pixel diff: usa.gov at 46.79% / 46.18%."
+      "note": "testsite passes 150/150 checks and layout conformance 110/110. Real-page sweep on 2026-12-07 over 31 sites x 2 viewports against fresh Chromium captures: median 8.620% over all 62 combinations and 8.620% over the 60 with stable content (13 better, 9 worse, 38 unchanged). Median absolute document-height error 0.367% -> 0.391% all 62 and 0.429% -> 0.440% over the 60 stable; this round fixed fractional line-height truncation (Rust blog now +1px at both widths, from +6px) but was not a median win. Geometry sub-classes on 58 captures (MDN table rejected for unstable DOM): other 25, flex-sizing 12, vertical-offset 10, table-column-width 5, percentage-auto-width 4, margin-collapsing 2. Lobsters 1800 -> 1796 was live content: old and current binaries produced byte-identical screenshots and geometry on the same page. Text sub-classes on stable captures: rasterisation 22, advance-width 17, genuine-size 11, line-wrap 10, font-fallback 0. Worst pixel diff: usa.gov at 46.83% / 46.22%."
     }
   ],
   "footnotes": [
     "Leak, scroll and first-load figures were measured headless on the software raster path. WebGL pixel checks ran on lavapipe/llvmpipe software Vulkan; no hardware GPU was available, and on-screen GUI behaviour is not verified here.",
     "Benchmarks are release bench_members medians on this machine; host scheduling is noisy (one method run moved 6%), so read the paired result rather than a single run.",
     "Page-load figures were measured headless on the software raster path; paint happens after load and was not separately instrumented, so interpreter-vs-paint is not claimed there.",
-    "Site compatibility's percentage stays the testsite/conformance score; the 31-site, 62-capture real-page sweep is a separate visual compatibility check and is reported alongside it, not folded into the estimate. Its text sub-classes are the dominant class per capture (rasterisation 22, advance-width 16, genuine-size 12, line-wrap 10, font-fallback 0), not a claim of one cause per pixel; a missing face cannot be separated from FreeType/fontdue rasterisation by screenshots alone. Strings keep lone surrogate escapes as sentinel scalars so isWellFormed/toWellFormed/charCodeAt work; supplementary characters still count as one char rather than two UTF-16 code units."
+    "Site compatibility's percentage stays the testsite/conformance score; the 31-site, 62-capture real-page sweep is a separate visual compatibility check and is reported alongside it, not folded into the estimate. Its text sub-classes are the dominant class per capture (rasterisation 22, advance-width 17, genuine-size 11, line-wrap 10, font-fallback 0), not a claim of one cause per pixel; a missing face cannot be separated from FreeType/fontdue rasterisation by screenshots alone. Geometry sub-classes are root box divergences on 58 captures; MDN table was rejected because its live DOM differed between engines by more than 1%. Strings keep lone surrogate escapes as sentinel scalars so isWellFormed/toWellFormed/charCodeAt work; supplementary characters still count as one char rather than two UTF-16 code units."
   ]
 }
