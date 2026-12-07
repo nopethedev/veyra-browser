@@ -147,6 +147,37 @@ fn scroll_repaint_matches_a_full_repaint_with_shadows_and_fixed_boxes() {
     scroll_through(&mut page, &steps, "fixed");
 }
 
+/// Two fixed boxes with very different shadow reaches (a wide glow and a
+/// shadowless footer). The damaged strip around a fixed box must cover its
+/// own shadow, and must not inherit the page's largest reach, so a scroll
+/// that leaves shadow outside the repainted strip shows up here.
+#[test]
+fn scroll_damage_uses_each_fixed_boxs_own_shadow_reach() {
+    let html = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><style>\
+         body{{margin:0;font-family:system-ui;font-size:14px;background:#fff}}\
+         header{{position:fixed;top:0;left:0;right:0;height:44px;background:rgba(20,30,40,.5);\
+         color:#fff;box-shadow:0 0 80px 40px rgba(0,90,255,.45)}}\
+         footer{{position:fixed;bottom:0;left:0;right:0;height:36px;background:#223;color:#fff;\
+         padding:8px 20px}}\
+         main{{padding:80px 18px 60px}}\
+         .card{{height:90px;background:#fff;border:1px solid #ddd;margin-bottom:12px}}\
+         </style></head><body><header>Glow header</header><main>{}</main>\
+         <footer>Fixed footer</footer></body></html>",
+        (0..40).map(|i| format!("<div class=card>row {i}</div>")).collect::<String>()
+    );
+    let mut page = load("fixed-reach", &html);
+    let steps: Vec<(f32, f32)> = vec![
+        (0.0, 70.0),
+        (0.0, 190.0),
+        (0.0, 95.0),
+        (0.0, 0.0),
+        (0.0, 1200.0),
+        (0.0, 40.0),
+    ];
+    scroll_through(&mut page, &steps, "fixed-reach");
+}
+
 #[test]
 fn scroll_repaint_matches_a_full_repaint_horizontally() {
     let html = format!(

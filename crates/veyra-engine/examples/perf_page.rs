@@ -99,6 +99,42 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         paint_times.push(p.elapsed().as_secs_f64() * 1000.0);
         frame_times.push(t.elapsed().as_secs_f64() * 1000.0);
     }
+    // Optional scroll-damage check: after each incremental scroll frame the
+    // frame must be byte-identical to a full repaint at the same offset.
+    // `--scrollcheck=N` reports the worst differing-pixel count over N steps.
+    let check_steps = arg("scrollcheck", 0.0) as usize;
+    let mut scroll_check_maxdiff = 0usize;
+    if check_steps > 0 {
+        page.set_scroll(Point::new(0.0, 0.0));
+        page.paint();
+        let mut y = 0.0f32;
+        for _ in 0..check_steps {
+            if scroll_max.y <= 0.0 {
+                break;
+            }
+            y = (y + 120.0).min(scroll_max.y.floor());
+            if y >= scroll_max.y.floor() {
+                y = 0.0;
+            }
+            page.set_scroll(Point::new(0.0, y));
+            let incremental = page.paint().pixels.clone();
+            page.invalidate_paint();
+            let full = page.paint().pixels.clone();
+            let differing = incremental.iter().zip(full.iter()).filter(|(a, b)| a != b).count();
+            if differing > 0 && std::env::var_os("VEYRA_DEBUG_SCROLLCHECK").is_some() {
+                let coords: Vec<String> = incremental
+                    .chunks_exact(4)
+                    .zip(full.chunks_exact(4))
+                    .enumerate()
+                    .filter(|(_, (a, b))| a != b)
+                    .take(6)
+                    .map(|(i, _)| format!("({},{})", i % viewport.w as usize, i / viewport.w as usize))
+                    .collect();
+                eprintln!("SCROLLCHECK y={y} differing_bytes={differing} first={coords:?}");
+            }
+            scroll_check_maxdiff = scroll_check_maxdiff.max(differing);
+        }
+    }
     // Style/layout/paint counters keep accumulating during the scroll loop,
     // so read the final values, not the snapshot taken when the load ended.
     timings = page.timings;
@@ -135,6 +171,8 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "timer_p95_ms": (percentile(&timer_times, 95.0) * 10.0).round() / 10.0,
         "paint_frame_p95_ms": (percentile(&paint_times, 95.0) * 10.0).round() / 10.0,
         "scroll_height": scroll_max.y.round(),
+        "scroll_check_steps": check_steps,
+        "scroll_check_maxdiff": scroll_check_maxdiff,
         "document_height": document_height,
         "elements": elements,
         "rss_mb": (rss_kb("VmRSS:") as f64 / 1024.0 * 10.0).round() / 10.0,

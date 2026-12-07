@@ -502,14 +502,15 @@ fn expand_rect(r: Rect, by: f32, bounds: &Rect) -> Rect {
 /// cookie banner; counting its whole rectangle turned every scroll of such a
 /// page (BBC) into a full repaint. The ink of its subtree, the boxes that
 /// draw something plus the text inside, is what scrolling has to redraw.
-fn collect_fixed_rects(b: &LayoutBox, out: &mut Vec<Rect>, texts: &[veyra_layout::TextFragment]) {
+fn collect_fixed_rects(b: &LayoutBox, out: &mut Vec<(Rect, f32)>, texts: &[veyra_layout::TextFragment]) {
     if b.style.position == veyra_css::values::Position::Fixed {
         if b.style.opacity <= 0.001 {
             return;
         }
         let mut ink: Option<Rect> = None;
         let mut nodes: HashSet<veyra_dom::NodeId> = HashSet::new();
-        fixed_ink(b, &mut ink, &mut nodes);
+        let mut reach = 0.0f32;
+        fixed_ink(b, &mut ink, &mut nodes, &mut reach);
         for t in texts {
             let owned = t.node.map(|n| nodes.contains(&n)).unwrap_or(false)
                 || t.owner.map(|n| nodes.contains(&n)).unwrap_or(false);
@@ -518,7 +519,9 @@ fn collect_fixed_rects(b: &LayoutBox, out: &mut Vec<Rect>, texts: &[veyra_layout
             }
         }
         if let Some(r) = ink {
-            out.push(r);
+            // This box's own shadow reach, not the page's: a footer with no
+            // shadow must not inherit a 30 px glow from a card far above it.
+            out.push((r, reach.min(220.0) + 2.0));
         }
         return;
     }
@@ -527,8 +530,11 @@ fn collect_fixed_rects(b: &LayoutBox, out: &mut Vec<Rect>, texts: &[veyra_layout
     }
 }
 
-fn fixed_ink(b: &LayoutBox, ink: &mut Option<Rect>, nodes: &mut HashSet<veyra_dom::NodeId>) {
+fn fixed_ink(b: &LayoutBox, ink: &mut Option<Rect>, nodes: &mut HashSet<veyra_dom::NodeId>, reach: &mut f32) {
     let st = &b.style;
+    for sh in &st.box_shadows {
+        *reach = (*reach).max(sh.blur.abs() + sh.spread.abs() + sh.x.abs().max(sh.y.abs()));
+    }
     if let Some(n) = b.node {
         // Text counts only where its element is visible.
         if st.visibility == veyra_css::values::Visibility::Visible {
@@ -552,7 +558,7 @@ fn fixed_ink(b: &LayoutBox, ink: &mut Option<Rect>, nodes: &mut HashSet<veyra_do
         *ink = Some(ink.map(|r| r.union(&b.rect)).unwrap_or(b.rect));
     }
     for c in &b.children {
-        fixed_ink(c, ink, nodes);
+        fixed_ink(c, ink, nodes, reach);
     }
 }
 
@@ -1621,11 +1627,10 @@ impl Page {
         // pixels are covered by painting the box back on top. css2's 992x122
         // fixed header made a 312 px full-width region of that union, most of
         // it a pointless backdrop fill plus content repaint under the header.
-        let margin = self.paint_margin + 16.0;
         let mut content_regions = regions;
-        for r in &fixed {
+        for (r, reach) in &fixed {
             let moved = Rect::new(r.x - dx as f32, r.y - dy as f32, r.w, r.h);
-            content_regions.push(expand_rect(moved, margin, &bounds));
+            content_regions.push(expand_rect(moved, *reach, &bounds));
         }
         // A region entirely inside another would paint the same pixels twice.
         content_regions.retain(|r| !r.is_empty());
@@ -1667,9 +1672,11 @@ impl Page {
                 // the boxes' own rects, add every band or ghost strip a fixed
                 // box crosses (it was erased there too), then union the
                 // overlapping ones so the passes are disjoint.
-                let mut cover: Vec<Rect> = fixed.iter().map(|r| expand_rect(*r, margin, &bounds)).collect();
+                let mut cover: Vec<Rect> = fixed.iter().map(|(r, reach)| expand_rect(*r, *reach, &bounds)).collect();
                 for region in &kept {
-                    if fixed.iter().any(|r| !expand_rect(*r, margin, &bounds).intersection(&region).is_empty()) {
+                    if fixed.iter().any(|(r, reach)| {
+                        !expand_rect(*r, *reach, &bounds).intersection(&region).is_empty()
+                    }) {
                         cover.push(*region);
                     }
                 }
