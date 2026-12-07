@@ -9,6 +9,38 @@ use crate::selector::{MatchContext, Selector};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub u32);
 
+/// A hasher for maps keyed by `NodeId`. Node ids are small dense integers
+/// chosen by the engine, so SipHash's flooding resistance buys nothing and
+/// cost ~9% of a table-heavy page's load (selector matching and layout look
+/// nodes up millions of times).
+#[derive(Default, Clone, Copy)]
+pub struct NodeHasher(u64);
+
+impl std::hash::Hasher for NodeHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0.rotate_left(8) ^ *b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.0 = (self.0 ^ v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.0 = (self.0 ^ v as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+}
+
+pub type NodeBuildHasher = std::hash::BuildHasherDefault<NodeHasher>;
+pub type NodeMap<V> = std::collections::HashMap<NodeId, V, NodeBuildHasher>;
+pub type NodeSet = std::collections::HashSet<NodeId, NodeBuildHasher>;
+
 impl NodeId {
     pub fn index(self) -> usize {
         self.0 as usize
@@ -72,15 +104,15 @@ pub struct Document {
     pub head: Option<NodeId>,
     pub body: Option<NodeId>,
     /// Shadow trees: host element -> shadow root node.
-    pub shadow_roots: HashMap<NodeId, NodeId>,
+    pub shadow_roots: NodeMap<NodeId>,
     /// Reverse map: shadow root -> host element.
-    pub shadow_hosts: HashMap<NodeId, NodeId>,
+    pub shadow_hosts: NodeMap<NodeId>,
     /// Slot element -> assigned light-DOM nodes.
-    pub slot_assignments: HashMap<NodeId, Vec<NodeId>>,
+    pub slot_assignments: NodeMap<Vec<NodeId>>,
     /// Light-DOM node -> the slot it is assigned to (the reverse of
     /// `slot_assignments`), so style matching can ask "which slot is this
     /// node in" without scanning every slot on the page per element.
-    pub assigned_slot: HashMap<NodeId, NodeId>,
+    pub assigned_slot: NodeMap<NodeId>,
     /// `<template>` -> its content DocumentFragment. A template element has
     /// no children of its own: what the parser reads between its tags
     /// lives in this inert fragment, out of reach of queries and scripts.
@@ -101,11 +133,11 @@ impl Document {
             html: None,
             head: None,
             body: None,
-            shadow_roots: HashMap::new(),
-            shadow_hosts: HashMap::new(),
-            template_contents: HashMap::new(),
-            slot_assignments: HashMap::new(),
-            assigned_slot: HashMap::new(),
+            shadow_roots: Default::default(),
+            shadow_hosts: Default::default(),
+            template_contents: Default::default(),
+            slot_assignments: Default::default(),
+            assigned_slot: Default::default(),
         };
         let root = doc.alloc(NodeType::Document);
         doc.root = root;

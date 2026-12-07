@@ -144,6 +144,17 @@ pub struct FontSystem {
     /// (intrinsic sizes, then the real layout, then every re-layout a script
     /// forces); on IANA's TLD table measuring was 30% of the load.
     widths: Mutex<HashMap<(String, String, u32, u16, bool, u32), f32>>,
+    /// Parsed rustybuzz faces with their variation coordinates set, per
+    /// (face index, weight, size in quarter pixels). Parsing walks the
+    /// font's GSUB/GPOS lookups; doing it per shaped run was 7% of a load.
+    shape_faces: Mutex<HashMap<(usize, u16, u32), Arc<ShapeFace>>>,
+}
+
+/// A parsed face that borrows its font bytes from the `Arc` it keeps.
+struct ShapeFace {
+    // Declared before `_data` so it is dropped first.
+    face: rustybuzz::Face<'static>,
+    _data: Arc<Vec<u8>>,
 }
 
 const WIDTH_CACHE_LIMIT: usize = 200_000;
@@ -160,6 +171,7 @@ impl FontSystem {
             cache: Mutex::new(HashMap::new()),
             plans: Mutex::new(HashMap::new()),
             widths: Mutex::new(HashMap::new()),
+            shape_faces: Mutex::new(HashMap::new()),
         }
     }
 
@@ -316,6 +328,33 @@ impl FontSystem {
         idx
     }
 
+    /// The parsed face for web face `face_idx` at `weight` and optical size
+    /// `size`, from the cache when it has been parsed before.
+    fn shape_face(&self, face_idx: usize, data: &Arc<Vec<u8>>, weight: u16, size: f32) -> Option<Arc<ShapeFace>> {
+        use rustybuzz::ttf_parser::Tag;
+        let key = (face_idx, weight, (size * 4.0).round() as u32);
+        if let Some(f) = self.shape_faces.lock().unwrap().get(&key) {
+            return Some(f.clone());
+        }
+        // SAFETY: the bytes live in the `Arc<Vec<u8>>` stored alongside the
+        // face and are never mutated; the face is dropped before them.
+        let bytes: &'static [u8] = unsafe { std::slice::from_raw_parts(data.as_ptr(), data.len()) };
+        let mut face = rustybuzz::Face::from_slice(bytes, 0)?;
+        // `font-optical-sizing: auto` maps opsz to the used size, and the
+        // weight axis follows font-weight; other axes keep their default.
+        face.set_variations(&[
+            rustybuzz::Variation { tag: Tag::from_bytes(b"wght"), value: weight as f32 },
+            rustybuzz::Variation { tag: Tag::from_bytes(b"opsz"), value: size },
+        ]);
+        let f = Arc::new(ShapeFace { face, _data: data.clone() });
+        let mut faces = self.shape_faces.lock().unwrap();
+        if faces.len() > 256 {
+            faces.clear();
+        }
+        faces.insert(key, f.clone());
+        Some(f)
+    }
+
     /// `rustybuzz::shape`, with the plan compiled once per face and segment
     /// properties instead of once per call.
     fn shape_cached(
@@ -400,24 +439,20 @@ impl FontSystem {
         let wf = &web[face? - base];
         let adjust = wf.desc.size_adjust;
         let size = (spec.size * adjust).max(0.1);
-        use rustybuzz::ttf_parser::Tag;
-        let mut rb = rustybuzz::Face::from_slice(&wf.data, 0)?;
+        let sf = self.shape_face(face?, &wf.data, spec.weight, size)?;
+        let rb = &sf.face;
         let upem = rb.units_per_em() as f32;
         if upem <= 0.0 {
             return None;
         }
-        rb.set_variations(&[
-            rustybuzz::Variation { tag: Tag::from_bytes(b"wght"), value: spec.weight as f32 },
-            rustybuzz::Variation { tag: Tag::from_bytes(b"opsz"), value: size },
-        ]);
-        let shaped = self.shape_cached(face?, &rb, spec.weight, size, text);
+        let shaped = self.shape_cached(face?, rb, spec.weight, size, text);
         // Byte offset of each char -> its index, so cluster advances land on
         // the first character of their cluster.
         let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
         let mut out = vec![0.0f32; starts.len()];
         for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
             let idx = starts.partition_point(|b| *b < info.cluster as usize).min(out.len().saturating_sub(1));
-            out[idx] += hinted_advance(&rb, info.glyph_id, pos.x_advance, upem, size);
+            out[idx] += hinted_advance(rb, info.glyph_id, pos.x_advance, upem, size);
         }
         for v in out.iter_mut() {
             *v += spec.letter_spacing;
@@ -446,17 +481,13 @@ impl FontSystem {
         let face = face?;
         let wf = &web[face - base];
         let size = (spec.size * wf.desc.size_adjust).max(0.1);
-        use rustybuzz::ttf_parser::Tag;
-        let mut rb = rustybuzz::Face::from_slice(&wf.data, 0)?;
+        let sf = self.shape_face(face, &wf.data, spec.weight, size)?;
+        let rb = &sf.face;
         let upem = rb.units_per_em() as f32;
         if upem <= 0.0 {
             return None;
         }
-        rb.set_variations(&[
-            rustybuzz::Variation { tag: Tag::from_bytes(b"wght"), value: spec.weight as f32 },
-            rustybuzz::Variation { tag: Tag::from_bytes(b"opsz"), value: size },
-        ]);
-        let shaped = self.shape_cached(face, &rb, spec.weight, size, text);
+        let shaped = self.shape_cached(face, rb, spec.weight, size, text);
         let mut out = Vec::with_capacity(shaped.len());
         for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
             out.push(ShapedGlyph {
@@ -558,6 +589,7 @@ impl FontSystem {
         self.cache.lock().unwrap().clear();
         self.resolved.lock().unwrap().clear();
         self.widths.lock().unwrap().clear();
+        self.shape_faces.lock().unwrap().clear();
         self.web.write().unwrap().clear();
     }
 
@@ -671,24 +703,18 @@ impl Default for FontSystem {
 /// three: the axes, the pair adjustments and any ligature. Returns `None` when
 /// the bytes do not shape, so the caller can fall back to fontdue.
 impl FontSystem {
-fn shape_width(&self, face_idx: usize, data: &[u8], text: &str, spec: &FontSpec) -> Option<f32> {
-    use rustybuzz::ttf_parser::Tag;
-    let mut face = rustybuzz::Face::from_slice(data, 0)?;
+fn shape_width(&self, face_idx: usize, data: &Arc<Vec<u8>>, text: &str, spec: &FontSpec) -> Option<f32> {
+    let size = spec.size.max(0.1);
+    let sf = self.shape_face(face_idx, data, spec.weight, size)?;
+    let face = &sf.face;
     let upem = face.units_per_em() as f32;
     if upem <= 0.0 {
         return None;
     }
-    let size = spec.size.max(0.1);
-    // `font-optical-sizing: auto` maps opsz to the used size, and the weight
-    // axis follows font-weight; other axes keep their default.
-    face.set_variations(&[
-        rustybuzz::Variation { tag: Tag::from_bytes(b"wght"), value: spec.weight as f32 },
-        rustybuzz::Variation { tag: Tag::from_bytes(b"opsz"), value: size },
-    ]);
-    let glyphs = self.shape_cached(face_idx, &face, spec.weight, size, text);
+    let glyphs = self.shape_cached(face_idx, face, spec.weight, size, text);
     let mut width = 0.0f32;
     for (info, pos) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
-        width += hinted_advance(&face, info.glyph_id, pos.x_advance, upem, size);
+        width += hinted_advance(face, info.glyph_id, pos.x_advance, upem, size);
     }
     Some(width + spec.letter_spacing * text.chars().count() as f32)
 }

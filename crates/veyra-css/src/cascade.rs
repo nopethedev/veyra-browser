@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use veyra_common::{Color, Url};
 use veyra_dom::selector::SimpleSelector;
-use veyra_dom::{matcher, Document, MatchContext, NodeId, Selector, Specificity};
+use veyra_dom::{matcher, Combinator, Document, MatchContext, NodeId, Selector, Specificity};
 use veyra_common::Size;
 
 use crate::parser::{
@@ -135,6 +135,61 @@ struct RuleIndex {
     by_class: HashMap<String, Vec<u32>>,
     by_tag: HashMap<String, Vec<u32>>,
     universal: Vec<u32>,
+    /// Per entry: for each of its selectors, the hashed ids, classes and
+    /// tags that some strict ancestor of the subject must carry. `None` when
+    /// a selector has no such requirement, so the entry can never be skipped.
+    ancestors: Vec<Option<Vec<Vec<u32>>>>,
+}
+
+/// Hash of an ancestor feature: kind byte (`#` id, `.` class, ` ` tag)
+/// then the name (tags lower-cased, as the matcher compares them).
+fn feature_hash(kind: u8, name: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5 ^ kind as u32;
+    h = h.wrapping_mul(0x0100_0193);
+    for b in name.bytes() {
+        let b = if kind == b' ' { b.to_ascii_lowercase() } else { b };
+        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// A 2,048-bit Bloom filter of the ids, classes and tags on an element's
+/// ancestors. A descendant selector whose ancestor features are not all in
+/// the filter cannot match, so the matcher never walks to the root for it
+/// (`.navbar a` tested against every link in a 1,400-row table).
+struct AncestorFilter([u64; 32]);
+
+impl AncestorFilter {
+    fn insert(&mut self, h: u32) {
+        let a = (h & 2047) as usize;
+        let b = ((h >> 11) & 2047) as usize;
+        self.0[a >> 6] |= 1 << (a & 63);
+        self.0[b >> 6] |= 1 << (b & 63);
+    }
+    fn may_contain(&self, h: u32) -> bool {
+        let a = (h & 2047) as usize;
+        let b = ((h >> 11) & 2047) as usize;
+        self.0[a >> 6] & (1 << (a & 63)) != 0 && self.0[b >> 6] & (1 << (b & 63)) != 0
+    }
+    fn of(doc: &Document, node: NodeId) -> AncestorFilter {
+        let mut f = AncestorFilter([0; 32]);
+        let mut cur = doc.parent(node);
+        while let Some(p) = cur {
+            if doc.is_element(p) {
+                f.insert(feature_hash(b' ', doc.tag_name(p)));
+                if let Some(id) = doc.attr(p, "id") {
+                    f.insert(feature_hash(b'#', id));
+                }
+                if let Some(classes) = doc.attr(p, "class") {
+                    for c in classes.split_ascii_whitespace() {
+                        f.insert(feature_hash(b'.', c));
+                    }
+                }
+            }
+            cur = doc.parent(p);
+        }
+        f
+    }
 }
 
 impl RuleIndex {
@@ -150,6 +205,33 @@ impl RuleIndex {
             };
         }
         self.entries.push((sheet, rule, mask));
+        // Compound i must match a strict ancestor of the subject exactly when
+        // the combinator to its right is a descendant or child combinator: an
+        // ancestor of a sibling (or of an ancestor) is still an ancestor.
+        let mut reqs: Vec<Vec<u32>> = Vec::new();
+        let mut filterable = !selectors.is_empty();
+        for sel in selectors {
+            let mut req = Vec::new();
+            for (i, comb) in sel.combinators.iter().enumerate() {
+                if !matches!(comb, Combinator::Descendant | Combinator::Child) {
+                    continue;
+                }
+                let Some(compound) = sel.compounds.get(i) else { continue };
+                for simple in &compound.simples {
+                    match simple {
+                        SimpleSelector::Id(v) => req.push(feature_hash(b'#', v)),
+                        SimpleSelector::Class(v) => req.push(feature_hash(b'.', v)),
+                        SimpleSelector::Type(v) if v != "*" => req.push(feature_hash(b' ', v)),
+                        _ => {}
+                    }
+                }
+            }
+            if req.is_empty() || sel.combinators.len() + 1 != sel.compounds.len() {
+                filterable = false;
+            }
+            reqs.push(req);
+        }
+        self.ancestors.push(if filterable { Some(reqs) } else { None });
         for sel in selectors {
             let Some(compound) = sel.compounds.last() else { continue };
             let mut id: Option<&String> = None;
@@ -202,6 +284,15 @@ impl RuleIndex {
         out.sort_unstable();
         out.dedup();
         out.retain(|eid| self.entries[*eid as usize].2 & want != 0);
+        // Shadow trees match across host boundaries, which the plain parent
+        // chain below does not follow; keep every candidate there.
+        if doc.shadow_roots.is_empty() && out.iter().any(|e| self.ancestors[*e as usize].is_some()) {
+            let filter = AncestorFilter::of(doc, node);
+            out.retain(|eid| match &self.ancestors[*eid as usize] {
+                None => true,
+                Some(sels) => sels.iter().any(|req| req.iter().all(|h| filter.may_contain(*h))),
+            });
+        }
         out
     }
 }
@@ -221,7 +312,7 @@ pub struct StyleEngine {
     pub focus: Option<NodeId>,
     pub target: Option<String>,
     pub visited: Vec<NodeId>,
-    pub styles: HashMap<NodeId, Rc<ComputedStyle>>,
+    pub styles: veyra_dom::NodeMap<Rc<ComputedStyle>>,
     pub pseudo: HashMap<(NodeId, PseudoElement), Rc<ComputedStyle>>,
     /// Cascade-layer rank for every layer of every sheet, `[0]` being the UA
     /// sheet. Indexed like `author` is: `layer_ranks[sheet][rule.layer]`.
@@ -276,7 +367,7 @@ impl StyleEngine {
             focus: None,
             target: None,
             visited: Vec::new(),
-            styles: HashMap::new(),
+            styles: Default::default(),
             pseudo: HashMap::new(),
             stats: StyleStats::default(),
             fallback: ComputedStyle::initial(),

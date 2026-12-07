@@ -5357,7 +5357,7 @@ impl<'a> Engine<'a> {
     fn box_baseline(&self, b: &LayoutBox) -> f32 {
         let mut nodes = Vec::new();
         collect_box_nodes(b, &mut nodes);
-        let nodes: std::collections::HashSet<NodeId> = nodes.into_iter().collect();
+        let nodes: veyra_dom::NodeSet = nodes.into_iter().collect();
         let mut best: Option<f32> = None;
         for t in &self.texts {
             let inside = t.node.is_some_and(|n| nodes.contains(&n))
@@ -7450,7 +7450,7 @@ fn shift_box(
     }
     // A linear `contains` per fragment was nodes x fragments: shifting a
     // whole table (a collapsed margin above it) took seconds.
-    let set: std::collections::HashSet<NodeId> = nodes.iter().copied().collect();
+    let set: veyra_dom::NodeSet = nodes.iter().copied().collect();
     for t in texts.iter_mut() {
         let inside = t.node.is_some_and(|n| set.contains(&n))
             || t.owner.is_some_and(|n| set.contains(&n));

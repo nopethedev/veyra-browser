@@ -528,6 +528,9 @@ impl DomState {
                 true
             })
             .collect();
+        if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() {
+            eprintln!("[restyle] subtrees={} queued={}", nodes.len(), queued.len());
+        }
         let seq = self.mutation_seq;
         // Compare old and new styles so a restyle that only changes pixels
         // keeps the current geometry. Shadow trees are restyled through their
