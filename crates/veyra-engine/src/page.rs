@@ -26,7 +26,7 @@ use crate::event_api::{dispatch_event, dispatch_event_object, fire_event, report
 use crate::state::WINDOW;
 use crate::state::DomState;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct LoadOptions {
     pub viewport: Size,
     pub scripts: bool,
@@ -34,6 +34,9 @@ pub struct LoadOptions {
     /// Device pixels per CSS pixel. 1.0 on an ordinary desktop display;
     /// the shell/Android density on a high-DPI one. Layout stays in CSS px.
     pub dpr: f32,
+    /// Profile directory for origin-scoped page storage (IndexedDB). `None`
+    /// keeps storage in memory, which is what short-lived probes want.
+    pub storage_dir: Option<PathBuf>,
 }
 
 impl Default for LoadOptions {
@@ -43,6 +46,7 @@ impl Default for LoadOptions {
             scripts: true,
             max_script_bytes: 64_000_000,
             dpr: 1.0,
+            storage_dir: None,
         }
     }
 }
@@ -103,6 +107,7 @@ struct PageHost {
     /// Document base URL: relative request URLs are resolved against it, like
     /// the Fetch standard does before handing a request to the network layer.
     base: String,
+    storage_dir: Option<PathBuf>,
 }
 
 const CORS_SAFELISTED_RESPONSE_HEADERS: &[&str] = &[
@@ -444,9 +449,41 @@ impl Host for PageHost {
         self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         ((self.seed >> 11) as f64) / ((1u64 << 53) as f64)
     }
+
+    fn storage_load(&mut self, key: &str) -> Option<String> {
+        let path = self.storage_path(key)?;
+        std::fs::read_to_string(path).ok()
+    }
+
+    fn storage_save(&mut self, key: &str, value: &str) {
+        let Some(path) = self.storage_path(key) else { return };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, value).is_ok() {
+            let _ = std::fs::rename(tmp, path);
+        }
+    }
+
+    fn storage_delete(&mut self, key: &str) {
+        if let Some(path) = self.storage_path(key) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 impl PageHost {
+    fn storage_path(&self, key: &str) -> Option<PathBuf> {
+        let dir = self.storage_dir.as_ref()?;
+        let mut name = String::with_capacity(key.len() * 2);
+        for byte in key.as_bytes() {
+            use std::fmt::Write as _;
+            let _ = write!(name, "{byte:02x}");
+        }
+        Some(dir.join("indexeddb").join(format!("{name}.json")))
+    }
+
     fn cors_preflight(
         &self,
         target: &Url,
@@ -1126,6 +1163,7 @@ impl Page {
             start: started,
             seed: 0x9e3779b97f4a7c15,
             base: url.to_string(),
+            storage_dir: opts.storage_dir.clone(),
         };
         let mut js = Interp::new(Box::new(host));
         js.set_now(0.0);

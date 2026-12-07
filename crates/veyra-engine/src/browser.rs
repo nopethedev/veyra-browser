@@ -125,6 +125,10 @@ impl Browser {
             scripts: true,
             max_script_bytes: 64_000_000,
             dpr: self.dpr,
+            storage_dir: self
+                .profile
+                .as_ref()
+                .and_then(|p| p.parent().map(|p| p.to_path_buf())),
         }
     }
 
@@ -570,6 +574,7 @@ mod tests {
                 scripts: true,
                 max_script_bytes: 1_000_000,
                 dpr: 1.0,
+                storage_dir: None,
             },
         );
         browser.building = Some(page);

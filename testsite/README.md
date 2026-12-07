@@ -1,6 +1,6 @@
 # Veyra API test site
 
-A dependency-free Node server and a page that checks about 150 JavaScript, DOM and Web
+A dependency-free Node server and a page that checks about 161 JavaScript, DOM and Web
 APIs automatically. It also has forms (GET, POST, multipart, fetch), CSS rendering
 samples, images and SVG, interactive widgets and network endpoints: redirects, cookies,
 gzip/deflate, chunked bodies and status codes.

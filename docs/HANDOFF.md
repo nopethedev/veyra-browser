@@ -56,6 +56,26 @@ Read this before trusting a screenshot or a sweep number.
   cross-origin redirects, no-cors and XHR. `testsite` now has nine CORS cases;
   Veyra and Chromium both report **159/159 pass, 0 fail**. The remaining CORS
   subtleties are listed under open gaps.
+- **Persistent IndexedDB with cursors.** IndexedDB records now mirror to one
+  JSON file per origin+database under the profile directory (`~/.veyra/indexeddb/`,
+  supplied through `LoadOptions.storage_dir`; the CLI and Browser pass their
+  profile parent, while probes can leave it `None` for session-only storage).
+  Databases reload on `open()`, including stores, indexes, keys and
+  `nextKey`; writes persist on every successful mutation; `deleteDatabase`
+  removes the file. Added `openCursor`/`openKeyCursor` on stores and indexes
+  with `next`/`prev`/unique directions, `continue`, `advance`, `update` and
+  `delete`; `getAll` and indexes were already present. Evidence: new
+  `crates/veyra-engine/tests/indexeddb.rs` writes 3 records on one Page, drops
+  it, loads a second Page from the same profile directory, reads `getAll`, the
+  `by_name` index and a cursor walk (`[1,2,3]`, names `a,b,c`), and asserts one
+  on-disk JSON file. A separate cross-process check wrote from one CLI process
+  (`WROTE`) and read `kept` back from a second CLI process (`READ kept`) using
+  `~/.veyra/indexeddb/6e756c6c7c636c69.json`. `testsite` adds store/index/cursor
+  and close/reopen cases:
+  Veyra and Chromium both report **161/161 pass, 0 fail**. Scope caveat: only
+  structured-clone JSON values persist (Dates round-trip; Maps, typed arrays
+  and cycles do not), and `indexedDB.databases()` lists the current page's
+  leases rather than reading the profile.
 
 ### Verified gaps from the WebGL / platform round (audit of `264424d..1ac2650`)
 
@@ -63,17 +83,6 @@ Every entry below was reproduced on this machine on 2026-12-07 and is stated as
 what the code does, not as what a commit message says it does. These are the
 gaps a release note must not paper over.
 
-- **IndexedDB is in-memory for one page's lifetime.** Claimed: “the IndexedDB
-  core on an in-memory page registry” (commit `1c30c5c`, accurate wording). What
-  happens: page A writes `'kept'` under key `'k'` and reports `WROTE`; a second
-  page load opens the same origin/database, finds no object store and throws
-  `NotFoundError: No object store named s.` — so nothing survives a navigation.
-  The registry is a JS object, `var databases = Object.create(null)`
-  (`crates/veyra-engine/src/prelude.js:2895`); there are no
-  `openCursor`/`openKeyCursor` methods at all. Next: persist stores per origin on
-  disk through the engine's storage layer, restore them when the page is
-  created, and add cursors and the `versionchange` lifecycle. Until then, say
-  “session-only IndexedDB”, not “IndexedDB”.
 - **Shadow DOM `::part()` is not matched.** `::slotted()` works (cascade
   handles it at `crates/veyra-css/src/cascade.rs:850`), but a host rule
   `#h::part(btn){color:red}` leaves the button black while Chromium paints it

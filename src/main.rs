@@ -188,6 +188,9 @@ fn load_page(url: &str, flags: &Flags) -> Page {
             scripts: true,
             max_script_bytes: 64_000_000,
             dpr: flags.dpr.unwrap_or(1.0),
+            storage_dir: std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| std::path::PathBuf::from(h).join(".veyra")),
         },
     );
     if trace { eprintln!("CLI Page::load ms={}", t_load.elapsed().as_millis()); }

@@ -33,6 +33,7 @@ fn a_windowed_page_loads_images_off_the_main_thread() {
             scripts: false,
             max_script_bytes: 1_000_000,
             dpr: 1.0,
+            storage_dir: None,
         },
     );
     page.set_frame_budget(Some(Duration::from_millis(300)));

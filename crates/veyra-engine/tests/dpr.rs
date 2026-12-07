@@ -18,6 +18,7 @@ fn load(dpr: f32) -> Page {
             scripts: true,
             max_script_bytes: 1_000_000,
             dpr,
+            storage_dir: None,
         },
     )
 }

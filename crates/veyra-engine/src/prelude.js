@@ -2885,14 +2885,50 @@
   Object.defineProperty(globalThis, 'structuredClone', { value: impl, writable: true, configurable: true, enumerable: true });
 })();
 
-// ---- IndexedDB (honest core) ---------------------------------------------
-// Databases live in this page's JS heap. The engine has no on-disk profile
-// storage for localStorage either, so both are per-document: reopening a
-// database in the same page works, a reload starts empty. Requests run from a
-// timer, never synchronously during the call that made them.
+// ---- IndexedDB ------------------------------------------------------------
+// Databases are held in this page's heap and mirrored to the browser profile
+// through the host storage bindings, so they survive a reload. A host without
+// a profile directory (short-lived probes) still gets the in-memory behaviour.
+// Requests run from a timer, never synchronously during the call that made
+// them.
 (function () {
   var G = globalThis;
   var databases = Object.create(null);
+
+  function idbOrigin() {
+    return typeof location !== 'undefined' && location.origin ? location.origin : 'null';
+  }
+  function idbDbKey(name) { return idbOrigin() + '|' + name; }
+  function idbSaveRec(rec) {
+    if (!rec || !rec._key || typeof G.__veyraIdbSave !== 'function') return;
+    try {
+      G.__veyraIdbSave(rec._key, JSON.stringify(rec, function (k, v) {
+        if (v instanceof Date) return { __idbDate: v.getTime() };
+        if (v === undefined) return { __idbUndefined: true };
+        return v;
+      }));
+    } catch (e) {}
+  }
+  function idbLoadRec(key) {
+    if (typeof G.__veyraIdbLoad !== 'function') return null;
+    var text = G.__veyraIdbLoad(key);
+    if (!text) return null;
+    try {
+      var rec = JSON.parse(text, function (k, v) {
+        if (v && typeof v === 'object') {
+          if (v.__idbDate !== undefined) return new Date(v.__idbDate);
+          if (v.__idbUndefined) return undefined;
+        }
+        return v;
+      });
+      rec._key = key;
+      for (var name in rec.stores) {
+        rec.stores[name]._key = key;
+        if (!rec.stores[name].indexes) rec.stores[name].indexes = {};
+      }
+      return rec;
+    } catch (e) { return null; }
+  }
 
   function idbError(name, message) {
     var e;
@@ -3089,13 +3125,35 @@
         multiEntry: !!(options && options.multiEntry),
       };
       store.indexNames = idbNames(Object.keys(rec.indexes));
+      idbSaveRec(databases[rec._key]);
       return idbMakeIndex(tx, rec, name);
     };
     store.index = function (name) {
       if (!rec.indexes[name]) idbFail('NotFoundError', 'No index named ' + name + '.');
       return idbMakeIndex(tx, rec, name);
     };
-    store.deleteIndex = function (name) { delete rec.indexes[name]; store.indexNames = idbNames(Object.keys(rec.indexes)); };
+    store.deleteIndex = function (name) {
+      delete rec.indexes[name];
+      store.indexNames = idbNames(Object.keys(rec.indexes));
+      idbSaveRec(databases[rec._key]);
+    };
+    store.openCursor = function (query, direction) {
+      return idbQueue(tx, store, function () {
+        var rows = idbStoreRows(rec).map(function (r) {
+          return { key: r.key, primaryKey: r.key, value: r.value };
+        });
+        return idbMakeCursor(tx, store, rows, query, direction, false);
+      });
+    };
+    store.openKeyCursor = function (query, direction) {
+      return idbQueue(tx, store, function () {
+        var rows = idbStoreRows(rec).map(function (r) {
+          return { key: r.key, primaryKey: r.key };
+        });
+        return idbMakeCursor(tx, store, rows, query, direction, true);
+      });
+    };
+    store._rec = rec;
     return store;
   }
 
@@ -3106,10 +3164,19 @@
         var key = idbKeyAt(row.value, rec.keyPath);
         return key !== undefined && idbInRange(key, query);
       }).sort(function (a, b) {
-        return idbCmpKeys(idbKeyAt(a.value, rec.keyPath), idbKeyAt(b.value, rec.keyPath));
+        var c = idbCmpKeys(idbKeyAt(a.value, rec.keyPath), idbKeyAt(b.value, rec.keyPath));
+        return c || idbCmpKeys(a.key, b.key);
       });
     }
-    var index = { name: name, keyPath: rec.keyPath, unique: rec.unique, multiEntry: rec.multiEntry, objectStore: null };
+    var index = {
+      name: name,
+      keyPath: rec.keyPath,
+      unique: rec.unique,
+      multiEntry: rec.multiEntry,
+      objectStore: null,
+      _storeRec: storeRec,
+      _rec: rec,
+    };
     index.get = function (query) {
       return idbQueue(tx, index, function () {
         var rows = matching(query);
@@ -3126,15 +3193,156 @@
     index.count = function (query) {
       return idbQueue(tx, index, function () { return matching(query).length; });
     };
+    function cursorRows(query) {
+      return matching(query).map(function (row) {
+        return {
+          key: idbKeyAt(row.value, rec.keyPath),
+          primaryKey: row.key,
+          value: row.value,
+        };
+      });
+    }
+    index.openCursor = function (query, direction) {
+      return idbQueue(tx, index, function () {
+        return idbMakeCursor(tx, index, cursorRows(query), undefined, direction, false);
+      });
+    };
+    index.openKeyCursor = function (query, direction) {
+      return idbQueue(tx, index, function () {
+        return idbMakeCursor(tx, index, cursorRows(query), undefined, direction, true);
+      });
+    };
     return index;
   }
 
+  function idbCursorSet(c) {
+    var row = c._rows[c._pos];
+    c.key = row ? idbCloneKey(row.key) : undefined;
+    c.primaryKey = row ? idbCloneKey(row.primaryKey) : undefined;
+    c.value = row && !c._keysOnly ? structuredClone(row.value) : undefined;
+  }
+
+  function idbCursorDone(tx) {
+    tx._cursor = null;
+    if (tx._ops.length > tx._index) idbRun(tx);
+    else idbFinish(tx);
+  }
+
+  function idbCursorEmit(c) {
+    if (c._done) return;
+    var req = c._req;
+    if (c._pos >= c._rows.length) {
+      c._done = true;
+      c.key = c.primaryKey = c.value = undefined;
+      req.result = null;
+      req.readyState = 'done';
+      idbEmit(req, 'success', { result: null });
+      idbCursorDone(c._tx);
+      return;
+    }
+    idbCursorSet(c);
+    req.result = c;
+    req.readyState = 'done';
+    idbEmit(req, 'success', { result: c });
+  }
+
+  function idbCursorStep(c, nextPos) {
+    if (c._done || c._scheduled) return;
+    c._scheduled = true;
+    setTimeout(function () {
+      c._scheduled = false;
+      if (c._done) return;
+      c._pos = nextPos;
+      idbCursorEmit(c);
+    }, 0);
+  }
+
+  function idbMakeCursor(tx, source, rows, query, direction, keysOnly) {
+    direction = direction || 'next';
+    var filtered = rows.filter(function (r) { return idbInRange(r.key, query); });
+    if (/prev/.test(direction)) filtered.reverse();
+    if (/unique/.test(direction)) {
+      var seen = null;
+      filtered = filtered.filter(function (r) {
+        if (seen !== null && idbCmpKeys(seen, r.key) === 0) return false;
+        seen = r.key;
+        return true;
+      });
+    }
+    if (!filtered.length) return null;
+    var c = {
+      __idbCursor: true,
+      _tx: tx,
+      _source: source,
+      _rows: filtered,
+      _pos: 0,
+      _keysOnly: keysOnly,
+      _done: false,
+      _scheduled: false,
+      direction: direction,
+    };
+    idbCursorSet(c);
+    c.continue = function (key) {
+      if (c._done) return;
+      var next = c._pos + 1;
+      if (key !== undefined) {
+        var target = idbCloneKey(key);
+        next = c._rows.length;
+        for (var i = c._pos + 1; i < c._rows.length; i++) {
+          var cmp = idbCmpKeys(c._rows[i].key, target);
+          if (/prev/.test(direction) ? cmp <= 0 : cmp >= 0) { next = i; break; }
+        }
+      }
+      idbCursorStep(c, next);
+    };
+    c.advance = function (count) {
+      var n = Math.max(0, Math.floor(Number(count) || 0));
+      if (n < 1) idbFail('TypeError', 'The count must be greater than zero.');
+      idbCursorStep(c, c._pos + n);
+    };
+    c.update = function (value) {
+      var row = c._rows[c._pos];
+      if (!row || c._keysOnly) return undefined;
+      var rec = source._storeRec || source._rec;
+      if (!rec) return undefined;
+      for (var i = 0; i < rec.records.length; i++) {
+        if (idbCmpKeys(rec.records[i].key, row.primaryKey) === 0) {
+          rec.records[i].value = structuredClone(value);
+          idbSaveRec(databases[rec._key]);
+          break;
+        }
+      }
+      return undefined;
+    };
+    c.delete = function () {
+      var row = c._rows[c._pos];
+      var rec = source._storeRec || source._rec;
+      if (!row || !rec) return undefined;
+      rec.records = rec.records.filter(function (r) {
+        return idbCmpKeys(r.key, row.primaryKey) !== 0;
+      });
+      idbSaveRec(databases[rec._key]);
+      return undefined;
+    };
+    return c;
+  }
+
+  function idbStoreRows(rec) {
+    return rec.records.slice().sort(function (a, b) { return idbCmpKeys(a.key, b.key); });
+  }
+
   function idbStoreWrite(rec, method, args) {
-    if (method === 'clear') { rec.records.length = 0; return undefined; }
+    var db = databases[rec._key];
+    if (method === 'clear') {
+      rec.records.length = 0;
+      idbSaveRec(db);
+      return undefined;
+    }
     var key;
     if (method === 'delete') {
       key = idbCloneKey(args[0]);
       rec.records = rec.records.filter(function (r) { return idbCmpKeys(r.key, key) !== 0; });
+      idbSaveRec(db);
       return undefined;
     }
     var value = args[0];
@@ -3161,6 +3369,7 @@
     var copy = structuredClone(value);
     if (at >= 0) rec.records[at].value = copy;
     else rec.records.push({ key: key, value: copy });
+    idbSaveRec(db);
     return structuredClone(key);
   }
 
@@ -3177,13 +3386,24 @@
     return req;
   }
 
+  function idbFinish(tx) {
+    if (tx._done) return;
+    tx._done = true;
+    idbEmit(tx, 'complete');
+  }
+
   function idbRun(tx) {
     if (tx._done) return;
     while (tx._index < tx._ops.length) {
       var op = tx._ops[tx._index++];
       try {
-        op.req.result = op.run();
+        var result = op.run();
+        op.req.result = result;
         op.req.readyState = 'done';
+        if (result && result.__idbCursor) {
+          tx._cursor = result;
+          result._req = op.req;
+        }
         idbEmit(op.req, 'success', { result: op.req.result });
       } catch (e) {
         op.req.error = e;
@@ -3197,10 +3417,9 @@
         }
         return;
       }
-      if (tx._done) return;
+      if (tx._done || tx._cursor) return;
     }
-    tx._done = true;
-    idbEmit(tx, 'complete');
+    idbFinish(tx);
   }
 
   function idbMakeTx(db, names, mode, upgrade) {
@@ -3253,14 +3472,17 @@
         nextKey: 1,
         records: [],
         indexes: {},
+        _key: rec._key,
       };
       db.objectStoreNames = idbNames(Object.keys(rec.stores));
+      idbSaveRec(rec);
       return idbMakeStore(db._upgradeTx, db, name);
     };
     db.deleteObjectStore = function (name) {
       if (!db._upgrading) idbFail('InvalidStateError', 'A version change transaction is required.');
       delete rec.stores[name];
       db.objectStoreNames = idbNames(Object.keys(rec.stores));
+      idbSaveRec(rec);
     };
     db.transaction = function (names, mode) {
       if (db._closed) idbFail('InvalidStateError', 'The database connection is closed.');
@@ -3283,9 +3505,13 @@
     open: function (name, version) {
       name = String(name);
       var req = idbRequest();
-      var key = (typeof location !== 'undefined' && location.origin ? location.origin : 'null') + '|' + name;
+      var key = idbDbKey(name);
       setTimeout(function () {
         var rec = databases[key];
+        if (!rec) {
+          rec = idbLoadRec(key);
+          if (rec) databases[key] = rec;
+        }
         if (version !== undefined && (typeof version !== 'number' || version < 1)) {
           req.error = idbError('TypeError', 'The version must be a positive integer.');
           req.readyState = 'done';
@@ -3307,10 +3533,11 @@
         var old = rec ? rec.version : 0;
         var target = version === undefined ? 1 : Math.floor(version);
         if (!rec) {
-          rec = { name: name, version: target, stores: {} };
+          rec = { name: name, version: target, stores: {}, _key: key };
           databases[key] = rec;
         } else {
           rec.version = target;
+          rec._key = key;
         }
         var db = idbMakeDb(rec);
         var tx = idbMakeTx(db, Object.keys(rec.stores), 'versionchange', true);
@@ -3323,6 +3550,7 @@
         setTimeout(function () {
           // Writes queued by the upgradeneeded handler run before completion.
           if (!tx._done) idbRun(tx);
+          idbSaveRec(rec);
           req.readyState = 'done';
           idbEmit(req, 'success', { result: db });
         }, 0);
@@ -3333,8 +3561,9 @@
       name = String(name);
       var req = idbRequest();
       setTimeout(function () {
-        var origin = typeof location !== 'undefined' && location.origin ? location.origin : 'null';
-        delete databases[origin + '|' + name];
+        var key = idbDbKey(name);
+        delete databases[key];
+        if (typeof G.__veyraIdbDelete === 'function') G.__veyraIdbDelete(key);
         req.result = undefined;
         req.readyState = 'done';
         idbEmit(req, 'success');

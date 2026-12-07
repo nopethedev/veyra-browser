@@ -33,6 +33,13 @@ pub trait Host {
     ) -> Result<FetchResponse, String>;
     fn now_ms(&mut self) -> f64;
     fn random(&mut self) -> f64;
+    /// Origin-scoped persistent page storage, used by IndexedDB. `None` means
+    /// this host has no profile directory.
+    fn storage_load(&mut self, _key: &str) -> Option<String> {
+        None
+    }
+    fn storage_save(&mut self, _key: &str, _value: &str) {}
+    fn storage_delete(&mut self, _key: &str) {}
 }
 
 /// A host for tests and headless evaluation.

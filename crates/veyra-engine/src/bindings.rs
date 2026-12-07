@@ -329,6 +329,30 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         Ok(out)
     });
     define_with(&it.global.clone(), "__veyraHttp", http, true, false, true);
+    // Profile-backed IndexedDB records. The JS side serialises a database and
+    // these read/write one file per origin+database; a host without a profile
+    // directory returns null and IndexedDB stays session-only.
+    let idb_load = it.native("__veyraIdbLoad", 1, |it, _, args| {
+        let key = it.to_string(&arg(&args, 0))?.to_string();
+        Ok(match it.host.storage_load(&key) {
+            Some(value) => Value::string(value),
+            None => Value::Null,
+        })
+    });
+    define_with(&it.global.clone(), "__veyraIdbLoad", idb_load, true, false, true);
+    let idb_save = it.native("__veyraIdbSave", 2, |it, _, args| {
+        let key = it.to_string(&arg(&args, 0))?.to_string();
+        let value = it.to_string(&arg(&args, 1))?.to_string();
+        it.host.storage_save(&key, &value);
+        Ok(Value::Undefined)
+    });
+    define_with(&it.global.clone(), "__veyraIdbSave", idb_save, true, false, true);
+    let idb_delete = it.native("__veyraIdbDelete", 1, |it, _, args| {
+        let key = it.to_string(&arg(&args, 0))?.to_string();
+        it.host.storage_delete(&key);
+        Ok(Value::Undefined)
+    });
+    define_with(&it.global.clone(), "__veyraIdbDelete", idb_delete, true, false, true);
 
     // Element/HTML* constructors. Pages feature-detect these and older
     // polyfills patch their prototypes, so the names must exist even though

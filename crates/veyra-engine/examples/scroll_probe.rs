@@ -13,7 +13,7 @@ fn main() {
     let frames: usize = std::env::args().nth(2).and_then(|v| v.parse().ok()).unwrap_or(40);
     let viewport = Size::new(1280.0, 700.0);
     let t = Instant::now();
-    let mut page = Page::load(&url, LoadOptions { viewport, scripts: true, max_script_bytes: 64_000_000, dpr: 1.0 });
+    let mut page = Page::load(&url, LoadOptions { viewport, scripts: true, max_script_bytes: 64_000_000, dpr: 1.0, storage_dir: None });
     page.pump();
     println!("load {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
     let t = Instant::now();
