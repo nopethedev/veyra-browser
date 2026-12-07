@@ -868,3 +868,17 @@ fn async_function_exports_parse() {
     let names: Vec<_> = m.exports.iter().map(|(e, _)| e.as_str()).collect();
     assert!(names.contains(&"mount") && names.contains(&"default"), "{names:?}");
 }
+
+#[test]
+fn block_function_declarations_close_over_the_block() {
+    // A function declared in a block sees the block's let/const (three.js's
+    // examples declare their animation loop that way inside `try`), and
+    // Annex B also gives it a function-scope binding once the block runs.
+    let out = eval(r#"
+        const a = (function(){ try { const k = 5; function f(){ return k; } return f(); } catch (e) { return 'ERR ' + e.message; } })();
+        const b = (function(){ var before = typeof g; { let n = 7; function g(){ return n; } } return before + ',' + g(); })();
+        const c = (function(){ var out = []; for (let i = 0; i < 3; i++) { function m(){ return i; } out.push(m); } return out.map(f => f()).join(''); })();
+        result = a + '|' + b + '|' + c;
+    "#);
+    assert_eq!(out, "5|undefined,7|012");
+}

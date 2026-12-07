@@ -780,6 +780,7 @@ fn paint_value(
 }
 
 fn resolve_image(state: &Rc<RefCell<DomState>>, node: veyra_dom::NodeId) -> Option<Arc<Image>> {
+    state.borrow_mut().flush_gl_canvases();
     let s = state.borrow();
     if let Some(img) = s.canvas_images.get(&node) {
         return Some(img.clone());

@@ -2479,6 +2479,7 @@ impl Interp {
                     (true, Some(e)) => e,
                     _ => {
                         let e = Env::new_block(env.clone());
+                        self.bind_block_functions(stmts, &e);
                         self.gen_set_env(depth, e.clone());
                         e
                     }
@@ -4125,6 +4126,14 @@ impl Interp {
     // ------------------------------------------------------------------
 
     pub fn hoist(&mut self, stmts: &[Stmt], env: &EnvRef) {
+        self.hoist_scoped(stmts, env, false)
+    }
+
+    /// `nested` is true inside a block: a function declared there belongs to
+    /// the block (it closes over the block's `let`/`const`) and is created
+    /// when the block runs. Here it only gets the function-scope `var`
+    /// binding Annex B gives it, `undefined` until then.
+    fn hoist_scoped(&mut self, stmts: &[Stmt], env: &EnvRef, nested: bool) {
         for stmt in stmts {
             match stmt {
                 Stmt::Var { kind: VarKind::Var, decls } => {
@@ -4162,7 +4171,20 @@ impl Interp {
                         }
                     }
                 }
-                Stmt::Located { stmt, .. } => self.hoist(std::slice::from_ref(stmt), env),
+                Stmt::Located { stmt, .. } => self.hoist_scoped(std::slice::from_ref(stmt), env, nested),
+                Stmt::FuncDecl(node) if nested => {
+                    let name = node.name.clone().unwrap_or_default();
+                    let global = env.borrow().global.clone();
+                    let exists = env.borrow().vars.contains_key(&name);
+                    if !exists {
+                        env.borrow_mut().vars.insert(name.clone(), Binding { value: Value::Undefined, mutable: true });
+                        if let Some(g) = global {
+                            if !g.borrow().props.contains_key(&name) {
+                                define(&g, &name, Value::Undefined);
+                            }
+                        }
+                    }
+                }
                 Stmt::FuncDecl(node) => {
                     let value = self.make_user_function(node.clone(), env.clone(), false, None);
                     let name = node.name.clone().unwrap_or_default();
@@ -4174,18 +4196,18 @@ impl Interp {
                         define(&g, &name, value);
                     }
                 }
-                Stmt::Block(body) => self.hoist(body, env),
+                Stmt::Block(body) => self.hoist_scoped(body, env, true),
                 Stmt::If { cons, alt, .. } => {
-                    self.hoist(std::slice::from_ref(cons), env);
+                    self.hoist_scoped(std::slice::from_ref(cons), env, true);
                     if let Some(a) = alt {
-                        self.hoist(std::slice::from_ref(a), env);
+                        self.hoist_scoped(std::slice::from_ref(a), env, true);
                     }
                 }
                 Stmt::For { init, body, .. } => {
                     if let Some(i) = init {
-                        self.hoist(std::slice::from_ref(i), env);
+                        self.hoist_scoped(std::slice::from_ref(i), env, true);
                     }
-                    self.hoist(std::slice::from_ref(body), env);
+                    self.hoist_scoped(std::slice::from_ref(body), env, true);
                 }
                 Stmt::ForIn { left, body, .. } => {
                     // `for (var x in ...)` declares `x` in the current function
@@ -4202,20 +4224,20 @@ impl Interp {
                                 .map(|n| (Pattern::Ident(n.clone()), None))
                                 .collect(),
                         };
-                        self.hoist(std::slice::from_ref(&mut var_stmt), env);
+                        self.hoist_scoped(std::slice::from_ref(&mut var_stmt), env, nested);
                     }
-                    self.hoist(std::slice::from_ref(body), env)
+                    self.hoist_scoped(std::slice::from_ref(body), env, true)
                 }
                 Stmt::While { body, .. } | Stmt::DoWhile { body, .. } => {
-                    self.hoist(std::slice::from_ref(body), env)
+                    self.hoist_scoped(std::slice::from_ref(body), env, true)
                 }
                 Stmt::Try { body, catch, finally } => {
-                    self.hoist(std::slice::from_ref(body), env);
+                    self.hoist_scoped(std::slice::from_ref(body), env, true);
                     if let Some((_, c)) = catch {
-                        self.hoist(std::slice::from_ref(c), env);
+                        self.hoist_scoped(std::slice::from_ref(c), env, true);
                     }
                     if let Some(f) = finally {
-                        self.hoist(std::slice::from_ref(f), env);
+                        self.hoist_scoped(std::slice::from_ref(f), env, true);
                     }
                 }
                 Stmt::Switch { cases, .. } => {
@@ -4223,8 +4245,8 @@ impl Interp {
                         self.hoist(body, env);
                     }
                 }
-                Stmt::Labeled { body, .. } => self.hoist(std::slice::from_ref(body), env),
-                Stmt::With { body, .. } => self.hoist(std::slice::from_ref(body), env),
+                Stmt::Labeled { body, .. } => self.hoist_scoped(std::slice::from_ref(body), env, nested),
+                Stmt::With { body, .. } => self.hoist_scoped(std::slice::from_ref(body), env, true),
                 _ => {}
             }
         }
@@ -4244,6 +4266,39 @@ impl Interp {
     /// declaration (`let`, `const`, `class` or a block-scoped function)
     /// introduces a binding that must not leak past the block; `var` is
     /// function-scoped and a block of expressions declares nothing.
+    /// Creates a block's own function declarations in the block scope and
+    /// copies each to the enclosing function's `var` binding (Annex B).
+    pub(crate) fn bind_block_functions(&mut self, body: &[Stmt], block: &EnvRef) {
+        for stmt in body {
+            let stmt = match stmt {
+                Stmt::Located { stmt, .. } => stmt.as_ref(),
+                other => other,
+            };
+            let Stmt::FuncDecl(node) = stmt else { continue };
+            let name = node.name.clone().unwrap_or_default();
+            let value = self.make_user_function(node.clone(), block.clone(), false, None);
+            block.borrow_mut().vars.insert(name.clone(), Binding { value: value.clone(), mutable: true });
+            let mut cur = block.borrow().parent.clone();
+            while let Some(e) = cur {
+                let (is_fn, global) = {
+                    let b = e.borrow();
+                    (b.is_function || b.global.is_some(), b.global.clone())
+                };
+                if is_fn {
+                    if let Some(binding) = e.borrow_mut().vars.get_mut(&name) {
+                        binding.value = value.clone();
+                    }
+                    if let Some(g) = global {
+                        define(&g, &name, value.clone());
+                    }
+                    break;
+                }
+                let p = e.borrow().parent.clone();
+                cur = p;
+            }
+        }
+    }
+
     pub(crate) fn block_needs_scope(body: &[Stmt]) -> bool {
         body.iter().any(|stmt| {
             let stmt = match stmt {
@@ -4301,7 +4356,9 @@ impl Interp {
                 // per iteration used to be the interpreter's largest fixed
                 // cost on `for (...) { total += x; }`.
                 let block = if Self::block_needs_scope(body) {
-                    Env::new_block(env.clone())
+                    let b = Env::new_block(env.clone());
+                    self.bind_block_functions(body, &b);
+                    b
                 } else {
                     env.clone()
                 };

@@ -202,6 +202,8 @@ pub struct WebGLState {
     depth: wgpu::Texture,
     default_texture: wgpu::Texture,
     default_cube_texture: wgpu::Texture,
+    /// Bound to a `sampler2DShadow` that has no depth texture.
+    default_depth_texture: wgpu::Texture,
     has_depth: bool,
     has_stencil: bool,
     alpha: bool,
@@ -248,6 +250,12 @@ pub struct WebGLState {
     scissor_test: bool,
     color_mask: [bool; 4],
     unpack_flip_y: bool,
+    /// A `webgl2` context (affects VERSION and the GLSL ES 3.00 surface).
+    pub webgl2: bool,
+    /// Instance count for the `drawElementsInstanced` in progress.
+    instances_pending: u32,
+    errors_raised: Cell<u64>,
+    last_error: Cell<u32>,
     unpack_premultiply: bool,
     unpack_alignment: u32,
     pack_alignment: u32,
@@ -273,6 +281,12 @@ struct BufferObject {
 
 struct TextureObject {
     texture: wgpu::Texture,
+    /// Rgba8Unorm, Rgba8UnormSrgb (SRGB8_ALPHA8) or Depth32Float.
+    format: wgpu::TextureFormat,
+    /// TEXTURE_COMPARE_FUNC when TEXTURE_COMPARE_MODE is
+    /// COMPARE_REF_TO_TEXTURE (a `sampler2DShadow` depth texture).
+    compare_func: Option<u32>,
+    compare_mode: bool,
     target: u32,
     width: u32,
     height: u32,
@@ -390,6 +404,8 @@ struct AttribState {
     offset: i64,
     buffer: Option<u32>,
     values: [f32; 4],
+    /// `vertexAttribDivisor`: 0 per vertex, N one value per N instances.
+    divisor: u32,
 }
 
 impl Default for AttribState {
@@ -403,16 +419,19 @@ impl Default for AttribState {
             offset: 0,
             buffer: None,
             values: [0.0, 0.0, 0.0, 1.0],
+            divisor: 0,
         }
     }
 }
 
 struct TargetInfo {
-    color: wgpu::TextureView,
+    /// None for a depth-only framebuffer (a WebGL 2 shadow map).
+    color: Option<wgpu::TextureView>,
     depth: Option<wgpu::TextureView>,
     width: u32,
     height: u32,
-    format: wgpu::TextureFormat,
+    /// The colour attachment's format, None without one.
+    format: Option<wgpu::TextureFormat>,
 }
 
 impl WebGLState {
@@ -424,6 +443,7 @@ impl WebGLState {
         let depth_texture = create_depth_texture(&device, width, height);
         let default_texture = create_color_texture(&device, 1, 1, "veyra webgl default texture");
         let default_cube_texture = create_cube_texture(&device, 1, 1, "veyra webgl default cube texture");
+        let default_depth_texture = create_depth_texture(&device, 1, 1);
         queue.write_texture(
             texture_copy(&default_texture),
             &[0u8, 0, 0, 0],
@@ -440,6 +460,7 @@ impl WebGLState {
             depth: depth_texture,
             default_texture,
             default_cube_texture,
+            default_depth_texture,
             has_depth: depth,
             has_stencil: stencil,
             alpha,
@@ -484,6 +505,10 @@ impl WebGLState {
             scissor_test: false,
             color_mask: [true; 4],
             unpack_flip_y: false,
+            webgl2: false,
+            instances_pending: 1,
+            errors_raised: Cell::new(0),
+            last_error: Cell::new(0),
             unpack_premultiply: false,
             unpack_alignment: 4,
             pack_alignment: 4,
@@ -515,7 +540,15 @@ impl WebGLState {
         self.error
     }
 
+    /// Every error raised so far (for `VEYRA_GL_DEBUG` call tracing), and
+    /// the most recent one.
+    pub fn error_count(&self) -> (u64, u32) {
+        (self.errors_raised.get(), self.last_error.get())
+    }
+
     fn set_error(&mut self, error: u32) {
+        self.errors_raised.set(self.errors_raised.get() + 1);
+        self.last_error.set(error);
         if self.error == NO_ERROR {
             self.error = error;
         }
@@ -653,6 +686,9 @@ impl WebGLState {
             id,
             TextureObject {
                 texture,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                compare_func: Some(LEQUAL),
+                compare_mode: false,
                 target: TEXTURE_2D,
                 width: 1,
                 height: 1,
@@ -688,6 +724,11 @@ impl WebGLState {
     }
 
     pub fn bind_texture(&mut self, target: u32, id: u32) {
+        // TEXTURE_3D / TEXTURE_2D_ARRAY (WebGL 2): those textures are not
+        // supported, so their binding points hold nothing.
+        if self.webgl2 && matches!(target, 0x806F | 0x8C1A) {
+            return;
+        }
         if target != TEXTURE_2D && target != TEXTURE_CUBE_MAP {
             self.set_error(INVALID_ENUM);
             return;
@@ -720,10 +761,12 @@ impl WebGLState {
             self.set_error(INVALID_VALUE);
             return;
         }
-        if ty != UNSIGNED_BYTE {
+        if !upload_type_ok(ty) {
             self.set_error(INVALID_ENUM);
             return;
         }
+        let converted = pixels.map(|p| components_to_bytes(p, ty));
+        let pixels = converted.as_deref();
         let id = self.texture_units.get(&self.active_texture).and_then(|v| v.0);
         let Some(id) = id else {
             self.set_error(INVALID_OPERATION);
@@ -758,6 +801,9 @@ impl WebGLState {
                     id,
                     TextureObject {
                         texture,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        compare_func: Some(LEQUAL),
+                        compare_mode: false,
                         target: TEXTURE_CUBE_MAP,
                         width: size,
                         height: size,
@@ -818,6 +864,9 @@ impl WebGLState {
             id,
             TextureObject {
                 texture,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                compare_func: Some(LEQUAL),
+                compare_mode: false,
                 target,
                 width: w,
                 height: h,
@@ -849,10 +898,12 @@ impl WebGLState {
         ty: u32,
         pixels: Option<&[u8]>,
     ) {
-        if level != 0 || ty != UNSIGNED_BYTE || x < 0 || y < 0 || width < 0 || height < 0 {
-            self.set_error(if ty != UNSIGNED_BYTE { INVALID_ENUM } else { INVALID_VALUE });
+        if level != 0 || !upload_type_ok(ty) || x < 0 || y < 0 || width < 0 || height < 0 {
+            self.set_error(if !upload_type_ok(ty) { INVALID_ENUM } else { INVALID_VALUE });
             return;
         }
+        let converted = pixels.map(|p| components_to_bytes(p, ty));
+        let pixels = converted.as_deref();
         let id = self.texture_units.get(&self.active_texture).and_then(|v| v.0);
         let Some(id) = id else {
             self.set_error(INVALID_OPERATION);
@@ -864,6 +915,10 @@ impl WebGLState {
             return;
         }
         let Some(obj) = self.textures.get_mut(&id) else { return };
+        if obj.format == wgpu::TextureFormat::Depth32Float {
+            // Depth textures are written by rendering, never uploaded.
+            return;
+        }
         if let Some(face) = cube_face {
             if obj.target != TEXTURE_CUBE_MAP {
                 self.set_error(INVALID_OPERATION);
@@ -1022,7 +1077,7 @@ fn create_depth_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu:
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Depth32Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
         texture_binding_view_dimension: None,
     })
@@ -1037,14 +1092,43 @@ fn texture_copy(texture: &wgpu::Texture) -> wgpu::TexelCopyTextureInfo<'_> {
     }
 }
 
+/// Upload types the texture functions accept: bytes, and the half-float
+/// and float data WebGL 2 libraries upload (three.js's DFG lookup table is
+/// RG half-float). Textures are stored as RGBA8, so float data is clamped to
+/// [0, 1] and quantised.
+fn upload_type_ok(ty: u32) -> bool {
+    matches!(ty, UNSIGNED_BYTE | 0x140B | 0x8D61 | FLOAT)
+}
+
+/// Converts half-float or float component data to one byte per component.
+fn components_to_bytes(src: &[u8], ty: u32) -> std::borrow::Cow<'_, [u8]> {
+    let to_byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    match ty {
+        0x140B | 0x8D61 => src.chunks_exact(2).map(|c| to_byte(f16_to_f32(u16::from_le_bytes([c[0], c[1]])))).collect::<Vec<_>>().into(),
+        FLOAT => src.chunks_exact(4).map(|c| to_byte(f32::from_le_bytes([c[0], c[1], c[2], c[3]]))).collect::<Vec<_>>().into(),
+        _ => src.into(),
+    }
+}
+
+fn f16_to_f32(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exp = ((h >> 10) & 0x1F) as i32;
+    let frac = (h & 0x3FF) as f32;
+    match exp {
+        0 => sign * frac * 2f32.powi(-24),
+        31 => if frac == 0.0 { sign * f32::INFINITY } else { f32::NAN },
+        _ => sign * (1.0 + frac / 1024.0) * 2f32.powi(exp - 15),
+    }
+}
+
 fn convert_pixels(src: &[u8], w: u32, h: u32, format: u32, flip_y: bool, premultiply: bool) -> Vec<u8> {
     let n = (w * h) as usize;
     let mut out = vec![0u8; n * 4];
     let channels = match format {
         RGBA => 4,
         RGB => 3,
-        LUMINANCE | ALPHA => 1,
-        LUMINANCE_ALPHA => 2,
+        LUMINANCE | ALPHA | 0x1903 => 1,
+        LUMINANCE_ALPHA | 0x8227 => 2,
         _ => 4,
     };
     for i in 0..n {
@@ -1061,6 +1145,9 @@ fn convert_pixels(src: &[u8], w: u32, h: u32, format: u32, flip_y: bool, premult
                 let l = src.get(s).copied().unwrap_or(0);
                 (l, l, l, src.get(s + 1).copied().unwrap_or(255))
             }
+            // RED and RG (WebGL 2) leave the missing channels at 0, alpha 1.
+            0x1903 => (src.get(s).copied().unwrap_or(0), 0, 0, 255),
+            0x8227 => (src.get(s).copied().unwrap_or(0), src.get(s + 1).copied().unwrap_or(0), 0, 255),
             _ => (src.get(s).copied().unwrap_or(0), src.get(s + 1).copied().unwrap_or(0), src.get(s + 2).copied().unwrap_or(0), 255),
         };
         let (mut r, mut g, mut b) = (r, g, b);
@@ -1101,9 +1188,83 @@ impl WebGLState {
             }
             TEXTURE_WRAP_S => obj.wrap_s = value,
             TEXTURE_WRAP_T => obj.wrap_t = value,
+            // WebGL 2: TEXTURE_COMPARE_MODE / TEXTURE_COMPARE_FUNC.
+            0x884C if self.webgl2 => obj.compare_mode = value == 0x884E,
+            0x884D if self.webgl2 => obj.compare_func = Some(value),
+            // TEXTURE_WRAP_R, TEXTURE_BASE_LEVEL, TEXTURE_MAX_LEVEL,
+            // TEXTURE_MIN_LOD, TEXTURE_MAX_LOD: no 3D textures or partial
+            // mip ranges here, so they are accepted and have no effect.
+            0x8072 | 0x813C | 0x813D | 0x813A | 0x813B if self.webgl2 => {}
             _ => self.set_error(INVALID_ENUM),
         }
         let _ = target;
+    }
+
+    /// WebGL 2 `texStorage2D`: immutable storage of a sized format. Colour
+    /// formats are stored as RGBA8 (sRGB-decoding for SRGB8_ALPHA8); every
+    /// depth format is Depth32Float, the format the depth attachments use.
+    pub fn tex_storage_2d(&mut self, target: u32, levels: i32, internal_format: u32, width: i32, height: i32) {
+        if levels < 1 || width < 1 || height < 1 {
+            self.set_error(INVALID_VALUE);
+            return;
+        }
+        let Some(id) = self.texture_units.get(&self.active_texture).and_then(|v| v.0) else {
+            self.set_error(INVALID_OPERATION);
+            return;
+        };
+        if target != TEXTURE_2D {
+            self.set_error(INVALID_ENUM);
+            return;
+        }
+        let format = match internal_format {
+            0x8C43 => wgpu::TextureFormat::Rgba8UnormSrgb,
+            0x81A5 | 0x81A6 | 0x8CAC | 0x88F0 | 0x8CAD => wgpu::TextureFormat::Depth32Float,
+            _ => wgpu::TextureFormat::Rgba8Unorm,
+        };
+        let (w, h) = (width as u32, height as u32);
+        let depth = format == wgpu::TextureFormat::Depth32Float;
+        let mip_levels = if depth { 1 } else { (levels as u32).min(1 + (w.max(h) as f32).log2().floor() as u32) };
+        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT;
+        if !depth {
+            usage |= wgpu::TextureUsages::COPY_DST;
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("veyra webgl texStorage2D"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: mip_levels.max(1),
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let (min_filter, mag_filter, wrap_s, wrap_t, compare_func, compare_mode) = self
+            .textures
+            .get(&id)
+            .map(|t| (t.min_filter, t.mag_filter, t.wrap_s, t.wrap_t, t.compare_func, t.compare_mode))
+            .unwrap_or((NEAREST_MIPMAP_LINEAR, LINEAR, REPEAT, REPEAT, Some(LEQUAL), false));
+        self.textures.insert(
+            id,
+            TextureObject {
+                texture,
+                format,
+                compare_func,
+                compare_mode,
+                target,
+                width: w,
+                height: h,
+                mip_levels: mip_levels.max(1),
+                mips_generated: mip_levels <= 1,
+                pixels: if depth { Vec::new() } else { vec![0; (w * h * 4) as usize] },
+                min_filter,
+                mag_filter,
+                wrap_s,
+                wrap_t,
+                face_pixels: Vec::new(),
+                uploaded_faces: [false; 6],
+            },
+        );
     }
 
     pub fn generate_mipmap(&mut self, target: u32) {
@@ -2035,6 +2196,14 @@ impl WebGLState {
         a.buffer = self.array_buffer;
     }
 
+    pub fn vertex_attrib_divisor(&mut self, index: u32, divisor: u32) {
+        if index >= 16 {
+            self.set_error(INVALID_VALUE);
+            return;
+        }
+        self.attribs[index as usize].divisor = divisor;
+    }
+
     pub fn vertex_attrib_value(&mut self, index: u32, values: [f32; 4]) {
         if index >= 16 {
             self.set_error(INVALID_VALUE);
@@ -2103,8 +2272,8 @@ impl WebGLState {
         {
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("veyra webgl clear pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.color,
+                color_attachments: &[target.color.as_ref().map(|view| wgpu::RenderPassColorAttachment {
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -2137,33 +2306,39 @@ impl WebGLState {
             } else {
                 None
             };
-            return Some(TargetInfo { color, depth, width: self.width, height: self.height, format: wgpu::TextureFormat::Rgba8Unorm });
+            return Some(TargetInfo { color: Some(color), depth, width: self.width, height: self.height, format: Some(wgpu::TextureFormat::Rgba8Unorm) });
         }
         let fb = self.framebuffers.get(&self.current_framebuffer)?;
-        let (color_tex, width, height) = match fb.color? {
-            Attachment::Texture(id) => {
+        let color = match fb.color {
+            Some(Attachment::Texture(id)) => {
                 let t = self.textures.get(&id)?;
-                (&t.texture, t.width, t.height)
+                Some((render_view(&t.texture, "veyra webgl framebuffer color"), t.format, t.width, t.height))
             }
-            Attachment::Renderbuffer(id) => {
+            Some(Attachment::Renderbuffer(id)) => {
                 let r = self.renderbuffers.get(&id)?;
-                (&r.texture, r.width, r.height)
+                Some((render_view(&r.texture, "veyra webgl framebuffer color"), wgpu::TextureFormat::Rgba8Unorm, r.width, r.height))
             }
+            None => None,
         };
-        let color = render_view(color_tex, "veyra webgl framebuffer color");
         let depth = match fb.depth {
             Some(Attachment::Texture(id)) => self
                 .textures
                 .get(&id)
-                .filter(|t| t.target == TEXTURE_2D)
-                .map(|t| render_view(&t.texture, "veyra webgl framebuffer depth")),
+                .filter(|t| t.target == TEXTURE_2D && t.format == wgpu::TextureFormat::Depth32Float)
+                .map(|t| (render_view(&t.texture, "veyra webgl framebuffer depth"), t.width, t.height)),
             Some(Attachment::Renderbuffer(id)) => self
                 .renderbuffers
                 .get(&id)
-                .map(|r| render_view(&r.texture, "veyra webgl framebuffer depth")),
+                .map(|r| (render_view(&r.texture, "veyra webgl framebuffer depth"), r.width, r.height)),
             None => None,
         };
-        Some(TargetInfo { color, depth, width, height, format: wgpu::TextureFormat::Rgba8Unorm })
+        match (color, depth) {
+            (Some((view, format, w, h)), depth) => {
+                Some(TargetInfo { color: Some(view), depth: depth.map(|d| d.0), width: w, height: h, format: Some(format) })
+            }
+            (None, Some((view, w, h))) => Some(TargetInfo { color: None, depth: Some(view), width: w, height: h, format: None }),
+            (None, None) => None,
+        }
     }
 
     fn target_texture(&self) -> Option<(&wgpu::Texture, u32, u32)> {
@@ -2175,6 +2350,12 @@ impl WebGLState {
             Attachment::Texture(id) => self.textures.get(&id).map(|t| (&t.texture, t.width, t.height)),
             Attachment::Renderbuffer(id) => self.renderbuffers.get(&id).map(|r| (&r.texture, r.width, r.height)),
         }
+    }
+
+    /// The canvas's own (default framebuffer) pixels, whatever is bound.
+    pub fn default_framebuffer_pixels(&self) -> Vec<u8> {
+        self.read_texture(&self.target, 0, 0, self.width, self.height)
+            .unwrap_or_else(|| vec![0; (self.width * self.height * 4) as usize])
     }
 
     pub fn canvas_pixels(&self) -> Vec<u8> {

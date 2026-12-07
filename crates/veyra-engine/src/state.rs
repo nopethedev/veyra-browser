@@ -81,6 +81,12 @@ pub struct DomState {
     /// Constructed sheets adopted on the document (`None`) or a shadow root.
     pub adopted_sheets: Vec<(Option<NodeId>, String)>,
     pub wrappers: HashMap<NodeId, Value>,
+    /// WebGL contexts by canvas, and the canvases drawn to since their
+    /// pixels were last copied out. Reading a frame back stalls on the GPU,
+    /// so it happens when something needs the pixels (painting, toDataURL,
+    /// drawImage), not after every draw call.
+    pub gl_canvases: HashMap<NodeId, Rc<RefCell<veyra_gpu::webgl::WebGLState>>>,
+    pub gl_pending: HashSet<NodeId>,
     /// Shared DOM API objects, one per (node kind and tag, class
     /// prototype). A wrapper inherits its methods and accessors from one
     /// instead of carrying ~200 own closures: creating those per node cost
@@ -251,6 +257,8 @@ impl DomState {
             extra_css: Vec::new(),
             adopted_sheets: Vec::new(),
             wrappers: HashMap::new(),
+            gl_canvases: HashMap::new(),
+            gl_pending: HashSet::new(),
             dom_api_objects: HashMap::new(),
             constructing_element: None,
             listeners: Vec::new(),
@@ -487,6 +495,26 @@ impl DomState {
 
     /// Brings computed styles up to date after DOM changes: a targeted restyle
     /// when only nodes changed, the full cascade when sheets changed.
+    /// Copies the default framebuffer of every WebGL canvas drawn to since
+    /// the last copy into `canvas_images`.
+    pub fn flush_gl_canvases(&mut self) {
+        if self.gl_pending.is_empty() {
+            return;
+        }
+        let pending: Vec<NodeId> = self.gl_pending.drain().collect();
+        for node in pending {
+            let Some(gl) = self.gl_canvases.get(&node).cloned() else { continue };
+            let Ok(g) = gl.try_borrow() else {
+                self.gl_pending.insert(node);
+                continue;
+            };
+            let (w, h, pixels) = (g.drawing_buffer_width(), g.drawing_buffer_height(), g.default_framebuffer_pixels());
+            drop(g);
+            let image = veyra_paint::images::Image::from_rgba(w as usize, h as usize, pixels);
+            self.canvas_images.insert(node, std::sync::Arc::new(image));
+        }
+    }
+
     pub fn restyle_dirty(&mut self) {
         if self.styles_seq == self.mutation_seq {
             return;

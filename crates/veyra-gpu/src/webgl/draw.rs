@@ -27,7 +27,35 @@ impl WebGLState {
             self.set_error(INVALID_ENUM);
             return;
         }
-        self.draw_inner(mode, first, count, None);
+        self.draw_inner(mode, first, count, None, 1);
+    }
+
+    pub fn draw_arrays_instanced(&mut self, mode: u32, first: i32, count: i32, instances: i32) {
+        if instances < 0 {
+            self.set_error(INVALID_VALUE);
+            return;
+        }
+        if instances == 0 || count == 0 {
+            return;
+        }
+        if first < 0 || count < 0 {
+            self.set_error(INVALID_VALUE);
+            return;
+        }
+        self.draw_inner(mode, first, count, None, instances as u32);
+    }
+
+    pub fn draw_elements_instanced(&mut self, mode: u32, count: i32, ty: u32, offset: i64, instances: i32) {
+        if instances < 0 {
+            self.set_error(INVALID_VALUE);
+            return;
+        }
+        if instances == 0 {
+            return;
+        }
+        self.instances_pending = instances as u32;
+        self.draw_elements(mode, count, ty, offset);
+        self.instances_pending = 1;
     }
 
     pub fn draw_elements(&mut self, mode: u32, count: i32, ty: u32, offset: i64) {
@@ -61,10 +89,11 @@ impl WebGLState {
             self.set_error(INVALID_OPERATION);
             return;
         }
-        self.draw_inner(mode, 0, count, Some((ty, offset)));
+        let instances = self.instances_pending.max(1);
+        self.draw_inner(mode, 0, count, Some((ty, offset)), instances);
     }
 
-    fn draw_inner(&mut self, mode: u32, first: i32, count: i32, indices: Option<(u32, i64)>) {
+    fn draw_inner(&mut self, mode: u32, first: i32, count: i32, indices: Option<(u32, i64)>, instances: u32) {
         if self.lost {
             return;
         }
@@ -130,6 +159,7 @@ impl WebGLState {
         used_attrs.sort_by_key(|v| v.0);
 
         let mut owned_layouts: Vec<(u64, Vec<wgpu::VertexAttribute>)> = Vec::new();
+        let mut step_modes: Vec<wgpu::VertexStepMode> = Vec::new();
         let mut vbuf_sources: Vec<VertexSource> = Vec::new();
         let mut temp_buffers: Vec<wgpu::Buffer> = Vec::new();
         let vertex_count = (first + count).max(1) as u32;
@@ -146,10 +176,22 @@ impl WebGLState {
                 let (format, components) = default_vertex_format(*shader_ty);
                 let stride_bytes = (components * 4) as usize;
                 let vertices = ((source.data.len() + stride.max(1) - 1) / stride.max(1)).max(1);
-                let out_count = point_ids.as_ref().map(|ids| ids.len() * 6).unwrap_or(vertices);
+                // An instanced attribute advances once per `divisor`
+                // instances; wgpu steps once per instance, so values are
+                // repeated for a divisor above 1.
+                let per_instance = attr.divisor > 0 && point_ids.is_none();
+                let out_count = if per_instance {
+                    instances as usize
+                } else {
+                    point_ids.as_ref().map(|ids| ids.len() * 6).unwrap_or(vertices)
+                };
                 let mut bytes = vec![0u8; out_count * stride_bytes];
                 for i in 0..out_count {
-                    let source_index = point_ids.as_ref().map(|ids| ids[i / 6] as usize).unwrap_or(i);
+                    let source_index = if per_instance {
+                        i / attr.divisor.max(1) as usize
+                    } else {
+                        point_ids.as_ref().map(|ids| ids[i / 6] as usize).unwrap_or(i)
+                    };
                     for c in 0..components as usize {
                         let v = if c < attr.size as usize {
                             vertex_component(&source.data, attr.offset.max(0) as usize + source_index * stride + c * vertex_type_size(attr.ty), attr.ty, attr.normalized)
@@ -172,6 +214,7 @@ impl WebGLState {
                 temp_buffers.push(buffer);
                 vbuf_sources.push(VertexSource::Temp { index: temp_buffers.len() - 1, offset: 0 });
                 owned_layouts.push((stride_bytes as u64, vec![wgpu::VertexAttribute { format, offset: 0, shader_location: *loc }]));
+                step_modes.push(if per_instance { wgpu::VertexStepMode::Instance } else { wgpu::VertexStepMode::Vertex });
             } else {
                 let (format, components) = default_vertex_format(*shader_ty);
                 let stride = (components * 4) as u64;
@@ -194,6 +237,7 @@ impl WebGLState {
                 temp_buffers.push(buffer);
                 vbuf_sources.push(VertexSource::Temp { index: temp_buffers.len() - 1, offset: 0 });
                 owned_layouts.push((stride.max(4), vec![wgpu::VertexAttribute { format, offset: 0, shader_location: *loc }]));
+                step_modes.push(wgpu::VertexStepMode::Vertex);
             }
         }
         if point_mode {
@@ -214,13 +258,15 @@ impl WebGLState {
                 temp_buffers.push(buffer);
                 vbuf_sources.push(VertexSource::Temp { index: temp_buffers.len() - 1, offset: 0 });
                 owned_layouts.push((4, vec![wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 0, shader_location: loc }]));
+                step_modes.push(wgpu::VertexStepMode::Vertex);
             }
         }
         let layouts: Vec<wgpu::VertexBufferLayout> = owned_layouts
             .iter()
-            .map(|(stride, attrs)| wgpu::VertexBufferLayout {
+            .zip(&step_modes)
+            .map(|((stride, attrs), step)| wgpu::VertexBufferLayout {
                 array_stride: *stride,
-                step_mode: wgpu::VertexStepMode::Vertex,
+                step_mode: *step,
                 attributes: attrs.as_slice(),
             })
             .collect();
@@ -244,10 +290,28 @@ impl WebGLState {
                     uniform_buffers.push(buffer);
                     resources.push((b.binding, BindResource::Uniform(uniform_buffers.len() - 1)));
                 }
-                BindingKind::Texture2D | BindingKind::TextureCube | BindingKind::TextureDepth => {
+                BindingKind::TextureDepth => {
+                    let tex = self
+                        .texture_units
+                        .get(&unit())
+                        .and_then(|v| v.0)
+                        .and_then(|id| self.textures.get(&id))
+                        .filter(|t| t.format == wgpu::TextureFormat::Depth32Float);
+                    let texture = tex.map(|t| &t.texture).unwrap_or(&self.default_depth_texture);
+                    texture_views.push(texture.create_view(&wgpu::TextureViewDescriptor {
+                        aspect: wgpu::TextureAspect::DepthOnly,
+                        ..Default::default()
+                    }));
+                    resources.push((b.binding, BindResource::Texture(texture_views.len() - 1)));
+                }
+                BindingKind::Texture2D | BindingKind::TextureCube => {
                     let cube = matches!(b.kind, BindingKind::TextureCube);
                     let tex_id = self.texture_units.get(&unit()).and_then(|v| v.0);
-                    let ok = tex_id.and_then(|id| self.textures.get(&id)).map(texture_complete).unwrap_or(false);
+                    // A colour sampler cannot read a depth texture's view.
+                    let ok = tex_id
+                        .and_then(|id| self.textures.get(&id))
+                        .map(|t| texture_complete(t) && t.format != wgpu::TextureFormat::Depth32Float)
+                        .unwrap_or(false);
                     if std::env::var_os("VEYRA_GL_DEBUG").is_some() {
                         eprintln!(
                             "VEYRA-GL draw program {} binding {} uniform {} element {} unit {} texture {:?} complete {ok}",
@@ -271,7 +335,14 @@ impl WebGLState {
                 }
                 BindingKind::Sampler | BindingKind::SamplerCompare => {
                     let tex = self.texture_units.get(&unit()).and_then(|v| v.0).and_then(|id| self.textures.get(&id));
-                    let sampler = self.device.create_sampler(&sampler_descriptor(tex));
+                    let mut desc = sampler_descriptor(tex);
+                    if b.kind == BindingKind::SamplerCompare {
+                        // `sampler2DShadow` compares with TEXTURE_COMPARE_FUNC.
+                        let func = tex.and_then(|t| t.compare_func).unwrap_or(LEQUAL);
+                        desc.compare = Some(depth_compare(func));
+                        desc.lod_max_clamp = 0.0;
+                    }
+                    let sampler = self.device.create_sampler(&desc);
                     samplers.push(sampler);
                     resources.push((b.binding, BindResource::Sampler(samplers.len() - 1)));
                 }
@@ -361,7 +432,7 @@ impl WebGLState {
                     module: fragment_module,
                     entry_point: Some("main"),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: target.format, blend, write_mask })],
+                    targets: &[target.format.map(|format| wgpu::ColorTargetState { format, blend, write_mask })],
                 }),
                 primitive: wgpu::PrimitiveState {
                     topology: if point_mode { wgpu::PrimitiveTopology::TriangleList } else { primitive_topology(mode) },
@@ -398,8 +469,8 @@ impl WebGLState {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("veyra webgl draw"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.color,
+                color_attachments: &[target.color.as_ref().map(|view| wgpu::RenderPassColorAttachment {
+                    view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
@@ -442,7 +513,7 @@ impl WebGLState {
             }
             if point_mode {
                 let n = point_ids.as_ref().map(|ids| ids.len() * 6).unwrap_or(0);
-                pass.draw(0..n as u32, 0..1);
+                pass.draw(0..n as u32, 0..instances);
             } else if let Some((ty, offset)) = indices {
                 if let Some(id) = self.element_buffer {
                     if let Some(b) = self.buffers.get(&id) {
@@ -479,7 +550,7 @@ impl WebGLState {
                             }
                             converted_index_buffer = Some(make_index_buffer(&self.device, &self.queue, &generated));
                             pass.set_index_buffer(converted_index_buffer.as_ref().unwrap().slice(..), wgpu::IndexFormat::Uint32);
-                            pass.draw_indexed(0..generated.len() as u32, 0, 0..1);
+                            pass.draw_indexed(0..generated.len() as u32, 0, 0..instances);
                         } else if ty == UNSIGNED_BYTE {
                             let mut wide = Vec::with_capacity(values.len() * 2);
                             for v in &values {
@@ -494,11 +565,11 @@ impl WebGLState {
                             self.queue.write_buffer(&index, 0, &wide);
                             converted_index_buffer = Some(index);
                             pass.set_index_buffer(converted_index_buffer.as_ref().unwrap().slice(..), wgpu::IndexFormat::Uint16);
-                            pass.draw_indexed(0..count as u32, 0, 0..1);
+                            pass.draw_indexed(0..count as u32, 0, 0..instances);
                         } else {
                             let format = if ty == UNSIGNED_INT { wgpu::IndexFormat::Uint32 } else { wgpu::IndexFormat::Uint16 };
                             pass.set_index_buffer(b.buffer.slice(offset as u64..), format);
-                            pass.draw_indexed(0..count as u32, 0, 0..1);
+                            pass.draw_indexed(0..count as u32, 0, 0..instances);
                         }
                     }
                 }
@@ -506,14 +577,14 @@ impl WebGLState {
                 let idx = fan_indices(count as u32);
                 let buffer = make_index_buffer(&self.device, &self.queue, &idx);
                 pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..idx.len() as u32, first, 0..1);
+                pass.draw_indexed(0..idx.len() as u32, first, 0..instances);
             } else if mode == LINE_LOOP {
                 let idx = loop_indices(count as u32);
                 let buffer = make_index_buffer(&self.device, &self.queue, &idx);
                 pass.set_index_buffer(buffer.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..idx.len() as u32, first, 0..1);
+                pass.draw_indexed(0..idx.len() as u32, first, 0..instances);
             } else {
-                pass.draw(first as u32..(first as u32 + count as u32), 0..1);
+                pass.draw(first as u32..(first as u32 + count as u32), 0..instances);
             }
         }
         self.queue.submit(Some(encoder.finish()));
@@ -743,7 +814,7 @@ fn pipeline_key(
     program_id: u32,
     mode: u32,
     layouts: &[Option<wgpu::VertexBufferLayout>],
-    target_format: wgpu::TextureFormat,
+    target_format: Option<wgpu::TextureFormat>,
     has_depth: bool,
     front_face: u32,
     cull_face: u32,

@@ -675,3 +675,52 @@ return out.join(' ');
         "fb00:0/255/0/255 fb30:255/0/0/255 fb33:0/0/255/255 0.1,0.1:0/255/0/255 0.9,0.1:255/0/0/255 0.9,0.9:0/0/255/255 0.1,0.9:0/255/0/255 min:255/255/255/255"
     );
 }
+
+#[test]
+fn webgl2_storage_half_float_shadow_compare_and_instancing() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(&mut page, r#"(function(){
+var c=document.createElement('canvas');c.width=8;c.height=8;const gl=c.getContext('webgl2');if(!gl)return 'no-gpu';
+function sh(t,s){const x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);if(!gl.getShaderParameter(x,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(x));return x}
+function prog(vs,fs){const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,vs));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));return p}
+const out=[gl.getParameter(gl.VERSION).slice(0,9)];const px=new Uint8Array(4);
+const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,-1,1,1,-1,1]),gl.STATIC_DRAW);
+// 1. half-float RG texture via texStorage2D + texSubImage2D
+const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texStorage2D(gl.TEXTURE_2D,1,gl.RG16F,2,2);
+const h=new Uint16Array(8);h.fill(0x3800);/*0.5*/ gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,2,2,gl.RG,gl.HALF_FLOAT,h);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+const p1=prog('#version 300 es\nin vec2 p; void main(){gl_Position=vec4(p,0.0,1.0);}','#version 300 es\nprecision highp float; uniform sampler2D t; out vec4 o; void main(){o=vec4(texture(t,vec2(0.5)).rg,0.25,1.0);}');
+gl.useProgram(p1);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,6);
+gl.readPixels(4,4,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);out.push('half:'+Array.from(px).join('/'));
+// 2. depth-only framebuffer rendered at z=0 for x<0, sampled with sampler2DShadow
+const d=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,d);gl.texStorage2D(gl.TEXTURE_2D,1,gl.DEPTH_COMPONENT24,4,4);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_COMPARE_FUNC,gl.LEQUAL);
+const fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.TEXTURE_2D,d,0);
+gl.viewport(0,0,4,4);gl.clearDepth(1);gl.clear(gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);
+const p2=prog('#version 300 es\nin vec2 p; void main(){gl_Position=vec4(p.x*0.5-0.5,p.y,0.0,1.0);}','#version 300 es\nprecision highp float; out vec4 o; void main(){o=vec4(1.0);}');
+gl.useProgram(p2);gl.drawArrays(gl.TRIANGLES,0,6);gl.disable(gl.DEPTH_TEST);
+gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,8,8);
+const p3=prog('#version 300 es\nin vec2 p; void main(){gl_Position=vec4(p,0.0,1.0);}','#version 300 es\nprecision highp float; precision highp sampler2DShadow; uniform sampler2DShadow s; uniform vec3 q; out vec4 o; void main(){o=vec4(vec3(texture(s,q)),1.0);}');
+gl.useProgram(p3);gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,d);gl.uniform1i(gl.getUniformLocation(p3,'s'),1);
+for(const q of [[0.25,0.5,0.6],[0.25,0.5,0.4],[0.75,0.5,0.9]]){gl.uniform3f(gl.getUniformLocation(p3,'q'),...q);gl.drawArrays(gl.TRIANGLES,0,6);gl.readPixels(4,4,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);out.push('cmp'+q.join(',')+':'+px[0]);}
+// 3. instancing: 2 instances offset by a per-instance attribute
+gl.activeTexture(gl.TEXTURE0);
+const p4=prog('#version 300 es\nin vec2 p; in float off; void main(){gl_Position=vec4(p*0.5*0.5+vec2(off,0.0),0.0,1.0);}','#version 300 es\nprecision highp float; out vec4 o; void main(){o=vec4(0.0,1.0,0.0,1.0);}');
+gl.useProgram(p4);gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);
+const ob=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,ob);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-0.5,0.5]),gl.STATIC_DRAW);
+const ol=gl.getAttribLocation(p4,'off');gl.enableVertexAttribArray(ol);gl.vertexAttribPointer(ol,1,gl.FLOAT,false,0,0);gl.vertexAttribDivisor(ol,1);
+gl.bindBuffer(gl.ARRAY_BUFFER,b);const pl=gl.getAttribLocation(p4,'p');gl.enableVertexAttribArray(pl);gl.vertexAttribPointer(pl,2,gl.FLOAT,false,0,0);
+gl.drawArraysInstanced(gl.TRIANGLES,0,6,2);
+for(const x of [1,4,6]){gl.readPixels(x,4,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);out.push('inst'+x+':'+px[1]);}
+out.push('err:'+gl.getError());
+return out.join(' ');})();"#);
+    if out.trim().trim_matches('"') == "no-gpu" { return; }
+    // Recorded from Chromium: RG16F texStorage2D + HALF_FLOAT upload, a
+    // depth-only framebuffer read through sampler2DShadow (LEQUAL), and two
+    // instances placed by a divisor-1 attribute.
+    assert_eq!(
+        out,
+        "WebGL 2.0 half:128/128/64/255 cmp0.25,0.5,0.6:0 cmp0.25,0.5,0.4:255 cmp0.75,0.5,0.9:255 inst1:255 inst4:0 inst6:255 err:0"
+    );
+}

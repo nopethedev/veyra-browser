@@ -47,6 +47,30 @@ const METHODS: &[&str] = &[
     "bindAttribLocation",
 ];
 
+/// WebGL 2 additions on a `webgl2` context. The ones three.js and similar
+/// libraries depend on do real work; 3D/compressed textures, uniform
+/// blocks, queries, samplers objects and transform feedback are accepted
+/// and do nothing, so feature detection rather than a TypeError decides.
+const METHODS2: &[&str] = &[
+    "texStorage2D", "texStorage3D", "texImage3D", "texSubImage3D", "copyTexSubImage3D",
+    "compressedTexImage2D", "compressedTexImage3D", "compressedTexSubImage2D", "compressedTexSubImage3D",
+    "framebufferTextureLayer", "drawBuffers", "readBuffer", "invalidateFramebuffer", "invalidateSubFramebuffer",
+    "blitFramebuffer", "renderbufferStorageMultisample", "getInternalformatParameter",
+    "vertexAttribIPointer", "vertexAttribDivisor", "drawArraysInstanced", "drawElementsInstanced",
+    "drawRangeElements", "vertexAttribI4i", "vertexAttribI4ui", "vertexAttribI4iv", "vertexAttribI4uiv",
+    "uniform1ui", "uniform2ui", "uniform3ui", "uniform4ui", "uniform1uiv", "uniform2uiv", "uniform3uiv", "uniform4uiv",
+    "uniformMatrix2x3fv", "uniformMatrix3x2fv", "uniformMatrix2x4fv", "uniformMatrix4x2fv", "uniformMatrix3x4fv",
+    "uniformMatrix4x3fv", "getUniformBlockIndex", "uniformBlockBinding", "getActiveUniformBlockParameter",
+    "getActiveUniformBlockName", "getUniformIndices", "getActiveUniforms", "bindBufferBase", "bindBufferRange",
+    "getIndexedParameter", "getBufferSubData", "copyBufferSubData", "clearBufferfv", "clearBufferiv",
+    "clearBufferuiv", "clearBufferfi", "fenceSync", "clientWaitSync", "waitSync", "deleteSync", "getSyncParameter",
+    "isSync", "createSampler", "deleteSampler", "bindSampler", "samplerParameteri", "samplerParameterf", "isSampler",
+    "createQuery", "deleteQuery", "beginQuery", "endQuery", "getQuery", "getQueryParameter", "isQuery",
+    "createTransformFeedback", "deleteTransformFeedback", "bindTransformFeedback", "beginTransformFeedback",
+    "endTransformFeedback", "pauseTransformFeedback", "resumeTransformFeedback", "transformFeedbackVaryings",
+    "getTransformFeedbackVarying", "isTransformFeedback", "getFragDataLocation", "makeXRCompatible",
+];
+
 const CONSTANTS: &[(&str, u32)] = &[
     ("DEPTH_BUFFER_BIT", v::DEPTH_BUFFER_BIT), ("STENCIL_BUFFER_BIT", v::STENCIL_BUFFER_BIT),
     ("COLOR_BUFFER_BIT", v::COLOR_BUFFER_BIT), ("POINTS", v::POINTS), ("LINES", v::LINES),
@@ -213,6 +237,7 @@ pub fn make_webgl_context(
     state: &Rc<RefCell<DomState>>,
     node: veyra_dom::NodeId,
     attrs: &Value,
+    webgl2: bool,
 ) -> Value {
     if let Some(cached) = state.borrow().canvas_contexts.get(&node).cloned() {
         return cached;
@@ -227,12 +252,15 @@ pub fn make_webgl_context(
     let depth = attr_bool(it, attrs, "depth", true);
     let stencil = attr_bool(it, attrs, "stencil", false);
     let gl = match WebGLState::new(width, height, alpha, depth, stencil) {
-        Ok(gl) => Rc::new(RefCell::new(gl)),
+        Ok(mut gl) => {
+            gl.webgl2 = webgl2;
+            Rc::new(RefCell::new(gl))
+        }
         Err(_) => return Value::Null,
     };
     let obj = it.object();
     let Some(o) = obj.as_object().cloned() else { return Value::Null };
-    define(&o, "__contextType", Value::string("webgl"));
+    define(&o, "__contextType", Value::string(if webgl2 { "webgl2" } else { "webgl" }));
     for (name, value) in CONSTANTS {
         define(&o, name, Value::Number(*value as f64));
     }
@@ -240,6 +268,11 @@ pub fn make_webgl_context(
     // rest are numbers rather than `undefined`.
     for (name, value) in crate::webgl_constants::WEBGL1 {
         define(&o, name, Value::Number(*value));
+    }
+    if webgl2 {
+        for (name, value) in crate::webgl_constants::WEBGL2_ONLY {
+            define(&o, name, Value::Number(*value));
+        }
     }
     define(&o, "canvas", wrap(it, state, node));
     define(&o, "drawingBufferWidth", Value::Number(width as f64));
@@ -258,15 +291,20 @@ pub fn make_webgl_context(
         Ok(Value::Undefined)
     }));
 
-    for name in METHODS {
+    let methods: Vec<&'static str> = if webgl2 {
+        METHODS.iter().chain(METHODS2.iter()).copied().collect()
+    } else {
+        METHODS.to_vec()
+    };
+    for name in methods {
         let gl = gl.clone();
         let state = state.clone();
         define(&o, name, it.native(name, 0, move |it, _, args| {
-            let before = gl.borrow().pending_error();
+            let before = gl.borrow().error_count().0;
             let r = call_gl(it, &gl, &state, node, name, &args);
-            if before == 0 && std::env::var_os("VEYRA_GL_DEBUG").is_some() {
-                let after = gl.borrow().pending_error();
-                if after != 0 {
+            if std::env::var_os("VEYRA_GL_DEBUG").is_some() {
+                let (count, after) = gl.borrow().error_count();
+                if count != before {
                     let shown: Vec<String> = args.iter().map(|a| match a {
                         Value::Number(n) => format!("{n}"),
                         other => format!("<{}>", other.type_of()),
@@ -292,7 +330,7 @@ pub fn make_webgl_context(
     sync_canvas(state, node, width, height, pixels);
     let mut st = state.borrow_mut();
     st.canvas_contexts.insert(node, obj.clone());
-    st.canvas_context_types.insert(node, "webgl".into());
+    st.canvas_context_types.insert(node, if webgl2 { "webgl2".into() } else { "webgl".into() });
     drop(st);
     obj
 }
@@ -306,12 +344,14 @@ fn sync_canvas(state: &Rc<RefCell<DomState>>, node: veyra_dom::NodeId, width: u3
     st.geom_epoch = st.geom_epoch.wrapping_add(1);
 }
 
+/// A draw changed the canvas: repaint it, reading the frame back lazily
+/// (`DomState::flush_gl_canvases`). Drawing changes no layout, so neither the
+/// mutation nor the geometry counters move.
 fn sync_gl(state: &Rc<RefCell<DomState>>, node: veyra_dom::NodeId, gl: &Rc<RefCell<WebGLState>>) {
-    let (w, h, pixels) = {
-        let g = gl.borrow();
-        (g.drawing_buffer_width(), g.drawing_buffer_height(), g.canvas_pixels())
-    };
-    sync_canvas(state, node, w, h, pixels);
+    let mut st = state.borrow_mut();
+    st.gl_canvases.entry(node).or_insert_with(|| gl.clone());
+    st.gl_pending.insert(node);
+    st.dirty = true;
 }
 
 fn call_gl(
@@ -323,6 +363,9 @@ fn call_gl(
     args: &[Value],
 ) -> Result<Value, JsError> {
     let id = |it: &mut Interp, i: usize, kind: &str| object_id(it, &arg(args, i), kind);
+    if METHODS2.contains(&name) {
+        return webgl2_call(it, gl, name, args);
+    }
     match name {
         "getError" => Ok(Value::Number(gl.borrow_mut().get_error() as f64)),
         "isContextLost" => Ok(Value::Bool(gl.borrow().is_lost())),
@@ -540,6 +583,7 @@ fn image_source(
     // the JS object; ImageData still takes the width/height/data path below.
     if let Ok(Value::Number(node)) = it.get_member(value.clone(), "__node") {
         let node = veyra_dom::NodeId(node as u32);
+        state.borrow_mut().flush_gl_canvases();
         let s = state.borrow();
         if let Some(img) = s.canvas_images.get(&node) {
             return (img.width as i32, img.height as i32, Some(img.pixels.clone()));
@@ -556,6 +600,81 @@ fn image_source(
     let data = it.get_member(value.clone(), "data").ok();
     let bytes = data.and_then(|v| typed::buffer_source_bytes(&v));
     (w, h, bytes)
+}
+
+fn webgl2_call(it: &mut Interp, gl: &Rc<RefCell<WebGLState>>, name: &str, args: &[Value]) -> Result<Value, JsError> {
+    let n = |i: usize| number_arg(args, i);
+    match name {
+        "texStorage2D" => gl.borrow_mut().tex_storage_2d(n(0) as u32, n(1) as i32, n(2) as u32, n(3) as i32, n(4) as i32),
+        "renderbufferStorageMultisample" => {
+            // No multisampling here: a single-sample buffer of the same size.
+            gl.borrow_mut().renderbuffer_storage(n(0) as u32, n(2) as u32, n(3) as i32, n(4) as i32)
+        }
+        "vertexAttribIPointer" => gl.borrow_mut().vertex_attrib_pointer(
+            n(0).max(0.0) as u32, n(1) as i32, n(2) as u32, false, n(3) as i32, n(4) as i64,
+        ),
+        "vertexAttribDivisor" => gl.borrow_mut().vertex_attrib_divisor(n(0).max(0.0) as u32, n(1).max(0.0) as u32),
+        "drawArraysInstanced" => gl.borrow_mut().draw_arrays_instanced(n(0) as u32, n(1) as i32, n(2) as i32, n(3) as i32),
+        "drawElementsInstanced" => gl.borrow_mut().draw_elements_instanced(n(0) as u32, n(1) as i32, n(2) as u32, n(3) as i64, n(4) as i32),
+        "drawRangeElements" => gl.borrow_mut().draw_elements(n(0) as u32, n(3) as i32, n(4) as u32, n(5) as i64),
+        "uniform1ui" | "uniform2ui" | "uniform3ui" | "uniform4ui" => {
+            if let Some((p, s)) = location_of(it, &arg(args, 0)) {
+                let count = (name.as_bytes()[7] - b'0') as usize;
+                let vals: Vec<f32> = (1..=count).map(|i| n(i) as f32).collect();
+                gl.borrow_mut().set_uniform(p, s, &vals);
+            }
+        }
+        "uniform1uiv" | "uniform2uiv" | "uniform3uiv" | "uniform4uiv" => {
+            if let Some((p, s)) = location_of(it, &arg(args, 0)) {
+                let vals = values_of(&arg(args, 1));
+                gl.borrow_mut().set_uniform(p, s, &vals);
+            }
+        }
+        "clearBufferfv" | "clearBufferiv" | "clearBufferuiv" | "clearBufferfi" => {
+            // COLOR (0x1800), DEPTH (0x1801), DEPTH_STENCIL (0x84F9).
+            let buffer = n(0) as u32;
+            let mut g = gl.borrow_mut();
+            match buffer {
+                0x1800 => {
+                    let v = values_of(&arg(args, 2));
+                    let saved = g.clear_color_values();
+                    g.clear_color(
+                        v.first().copied().unwrap_or(0.0),
+                        v.get(1).copied().unwrap_or(0.0),
+                        v.get(2).copied().unwrap_or(0.0),
+                        v.get(3).copied().unwrap_or(0.0),
+                    );
+                    g.clear(v::COLOR_BUFFER_BIT);
+                    g.clear_color(saved[0], saved[1], saved[2], saved[3]);
+                }
+                0x1801 | 0x84F9 => {
+                    let depth = if name == "clearBufferfi" { n(2) as f32 } else { values_of(&arg(args, 2)).first().copied().unwrap_or(1.0) };
+                    let saved = g.clear_depth_value();
+                    g.clear_depth(depth);
+                    g.clear(v::DEPTH_BUFFER_BIT);
+                    g.clear_depth(saved);
+                }
+                _ => {}
+            }
+        }
+        "getUniformBlockIndex" => return Ok(Value::Number(4294967295.0)),
+        "fenceSync" | "createSampler" | "createQuery" | "createTransformFeedback" => return Ok(handle(it, "sync", 1)),
+        "clientWaitSync" => return Ok(Value::Number(0x911A as f64)),
+        "getSyncParameter" => return Ok(Value::Number(0x9119 as f64)),
+        "getQueryParameter" => return Ok(Value::Number(0.0)),
+        "getFragDataLocation" => return Ok(Value::Number(0.0)),
+        "isSync" | "isSampler" | "isQuery" | "isTransformFeedback" => return Ok(Value::Bool(false)),
+        "getInternalformatParameter" => return Ok(it.array_from(vec![Value::Number(1.0)])),
+        "getIndexedParameter" | "getQuery" | "getActiveUniformBlockName" | "getTransformFeedbackVarying" => return Ok(Value::Null),
+        "getUniformIndices" | "getActiveUniforms" => return Ok(it.array_from(Vec::new())),
+        "makeXRCompatible" => {
+            let (p, d) = it.new_promise();
+            it.resolve_promise(&d, Value::Undefined);
+            return Ok(p);
+        }
+        _ => {}
+    }
+    Ok(Value::Undefined)
 }
 
 fn shader_call(
@@ -777,10 +896,30 @@ fn write_pixels(value: &Value, bytes: &[u8]) {
 fn get_parameter(it: &mut Interp, gl: &Rc<RefCell<WebGLState>>, pname: u32) -> Result<Value, JsError> {
     let g = gl.borrow();
     let value = match pname {
-        v::VERSION => Some(Value::string("WebGL 1.0 (Veyra)")),
+        v::VERSION => Some(Value::string(if g.webgl2 { "WebGL 2.0 (Veyra)" } else { "WebGL 1.0 (Veyra)" })),
         v::VENDOR => Some(Value::string("Veyra")),
         v::RENDERER => Some(Value::string(g.adapter().to_string())),
-        v::SHADING_LANGUAGE_VERSION => Some(Value::string("WebGL GLSL ES 1.00 (Veyra)")),
+        v::SHADING_LANGUAGE_VERSION => {
+            Some(Value::string(if g.webgl2 { "WebGL GLSL ES 3.00 (Veyra)" } else { "WebGL GLSL ES 1.00 (Veyra)" }))
+        }
+        // MAX_VERTEX_TEXTURE_IMAGE_UNITS: vertex shaders sample textures here.
+        0x8B4C => Some(Value::Number(16.0)),
+        // WebGL 2 limits: MAX_SAMPLES, MAX_3D_TEXTURE_SIZE,
+        // MAX_ARRAY_TEXTURE_LAYERS, MAX_DRAW_BUFFERS, MAX_COLOR_ATTACHMENTS,
+        // MAX_UNIFORM_BUFFER_BINDINGS, MAX_VERTEX/FRAGMENT_UNIFORM_BLOCKS,
+        // MAX_UNIFORM_BLOCK_SIZE, MAX_TEXTURE_LOD_BIAS, MAX_ELEMENT_INDEX,
+        // MAX_VERTEX_OUTPUT/FRAGMENT_INPUT_COMPONENTS, MAX_SERVER_WAIT_TIMEOUT.
+        0x8D57 if g.webgl2 => Some(Value::Number(4.0)),
+        0x8073 if g.webgl2 => Some(Value::Number(256.0)),
+        0x88FF if g.webgl2 => Some(Value::Number(256.0)),
+        0x8824 | 0x8CDF if g.webgl2 => Some(Value::Number(4.0)),
+        0x8A2F if g.webgl2 => Some(Value::Number(24.0)),
+        0x8A2B | 0x8A2D if g.webgl2 => Some(Value::Number(12.0)),
+        0x8A30 if g.webgl2 => Some(Value::Number(16384.0)),
+        0x84FD if g.webgl2 => Some(Value::Number(2.0)),
+        0x8D6B if g.webgl2 => Some(Value::Number(4294967295.0)),
+        0x9122 | 0x9125 if g.webgl2 => Some(Value::Number(64.0)),
+        0x9111 if g.webgl2 => Some(Value::Number(0.0)),
         0x9245 => Some(Value::string("Veyra")),
         0x9246 => Some(Value::string(g.adapter().to_string())),
         v::MAX_TEXTURE_SIZE => Some(Value::Number(g.max_texture_size() as f64)),

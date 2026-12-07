@@ -590,6 +590,8 @@ impl Drop for Page {
         if let Ok(mut s) = self.state.try_borrow_mut() {
             s.wrappers.clear();
             s.dom_api_objects.clear();
+            s.gl_canvases.clear();
+            s.gl_pending.clear();
             s.listeners.clear();
             s.observers.clear();
             s.custom_elements.clear();
@@ -1423,6 +1425,7 @@ impl Page {
     }
 
     pub fn paint(&mut self) -> &Canvas {
+        self.state.borrow_mut().flush_gl_canvases();
         let scroll = self.state.borrow().scroll;
         let dirty = self.state.borrow().dirty;
         // A caret that moved (or a value edited in place) only needs pixels.
@@ -1456,6 +1459,7 @@ impl Page {
     /// scroll offset, images and caret `paint` rasterises, recorded as
     /// drawing operations. Cached until any of those change.
     pub fn display_list(&mut self) -> Arc<veyra_paint::DisplayList> {
+        self.state.borrow_mut().flush_gl_canvases();
         self.ensure_layout();
         if self.ensure_layout_images() {
             self.paint_cache = None;
@@ -1616,6 +1620,7 @@ impl Page {
     /// painted at their viewport positions, as in a full-page browser capture.
     pub fn screenshot_full_png(&mut self) -> Vec<u8> {
         self.ensure_layout();
+        self.state.borrow_mut().flush_gl_canvases();
         if self.ensure_layout_images() {
             self.layout_generation += 1;
         }
