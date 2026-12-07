@@ -3236,6 +3236,8 @@ pub fn install(it: &mut Interp) {
         let mut headers: Vec<(String, String)> = Vec::new();
         let mut body: Option<Vec<u8>> = None;
         let mut redirect = "follow".to_string();
+        let mut mode = "cors".to_string();
+        let mut credentials = "same-origin".to_string();
         let mut signal: Option<Value> = None;
         if request_like {
             if let Ok(m) = it.get_member(input.clone(), "method") {
@@ -3250,6 +3252,16 @@ pub fn install(it: &mut Interp) {
             if let Ok(h) = it.get_member(input.clone(), "headers") {
                 if !h.is_nullish() {
                     headers = header_init_pairs(it, Some(h))?;
+                }
+            }
+            if let Ok(m) = it.get_member(input.clone(), "mode") {
+                if let Some(m) = m.as_str() {
+                    mode = m.to_string();
+                }
+            }
+            if let Ok(c) = it.get_member(input.clone(), "credentials") {
+                if let Some(c) = c.as_str() {
+                    credentials = c.to_string();
                 }
             }
             if let Ok(b) = it.get_member(input.clone(), "__body_bytes") {
@@ -3272,6 +3284,16 @@ pub fn install(it: &mut Interp) {
             if let Ok(r) = it.get_member(opts_value.clone(), "redirect") {
                 if let Some(r) = r.as_str() {
                     redirect = r.to_string();
+                }
+            }
+            if let Ok(m) = it.get_member(opts_value.clone(), "mode") {
+                if let Some(m) = m.as_str() {
+                    mode = m.to_string();
+                }
+            }
+            if let Ok(c) = it.get_member(opts_value.clone(), "credentials") {
+                if let Some(c) = c.as_str() {
+                    credentials = c.to_string();
                 }
             }
             if let Ok(s) = it.get_member(opts_value.clone(), "signal") {
@@ -3312,7 +3334,10 @@ pub fn install(it: &mut Interp) {
                 return Ok(p);
             }
         }
-        match it.host.fetch(&method, &url, &headers, body.as_deref(), &redirect) {
+        match it
+            .host
+            .fetch(&method, &url, &headers, body.as_deref(), &redirect, &mode, &credentials)
+        {
             Ok(resp) => {
                 if let Some(sig) = &signal {
                     if it.get_member(sig.clone(), "aborted").map(|v| v.truthy()).unwrap_or(false) {
@@ -4148,6 +4173,8 @@ pub fn install(it: &mut Interp) {
         };
         let url = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
         let mut method = "GET".to_string();
+        let mut mode = "cors".to_string();
+        let mut credentials = "same-origin".to_string();
         let mut headers = make_headers(it, None);
         let mut body = String::new();
         let mut body_bytes: Option<Vec<u8>> = None;
@@ -4159,6 +4186,12 @@ pub fn install(it: &mut Interp) {
             if let Ok(v) = it.get_member(iv.clone(), "headers") {
                 headers = make_headers(it, Some(v));
             }
+            if let Ok(v) = it.get_member(iv.clone(), "mode") {
+                if let Some(v) = v.as_str() { mode = v.to_string(); }
+            }
+            if let Ok(v) = it.get_member(iv.clone(), "credentials") {
+                if let Some(v) = v.as_str() { credentials = v.to_string(); }
+            }
             if let Ok(v) = it.get_member(iv.clone(), "body") {
                 if !v.is_nullish() {
                     body_bytes = Some(it.request_body_bytes(&v)?);
@@ -4169,6 +4202,8 @@ pub fn install(it: &mut Interp) {
         if let Some(o) = obj.as_object() {
             define(o, "url", Value::string(url));
             define(o, "method", Value::string(method));
+            define(o, "mode", Value::string(mode));
+            define(o, "credentials", Value::string(credentials));
             define(o, "headers", headers);
             define(o, "__body", Value::string(body.clone()));
             if let Some(bytes) = body_bytes {
@@ -5754,12 +5789,14 @@ fn make_response(it: &mut Interp, resp: crate::host::FetchResponse) -> Value {
     let clone_url = resp.url.to_string();
     let clone_headers = resp.headers.clone();
     let clone_redirected = resp.redirected;
+    let clone_type = resp.response_type.clone();
     let raw = resp.bytes.clone();
     if let Some(o) = obj.as_object() {
         define(o, "status", Value::Number(resp.status as f64));
         define(o, "ok", Value::Bool(resp.status >= 200 && resp.status < 300));
         define(o, "url", Value::string(resp.url));
         define(o, "redirected", Value::Bool(resp.redirected));
+        define(o, "type", Value::string(resp.response_type));
         define(o, "statusText", Value::string(String::new()));
         let headers = it.object();
         if let Some(h) = headers.as_object() {
@@ -5851,6 +5888,7 @@ fn make_response(it: &mut Interp, resp: crate::host::FetchResponse) -> Value {
                     body: clone_body.clone(),
                     bytes: raw.clone(),
                     redirected: clone_redirected,
+                    response_type: clone_type.clone(),
                 },
             ))
         }));

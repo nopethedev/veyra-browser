@@ -12,6 +12,8 @@ pub struct FetchResponse {
     pub bytes: std::rc::Rc<Vec<u8>>,
     /// True when redirects were followed to reach `url`.
     pub redirected: bool,
+    /// Fetch response type: `basic`, `cors`, `opaque` or `opaqueredirect`.
+    pub response_type: String,
 }
 
 /// Services provided by the embedding browser.
@@ -26,6 +28,8 @@ pub trait Host {
         headers: &[(String, String)],
         body: Option<&[u8]>,
         redirect: &str,
+        mode: &str,
+        credentials: &str,
     ) -> Result<FetchResponse, String>;
     fn now_ms(&mut self) -> f64;
     fn random(&mut self) -> f64;
@@ -49,6 +53,8 @@ impl Host for NullHost {
         _headers: &[(String, String)],
         _body: Option<&[u8]>,
         _redirect: &str,
+        _mode: &str,
+        _credentials: &str,
     ) -> Result<FetchResponse, String> {
         Err("fetch is unavailable without a browser host".into())
     }

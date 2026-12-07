@@ -1684,7 +1684,7 @@
         if (!bytes) throw new TypeError('blob: URL not found');
         resp = { status: 200, url: x.url, headers: '', text: new TextDecoder().decode(bytes), bytes: bytes };
       } else {
-        resp = http(x.method, x.url, x.headers, body);
+        resp = http(x.method, x.url, x.headers, body, !!xhr.withCredentials);
       }
     } catch (e) {
       x.state = 4;

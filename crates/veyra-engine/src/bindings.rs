@@ -287,7 +287,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     // exchange. `headers` is an array of [name, value] pairs; the result has
     // status, final URL, raw header lines, the text and the raw bytes. A
     // network failure throws.
-    let http = it.native("__veyraHttp", 4, |it, _, args| {
+    let http = it.native("__veyraHttp", 5, |it, _, args| {
         let method = it.to_string(&arg(&args, 0))?.to_string();
         let url = it.to_string(&arg(&args, 1))?.to_string();
         let mut headers = Vec::new();
@@ -301,7 +301,15 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             Some(v) => Some(it.request_body_bytes(v)?),
             None => None,
         };
-        let resp = it.host.fetch(&method, &url, &headers, body.as_deref(), "follow").map_err(JsError::type_error)?;
+        let credentials = if args.get(4).map(|v| v.truthy()).unwrap_or(false) {
+            "include"
+        } else {
+            "same-origin"
+        };
+        let resp = it
+            .host
+            .fetch(&method, &url, &headers, body.as_deref(), "follow", "cors", credentials)
+            .map_err(JsError::type_error)?;
         let mut header_text = String::new();
         for (k, v) in &resp.headers {
             header_text.push_str(k);
@@ -3076,7 +3084,10 @@ fn make_xhr(it: &mut Interp) -> Value {
             Some(v) => Some(it.request_body_bytes(v)?),
             None => None,
         };
-        match it.host.fetch(&method, &url, &headers, body.as_deref(), "follow") {
+        match it
+            .host
+            .fetch(&method, &url, &headers, body.as_deref(), "follow", "cors", "same-origin")
+        {
             Ok(resp) => {
                 if std::env::var_os("VEYRA_DEBUG_FETCH").is_some() {
                     eprintln!(

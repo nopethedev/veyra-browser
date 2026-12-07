@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use veyra_common::util::escape_html;
+use veyra_common::util::{escape_html, header_get};
 use veyra_common::{Point, Rect, Size, Url};
 use veyra_dom::NodeId;
 use veyra_html::parse_document;
@@ -105,6 +105,112 @@ struct PageHost {
     base: String,
 }
 
+const CORS_SAFELISTED_RESPONSE_HEADERS: &[&str] = &[
+    "cache-control",
+    "content-language",
+    "content-length",
+    "content-type",
+    "expires",
+    "last-modified",
+    "pragma",
+];
+
+fn origin_of(url: &str) -> String {
+    let Some(url) = Url::parse(url) else {
+        return "null".to_string();
+    };
+    let Some(o) = url.origin() else {
+        return "null".to_string();
+    };
+    let default = match o.scheme.as_str() {
+        "https" | "wss" => 443,
+        "http" | "ws" => 80,
+        _ => o.port,
+    };
+    if o.port == default {
+        format!("{}://{}", o.scheme, o.host)
+    } else {
+        format!("{}://{}:{}", o.scheme, o.host, o.port)
+    }
+}
+
+fn is_simple_method(method: &str) -> bool {
+    matches!(method, "GET" | "HEAD" | "POST")
+}
+
+fn is_safelisted_header(name: &str, value: &str) -> bool {
+    match name.to_ascii_lowercase().as_str() {
+        "accept" | "accept-language" | "content-language" | "range" => true,
+        "content-type" => {
+            let essence = value.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+            matches!(
+                essence.as_str(),
+                "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain"
+            )
+        }
+        _ => false,
+    }
+}
+
+fn needs_preflight(method: &str, headers: &[(String, String)]) -> bool {
+    !is_simple_method(method)
+        || headers
+            .iter()
+            .any(|(k, v)| !is_safelisted_header(k, v))
+}
+
+fn cors_allows(
+    headers: &[(String, String)],
+    origin: &str,
+    credentials: bool,
+) -> Result<(), String> {
+    let allow_origin = header_get(headers, "access-control-allow-origin");
+    let allowed = match allow_origin {
+        Some("*") if !credentials => true,
+        Some(o) => o == origin,
+        None => false,
+    };
+    if !allowed {
+        return Err(format!(
+            "CORS request blocked: Access-Control-Allow-Origin does not allow {origin}"
+        ));
+    }
+    if credentials {
+        let allow_credentials = header_get(headers, "access-control-allow-credentials")
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if !allow_credentials {
+            return Err(
+                "CORS request blocked: credentials were included but Access-Control-Allow-Credentials is not true"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn exposed_cors_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+    let extra: Vec<String> = header_get(headers, "access-control-expose-headers")
+        .map(|v| {
+            v.split(',')
+                .map(|h| h.trim().to_ascii_lowercase())
+                .filter(|h| !h.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    headers
+        .iter()
+        .filter(|(k, _)| {
+            let k = k.to_ascii_lowercase();
+            k != "set-cookie"
+                && k != "set-cookie2"
+                && (CORS_SAFELISTED_RESPONSE_HEADERS.contains(&k.as_str())
+                    || extra.contains(&k))
+        })
+        .cloned()
+        .collect()
+}
+
 impl Host for PageHost {
     fn log(&mut self, level: &str, message: &str) {
         let mut logs = self.logs.borrow_mut();
@@ -124,70 +230,210 @@ impl Host for PageHost {
         headers: &[(String, String)],
         body: Option<&[u8]>,
         redirect: &str,
+        mode: &str,
+        credentials: &str,
     ) -> Result<FetchResponse, String> {
-        let url = &resolve_against(&self.base, url);
-        let mut req = if method.eq_ignore_ascii_case("POST") {
-            Request::post(url, body.unwrap_or(&[]).to_vec())
-        } else {
-            Request::get(url)
+        let url = resolve_against(&self.base, url);
+        let document_origin = origin_of(&self.base);
+        let document_url = Url::parse(&self.base);
+        let target = Url::parse(&url)
+            .ok_or_else(|| format!("{}: invalid URL {url}", method.to_uppercase()))?;
+        let cross = document_url
+            .as_ref()
+            .map(|d| !d.same_origin(&target))
+            .unwrap_or(true);
+        let mode = match mode {
+            "cors" | "no-cors" | "same-origin" => mode,
+            _ => return Err(format!("fetch: invalid mode {mode:?}")),
         };
-        req = req.kind(ResourceType::Fetch);
-        req = req.redirect(match redirect {
-            "manual" => veyra_net::RedirectMode::Manual,
-            "error" => veyra_net::RedirectMode::Error,
-            _ => veyra_net::RedirectMode::Follow,
-        });
-        for (k, v) in headers {
-            if k.eq_ignore_ascii_case("host")
-                || k.eq_ignore_ascii_case("content-length")
-                || k.eq_ignore_ascii_case("connection")
+        if !matches!(credentials, "" | "omit" | "same-origin" | "include") {
+            return Err(format!("fetch: invalid credentials mode {credentials:?}"));
+        }
+        if mode == "same-origin" && cross {
+            return Err(format!(
+                "CORS request blocked: {url} is cross-origin in same-origin mode"
+            ));
+        }
+        let mut method = method.to_ascii_uppercase();
+        let mut body = body.map(|b| b.to_vec());
+        let include_credentials = credentials == "include"
+            || (credentials == "same-origin" && !cross)
+            || credentials.is_empty();
+        let mut request_headers: Vec<(String, String)> = headers
+            .iter()
+            .filter(|(k, _)| {
+                !matches!(
+                    k.to_ascii_lowercase().as_str(),
+                    "host" | "content-length" | "connection" | "origin" | "cookie"
+                )
+            })
+            .cloned()
+            .collect();
+        if mode == "no-cors" {
+            if !is_simple_method(&method) {
+                return Err(format!(
+                    "fetch: {method} is not allowed in no-cors mode"
+                ));
+            }
+            request_headers.retain(|(k, v)| is_safelisted_header(k, v));
+            if !cross {
+                // A same-origin no-cors request sees the normal response.
+            }
+        }
+        if mode == "cors" && cross && needs_preflight(&method, &request_headers) {
+            self.cors_preflight(
+                &target,
+                &document_origin,
+                include_credentials,
+                &method,
+                &request_headers,
+            )?;
+        }
+
+        let mut current = target;
+        // A cross-origin redirect makes the request origin opaque; every
+        // later hop must allow the literal `null` origin.
+        let mut current_origin = document_origin.clone();
+        let mut redirected = false;
+        for _hop in 0..=20 {
+            let same = Url::parse(&self.base)
+                .as_ref()
+                .map(|d| d.same_origin(&current))
+                .unwrap_or(false);
+            let cross_here = origin_of(&current.to_string()) != current_origin;
+            let mut req = if method == "POST" {
+                Request::post(
+                    current.to_string(),
+                    body.clone().unwrap_or_default(),
+                )
+            } else {
+                Request::get(current.to_string())
+            };
+            req.method = method.clone();
+            req = req
+                .kind(ResourceType::Fetch)
+                .redirect(veyra_net::RedirectMode::Manual)
+                .initiator(&document_origin);
+            req.credentials = if include_credentials
+                && (credentials == "include" || same)
             {
+                veyra_net::Credentials::Include
+            } else {
+                veyra_net::Credentials::Omit
+            };
+            for (k, v) in &request_headers {
+                req = req.header(k, v);
+            }
+            if mode == "cors" && cross_here {
+                req = req.header("Origin", &current_origin);
+            } else if mode == "no-cors" && method != "GET" && method != "HEAD" {
+                req = req.header("Origin", &document_origin);
+            }
+            let resp = self.client.fetch(req).map_err(|e| {
+                format!("{} {url}: {e}", method.to_uppercase())
+            })?;
+            if std::env::var_os("VEYRA_DEBUG_FETCH").is_some() {
+                eprintln!(
+                    "FETCH {} {} -> {} ({}b, mode {mode}, origin {current_origin})",
+                    method,
+                    current,
+                    resp.status,
+                    resp.body.len()
+                );
+            }
+            if mode == "cors" && cross_here {
+                cors_allows(&resp.headers, &current_origin, include_credentials)?;
+            }
+            let location = if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+                header_get(&resp.headers, "location").map(|s| s.to_string())
+            } else {
+                None
+            };
+            if let Some(loc) = location {
+                match redirect {
+                    "error" => {
+                        return Err(format!(
+                            "fetch: redirect to {loc} not allowed in redirect=error mode"
+                        ));
+                    }
+                    "manual" => {
+                        return Ok(FetchResponse {
+                            status: 0,
+                            url: String::new(),
+                            headers: vec![],
+                            body: String::new(),
+                            bytes: std::rc::Rc::new(Vec::new()),
+                            redirected: false,
+                            response_type: "opaqueredirect".into(),
+                        });
+                    }
+                    _ => {}
+                }
+                let next = current.resolve(&loc);
+                if mode == "same-origin" && origin_of(&next.to_string()) != document_origin {
+                    return Err(format!(
+                        "CORS request blocked: redirect to {next} leaves same-origin mode"
+                    ));
+                }
+                if origin_of(&next.to_string()) != current_origin {
+                    // Chromium keeps the page origin on a cross-origin redirect
+                    // (the final response is still checked against it), but
+                    // never forwards explicit credentials.
+                    request_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+                }
+                if resp.status == 303
+                    || (matches!(resp.status, 301 | 302)
+                        && method != "GET"
+                        && method != "HEAD")
+                {
+                    method = "GET".into();
+                    body = None;
+                }
+                current = next;
+                redirected = true;
                 continue;
             }
-            req = req.header(k, v);
-        }
-        let resp = self
-            .client
-            .fetch(req)
-            .map_err(|e| format!("{} {url}: {e}", method.to_uppercase()))?;
-        if std::env::var_os("VEYRA_DEBUG_FETCH").is_some() {
-            let kind = if resp.body.starts_with(b"<") { "html" } else { "data" };
-            eprintln!(
-                "FETCH {} {url} -> {} {kind} {}b",
-                method.to_uppercase(),
-                resp.status,
-                resp.body.len()
-            );
-            if !headers.is_empty() {
-                let list: Vec<String> = headers
+
+            if mode == "no-cors" && cross_here {
+                return Ok(FetchResponse {
+                    status: 0,
+                    url: String::new(),
+                    headers: vec![],
+                    body: String::new(),
+                    bytes: std::rc::Rc::new(Vec::new()),
+                    redirected: false,
+                    response_type: "opaque".into(),
+                });
+            }
+            let exposed = if mode == "cors" && cross_here {
+                exposed_cors_headers(&resp.headers)
+            } else {
+                resp.headers
                     .iter()
-                    .map(|(k, v)| format!("{k}: {}", v.chars().take(80).collect::<String>()))
-                    .collect();
-                eprintln!("  req headers: {}", list.join(" | "));
-            }
-            if let Some(b) = body {
-                let shown = match std::str::from_utf8(b) {
-                    Ok(text) => text.chars().take(400).collect::<String>(),
-                    Err(_) => format!("<binary> {:02x?}", &b[..b.len().min(24)]),
-                };
-                eprintln!("  req body len={} :: {shown}", b.len());
-            }
-            if !(200..300).contains(&resp.status) {
-                let shown: String = String::from_utf8_lossy(&resp.body)
-                    .chars()
-                    .take(400)
-                    .collect();
-                eprintln!("  resp body: {shown}");
-            }
+                    .filter(|(k, _)| {
+                        !matches!(
+                            k.to_ascii_lowercase().as_str(),
+                            "set-cookie" | "set-cookie2"
+                        )
+                    })
+                    .cloned()
+                    .collect()
+            };
+            return Ok(FetchResponse {
+                status: resp.status,
+                url: resp.url.to_string(),
+                headers: exposed,
+                body: String::from_utf8_lossy(&resp.body).to_string(),
+                bytes: std::rc::Rc::new(resp.body.clone()),
+                redirected,
+                response_type: if mode == "cors" && cross_here {
+                    "cors".into()
+                } else {
+                    "basic".into()
+                },
+            });
         }
-        Ok(FetchResponse {
-            status: resp.status,
-            url: resp.url.to_string(),
-            headers: resp.headers.clone(),
-            body: String::from_utf8_lossy(&resp.body).to_string(),
-            bytes: std::rc::Rc::new(resp.body.clone()),
-            redirected: !resp.redirects.is_empty(),
-        })
+        Err(format!("{} {url}: too many redirects", method.to_uppercase()))
     }
 
     fn now_ms(&mut self) -> f64 {
@@ -197,6 +443,80 @@ impl Host for PageHost {
     fn random(&mut self) -> f64 {
         self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
         ((self.seed >> 11) as f64) / ((1u64 << 53) as f64)
+    }
+}
+
+impl PageHost {
+    fn cors_preflight(
+        &self,
+        target: &Url,
+        origin: &str,
+        include_credentials: bool,
+        method: &str,
+        headers: &[(String, String)],
+    ) -> Result<(), String> {
+        let mut req = Request::get(target.to_string())
+            .kind(ResourceType::Fetch)
+            .redirect(veyra_net::RedirectMode::Manual)
+            .initiator(origin);
+        req.method = "OPTIONS".into();
+        req.credentials = if include_credentials {
+            veyra_net::Credentials::Include
+        } else {
+            veyra_net::Credentials::Omit
+        };
+        req = req
+            .header("Origin", origin)
+            .header("Access-Control-Request-Method", method);
+        let requested: Vec<String> = headers
+            .iter()
+            .filter(|(k, v)| !is_safelisted_header(k, v))
+            .map(|(k, _)| k.to_ascii_lowercase())
+            .collect();
+        if !requested.is_empty() {
+            req = req.header("Access-Control-Request-Headers", &requested.join(","));
+        }
+        let resp = self
+            .client
+            .fetch(req)
+            .map_err(|e| format!("CORS preflight for {target}: {e}"))?;
+        if !(200..300).contains(&resp.status) {
+            return Err(format!(
+                "CORS preflight for {target} returned HTTP {}",
+                resp.status
+            ));
+        }
+        cors_allows(&resp.headers, origin, include_credentials)?;
+        let allowed_method = header_get(&resp.headers, "access-control-allow-methods")
+            .map(|v| {
+                v.split(',').any(|m| {
+                    let m = m.trim();
+                    m.eq_ignore_ascii_case(method) || (m == "*" && !include_credentials)
+                })
+            })
+            .unwrap_or(false);
+        if !allowed_method {
+            return Err(format!(
+                "CORS preflight for {target} does not allow method {method}"
+            ));
+        }
+        if !requested.is_empty() {
+            let allowed_headers = header_get(&resp.headers, "access-control-allow-headers")
+                .map(|v| {
+                    v.split(',')
+                        .map(|h| h.trim().to_ascii_lowercase())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            for name in &requested {
+                if !allowed_headers.iter().any(|h| h == name) {
+                    return Err(format!(
+                        "CORS preflight for {target} does not allow header {name}"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 }
 

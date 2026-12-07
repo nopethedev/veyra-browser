@@ -39,6 +39,23 @@ Read this before trusting a screenshot or a sweep number.
   three.js now sets `setPixelRatio(devicePixelRatio)`; the 412x915 phone pass
   at DPR 2.6 is **0.39%** differing pixels (r162 and r187, 0 GL errors),
   while the 500x400 DPR-1 desktop pass is unchanged at 1.18%.
+- **CORS and same-origin enforcement.** `PageHost::fetch` now applies the Fetch
+  CORS protocol to both `fetch()` and XHR: a cross-origin response without a
+  matching `Access-Control-Allow-Origin` is rejected as a JS `TypeError` with
+  no body, non-simple methods/headers trigger `OPTIONS` preflight with
+  requested method and header names, `credentials: include` requires
+  `Access-Control-Allow-Credentials: true` and rejects wildcard origins,
+  `mode: same-origin` rejects cross-origin before any socket, `mode: no-cors`
+  returns an opaque response (status 0, empty headers/body), and only
+  safelisted or `Access-Control-Expose-Headers` response headers are visible.
+  Redirects are followed manually so every hop is checked; a cross-origin hop
+  keeps the page `Origin` (verified against Chromium, which does not send
+  `null` here) and strips `Authorization`. Evidence: new
+  `crates/veyra-engine/tests/cors.rs` passes with real loopback servers for
+  allowed/blocked, preflight allowed/blocked, credentials, cookies, redirects,
+  cross-origin redirects, no-cors and XHR. `testsite` now has nine CORS cases;
+  Veyra and Chromium both report **159/159 pass, 0 fail**. The remaining CORS
+  subtleties are listed under open gaps.
 
 ### Verified gaps from the WebGL / platform round (audit of `264424d..1ac2650`)
 
@@ -46,19 +63,6 @@ Every entry below was reproduced on this machine on 2026-12-07 and is stated as
 what the code does, not as what a commit message says it does. These are the
 gaps a release note must not paper over.
 
-- **`fetch` enforces no CORS and no same-origin policy.** Claimed: fetch
-  redirects, abort signals and multipart FormData (commit `db39f10`). What
-  happens: a page served from `127.0.0.1:8128` does
-  `fetch('http://127.0.0.1:8129/data.json')` against a server that sends no
-  `Access-Control-Allow-Origin` and reads the body (`OK {"secret":...}`);
-  Chromium rejects it (`ERR Failed to fetch`). Redirect following is real:
-  301/302/303/307/308, 20-hop limit, loop detection, POST→GET where the spec
-  says so and cross-origin `Authorization` stripping all exist in
-  `crates/veyra-net/src/client.rs:663`. The missing piece is the browser-level
-  check in `crates/veyra-engine/src/page.rs` (there is no CORS code in either
-  crate). Next: compute the response's origin and taint/deny the body unless
-  `mode`/`credentials` and `Access-Control-Allow-*` permit it; return an opaque
-  response for `no-cors`; test with two ports and with `mode: 'same-origin'`.
 - **IndexedDB is in-memory for one page's lifetime.** Claimed: “the IndexedDB
   core on an in-memory page registry” (commit `1c30c5c`, accurate wording). What
   happens: page A writes `'kept'` under key `'k'` and reports `WROTE`; a second

@@ -127,6 +127,62 @@ const server = http.createServer(async function (req, res) {
       return json(res, { ok: true, method: req.method, query: Object.fromEntries(url.searchParams), time: Date.now() });
     }
     if (p === '/api/headers') return json(res, req.headers);
+    // CORS cases. The page is served from `localhost`, so these absolute
+    // `127.0.0.1` URLs are cross-origin even though the process is the same.
+    if (p === '/api/cors/allowed') {
+      const origin = req.headers.origin || '';
+      return send(res, 200, 'text/plain', 'cross-ok ' + origin, {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Expose-Headers': 'X-Cors-Secret',
+        'X-Cors-Secret': 'visible',
+      });
+    }
+    if (p === '/api/cors/blocked') return send(res, 200, 'text/plain', 'must-not-be-readable');
+    if (p === '/api/cors/preflight' || p === '/api/cors/preflight-blocked') {
+      const origin = req.headers.origin || '';
+      if (req.method === 'OPTIONS') {
+        const blocked = p.endsWith('preflight-blocked');
+        res.writeHead(204, {
+          'Access-Control-Allow-Origin': origin,
+          'Access-Control-Allow-Methods': blocked ? 'GET' : 'POST',
+          'Access-Control-Allow-Headers': 'x-cors-test',
+          'Access-Control-Allow-Credentials': 'true',
+        });
+        return res.end();
+      }
+      // If a blocked preflight is skipped, this 500 makes the test fail loudly.
+      if (p.endsWith('preflight-blocked')) return send(res, 500, 'text/plain', 'preflight was skipped');
+      return send(res, 200, 'text/plain', 'preflight-ok', {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Credentials': 'true',
+      });
+    }
+    if (p === '/api/cors/redirect') {
+      const origin = req.headers.origin || '';
+      res.writeHead(302, { Location: '/api/cors/allowed', 'Access-Control-Allow-Origin': origin });
+      return res.end();
+    }
+    if (p === '/api/cors/redirect-cross') {
+      const origin = req.headers.origin || '';
+      res.writeHead(302, {
+        Location: 'http://127.0.0.1:' + PORT + '/api/cors/allowed',
+        'Access-Control-Allow-Origin': origin,
+      });
+      return res.end();
+    }
+    if (p === '/api/cors/credentials') {
+      const origin = req.headers.origin || '';
+      return send(res, 200, 'text/plain', 'credentials-ok', {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Credentials': 'true',
+      });
+    }
+    if (p === '/api/cors/credentials-blocked') {
+      const origin = req.headers.origin || '';
+      return send(res, 200, 'text/plain', 'must-not-be-readable', {
+        'Access-Control-Allow-Origin': origin,
+      });
+    }
     if (p === '/api/cookies') return json(res, cookies(req));
     if (p === '/api/set-cookie') {
       return json(res, { set: true }, 200, { 'Set-Cookie': ['server_cookie=veyra' + Date.now() % 1000 + '; Path=/', 'http_only=secret; Path=/; HttpOnly'] });
