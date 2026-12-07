@@ -526,10 +526,15 @@ with every cell 1px wide and rows 1px tall (border-collapse edges). CSS2's 100-r
 auto table was 1,051px in a 938px container: its column min-content sum was 1,033
 because `background-attachment`-style names were measured as one word instead of
 splitting after hyphens. HN's inner table was 860.8 vs 856.8 and its outer table
-height 1,212.3 vs 1,194.3; Markdown Guide's three tables had correct widths but
-+8/+4/+3px heights. Split: **auto/min-max content 3 tables, border-collapse edge
-math 4 tables, fixed layout 1 table** (the 8 tables measured across the five
-probes; border-collapse overlaps the other classes).
+height 1,212.3 vs 1,194.3; Markdown Guide's first three tables had correct widths
+but +8/+4/+3px heights. Split across the **32 tables measured** (1 fixed fixture, 1
+auto fixture, 1 CSS2, 4 HN, 25 Markdown): **fixed-layout/parser 1 table**;
+**min/max-content contribution 1 table** (CSS2, a 113px overflow); **auto column
+distribution 3 pages** (CSS2, HN, Markdown; 450 table-column roots);
+**border-collapse edge math 29 tables** (the auto fixture, 4 HN tables and 25
+Markdown tables; 1px rows and about 2px table width). Border-collapse is broadest
+by table count but smallest per table; the 113px CSS2 overflow was the largest
+single error, which is why the min-content fix came first.
 
 Fixes this round:
 
