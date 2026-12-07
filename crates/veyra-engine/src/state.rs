@@ -149,6 +149,9 @@ pub struct DomState {
     /// Scrollable size of the document (viewport or the overflow bounds).
     pub content_size: Size,
     pub viewport: Size,
+    /// Device pixels per CSS pixel for this page. Layout never sees it;
+    /// painting, screenshots and `devicePixelRatio` do.
+    pub dpr: f32,
     pub scroll: Point,
     pub storage: HashMap<String, String>,
     pub session_storage: HashMap<String, String>,
@@ -289,6 +292,7 @@ impl DomState {
             layout_key: None,
             content_size: Size::ZERO,
             viewport,
+            dpr: 1.0,
             scroll: Point::ZERO,
             storage: HashMap::new(),
             session_storage: HashMap::new(),

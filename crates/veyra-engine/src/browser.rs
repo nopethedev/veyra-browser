@@ -80,6 +80,8 @@ pub struct Browser {
     pub bookmarks: Vec<Bookmark>,
     pub history: Vec<HistoryEntry>,
     pub viewport: Size,
+    /// Device pixels per CSS pixel for pages in this browser.
+    pub dpr: f32,
     pub client: Arc<Client>,
     pub profile: Option<PathBuf>,
     pub downloads: Vec<String>,
@@ -98,6 +100,7 @@ impl Browser {
             bookmarks: Vec::new(),
             history: Vec::new(),
             viewport,
+            dpr: 1.0,
             client,
             profile: default_profile(),
             downloads: Vec::new(),
@@ -121,6 +124,7 @@ impl Browser {
             viewport: self.viewport,
             scripts: true,
             max_script_bytes: 64_000_000,
+            dpr: self.dpr,
         }
     }
 
@@ -404,9 +408,23 @@ impl Browser {
         self.viewport = viewport;
         for tab in &mut self.tabs {
             tab.page.resize(viewport);
+            tab.page.set_dpr(self.dpr);
         }
         if let Some(page) = self.building.as_mut() {
             page.resize(viewport);
+            page.set_dpr(self.dpr);
+        }
+    }
+
+    /// Changes the device-pixel ratio for new and existing pages. CSS layout
+    /// and the viewport are untouched; the next paint is at the new density.
+    pub fn set_dpr(&mut self, dpr: f32) {
+        self.dpr = dpr.clamp(0.5, 4.0);
+        for tab in &mut self.tabs {
+            tab.page.set_dpr(self.dpr);
+        }
+        if let Some(page) = self.building.as_mut() {
+            page.set_dpr(self.dpr);
         }
     }
 
@@ -551,6 +569,7 @@ mod tests {
                 viewport: browser.viewport,
                 scripts: true,
                 max_script_bytes: 1_000_000,
+                dpr: 1.0,
             },
         );
         browser.building = Some(page);

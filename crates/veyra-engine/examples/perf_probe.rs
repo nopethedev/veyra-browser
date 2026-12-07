@@ -41,7 +41,7 @@ fn trim() {
 fn load(url: &str, viewport: Size) -> Page {
     let mut page = Page::load(
         url,
-        LoadOptions { viewport, scripts: true, max_script_bytes: 64_000_000 },
+        LoadOptions { viewport, scripts: true, max_script_bytes: 64_000_000, ..LoadOptions::default() },
     );
     page.pump();
     page

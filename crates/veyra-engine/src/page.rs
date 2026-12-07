@@ -31,6 +31,9 @@ pub struct LoadOptions {
     pub viewport: Size,
     pub scripts: bool,
     pub max_script_bytes: usize,
+    /// Device pixels per CSS pixel. 1.0 on an ordinary desktop display;
+    /// the shell/Android density on a high-DPI one. Layout stays in CSS px.
+    pub dpr: f32,
 }
 
 impl Default for LoadOptions {
@@ -39,6 +42,7 @@ impl Default for LoadOptions {
             viewport: Size::new(1280.0, 800.0),
             scripts: true,
             max_script_bytes: 64_000_000,
+            dpr: 1.0,
         }
     }
 }
@@ -222,6 +226,8 @@ pub struct Page {
     pub url: Url,
     pub status: u16,
     pub viewport: Size,
+    /// Device pixels per CSS pixel, used by paint and screenshots.
+    pub dpr: f32,
     pub state: Rc<RefCell<DomState>>,
     pub js: Interp,
     pub fonts: Rc<FontSystem>,
@@ -283,9 +289,10 @@ pub struct Page {
     layout_generation: u64,
     /// The last recorded display list and what it was recorded for.
     #[allow(clippy::type_complexity)]
-    recorded: Option<((u32, u32, u32, u32, u64), Option<(veyra_dom::NodeId, usize, usize)>, Arc<veyra_paint::DisplayList>)>,
+    recorded: Option<((u32, u32, u32, u32, u32, u64), Option<(veyra_dom::NodeId, usize, usize)>, Arc<veyra_paint::DisplayList>)>,
     paint_scroll: Point,
     paint_viewport: Size,
+    paint_dpr: f32,
     /// Colour the canvas is cleared to before painting, kept so a scrolled
     /// repaint can restore the same backdrop under the newly exposed band.
     paint_background: veyra_common::Color,
@@ -754,6 +761,7 @@ impl Page {
         let html = String::from_utf8_lossy(&response.body).to_string();
         let (doc, stats) = parse_document(&html, url.clone());
         let state = Rc::new(RefCell::new(DomState::new(doc, opts.viewport)));
+        state.borrow_mut().dpr = opts.dpr.clamp(0.5, 4.0);
         state.borrow_mut().client = Some(client.clone());
         let fonts = Rc::new(FontSystem::new());
         state.borrow_mut().canvas_fonts = Some(fonts.clone());
@@ -818,6 +826,7 @@ impl Page {
             url: url.clone(),
             status,
             viewport: opts.viewport,
+            dpr: opts.dpr.clamp(0.5, 4.0),
             state,
             js,
             fonts,
@@ -853,6 +862,7 @@ impl Page {
             recorded: None,
             paint_scroll: Point::new(-1.0, -1.0),
             paint_viewport: Size::new(0.0, 0.0),
+            paint_dpr: 0.0,
             paint_background: veyra_common::Color::WHITE,
             paint_margin: 12.0,
             rebuild_damage: None,
@@ -1054,6 +1064,22 @@ impl Page {
                 self.errors.push(format!("resize: {e}"));
             }
         }
+    }
+
+    /// Sets the device-pixel ratio without touching CSS layout. The next paint
+    /// and the page's `devicePixelRatio` read use the new value; images and
+    /// text are re-rasterised at the new density.
+    pub fn set_dpr(&mut self, dpr: f32) {
+        let dpr = dpr.clamp(0.5, 4.0);
+        if (dpr - self.dpr).abs() < 0.001 {
+            return;
+        }
+        self.dpr = dpr;
+        self.state.borrow_mut().dpr = dpr;
+        self.paint_cache = None;
+        self.recorded = None;
+        self.paint_dpr = 0.0;
+        self.layout_generation += 1;
     }
 
     pub fn rebuild(&mut self) {
@@ -1601,6 +1627,7 @@ impl Page {
         let caret = self.focused_caret();
         let bitmap_current = self.paint_cache.is_some()
             && self.paint_viewport == self.viewport
+            && (self.paint_dpr - self.dpr).abs() < 0.001
             && self.paint_scroll == state.scroll
             && caret == self.painted_caret;
         // A GPU shell paints from the recorded display list instead.
@@ -1612,8 +1639,8 @@ impl Page {
         !(bitmap_current || list_current)
     }
 
-    fn record_key(&self, scroll: Point) -> (u32, u32, u32, u32, u64) {
-        (scroll.x.to_bits(), scroll.y.to_bits(), self.viewport.w.to_bits(), self.viewport.h.to_bits(), self.layout_generation)
+    fn record_key(&self, scroll: Point) -> (u32, u32, u32, u32, u32, u64) {
+        (scroll.x.to_bits(), scroll.y.to_bits(), self.viewport.w.to_bits(), self.viewport.h.to_bits(), self.dpr.to_bits(), self.layout_generation)
     }
 
     pub fn paint(&mut self) -> &Canvas {
@@ -1633,7 +1660,11 @@ impl Page {
             self.paint_cache = None;
         self.layout_generation += 1;
         }
-        if self.paint_cache.is_some() && !dirty && self.paint_viewport == self.viewport {
+        if self.paint_cache.is_some()
+            && !dirty
+            && self.paint_viewport == self.viewport
+            && (self.paint_dpr - self.dpr).abs() < 0.001
+        {
             if self.paint_scroll == scroll && !self.paint_stale {
                 return self.paint_cache.as_ref().expect("paint cache");
             }
@@ -1688,7 +1719,7 @@ impl Page {
                 images: &state.images,
                 viewport: self.viewport,
                 scroll,
-                scale: 1.0,
+                scale: self.dpr,
                 background: veyra_common::Color::WHITE,
                 caret: caret_now,
                 canvases: Some(&state.canvas_images),
@@ -1739,6 +1770,7 @@ impl Page {
             && std::env::var_os("VEYRA_NO_DAMAGE").is_none()
             && self.paint_cache.is_some()
             && self.paint_viewport == self.viewport
+            && (self.paint_dpr - self.dpr).abs() < 0.001
             && self.paint_scroll == scroll
             && self.painted_caret == caret_now
         {
@@ -1750,7 +1782,14 @@ impl Page {
                         let margin = ink_margin(layout);
                         let regions: Vec<Rect> = damage
                             .iter()
-                            .map(|r| expand_rect(Rect::new(r.x - scroll.x, r.y - scroll.y, r.w, r.h), margin + 16.0, &bounds))
+                            .map(|r| {
+                                let d = self.dpr;
+                                expand_rect(
+                                    Rect::new((r.x - scroll.x) * d, (r.y - scroll.y) * d, r.w * d, r.h * d),
+                                    (margin + 16.0) * d,
+                                    &bounds,
+                                )
+                            })
                             .collect();
                         (page_background(layout, veyra_common::Color::WHITE), margin, bounds, regions)
                     };
@@ -1773,6 +1812,14 @@ impl Page {
                                 collect_fixed_rects(root, &mut fixed, &layout.texts);
                             }
                         }
+                        let d = self.dpr;
+                        let fixed: Vec<(Rect, f32)> = fixed
+                            .into_iter()
+                            .map(|(r, reach)| (
+                                Rect::new(r.x * d, r.y * d, r.w * d, r.h * d),
+                                reach * d,
+                            ))
+                            .collect();
                         if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
                             eprintln!("DAMAGE paint regions={} area={:.0} viewport={:.0}", regions.len(), area, bounds.w * bounds.h);
                         }
@@ -1780,6 +1827,7 @@ impl Page {
                         self.paint_cache = Some(canvas);
                         self.paint_scroll = scroll;
                         self.paint_viewport = self.viewport;
+                        self.paint_dpr = self.dpr;
                         self.painted_caret = caret_now;
                         self.paint_stale = false;
                         self.timings.damage_paints += 1;
@@ -1799,7 +1847,7 @@ impl Page {
                 images: &state.images,
                 viewport: self.viewport,
                 scroll,
-                scale: 1.0,
+                scale: self.dpr,
                 background: veyra_common::Color::WHITE,
                 caret: caret_now,
                 canvases: Some(&state.canvas_images),
@@ -1814,6 +1862,7 @@ impl Page {
         self.paint_cache = Some(canvas);
         self.paint_scroll = scroll;
         self.paint_viewport = self.viewport;
+        self.paint_dpr = self.dpr;
         self.painted_caret = caret_now;
         self.paint_stale = false;
         self.rebuild_damage = None;
@@ -1831,7 +1880,6 @@ impl Page {
     /// that assumption, so fixed boxes are painted separately in every region
     /// that is rebuilt.
     fn paint_scrolled(&mut self, dx: i32, dy: i32) {
-        let caret_now = self.focused_caret();
         let Some(mut canvas) = self.paint_cache.take() else {
             self.paint_full();
             return;
@@ -1841,6 +1889,7 @@ impl Page {
         // a new sheet) the whole viewport has to be rasterised instead.
         let mut damage = Vec::new();
         let stale = self.paint_stale;
+        let d = self.dpr;
         if self.paint_stale && std::env::var_os("VEYRA_NO_DAMAGE").is_some() {
             self.paint_cache = Some(canvas);
             self.paint_full();
@@ -1858,7 +1907,13 @@ impl Page {
                     let bounds = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
                     damage = rects
                         .iter()
-                        .map(|r| expand_rect(Rect::new(r.x - scroll_now.x, r.y - scroll_now.y, r.w, r.h), margin + 16.0, &bounds))
+                        .map(|r| {
+                            expand_rect(
+                                Rect::new((r.x - scroll_now.x) * d, (r.y - scroll_now.y) * d, r.w * d, r.h * d),
+                                (margin + 16.0) * d,
+                                &bounds,
+                            )
+                        })
                         .collect();
                     let area: f32 = damage.iter().map(|r| r.w * r.h).sum();
                     if damage.len() > 64 || area > bounds.w * bounds.h * 0.55 {
@@ -1876,11 +1931,13 @@ impl Page {
         }
         let scroll = self.state.borrow().scroll;
         let bounds = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
-        // Content moves opposite to the scroll offset.
-        canvas.scroll_blit(-dx, -dy, self.paint_background);
+        // Content moves opposite to the scroll offset. Scroll deltas are CSS
+        // pixels; the bitmap and its regions are device pixels.
+        let (ddx, ddy) = ((dx as f32 * d) as i32, (dy as f32 * d) as i32);
+        canvas.scroll_blit(-ddx, -ddy, self.paint_background);
 
         let damaged = !damage.is_empty();
-        let mut regions = exposed_regions(dx, dy, bounds.w, bounds.h);
+        let mut regions = exposed_regions(ddx, ddy, bounds.w, bounds.h);
         regions.extend(damage);
         let mut fixed = Vec::new();
         if let Some(layout) = &self.layout {
@@ -1888,6 +1945,10 @@ impl Page {
                 collect_fixed_rects(root, &mut fixed, &layout.texts);
             }
         }
+        let fixed: Vec<(Rect, f32)> = fixed
+            .into_iter()
+            .map(|(r, reach)| (Rect::new(r.x * d, r.y * d, r.w * d, r.h * d), reach * d))
+            .collect();
         // Fixed content stays on screen while the document moves, so the blit
         // dragged its pixels along with the content. Repaint the area it was
         // dragged into (content only), then paint the fixed boxes back where
@@ -1898,13 +1959,14 @@ impl Page {
         // fixed header made a 312 px full-width region of that union, most of
         // it a pointless backdrop fill plus content repaint under the header.
         for (r, reach) in &fixed {
-            let moved = Rect::new(r.x - dx as f32, r.y - dy as f32, r.w, r.h);
+            let moved = Rect::new(r.x - ddx as f32, r.y - ddy as f32, r.w, r.h);
             regions.push(expand_rect(moved, *reach, &bounds));
         }
         let canvas = self.repaint_regions(canvas, regions, &fixed);
         self.paint_cache = Some(canvas);
         self.paint_scroll = scroll;
         self.paint_viewport = self.viewport;
+        self.paint_dpr = self.dpr;
         self.paint_stale = false;
         if stale && damaged {
             self.timings.damage_paints += 1;
@@ -1942,7 +2004,7 @@ impl Page {
             images: &state.images,
             viewport: self.viewport,
             scroll,
-            scale: 1.0,
+            scale: self.dpr,
             background: veyra_common::Color::WHITE,
             caret: caret_now,
             canvases: Some(&state.canvas_images),
@@ -2015,7 +2077,7 @@ impl Page {
             images: &state.images,
             viewport,
             scroll: Point::new(0.0, 0.0),
-            scale: 1.0,
+            scale: self.dpr,
             background: veyra_common::Color::WHITE,
             caret: None,
             canvases: Some(&state.canvas_images),

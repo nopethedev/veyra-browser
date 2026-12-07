@@ -102,13 +102,20 @@ impl State {
         let height = height.max(1);
         let chrome = (CHROME_DP * self.scale).clamp(CHROME_MIN_PX, CHROME_MAX_PX);
         self.chrome_h = chrome.round();
-        let page_h = height.saturating_sub(self.chrome_h as usize).max(1);
-        if self.viewport == (width, page_h) {
-            return;
-        }
-        self.viewport = (width, page_h);
+        // The page lays out in CSS pixels, not physical pixels. Android's
+        // display density is the page's devicePixelRatio; the chrome stays in
+        // physical pixels because it owns the top strip of the framebuffer.
+        let page_px = height.saturating_sub(self.chrome_h as usize).max(1);
+        let css_w = (width as f32 / self.scale).max(1.0);
+        let css_h = (page_px as f32 / self.scale).max(1.0);
+        let viewport = (css_w.round() as usize, css_h.round() as usize);
+        let changed = self.viewport != viewport;
+        self.viewport = viewport;
         if let Some(browser) = self.browser.as_mut() {
-            browser.set_viewport(Size::new(width as f32, page_h as f32));
+            if changed {
+                browser.set_viewport(Size::new(css_w, css_h));
+            }
+            browser.set_dpr(self.scale);
         }
         self.needs_render = true;
     }
@@ -117,7 +124,9 @@ impl State {
         if self.browser.is_none() {
             let (w, h) = self.viewport;
             let size = Size::new(w.max(1) as f32, h.max(1) as f32);
-            self.browser = Some(Browser::with_home(size, DEFAULT_URL));
+            let mut browser = Browser::with_home(size, DEFAULT_URL);
+            browser.set_dpr(self.scale);
+            self.browser = Some(browser);
         }
         self.browser.as_mut().expect("browser initialized")
     }
@@ -136,7 +145,7 @@ impl State {
 
     fn chrome_view(&self) -> ChromeView {
         ChromeView {
-            width: self.viewport.0 as f32,
+            width: self.viewport.0 as f32 * self.scale,
             height: self.chrome_h,
             scale: self.scale,
             url: self.current_url(),
@@ -327,7 +336,7 @@ impl State {
     fn tap(&mut self, app: &AndroidApp, x: f32, y: f32) {
         log::info!("tap at {x:.0},{y:.0} (chrome_h {:.0})", self.chrome_h);
         if y < self.chrome_h {
-            let (back, bar) = chrome_rects(self.viewport.0 as f32, self.chrome_h, self.scale);
+            let (back, bar) = chrome_rects(self.viewport.0 as f32 * self.scale, self.chrome_h, self.scale);
             if back.contains(Point::new(x, y)) || (x < bar.x && y < self.chrome_h) {
                 if self.url_focus || self.page_focus {
                     self.dismiss_ime(app);
@@ -344,11 +353,11 @@ impl State {
             return;
         }
 
-        let page_y = y - self.chrome_h;
+        let page_y = (y - self.chrome_h) / self.scale;
         let nav = self
             .browser()
             .active_page_mut()
-            .and_then(|page| page.handle_click(x, page_y));
+            .and_then(|page| page.handle_click(x / self.scale, page_y));
         if let Some(url) = nav {
             self.dismiss_ime(app);
             self.navigate(&url.to_string());
@@ -639,7 +648,8 @@ fn run(app: AndroidApp) {
                                     }
                                 }
                                 if state.dragging && dy.abs() > 0.5 && y >= state.chrome_h {
-                                    state.scroll(dy);
+                                    // Touch deltas are physical; the document scrolls in CSS px.
+                                    state.scroll(dy / state.scale);
                                 }
                             }
                             MotionAction::Up => {

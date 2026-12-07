@@ -969,7 +969,13 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     define(&g, "outerWidth", it.native("outerWidth", 0, move |_, _, _| Ok(Value::Number(st.borrow().viewport.w as f64))));
     let st = state.clone();
     define(&g, "outerHeight", it.native("outerHeight", 0, move |_, _, _| Ok(Value::Number(st.borrow().viewport.h as f64))));
-    define(&g, "devicePixelRatio", Value::Number(1.0));
+    {
+        let st = state.clone();
+        let dpr = it.native("devicePixelRatio", 0, move |_, _, _| {
+            Ok(Value::Number(st.borrow().dpr.clamp(0.5, 4.0) as f64))
+        });
+        define_accessor(&g, "devicePixelRatio", Some(dpr), None, false);
+    }
     // `window.name` is the empty string in a fresh browsing context, not
     // undefined: pages read it and call string methods on it.
     define(&g, "name", Value::string(""));
@@ -1534,9 +1540,9 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         Ok(obj)
     });
     it.set_global("IntersectionObserver", io);
-    // WebGL contexts are not implemented, but the constructors must exist: UI
-    // code feature-detects them (`typeof WebGLRenderingContext !== "undefined"`)
-    // and throws a ReferenceError otherwise.
+    // WebGL context constructors must exist for feature detection: UI code
+    // checks `typeof WebGLRenderingContext !== "undefined"` and otherwise
+    // throws a ReferenceError.
     for name in ["WebGLRenderingContext", "WebGL2RenderingContext", "OffscreenCanvas"] {
         let ctor = it.native(name, 0, |it, this, _| {
             Ok(match this.as_object() {

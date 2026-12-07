@@ -103,7 +103,7 @@ fn print_help() {
          veyra [url]                     Open the browser window (optionally at a URL)\n\
          veyra ui [url]                  Same as above\n\
          veyra shot <url> <out.png>      Render a page headlessly to a PNG\n\
-             --width N --height N --wait MS --scroll Y --script JS --full-page\n\
+             --width N --height N --wait MS --scroll Y --script JS --full-page --dpr N\n\
          veyra dump <url>                Print document/render/JS diagnostics\n\
          --width N --height N --wait MS\n\
          veyra eval <url> <js>           Evaluate JavaScript after the page loads\n\
@@ -120,6 +120,7 @@ struct Flags {
     height: Option<f32>,
     wait: u64,
     scroll: f32,
+    dpr: Option<f32>,
     full_page: bool,
     console: bool,
     script: Option<String>,
@@ -146,6 +147,10 @@ fn parse_flags(args: &[String]) -> Flags {
             }
             "--scroll" => {
                 flags.scroll = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+                i += 2;
+            }
+            "--dpr" => {
+                flags.dpr = args.get(i + 1).and_then(|v| v.parse().ok());
                 i += 2;
             }
             "--full-page" => {
@@ -182,6 +187,7 @@ fn load_page(url: &str, flags: &Flags) -> Page {
             viewport: Size::new(flags.width.unwrap_or(1280.0), flags.height.unwrap_or(900.0)),
             scripts: true,
             max_script_bytes: 64_000_000,
+            dpr: flags.dpr.unwrap_or(1.0),
         },
     );
     if trace { eprintln!("CLI Page::load ms={}", t_load.elapsed().as_millis()); }

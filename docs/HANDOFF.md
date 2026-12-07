@@ -24,6 +24,22 @@ blockers are listed first, and the ranked engine gaps are in
 
 Read this before trusting a screenshot or a sweep number.
 
+### Gaps closed in the gap-closing round (2026-12-07)
+
+- **High-DPI backing store and `devicePixelRatio`.** `LoadOptions.dpr` now
+  carries device pixels per CSS pixel into `Page`; layout still sees CSS
+  pixels, while painting, damage rectangles, scrolling blits and screenshots
+  multiply by it. `window.devicePixelRatio` reads the same value, the desktop
+  shell takes `VEYRA_DPR`, the CLI takes `--dpr`, and the Android shell feeds
+  its real display density (`density()/160`) into the page while laying the
+  page out at `window_px/density`. Evidence: `tests/fixtures/dpr.html` gives
+  byte-identical box geometry at DPR 1/2/2.6 in both Veyra and Chromium;
+  `scripts/dpr_shots.mjs` reports matching PNG sizes (412x600, 824x1200,
+  1071x1560) and 2.57%/2.69% differing pixels against Chromium at DPR 2/2.6.
+  three.js now sets `setPixelRatio(devicePixelRatio)`; the 412x915 phone pass
+  at DPR 2.6 is **0.39%** differing pixels (r162 and r187, 0 GL errors),
+  while the 500x400 DPR-1 desktop pass is unchanged at 1.18%.
+
 ### Verified gaps from the WebGL / platform round (audit of `264424d..1ac2650`)
 
 Every entry below was reproduced on this machine on 2026-12-07 and is stated as
@@ -54,13 +70,6 @@ gaps a release note must not paper over.
   disk through the engine's storage layer, restore them when the page is
   created, and add cursors and the `versionchange` lifecycle. Until then, say
   “session-only IndexedDB”, not “IndexedDB”.
-- **`devicePixelRatio` is hard-coded to 1 and there is no backing-store scale.**
-  `crates/veyra-engine/src/bindings.rs:972` defines it as `1.0`. A phone-sized
-  comparison must therefore be paired at 412×915 DPR 1; a Chromium capture at
-  DPR 2.6 is 1071×2379 and has no Veyra counterpart. This is also why canvas
-  text and 3D look soft on a high-density phone. Next: plumb a scale factor from
-  the shell/Android density through `Page` into layout, canvas backing stores,
-  screenshots and pointer coordinates, then re-run the phone diff at 2.6x.
 - **Shadow DOM `::part()` is not matched.** `::slotted()` works (cascade
   handles it at `crates/veyra-css/src/cascade.rs:850`), but a host rule
   `#h::part(btn){color:red}` leaves the button black while Chromium paints it

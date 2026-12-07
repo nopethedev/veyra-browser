@@ -79,6 +79,13 @@ struct Shell {
 
 pub fn run(home: Option<String>) -> Result<(), String> {
     let mut browser = Browser::new(Size::new(1280.0, 700.0));
+    // minifb exposes a framebuffer, not a display-density API, so the desktop
+    // shell can only take a ratio from the environment. Android passes its
+    // real display density. Page pixels are rasterised at this ratio and
+    // composited down into the logical window.
+    if let Ok(dpr) = std::env::var("VEYRA_DPR").unwrap_or_default().parse::<f32>() {
+        browser.set_dpr(dpr);
+    }
     if let Some(home) = home {
         if !home.trim().is_empty() {
             browser.navigate(&normalize_url(&home));

@@ -54,6 +54,7 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
             viewport,
             scripts: true,
             max_script_bytes: 64_000_000,
+            ..LoadOptions::default()
         },
     );
     // `Page::load` has already pumped the document to completion; the wait is

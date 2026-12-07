@@ -1,0 +1,47 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>DPR probe</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #ffffff; }
+  body { font: 16px/1.35 sans-serif; color: #111827; }
+  #card {
+    position: absolute; left: 24px; top: 24px; width: 360px;
+    border: 1px solid #1f2937; border-radius: 8px; padding: 16px;
+    background: linear-gradient(135deg, #eff6ff 0%, #ffffff 60%);
+  }
+  #title { font-size: 21px; font-weight: 700; letter-spacing: .2px; margin: 0 0 8px; }
+  #body { font-size: 15.5px; line-height: 22px; margin: 0; }
+  #rule { width: 312px; height: 3px; margin-top: 12px; background: #dc2626; }
+  #dot { position: absolute; left: 44px; top: 180px; width: 37px; height: 37px;
+         border-radius: 50%; background: #2563eb; }
+  #value { position: absolute; left: 96px; top: 184px; font: 14px monospace; color: #374151; }
+</style>
+</head>
+<body>
+  <div id="card">
+    <h1 id="title">High-density rendering</h1>
+    <p id="body">The quick brown fox jumps over the lazy dog. CSS layout must
+    not move when the device pixel ratio changes; only the number of painted
+    device pixels grows.</p>
+    <div id="rule"></div>
+  </div>
+  <div id="dot"></div>
+  <div id="value"></div>
+  <script>
+    document.getElementById('value').textContent = 'dpr=' + window.devicePixelRatio;
+    window.__probe = function () {
+      // `value` is deliberately excluded: its text contains the DPR itself, so
+      // its measured width changes with the label, not with layout.
+      var ids = ['card', 'title', 'body', 'rule', 'dot'];
+      var out = { dpr: window.devicePixelRatio, rects: {}, scrollWidth: document.documentElement.scrollWidth };
+      for (var i = 0; i < ids.length; i++) {
+        var r = document.getElementById(ids[i]).getBoundingClientRect();
+        out.rects[ids[i]] = [r.x, r.y, r.width, r.height];
+      }
+      return JSON.stringify(out);
+    };
+  </script>
+</body>
+</html>

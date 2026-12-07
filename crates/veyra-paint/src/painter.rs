@@ -113,8 +113,8 @@ pub fn page_background(tree: &LayoutTree, fallback: Color) -> Color {
 
 pub fn paint_page(cfg: &PaintConfig) -> Canvas {
     let scale = cfg.scale.clamp(0.25, 4.0);
-    let width = (cfg.viewport.w * scale).ceil().max(1.0) as usize;
-    let height = (cfg.viewport.h * scale).ceil().max(1.0) as usize;
+    let width = (cfg.viewport.w * scale).round().max(1.0) as usize;
+    let height = (cfg.viewport.h * scale).round().max(1.0) as usize;
     let mut canvas = Canvas::new(width, height);
 
     let background = page_background(cfg.tree, cfg.background);
@@ -128,8 +128,8 @@ pub fn paint_page(cfg: &PaintConfig) -> Canvas {
 /// `paint_page`, with drawing operations collected instead of rasterised.
 pub fn record_page(cfg: &PaintConfig) -> crate::DisplayList {
     let scale = cfg.scale.clamp(0.25, 4.0);
-    let width = (cfg.viewport.w * scale).ceil().max(1.0) as usize;
-    let height = (cfg.viewport.h * scale).ceil().max(1.0) as usize;
+    let width = (cfg.viewport.w * scale).round().max(1.0) as usize;
+    let height = (cfg.viewport.h * scale).round().max(1.0) as usize;
     let mut canvas = Canvas::recording(width, height, true);
     canvas.fill(page_background(cfg.tree, cfg.background));
     let bounds = canvas.bounds();

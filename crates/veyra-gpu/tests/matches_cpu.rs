@@ -38,7 +38,7 @@ fn gpu_rendering_matches_the_software_rasteriser() {
     std::fs::write(&path, PAGE).unwrap();
     let mut page = Page::load(
         &format!("file://{}", path.display()),
-        LoadOptions { viewport: Size::new(900.0, 900.0), scripts: false, max_script_bytes: 0 },
+        LoadOptions { viewport: Size::new(900.0, 900.0), scripts: false, max_script_bytes: 0, dpr: 1.0 },
     );
     page.pump();
     page.invalidate_paint();

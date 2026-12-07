@@ -37,6 +37,7 @@ fn load(name: &str, html: &str) -> Page {
             viewport: Size::new(1000.0, 700.0),
             scripts: true,
             max_script_bytes: 1_000_000,
+            ..LoadOptions::default()
         },
     );
     page.pump();

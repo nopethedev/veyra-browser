@@ -28,13 +28,13 @@ const VEYRA = path.resolve(process.env.VEYRA || 'target/release/veyra');
 const SHOTDIFF = path.resolve('target/release/examples/shotdiff');
 const args = process.argv.slice(2).filter((a) => !a.startsWith('--'));
 const versions = args.length ? args : ['0.162.0', 'latest'];
-// The phone pass is part of every run: the same scene, a tall narrow viewport.
-// Veyra has no devicePixelRatio or backing-store scale, so both engines are
-// paired at DPR 1; a Chromium-only 2.6x capture is reported separately as the
-// size a real phone would rasterise.
+// The phone pass is part of every run: the same scene, a tall narrow viewport
+// at a real phone density. Both engines see the same devicePixelRatio (2.6),
+// and three.js allocates its drawing buffer from it, so the comparison is at
+// the density a phone actually rasterises rather than an upscaled 1x image.
 const VIEWPORTS = [
-  { name: 'desktop', w: 500, h: 400 },
-  { name: 'phone', w: 412, h: 915 },
+  { name: 'desktop', w: 500, h: 400, dpr: 1 },
+  { name: 'phone', w: 412, h: 915, dpr: 2.6 },
 ];
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -73,7 +73,7 @@ import { build } from './scene.js';
 const st = document.getElementById('status');
 try {
   const renderer = new THREE.WebGLRenderer({ antialias: false });
-  renderer.setPixelRatio(1); renderer.setSize(${w}, ${h});
+  renderer.setPixelRatio(window.devicePixelRatio || 1); renderer.setSize(${w}, ${h});
   document.body.appendChild(renderer.domElement);
   const { scene, camera } = build(THREE, renderer, ${w} / ${h});
   renderer.render(scene, camera);
@@ -120,7 +120,7 @@ for (const v of versions) {
   for (const vp of VIEWPORTS) {
     const url = `${base}/scene-${v}-${vp.name}.html`;
     const suffix = vp.name === 'desktop' ? '' : `-${vp.name}`;
-    const ctx = await browser.newContext({ viewport: { width: vp.w, height: vp.h } });
+    const ctx = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: vp.dpr });
     const p = await ctx.newPage();
     if (v === '0.162.0' || /^0\.1([0-5]\d|6[0-2])\./.test(v)) {
       // Keep Chromium on WebGL 1 for the releases that still fall back to it.
@@ -134,27 +134,18 @@ for (const v of versions) {
     const chromeStatus = await p.evaluate(() => document.getElementById('status').textContent);
     const chromePng = path.join(OUT, `chrome-${v}${suffix}.png`);
     await p.screenshot({ path: chromePng });
-    if (vp.name === 'phone') {
-      // What a 2.6x phone actually rasterises; Veyra cannot match this yet.
-      const hi = await browser.newContext({ viewport: { width: vp.w, height: vp.h }, deviceScaleFactor: 2.6 });
-      const hp = await hi.newPage();
-      await hp.goto(url);
-      await hp.waitForTimeout(1500);
-      await hp.screenshot({ path: path.join(OUT, `chrome-${v}-phone-dpr2.6.png`) });
-      await hi.close();
-    }
     await ctx.close();
     const veyraPng = path.join(OUT, `veyra-${v}${suffix}.png`);
     let veyraStatus;
     try {
-      await run(VEYRA, ['shot', url, veyraPng, '--width', String(vp.w), '--height', String(vp.h), '--wait', '3000']);
-      veyraStatus = (await run(VEYRA, ['eval', url, 'document.getElementById("status").textContent', '--width', String(vp.w), '--height', String(vp.h), '--wait', '3000'])).stdout.trim().split('\n').pop();
+      await run(VEYRA, ['shot', url, veyraPng, '--width', String(vp.w), '--height', String(vp.h), '--dpr', String(vp.dpr), '--wait', '3000']);
+      veyraStatus = (await run(VEYRA, ['eval', url, 'document.getElementById("status").textContent', '--width', String(vp.w), '--height', String(vp.h), '--dpr', String(vp.dpr), '--wait', '3000'])).stdout.trim().split('\n').pop();
     } catch (e) {
       veyraStatus = `shot failed: ${String(e.stderr || e.message).trim().slice(0, 200)}`;
     }
     const diff = (await run(SHOTDIFF, [chromePng, veyraPng, path.join(OUT, `diff-${v}${suffix}`), '--pad'])).stdout.split('\n')[0];
     const pct = /([\d.]+)% of pixels/.exec(diff)?.[1] ?? '?';
-    console.log(`three ${v} ${vp.name} ${vp.w}x${vp.h}: chrome "${chromeStatus}" | veyra "${veyraStatus}" | ${pct}% of pixels differ`);
+    console.log(`three ${v} ${vp.name} ${vp.w}x${vp.h}@${vp.dpr}x: chrome "${chromeStatus}" | veyra "${veyraStatus}" | ${pct}% of pixels differ`);
   }
 }
 await browser.close();
