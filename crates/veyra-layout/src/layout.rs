@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use veyra_common::{Edges, Point, Rect, Size, Url};
 use veyra_css::style::{
-    FontStyle, GridAutoFlow, ListStylePosition, OverflowWrap, TextDecoration, TextTransform,
-    VerticalAlign, WordBreak,
+    FontStyle, GridAutoFlow, ListStylePosition, OverflowWrap, TableLayout, TextDecoration,
+    TextTransform, VerticalAlign, WordBreak,
 };
 use veyra_css::values::*;
 use veyra_css::{ComputedStyle, PseudoElement, StyleEngine};
@@ -674,13 +674,18 @@ struct Engine<'a> {
     debug_grid: bool,
 }
 
-/// Blink keeps used lengths in LayoutUnits of 1/64 px and truncates a
-/// fractional computed line-height on the way in. Truncating here is not
-/// cosmetic: blog.rust-lang.org sets `line-height: 43.2px`, which Chromium
-/// uses as 43.1875px. Without the truncation each of its 404 post rows was
-/// 0.0125px too tall and the list drifted 5px past Chromium's.
-fn quantize_line_height(v: f32) -> f32 {
-    (v * 64.0).floor() / 64.0
+/// Blink keeps used lengths in LayoutUnits of 1/64 px. It reaches that unit
+/// by different routes: a unitless `line-height` is floored, while a
+/// length/percentage is rounded to nearest. Both matter. blog.rust-lang.org's
+/// `font-size:27px;line-height:1.6` is 43.2 and Chromium uses 43.1875; flooring
+/// that keeps its 404 post rows from drifting 5px. `line-height:22.4px` is
+/// 22.40625 in Chromium, not the floored 22.390625.
+fn quantize_line_height(v: f32, unitless: bool) -> f32 {
+    if unitless {
+        (v * 64.0).floor() / 64.0
+    } else {
+        (v * 64.0).round() / 64.0
+    }
 }
 
 /// The line height Chromium uses. `line-height: normal` is not 1.2em: it is
@@ -691,7 +696,7 @@ fn used_line_height(fonts: &dyn TextMeasure, style: &ComputedStyle) -> f32 {
     if style.line_height_normal {
         fonts.metrics(&FontSpec::from_style(style)).normal_line_height()
     } else {
-        quantize_line_height(style.line_height)
+        quantize_line_height(style.line_height, style.line_height_unitless)
     }
 }
 
@@ -4037,9 +4042,26 @@ impl<'a> Engine<'a> {
                             let mut buf = [0u8; 4];
                             widest = widest.max(self.fonts.measure(ch.encode_utf8(&mut buf), &font));
                         }
+                    } else if style.white_space == WhiteSpace::Nowrap || style.white_space == WhiteSpace::Pre {
+                        widest = widest.max(self.fonts.measure(&text, &font));
                     } else {
                         for word in text.split(is_css_space).filter(|w| !w.is_empty()) {
-                            widest = widest.max(self.fonts.measure(word, &font));
+                            // A hyphen is a soft wrap opportunity: the
+                            // min-content width of `background-attachment` is
+                            // its longest hyphen chunk, not the whole
+                            // identifier. Measuring whole property names made
+                            // CSS2's property-index table 113px wider than its
+                            // container.
+                            let mut start = 0usize;
+                            for (i, ch) in word.char_indices() {
+                                if ch == '-' && i + 1 < word.len() {
+                                    widest = widest.max(self.fonts.measure(&word[start..=i], &font));
+                                    start = i + 1;
+                                }
+                            }
+                            if start < word.len() {
+                                widest = widest.max(self.fonts.measure(&word[start..], &font));
+                            }
                         }
                     }
                 }
@@ -6189,58 +6211,63 @@ impl<'a> Engine<'a> {
         // Auto table layout: each column gets at least its min-content width
         // and prefers its max-content width, then leftover space is shared.
         let avail = (content.w - spacing * (ncols + 1) as f32).max(0.0);
-        let (min_w, max_w, fixed) = self.table_column_sizes(&rows, ncols, avail);
-        // Definite-width columns are pinned; the remaining width is shared
-        // among the auto columns only, as Chromium does.
-        let pinned: f32 = fixed.iter().flatten().sum();
-        let free: Vec<usize> = (0..ncols).filter(|i| fixed[*i].is_none()).collect();
-        let free_avail = (avail - pinned).max(0.0);
-        let sum_min: f32 = free.iter().map(|i| min_w[*i]).sum();
-        let sum_max: f32 = free.iter().map(|i| max_w[*i]).sum();
-        let mut col_w = vec![0.0f32; ncols];
-        for (i, w) in col_w.iter_mut().enumerate() {
-            if let Some(fixed_w) = fixed[i] {
-                *w = fixed_w;
-            }
-        }
-        if free.is_empty() {
-            // Every column has a definite width; the table is as wide as them.
-        } else if free_avail <= sum_min {
-            for i in &free {
-                col_w[*i] = min_w[*i];
-            }
-        } else if free_avail >= sum_max {
-            // Surplus width is shared in proportion to each column's preferred
-            // width (CSS 2.1 17.5.2.2), so a narrow rank column stays narrow
-            // instead of growing to a third of Hacker News' page.
-            let extra = free_avail - sum_max;
-            for i in &free {
-                let share = if sum_max > 0.0 {
-                    extra * max_w[*i] / sum_max
-                } else {
-                    extra / free.len() as f32
-                };
-                col_w[*i] = max_w[*i] + share;
-            }
+        let col_w = if style.table_layout == TableLayout::Fixed {
+            self.table_fixed_column_widths(node, &rows, ncols, avail)
         } else {
-            let need = sum_max - free_avail;
-            let slack_total: f32 = free.iter().map(|i| max_w[*i] - min_w[*i]).sum();
-            for i in &free {
-                let slack = max_w[*i] - min_w[*i];
-                let cut = if slack_total > 0.0 {
-                    need * slack / slack_total
-                } else {
-                    need / free.len() as f32
-                };
-                col_w[*i] = (max_w[*i] - cut).max(min_w[*i]);
+            let (min_w, max_w, fixed) = self.table_column_sizes(&rows, ncols, avail);
+            // Definite-width columns are pinned; the remaining width is shared
+            // among the auto columns only, as Chromium does.
+            let pinned: f32 = fixed.iter().flatten().sum();
+            let free: Vec<usize> = (0..ncols).filter(|i| fixed[*i].is_none()).collect();
+            let free_avail = (avail - pinned).max(0.0);
+            let sum_min: f32 = free.iter().map(|i| min_w[*i]).sum();
+            let sum_max: f32 = free.iter().map(|i| max_w[*i]).sum();
+            let mut col_w = vec![0.0f32; ncols];
+            for (i, w) in col_w.iter_mut().enumerate() {
+                if let Some(fixed_w) = fixed[i] {
+                    *w = fixed_w;
+                }
             }
-        }
-        if std::env::var_os("VEYRA_TABLE_DEBUG").is_some() {
-            eprintln!(
-                "VEYRA-TABLE id={:?} avail={avail:.1} min={min_w:?} max={max_w:?} w={col_w:?}",
-                self.doc.attr(node, "id")
-            );
-        }
+            if free.is_empty() {
+                // Every column has a definite width; the table is as wide as them.
+            } else if free_avail <= sum_min {
+                for i in &free {
+                    col_w[*i] = min_w[*i];
+                }
+            } else if free_avail >= sum_max {
+                // Surplus width is shared in proportion to each column's preferred
+                // width (CSS 2.1 17.5.2.2), so a narrow rank column stays narrow
+                // instead of growing to a third of Hacker News' page.
+                let extra = free_avail - sum_max;
+                for i in &free {
+                    let share = if sum_max > 0.0 {
+                        extra * max_w[*i] / sum_max
+                    } else {
+                        extra / free.len() as f32
+                    };
+                    col_w[*i] = max_w[*i] + share;
+                }
+            } else {
+                let need = sum_max - free_avail;
+                let slack_total: f32 = free.iter().map(|i| max_w[*i] - min_w[*i]).sum();
+                for i in &free {
+                    let slack = max_w[*i] - min_w[*i];
+                    let cut = if slack_total > 0.0 {
+                        need * slack / slack_total
+                    } else {
+                        need / free.len() as f32
+                    };
+                    col_w[*i] = (max_w[*i] - cut).max(min_w[*i]);
+                }
+            }
+            if std::env::var_os("VEYRA_TABLE_DEBUG").is_some() {
+                eprintln!(
+                    "VEYRA-TABLE id={:?} avail={avail:.1} min={min_w:?} max={max_w:?} w={col_w:?}",
+                    self.doc.attr(node, "id")
+                );
+            }
+            col_w
+        };
         let mut children = Vec::new();
         let mut y = content.y + spacing;
         let mut caption_h = 0.0;
@@ -6562,6 +6589,86 @@ impl<'a> Engine<'a> {
         }
         flush(&mut loose, &mut rows);
         (rows, captions)
+    }
+
+    /// Column widths for `table-layout: fixed`: the first row and `<col>`
+    /// widths decide, content is not measured, and columns without a width
+    /// share what is left equally (CSS 2.1 17.5.2.1). Without this branch a
+    /// fixed table was laid out with the auto algorithm: a 100/200/300px
+    /// three-column fixture came out 101.36/188.01/310.63.
+    fn table_fixed_column_widths(
+        &self,
+        node: NodeId,
+        rows: &[(Option<NodeId>, Vec<NodeId>)],
+        ncols: usize,
+        avail: f32,
+    ) -> Vec<f32> {
+        let mut widths: Vec<Option<f32>> = vec![None; ncols];
+        let mut idx = 0usize;
+        let mut add = |col: NodeId, widths: &mut Vec<Option<f32>>, idx: &mut usize| {
+            if *idx >= ncols {
+                return;
+            }
+            let span = self
+                .doc
+                .attr(col, "span")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(1)
+                .clamp(1, ncols - *idx);
+            if let Some(w) = self.style_of(col).width.resolve(avail) {
+                for k in 0..span {
+                    if *idx + k < ncols {
+                        widths[*idx + k] = Some(w);
+                    }
+                }
+            }
+            *idx += span;
+        };
+        for child in self.doc.rendered_children(node) {
+            match self.style_of(child).display {
+                Display::TableColumn => add(child, &mut widths, &mut idx),
+                Display::TableColumnGroup => {
+                    for col in self.doc.element_children(child) {
+                        if self.style_of(col).display == Display::TableColumn {
+                            add(col, &mut widths, &mut idx);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A definite width on a first-row cell also fixes its column.
+        if let Some((_, cells)) = rows.first() {
+            let mut cidx = 0usize;
+            for cell in cells {
+                if cidx >= ncols {
+                    break;
+                }
+                let span = self.colspan(*cell).min(ncols - cidx).max(1);
+                let cs = self.style_of(*cell);
+                if widths[cidx].is_none() {
+                    if let Some(w) = cs.width.resolve(avail) {
+                        let edges = cs.padding.to_edges(avail).horizontal()
+                            + cs.border_edges_width().horizontal();
+                        let border_w = if cs.box_sizing == BoxSizing::BorderBox {
+                            w
+                        } else {
+                            w + edges
+                        };
+                        for k in 0..span {
+                            if cidx + k < ncols && widths[cidx + k].is_none() {
+                                widths[cidx + k] = Some(border_w / span as f32);
+                            }
+                        }
+                    }
+                }
+                cidx += span;
+            }
+        }
+        let pinned: f32 = widths.iter().flatten().sum();
+        let auto = widths.iter().filter(|w| w.is_none()).count();
+        let share = if auto > 0 { (avail - pinned).max(0.0) / auto as f32 } else { 0.0 };
+        widths.into_iter().map(|w| w.unwrap_or(share)).collect()
     }
 
     /// Min- and max-content width of each column. A `colspan` cell contributes
@@ -7506,17 +7613,49 @@ mod tests {
     }
 
     #[test]
-    fn fractional_line_height_truncates_to_layout_unit() {
-        // Blink stores used lengths in 1/64px units. `line-height: 43.2px`
-        // becomes 43.1875px; keeping 43.2 made blog.rust-lang.org's 404 post
-        // rows accumulate five extra pixels of height.
+    fn fixed_table_uses_col_widths_and_equal_auto_columns() {
+        // `table-layout:fixed` does not measure content: a 100/200/300px
+        // colgroup makes the columns exactly those widths.
         let (doc, tree) = build(
-            "<div id=a>x</div>",
-            "body{margin:0} #a{font-size:27px;line-height:43.2px}",
+            "<table id=t><colgroup><col style='width:100px'><col style='width:200px'><col style='width:300px'></colgroup><tr><td id=a>alpha</td><td id=b>bravo</td><td id=c>charlie</td></tr></table>",
+            "body{margin:0} table{table-layout:fixed;width:600px;border-spacing:0} td{padding:0}",
+            1000.0,
+        );
+        let b = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()];
+        assert!((b("t").w - 600.0).abs() < 0.01, "table {}", b("t").w);
+        assert!((b("a").w - 100.0).abs() < 0.01, "first {}", b("a").w);
+        assert!((b("b").w - 200.0).abs() < 0.01, "second {}", b("b").w);
+        assert!((b("c").w - 300.0).abs() < 0.01, "third {}", b("c").w);
+    }
+
+    #[test]
+    fn hyphenated_word_min_content_breaks_after_hyphens() {
+        // A table in a 20px wrapper is as wide as its column's min-content
+        // width. `alpha-beta-gamma-delta` may break after each hyphen, so its
+        // minimum is one hyphen chunk, not the whole 145px word.
+        let (doc, tree) = build(
+            "<div style='width:20px'><table id=t><tr><td>alpha-beta-gamma-delta</td></tr></table></div>",
+            "body{margin:0} table{border-spacing:0} td{padding:0}",
+            200.0,
+        );
+        let t = tree.boxes[&doc.get_element_by_id("t").unwrap()].w;
+        assert!(t < 80.0, "table min-content width {t}");
+    }
+
+    #[test]
+    fn fractional_line_height_uses_blinks_layout_unit_rounding() {
+        // Unitless line-height is floored: 27px * 1.6 = 43.2 becomes 43.1875.
+        // A length is rounded: 22.4px becomes 22.40625. Keeping 43.2 made
+        // blog.rust-lang.org's 404 post rows accumulate five extra pixels of
+        // height, and flooring lengths put explicit line-heights one unit low.
+        let (doc, tree) = build(
+            "<div id=u>x</div><div id=e>x</div>",
+            "body{margin:0} #u{font-size:27px;line-height:1.6} #e{font-size:16px;line-height:22.4px}",
             500.0,
         );
-        let h = tree.boxes[&doc.get_element_by_id("a").unwrap()].h;
-        assert!((h - 43.1875).abs() < 1e-4, "line box {h}");
+        let h = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()].h;
+        assert!((h("u") - 43.1875).abs() < 1e-4, "unitless line box {}", h("u"));
+        assert!((h("e") - 22.40625).abs() < 1e-4, "length line box {}", h("e"));
     }
 
     #[test]

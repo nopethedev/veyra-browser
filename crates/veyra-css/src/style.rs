@@ -387,6 +387,10 @@ pub struct ComputedStyle {
     /// Whether the computed `line-height` is the keyword `normal` (Chromium
     /// prints `normal`, not the resolved pixel value, for it).
     pub line_height_normal: bool,
+    /// Whether `line-height` came from a unitless number. Blink converts that
+    /// path with a floor but a length/percentage path with a round, so the
+    /// distinction survives into used-value quantisation.
+    pub line_height_unitless: bool,
     /// Whether `light-dark()` resolves to its dark argument. Set by
     /// `color-scheme`, inherited like the spec requires.
     pub dark_scheme: bool,
@@ -579,6 +583,7 @@ impl ComputedStyle {
             line_height: 19.2,
             line_height_factor: Some(1.2),
             line_height_normal: true,
+            line_height_unitless: false,
             dark_scheme: false,
             container_type: ContainerType::Normal,
             container_name: String::new(),
@@ -679,6 +684,7 @@ impl ComputedStyle {
         s.line_height = parent.line_height;
         s.line_height_factor = parent.line_height_factor;
         s.line_height_normal = parent.line_height_normal;
+        s.line_height_unitless = parent.line_height_unitless;
         s.dark_scheme = parent.dark_scheme;
         if let Some(f) = s.line_height_factor {
             s.line_height = (f * s.font_size).max(1.0);
@@ -1319,6 +1325,7 @@ impl ComputedStyle {
                     self.line_height_factor = Some(1.2);
                     self.line_height = (self.font_size * 1.2).max(1.0);
                     self.line_height_normal = true;
+                    self.line_height_unitless = false;
                 } else if let Some(n) = v
                     .strip_prefix("calc(")
                     .and_then(|_| parse_calc_number(v, self.font_size, ctx.root_font_size, vp))
@@ -1328,17 +1335,20 @@ impl ComputedStyle {
                     self.line_height_factor = Some(n);
                     self.line_height = (n * self.font_size).max(1.0);
                     self.line_height_normal = false;
+                    self.line_height_unitless = true;
                 } else if let Ok(n) = v.parse::<f32>() {
                     // Unitless: keeps inheriting as a factor, not as pixels.
                     self.line_height_factor = Some(n);
                     self.line_height = (n * self.font_size).max(1.0);
                     self.line_height_normal = false;
+                    self.line_height_unitless = true;
                 } else if let Some(lh) = parse_length(v, self.font_size, ctx.root_font_size, vp)
                     .and_then(|l| l.resolve(self.font_size))
                 {
                     self.line_height_factor = None;
                     self.line_height = lh.max(1.0);
                     self.line_height_normal = false;
+                    self.line_height_unitless = false;
                 }
             }
             "letter-spacing" => {
@@ -1926,6 +1936,7 @@ impl ComputedStyle {
                 self.line_height = src.line_height;
                 self.line_height_factor = src.line_height_factor;
                 self.line_height_normal = src.line_height_normal;
+                self.line_height_unitless = src.line_height_unitless;
             }
             "font-family" => self.font_family = src.font_family.clone(),
             "font-size" => self.font_size = src.font_size,
@@ -1938,6 +1949,7 @@ impl ComputedStyle {
                 self.line_height = src.line_height;
                 self.line_height_factor = src.line_height_factor;
                 self.line_height_normal = src.line_height_normal;
+                self.line_height_unitless = src.line_height_unitless;
             }
             "color-scheme" => self.dark_scheme = src.dark_scheme,
             "scrollbar-gutter" => self.scrollbar_gutter_stable = src.scrollbar_gutter_stable,
@@ -2383,18 +2395,21 @@ fn parse_font_shorthand(style: &mut ComputedStyle, value: &str, ctx: &StyleCtx) 
             style.line_height_factor = Some(n);
             style.line_height = (n * style.font_size).max(1.0);
             style.line_height_normal = false;
+            style.line_height_unitless = true;
         } else if let Some(lh) = parse_length(lp.trim(), ctx.font_size, ctx.root_font_size, ctx.viewport)
             .and_then(|l| l.resolve(ctx.font_size))
         {
             style.line_height_factor = None;
             style.line_height = lh.max(1.0);
             style.line_height_normal = false;
+            style.line_height_unitless = false;
         }
     } else {
         // The `font` shorthand resets `line-height` to normal when it omits one.
         style.line_height_factor = Some(1.2);
         style.line_height = (style.font_size * 1.2).max(1.0);
         style.line_height_normal = true;
+        style.line_height_unitless = false;
     }
     idx += 1;
     if idx < tokens.len() {

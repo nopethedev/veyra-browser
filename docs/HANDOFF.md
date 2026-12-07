@@ -29,14 +29,29 @@ Read this before trusting a screenshot or a sweep number.
   list markers, flex text). Median document-height error moved 0.446% → 0.367%
   on that sweep; the geometry round below then measured 0.391% all / 0.440%
   stable, with the stable pixel median unchanged (8.620%).
-- **Fractional line-heights were accumulating vertical error.** Blink stores
-  used lengths in 1/64px LayoutUnits; Veyra kept the computed float. On
-  blog.rust-lang.org `line-height: 43.2px` made every one of its 404 post rows
-  0.0125px too tall, drifting 5px past Chromium by the end of the list. Layout
-  now truncates the used line-height to 1/64px; the same probe returns the exact
-  Chromium document height (28,752.172px), and the dedicated regression test
-  asserts 43.2px becomes 43.1875px. This is the first geometry sub-class fixed
-  from the box classifier, not a text-rasterisation change.
+- **Line-height truncation and vertical-offset rounding are done.** Blink
+  stores used lengths in 1/64px LayoutUnits, and it reaches that unit by two
+  routes: a unitless `line-height` is floored, while a length/percentage is
+  rounded to nearest. Veyra now does both. blog.rust-lang.org's
+  `font-size:27px; line-height:1.6` is 43.2 and becomes 43.1875, so its 404 post
+  rows no longer drift 5px; `line-height:22.4px` becomes 22.40625, not the
+  floored 22.390625. A fixture with unitless, percentage, em, px and pt values
+  now matches Chromium's line-box y/height exactly. **The Hacker News regression
+  reported after the first truncation change was not caused by truncation or
+  snapping:** the pre-change and current binaries produce byte-identical HN
+  screenshots on the same live page (`md5 c9efece73d914d104a62a92aa35b8833`),
+  so that swing was the front page changing between captures.
+- **Table sizing is in progress.** The measured split was: CSS2's 100-row auto
+  table was 1,051px wide in a 938px container because cells measured hyphenated
+  property names as unbreakable (min/max-content contribution); the fixed
+  fixture rendered empty because `colgroup` closed its table, then laid out its
+  100/200/300px columns as 101.36/188.01/310.63 (fixed algorithm missing);
+  border-collapse tables still over-count collapsed edges by about 1px per row
+  and 2px per table (Markdown Guide rows +1px, its three tables +8/+4/+3px tall;
+  the auto fixture 738px vs Chromium's 736px; HN's inner table 860.8 vs 856.8).
+  The first three are fixed: CSS2's table is now 938px and the fixed fixture is
+  exactly 100/200/300. **The next table lever is border-collapse edge math**
+  (half-border offsets and collapsed row heights), not the auto distribution.
 - **Remaining line-break differences are layout-driven, not shaping.** NPR,
   CERN and OpenBSD rows differ where a container's width or vertical position
   differs; the text itself advances correctly. Treat further wrap work as a
@@ -449,12 +464,14 @@ inside a flex item, not a shared basis/grow/shrink error. The first class with o
 proven mechanism was **vertical-offset**.
 
 What was actually wrong: Blink stores used lengths in LayoutUnits of 1/64px and
-truncates a fractional computed line-height. Blog.rust-lang.org sets
-`line-height: 43.2px`; Veyra used 43.2, Chromium 43.1875, so each of the 404 post
-rows was 0.0125px too tall and the list ended 5px lower than Chromium. Layout now
-truncates the used line-height to 1/64px (`quantize_line_height`). A same-page
+quantises a fractional computed line-height; a unitless factor is floored while a
+length/percentage is rounded. Blog.rust-lang.org sets `font-size:27px;
+line-height:1.6`; Veyra used 43.2, Chromium 43.1875, so each of the 404 post rows
+was 0.0125px too tall and the list ended 5px lower than Chromium. Layout now
+floors unitless factors and rounds lengths (`quantize_line_height`). A same-page
 probe after the change returns the exact Chromium document height
-(28,752.172px); the regression test asserts 43.2px becomes 43.1875px.
+(28,752.172px); the regression test asserts both 43.2 → 43.1875 (unitless) and
+22.4px → 22.40625 (length).
 
 `artifacts/realpages-geometry/` is this build, against fresh Chromium captures:
 
@@ -467,12 +484,14 @@ probe after the change returns the exact Chromium document height
   Python docs 1024 moved −14px. The headline median is flat; this is a correctness
   fix, not a median win.
 - **Worse pages:** Hacker News 1024 **9.95% → 10.40% (+5,589 px)** and 1440
-  **7.15% → 7.47% (+5,607 px)**; both engines re-captured at 1210px height, so the
-  move is code-attributable to the changed line boxes. rust-lang 1440
-  **5.35% → 5.45% (+4,799 px)**, MDN table 1024 **9.35% → 9.38% (+6,466 px)** and
-  Grid by Example 1024 **11.32% → 11.36% (+5,663 px)** keep the same document
-  heights in both engines. USAGov +0.04pp (+1,440/+1,756 px), Bootstrap Docs 1024
-  +0.02pp (+851 px), Debian 1440 +0.01pp (+171 px).
+  **7.15% → 7.47% (+5,607 px)**. This pairing was later disproved as a code
+  regression: the pre-change and current binaries produce byte-identical HN
+  screenshots on the same live page, so the front page changed between captures.
+  rust-lang 1440 **5.35% → 5.45% (+4,799 px)**, MDN table 1024
+  **9.35% → 9.38% (+6,466 px)** and Grid by Example 1024
+  **11.32% → 11.36% (+5,663 px)** keep the same document heights in both engines.
+  USAGov +0.04pp (+1,440/+1,756 px), Bootstrap Docs 1024 +0.02pp (+851 px),
+  Debian 1440 +0.01pp (+171 px).
 - **Better pages:** Rust blog 1024 **5.55% → 3.61% (−1.94 pp)** and 1440
   **3.90% → 2.47% (−1.43 pp)**, heights 29,479/29,383 against Chromium's
   29,478/29,382; Wikipedia 1024 18.10% → 17.52% (Chromium's own height fell 614px,
@@ -487,6 +506,85 @@ rounding fix: replaying the pre-change and current binaries on the same live pag
 gave identical screenshots (md5 `f37b704f7e5ea1f7d009391066697c82`) and identical
 geometry (`doc=1799`, `ol=1556.98046875`), so the old 1800 → 1796 swing was the
 page's live content. The new 1799 above is the same +7px that build always had.
+
+### Seventh round, 2026-12-07 (line-box rounding and table sizing)
+
+**Line boxes.** The HN question is answered above: its reported regression was
+live content, not truncation and not missing snapping. A fixture covering
+unitless `1.4`, `140%`, `1.4em`, `22.4px` and `22.4pt` showed Chromium floors the
+unitless path but rounds the length paths; Veyra was flooring all of them. Layout
+now preserves that distinction and the fixture's y/height values match Chromium
+exactly. On the geometry sweep this removed rust-blog's 264/261 vertical-offset
+roots entirely (its rows now sit on Chromium's boundaries) and one Markdown Guide
+vertical root. HN remained byte-identical to the pre-change binary.
+
+**Table split, measured before changing anything.** The fixed fixture
+(`table-layout:fixed`, `<col>` 100/200/300, table 600px) parsed empty because
+`colgroup` closed the table; once parsed, the auto algorithm produced
+101.36/188.01/310.63. The auto shrink-to-fit fixture was 738px vs Chromium's 736,
+with every cell 1px wide and rows 1px tall (border-collapse edges). CSS2's 100-row
+auto table was 1,051px in a 938px container: its column min-content sum was 1,033
+because `background-attachment`-style names were measured as one word instead of
+splitting after hyphens. HN's inner table was 860.8 vs 856.8 and its outer table
+height 1,212.3 vs 1,194.3; Markdown Guide's three tables had correct widths but
++8/+4/+3px heights. Split: **auto/min-max content 3 tables, border-collapse edge
+math 4 tables, fixed layout 1 table** (the 8 tables measured across the five
+probes; border-collapse overlaps the other classes).
+
+Fixes this round:
+
+1. **`colgroup` stays inside its table** (`veyra-html`): it used to close the
+   `<table>`, dropping every row; the fixed fixture was genuinely empty.
+2. **`table-layout:fixed`** (`veyra-layout`): `<col>`/first-row definite widths
+   are pinned, remaining columns share the rest equally, and content is not
+   measured. The fixed fixture is now exactly 600px with 100/200/300 cells.
+3. **Hyphen break opportunities in min-content** (`veyra-layout`): a word's
+   minimum is its longest hyphen chunk, matching Chromium's line breaker. CSS2's
+   auto table dropped from 1,051px to Chromium's 938px; its first columns are now
+   135.9/197.4/124.2/142.6 vs Chromium's 132.5/209.3/121.8/138.4 (width fixed,
+   distribution still off), table height 7,457 vs 7,362.
+
+Remaining table gap: **border-collapse half-border math**. The auto fixture is
+still 738 vs 736 and 1px taller per row; Markdown Guide's rows are still +1px;
+HN's inner table is still +4px wide. That is the next lever, not another
+min-content change.
+
+Sweep after these fixes (`artifacts/realpages-geometry/`, 62 captures; Chromium
+screenshots reused for both Veyra captures):
+
+- **All 62: 8.620% → 8.935%; 60 stable (lite-cnn excluded): 8.620% → 8.620%.**
+  The all-62 move is entirely lite-cnn's live content: its Veyra screenshots are
+  byte-identical before/after, while Chromium's page changed (9.94%→19.58% at
+  1024, 7.20%→14.09% at 1440).
+- **Median absolute document-height error: 0.391% → 0.489% all 62; 0.440% →
+  0.555% over the 60 stable.** Both headline moves are the two dawn-product
+  captures: Shopify served Veyra its “Verify your browser” challenge during this
+  run (768/900px pages, no stylesheets), so those are failed captures, not
+  layout. Over the 58 comparable captures the height error is unchanged at
+  0.489%, and the 58-capture pixel median is unchanged at 8.935%.
+- **Worse stable pages (>0.2pp):** dawn-product 1024 2.92%→4.98% (+2.06pp) and
+  1440 3.30%→4.16% (+0.86pp), both the Shopify challenge; CSS2 property index
+  1440 20.11%→20.32% (+0.21pp), where the table is now the correct 938px wide but
+  its columns are still distributed differently and the page above it starts
+  108px lower. Smaller stable moves: wikipedia +0.07/+0.10, css2 1024 +0.07,
+  bootstrap-docs 1440 +0.12, mdn 1440 +0.06, python-docs 1440 +0.07.
+- **Better stable pages (>0.2pp):** Hacker News 1024 10.40%→9.48% (−0.92pp) and
+  1440 7.47%→6.88% (−0.59pp). Its old/current Veyra screenshots are identical,
+  so this is Chromium's live front page matching Veyra better, not a code win.
+  No code change in this round improved a stable page by more than 0.2pp.
+- **Geometry after (captures, before in parentheses):** other 48 (49),
+  vertical-offset 33 (37), flex-sizing 31 (31), percentage-auto-width 21 (21),
+  margin-collapsing 10 (9), table-column-width 6 (5). Total root divergences fell
+  **2,270 → 1,335** and differing elements **39,951 → 21,996**. Rust blog went
+  from 273/270 roots and 1,162/1,152 off elements to 10 roots and 16 off elements
+  at both widths; IANA 283→83 roots (3,341→941 off); Python docs' off elements
+  3,348→824 with its roots 4→3; Wikipedia's off elements 3,274→573 with root
+  count unchanged. Those are the line-box rounding effect. CSS2 moved from
+  `other` (102 roots) to `table-column-width` (99 roots) at 1024: the table width
+  is fixed, but its columns are still the visible table error. Markdown Guide lost
+  its vertical root. Dawn collection 1024 is the one live-content outlier in the
+  other direction (3→10 roots, 8→570 off elements as more of the page loaded);
+  dawn-product's 2 captures are the Shopify challenge, not layout.
 
 ## Android
 

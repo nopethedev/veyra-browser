@@ -456,11 +456,7 @@ impl<'a> TreeBuilder<'a> {
             }
             "caption" | "colgroup" | "thead" | "tbody" | "tfoot" => {
                 self.ensure_body();
-                if name == "colgroup" {
-                    if self.doc.tag_name(self.current()) == "table" {
-                        self.close_in_scope("table");
-                    }
-                } else {
+                if name != "colgroup" {
                     self.pop_table_group();
                 }
                 let node = self.insert_element(name, attrs);
@@ -816,6 +812,16 @@ mod tests {
         assert_eq!(doc.query_selector_all(doc.root, "table tr").len(), 2);
         assert_eq!(doc.query_selector_all(doc.root, "td").len(), 3);
         assert_eq!(doc.query_selector_all(doc.root, "tbody").len(), 1);
+    }
+
+    #[test]
+    fn colgroup_stays_inside_its_table() {
+        // `colgroup` used to close the table element, dropping every row, so
+        // a `table-layout:fixed` table with `<col>` widths parsed empty.
+        let doc = parse("<table id=t><colgroup><col style='width:100px'></colgroup><tr><td>a</table>");
+        assert_eq!(doc.query_selector_all(doc.root, "table tr").len(), 1);
+        assert_eq!(doc.query_selector_all(doc.root, "table colgroup col").len(), 1);
+        assert_eq!(doc.query_selector_all(doc.root, "td").len(), 1);
     }
 
     #[test]
