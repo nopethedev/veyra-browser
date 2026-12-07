@@ -1605,7 +1605,7 @@ impl Page {
         // Content moves opposite to the scroll offset.
         canvas.scroll_blit(-dx, -dy, self.paint_background);
 
-        let mut regions = exposed_regions(dx, dy, bounds.w, bounds.h);
+        let regions = exposed_regions(dx, dy, bounds.w, bounds.h);
         let mut fixed = Vec::new();
         if let Some(layout) = &self.layout {
             if let Some(root) = &layout.root {
@@ -1613,18 +1613,34 @@ impl Page {
             }
         }
         // Fixed content stays on screen while the document moves, so the blit
-        // dragged its pixels along with the content: repaint both where it
-        // belongs and the area it was dragged into, from the backdrop up.
+        // dragged its pixels along with the content. Repaint the area it was
+        // dragged into (content only), then paint the fixed boxes back where
+        // they belong. The union of the old and moved rect is not damage: the
+        // pixels at the new rect are already correct content from the blit and
+        // only need the fixed layer drawn over them, and the old rect's own
+        // pixels are covered by painting the box back on top. css2's 992x122
+        // fixed header made a 312 px full-width region of that union, most of
+        // it a pointless backdrop fill plus content repaint under the header.
+        let margin = self.paint_margin + 16.0;
+        let mut content_regions = regions;
         for r in &fixed {
             let moved = Rect::new(r.x - dx as f32, r.y - dy as f32, r.w, r.h);
-            let span = r.union(&moved);
-            regions.push(expand_rect(span, self.paint_margin + 16.0, &bounds));
+            content_regions.push(expand_rect(moved, margin, &bounds));
+        }
+        // A region entirely inside another would paint the same pixels twice.
+        content_regions.retain(|r| !r.is_empty());
+        let mut kept: Vec<Rect> = Vec::with_capacity(content_regions.len());
+        for r in content_regions {
+            if !kept.iter().any(|k| k.contains_rect(&r)) {
+                kept.retain(|k| !r.contains_rect(k));
+                kept.push(r);
+            }
         }
 
         if std::env::var_os("VEYRA_DEBUG_SCROLL").is_some() {
-            eprintln!("SCROLL dx={dx} dy={dy} scroll={scroll:?} regions={regions:?} fixed={fixed:?}");
+            eprintln!("SCROLL dx={dx} dy={dy} scroll={scroll:?} regions={kept:?} fixed={fixed:?}");
         }
-        if !regions.is_empty() {
+        if !kept.is_empty() {
             let layout = self.layout.as_ref().expect("layout");
             let state = self.state.borrow();
             let config = PaintConfig {
@@ -1638,14 +1654,43 @@ impl Page {
                 caret: caret_now,
                 canvases: Some(&state.canvas_images),
             };
-            for region in regions {
-                if region.is_empty() {
-                    continue;
+            // Content first, fixed boxes last: a full repaint paints them in
+            // that order too, so doing it per region instead would let a later
+            // region's backdrop erase an earlier region's fixed pixels.
+            for region in &kept {
+                canvas.fill_rect(*region, self.paint_background, bounds);
+                canvas = paint_region(&config, canvas, *region, FixedMode::Skip);
+            }
+            if !fixed.is_empty() {
+                // Fixed pixels must be painted exactly once: a translucent
+                // header painted twice turns 0.86 alpha into 0.98. Start from
+                // the boxes' own rects, add every band or ghost strip a fixed
+                // box crosses (it was erased there too), then union the
+                // overlapping ones so the passes are disjoint.
+                let mut cover: Vec<Rect> = fixed.iter().map(|r| expand_rect(*r, margin, &bounds)).collect();
+                for region in &kept {
+                    if fixed.iter().any(|r| !expand_rect(*r, margin, &bounds).intersection(&region).is_empty()) {
+                        cover.push(*region);
+                    }
                 }
-                canvas.fill_rect(region, self.paint_background, bounds);
-                canvas = paint_region(&config, canvas, region, FixedMode::Skip);
-                if !fixed.is_empty() {
-                    canvas = paint_region(&config, canvas, region, FixedMode::Only);
+                cover.retain(|r| !r.is_empty());
+                let mut merged: Vec<Rect> = Vec::with_capacity(cover.len());
+                for r in cover {
+                    let mut r = r;
+                    let mut i = 0;
+                    while i < merged.len() {
+                        if !merged[i].intersection(&r).is_empty() {
+                            r = r.union(&merged[i]);
+                            merged.remove(i);
+                            i = 0;
+                            continue;
+                        }
+                        i += 1;
+                    }
+                    merged.push(r);
+                }
+                for rect in merged {
+                    canvas = paint_region(&config, canvas, rect, FixedMode::Only);
                 }
             }
         }
