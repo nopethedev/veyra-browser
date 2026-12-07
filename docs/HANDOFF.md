@@ -24,6 +24,106 @@ blockers are listed first, and the ranked engine gaps are in
 
 Read this before trusting a screenshot or a sweep number.
 
+### Verified gaps from the WebGL / platform round (audit of `264424d..1ac2650`)
+
+Every entry below was reproduced on this machine on 2026-12-07 and is stated as
+what the code does, not as what a commit message says it does. These are the
+gaps a release note must not paper over.
+
+- **`fetch` enforces no CORS and no same-origin policy.** Claimed: fetch
+  redirects, abort signals and multipart FormData (commit `db39f10`). What
+  happens: a page served from `127.0.0.1:8128` does
+  `fetch('http://127.0.0.1:8129/data.json')` against a server that sends no
+  `Access-Control-Allow-Origin` and reads the body (`OK {"secret":...}`);
+  Chromium rejects it (`ERR Failed to fetch`). Redirect following is real:
+  301/302/303/307/308, 20-hop limit, loop detection, POST→GET where the spec
+  says so and cross-origin `Authorization` stripping all exist in
+  `crates/veyra-net/src/client.rs:663`. The missing piece is the browser-level
+  check in `crates/veyra-engine/src/page.rs` (there is no CORS code in either
+  crate). Next: compute the response's origin and taint/deny the body unless
+  `mode`/`credentials` and `Access-Control-Allow-*` permit it; return an opaque
+  response for `no-cors`; test with two ports and with `mode: 'same-origin'`.
+- **IndexedDB is in-memory for one page's lifetime.** Claimed: “the IndexedDB
+  core on an in-memory page registry” (commit `1c30c5c`, accurate wording). What
+  happens: page A writes `'kept'` under key `'k'` and reports `WROTE`; a second
+  page load opens the same origin/database, finds no object store and throws
+  `NotFoundError: No object store named s.` — so nothing survives a navigation.
+  The registry is a JS object, `var databases = Object.create(null)`
+  (`crates/veyra-engine/src/prelude.js:2895`); there are no
+  `openCursor`/`openKeyCursor` methods at all. Next: persist stores per origin on
+  disk through the engine's storage layer, restore them when the page is
+  created, and add cursors and the `versionchange` lifecycle. Until then, say
+  “session-only IndexedDB”, not “IndexedDB”.
+- **`devicePixelRatio` is hard-coded to 1 and there is no backing-store scale.**
+  `crates/veyra-engine/src/bindings.rs:972` defines it as `1.0`. A phone-sized
+  comparison must therefore be paired at 412×915 DPR 1; a Chromium capture at
+  DPR 2.6 is 1071×2379 and has no Veyra counterpart. This is also why canvas
+  text and 3D look soft on a high-density phone. Next: plumb a scale factor from
+  the shell/Android density through `Page` into layout, canvas backing stores,
+  screenshots and pointer coordinates, then re-run the phone diff at 2.6x.
+- **Shadow DOM `::part()` is not matched.** `::slotted()` works (cascade
+  handles it at `crates/veyra-css/src/cascade.rs:850`), but a host rule
+  `#h::part(btn){color:red}` leaves the button black while Chromium paints it
+  red. Next: parse `::part()`, carry the part names across the shadow boundary
+  during matching, and add a fixture beside the existing shadow tests.
+- **Canvas 2D drawing is real, but three APIs are missing.** The 20 canvas
+  tests pass. `Path2D` exists, while `'filter' in ctx` is false,
+  `createImageBitmap()` always rejects (`prelude.js:627`), and
+  `new OffscreenCanvas(4,4)` returns an inert object whose `getContext` is
+  `undefined` (`bindings.rs:1540` creates only a constructor stub). Next:
+  implement `ctx.filter` (the paint crate already has blur/colour kernels used
+  by SVG), implement OffscreenCanvas 2D off the same surface without a DOM node,
+  or throw a clear “not supported” from those constructors instead of exposing
+  a dead object.
+- **SVG markers and filter regions are genuinely absent.** `<marker>` is in the
+  ignored-element list (`crates/veyra-paint/src/svg.rs:1676` and `:1696`), so
+  marker geometry never paints; `apply_filter` takes `_bbox` and never uses it
+  (`svg.rs:2374`), so `filterUnits`/`x`/`y`/`width`/`height` do not clip the
+  filter result. `<textPath>` is *implemented* (geometry at `svg.rs:2984`, test
+  `text_path_runs_along_the_path` at `svg.rs:3777`) — `docs/progress.json`'s
+  “textPath painting … still missing” is stale and should be corrected. Next:
+  markers first (arrowheads on flowcharts), then filter-region clipping; add a
+  pixel test for each.
+- **Fractional `font-size` metrics diverge from Chromium.** Probe on
+  `font-family:sans-serif`: at 13.70/13.75px Veyra measures “Hamburgefonstiv” at
+  118px, Chromium at 123px; at 14.00px both measure 123px. Chromium's used size
+  behaves as 14px for 13.7–14.2px, while Veyra honours the fraction; the shaping
+  face cache also keyes on `(size*4).round()`
+  (`crates/veyra-paint/src/fonts.rs:335`). Next: match Blink's used-size
+  quantisation and keep the exact size in the cache key, then add a
+  fractional-size fixture (rem-based pages hit this).
+- **WebGL 2's accepted no-ops mean “no GL errors” is weak evidence.**
+  `crates/veyra-engine/src/webgl_api.rs:50` states that 3D/compressed textures,
+  uniform blocks, queries, sampler objects and transform feedback are accepted
+  and do nothing; there is also no MSAA, float/half-float render target or MRT,
+  and float textures are RGBA8 (see [WebGL and three.js](#webgl-and-threejs)).
+  `getError()` stays 0 for a no-op, so the three.js run proves the path three.js
+  takes, not the rest of WebGL 2. Next: implement the common ones (queries,
+  sampler objects, UBOs) or make `getParameter`/`getExtension` hide them so
+  feature detection cannot mistake a no-op for support. Report this list in the
+  release notes.
+- **The testsite's three.js section is manual and CDN-fed.**
+  `testsite/public/three-demo.js:1` loads `three` from jsdelivr when a person
+  clicks “Run three.js test”; the automated testsite result (150/150) does not
+  exercise WebGL at all. The reproducible WebGL check is
+  `scripts/threejs_shots.mjs`, not the testsite. Next: either bundle three.js
+  locally for the test page and make one automated assertion, or label the
+  section “manual, needs network” so the 150 number is not read as WebGL proof.
+- **Stale comment:** `crates/veyra-engine/src/bindings.rs:1537` still says “WebGL
+  contexts are not implemented” directly above constructors that expose a real
+  context. It misled this audit for a few minutes; fix the comment.
+- **Harness trap, now fixed:** `scripts/threejs_shots.mjs` only matched
+  Chromium when `FONTCONFIG_FILE=artifacts/fonts.conf` was set. Without it
+  Chromium's fontless status `<div>` has a zero-height line box, its canvas
+  starts 16px higher than Veyra's and the diff is 24.6% of pixels (1.6% after a
+  16px shift) — not a WebGL problem. The script now sets the project fontconfig
+  itself when the file exists; use that env for any other Chromium comparison.
+
+What this audit could not verify: there is no hardware GPU here (lavapipe and
+SwiftShader only), no Windows host or Wine (the cross-built `.exe` was never
+launched), no physical phone (the Android checks are emulator only), and no
+macOS/iOS. GPU frame times on the emulator are not phone numbers.
+
 - **The remaining text pixel error is glyph rasterisation, not advances.** A
   font probe on DejaVu Serif/Sans at 16, 18, 19 and 13.33px returns identical
   Chrome/Veyra advance widths, and a per-character probe returns the same
@@ -1045,10 +1145,17 @@ and r187 within 0.96% of Chromium, with the shadow pass and no GL errors; see
 three.js r162 (its last release with a WebGL 1 fallback) and the current
 release (r187, WebGL 2 only) render the same lit, textured, shadowed scene
 within **0.96%** of Chromium's pixels with no GL errors; the remainder is
-anti-aliasing of the status text and one cube edge. Reproduce with:
+anti-aliasing of the status text and one cube edge. Re-measured on the final
+tree on 2026-12-07: **1.18%** at 500×400 and **0.74%** at the phone viewport
+412×915 (r162 WebGL 1 and r187 WebGL 2 both, 0 GL errors). The phone pair is
+DPR 1 because Veyra's `devicePixelRatio` is fixed at 1; Chromium at DPR 2.6 is
+captured alongside but has no same-size Veyra image. The script now also sets
+`FONTCONFIG_FILE` itself — without fonts Chromium's status block is 0px tall
+and shifts its canvas, which made an earlier run look like a 24% WebGL
+regression. Reproduce with:
 
 ```bash
-node scripts/threejs_shots.mjs                 # r162 and latest
+node scripts/threejs_shots.mjs                 # r162 and latest, desktop + phone
 node scripts/threejs_shots.mjs 0.170.0 latest  # chosen versions
 ```
 
@@ -1091,9 +1198,10 @@ interface prototype method) do not reach the method on a node: the shared
 node API object sits in front of the interface prototype.
 
 Animation: a three.js scene with a shadow pass runs at ~25 fps headless on
-lavapipe. Each draw still converts its vertex attributes on the CPU and
-creates its uniform buffers and bind group; caching those per program is
-the next WebGL performance lever.
+lavapipe (the self-contained `artifacts/threejs/demo.html` reports 29 fps at
+412×915 on this machine). Each draw still converts its vertex attributes on
+the CPU and creates its uniform buffers and bind group; caching those per
+program is the next WebGL performance lever.
 
 ## Android
 
@@ -1171,10 +1279,10 @@ copies it to `android/target/release/apk/veyra.apk`. It downloads Gradle 8.7 to
 `/tmp` if it is missing and creates a local debug-only signing keystore under
 `android/` on first use. Neither the keystore nor `jniLibs` is committed.
 
-The current APK is **19,207,504 bytes** (about 18.3 MiB), signed with APK
-signature v2. It is a universal APK carrying both ABI libraries. The
-package is `org.veyra.browser`; the launcher activity is
-`com.google.androidgamesdk.GameActivity`.
+The current release APK is **19,487,404 bytes** (about 18.6 MiB), signed with
+APK signature v2. It is a universal APK carrying both ABI libraries. The
+debug build is 21,359,872 bytes. The package is `org.veyra.browser`; the
+launcher activity is `com.google.androidgamesdk.GameActivity`.
 
 ```sh
 adb install -r android/target/release/apk/veyra.apk
@@ -1207,6 +1315,15 @@ Verified on a headless **API 34 x86_64 emulator** (1080x2340), not on a phone:
   [shell Back returned to the form](android/shell-back.png).
 - **Navigation:** example.com, iana.org, IANA's Root Zone page and the TLD table
   all rendered; tapping IANA links and a vertical drag worked.
+- **three.js on device (2026-12-07):** installed the debug APK
+  (`app-debug.apk`, 21,359,872 bytes), served
+  `artifacts/threejs/demo.html` over `adb reverse tcp:8130 tcp:8130`, typed the
+  URL with the URL-bar IME and submitted it. The page rendered the lit, shadowed
+  scene and the HUD read `r162 webgl1 · 3 fps · err=0`; a left-to-right swipe
+  visibly rotated the camera (cube top face appeared, sphere/torus moved) with
+  no GL error in logcat. **3 fps is the emulator**, whose guest GL is SwiftShader
+  and whose page composite is software; `dumpsys gfxinfo` reported 550 ms per
+  frame. It is not a phone frame rate.
 
 Not verified, or known broken:
 

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Veyra three.js demo</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #11151c; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  #hud {
+    position: fixed; left: 8px; top: 8px; z-index: 2;
+    color: #e8edf5; background: rgba(10, 14, 20, .55); border-radius: 6px;
+    font: 12px/1.5 ui-monospace, monospace; padding: 6px 8px; pointer-events: none;
+  }
+  #hud b { font-weight: 600; color: #8fd0ff; }
+</style>
+</head>
+<body>
+<div id="hud">loading three.js…</div>
+<script type="module">
+import * as THREE from './three.module.min.js';
+
+const hud = document.getElementById('hud');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(1);
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x11151c);
+scene.fog = new THREE.Fog(0x11151c, 7, 17);
+
+const camera = new THREE.PerspectiveCamera(52, innerWidth / innerHeight, 0.1, 100);
+const target = new THREE.Vector3(0, 0, 0);
+let yaw = 0.62, pitch = 0.34, dist = 5.2;
+
+// A checkerboard DataTexture, generated locally: no external image.
+const tex = (() => {
+  const n = 8, data = new Uint8Array(n * n * 4);
+  for (let i = 0; i < n * n; i++) {
+    const on = ((i % n) + Math.floor(i / n)) % 2;
+    data.set(on ? [226, 231, 240, 255] : [58, 66, 86, 255], i * 4);
+  }
+  const t = new THREE.DataTexture(data, n, n);
+  t.magFilter = THREE.NearestFilter;
+  t.minFilter = THREE.NearestFilter;
+  t.needsUpdate = true;
+  return t;
+})();
+
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(9, 9),
+  new THREE.MeshLambertMaterial({ map: tex })
+);
+floor.rotation.x = -Math.PI / 2;
+floor.position.y = -0.75;
+floor.receiveShadow = true;
+scene.add(floor);
+
+const cube = new THREE.Mesh(
+  new THREE.BoxGeometry(1.1, 1.1, 1.1),
+  new THREE.MeshStandardMaterial({ color: 0xff7a3d, roughness: 0.45, metalness: 0.15 })
+);
+cube.position.set(0.85, -0.2, 0);
+cube.castShadow = true;
+scene.add(cube);
+
+const ball = new THREE.Mesh(
+  new THREE.SphereGeometry(0.45, 32, 20),
+  new THREE.MeshPhongMaterial({ color: 0x4f8dff, shininess: 70 })
+);
+ball.position.set(-0.95, -0.3, 0.35);
+ball.castShadow = true;
+scene.add(ball);
+
+const ring = new THREE.Mesh(
+  new THREE.TorusGeometry(0.32, 0.1, 12, 36),
+  new THREE.MeshStandardMaterial({ color: 0xffc844, roughness: 0.3, metalness: 0.5 })
+);
+ring.position.set(-0.2, -0.15, 1.05);
+ring.rotation.x = Math.PI / 2.4;
+ring.castShadow = true;
+scene.add(ring);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.38));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(3.5, 5.5, 2.5);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+scene.add(sun);
+const glow = new THREE.PointLight(0xff5fa8, 3.5, 9);
+glow.position.set(-2, 1.4, 1.8);
+scene.add(glow);
+
+function placeCamera() {
+  const cp = Math.cos(pitch);
+  camera.position.set(
+    target.x + dist * cp * Math.sin(yaw),
+    target.y + dist * Math.sin(pitch),
+    target.z + dist * cp * Math.cos(yaw)
+  );
+  camera.lookAt(target);
+}
+placeCamera();
+
+// Drag to orbit. Pointer events cover mouse, pen and touch; a two-finger
+// pinch adjusts the distance. touch-action:none stops the page scrolling.
+let drag = null;
+const touches = new Map();
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  drag = { x: e.clientX, y: e.clientY };
+  renderer.domElement.setPointerCapture(e.pointerId);
+});
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  yaw -= (e.clientX - drag.x) * 0.008;
+  pitch = Math.max(-1.35, Math.min(1.35, pitch + (e.clientY - drag.y) * 0.008));
+  drag = { x: e.clientX, y: e.clientY };
+  placeCamera();
+});
+const endDrag = () => { drag = null; };
+renderer.domElement.addEventListener('pointerup', endDrag);
+renderer.domElement.addEventListener('pointercancel', endDrag);
+renderer.domElement.addEventListener('pointerleave', endDrag);
+
+renderer.domElement.addEventListener('wheel', (e) => {
+  dist = Math.max(2.4, Math.min(12, dist + e.deltaY * 0.004));
+  placeCamera();
+  e.preventDefault();
+}, { passive: false });
+
+function touchSpan() {
+  const t = [...touches.values()];
+  return t.length >= 2 ? Math.hypot(t[0].x - t[1].x, t[0].y - t[1].y) : 0;
+}
+renderer.domElement.addEventListener('touchstart', (e) => {
+  for (const t of e.changedTouches) touches.set(t.identifier, { x: t.clientX, y: t.clientY });
+  if (e.touches.length > 1) drag = null;
+}, { passive: true });
+renderer.domElement.addEventListener('touchmove', (e) => {
+  const before = touchSpan();
+  for (const t of e.changedTouches) touches.set(t.identifier, { x: t.clientX, y: t.clientY });
+  const after = touchSpan();
+  if (before > 0 && after > 0) {
+    dist = Math.max(2.4, Math.min(12, dist * before / after));
+    placeCamera();
+  }
+}, { passive: true });
+const endTouch = (e) => {
+  for (const t of e.changedTouches) touches.delete(t.identifier);
+};
+renderer.domElement.addEventListener('touchend', endTouch, { passive: true });
+renderer.domElement.addEventListener('touchcancel', endTouch, { passive: true });
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const gl = renderer.getContext();
+let glErrors = 0;
+function drainErrors() {
+  for (let i = 0; i < 8; i++) if (gl.getError() !== gl.NO_ERROR) glErrors++; else break;
+}
+
+let frames = 0, started = performance.now(), fps = 0;
+function tick(now) {
+  const t = now * 0.001;
+  cube.rotation.y = t * 0.55;
+  ball.position.y = -0.3 + Math.sin(t * 1.4) * 0.18;
+  ring.rotation.z = t * 0.9;
+  renderer.render(scene, camera);
+  drainErrors();
+  frames++;
+  if (now - started > 500) {
+    fps = Math.round(frames * 1000 / (now - started));
+    frames = 0;
+    started = now;
+    const version = 'r' + THREE.REVISION;
+    const kind = renderer.capabilities.isWebGL2 ? 'webgl2' : 'webgl1';
+    hud.innerHTML = '<b>' + version + '</b> ' + kind + ' · ' + fps + ' fps · err=' + glErrors +
+      '<br>drag to orbit' + (matchMedia('(pointer:coarse)').matches ? ' · pinch to zoom' : ' · wheel to zoom');
+    document.title = version + ' ' + kind + ' fps=' + fps + ' err=' + glErrors;
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
