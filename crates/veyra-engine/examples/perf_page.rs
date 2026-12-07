@@ -1,0 +1,176 @@
+//! One page's load and scroll cost, printed as a single JSON line.
+//!
+//!   cargo run --release -p veyra-engine --example perf_page -- \
+//!     <url> [--width=1024 --height=768 --wait=6000 --frames=48]
+//!
+//! The load phases come from `Page::timings`, so they are the engine's own
+//! fetch/parse/style/layout/paint measurements rather than wall clock around
+//! the whole process. The scroll loop does exactly what the window does for
+//! one frame: run due timers, move one wheel notch (120 px), repaint. The
+//! reported percentiles are over those frame times.
+//!
+//! Settings are deliberately fixed so runs are comparable: one fresh process
+//! per page (cold caches), the same `--wait` as the compatibility sweep, whole
+//! pixel scroll offsets, and a bounce between the top and the bottom of the
+//! document rather than a jump back to the top.
+
+use std::time::Instant;
+
+use veyra_common::{Point, Size};
+use veyra_engine::{LoadOptions, Page};
+
+fn arg(name: &str, fallback: f64) -> f64 {
+    let prefix = format!("--{name}=");
+    std::env::args()
+        .find_map(|a| a.strip_prefix(&prefix).and_then(|v| v.parse().ok()))
+        .unwrap_or(fallback)
+}
+
+fn rss_kb(field: &str) -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix(field) {
+            if let Some(kb) = rest.split_whitespace().next() {
+                return kb.parse().unwrap_or(0);
+            }
+        }
+    }
+    0
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let index = ((sorted.len() as f64 - 1.0) * p / 100.0).round() as usize;
+    sorted[index]
+}
+
+fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
+    let load_started = Instant::now();
+    let mut page = Page::load(
+        url,
+        LoadOptions {
+            viewport,
+            scripts: true,
+            max_script_bytes: 64_000_000,
+        },
+    );
+    // `Page::load` has already pumped the document to completion; the wait is
+    // the same settling window the screenshot sweep uses, so timers, modules
+    // and late layout see the same amount of page time.
+    if wait_ms > 0 {
+        page.run_event_loop_for(wait_ms);
+    }
+    let load_wall_ms = load_started.elapsed().as_secs_f64() * 1000.0;
+    let mut timings = page.timings;
+
+    let t = Instant::now();
+    page.paint();
+    let first_paint_ms = t.elapsed().as_secs_f64() * 1000.0;
+
+    let scroll_max = page.max_scroll();
+    let frames = frames.max(1);
+    let mut frame_times = Vec::with_capacity(frames);
+    let mut timer_times = Vec::with_capacity(frames);
+    let mut paint_times = Vec::with_capacity(frames);
+    let mut y = 0.0f32;
+    let mut down = true;
+    for _ in 0..frames {
+        let t = Instant::now();
+        page.run_timers_once();
+        timer_times.push(t.elapsed().as_secs_f64() * 1000.0);
+        if scroll_max.y > 0.0 {
+            if down {
+                y = (y + 120.0).min(scroll_max.y.floor());
+                if y >= scroll_max.y.floor() {
+                    down = false;
+                }
+            } else {
+                y = (y - 120.0).max(0.0);
+                if y <= 0.0 {
+                    down = true;
+                }
+            }
+            page.set_scroll(Point::new(0.0, y));
+        }
+        let p = Instant::now();
+        page.paint();
+        paint_times.push(p.elapsed().as_secs_f64() * 1000.0);
+        frame_times.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    // Style/layout/paint counters keep accumulating during the scroll loop,
+    // so read the final values, not the snapshot taken when the load ended.
+    timings = page.timings;
+    frame_times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    timer_times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    paint_times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+    let elements = {
+        let s = page.state.borrow();
+        s.doc.elements_in_document_order().len()
+    };
+    let document_height = (scroll_max.y + viewport.h).round();
+
+    serde_json::json!({
+        "url": url,
+        "viewport": format!("{}x{}", viewport.w as u32, viewport.h as u32),
+        "wait_ms": wait_ms,
+        "frames": frames,
+        "fetch_ms": timings.fetch_ms,
+        "dcl_ms": timings.dcl_ms,
+        "dcl_total_ms": timings.fetch_ms + timings.dcl_ms,
+        "parse_ms": timings.parse_ms,
+        "load_ms": timings.load_ms,
+        "load_wall_ms": (load_wall_ms * 10.0).round() / 10.0,
+        "style_ms": timings.style_ms,
+        "layout_ms": timings.layout_ms,
+        "rebuilds": timings.rebuilds,
+        "first_paint_ms": (first_paint_ms * 10.0).round() / 10.0,
+        "paint_ms": timings.paint_ms,
+        "paints": timings.paints,
+        "frame_p50_ms": (percentile(&frame_times, 50.0) * 10.0).round() / 10.0,
+        "frame_p95_ms": (percentile(&frame_times, 95.0) * 10.0).round() / 10.0,
+        "frame_max_ms": (frame_times.last().copied().unwrap_or(0.0) * 10.0).round() / 10.0,
+        "timer_p95_ms": (percentile(&timer_times, 95.0) * 10.0).round() / 10.0,
+        "paint_frame_p95_ms": (percentile(&paint_times, 95.0) * 10.0).round() / 10.0,
+        "scroll_height": scroll_max.y.round(),
+        "document_height": document_height,
+        "elements": elements,
+        "rss_mb": (rss_kb("VmRSS:") as f64 / 1024.0 * 10.0).round() / 10.0,
+        "peak_rss_mb": (rss_kb("VmHWM:") as f64 / 1024.0 * 10.0).round() / 10.0,
+        "errors": page.errors.len(),
+    })
+    .to_string()
+}
+
+fn main() {
+    let mut positional = std::env::args().skip(1).filter(|a| !a.starts_with("--"));
+    let Some(url) = positional.next() else {
+        eprintln!(
+            "usage: perf_page <url> [--width=1024 --height=768 --wait=6000 --frames=48]"
+        );
+        std::process::exit(2);
+    };
+    let viewport = Size::new(
+        arg("width", 1024.0) as f32,
+        arg("height", 768.0) as f32,
+    );
+    let wait_ms = arg("wait", 6000.0) as u64;
+    let frames = arg("frames", 48.0) as usize;
+
+    // Real pages nest deeply, exactly like the CLI's engine thread.
+    let engine = std::thread::Builder::new()
+        .name("perf_page".into())
+        .stack_size(512 * 1024 * 1024)
+        .spawn(move || {
+            veyra_js::runtime::MAX_CALL_DEPTH
+                .store(10_000, std::sync::atomic::Ordering::Relaxed);
+            probe(&url, viewport, wait_ms, frames)
+        })
+        .expect("spawn engine thread");
+    match engine.join() {
+        Ok(line) => println!("PERF {line}"),
+        Err(_) => std::process::exit(1),
+    }
+}

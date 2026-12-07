@@ -43,6 +43,32 @@ impl Default for LoadOptions {
     }
 }
 
+/// Phase timings for one page, in milliseconds. They cost a handful of
+/// `Instant::now()` calls per rebuild and paint, so a page records them
+/// unconditionally and `examples/perf_page.rs` reads them instead of guessing
+/// from wall clock around the whole load.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct PageTimings {
+    /// Navigation until the document bytes arrived (network + TLS + body).
+    pub fetch_ms: u64,
+    /// Document bytes until `DOMContentLoaded` was dispatched: html parse,
+    /// blocking stylesheets and scripts. Add `fetch_ms` for navigation-to-DCL.
+    pub dcl_ms: u64,
+    /// HTML tokenizer and tree builder only.
+    pub parse_ms: u64,
+    /// Navigation through the `load` event and the first layout.
+    pub load_ms: u64,
+    /// Cumulative cascade, font resolution and `ch`/`ex` refresh across every
+    /// rebuild (including the initial one).
+    pub style_ms: u64,
+    /// Cumulative layout across every rebuild.
+    pub layout_ms: u64,
+    /// Cumulative rasterisation from `Page::paint`; cache hits are free.
+    pub paint_ms: u64,
+    pub rebuilds: u64,
+    pub paints: u64,
+}
+
 /// Resolves a possibly relative request URL against the document base URL.
 fn resolve_against(base: &str, url: &str) -> String {
     let trimmed = url.trim();
@@ -205,6 +231,8 @@ pub struct Page {
     pub scripts_run: usize,
     pub modules_skipped: usize,
     pub load_ms: u64,
+    /// Phase timings filled in by the load, rebuild and paint paths.
+    pub timings: PageTimings,
     pub started: Instant,
     css_seen: HashSet<String>,
     /// Faces already registered, keyed by family, weight, style and source.
@@ -652,8 +680,11 @@ impl Page {
     /// `start_load` + `poll_load` so it can keep painting.
     pub fn load_with_client(client: Arc<Client>, url: &str, opts: LoadOptions) -> Page {
         let started = Instant::now();
+        let fetch_started = Instant::now();
         let loaded = fetch_document(&client, url);
+        let fetch_ms = fetch_started.elapsed().as_millis() as u64;
         let mut page = Page::start_load(client, loaded, opts);
+        page.timings.fetch_ms = fetch_ms;
         // Batch callers normally get the unbudgeted path so timing is
         // reproducible; `VEYRA_LOAD_BUDGET_MS` opts into the windowed pacing for
         // probing a page that would otherwise take minutes to settle.
@@ -665,6 +696,7 @@ impl Page {
         }
         while page.poll_load() == LoadStep::Pending {}
         page.load_ms = started.elapsed().as_millis() as u64;
+        page.timings.load_ms = page.load_ms;
         page
     }
 
@@ -675,7 +707,7 @@ impl Page {
         let started = Instant::now();
         let LoadedDocument { response, url, status, error: load_error } = loaded;
         let html = String::from_utf8_lossy(&response.body).to_string();
-        let (doc, _stats) = parse_document(&html, url.clone());
+        let (doc, stats) = parse_document(&html, url.clone());
         let state = Rc::new(RefCell::new(DomState::new(doc, opts.viewport)));
         state.borrow_mut().client = Some(client.clone());
         let fonts = Rc::new(FontSystem::new());
@@ -752,6 +784,7 @@ impl Page {
             scripts_run: 0,
             modules_skipped: 0,
             load_ms: 0,
+            timings: PageTimings { parse_ms: stats.parse_ms, ..PageTimings::default() },
             started,
             css_seen: HashSet::new(),
             faces_registered: HashSet::new(),
@@ -897,6 +930,7 @@ impl Page {
                 self.finish_load();
                 self.loading = false;
                 self.load_ms = self.started.elapsed().as_millis() as u64;
+                self.timings.load_ms = self.load_ms;
                 if trace { eprintln!("LOAD stage=done ms={} total={} script_ms={} rss_mb={}", t.elapsed().as_millis(), self.load_ms, jobs.script_ms, rss_mb()); }
                 LoadStep::Done
             }
@@ -1138,7 +1172,11 @@ impl Page {
             };
             veyra_css::values::commit_container_sizes();
         }
-        if trace { eprintln!("REBUILD layout ms={} rss_mb={}", t1.elapsed().as_millis(), rss_mb()); }
+        let layout_ms = t1.elapsed().as_millis() as u64;
+        self.timings.style_ms += (t1 - t0).as_millis() as u64;
+        self.timings.layout_ms += layout_ms;
+        self.timings.rebuilds += 1;
+        if trace { eprintln!("REBUILD layout ms={} rss_mb={}", layout_ms, rss_mb()); }
         if std::env::var_os("VEYRA_DEBUG_REBUILDS").is_some() {
             let n = REBUILD_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let total = t0.elapsed().as_millis() as u64;
@@ -1447,11 +1485,17 @@ impl Page {
                 && dx.abs() < self.viewport.w
                 && dy.abs() < self.viewport.h
             {
+                let t = Instant::now();
                 self.paint_scrolled(dx as i32, dy as i32);
+                self.timings.paint_ms += t.elapsed().as_millis() as u64;
+                self.timings.paints += 1;
                 return self.paint_cache.as_ref().expect("paint cache");
             }
         }
+        let t = Instant::now();
         self.paint_full();
+        self.timings.paint_ms += t.elapsed().as_millis() as u64;
+        self.timings.paints += 1;
         self.paint_cache.as_ref().expect("paint cache")
     }
 
@@ -3620,6 +3664,7 @@ impl Page {
         if let Err(e) = dispatch_event(&mut self.js, &self.state, root, "DOMContentLoaded") {
             self.errors.push(format!("DOMContentLoaded: {e}"));
         }
+        self.timings.dcl_ms = self.started.elapsed().as_millis() as u64;
         if trace { eprintln!("FINISH dcl ms={} steps={} rss_mb={}", stage.elapsed().as_millis(), self.js.steps, rss_mb()); stage = std::time::Instant::now(); }
         match self.frame_budget {
             Some(budget) => self.pump_for(budget),

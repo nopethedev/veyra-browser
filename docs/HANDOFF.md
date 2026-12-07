@@ -2,11 +2,15 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. Snapshot: `1fb462a` plus this docs commit, verified 2026-12-07 — workspace
-tests green (467), testsite 150/150, conformance 115/115. Latest sweep (tenth
-round, same Chromium captures as its baseline): all-62 median 8.995 → 8.950%,
-54-stable 8.850 → 8.845%, median height error 0.468 → 0.355%, total Veyra capture
-time 891 → 753 s. The auto-column attempt is still not landed.
+below. Snapshot: `1ac2650` plus this docs commit, verified 2026-12-07 — workspace
+tests green (476), testsite 150/150, conformance 115/115. Latest fidelity sweep
+(tenth round, same Chromium captures as its baseline): all-62 median 8.995 →
+8.950%, 54-stable 8.850 → 8.845%, median height error 0.468 → 0.355%, total
+Veyra capture time 891 → 753 s. A performance sweep now measures the same 31
+pages for load phases and scroll frames; its baseline is in
+[Performance harness and baseline](#performance-harness-and-baseline-2026-12-07-measurement-round).
+No rendering code changed in that round. The auto-column attempt is still not
+landed.
 Several fidelity fixes in this checkpoint are deliberately incomplete; the open
 blockers are listed first, and the ranked engine gaps are in
 [Known gaps](#known-gaps-ranked-by-impact).
@@ -776,6 +780,88 @@ IANA's TLD page end to end: **74.7 s → 25.5 s**; layout 14.8 s → 1.3 s. What
 left there is DataTables itself (~15 s of script on the live page) and the full
 restyles its row insertion triggers.
 
+### Performance harness and baseline, 2026-12-07 (measurement round)
+
+`scripts/perf_sweep.mjs` drives `target/release/examples/perf_page` over the same
+31-page set and viewports as the compatibility sweep. The page list now lives in
+`scripts/sites.mjs`, which both scripts import, so a perf number and a pixel
+number always describe the same page. One fresh process per page, no concurrency
+(timings are CPU-bound and the VM has four cores), `--wait=6000`, and 48 scroll
+frames that each run due timers, move one 120 px wheel notch and repaint, bouncing
+between the top and bottom of the document. `perf_page` prints the engine's own
+phases from `Page::timings` (fetch, DCL, parse, cumulative style and layout,
+first paint) plus `/proc` RSS as one JSON line.
+
+```bash
+cargo build --release -p veyra-engine --example perf_page
+node scripts/perf_sweep.mjs --set=wide --viewports=1024
+node scripts/perf_sweep.mjs --viewports=1024,1440 --out=artifacts/perf/run
+```
+
+Baseline at 1024x768 (`artifacts/perf/before-1024`, 31/31 pages): median
+navigation-to-DCL **461 ms** (median fetch 69 ms + bytes-to-DCL), HTML parse
+0 ms (integer resolution, so ≤0.5), cumulative style+layout **68 ms**, first full
+paint **34.1 ms**, scroll **frame p95 5.2 ms**, peak RSS **129 MB**. Ten of the 31
+pages are over a 16.7 ms frame budget. A same-build repeat (`repeat-1024`) gives
+465 / 51 / 34.8 / 5.3 / 129 and the same ten pages over budget; individual churn
+pages swing more (mdn 70→97, usagov 128→105, wikipedia 226→209 ms), so compare
+medians and paired runs, not a single page against a different minute.
+
+The frame split (`timer_p95_ms` vs `paint_frame_p95_ms`, both from the repeat run):
+
+| page | frame p95 | timers | paint | rebuilds | peak RSS |
+|---|---:|---:|---:|---:|---:|
+| wikipedia | 209 | 177 | 41 | 75 | 304 MB |
+| dawn-collection | 149 | 89 | 78 | 46 | 232 MB |
+| usagov | 105 | 5 | 105 | 6 | **1,130 MB** |
+| mdn-table | 97 | 82 | 14 | 133 | 292 MB |
+| css2-propidx | 55 | 0.4 | 55 | 1 | 105 MB |
+| rust-book | 41 | 2 | 40 | 1 | 158 MB |
+| rust-blog | 33 | 0.2 | 33 | 1 | 123 MB |
+| iana-root | 31 | 6 | 25 | 1 | 433 MB |
+
+That is two distinct costs, not one:
+
+1. **A full relayout per dirty scroll frame on pages whose scripts keep mutating.**
+   Every pump that leaves the document dirty calls `refresh()`, which runs a full
+   `layout_document` (~55 ms on Wikipedia) and then a **full repaint**, because
+   `rebuild` drops the paint cache. That is Wikipedia's 177 ms of timers plus its
+   41 ms paint, and MDN's 133 rebuilds. Chromium pays incremental style+layout for
+   the same mutation. The fix is incremental layout plus damage-rect paint; it is
+   the next lever, not a patch.
+2. **Band rasterisation** on pages that do not churn. css2-propidx spends 55 ms on
+   one 120 px band with a single rebuild; rust-book 40 ms, rust-blog 33 ms.
+   `VEYRA_DEBUG_SCROLL=1` shows the damage is conservative: css2 adds a 312 px
+   full-width region for a 992×122 fixed element (the union of its old and new
+   rects) on top of the 120 px band, and usagov adds a 30×250 strip for an
+   off-screen fixed box at x=1034.
+
+Attempted and reverted: a per-layout `PaintIndex` (text fragments by owner and
+the hidden-node set cached instead of rebuilt inside every `paint_region`). A/B on
+the same binary, three runs each: Wikipedia paint p95 43–51 ms both ways, MDN
+9–15 both. Band paint is rasterisation, not index building, so the change was
+reverted rather than carried. **No rendering code in this round differs from
+`1ac2650`**; the only engine edit is the timing counters, so the fidelity sweep
+medians cannot move.
+
+At 1440x900 (`artifacts/perf/before-1440`, same settings) the medians are
+navigation-to-DCL **541 ms**, style+layout **81 ms**, first paint **30.2 ms**,
+frame p95 **5.1 ms** and peak RSS **129 MB**; 11 of 31 pages are over budget. The
+same two classes dominate, and the relayout cost grows with the viewport:
+Wikipedia's timer p95 is **683 ms** there against 177 ms at 1024 (its band paint
+is 39 ms at both), usagov's paint p95 rises to 162 ms, dawn-collection 74 ms and
+css2-propidx 64 ms. Use paired runs per viewport; the 1024 and 1440 medians are
+not interchangeable.
+
+Peak memory is concentrated too: usagov reaches **1.13 GB** RSS with the worst
+load (18.0 s), markdown-guide 361 MB, IANA 433 MB. Median peak across the set is
+129 MB.
+
+WebGL lead from this round: the "thin white streak and no shadows" three.js
+observation predates `0cbddd5`/`e5ab691`. The current tree renders three.js r162
+and r187 within 0.96% of Chromium, with the shadow pass and no GL errors; see
+[WebGL and three.js](#webgl-and-threejs) for the repro. Not a live bug.
+
 ## WebGL and three.js
 
 three.js r162 (its last release with a WebGL 1 fallback) and the current
@@ -1074,6 +1160,9 @@ improvement.
 
 Build: cargo build --release -p veyra
 Test:  cargo test --workspace
+Perf:  cargo build --release -p veyra-engine --example perf_page, then
+  node scripts/perf_sweep.mjs --set=wide --viewports=1024 (baseline numbers and
+  the two costs above are in the performance section of docs/HANDOFF.md)
 Layout: node scripts/layout_conformance.mjs
 Test site: node testsite/server.js, then
   ./target/release/veyra eval http://127.0.0.1:7013/ 1 --console --after 40000
