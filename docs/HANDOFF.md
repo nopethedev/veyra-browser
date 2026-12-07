@@ -776,6 +776,61 @@ IANA's TLD page end to end: **74.7 s → 25.5 s**; layout 14.8 s → 1.3 s. What
 left there is DataTables itself (~15 s of script on the live page) and the full
 restyles its row insertion triggers.
 
+## WebGL and three.js
+
+three.js r162 (its last release with a WebGL 1 fallback) and the current
+release (r187, WebGL 2 only) render the same lit, textured, shadowed scene
+within **0.96%** of Chromium's pixels with no GL errors; the remainder is
+anti-aliasing of the status text and one cube edge. Reproduce with:
+
+```bash
+node scripts/threejs_shots.mjs                 # r162 and latest
+node scripts/threejs_shots.mjs 0.170.0 latest  # chosen versions
+```
+
+It fetches the packages with `npm pack` into the gitignored
+`artifacts/three-lab/`, forces Chromium (SwiftShader) onto WebGL 1 for r162
+and earlier so both engines run the same path, and needs a Vulkan adapter
+for Veyra (lavapipe is enough). three.js does not need to be bundled into
+Veyra: pages ship it themselves, and nothing here is three.js-specific.
+
+How shaders are handled (`crates/veyra-gpu/src/webgl/`):
+
+- `preprocess.rs` runs a real GLSL preprocessor first (`#if`/`#elif` with
+  `defined()` and arithmetic, object- and function-like macros). three.js
+  sends a few hundred `#define`s per program; declarations in inactive
+  branches never reach the translator.
+- `glsl.rs` puts every plain uniform in one read-only **std430 storage block**
+  per stage and reads the offsets back from naga's layout, so struct and
+  struct-array uniforms (`directionalLights[0].direction`), float arrays and
+  matrices are exact, and `getActiveUniform` reports WebGL's names. Bools
+  are stored as ints. Sampler and varying arrays are split per element
+  (three.js unrolls its loops, so indices are constants); sampler
+  parameters of user functions become texture + sampler pairs, renamed only
+  inside their own function.
+- Programs have a normal and a point-sprite variant, each with its own bind
+  group layout. Varying locations are fixed at link time from the fragment
+  shader; fragment inputs the vertex shader never writes read as zero.
+- Rendering into a framebuffer object is y-flipped (winding, viewport,
+  scissor, clear and readPixels follow) so a texture drawn and then sampled
+  keeps GL's row order. A non-mipmap min filter samples only level 0.
+- `examples/glsl_check.rs` runs the translator over shader files
+  (`VEYRA_GLSL_DUMP=path` writes the generated GLSL); `VEYRA_GL_DEBUG=1`
+  logs every GL error with the call that raised it.
+
+WebGL 2 gaps: 3D/array/compressed textures, uniform blocks, queries, sampler
+objects and transform feedback are accepted no-ops; there is no
+multisampling, no float/half-float render target (EXT_color_buffer_float is
+absent, so three.js skips it), no MRT, and float textures are stored as RGBA8.
+Pages that patch `HTMLCanvasElement.prototype.getContext` (or any DOM
+interface prototype method) do not reach the method on a node: the shared
+node API object sits in front of the interface prototype.
+
+Animation: a three.js scene with a shadow pass runs at ~25 fps headless on
+lavapipe. Each draw still converts its vertex attributes on the CPU and
+creates its uniform buffers and bind group; caching those per program is
+the next WebGL performance lever.
+
 ## Android
 
 The Android app is a separate target, not the desktop shell ported over:
@@ -936,7 +991,8 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
 9. **Script errors**: GTM hits the step limit on usa.gov; Dawn `items is not
    defined`; Rust Book reads `scrollTop` of undefined; IANA's DataTables never
    initializes.
-10. Engine gaps from the previous checkpoint still stand: WebGL 2/WebGPU,
+10. Engine gaps from the previous checkpoint still stand: WebGPU (WebGL 2 now
+   exists; see [WebGL and three.js](#webgl-and-threejs) for its gaps),
    media playback, workers, WebAssembly, HTTP/2, WebSocket, CSS animations,
    `backdrop-filter`, subgrid. No hardware-GPU validation.
 
