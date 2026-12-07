@@ -2,8 +2,11 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. Several fidelity fixes in this checkpoint are deliberately incomplete; the
-open blockers are listed first, and the ranked engine gaps are in
+below. Snapshot: `d191570` plus this docs commit, verified 2026-12-07 — workspace
+tests green, testsite 150/150, conformance 115/115, medians 8.345/8.345/8.375%
+and height error 0.489/0.555/0.489%; the auto-column attempt is not landed.
+Several fidelity fixes in this checkpoint are deliberately incomplete; the open
+blockers are listed first, and the ranked engine gaps are in
 [Known gaps](#known-gaps-ranked-by-impact).
 
 ## Hard parts / open blockers
@@ -20,8 +23,9 @@ Read this before trusting a screenshot or a sweep number.
   icons, Arabic ligature edges and block offsets; no Latin advance bug is visible.
   Same-position glyphs still differ in coverage because fontdue does not hint
   outlines the way FreeType does. **Native font metrics/hinting is the real
-  blocker for the residual text pixels**; adding FreeType is out of scope here,
-  so no new dependency was added.
+  blocker for the residual text pixels**. Adding FreeType, HarfBuzz or any other
+  native font library is the user's decision and **must not be added without
+  asking**; no such dependency is in this checkpoint.
 - **`line-height: normal` is now resolved from font metrics.** Chromium does not
   use 1.2em: at 16px DejaVu it is 19px, at 13.33px it is 15px. The cascade still
   stores 1.2em as a placeholder, but layout now asks the font system for the
@@ -54,18 +58,47 @@ Read this before trusting a screenshot or a sweep number.
   match exactly; the other four differ by ±24px because a 2.4px column-width
   difference changes one line's wrap point, not because of a collapsed edge.
   Table-column roots fell 549→535: Markdown 1024 82→64 and 1440 81→85. HN and
-  CSS2 are `border-collapse: separate`, so their roots are unchanged; HN's inner
-  860.8 vs 856.8 is a `cellspacing=2` separate-table available-width issue, not a
-  collapsed edge. **The next table lever is auto column distribution** (CSS2's 99
-  table-column roots and the Markdown ±24px wraps), not another edge model.
+  CSS2 are `border-collapse: separate`, so their roots are unchanged. HN's inner
+  table was 860.8 vs Chromium's 856.8 in a `cellspacing=2` capture — a **12px**
+  total horizontal difference, 768.33 vs 764.48 in the last column. The current
+  live page uses `cellspacing=0` and measures 856.8 in both engines, so confirm
+  the live DOM before attributing it; this spacing lever is separate from column
+  distribution.
+- **Auto column distribution was attempted and reverted; it is still the next
+  table lever.** The uncommitted ninth-round attempt implemented the CSS 2.1
+  §17.5.2.2 order: percentage columns first against the table width, fixed and
+  min-content columns at their minimum, remaining auto space by max-content
+  preference, then colspan span adjustment. Its eight added fixtures passed
+  123/123 in the working tree (percentage cases landed at 150/25.52/424.48 and
+  446.667 vs Chromium's 446.656), and the base 736px/56/518/161 fixture stayed
+  exact. It was **not landed**: the live sweep moved the wrong way (all-62 median
+  8.345→8.620, 60-stable 8.345→8.395, 58-comparable 8.375→8.620), Markdown 1024
+  slipped 8.16→8.39 and HN 1024/1440 slipped 8.35/5.97→9.93/7.14, and the full
+  workspace/test-site runs were not completed against the final attempt. None of
+  that code is in `d191570`. Re-measure these exact cases before trying again:
+  **Markdown Guide's four ±24px height wraps** follow a 2.4px auto-column
+  difference that changes one line's wrap point (heading table 143.7/212.5/332.8
+  vs Chromium 145/212.4/331.6; syntax table 249.3/239.6/200.1 vs
+  244.3/245.3/199.4), not a collapsed edge; **CSS2's 99 table-column roots** are
+  the largest single-page column error (the attempt narrowed max cell dx from
+  49.7/44.4px to 15.6/13.6px at 1024/1440 but did not remove the roots); **Python
+  docs' table width already matches at 716.8px**, while its rows redistribute;
+  and **IANA's 83→283 root growth is real row geometry**, not fresh noise or
+  column distribution — its table width is exactly 922px, but its height is
+  55,792/56,228 vs Chromium's 58,638 and each of its 283 rows is 2px short.
+  **HN's separate-table 860.8 vs 856.8 and its 12px spacing** (`cellspacing=2`,
+  last column 768.33 vs 764.48) are its own lever, not this distribution. In the
+  attempt HN's nav still ended 24/754.9/73.9 vs Chromium 24/764.5/64.3 even after
+  the table root became exact, so do not fold spacing into distribution.
 - **Dawn's Shopify bot challenge can corrupt a capture.** In this round
   dawn-product returned a 768px/900px page with zero stylesheets while Chromium
   had 3,456/3,770px. Treat that capture as excluded, not as a layout regression;
   the 58-capture comparisons exist for that reason.
-- **Three live table-heavy geometry captures move between runs.** IANA's fresh
-  capture is the clearest: its table is 922×55,814 under both old and new
+- **Three live table-heavy geometry captures need row-level interpretation.**
+  IANA is the clearest: its table is 922×55,814 wide under both old and new
   binaries, yet classification went 83→283 roots and 941→3,341 off elements;
-  page pixels barely moved (8.11→8.12 / 5.89→5.90). Wikipedia kept 23/29 roots
+  page pixels barely moved (8.11→8.12 / 5.89→5.90). The 283 roots are real
+  2px-short rows, not fresh-capture noise. Wikipedia kept 23/29 roots
   and its document height while off elements went 573→3,274 with pixels
   −0.03/−0.01pp. Python's widths now match at 716.8px, but its seven tables
   still distribute rows differently, so off elements rose while pixels worsened
@@ -79,17 +112,39 @@ Read this before trusting a screenshot or a sweep number.
   timing out, but GTM still reports two step-limit errors and its timer/tag queue
   is the known runaway callback. The interpreter resets the budget per callback;
   the underlying re-arm loop has not been root-caused. usa.gov remains the worst
-  page at 46.8% pixel diff.
+  page: 42.4% pixel diff at 1440 and 46.8% at 1024.
 - **IANA's table rows are still wrong, and its DataTables never initialise.**
-  Rows and cells paint, but widths/row heights still differ (IANA is 5.0% shorter
-  than Chromium with an 8.2% pixel diff), and the TLD page's search/filter is
-  dead because the DataTables script fails. Treat this as two gaps: table layout
-  and the missing DOM/JS surface the script expects.
+  Its table width is exactly 922px, but its 283 rows are each 2px short
+  (55,792/56,228px tall vs Chromium's 58,638), which is the real source of the
+  83→283 geometry-root growth. Rows and cells paint, but row heights differ and
+  the page is 5.0% shorter with an 8.2% pixel diff; the TLD page's search/filter
+  is dead because the DataTables script fails. Treat this as two gaps: row/table
+  geometry and the missing DOM/JS surface the script expects — not column
+  distribution or fresh-capture noise.
 - **Android is usable but unfinished.** GameActivity now provides a real editor:
   typing a URL and typing into a page field with the on-screen keyboard both
   work, including Go submission and backspace. Not done: IME composition styling,
   Bing (stack overflow in the 1 MB `android_main` thread), physical ARM testing,
   text selection, and most browser chrome. See [Android](#android).
+
+## Standing rules for the next AI
+
+- **Rank fixes by page count, not by the worst page.** A change that improves
+  twenty captures by 1pp matters more than one that fixes the single worst page;
+  report both, but choose the broad lever.
+- **Use honest numbers.** Always give all-62, 60-stable and 58-comparable medians
+  with the before value, name live-content/challenge captures explicitly, and
+  never present a live-page swing as a code win. Re-run the same checks after a
+  repair; do not repeat a passing check on unchanged files.
+- **dawn-product's Shopify “Verify your browser” challenge is an excluded
+  capture.** It serves Veyra a 768/900px page with no stylesheets while Chromium
+  gets the real page; exclude it from comparisons, do not “fix” it as layout.
+- **Do not add native dependencies without asking.** FreeType/HarfBuzz-style
+  rasterisation, extra GPU libraries or other native code are product decisions
+  for the user; the current engine intentionally ships none of them.
+- Keep one build for every comparison and record which sweep/report the numbers
+  came from; do not mix captures from different days without a `--chrome-from`
+  fresh baseline.
 
 ## What this is
 
@@ -802,19 +857,22 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
    media playback, workers, WebAssembly, HTTP/2, WebSocket, CSS animations,
    `backdrop-filter`, subgrid. No hardware-GPU validation.
 
-## Next three chunks
+## First three moves
 
-1. **The remaining height outliers** — MDN's table page (−12.8% at 1024),
-   usa.gov (−5.8%) and IANA (−5.0%). Run
-   `node scripts/compare_tree.mjs <url> --by-height` to see the boxes that set
-   the height, then check whether a missing layout box, table row group or late
-   image is responsible. Re-run the wide sweep with `--chrome-from` after each fix.
-2. **usa.gov's 46.8% pixel diff** — still the worst page. Its heights are close
-   (−5.8%) but content is laid out very differently; GTM also hits the step
-   limit. Root-cause the first large divergence with `--first=80`.
-3. **The last icons and lazy media** — Dawn's search icon (inspect its sprite on
-   a day DNS resolves), Wikipedia's masked icons/tab bar, Lobsters' logo, and the
-   below-fold lazy images (Markdown Guide, Dawn collection, Debian, Paul Graham).
+1. **Re-try automatic column distribution from `d191570`, fixture-first.** Keep
+   the exact 736px base cells, add percentage/colspan/min-content/nested/fixed+
+   auto fixtures, then diff live cells before trusting page pixels. Do not land it
+   unless `cargo test --workspace`, `node scripts/layout_conformance.mjs` and the
+   150-check testsite are green, and the all-62/60-stable/58-comparable medians do
+   not regress. The reverted attempt's evidence is in the blocker section above.
+2. **Decide glyph rasterisation with the user.** The final ~8.3% text pixel floor
+   is dominated by fontdue versus FreeType coverage, not advances. Ask before
+   adding a native font library; if the answer is no, document the floor and move
+   to layout/height outliers instead.
+3. **usa.gov's GTM callback** — 42.4% at 1440 and 46.8% at 1024, still the worst
+   page. Its heights are close (−5.8%) but content is laid out differently; GTM
+   hits the step limit. Root-cause the first large divergence with `--first=80`,
+   then fix the callback/tag re-arm loop rather than papering over pixels.
 
 ## Things a new person will trip on
 
@@ -846,3 +904,48 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
   lazy images.
 - **Check the commit you are on.** Check
   `git log --oneline` and `git status` before assuming the chart or report is current.
+
+## Paste-ready brief for the next AI
+
+Copy the fenced block below into a fresh session:
+
+```text
+You are taking over Veyra, an independent Rust browser engine. The clean baseline
+is commit d191570 ("Model border-collapse shared edges for layout and paint") plus
+this handoff-docs commit. Do not use uncommitted experiments; the interrupted
+automatic-table-column-distribution round was reverted and its evidence is in the
+hard-parts section of docs/HANDOFF.md.
+
+Verified on 2026-12-07: cargo test --workspace is green, layout conformance is
+115/115 cases, testsite is 150/150 checks. Real-page medians are 8.345% over all
+62 captures, 8.345% over the 60 stable captures, 8.375% over the 58 comparable
+captures; document-height error is 0.489% / 0.555% / 0.489%. These are the
+collapse-round numbers. An unlanded auto-column attempt measured 8.620/8.395/
+8.620 and must not be reported as an improvement.
+
+Build: cargo build --release -p veyra
+Test:  cargo test --workspace
+Layout: node scripts/layout_conformance.mjs
+Test site: node testsite/server.js, then
+  ./target/release/veyra eval http://127.0.0.1:7013/ 1 --console --after 40000
+Harness env: PLAYWRIGHT_BROWSERS_PATH=$PWD/.pw-browsers,
+  PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1,
+  LD_LIBRARY_PATH=$PWD/artifacts/sysroot/usr/lib/x86_64-linux-gnu,
+  FONTCONFIG_FILE=$PWD/artifacts/fonts.conf.
+Run npm ci, npx playwright install chromium, python3 artifacts/fetch-libs.py, and
+create artifacts/gpu-sysroot from Mesa/Ubuntu packages before the wide sweep.
+lavapipe also needs VK_ICD_FILENAMES pointing at lvp_icd.x86_64.json and its lib
+directory on LD_LIBRARY_PATH.
+
+Current open levers: CSS 2.1 auto column distribution (Markdown Guide's four
+±24px wraps after a 2.4px auto-column difference; CSS2's 99 table-column roots;
+Python docs' row redistribution despite a matching 716.8px width; IANA's 922px-
+wide table with 283 rows 2px short); HN's separate-table 860.8 vs 856.8 and 12px
+spacing; glyph rasterisation, which needs a native font library and the user's
+explicit approval; and usa.gov's GTM callback at ~42% pixel diff at 1440.
+
+Rules: rank fixes by page count, not the worst page; report honest before/after
+medians and name live-content captures; treat dawn-product's Shopify challenge
+as an excluded capture; never add native dependencies without asking. Do not
+claim a visual fix without a measured sweep or a rendered check.
+```
