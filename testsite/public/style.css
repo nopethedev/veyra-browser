@@ -144,3 +144,11 @@ footer { color: var(--muted); font-size: 13px; text-align: center; margin-top: 3
 .svg-fixtures { align-items: flex-start; }
 .svg-fixtures figure { flex: 1 1 190px; max-width: 240px; }
 .svg-fixtures svg { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+
+/* three.js demo */
+.three-stage { margin-top: 10px; max-width: 640px; border-radius: 10px; overflow: hidden; background: #203040; }
+.three-stage canvas { display: block; width: 100%; height: auto; }
+#three-status.pass { color: #1f9d55; }
+#three-status.fail { color: #c0392b; }
+#three .row label { display: flex; align-items: center; gap: 8px; margin: 0; }
+#three .row select { width: auto; margin: 0; }

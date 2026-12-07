@@ -14,7 +14,7 @@
     <p>Runs automated checks of the JavaScript, DOM and Web APIs, plus forms, CSS, images and network features to try by hand. Open it in Veyra and in another browser to compare.</p>
     <nav class="jump">
       <a href="#auto">Automated tests</a><a href="#forms">Forms</a><a href="#css">CSS</a>
-      <a href="#media">Images &amp; SVG</a><a href="#interactive">Interactive</a><a href="#network">Network</a>
+      <a href="#media">Images &amp; SVG</a><a href="#interactive">Interactive</a><a href="#three">3D (three.js)</a><a href="#network">Network</a>
     </nav>
   </div>
 </header>
@@ -353,6 +353,23 @@ Second line, with unicode: café ✓ 🚀</textarea>
     <p>Clock (setInterval): <b id="clock">–</b> &nbsp; Animation frames counted: <b id="frames">0</b></p>
   </section>
 
+  <section id="three" class="card">
+    <h2>3D (three.js)</h2>
+    <p class="muted">Loads three.js from the jsDelivr CDN and renders a lit, textured, shadowed scene that animates. r187 needs WebGL 2; r162 is the last release that also runs on WebGL 1.</p>
+    <div class="row">
+      <button type="button" id="three-run">Run three.js test</button>
+      <button type="button" id="three-stop" class="ghost" disabled>Stop</button>
+      <label>Version
+        <select id="three-version">
+          <option value="0.187.0" selected>r187 (WebGL 2)</option>
+          <option value="0.162.0">r162 (WebGL 1)</option>
+        </select>
+      </label>
+    </div>
+    <p id="three-status" class="muted">Not started.</p>
+    <div id="three-stage" class="three-stage"></div>
+  </section>
+
   <section id="network" class="card">
     <h2>Network</h2>
     <p class="muted">Links to try by hand. The automated tests above also call most of these with fetch and XHR.</p>
@@ -375,5 +392,6 @@ Second line, with unicode: café ✓ 🚀</textarea>
 
 <script src="/tests.js"></script>
 <script src="/interactive.js" defer></script>
+<script src="/three-demo.js" defer></script>
 </body>
 </html>
