@@ -10,6 +10,7 @@
 //! `null` from `getContext("webgl")`.
 
 pub mod glsl;
+pub mod preprocess;
 mod draw;
 
 use std::cell::{Cell, RefCell};
@@ -314,24 +315,49 @@ struct ShaderObject {
 }
 
 struct Binding {
-    name: String,
     binding: u32,
     kind: BindingKind,
+    /// Samplers: the active uniform and array element they belong to.
+    uniform: usize,
+    element: usize,
+    /// Storage blocks: index into the variant's `blocks`.
+    block: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BindingKind {
-    Uniform,
+    Storage,
     Texture2D,
     TextureCube,
+    TextureDepth,
     Sampler,
+    SamplerCompare,
 }
 
-struct UniformSlot {
+/// A uniform as `getActiveUniform` reports it.
+struct ActiveUniform {
+    name: String,
     ty: GlslType,
-    array_len: usize,
-    values: Vec<f32>,
-    set: bool,
+    size: usize,
+    is_array: bool,
+    /// Translator-internal uniforms (`_veyra_target_size`).
+    hidden: bool,
+}
+
+/// One compiled pipeline flavour of a program: the normal one, or the
+/// point-sprite one used for `POINTS` draws.
+struct ProgramVariant {
+    vertex_module: wgpu::ShaderModule,
+    fragment_module: wgpu::ShaderModule,
+    layout: wgpu::BindGroupLayout,
+    bindings: Vec<Binding>,
+    /// The bytes of each stage's uniform storage block.
+    blocks: Vec<Vec<u8>>,
+    /// Per active uniform: (block, byte offset of element 0, element stride).
+    locs: HashMap<usize, Vec<(usize, u32, u32)>>,
+    point_corner_location: Option<u32>,
+    vertex_wgsl: String,
+    fragment_wgsl: String,
 }
 
 struct ProgramObject {
@@ -339,24 +365,20 @@ struct ProgramObject {
     fs: u32,
     linked: bool,
     log: String,
-    uniforms: HashMap<String, usize>,
-    uniform_names: Vec<String>,
-    slots: Vec<UniformSlot>,
+    active: Vec<ActiveUniform>,
+    by_name: HashMap<String, usize>,
+    /// Texture unit of each sampler uniform element.
+    units: HashMap<(usize, usize), i32>,
     attributes: HashMap<String, u32>,
     attribute_types: HashMap<String, GlslType>,
-    bindings: Vec<Binding>,
-    bind_group_layout: Option<wgpu::BindGroupLayout>,
-    vertex_module: Option<wgpu::ShaderModule>,
-    fragment_module: Option<wgpu::ShaderModule>,
-    vertex_points: Option<wgpu::ShaderModule>,
-    fragment_points: Option<wgpu::ShaderModule>,
-    point_corner_location: Option<u32>,
+    attribute_order: Vec<String>,
+    normal: Option<ProgramVariant>,
+    points: Option<ProgramVariant>,
     link_generation: u64,
-    vertex_wgsl: String,
-    fragment_wgsl: String,
-    point_vertex_wgsl: String,
-    point_fragment_wgsl: String,
 }
+
+/// A uniform location encodes the active uniform and the array element.
+const LOCATION_ELEMENT_BITS: u32 = 16;
 
 #[derive(Clone, Copy)]
 struct AttribState {
@@ -486,6 +508,11 @@ impl WebGLState {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         id
+    }
+
+    /// The error `getError` would return, without clearing it.
+    pub fn pending_error(&self) -> u32 {
+        self.error
     }
 
     fn set_error(&mut self, error: u32) {
@@ -1385,23 +1412,15 @@ impl WebGLState {
                 fs: 0,
                 linked: false,
                 log: String::new(),
-                uniforms: HashMap::new(),
-                uniform_names: Vec::new(),
-                slots: Vec::new(),
+                active: Vec::new(),
+                by_name: HashMap::new(),
+                units: HashMap::new(),
                 attributes: HashMap::new(),
                 attribute_types: HashMap::new(),
-                bindings: Vec::new(),
-                bind_group_layout: None,
-                vertex_module: None,
-                fragment_module: None,
-                vertex_points: None,
-                fragment_points: None,
-                point_corner_location: None,
+                attribute_order: Vec::new(),
+                normal: None,
+                points: None,
                 link_generation: 0,
-                vertex_wgsl: String::new(),
-                fragment_wgsl: String::new(),
-                point_vertex_wgsl: String::new(),
-                point_fragment_wgsl: String::new(),
             },
         );
         id
@@ -1439,9 +1458,8 @@ impl WebGLState {
             Some(p) => (p.vs, p.fs),
             None => return,
         };
-        let v = self.shaders.get(&vs_id).and_then(|s| s.translated.clone());
-        let f = self.shaders.get(&fs_id).and_then(|s| s.translated.clone());
-        let (Some(v), Some(f)) = (v, f) else {
+        let shader = |id: u32| self.shaders.get(&id).filter(|s| s.translated.is_some()).map(|s| s.source.clone());
+        let (Some(vsrc), Some(fsrc)) = (shader(vs_id), shader(fs_id)) else {
             let vlog = self.shaders.get(&vs_id).map(|s| s.log.clone()).unwrap_or_default();
             let flog = self.shaders.get(&fs_id).map(|s| s.log.clone()).unwrap_or_default();
             let Some(p) = self.programs.get_mut(&program) else { return };
@@ -1449,77 +1467,113 @@ impl WebGLState {
             p.log = format!("ERROR: shader compilation failed: {vlog}{flog}");
             return;
         };
-        for fv in &f.varyings {
-            if !v.varyings.iter().any(|vv| vv.name == fv.name && vv.ty == fv.ty) {
+        // The fragment shader's varyings fix the locations; the vertex
+        // shader is translated against them so both stages agree.
+        let pair = |points: bool| -> Result<(Translated, Translated), String> {
+            let f = glsl::translate_opts(
+                ShaderStage::Fragment,
+                &fsrc,
+                &glsl::TranslateOptions { binding_base: 64, point_sprites: points, ..Default::default() },
+            )?;
+            let map: HashMap<String, u32> = f.varyings.iter().map(|v| (v.name.clone(), v.location)).collect();
+            let opts = |extra: Vec<glsl::InterfaceVar>| glsl::TranslateOptions {
+                binding_base: 0,
+                point_sprites: points,
+                varying_locations: Some(map.clone()),
+                extra_varyings: extra,
+            };
+            let mut v = glsl::translate_opts(ShaderStage::Vertex, &vsrc, &opts(Vec::new()))?;
+            let missing: Vec<glsl::InterfaceVar> =
+                f.varyings.iter().filter(|fv| !v.varyings.iter().any(|vv| vv.name == fv.name)).cloned().collect();
+            if !missing.is_empty() {
+                v = glsl::translate_opts(ShaderStage::Vertex, &vsrc, &opts(missing))?;
+            }
+            for fv in &f.varyings {
+                if !v.varyings.iter().any(|vv| vv.name == fv.name && vv.ty == fv.ty) {
+                    return Err(format!("ERROR: varying '{}' has no matching vertex output", fv.name));
+                }
+            }
+            Ok((v, f))
+        };
+        let (v, f) = match pair(false) {
+            Ok(t) => t,
+            Err(e) => {
                 let Some(p) = self.programs.get_mut(&program) else { return };
                 p.linked = false;
-                p.log = format!("ERROR: varying '{}' has no matching vertex output", fv.name);
+                p.log = e;
                 return;
             }
-        }
-        let vertex_module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("veyra webgl vertex"),
-            source: wgpu::ShaderSource::Wgsl(v.wgsl.clone().into()),
-        });
-        let fragment_module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("veyra webgl fragment"),
-            source: wgpu::ShaderSource::Wgsl(f.wgsl.clone().into()),
-        });
-        let vertex_source = self.shaders.get(&vs_id).map(|s| s.source.clone()).unwrap_or_default();
-        let fragment_source = self.shaders.get(&fs_id).map(|s| s.source.clone()).unwrap_or_default();
-        let vertex_points = glsl::translate_points(ShaderStage::Vertex, &vertex_source, 0).ok();
-        let fragment_points = glsl::translate_points(ShaderStage::Fragment, &fragment_source, 64).ok();
-        let vertex_points_module = vertex_points.as_ref().map(|t| self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("veyra webgl vertex points"),
-            source: wgpu::ShaderSource::Wgsl(t.wgsl.clone().into()),
-        }));
-        let fragment_points_module = fragment_points.as_ref().map(|t| self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("veyra webgl fragment points"),
-            source: wgpu::ShaderSource::Wgsl(t.wgsl.clone().into()),
-        }));
-        let mut bindings: Vec<Binding> = Vec::new();
-        let mut uniforms = HashMap::new();
-        let mut uniform_names = Vec::new();
-        let mut slots = Vec::new();
-        let mut translated_refs: Vec<&Translated> = vec![&v, &f];
-        if let Some(vp) = &vertex_points {
-            translated_refs.push(vp);
-        }
-        if let Some(fp) = &fragment_points {
-            translated_refs.push(fp);
-        }
-        for translated in translated_refs {
-            for u in &translated.uniforms {
-                if u.ty.is_sampler() {
-                    if !bindings.iter().any(|b| b.binding == u.binding) {
-                        bindings.push(Binding {
-                            name: u.name.clone(),
-                            binding: u.binding,
-                            kind: if u.ty == GlslType::SamplerCube { BindingKind::TextureCube } else { BindingKind::Texture2D },
-                        });
-                        bindings.push(Binding {
-                            name: format!("{}__veyra_sampler", u.name),
-                            binding: u.binding + 1,
-                            kind: BindingKind::Sampler,
-                        });
-                    }
-                } else if !bindings.iter().any(|b| b.binding == u.binding) {
-                    bindings.push(Binding { name: u.name.clone(), binding: u.binding, kind: BindingKind::Uniform });
-                }
-                if !uniforms.contains_key(&u.name) {
-                    let idx = slots.len();
-                    uniforms.insert(u.name.clone(), idx);
-                    uniform_names.push(u.name.clone());
-                    let count = if u.ty.is_sampler() { 1 } else { (u.ty.uniform_size() / 4) * u.array_len };
-                    slots.push(UniformSlot { ty: u.ty, array_len: u.array_len, values: vec![0.0; count], set: false });
-                }
-            }
-        }
+        };
+        let points = pair(true).ok();
+        let mut active = Vec::new();
+        let mut by_name = HashMap::new();
+        let normal = self.build_variant(&v, &f, &mut active, &mut by_name);
+        let points = points.map(|(pv, pf)| self.build_variant(&pv, &pf, &mut active, &mut by_name));
         let mut attributes = HashMap::new();
         let mut attribute_types = HashMap::new();
+        let mut attribute_order = Vec::new();
         for a in &v.attributes {
             attributes.insert(a.name.clone(), a.location);
             attribute_types.insert(a.name.clone(), a.ty);
+            attribute_order.push(a.name.clone());
+        }
+        let Some(p) = self.programs.get_mut(&program) else { return };
+        p.linked = true;
+        p.log.clear();
+        p.active = active;
+        p.by_name = by_name;
+        p.units.clear();
+        p.attributes = attributes;
+        p.attribute_types = attribute_types;
+        p.attribute_order = attribute_order;
+        p.normal = Some(normal);
+        p.points = points;
+        p.link_generation = p.link_generation.saturating_add(1);
+    }
+
+    /// Builds one pipeline flavour from a translated vertex/fragment pair,
+    /// registering its uniforms in the program-wide active list.
+    fn build_variant(
+        &self,
+        v: &Translated,
+        f: &Translated,
+        active: &mut Vec<ActiveUniform>,
+        by_name: &mut HashMap<String, usize>,
+    ) -> ProgramVariant {
+        let mut bindings = Vec::new();
+        let mut blocks: Vec<Vec<u8>> = Vec::new();
+        let mut locs: HashMap<usize, Vec<(usize, u32, u32)>> = HashMap::new();
+        for t in [v, f] {
+            let block = t.block.map(|(binding, size)| {
+                blocks.push(vec![0u8; size.max(4) as usize]);
+                bindings.push(Binding { binding, kind: BindingKind::Storage, uniform: 0, element: 0, block: blocks.len() - 1 });
+                blocks.len() - 1
+            });
+            for u in &t.uniforms {
+                let idx = *by_name.entry(u.name.clone()).or_insert_with(|| {
+                    active.push(ActiveUniform {
+                        name: u.name.clone(),
+                        ty: u.ty,
+                        size: u.array_len,
+                        is_array: u.is_array,
+                        hidden: u.name.starts_with("_veyra"),
+                    });
+                    active.len() - 1
+                });
+                if u.ty.is_sampler() {
+                    let (tex, samp) = match u.ty {
+                        GlslType::SamplerCube => (BindingKind::TextureCube, BindingKind::Sampler),
+                        GlslType::Sampler2DShadow => (BindingKind::TextureDepth, BindingKind::SamplerCompare),
+                        _ => (BindingKind::Texture2D, BindingKind::Sampler),
+                    };
+                    for (element, b) in u.bindings.iter().enumerate() {
+                        bindings.push(Binding { binding: *b, kind: tex, uniform: idx, element, block: 0 });
+                        bindings.push(Binding { binding: *b + 1, kind: samp, uniform: idx, element, block: 0 });
+                    }
+                } else if let Some(block) = block {
+                    locs.entry(idx).or_default().push((block, u.offset, u.stride));
+                }
+            }
         }
         let entries: Vec<wgpu::BindGroupLayoutEntry> = bindings
             .iter()
@@ -1527,8 +1581,8 @@ impl WebGLState {
                 binding: b.binding,
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: match b.kind {
-                    BindingKind::Uniform => wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    BindingKind::Storage => wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -1542,7 +1596,13 @@ impl WebGLState {
                         view_dimension: wgpu::TextureViewDimension::Cube,
                         multisampled: false,
                     },
+                    BindingKind::TextureDepth => wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
                     BindingKind::Sampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    BindingKind::SamplerCompare => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                 },
                 count: None,
             })
@@ -1551,26 +1611,23 @@ impl WebGLState {
             label: Some("veyra webgl uniforms"),
             entries: &entries,
         });
-        let Some(p) = self.programs.get_mut(&program) else { return };
-        p.linked = true;
-        p.log.clear();
-        p.uniforms = uniforms;
-        p.uniform_names = uniform_names;
-        p.slots = slots;
-        p.attributes = attributes;
-        p.attribute_types = attribute_types;
-        p.bindings = bindings;
-        p.bind_group_layout = Some(layout);
-        p.vertex_module = Some(vertex_module);
-        p.fragment_module = Some(fragment_module);
-        p.vertex_points = vertex_points_module;
-        p.fragment_points = fragment_points_module;
-        p.point_corner_location = vertex_points.as_ref().and_then(|t| t.point_corner_location);
-        p.vertex_wgsl = v.wgsl;
-        p.fragment_wgsl = f.wgsl;
-        p.point_vertex_wgsl = vertex_points.as_ref().map(|t| t.wgsl.clone()).unwrap_or_default();
-        p.point_fragment_wgsl = fragment_points.as_ref().map(|t| t.wgsl.clone()).unwrap_or_default();
-        p.link_generation = p.link_generation.saturating_add(1);
+        let module = |label: &str, wgsl: &str| {
+            self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(wgsl.to_string().into()),
+            })
+        };
+        ProgramVariant {
+            vertex_module: module("veyra webgl vertex", &v.wgsl),
+            fragment_module: module("veyra webgl fragment", &f.wgsl),
+            layout,
+            bindings,
+            blocks,
+            locs,
+            point_corner_location: v.point_corner_location,
+            vertex_wgsl: v.wgsl.clone(),
+            fragment_wgsl: f.wgsl.clone(),
+        }
     }
 
     pub fn use_program(&mut self, program: u32) {
@@ -1608,17 +1665,45 @@ impl WebGLState {
         self.programs
             .get(&program)
             .map(|p| match pname {
-                ACTIVE_UNIFORMS => p.slots.len() as i32,
-                ACTIVE_ATTRIBUTES => p.attributes.len() as i32,
+                ACTIVE_UNIFORMS => p.active.iter().filter(|u| !u.hidden).count() as i32,
+                ACTIVE_ATTRIBUTES => p.attribute_order.iter().filter(|n| !n.starts_with("_veyra")).count() as i32,
                 _ => 0,
             })
             .unwrap_or(0)
     }
 
+    /// `getActiveUniform(program, index)`: (name, size, GL type).
+    pub fn active_uniform(&self, program: u32, index: usize) -> Option<(String, i32, u32)> {
+        let p = self.programs.get(&program)?;
+        let u = p.active.iter().filter(|u| !u.hidden).nth(index)?;
+        let name = if u.is_array { format!("{}[0]", u.name) } else { u.name.clone() };
+        Some((name, u.size as i32, u.ty.gl_enum()))
+    }
+
+    /// `getActiveAttrib(program, index)`: (name, size, GL type).
+    pub fn active_attrib(&self, program: u32, index: usize) -> Option<(String, i32, u32)> {
+        let p = self.programs.get(&program)?;
+        let name = p.attribute_order.iter().filter(|n| !n.starts_with("_veyra")).nth(index)?;
+        let ty = p.attribute_types.get(name).copied().unwrap_or(GlslType::Vec4);
+        Some((name.clone(), 1, ty.gl_enum()))
+    }
+
     pub fn get_uniform_location(&self, program: u32, name: &str) -> Option<usize> {
         let p = self.programs.get(&program)?;
-        let base = name.split('[').next().unwrap_or(name);
-        p.uniforms.get(base).copied().or_else(|| p.uniforms.get(name).copied())
+        let name = name.trim();
+        if let Some(i) = p.by_name.get(name) {
+            return Some(i << LOCATION_ELEMENT_BITS);
+        }
+        // `a[2]` addresses element 2 of array `a` (and `a[0]` its start).
+        let base = name.strip_suffix(']')?;
+        let open = base.rfind('[')?;
+        let element = base[open + 1..].trim().parse::<usize>().ok()?;
+        let idx = *p.by_name.get(&base[..open])?;
+        let u = &p.active[idx];
+        if !u.is_array || element >= u.size {
+            return None;
+        }
+        Some((idx << LOCATION_ELEMENT_BITS) | element)
     }
 
     pub fn attached_shaders(&self, program: u32) -> (u32, u32) {
@@ -1635,41 +1720,43 @@ impl WebGLState {
 
     pub(crate) fn set_builtin_uniform(&mut self, name: &str, values: &[f32]) {
         let program = self.current_program;
-        if program == 0 { return; }
-        let Some(slot) = self.programs.get(&program).and_then(|p| p.uniforms.get(name).copied()) else { return };
-        self.set_uniform(program, slot, values);
+        if program == 0 {
+            return;
+        }
+        let Some(idx) = self.programs.get(&program).and_then(|p| p.by_name.get(name).copied()) else { return };
+        self.set_uniform(program, idx << LOCATION_ELEMENT_BITS, values);
     }
 
-    pub fn set_uniform(&mut self, program: u32, slot: usize, values: &[f32]) {
+    /// Writes `values` (scalars, element after element) into every stage
+    /// block that holds the uniform; samplers record their texture units.
+    pub fn set_uniform(&mut self, program: u32, location: usize, values: &[f32]) {
+        let idx = location >> LOCATION_ELEMENT_BITS;
+        let element = location & ((1 << LOCATION_ELEMENT_BITS) - 1);
         let Some(p) = self.programs.get_mut(&program) else { return };
-        let Some(u) = p.slots.get_mut(slot) else { return };
-        let expected = if u.ty.is_sampler() { 1 } else { (u.ty.uniform_size() / 4) * u.array_len };
-        u.values = vec![0.0; expected];
-        if matches!(u.ty, GlslType::Vec3 | GlslType::IVec3 | GlslType::BVec3)
-            && values.len() == 3 * u.array_len
-        {
-            for i in 0..u.array_len {
-                for j in 0..3 {
-                    u.values[i * 4 + j] = values[i * 3 + j];
+        let Some(u) = p.active.get(idx) else { return };
+        let (ty, size) = (u.ty, u.size);
+        if ty.is_sampler() {
+            for (k, v) in values.iter().enumerate() {
+                if element + k < size {
+                    p.units.insert((idx, element + k), *v as i32);
                 }
             }
-        } else if matches!(u.ty, GlslType::Vec3 | GlslType::IVec3 | GlslType::BVec3)
-            && values.len() == 4 * u.array_len
-        {
-            u.values.copy_from_slice(values);
-        } else {
-            for (i, v) in values.iter().take(expected).enumerate() {
-                u.values[i] = *v;
+            return;
+        }
+        for variant in [p.normal.as_mut(), p.points.as_mut()].into_iter().flatten() {
+            let Some(places) = variant.locs.get(&idx) else { continue };
+            for (block, offset, stride) in places {
+                if let Some(bytes) = variant.blocks.get_mut(*block) {
+                    write_uniform(bytes, *offset, *stride, ty, element, size, values);
+                }
             }
         }
-        u.set = true;
     }
 
-    pub fn set_uniform_matrix(&mut self, program: u32, slot: usize, transpose: bool, values: &[f32]) {
-        let dim = match self.programs.get(&program).and_then(|p| p.slots.get(slot)).map(|u| u.ty) {
-            Some(GlslType::Mat2) => 2,
-            Some(GlslType::Mat3) => 3,
-            Some(GlslType::Mat4) => 4,
+    pub fn set_uniform_matrix(&mut self, program: u32, location: usize, transpose: bool, values: &[f32]) {
+        let idx = location >> LOCATION_ELEMENT_BITS;
+        let dim = match self.programs.get(&program).and_then(|p| p.active.get(idx)).map(|u| u.ty.matrix_dim()) {
+            Some(d) if d > 0 => d,
             _ => {
                 self.set_error(INVALID_OPERATION);
                 return;
@@ -1677,30 +1764,56 @@ impl WebGLState {
         };
         let mut vals = values.to_vec();
         if transpose {
-            for col in 0..dim {
-                for row in 0..dim {
-                    if col * dim + row < vals.len() && row * dim + col < values.len() {
-                        vals[col * dim + row] = values[row * dim + col];
+            for m in 0..values.len() / (dim * dim) {
+                let base = m * dim * dim;
+                for col in 0..dim {
+                    for row in 0..dim {
+                        vals[base + col * dim + row] = values[base + row * dim + col];
                     }
                 }
             }
         }
-        let mut padded = vec![0.0f32; dim * 4 * match self.programs.get(&program).and_then(|p| p.slots.get(slot)).map(|u| u.array_len).unwrap_or(1) {
-            n => n.max(1),
-        }];
-        let array_len = self.programs.get(&program).and_then(|p| p.slots.get(slot)).map(|u| u.array_len).unwrap_or(1);
-        for a in 0..array_len {
-            let src_base = a * dim * dim;
-            let dst_base = a * dim * 4;
-            for col in 0..dim {
-                for row in 0..dim {
-                    if let Some(v) = vals.get(src_base + col * dim + row) {
-                        padded[dst_base + col * 4 + row] = *v;
+        self.set_uniform(program, location, &vals);
+    }
+}
+
+/// Stores uniform values in std430 layout: vectors as consecutive scalars,
+/// matrices column by column with each column padded to its vector size
+/// (8 bytes for 2 rows, 16 for 3 or 4).
+fn write_uniform(bytes: &mut [u8], offset: u32, stride: u32, ty: GlslType, element: usize, size: usize, values: &[f32]) {
+    let comps = ty.components();
+    let count = (values.len() / comps).max(1).min(size.saturating_sub(element));
+    let mut put = |at: usize, v: f32| {
+        if at + 4 <= bytes.len() {
+            let raw = if ty.is_unsigned() {
+                (v.max(0.0) as u32).to_le_bytes()
+            } else if ty.is_integer() {
+                (v as i32).to_le_bytes()
+            } else {
+                v.to_le_bytes()
+            };
+            bytes[at..at + 4].copy_from_slice(&raw);
+        }
+    };
+    for e in 0..count {
+        let base = offset as usize + (element + e) * stride as usize;
+        let dim = ty.matrix_dim();
+        if dim > 0 {
+            let column = if dim == 2 { 8 } else { 16 };
+            for c in 0..dim {
+                for r in 0..dim {
+                    if let Some(v) = values.get(e * dim * dim + c * dim + r) {
+                        put(base + c * column + r * 4, *v);
                     }
                 }
             }
+        } else {
+            for k in 0..comps {
+                if let Some(v) = values.get(e * comps + k) {
+                    put(base + k * 4, *v);
+                }
+            }
         }
-        self.set_uniform(program, slot, &padded);
     }
 }
 
@@ -1839,6 +1952,12 @@ impl WebGLState {
             }
             UNPACK_FLIP_Y_WEBGL => self.unpack_flip_y = value != 0,
             UNPACK_PREMULTIPLY_ALPHA_WEBGL => self.unpack_premultiply = value != 0,
+            // UNPACK_COLORSPACE_CONVERSION_WEBGL: decoded images carry no
+            // colour profile here, so NONE and BROWSER_DEFAULT_WEBGL agree.
+            0x9243 => {}
+            // WebGL 2 unpack/pack row and skip parameters: tightly packed
+            // uploads are the only ones supported, so only 0 is meaningful.
+            0x0CF2 | 0x0CF3 | 0x0CF4 | 0x806D | 0x806E | 0x0D02 | 0x0D03 | 0x0D04 => {}
             _ => self.set_error(INVALID_ENUM),
         }
     }
@@ -1925,6 +2044,10 @@ impl WebGLState {
     }
 
     pub fn clear(&mut self, mask: u32) {
+        if std::env::var_os("VEYRA_GL_DEBUG").is_some() {
+            let att = self.framebuffers.get(&self.current_framebuffer).map(|f| match f.color { Some(Attachment::Texture(t)) => format!("texture {t}"), Some(Attachment::Renderbuffer(r)) => format!("rb {r}"), None => "none".into() });
+            eprintln!("VEYRA-GL clear 0x{mask:x} framebuffer {} attachment {att:?} color {:?}", self.current_framebuffer, self.clear_color);
+        }
         if self.lost {
             return;
         }
@@ -1951,7 +2074,7 @@ impl WebGLState {
                 let sx = sx.min(target.width as i32 - 1) as u32;
                 let sy = sy.min(target.height as i32 - 1) as u32;
                 if let Some((texture, _, th)) = self.target_texture() {
-                    let gpu_y = th.saturating_sub(sy + sh);
+                    let gpu_y = if self.current_framebuffer != 0 { sy } else { th.saturating_sub(sy + sh) };
                     if let Some(mut pixels) = self.read_texture(texture, sx as i32, gpu_y as i32, sw, sh) {
                         let c = [
                             (self.clear_color[0] * 255.0).round() as u8,
@@ -2067,7 +2190,18 @@ impl WebGLState {
         if x as u32 + width as u32 > tw || y as u32 + height as u32 > th {
             return None;
         }
-        // GL's window origin is bottom-left; the texture is top-down.
+        // GL's window origin is bottom-left; the default framebuffer is
+        // stored top-down. A framebuffer object is drawn y-flipped, so its
+        // rows are in GL order; reverse them to match the top-down result.
+        if self.current_framebuffer != 0 {
+            let rows = self.read_texture(texture, x, y, width as u32, height as u32)?;
+            let stride = width.max(1) as usize * 4;
+            let mut out = Vec::with_capacity(rows.len());
+            for r in (0..height.max(1) as usize).rev() {
+                out.extend_from_slice(&rows[r * stride..(r + 1) * stride]);
+            }
+            return Some(out);
+        }
         let gpu_y = th as i32 - y - height;
         self.read_texture(texture, x, gpu_y, width as u32, height as u32)
     }

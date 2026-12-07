@@ -76,6 +76,19 @@ impl WebGLState {
         let vp_w = self.viewport[2].max(1).min(target.width as i32) as f32;
         let vp_h = self.viewport[3].max(1).min(target.height as i32) as f32;
         self.set_builtin_uniform("_veyra_point_viewport", &[vp_w, vp_h]);
+        let fbo = self.current_framebuffer != 0;
+        if fbo && std::env::var_os("VEYRA_GL_DEBUG").is_some() {
+            let color = self.framebuffers.get(&self.current_framebuffer).and_then(|f| f.color);
+            let id = match color { Some(Attachment::Texture(t)) => format!("texture {t}"), Some(Attachment::Renderbuffer(r)) => format!("renderbuffer {r}"), None => "none".into() };
+            eprintln!("VEYRA-GL draw into framebuffer {} color {id}", self.current_framebuffer);
+        }
+        self.set_builtin_uniform("_veyra_fbo", &[if fbo { 1.0 } else { 0.0 }]);
+        // The y flip for framebuffer objects mirrors the winding too.
+        let front_face = match (fbo, self.front_face) {
+            (true, CW) => CCW,
+            (true, _) => CW,
+            (false, f) => f,
+        };
         let Some(program) = self.programs.get(&self.current_program) else {
             self.set_error(INVALID_OPERATION);
             return;
@@ -102,34 +115,12 @@ impl WebGLState {
             None
         };
         let point_mode = point_ids.is_some()
-            && program.vertex_points.is_some()
-            && program.fragment_points.is_some()
-            && program.point_corner_location.is_some();
-        let (vertex_module, fragment_module, layout) = if point_mode {
-            match (
-                program.vertex_points.as_ref(),
-                program.fragment_points.as_ref(),
-                program.bind_group_layout.as_ref(),
-            ) {
-                (Some(v), Some(f), Some(l)) => (v, f, l),
-                _ => {
-                    self.set_error(INVALID_OPERATION);
-                    return;
-                }
-            }
-        } else {
-            match (
-                program.vertex_module.as_ref(),
-                program.fragment_module.as_ref(),
-                program.bind_group_layout.as_ref(),
-            ) {
-                (Some(v), Some(f), Some(l)) => (v, f, l),
-                _ => {
-                    self.set_error(INVALID_OPERATION);
-                    return;
-                }
-            }
+            && program.points.as_ref().is_some_and(|v| v.point_corner_location.is_some());
+        let Some(variant) = (if point_mode { program.points.as_ref() } else { program.normal.as_ref() }) else {
+            self.set_error(INVALID_OPERATION);
+            return;
         };
+        let (vertex_module, fragment_module, layout) = (&variant.vertex_module, &variant.fragment_module, &variant.layout);
 
         let mut used_attrs: Vec<(u32, GlslType)> = program
             .attributes
@@ -206,7 +197,7 @@ impl WebGLState {
             }
         }
         if point_mode {
-            if let Some(loc) = program.point_corner_location {
+            if let Some(loc) = variant.point_corner_location {
                 let n = point_ids.as_ref().map(|ids| ids.len() * 6).unwrap_or(0);
                 let mut bytes = vec![0u8; n * 4];
                 for i in 0..n {
@@ -238,31 +229,31 @@ impl WebGLState {
         let mut texture_views: Vec<wgpu::TextureView> = Vec::new();
         let mut samplers: Vec<wgpu::Sampler> = Vec::new();
         let mut resources: Vec<(u32, BindResource)> = Vec::new();
-        for b in &program.bindings {
+        for b in &variant.bindings {
+            let unit = || program.units.get(&(b.uniform, b.element)).copied().unwrap_or(0).max(0) as u32;
             match b.kind {
-                BindingKind::Uniform => {
-                    let slot = program.uniforms.get(&b.name).and_then(|i| program.slots.get(*i));
-                    let bytes = slot.map(uniform_bytes).unwrap_or_else(|| vec![0; 16]);
+                BindingKind::Storage => {
+                    let bytes = &variant.blocks[b.block];
                     let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("veyra webgl uniform"),
+                        label: Some("veyra webgl uniforms"),
                         size: bytes.len().max(4) as u64,
-                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     });
-                    self.queue.write_buffer(&buffer, 0, &bytes);
+                    self.queue.write_buffer(&buffer, 0, bytes);
                     uniform_buffers.push(buffer);
                     resources.push((b.binding, BindResource::Uniform(uniform_buffers.len() - 1)));
                 }
-                BindingKind::Texture2D | BindingKind::TextureCube => {
-                    let unit = program
-                        .uniforms
-                        .get(&b.name)
-                        .and_then(|i| program.slots.get(*i))
-                        .map(|s| s.values.first().copied().unwrap_or(0.0).max(0.0) as u32)
-                        .unwrap_or(0);
+                BindingKind::Texture2D | BindingKind::TextureCube | BindingKind::TextureDepth => {
                     let cube = matches!(b.kind, BindingKind::TextureCube);
-                    let tex_id = self.texture_units.get(&unit).and_then(|v| v.0);
+                    let tex_id = self.texture_units.get(&unit()).and_then(|v| v.0);
                     let ok = tex_id.and_then(|id| self.textures.get(&id)).map(texture_complete).unwrap_or(false);
+                    if std::env::var_os("VEYRA_GL_DEBUG").is_some() {
+                        eprintln!(
+                            "VEYRA-GL draw program {} binding {} uniform {} element {} unit {} texture {:?} complete {ok}",
+                            self.current_program, b.binding, program.active.get(b.uniform).map(|u| u.name.as_str()).unwrap_or("?"), b.element, unit(), tex_id
+                        );
+                    }
                     let view = if ok {
                         let t = self.textures.get(&tex_id.unwrap()).unwrap();
                         if cube && t.target == TEXTURE_CUBE_MAP {
@@ -278,15 +269,8 @@ impl WebGLState {
                     texture_views.push(view);
                     resources.push((b.binding, BindResource::Texture(texture_views.len() - 1)));
                 }
-                BindingKind::Sampler => {
-                    let base = b.name.trim_end_matches("__veyra_sampler");
-                    let unit = program
-                        .uniforms
-                        .get(base)
-                        .and_then(|i| program.slots.get(*i))
-                        .map(|s| s.values.first().copied().unwrap_or(0.0).max(0.0) as u32)
-                        .unwrap_or(0);
-                    let tex = self.texture_units.get(&unit).and_then(|v| v.0).and_then(|id| self.textures.get(&id));
+                BindingKind::Sampler | BindingKind::SamplerCompare => {
+                    let tex = self.texture_units.get(&unit()).and_then(|v| v.0).and_then(|id| self.textures.get(&id));
                     let sampler = self.device.create_sampler(&sampler_descriptor(tex));
                     samplers.push(sampler);
                     resources.push((b.binding, BindResource::Sampler(samplers.len() - 1)));
@@ -346,7 +330,7 @@ impl WebGLState {
             &layouts_owned,
             target.format,
             target.depth.is_some(),
-            self.front_face,
+            front_face,
             self.cull_face,
             self.depth_test,
             self.depth_mask,
@@ -382,7 +366,7 @@ impl WebGLState {
                 primitive: wgpu::PrimitiveState {
                     topology: if point_mode { wgpu::PrimitiveTopology::TriangleList } else { primitive_topology(mode) },
                     strip_index_format: None,
-                    front_face: if self.front_face == CW { wgpu::FrontFace::Cw } else { wgpu::FrontFace::Ccw },
+                    front_face: if front_face == CW { wgpu::FrontFace::Cw } else { wgpu::FrontFace::Ccw },
                     cull_mode: if point_mode { None } else { match self.cull_face {
                         FRONT => Some(wgpu::Face::Front),
                         BACK => Some(wgpu::Face::Back),
@@ -441,12 +425,15 @@ impl WebGLState {
                 }
             }
             let vx = self.viewport[0].max(0);
-            let vy = (target.height as i32 - self.viewport[1] - self.viewport[3]).max(0);
+            // GL rows count from the bottom. The default framebuffer is
+            // stored top-down; a framebuffer object is drawn y-flipped, so
+            // its rows are already in GL order.
+            let vy = if fbo { self.viewport[1].max(0) } else { (target.height as i32 - self.viewport[1] - self.viewport[3]).max(0) };
             let vw = self.viewport[2].max(1).min(target.width as i32);
             let vh = self.viewport[3].max(1).min(target.height as i32);
             pass.set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
             if self.scissor_test {
-                let sy = (target.height as i32 - self.scissor[1] - self.scissor[3]).max(0);
+                let sy = if fbo { self.scissor[1].max(0) } else { (target.height as i32 - self.scissor[1] - self.scissor[3]).max(0) };
                 let sw = self.scissor[2].max(0).min(target.width as i32) as u32;
                 let sh = self.scissor[3].max(0).min(target.height as i32) as u32;
                 if sw > 0 && sh > 0 {
@@ -533,28 +520,6 @@ impl WebGLState {
     }
 }
 
-fn uniform_bytes(slot: &UniformSlot) -> Vec<u8> {
-    let stride = round_up(slot.ty.uniform_size(), slot.ty.uniform_align()).max(4);
-    let mut out = vec![0u8; stride * slot.array_len];
-    let integer = matches!(
-        slot.ty,
-        GlslType::Int | GlslType::IVec2 | GlslType::IVec3 | GlslType::IVec4
-            | GlslType::Bool | GlslType::BVec2 | GlslType::BVec3 | GlslType::BVec4
-    );
-    for i in 0..slot.array_len {
-        let base = i * stride;
-        let count = slot.ty.uniform_size() / 4;
-        for j in 0..count {
-            let v = slot.values.get(i * count + j).copied().unwrap_or(0.0);
-            let at = base + j * 4;
-            if at + 4 <= out.len() {
-                let bytes = if integer { (v as i32).to_le_bytes() } else { v.to_le_bytes() };
-                out[at..at + 4].copy_from_slice(&bytes);
-            }
-        }
-    }
-    out
-}
 
 fn round_up(value: usize, align: usize) -> usize {
     if align <= 1 { value } else { value.div_ceil(align) * align }
@@ -610,7 +575,10 @@ fn sampler_descriptor(tex: Option<&TextureObject>) -> wgpu::SamplerDescriptor<'s
             wgpu::MipmapFilterMode::Linear
         },
         lod_min_clamp: 0.0,
-        lod_max_clamp: 32.0,
+        // A non-mipmap minification filter reads only the base level. Letting
+        // the LOD reach the (unfilled) lower levels made a cleared shadow map
+        // sample black wherever it was minified.
+        lod_max_clamp: if matches!(min, NEAREST | LINEAR) { 0.0 } else { 32.0 },
         compare: None,
         anisotropy_clamp: 1,
         border_color: None,
@@ -793,11 +761,8 @@ fn pipeline_key(
 ) -> u64 {
     let mut h = DefaultHasher::new();
     program_id.hash(&mut h);
+    // The link generation changes whenever the program's shaders change.
     program.link_generation.hash(&mut h);
-    program.vertex_wgsl.hash(&mut h);
-    program.fragment_wgsl.hash(&mut h);
-    program.point_vertex_wgsl.hash(&mut h);
-    program.point_fragment_wgsl.hash(&mut h);
     mode.hash(&mut h);
     has_depth.hash(&mut h);
     format!("{:?}", target_format).hash(&mut h);

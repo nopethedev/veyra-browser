@@ -13,7 +13,6 @@ html {
   font-family: DejaVu Sans;
   font-size: medium;
   color: #000000;
-  background-color: #ffffff;
 }
 /* No `line-height` here: Chromium's UA sheet sets none, so a page's
    `html { line-height: 1.5 }` is inherited by the body. Declaring it here

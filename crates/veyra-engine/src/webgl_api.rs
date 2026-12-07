@@ -236,6 +236,11 @@ pub fn make_webgl_context(
     for (name, value) in CONSTANTS {
         define(&o, name, Value::Number(*value as f64));
     }
+    // Every WebGL 1 enum, so `gl.UNPACK_COLORSPACE_CONVERSION_WEBGL` and the
+    // rest are numbers rather than `undefined`.
+    for (name, value) in crate::webgl_constants::WEBGL1 {
+        define(&o, name, Value::Number(*value));
+    }
     define(&o, "canvas", wrap(it, state, node));
     define(&o, "drawingBufferWidth", Value::Number(width as f64));
     define(&o, "drawingBufferHeight", Value::Number(height as f64));
@@ -257,7 +262,19 @@ pub fn make_webgl_context(
         let gl = gl.clone();
         let state = state.clone();
         define(&o, name, it.native(name, 0, move |it, _, args| {
-            call_gl(it, &gl, &state, node, name, &args)
+            let before = gl.borrow().pending_error();
+            let r = call_gl(it, &gl, &state, node, name, &args);
+            if before == 0 && std::env::var_os("VEYRA_GL_DEBUG").is_some() {
+                let after = gl.borrow().pending_error();
+                if after != 0 {
+                    let shown: Vec<String> = args.iter().map(|a| match a {
+                        Value::Number(n) => format!("{n}"),
+                        other => format!("<{}>", other.type_of()),
+                    }).collect();
+                    eprintln!("VEYRA-GL error 0x{after:x} from {name}({})", shown.join(", "));
+                }
+            }
+            r
         }));
     }
     // These are accessors rather than fixed numbers so a canvas resize is
@@ -601,7 +618,27 @@ fn shader_call(
             }
         }
         "getProgramInfoLog" => Ok(Value::string(gl.borrow().get_program_log(program_id(it)))),
-        "getActiveUniform" | "getActiveAttrib" => Ok(Value::Null),
+        "getActiveUniform" | "getActiveAttrib" => {
+            let p = program_id(it);
+            let index = number_arg(args, 1).max(0.0) as usize;
+            let info = if name == "getActiveUniform" {
+                gl.borrow().active_uniform(p, index)
+            } else {
+                gl.borrow().active_attrib(p, index)
+            };
+            match info {
+                Some((n, size, ty)) => {
+                    let obj = it.object();
+                    if let Some(o) = obj.as_object() {
+                        define(o, "name", Value::string(n));
+                        define(o, "size", Value::Number(size as f64));
+                        define(o, "type", Value::Number(ty as f64));
+                    }
+                    Ok(obj)
+                }
+                None => Ok(Value::Null),
+            }
+        }
         "getAttribLocation" => {
             let p = program_id(it);
             let name = it.to_string(&arg(args, 1))?;

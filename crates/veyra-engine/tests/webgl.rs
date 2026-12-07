@@ -599,3 +599,79 @@ fn frag_coord_uses_the_gl_bottom_left_origin() {
     assert!(high > 200, "top fragment has GL y near 56: {out}");
     assert_eq!(v[2].as_u64().unwrap(), 0, "GL error: {out}");
 }
+
+#[test]
+fn struct_array_and_sampler_array_uniforms_match_chromium() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(&mut page, r#"(function(){
+var c=document.createElement('canvas');c.width=8;c.height=8;const gl=c.getContext('webgl');if(!gl)return 'no-gpu';
+const vs=`attribute vec2 p; uniform mat4 m[2]; varying vec4 v[2];
+void main(){ v[0]=m[0]*vec4(1.0,2.0,3.0,1.0); v[1]=m[1][3]; gl_Position=vec4(p,0.0,1.0);} `;
+const fs=`precision highp float; struct L { vec3 dir; float k; }; uniform L ls[2]; uniform sampler2D t[2]; uniform int mode; uniform bool flag; varying vec4 v[2];
+void main(){ vec4 c=vec4(0.0);
+ if(mode==0) c=v[0]/10.0; else if(mode==1) c=v[1]/10.0; else if(mode==2) c=vec4(ls[1].dir, ls[0].k);
+ else if(mode==3) c=texture2D(t[1], vec2(0.5)); else if(mode==4) c=vec4(flag?1.0:0.0, 0.5,0.25,1.0);
+ gl_FragColor=c; }`;
+function sh(t,s){const x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);if(!gl.getShaderParameter(x,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(x);return x}
+const pr=gl.createProgram();gl.attachShader(pr,sh(gl.VERTEX_SHADER,vs));gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(pr);
+if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw gl.getProgramInfoLog(pr);gl.useProgram(pr);
+const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+const loc=gl.getAttribLocation(pr,'p');gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+const m=new Float32Array(32);for(let i=0;i<32;i++)m[i]=(i%16)*0.05+(i>=16?0.2:0);
+gl.uniformMatrix4fv(gl.getUniformLocation(pr,'m[0]'),false,m);
+gl.uniform3f(gl.getUniformLocation(pr,'ls[1].dir'),0.1,0.2,0.3);gl.uniform1f(gl.getUniformLocation(pr,'ls[0].k'),0.4);
+gl.uniform1i(gl.getUniformLocation(pr,'flag'),1);
+function tex(u,col){const t=gl.createTexture();gl.activeTexture(gl.TEXTURE0+u);gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(col));gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);}
+tex(0,[255,0,0,255]);tex(3,[0,0,255,255]);gl.uniform1iv(gl.getUniformLocation(pr,'t[0]'),[0,3]);
+const out=[];const px=new Uint8Array(4);
+for(let mode=0;mode<5;mode++){gl.uniform1i(gl.getUniformLocation(pr,'mode'),mode);gl.drawArrays(gl.TRIANGLES,0,3);gl.readPixels(1,1,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);out.push(mode+':'+Array.from(px).join('/'));}
+const n=gl.getProgramParameter(pr,gl.ACTIVE_UNIFORMS);const names=[];for(let i=0;i<n;i++){const a=gl.getActiveUniform(pr,i);names.push(a.name+'#'+a.size+'@'+a.type);}
+return out.join(' ')+' | '+names.sort().join(',');
+})();"#);
+    if out.trim().trim_matches('"') == "no-gpu" { return; }
+    // Values and active-uniform names recorded from Chromium.
+    assert_eq!(
+        out,
+        "0:56/65/74/83 1:20/22/23/24 2:26/51/76/102 3:0/0/255/255 4:255/128/64/255 | flag#1@35670,ls[0].dir#1@35665,ls[0].k#1@5126,ls[1].dir#1@35665,ls[1].k#1@5126,m[0]#2@35676,mode#1@5124,t[0]#2@35678"
+    );
+}
+
+#[test]
+fn render_to_texture_keeps_gl_row_order_and_base_level_sampling() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(&mut page, r#"(function(){
+var c=document.createElement('canvas');c.width=8;c.height=8;const gl=c.getContext('webgl');if(!gl)return 'no-gpu';
+function sh(t,s){const x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);if(!gl.getShaderParameter(x,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(x);return x}
+function prog(vs,fs){const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,vs));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);return p}
+const fill=prog('attribute vec2 p; void main(){gl_Position=vec4(p,0.0,1.0);}','precision highp float; uniform vec4 col; void main(){gl_FragColor=col;}');
+const samp=prog('attribute vec2 p; void main(){gl_Position=vec4(p,0.0,1.0);}','precision highp float; uniform sampler2D t[1]; uniform vec2 uv; vec4 look(sampler2D s, vec2 c){return texture2D(s,c);} vec4 outer(sampler2D s2, vec2 c){return look(s2,c)*0.5+look(s2,c)*0.5;} void main(){gl_FragColor=outer(t[0],uv);}');
+const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);
+function quad(x0,y0,x1,y1){gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([x0,y0,x1,y0,x0,y1,x1,y0,x1,y1,x0,y1]),gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,6);}
+const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,4,4,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+const fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,tex,0);
+gl.viewport(0,0,4,4);gl.clearColor(0,0,1,1);gl.clear(gl.COLOR_BUFFER_BIT);
+gl.useProgram(fill);gl.uniform4f(gl.getUniformLocation(fill,'col'),1,0,0,1);quad(-1,-1,1,0); // bottom half red
+gl.uniform4f(gl.getUniformLocation(fill,'col'),0,1,0,1);quad(-1,-1,0,1); // left half green
+const px=new Uint8Array(4);const out=[];
+gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);out.push('fb00:'+Array.from(px).join('/'));
+gl.readPixels(3,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);out.push('fb30:'+Array.from(px).join('/'));
+gl.readPixels(3,3,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);out.push('fb33:'+Array.from(px).join('/'));
+gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,8,8);gl.useProgram(samp);gl.uniform1i(gl.getUniformLocation(samp,'t[0]'),0);
+for(const [u,v] of [[0.1,0.1],[0.9,0.1],[0.9,0.9],[0.1,0.9]]){gl.uniform2f(gl.getUniformLocation(samp,'uv'),u,v);quad(-1,-1,1,1);gl.readPixels(4,4,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);out.push(u+','+v+':'+Array.from(px).join('/'));}
+// A cleared 64x64 target sampled heavily minified must read its base level.
+const big=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,big);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,64,64,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+const fb2=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb2);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,big,0);
+gl.viewport(0,0,64,64);gl.clearColor(1,1,1,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,8,8);
+const mini=prog('attribute vec2 p; varying vec2 uv; void main(){uv=p*40.0;gl_Position=vec4(p,0.0,1.0);}','precision highp float; uniform sampler2D t; varying vec2 uv; void main(){gl_FragColor=texture2D(t,uv);}');
+gl.useProgram(mini);gl.uniform1i(gl.getUniformLocation(mini,'t'),0);quad(-1,-1,1,1);gl.readPixels(2,2,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);out.push('min:'+Array.from(px).join('/'));
+return out.join(' ');
+})();"#);
+    if out.trim().trim_matches('"') == "no-gpu" { return; }
+    // Recorded from Chromium; the last entry is the minified base-level read.
+    assert_eq!(
+        out,
+        "fb00:0/255/0/255 fb30:255/0/0/255 fb33:0/0/255/255 0.1,0.1:0/255/0/255 0.9,0.1:255/0/0/255 0.9,0.9:0/0/255/255 0.1,0.9:0/255/0/255 min:255/255/255/255"
+    );
+}
