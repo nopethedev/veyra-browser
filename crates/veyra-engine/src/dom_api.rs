@@ -1369,6 +1369,10 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         let name = it.to_string(&arg(&args, 0))?;
         let mut s = st.borrow_mut();
         let old = s.doc.attr(n, &name).map(|v| v.to_string());
+        // Removing an attribute that is not there is a no-op, not a mutation.
+        if old.is_none() {
+            return Ok(Value::Undefined);
+        }
         s.doc.remove_attr(n, &name);
         if s
             .observed_attributes

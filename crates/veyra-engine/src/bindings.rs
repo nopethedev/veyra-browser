@@ -3116,11 +3116,20 @@ fn make_xhr(it: &mut Interp) -> Value {
 
 pub(crate) fn set_attribute(state: &Rc<RefCell<DomState>>, node: NodeId, name: &str, value: &str) {
     let mut s = state.borrow_mut();
+    let old = s.doc.attr(node, name).map(|v| v.to_string());
+    // Setting an attribute to the value it already has changes nothing: the
+    // DOM spec's "change an attribute" returns before queueing a mutation
+    // record or an attributeChangedCallback. Lit-based components reflect
+    // their props with `setAttribute` on every render, and a MutationObserver
+    // that reacts by re-rendering only settles if the same-value write is
+    // silent (MDN's mdn-button looped 6,571 times in six seconds otherwise).
+    if old.as_deref() == Some(value) {
+        return;
+    }
     if (name == "src" || name == "srcset") && s.doc.tag_name(node) == "img" {
         s.images_dirty = true;
         s.script_images.insert(node);
     }
-    let old = s.doc.attr(node, name).map(|v| v.to_string());
     s.next_old_value = old.clone();
     s.doc.set_attr(node, name, value);
     if s
