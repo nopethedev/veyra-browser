@@ -539,14 +539,31 @@ fn collect_fixed_rects(b: &LayoutBox, out: &mut Vec<(Rect, f32)>, texts: &[veyra
     }
 }
 
-/// Union of every text fragment's rect per owning element. Rebuild damage
-/// compares these between the old and new layout, so a line that re-wrapped
-/// or moved inside an unchanged box still repaints its pixels.
-fn text_owner_rects(tree: &LayoutTree) -> HashMap<veyra_dom::NodeId, Rect> {
-    let mut out: HashMap<veyra_dom::NodeId, Rect> = HashMap::new();
+/// Per owning element: the union of its text fragments' rects, how many
+/// fragments there are, and a hash of their text and positions. Rebuild damage
+/// compares these between the old and new layout, so a line that re-wrapped,
+/// moved, or changed to equal-width text inside an unchanged box still
+/// repaints its pixels.
+fn text_owner_rects(tree: &LayoutTree) -> HashMap<veyra_dom::NodeId, (Rect, usize, u64)> {
+    let mut out: HashMap<veyra_dom::NodeId, (Rect, usize, u64)> = HashMap::new();
     for t in &tree.texts {
         if let Some(owner) = t.owner {
-            out.entry(owner).and_modify(|r| *r = r.union(&t.rect)).or_insert(t.rect);
+            let mut h = 1469598103934665603u64;
+            for b in t.text.as_bytes() {
+                h ^= *b as u64;
+                h = h.wrapping_mul(1099511628211);
+            }
+            for v in [t.rect.x, t.rect.y, t.rect.w, t.rect.h] {
+                h ^= v.to_bits() as u64;
+                h = h.wrapping_mul(1099511628211);
+            }
+            out.entry(owner)
+                .and_modify(|e| {
+                    e.0 = e.0.union(&t.rect);
+                    e.1 += 1;
+                    e.2 ^= h;
+                })
+                .or_insert((t.rect, 1, h));
         }
     }
     out
@@ -1272,16 +1289,16 @@ impl Page {
                             rects.push(*r);
                         }
                     }
-                    for (node, r) in &new_texts {
+                    for (node, sig) in &new_texts {
                         match old_texts.get(node) {
-                            Some(old) if old == r => {}
-                            Some(old) => rects.push(old.union(r)),
-                            None => rects.push(*r),
+                            Some(old) if old == sig => {}
+                            Some(old) => rects.push(old.0.union(&sig.0)),
+                            None => rects.push(sig.0),
                         }
                     }
-                    for (node, r) in &old_texts {
+                    for (node, sig) in &old_texts {
                         if !new_texts.contains_key(node) {
-                            rects.push(*r);
+                            rects.push(sig.0);
                         }
                     }
                     // A node restyled for paint only (a recolour next to a
@@ -1416,29 +1433,17 @@ impl Page {
                 }
             }
         }
-        // The new styles only changed pixels, so the existing bitmap stays
-        // valid outside the patched elements' boxes: repaint just those.
-        let mut rects: Vec<Rect> = Vec::new();
-        let patched: Vec<veyra_dom::NodeId> = s.paint_patch.iter().copied().collect();
-        if let Some(layout) = self.layout.as_ref() {
-            for node in patched {
-                let mut cur = Some(node);
-                while let Some(n) = cur {
-                    if let Some(b) = layout.boxes.get(&n) {
-                        rects.push(*b);
-                        break;
-                    }
-                    cur = s.doc.parent(n);
-                }
-            }
-        }
         s.paint_patch.clear();
         s.dirty = false;
         s.layout_key = Some((s.mutation_seq, s.styles_seq));
         s.boxes_epoch = s.geom_epoch;
         drop(s);
-        self.rebuild_damage = if rects.len() <= 64 { Some(rects) } else { None };
-        self.paint_stale = true;
+        // A paint-only restyle can change pixels beyond the element's own box
+        // (a shadow, a background that propagates, an inherited decoration),
+        // so keep this a full repaint instead of guessing at rectangles.
+        self.paint_cache = None;
+        self.paint_stale = false;
+        self.rebuild_damage = None;
         self.layout_generation += 1;
         true
     }
@@ -1613,6 +1618,14 @@ impl Page {
 
     pub fn paint(&mut self) -> &Canvas {
         self.state.borrow_mut().flush_gl_canvases();
+        // Images the fetcher finished since the last frame must reach the
+        // bitmap even when this frame would otherwise reuse it: the incremental
+        // paths do not rasterise from scratch and would keep the placeholder.
+        if self.layout.is_some() && self.ensure_layout_images() {
+            self.paint_cache = None;
+            self.paint_stale = false;
+            self.layout_generation += 1;
+        }
         let scroll = self.state.borrow().scroll;
         let dirty = self.state.borrow().dirty;
         // A caret that moved (or a value edited in place) only needs pixels.
@@ -1723,6 +1736,7 @@ impl Page {
             );
         }
         if self.paint_stale
+            && std::env::var_os("VEYRA_NO_DAMAGE").is_none()
             && self.paint_cache.is_some()
             && self.paint_viewport == self.viewport
             && self.paint_scroll == scroll
@@ -1827,7 +1841,16 @@ impl Page {
         // a new sheet) the whole viewport has to be rasterised instead.
         let mut damage = Vec::new();
         let stale = self.paint_stale;
+        if self.paint_stale && std::env::var_os("VEYRA_NO_DAMAGE").is_some() {
+            self.paint_cache = Some(canvas);
+            self.paint_full();
+            return;
+        }
         if self.paint_stale {
+            if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
+                let s = self.state.borrow().scroll;
+                eprintln!("DAMAGE scroll-paint at {s:?} rects={:?}", self.rebuild_damage.as_ref().map(|d| d.len()));
+            }
             let margin = self.layout.as_ref().map(|l| ink_margin(l)).unwrap_or(self.paint_margin);
             match self.rebuild_damage.take() {
                 Some(rects) => {

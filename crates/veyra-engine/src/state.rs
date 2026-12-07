@@ -592,9 +592,14 @@ impl DomState {
             styles.restyle_subtree(doc, node);
             if let Some(snapshot) = snapshot {
                 let mut node_patch = Vec::new();
-                if self.paint_only_change(&snapshot, &mut node_patch) {
+                let mut node_changed = Vec::new();
+                if self.paint_only_change(&snapshot, &mut node_patch, &mut node_changed) {
                     patched.extend(node_patch);
                 } else {
+                    // Even when the batch needs a relayout, every element whose
+                    // style changed still has to be repainted, so its box goes
+                    // into the damage set.
+                    patched.extend(node_changed);
                     geom = true;
                     // Rectangle damage can only describe moved boxes. A change
                     // to stacking, a transform or the box's positioning
@@ -607,7 +612,15 @@ impl DomState {
                             if !Rc::ptr_eq(old, new)
                                 && (old.z_index != new.z_index
                                     || old.transform != new.transform
-                                    || old.position != new.position)
+                                    || old.position != new.position
+                                    // Clipping and hiding remove pixels from
+                                    // where no moved box says to repaint, and
+                                    // opacity changes what mixes beneath a box.
+                                    || old.overflow_x != new.overflow_x
+                                    || old.overflow_y != new.overflow_y
+                                    || old.clip_hidden != new.clip_hidden
+                                    || old.opacity != new.opacity
+                                    || old.visibility != new.visibility)
                             {
                                 if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
                                     eprintln!("[damage] full: {node:?} z/transform/position changed");
@@ -676,7 +689,12 @@ impl DomState {
 
     /// True when every restyled element of `snapshot` kept its layout; the
     /// ones whose pixels changed are added to `patched`.
-    fn paint_only_change(&self, snapshot: &[StyleSnap], patched: &mut Vec<NodeId>) -> bool {
+    fn paint_only_change(
+        &self,
+        snapshot: &[StyleSnap],
+        patched: &mut Vec<NodeId>,
+        changed: &mut Vec<NodeId>,
+    ) -> bool {
         use veyra_css::cascade::PseudoElement;
         fn same(a: &Option<Rc<veyra_css::ComputedStyle>>, b: Option<&Rc<veyra_css::ComputedStyle>>) -> bool {
             match (a, b) {
@@ -690,6 +708,7 @@ impl DomState {
             match (&snap.style, new) {
                 (Some(old), Some(new)) => {
                     if !Rc::ptr_eq(old, new) {
+                        changed.push(snap.node);
                         if !old.same_layout(new) {
                             if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
                                 eprintln!(
@@ -707,7 +726,10 @@ impl DomState {
                     }
                 }
                 (None, None) => {}
-                _ => return false,
+                _ => {
+                    changed.push(snap.node);
+                    return false;
+                }
             }
             if !same(&snap.before, self.styles.pseudo.get(&(snap.node, PseudoElement::Before)))
                 || !same(&snap.after, self.styles.pseudo.get(&(snap.node, PseudoElement::After)))

@@ -135,6 +135,65 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
             scroll_check_maxdiff = scroll_check_maxdiff.max(differing);
         }
     }
+    if let Some(at) = std::env::args().find_map(|a| a.strip_prefix("--at=").map(|s| s.to_string())) {
+        let (x, y) = at.split_once(',').unwrap_or(("0", "0"));
+        let js = format!(
+            "(()=>{{const es=document.elementsFromPoint({x},{y});return es.slice(0,4).map(e=>e.tagName+'#'+e.id+'.'+(e.className||'')).join(' | ')}})()"
+        );
+        match page.run_js(&js) {
+            Ok(v) => eprintln!("AT {at}: {v}"),
+            Err(e) => eprintln!("AT {at}: error {e}"),
+        }
+    }
+    // Optional paint check: the frame the engine is holding (possibly repaired
+    // from rebuild damage) must be byte-identical to an invalidated full paint.
+    let mut paint_check_diff = 0usize;
+    if arg("paintcheck", 0.0) > 0.0 {
+        if std::env::var_os("VEYRA_DEBUG_SCROLLCHECK").is_some() {
+            eprintln!(
+                "PAINTCHECK start scroll={:?} damage_paints={} paints={}",
+                page.scroll(),
+                page.timings.damage_paints,
+                page.timings.paints
+            );
+        }
+        let cached = page.paint().pixels.clone();
+        page.invalidate_paint();
+        let full = page.paint().pixels.clone();
+        paint_check_diff = cached.iter().zip(&full).filter(|(a, b)| a != b).count();
+        // A second invalidated paint distinguishes damage under-repair (the
+        // two full frames match) from page state that changed between the
+        // paints (they differ again).
+        page.invalidate_paint();
+        let full2 = page.paint().pixels.clone();
+        let repeat = full.iter().zip(&full2).filter(|(a, b)| a != b).count();
+        if repeat > 0 {
+            eprintln!("PAINTCHECK second full paint differs by {repeat} bytes");
+        }
+        if paint_check_diff > 0 && std::env::var_os("VEYRA_DEBUG_SCROLLCHECK").is_some() {
+            let coords: Vec<String> = cached
+                .chunks_exact(4)
+                .zip(full.chunks_exact(4))
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .take(6)
+                .map(|(i, _)| format!("({},{})", i % viewport.w as usize, i / viewport.w as usize))
+                .collect();
+            let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+            for (i, (a, b)) in cached.chunks_exact(4).zip(full.chunks_exact(4)).enumerate() {
+                if a != b {
+                    let (x, y) = (i % viewport.w as usize, i / viewport.w as usize);
+                    x0 = x0.min(x);
+                    y0 = y0.min(y);
+                    x1 = x1.max(x);
+                    y1 = y1.max(y);
+                }
+            }
+            eprintln!(
+                "PAINTCHECK differing_bytes={paint_check_diff} bbox=({x0},{y0})-({x1},{y1}) first={coords:?}"
+            );
+        }
+    }
     // Style/layout/paint counters keep accumulating during the scroll loop,
     // so read the final values, not the snapshot taken when the load ended.
     timings = page.timings;
@@ -173,6 +232,7 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "paint_frame_p95_ms": (percentile(&paint_times, 95.0) * 10.0).round() / 10.0,
         "scroll_height": scroll_max.y.round(),
         "scroll_check_steps": check_steps,
+        "paint_check_diff": paint_check_diff,
         "scroll_check_maxdiff": scroll_check_maxdiff,
         "document_height": document_height,
         "elements": elements,
