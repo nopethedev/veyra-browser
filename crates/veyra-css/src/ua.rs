@@ -190,7 +190,6 @@ br { display: inline; }
 pub const QUIRKS_CSS: &str = r#"
 table {
   white-space: normal;
-  line-height: normal;
   font-weight: normal;
   font-size: medium;
   font-style: normal;

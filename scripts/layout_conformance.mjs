@@ -559,6 +559,109 @@ const CASES = [
       'td{padding:9px 5px;border:1px solid #222}', `<table data-t=t>
       <tr><td data-t=a>one</td><td data-t=b>two words</td></tr></table>`),
   },
+  {
+    // A nowrap cell has its min-content equal to its max-content; it must
+    // squeeze the wrapping neighbour instead of overflowing the table.
+    name: 'table-auto-nowrap-vs-wrap', group: 'table',
+    html: page('table{border-spacing:0}', `<div style="width:360px">
+      <table data-t=t><tr><td data-t=a style="white-space:nowrap">nowrap long phrase here</td>
+      <td data-t=b>wrapping words that can break across lines</td></tr></table></div>`),
+  },
+  {
+    // Replaced content contributes its intrinsic size to both column sizes.
+    name: 'table-auto-image-min', group: 'table',
+    html: page('table{border-spacing:0}', `<table data-t=t><tr>
+      <td data-t=a style="padding:4px"><img data-t=img width=140 height=20
+        src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="></td>
+      <td data-t=b>short</td></tr></table>`),
+  },
+  {
+    // Percentage, absolute and auto columns in one auto-width table.
+    name: 'table-auto-percent-px-auto', group: 'table',
+    html: page('table{border-spacing:0}', `<div style="width:600px">
+      <table data-t=t><tr><td data-t=a style="width:25%">percent</td>
+      <td data-t=b style="width:120px">absolute</td>
+      <td data-t=c>an auto column with a handful of words</td></tr></table></div>`),
+  },
+  {
+    // The specified width is not allowed below the column's min-content width.
+    name: 'table-auto-percent-min-floor', group: 'table',
+    html: page('table{border-spacing:0}', `<table data-t=t style="width:200px">
+      <tr><td data-t=a style="width:10%">unbreakablewordthatcannotwrap</td>
+      <td data-t=b>b</td></tr></table>`),
+  },
+  {
+    // A spanning cell's extra width is shared in proportion to the columns'
+    // preferred widths, not equally between them.
+    name: 'table-auto-colspan-unequal', group: 'table',
+    html: page('table{border-spacing:0}', `<table data-t=t style="width:420px">
+      <tr><td data-t=a>aa</td><td data-t=b>bbbbbbbbbbbbbbbbbbbb</td><td data-t=c>cc</td></tr>
+      <tr><td data-t=s colspan=2>a spanning cell whose preferred width is larger</td><td data-t=d>dd</td></tr></table>`),
+  },
+  {
+    // A rowspan cell occupies its first column in the later row too; the
+    // following cell must not slide into column zero.
+    name: 'table-rowspan-width', group: 'table',
+    html: page('table{border-spacing:0}', `<table data-t=t>
+      <tr><td data-t=a rowspan=2>rowspanning words in the first column</td><td data-t=b>b</td></tr>
+      <tr><td data-t=c>a much longer cell in the second column</td></tr></table>`),
+  },
+  {
+    name: 'table-rowspan-height', group: 'table',
+    html: page('table{border-spacing:0}td{padding:4px}', `<table data-t=t>
+      <tr><td data-t=a rowspan=2 style="height:80px">tall</td><td data-t=b>one</td></tr>
+      <tr><td data-t=c>two</td></tr></table>`),
+  },
+  {
+    // Border-spacing is part of the table's width, including the outer edges.
+    name: 'table-auto-spacing-explicit', group: 'table',
+    html: page('table{border-spacing:7px}', `<table data-t=t style="width:340px"><tr>
+      <td data-t=a style="width:50px">a</td><td data-t=b>auto column words</td>
+      <td data-t=c style="width:80px">c</td></tr></table>`),
+  },
+  {
+    // Collapsed borders reduce the space available to cells by half an edge at
+    // each outer side; percentages resolve against the cell grid, not the
+    // border box.
+    name: 'table-collapse-percent', group: 'table',
+    html: page('table{border-collapse:collapse;width:100%;border:2px solid #000}' +
+      'td{border:2px solid #111}', `<table data-t=t><tr>
+      <td data-t=a style="width:50%">left</td><td data-t=b style="width:50%">right</td>
+      </tr></table>`),
+  },
+  {
+    // Collapsed outer edges must not make a min-content table narrower than its
+    // unbreakable content.
+    name: 'table-collapse-auto-min', group: 'table',
+    html: page('table{border-collapse:collapse;border:3px solid #000}td{border:3px solid #222}', `<div style="width:300px">
+      <table data-t=t><tr><td data-t=a>unbreakablewordthatcannotwrap</td><td data-t=b>b</td></tr></table></div>`),
+  },
+  {
+    // `overflow-wrap: break-word` lets a table column fulfill its specified
+    // width by breaking a long unbreakable run, rather than widening the table.
+    name: 'table-auto-break-word-min', group: 'table',
+    html: page('table{border-spacing:0}code{font-family:\'DejaVu Sans Mono\';overflow-wrap:break-word}',
+      `<table data-t=t style="width:300px"><tr>
+      <td data-t=a style="width:60%"><code>abcdefghijklmnopqrstuvwxyz0123456789</code></td>
+      <td data-t=b>small</td></tr></table>`),
+  },
+  {
+    name: 'table-auto-break-word-auto', group: 'table',
+    html: page('table{border-spacing:0}code{font-family:\'DejaVu Sans Mono\';overflow-wrap:break-word}',
+      `<div style="width:300px"><table data-t=t><tr>
+      <td data-t=a><code>abcdefghijklmnopqrstuvwxyz0123456789</code></td>
+      <td data-t=b>small</td></tr></table></div>`),
+  },
+  {
+    // The `width` property on a table is its border box, unlike an ordinary
+    // content-box block.
+    name: 'table-width-border-box', group: 'table',
+    html: page('table{border-spacing:0;padding:10px;border:5px solid #000}',
+      `<table style="width:300px"><tr><td data-t=a>a</td><td data-t=b>b</td></tr></table>`),
+    // Chromium's Element.clientWidth reports a table's border-box width (300)
+    // while its scrollWidth is the content+padding width (290); compare the
+    // painted cell boxes here and leave that metrics quirk out.
+  },
 
   // ---- positioning -----------------------------------------------------
   {

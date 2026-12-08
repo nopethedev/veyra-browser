@@ -968,8 +968,11 @@ impl<'a> Engine<'a> {
                 w + inner_extra
             }
         });
+        // A table's `width` is its border-box width (CSS 2.1 17.5.2), unlike
+        // ordinary content-box elements. Treating `width:100%` as content made
+        // a collapsed table with 2px borders 1284px wide instead of 1280.
         let specified_w = style.width.resolve(cb_width).map(|w| {
-            if style.box_sizing == BoxSizing::BorderBox {
+            if kind == LayoutKind::Table || style.box_sizing == BoxSizing::BorderBox {
                 w
             } else {
                 w + inner_extra
@@ -1010,11 +1013,20 @@ impl<'a> Engine<'a> {
         {
             content_w = (content_w - SCROLLBAR_WIDTH).max(0.0);
         }
-        if kind == LayoutKind::Table && explicit_w.is_none() {
-            // An auto-width table is shrink-to-fit: as wide as its columns'
-            // preferred widths, but never below their minimum widths.
-            let available = (cb_width - margin.left - margin.right - inner_extra).max(0.0);
-            content_w = self.table_ideal_width(node, &style, available);
+        if kind == LayoutKind::Table {
+            if explicit_w.is_some() {
+                // A specified width is a minimum, not a ceiling: the percent
+                // column in a 200px table with a 269px unbreakable word grows
+                // the table to 281px, exactly as Chromium does.
+                let min_content = self.table_min_content_width(node, &style, content_w);
+                content_w = content_w.max(min_content);
+            } else {
+                // An auto-width table is shrink-to-fit: as wide as its columns'
+                // preferred widths, but never below their minimum widths.
+                let available =
+                    (cb_width - margin.left - margin.right - inner_extra).max(0.0);
+                content_w = self.table_ideal_width(node, &style, available);
+            }
         }
 
         // Centre with auto margins. This must also run for a block whose width was
@@ -1043,11 +1055,11 @@ impl<'a> Engine<'a> {
                     || matches!(style.height, Length::Px(_))
                     || matches!(style.height, Length::Calc { px, .. } if px != 0.0)
                     || matches!(style.height, Length::Clamped { .. });
-                // Chromium sizes a table cell's `height` as its border box
-                // whatever its `box-sizing`: IANA's `td{height:30px;
-                // padding:5px}` rows are 30px, not 41.
-                let border_box =
-                    style.box_sizing == BoxSizing::BorderBox || kind == LayoutKind::TableCell;
+                // A table cell's `height` is a content-box height like every
+                // other element's unless `box-sizing:border-box` says
+                // otherwise: a `height:80px` cell with 4px padding is 88px
+                // tall, matching Chromium's rowspan fixture.
+                let border_box = style.box_sizing == BoxSizing::BorderBox;
                 match style.height.resolve(cb_height.unwrap_or(0.0)) {
                     Some(h) if definite => Some(if border_box {
                         (h - vertical_extra).max(0.0)
@@ -2708,8 +2720,12 @@ impl<'a> Engine<'a> {
                     let after_hyphen = current
                         .last()
                         .is_some_and(|p| p.token.kind.is_text() && p.token.text.ends_with('-'));
+                    let after_angle = current.last().is_some_and(|p| {
+                        p.token.kind.is_text() && p.token.text.ends_with('>')
+                    });
                     let mut can_break = space > 0.0
                         || after_hyphen
+                        || after_angle
                         || token.style.overflow_wrap == OverflowWrap::Anywhere;
                     // The tokenizer splits a hyphenated word into separate
                     // tokens, so shaping each token loses the kerning across
@@ -3475,7 +3491,12 @@ impl<'a> Engine<'a> {
                 let next_is_space = chars
                     .peek()
                     .is_none_or(|c| matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{000C}'));
-                if ch == '-' && !next_is_space {
+                // Chromium breaks after `>` in displayed markup
+                // (`<em><strong>very</strong>` wraps inside a 245px table
+                // column), but not after `<`; keeping the bracket on the
+                // preceding chunk gives a break opportunity without changing
+                // measured widths.
+                if matches!(ch, '-' | '>') && !next_is_space {
                     push_text(&word, out, false);
                     word.clear();
                 }
@@ -4283,7 +4304,7 @@ impl<'a> Engine<'a> {
                             // container.
                             let mut start = 0usize;
                             for (i, ch) in word.char_indices() {
-                                if ch == '-' && i + 1 < word.len() {
+                                if matches!(ch, '-' | '>') && i + 1 < word.len() {
                                     widest = widest.max(self.fonts.measure(&word[start..=i], &font));
                                     start = i + 1;
                                 }
@@ -6491,28 +6512,36 @@ impl<'a> Engine<'a> {
         } else {
             (content.w - spacing * (ncols + 1) as f32).max(0.0)
         };
+        let cell_rows = self.table_cell_grid(&rows, ncols);
+        let cells: Vec<TableCellPos> = cell_rows.iter().flatten().copied().collect();
         let col_w = if style.table_layout == TableLayout::Fixed {
             self.table_fixed_column_widths(node, &rows, ncols, avail)
         } else {
-            let (min_w, max_w, fixed) = self.table_column_sizes(
-                &rows,
+            let (min_w, max_w, fixed, pct) = self.table_column_sizes(
+                &cells,
                 ncols,
                 avail,
                 collapse.as_ref().map(|m| m.v_width.as_slice()),
             );
-            // Definite-width columns are pinned; the remaining width is shared
-            // among the auto columns only, as Chromium does.
-            let pinned: f32 = fixed.iter().flatten().sum();
-            let free: Vec<usize> = (0..ncols).filter(|i| fixed[*i].is_none()).collect();
+            let mut col_w = vec![0.0f32; ncols];
+            let mut pinned = 0.0f32;
+            let mut free: Vec<usize> = Vec::new();
+            for i in 0..ncols {
+                if let Some(p) = pct[i] {
+                    // A percentage column is a share of the table's cell grid;
+                    // its minimum still wins when the table is too narrow.
+                    col_w[i] = (p * avail).max(min_w[i]);
+                    pinned += col_w[i];
+                } else if let Some(fixed_w) = fixed[i] {
+                    col_w[i] = fixed_w.max(min_w[i]);
+                    pinned += col_w[i];
+                } else {
+                    free.push(i);
+                }
+            }
             let free_avail = (avail - pinned).max(0.0);
             let sum_min: f32 = free.iter().map(|i| min_w[*i]).sum();
             let sum_max: f32 = free.iter().map(|i| max_w[*i]).sum();
-            let mut col_w = vec![0.0f32; ncols];
-            for (i, w) in col_w.iter_mut().enumerate() {
-                if let Some(fixed_w) = fixed[i] {
-                    *w = fixed_w;
-                }
-            }
             if free.is_empty() {
                 // Every column has a definite width; the table is as wide as them.
             } else if free_avail <= sum_min {
@@ -6569,103 +6598,163 @@ impl<'a> Engine<'a> {
             y += b.rect.h;
             children.push(b);
         }
-        let mut row_tops = Vec::new();
-        let mut row_heights = Vec::new();
-        for (ri, (row_node, cells)) in rows.into_iter().enumerate() {
-            row_tops.push(y);
-            let mut x = if let Some(m) = &collapse {
-                table_border_x + m.v_width[0] / 2.0
+        let row_start_y = y;
+        let row_count = rows.len();
+        // Lay every cell out once, at its column position but a provisional
+        // row top. Row heights depend on cells, and a rowspan cell's height
+        // depends on the rows it spans, so positions are applied below after
+        // the row grid is known.
+        struct PendingCell {
+            pos: TableCellPos,
+            b: LayoutBox,
+            mark: (usize, usize),
+        }
+        let mut pending: Vec<PendingCell> = Vec::new();
+        for pos in &cells {
+            let span = pos.colspan;
+            let x = if let Some(m) = &collapse {
+                table_border_x
+                    + m.v_width[0] / 2.0
+                    + col_w[..pos.col].iter().sum::<f32>()
+                    + spacing * pos.col as f32
             } else {
                 content.x + spacing
+                    + col_w[..pos.col].iter().sum::<f32>()
+                    + spacing * pos.col as f32
             };
-            let mut row_children = Vec::new();
-            // Where each cell's text and image fragments start, so aligning a
-            // cell moves only what it produced instead of rescanning every
-            // fragment laid out so far (quadratic on a 1,400-row table).
-            let mut row_marks: Vec<(usize, usize)> = Vec::new();
-            let mut row_h = 0.0f32;
-            let mut cidx = 0usize;
-            for cell in &cells {
-                if cidx >= ncols {
-                    break;
-                }
-                let span = self.colspan(*cell).min(ncols - cidx).max(1);
-                let width = col_w[cidx..(cidx + span)].iter().sum::<f32>()
-                    + spacing * (span - 1) as f32;
-                if let Some(m) = &collapse {
-                    let left = m.row_v[ri][cidx].width;
-                    let right = m.row_v[ri][cidx + span].width;
-                    self.cell_border = Some(Edges::new(
-                        m.h_line[ri].width / 2.0,
-                        right / 2.0,
-                        m.h_line[ri + 1].width / 2.0,
-                        left / 2.0,
-                    ));
-                }
-                let forced = width.max(0.0);
-                let mark = (self.texts.len(), self.images_out.len());
-                let mut b = self.layout_element(
-                    *cell,
-                    None,
-                    x,
-                    y,
-                    width.max(0.0),
-                    None,
-                    Some(forced),
-                    None,
-                    LayoutKind::TableCell,
-                    depth + 1,
-                );
-                if collapse.is_some() {
-                    b.paint_border = false;
-                }
-                row_h = row_h.max(b.rect.h + b.margin.vertical());
-                x += width + spacing;
-                row_children.push(b);
-                row_marks.push(mark);
-                cidx += span;
+            let width = col_w[pos.col..(pos.col + span)].iter().sum::<f32>()
+                + spacing * (span - 1) as f32;
+            if let Some(m) = &collapse {
+                let left = m.row_v[pos.row][pos.col].width;
+                let right = m.row_v[pos.row][pos.col + span].width;
+                self.cell_border = Some(Edges::new(
+                    m.h_line[pos.row].width / 2.0,
+                    right / 2.0,
+                    m.h_line[(pos.row + pos.rowspan).min(row_count)].width / 2.0,
+                    left / 2.0,
+                ));
             }
+            let mark = (self.texts.len(), self.images_out.len());
+            let mut b = self.layout_element(
+                pos.node,
+                None,
+                x,
+                row_start_y,
+                width.max(0.0),
+                None,
+                Some(width.max(0.0)),
+                None,
+                LayoutKind::TableCell,
+                depth + 1,
+            );
+            if collapse.is_some() {
+                b.paint_border = false;
+            }
+            pending.push(PendingCell {
+                pos: *pos,
+                b,
+                mark,
+            });
+        }
+        let mut row_heights = vec![0.0f32; row_count];
+        for cell in &pending {
+            if cell.pos.rowspan == 1 {
+                row_heights[cell.pos.row] = row_heights[cell.pos.row]
+                    .max(cell.b.rect.h + cell.b.margin.vertical());
+            }
+        }
+        for (ri, (row_node, _)) in rows.iter().enumerate() {
             // An anonymous row (cells straight inside a `display: table`)
             // has no style of its own beyond defaults.
             let rs = match row_node {
-                Some(n) => self.style_of(n),
+                Some(n) => self.style_of(*n),
                 None => Rc::new(ComputedStyle::initial()),
             };
             // A row's own `height` is a minimum, also for a row with no
             // cells: Hacker News separates stories with empty
             // `<tr style="height:5px">` spacer rows.
             if let Length::Px(h) = rs.height {
-                row_h = row_h.max(h);
+                row_heights[ri] = row_heights[ri].max(h);
             }
-            // Every cell is as tall as its row; `vertical-align` places the
-            // content inside the extra height. Leaving cells at their content
-            // height painted short cell backgrounds and top-aligned middle
-            // cells.
-            for (b, &(t0, i0)) in row_children.iter_mut().zip(&row_marks) {
-                let extra = row_h - (b.rect.h + b.margin.vertical());
-                if extra <= 0.01 {
-                    continue;
+        }
+        // A rowspan cell whose content is taller than the rows it covers
+        // distributes the deficit equally over those rows, matching Chromium.
+        for cell in &pending {
+            if cell.pos.rowspan <= 1 {
+                continue;
+            }
+            let end = (cell.pos.row + cell.pos.rowspan).min(row_count);
+            let covered: f32 = row_heights[cell.pos.row..end].iter().sum::<f32>()
+                + spacing * (end - cell.pos.row - 1) as f32;
+            let need = cell.b.rect.h + cell.b.margin.vertical();
+            if need > covered + 0.01 {
+                let add = (need - covered) / (end - cell.pos.row) as f32;
+                for h in &mut row_heights[cell.pos.row..end] {
+                    *h += add;
                 }
-                let dy = match b.style.vertical_align {
+            }
+        }
+        let mut row_tops = Vec::with_capacity(row_count);
+        let mut row_children: Vec<Vec<LayoutBox>> = (0..row_count).map(|_| Vec::new()).collect();
+        let mut row_y = row_start_y;
+        for ri in 0..row_count {
+            row_tops.push(row_y);
+            row_y += row_heights[ri] + spacing;
+        }
+        for cell in pending {
+            let start = cell.pos.row;
+            let end = (start + cell.pos.rowspan).min(row_count);
+            let target_h = row_heights[start..end].iter().sum::<f32>()
+                + spacing * (end - start - 1) as f32;
+            let mut b = cell.b;
+            let dy = row_tops[start] - b.rect.y;
+            if dy != 0.0 {
+                let t0 = cell.mark.0.min(self.texts.len());
+                let i0 = cell.mark.1.min(self.images_out.len());
+                shift_box(
+                    &mut b,
+                    &mut self.texts[t0..],
+                    &mut self.images_out[i0..],
+                    0.0,
+                    dy,
+                );
+            }
+            let extra = target_h - (b.rect.h + b.margin.vertical());
+            if extra > 0.01 {
+                let align_dy = match b.style.vertical_align {
                     VerticalAlign::Middle => extra / 2.0,
                     VerticalAlign::Bottom => extra,
                     _ => 0.0,
                 };
-                if dy != 0.0 {
+                if align_dy != 0.0 {
                     let (rect, content) = (b.rect, b.content);
-                    let t0 = t0.min(self.texts.len());
-                    let i0 = i0.min(self.images_out.len());
-                    shift_box(b, &mut self.texts[t0..], &mut self.images_out[i0..], 0.0, dy);
+                    let t0 = cell.mark.0.min(self.texts.len());
+                    let i0 = cell.mark.1.min(self.images_out.len());
+                    shift_box(
+                        &mut b,
+                        &mut self.texts[t0..],
+                        &mut self.images_out[i0..],
+                        0.0,
+                        align_dy,
+                    );
                     b.rect = rect;
                     b.content = content;
                 }
                 b.rect.h += extra;
                 b.content.h += extra;
             }
-            row_heights.push(row_h);
+            row_children[start].push(b);
+        }
+        for (ri, (row_node, _)) in rows.into_iter().enumerate() {
+            let rs = match row_node {
+                Some(n) => self.style_of(n),
+                None => Rc::new(ComputedStyle::initial()),
+            };
+            let row_h = row_heights[ri];
+            let y = row_tops[ri];
+            let row_children = std::mem::take(&mut row_children[ri]);
             if row_node.is_none() {
                 // No element, no row box: the cells belong to the table.
-                y += row_h + spacing;
                 children.extend(row_children);
                 continue;
             }
@@ -6694,11 +6783,16 @@ impl<'a> Engine<'a> {
                 collapsed_bottom: 0.0,
                 abs_cb: None,
             };
-            y += row_h + spacing;
             children.push(row_box);
         }
+        let table_bottom = row_tops
+            .last()
+            .copied()
+            .unwrap_or(row_start_y)
+            + row_heights.last().copied().unwrap_or(0.0)
+            + spacing;
         if collapse.is_none() {
-            return (children, (y - content.y).max(caption_h), Vec::new());
+            return (children, (table_bottom - content.y).max(caption_h), Vec::new());
         }
         let model = collapse.unwrap();
         let nrows = row_tops.len();
@@ -6920,6 +7014,58 @@ impl<'a> Engine<'a> {
     /// `<div style="display:table">` markup works too (GOV.UK's search box
     /// is a table of two `display: table-cell` divs). Cells directly inside
     /// the table or a row group share an anonymous row (`None`).
+    /// Place every cell on the row/column grid, honoring rowspan occupancy.
+    /// Without this, a cell after a rowspan cell started at column zero in the
+    /// next row and the table was laid out as if the spanned cell did not exist.
+    fn table_cell_grid(
+        &self,
+        rows: &[(Option<NodeId>, Vec<NodeId>)],
+        ncols: usize,
+    ) -> Vec<Vec<TableCellPos>> {
+        let nrows = rows.len();
+        let mut occupied = vec![vec![false; ncols]; nrows];
+        let mut grid: Vec<Vec<TableCellPos>> = vec![Vec::new(); nrows];
+        for (ri, (_, cells)) in rows.iter().enumerate() {
+            let mut cidx = 0usize;
+            for cell in cells {
+                if cidx >= ncols {
+                    break;
+                }
+                while cidx < ncols && occupied[ri][cidx] {
+                    cidx += 1;
+                }
+                if cidx >= ncols {
+                    break;
+                }
+                let colspan = self.colspan(*cell).min(ncols - cidx).max(1);
+                let raw_rowspan = self
+                    .doc
+                    .attr(*cell, "rowspan")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(1);
+                let rowspan = if raw_rowspan == 0 {
+                    nrows - ri
+                } else {
+                    raw_rowspan.clamp(1, nrows - ri)
+                };
+                for r in ri..ri.saturating_add(rowspan) {
+                    for c in cidx..cidx + colspan {
+                        occupied[r][c] = true;
+                    }
+                }
+                grid[ri].push(TableCellPos {
+                    node: *cell,
+                    row: ri,
+                    col: cidx,
+                    colspan,
+                    rowspan,
+                });
+                cidx += colspan;
+            }
+        }
+        grid
+    }
+
     fn table_rows(&self, node: NodeId) -> (Vec<(Option<NodeId>, Vec<NodeId>)>, Vec<NodeId>) {
         let mut rows: Vec<(Option<NodeId>, Vec<NodeId>)> = Vec::new();
         let mut captions = Vec::new();
@@ -7043,88 +7189,173 @@ impl<'a> Engine<'a> {
         widths.into_iter().map(|w| w.unwrap_or(share)).collect()
     }
 
-    /// Min- and max-content width of each column. A `colspan` cell contributes
-    /// its share of the width to every column it covers.
+    /// Min- and max-content width of each column. Single-span cells seed the
+    /// columns; a `colspan` cell then spreads only the width its columns do not
+    /// already have, in proportion to their preferred widths (CSS 2.1
+    /// 17.5.2.2). Percentage widths are kept separately: they are a fraction of
+    /// the final table width, not a fixed number of pixels, so resolving them
+    /// against the containing block made an auto table 5px too wide in the
+    /// percent/px/auto fixture.
     fn table_column_sizes(
         &mut self,
-        rows: &[(Option<NodeId>, Vec<NodeId>)],
+        cells: &[TableCellPos],
         ncols: usize,
         avail: f32,
         v_width: Option<&[f32]>,
-    ) -> (Vec<f32>, Vec<f32>, Vec<Option<f32>>) {
+    ) -> (Vec<f32>, Vec<f32>, Vec<Option<f32>>, Vec<Option<f32>>) {
         let mut min_w = vec![0.0f32; ncols];
         let mut max_w = vec![0.0f32; ncols];
         let mut fixed: Vec<Option<f32>> = vec![None; ncols];
-        for (_, cells) in rows {
-            let mut cidx = 0usize;
-            for cell in cells {
+        let mut pct: Vec<Option<f32>> = vec![None; ncols];
+        let mut spans: Vec<(usize, usize, f32, f32)> = Vec::new();
+        for pos in cells {
+            {
+                let cidx = pos.col;
                 if cidx >= ncols {
-                    break;
+                    continue;
                 }
-                let span = self.colspan(*cell).min(ncols - cidx).max(1);
+                let cell = &pos.node;
+                let span = pos.colspan.min(ncols - cidx).max(1);
                 let cs = self.style_of(*cell);
-                // Chromium pins a column that carries a definite width on a
-                // single-span cell (`.res { width: 70px }`) instead of growing
-                // it with the table. A colspan cell's width is not a column
-                // width, so it only contributes content sizes.
                 let full_border = cs.border_edges_width().horizontal();
                 let collapsed_border = v_width
                     .map(|v| v[cidx] / 2.0 + v[(cidx + span).min(ncols)] / 2.0)
                     .unwrap_or(full_border);
-                let min_c = (self.min_content_width(*cell, &cs, 0) - full_border
+                // A cell's preferred `width` is not its content's intrinsic
+                // width. Measuring with the width in place made a 10% column
+                // holding a 269px word report a 20px minimum, so the table
+                // never grew to its min-content width.
+                let mut bare = (*cs).clone();
+                bare.width = Length::Auto;
+                // `min_content_width`/`max_content_width` return the content
+                // size; the cell's border box is what occupies the column. A
+                // collapsed table owns only the half of each shared edge that
+                // lies inside this cell.
+                let min_c = (self.min_content_width(*cell, &bare, 0) - full_border
                     + collapsed_border)
                     .max(0.0);
-                if span == 1 {
-                    let definite = match cs.width {
-                        Length::Px(w) => Some(w),
-                        Length::Percent(p) => Some(p * avail / 100.0),
-                        Length::Calc { px, pct } => Some(px + pct * avail / 100.0),
-                        _ => None,
-                    };
-                    // The column width is the cell's border-box width, so a
-                    // content-box `width` gains the cell's padding and border,
-                    // and a cell is never narrower than its min-content
-                    // width: Hacker News' `width:18px; padding-right:4px`
-                    // logo cell holding a 20px image is 24px wide.
-                    if let Some(w) = definite.filter(|w| *w > 0.0) {
-                        let edges = cs.padding.to_edges(avail).horizontal() + collapsed_border;
-                        let border_w = if cs.box_sizing == BoxSizing::BorderBox {
-                            w
-                        } else {
-                            w + edges
-                        };
-                        let content_min = self.intrinsic_min_width(*cell, &cs, 0);
-                        let slot = fixed[cidx].get_or_insert(0.0);
-                        *slot = slot.max(border_w).max(content_min);
-                    }
-                }
-                // `word-break: break-all` lowers the *minimum* to one
-                // character, but it does not remove the column's preferred
-                // (max-content) width: Chromium still gives the testsite
-                // Details column its "Details" header width, then shares the
-                // table's surplus in proportion to preferred widths. Treating
-                // the preferred width as the one-character minimum collapsed
-                // the column and wrapped its header onto two lines.
-                let max_c = (self.max_content_width(*cell, &cs, 0) - full_border
+                let max_c = (self.max_content_width(*cell, &bare, 0) - full_border
                     + collapsed_border)
                     .max(min_c);
-                let share = span as f32;
-                for c in cidx..cidx + span {
-                    min_w[c] = min_w[c].max(min_c / share);
-                    max_w[c] = max_w[c].max(max_c / share);
+                if span == 1 {
+                    min_w[cidx] = min_w[cidx].max(min_c);
+                    max_w[cidx] = max_w[cidx].max(max_c);
+                    let edges = cs.padding.to_edges(avail).horizontal() + collapsed_border;
+                    match cs.width {
+                        Length::Px(w) => {
+                            let border_w = if cs.box_sizing == BoxSizing::BorderBox {
+                                w
+                            } else {
+                                w + edges
+                            };
+                            let slot = fixed[cidx].get_or_insert(0.0);
+                            *slot = slot.max(border_w);
+                        }
+                        Length::Percent(p) if p > 0.0 => {
+                            pct[cidx] = Some((p / 100.0).max(pct[cidx].unwrap_or(0.0)));
+                        }
+                        Length::Calc { px, pct: p } if p > 0.0 => {
+                            let slot = fixed[cidx].get_or_insert(0.0);
+                            *slot = slot.max(px + edges);
+                            pct[cidx] = Some((p / 100.0).max(pct[cidx].unwrap_or(0.0)));
+                        }
+                        Length::Calc { px, .. } if px > 0.0 => {
+                            let slot = fixed[cidx].get_or_insert(0.0);
+                            *slot = slot.max(px + edges);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    spans.push((cidx, span, min_c, max_c));
                 }
-                cidx += span;
             }
         }
-        for i in 0..ncols {
-            if let Some(w) = fixed[i] {
-                min_w[i] = w;
-                max_w[i] = w;
-            } else {
+        // Short spans first: a later 3-column cell sees the widths the 2-column
+        // cells already established. The excess is divided by preferred width,
+        // so an unequal pair keeps its shape instead of becoming 50/50.
+        spans.sort_by_key(|(_, span, _, _)| *span);
+        for (start, span, cell_min, cell_max) in spans {
+            let range = start..start + span;
+            let sum_min: f32 = range.clone().map(|i| min_w[i]).sum();
+            if cell_min > sum_min + 0.01 {
+                let weights: Vec<f32> = range.clone().map(|i| max_w[i]).collect();
+                distribute_table_excess(
+                    &mut min_w[range.clone()],
+                    &weights,
+                    cell_min - sum_min,
+                );
+            }
+            let sum_max: f32 = range.clone().map(|i| max_w[i]).sum();
+            if cell_max > sum_max + 0.01 {
+                let weights: Vec<f32> = range.clone().map(|i| max_w[i]).collect();
+                distribute_table_excess(
+                    &mut max_w[range.clone()],
+                    &weights,
+                    cell_max - sum_max,
+                );
+            }
+            for i in start..start + span {
                 max_w[i] = max_w[i].max(min_w[i]);
             }
         }
-        (min_w, max_w, fixed)
+        for i in 0..ncols {
+            // A definite width is a preferred width, not a ceiling: content
+            // minimums still win (the percent-min-floor fixture), and a colspan
+            // may have raised the column above it.
+            if let Some(w) = fixed[i] {
+                min_w[i] = min_w[i].max(w);
+                max_w[i] = max_w[i].max(min_w[i]);
+            }
+            max_w[i] = max_w[i].max(min_w[i]);
+        }
+        (min_w, max_w, fixed, pct)
+    }
+
+    /// Minimum content width of the table's cell grid, in the table's content
+    /// box. Used to grow a table whose specified width is below its columns'
+    /// min-content widths.
+    fn table_min_content_width(
+        &mut self,
+        node: NodeId,
+        style: &ComputedStyle,
+        available: f32,
+    ) -> f32 {
+        let (rows, _) = self.table_rows(node);
+        if rows.is_empty() {
+            return 0.0;
+        }
+        let ncols = rows
+            .iter()
+            .map(|(_, cells)| cells.iter().map(|c| self.colspan(*c)).sum::<usize>())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let spacing = if style.border_collapse { 0.0 } else { style.border_spacing };
+        let v_width = if style.border_collapse {
+            Some(self.collapse_model(style, &rows, ncols).v_width)
+        } else {
+            None
+        };
+        let cells: Vec<TableCellPos> = self
+            .table_cell_grid(&rows, ncols)
+            .into_iter()
+            .flatten()
+            .collect();
+        let (min_w, _, _, _) = self.table_column_sizes(
+            &cells,
+            ncols,
+            available,
+            v_width.as_deref(),
+        );
+        let sum: f32 = min_w.iter().sum();
+        if let Some(v) = &v_width {
+            let outer_half = (v[0] + v[ncols]) / 2.0;
+            let border = style.border_edges_width();
+            let padding = style.padding.to_edges(available);
+            (sum + outer_half - border.horizontal() - padding.horizontal()).max(0.0)
+        } else {
+            sum + spacing * (ncols + 1) as f32
+        }
     }
 
     fn table_ideal_width(&mut self, node: NodeId, style: &ComputedStyle, available: f32) -> f32 {
@@ -7141,25 +7372,53 @@ impl<'a> Engine<'a> {
         } else {
             None
         };
-        let (min_w, max_w, fixed) = self.table_column_sizes(
-            &rows,
+        let cells: Vec<TableCellPos> = self
+            .table_cell_grid(&rows, ncols)
+            .into_iter()
+            .flatten()
+            .collect();
+        let (min_w, max_w, _fixed, pct) = self.table_column_sizes(
+            &cells,
             ncols,
             available,
             v_width.as_deref(),
         );
-        let pinned: f32 = fixed.iter().flatten().sum();
-        let sum_min: f32 = pinned
-            + (0..ncols)
-                .filter(|i| fixed[*i].is_none())
-                .map(|i| min_w[i])
-                .sum::<f32>()
-            + spacing * (ncols + 1) as f32;
-        let sum_max: f32 = pinned
-            + (0..ncols)
-                .filter(|i| fixed[*i].is_none())
-                .map(|i| max_w[i])
-                .sum::<f32>()
-            + spacing * (ncols + 1) as f32;
+        let spacing_total = spacing * (ncols + 1) as f32;
+        let sum_min: f32 = min_w.iter().sum::<f32>() + spacing_total;
+        // Percentage columns are fractions of the final table width. Start
+        // with the non-percentage preferred widths and solve for that width;
+        // a percentage column whose content is wider than its share raises the
+        // base instead of being squeezed below min-content.
+        let mut base_max = 0.0f32;
+        let mut pct_sum = 0.0f32;
+        for i in 0..ncols {
+            if let Some(p) = pct[i] {
+                pct_sum += p;
+            } else {
+                base_max += max_w[i];
+            }
+        }
+        let mut preferred = if pct_sum < 0.999 {
+            base_max / (1.0 - pct_sum)
+        } else {
+            base_max + max_w.iter().sum::<f32>()
+        };
+        if preferred.is_finite() {
+            for i in 0..ncols {
+                if let Some(p) = pct[i] {
+                    let share = p * preferred;
+                    if max_w[i] > share + 0.01 {
+                        base_max += max_w[i] - share;
+                    }
+                }
+            }
+            preferred = if pct_sum < 0.999 {
+                base_max / (1.0 - pct_sum)
+            } else {
+                base_max
+            };
+        }
+        let sum_max = preferred + spacing_total;
         if let Some(v) = &v_width {
             // `raw` is the centre-to-centre span of the cell columns. The
             // table's border box adds one half-edge at each outer side, while
@@ -7240,6 +7499,35 @@ impl<'a> Engine<'a> {
             .unwrap_or(1)
             .min(20)
             .max(1)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct TableCellPos {
+    node: NodeId,
+    row: usize,
+    col: usize,
+    colspan: usize,
+    rowspan: usize,
+}
+
+/// Spread a colspan's excess over the columns it covers. Chromium uses the
+/// existing preferred widths as weights; falling back to equal shares keeps a
+/// table of empty columns from collapsing to zero.
+fn distribute_table_excess(widths: &mut [f32], weights: &[f32], amount: f32) {
+    if widths.is_empty() || amount <= 0.0 {
+        return;
+    }
+    let total: f32 = weights.iter().sum();
+    if total > 0.0 {
+        for (w, weight) in widths.iter_mut().zip(weights) {
+            *w += amount * *weight / total;
+        }
+    } else {
+        let share = amount / widths.len() as f32;
+        for w in widths {
+            *w += share;
+        }
     }
 }
 
@@ -8165,15 +8453,17 @@ mod tests {
     }
 
     #[test]
-    fn table_cells_ignore_margins_and_size_height_as_border_box() {
+    fn table_cells_ignore_margins_and_size_height_as_content_box() {
         // IANA's root-zone table: `td{height:30px;padding:5px;margin:1.2em 0}`.
+        // A cell's `height` is content-box, so the row is 30 + 10 padding + 1
+        // border tall; margins do not apply to table cells.
         let (doc, tree) = build(
             "<table><tr id=r><td>a</td><td>b</td></tr></table>",
             "body{margin:0} table{border-spacing:0} td{height:30px;padding:5px;margin:20px 0;border-bottom:1px solid}",
             500.0,
         );
         let r = tree.boxes[&doc.get_element_by_id("r").unwrap()];
-        assert!((r.h - 30.0).abs() < 0.5, "row {}", r.h);
+        assert!((r.h - 41.0).abs() < 0.5, "row {}", r.h);
     }
 
     #[test]
