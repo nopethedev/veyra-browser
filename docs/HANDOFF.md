@@ -3,13 +3,13 @@
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
 below. Snapshot: the table/SVG/Canvas/WebGL round plus the first extension
-slice and store/UI round, verified 2026-12-08 — workspace tests green
-(**554**), testsite **161/161 in both Veyra and Chromium**, conformance
-**128/128**. Latest fidelity sweep (`artifacts/realpages`, 62 captures, fresh
-Chromium): all-capture median **8.29%**, 1024x768 **9.77%**, 1440x900
-**7.12%** — within 0.01pp of `sweep-gap6`. Markdown Guide's 1024 capture is
-7.89% (four ±24px table wraps remain); USAGov is the worst page at
-43.38%/46.19%, the same Chromium-version freshness effect recorded before.
+slice, store/UI round and element inspector, verified 2026-12-08 — workspace
+tests green (**560**), testsite **161/161 in both Veyra and Chromium**,
+conformance **128/128**. Latest fidelity sweep (`artifacts/realpages`, 62
+captures, fresh Chromium): all-capture median **8.21%**, 1024x768 **9.73%**,
+1440x900 **7.06%** — no regression from the inspector round. Markdown Guide's
+1024 capture is 7.89% (four ±24px table wraps remain); USAGov is the worst page
+at 46.8%/42.37%, the same Chromium-version freshness effect recorded before.
 The extension work adds pages, tabs, alarms, permissions, scripting, MV2
 webRequest and MV3 DNR behind `--load-extension`; extension-free pages take no
 new work in the loader, and the sweep/test/conformance numbers above were
@@ -300,6 +300,64 @@ macOS/iOS. GPU frame times on the emulator are not phone numbers.
   work, including Go submission and backspace. Not done: IME composition styling,
   Bing (stack overflow in the 1 MB `android_main` thread), physical ARM testing,
   text selection, and most browser chrome. See [Android](#android).
+
+### Gaps closed in the inspector round (2026-12-08)
+
+- **Bottom-docked inspector.** `crates/veyra-engine/src/devtools.rs` (commit
+  `5b57652`) owns the panel state and painting, so the desktop shell and the
+  Android sheet cannot drift. `crates/veyra-shell/src/lib.rs` docks it to the
+  bottom, drags its top edge (140px to window minus chrome minus 120px) and
+  writes the height to `~/.veyra/shell.tsv`; `android/src/lib.rs` opens the
+  same panel as a full-height sheet below the chrome. Opening shrinks the
+  page viewport (`Browser::set_viewport`), which relayouts and clamps scroll,
+  so page geometry stays correct. Limits: it is drawn inside the software
+  window, not a separate OS window; the height is shell state, not browser
+  profile state; there is no multi-monitor/undock behaviour.
+- **Picker.** `Page::devtools_pick` hit-tests the live layout tree, follows
+  the existing scroll offset and climbs to the nearest element. Hovering paints
+  the standard four nested rectangles (margin, border, padding, content) from
+  the computed box model. The picker selects `NodeId`s from the same
+  `Document` the page renders; there is no parallel tree. Limits: the highlight
+  needs a pointer-move event, so touch devices (Android) select from the tree
+  instead; there is no `Shift`-click cycle through overlapping elements, no
+  breadcrumb bar, and picking into `<iframe>` documents or shadow roots is not
+  supported.
+- **Live tree.** The Elements tab walks the document on every paint, so a DOM
+  mutation appears without rebuilding anything. Element labels include
+  `<tag#id.class.class...>` with each class truncated to 18 characters and at
+  most three classes plus `...`; non-empty text nodes and comments are shown;
+  whitespace-only text nodes are hidden. Limits: capped at 4,000 rows, no
+  attribute rows, no shadow roots, `<template>` contents, pseudo-elements or
+  iframe documents, and expansion is tracked by `NodeId` so a node replaced by
+  a mutation starts collapsed.
+- **Styles tab.** Shows content/padding/border/margin widths in px plus the
+  border box position, then computed values read from `ComputedStyle` (used
+  width/height come from layout), then the winning declaration per property
+  with its selector, origin and `!important`. `StyleEngine::winning_declarations`
+  (same commit) honours origin, importance, specificity, source order, cascade
+  layers and media queries. Limits: shadow-scoped sheets, `::part`,
+  `::slotted`, `@container` and presentation hints are not walked for winners;
+  a node styled only through one of those shows no winner rather than a wrong
+  one. Rare enum values (table-row-group, etc.) print from `Debug` rather than
+  their CSS spelling, and there is no editing of declarations.
+- **Console.** Runs with the DOM bindings in a fresh `Interp` renamed as a
+  devtools world; `$0` is the selected node. Strings are quoted and escaped,
+  numbers use JS formatting, `undefined` and `null` stay distinct, arrays and
+  objects expand one level, functions print `ƒ name()`, and errors print their
+  message. `Page::run_js` never sees `$0` (asserted by a test), so the page
+  gains no eval entry point. Limits: the interpreter is recreated per
+  expression, so `let` bindings, console history, `$1`–`$4` and `copy()` do not
+  persist; a returned Promise prints as an object; the console can mutate the
+  live DOM, which is intentional.
+- **Android sheet.** The `{}` chrome button toggles a full-height sheet; taps
+  select/expand tree rows, switch tabs and submit console expressions through
+  the existing IME path; Back closes the sheet. The page is laid out at a
+  minimal viewport behind the sheet and restored on close. **This build was
+  not compiled in this environment**: there is no Android NDK or installed
+  Android Rust target, so only the shared engine API and desktop shell are
+  verified. Limits: no pointer hover picker, no drag-resize (it is a sheet),
+  and the sheet has no swipe scrolling (wheel/list scrolling is not wired to
+  touch drag).
 
 ### Gaps closed in the store / UI round (2026-12-08)
 
@@ -1721,6 +1779,19 @@ tests and `cargo test -p veyra-engine --test extensions` runs 20, including
 are `crates/veyra-engine/tests/fixtures/browser-shim` and `.../ui-probe`. The
 store/XPI/UI code landed in commit `71c2df5`; this round's gates are recorded
 below.
+
+### Phase 5: element inspector
+
+`F12`, `Ctrl+Shift+I` and the `{}` toolbar button toggle the panel. The engine
+surface is `DevPanel` plus `Page::devtools_pick`, `devtools_box_model`,
+`devtools_selection` and `devtools_eval`; both shells paint the same panel.
+Evidence: `cargo test -p veyra-engine --test devtools` runs 6 tests covering
+picker -> selection -> tree, live mutation, box model and `.card` cascade
+winner, `$0`/type formatting/errors and page isolation, viewport shrink with
+scroll clamping, dock geometry, and an offscreen paint of the tree, styles and
+console. Full gates: workspace **560 passed, 0 failed, 1 ignored**; conformance
+**128/128**; testsite **161/161** in Veyra and Chromium; 62-capture sweep
+median **8.21%** (1024 9.73%, 1440 7.06%). Code in `5b57652`.
 
 ## Known gaps, ranked by impact
 
