@@ -121,7 +121,7 @@ fn print_help() {
          Usage:\n\
          veyra [url]                     Open the browser window (optionally at a URL)\n\
          veyra ui [url]                  Same as above\n\
-             --load-extension=<dir>      Load an unpacked MV3 extension (repeatable)\n\
+             --load-extension=<dir>      Load an unpacked MV2/MV3 extension (repeatable)\n\
          veyra shot <url> <out.png>      Render a page headlessly to a PNG\n\
              --width N --height N --wait MS --scroll Y --script JS --full-page --dpr N\n\
          veyra dump <url>                Print document/render/JS diagnostics\n\

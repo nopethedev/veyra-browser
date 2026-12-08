@@ -1,0 +1,32 @@
+{
+  "manifest_version": 2,
+  "name": "Veyra MV2 Persistent Probe",
+  "version": "2.0.0",
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "css": ["style.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "permissions": ["storage", "https://example.com/*"],
+  "optional_permissions": ["tabs"],
+  "web_accessible_resources": ["asset.txt"],
+  "browser_action": {
+    "default_title": "MV2 Probe",
+    "default_popup": "popup.html"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "icons": {"16": "icon.txt"},
+  "commands": {
+    "probe": {"description": "Probe", "suggested_key": {"default": "Ctrl+Shift+Y"}}
+  }
+}

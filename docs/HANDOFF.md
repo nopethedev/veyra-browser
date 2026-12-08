@@ -1480,23 +1480,24 @@ Not verified, or known broken:
 - The APK is large and signed only with a local development key; no Play Store packaging,
   adaptive icon, splash screen, crash reporting or 64-bit-only split was done.
 
-## Extensions (Phase 0 compatibility probe + Phase 1a slice)
+## Extensions (Phase 0 probe + Phase 1b runtime + Phase 2 Chrome half)
 
-This is a deliberately narrow execution model, not store support and not a
-complete WebExtensions implementation. The acceptance fixture is
-`crates/veyra-engine/tests/fixtures/mv3-probe`; the tests are
-`crates/veyra-engine/tests/extensions.rs`. The standalone Phase 0 record is
-`docs/PHASE0-EXTENSIONS.md`.
+The extension work is split into auditable slices. Phase 0 catalogue is in
+`docs/PHASE0-EXTENSIONS.md`; the runtime acceptance tests are
+`crates/veyra-engine/tests/extensions.rs`; manifest/package policy is
+`crates/veyra-ext`; execution and host APIs are
+`crates/veyra-engine/src/extensions.rs`.
 
 ### Phase 0 catalogue
 
-All four source trees were parsed with `veyra-js`'s own parser. No JavaScript
-syntax workstream is needed: every file parsed. The failures in the execution
-probe were missing extension or DOM surfaces, not parser failures.
+The probe measured whether popular extensions are even parseable by this
+interpreter before building a runtime. It unpacked real CRX3 packages and ran
+each extension's JavaScript against a bare `Interp` plus a small `chrome.*`
+shim.
 
-| Extension | Source and version | Parse result | Execution probe | Missing surfaces for a real run |
+| Extension | Package | Parse result | Execution probe | Missing surface |
 |---|---|---|---|---|
-| uBlock Origin Lite | `artifacts/ext-phase0/ddkjiahejlhfcafbddmgiahcphecmpfh.crx`; CRX3, 9,229,911 bytes; manifest `2026.1204.2038`; MV3; module service worker `/js/background.js` | **344/344 JS files parsed, 0 failed** | Parsed only; the probe did not execute the module import graph | `declarativeNetRequest` static/dynamic rules, `offscreen`, `scripting`, `userScripts`, `alarms`, `tabs`, runtime/tab lifecycle events, extension pages, service-worker module loading |
+| uBlock Origin Lite | `artifacts/ext-phase0/ddkjiahejlhfcafbddmgiahcphecmpfh.crx`; CRX3, 2,034,711 bytes; `1.61.0`; MV3 | **344/344 extension JS files parsed, 0 failed** | Not executed; needs `declarativeNetRequest` and a real service worker | MV3 `declarativeNetRequest`, `webNavigation`, `tabs`, `scripting`, real worker lifecycle |
 | Dark Reader | `artifacts/ext-phase0/eimadpbcbfnmbkopoojfekhnkhdbieeh.crx`; CRX3, 858,730 bytes; `4.9.135`; MV3; classic background script | **9/9 parsed, 0 failed** | `background/index.js` executes to its top-level `chrome.*.addListener` registration and fails because the event object is absent; `inject/index.js` fails on `document.addEventListener` in the bare probe, as expected | Real DOM/window in the content world, `fontSettings`, `scripting`, `tabs`, `alarms`, `commands`, `permissions`, `contextMenus`, full runtime event objects |
 | JSON Viewer | `artifacts/ext-phase0/json-viewer` source clone; Chrome update endpoint returned HTTP 204 with 0 bytes for `gbmdgpbipfallnflgajpaliibnhdgobh`; manifest `0.18.1`, MV2 | **63/63 extension JS files parsed, 0 failed** | Not executed; the source tree is unbuilt and lacks `extension/assets` | MV2 background pages, `chrome.runtime`/`tabs`/`storage` surfaces, the missing build assets; source-only acceptance |
 | ClearURLs | `artifacts/ext-phase0/ClearURLs-Addon` source clone (store listing removed around Aug 2025); `1.28.0`, MV2 | **31/31 parsed, 0 failed** | `browser-polyfill.js` and `core_js/tools.js` execute; the full background needs browser APIs the probe did not provide | `webRequest`/`webRequestBlocking`, `webNavigation`, `tabs`, `downloads`, `contextMenus`, DOM/window for content scripts; source-only acceptance |
@@ -1510,45 +1511,59 @@ Bare-`Interp` builtins probe (before DOM bindings): present `fetch`, timers,
 `document`, `window`, `self`, `chrome`, `browser`, `indexedDB`, `performance`,
 `requestAnimationFrame`, `require`/`module`/`exports`/`global`. The engine's DOM
 bindings supply the page/content DOM names; extension APIs are supplied by the
-new bridge.
+bridge. No JS-compatibility workstream comes before the runtime.
 
-**Decision:** no JS-compatibility workstream comes first. Phase 1a is the same
-8–12 days of runtime/host work estimated before the probe.
-
-### What Phase 1a actually supports
+### What Phase 1b actually supports
 
 | Surface | State |
 |---|---|
-| Unpacked directory and `manifest.json` | supported; MV3 is the tested path; MV1 is rejected explicitly, MV2 manifests parse but are not an acceptance target |
-| Extension ID | synthetic deterministic 32-hex ID for an unpacked directory; one `chrome-extension://<id>/` origin is exposed through `runtime.getURL`, but there is no navigable extension-page handler |
-| Content scripts | supported for the tested match subset (`<all_urls>`, `*://*/*`, scheme/host wildcards and path globs), one isolated `Interp` per script file, shared DOM, script JS only; CSS and declared `run_at` scheduling are parsed but not executed |
+| Manifest V2 and V3 | **supported for loading**: `manifest_version`, name, version/version_name, background (`service_worker`, `scripts`, `page`, `persistent`, `type: module`), content scripts (`matches`, `exclude_matches`, `run_at`, `all_frames`, `js`, `css`), permissions/optional_permissions/host_permissions, web-accessible resources in the MV2 list and MV3 object forms, CSP in string and `extension_pages` forms, action/browser_action/page_action, options_ui/options_page, icons and commands. Paths are checked for package escape, required files must exist, action forms must match the manifest version, and MV1 returns `unsupported: Manifest V1` without loading code |
+| Unpacked install and ID | supported for directories; deterministic synthetic 32-hex ID. A second directory installs alongside the first and has its own storage. CRX3 install is the Phase 2 Chrome half below |
+| Content scripts | supported for the match subset (`<all_urls>`, `*://*/*`, scheme/host wildcards and path globs); one isolated `Interp` per script file, shared DOM, JS and declared CSS are applied. `run_at` is parsed and recorded but all content scripts still run at the same post-load point; `all_frames` is parsed but frames are not implemented |
 | Isolation | supported both ways: page globals are invisible to content/background worlds, extension globals are invisible to page JS; tests assert both directions |
-| Background | **approximated**: cooperative event-loop emulation, not a real MV3 Worker. Scripts run in a separate `Interp` at load; `runtime.onMessage` can reply synchronously; `Browser::poll` suspends after 30 s idle, and an incoming message re-evaluates the background before delivery |
-| `chrome.runtime` | supported: `id`, `getManifest`, `getURL`, `onMessage` in the background, `sendMessage` from content with a synchronous callback response |
-| `chrome.storage.local` | supported: callback `get`/`set`/`remove`/`clear`, persisted as JSON under the profile; survives a browser restart |
+| MV2 backgrounds | **supported**: persistent script backgrounds stay alive across the idle timer; non-persistent event pages (scripts or a page with external `<script src>` files) run and suspend, then re-evaluate on the next message. Inline scripts in background pages are rejected, matching extension CSP |
+| MV3 background | **approximated**: cooperative event-loop emulation, not a real Worker. The script runs in its own `Interp`; `Browser::poll` drives microtasks/timers, suspends after 30 s idle, and an incoming message re-evaluates it first. The shell label says this explicitly |
+| Background DOM | **partial**: MV2 background-page files execute their scripts, but there is no real background document/window; DOM-dependent background pages will fail. There is no extension-page navigation handler |
+| `chrome.runtime` | supported: `id`, `getManifest`, `getURL`, background `onMessage`, `sendMessage` with callback or Promise from content, `onConnect`/`connect` long-lived ports with `postMessage`, `disconnect` and `onDisconnect`. Async `sendResponse` is delivered by draining microtasks and timers due within 1 s; a response scheduled later is not awaited. Port queues live on the host so no JS value crosses worlds; delivery is cooperative and needs a browser tick/page pump |
+| Extension manager | supported in-process: list (id, name, version, MV, enabled, background state), enable/disable, uninstall and the unpacked install path. Disabling stops the background and prevents future content attachment; already-running content worlds are not unwound. Manager state is session-only, not persisted, and there is no manager UI |
+| `chrome.storage.local` | supported: callback `get`/`set`/`remove`/`clear`, persisted as JSON under the profile; survives a browser restart. Uninstall deletes that extension's store |
 | `chrome.storage.sync` | **approximated**: aliased to the local store and labelled local-only; it does not sync |
 | Extension CSP | enforced per extension world: `eval` and the `Function` constructor throw; manifests allowing `unsafe-eval`, `unsafe-inline` or remote script sources are rejected. Page CSP and page behavior are unchanged |
-| CRX/XPI installs, extension pages/action popups/options, `tabs`, `scripting`, `alarms`, DNR, MV2 `webRequest`, ports/`connect`, async `sendResponse`, content CSS, remote code | unsupported / absent in this slice |
+| Action/options/icons/commands | parsed and validated as data; no action toolbar UI, popup runner or options page is implemented |
+| `tabs`, `scripting`, `alarms`, DNR, MV2 `webRequest`, context menus, remote code, XPI/AMO | unsupported / absent; listed again below as the next phases |
+| CRX3 install | implemented in the Phase 2 Chrome half (see below): header parse, RSA signature check against the embedded key, Chrome-style ID, manifest `key` match, ZIP extraction |
 
 The engine-side code is `crates/veyra-engine/src/extensions.rs`; package
-manifest/ID/storage policy is `crates/veyra-ext`. The shell discloses the
-emulation and local-only `storage.sync` in its extension label.
+manifest/ID/storage/CRX policy is `crates/veyra-ext`. The shell discloses MV2
+background support, the MV3 emulation and local-only `storage.sync` in its
+extension label. The CLI help says `--load-extension` accepts MV2/MV3.
 
-### Phase 1a gate evidence
+### Phase 1b gate evidence
 
-`cargo test --workspace`: **511 passed, 0 failed** (503 baseline + 5 extension
-acceptance tests + 3 `veyra-ext` unit tests). `veyra-engine/tests/extensions.rs`
-covers visible DOM mutation, message round-trip, both isolation directions,
-CSP denial, idle suspend/wake and storage persistence. Layout conformance is
-**128/128**; the test site is **161/161 in both Veyra and Chromium**. The
-extension-free page test in the same file also passes.
+`cargo test --workspace`: **519 passed, 0 failed** (511 before this round + 5
+extension acceptance tests + 3 `veyra-ext` manifest tests; the extension
+acceptance file now has eight tests). The new tests cover MV2 persistent
+backgrounds, MV2 event-page suspend/wake, a second extension installing next to
+the first, enable/disable/uninstall, async `sendResponse` through a 0 ms timer,
+and a content↔background port round-trip. Layout conformance is **128/128**; the
+test site is **161/161 in both Veyra and Chromium**.
 
-The loader-adjacent extension slice was also checked with the 62-capture sweep
-above. No median moved. USAGov at 1024 is the only capture over 0.5pp against
-the old report (47.45% → 43.38% with fresh Chromium), but Chromium's own
-capture changed 16.79% against that run and Veyra's 1024 document height stayed
-3615 px; re-running Veyra against the stored Chromium capture gives 46.80%
-(47.45% before), i.e. live-page content, not an engine rendering change.
+The loader and network stack were not changed, and no extension is loaded in
+the ordinary page path, so the 62-capture sweep was not re-run for this round.
+The last sweep remains all-capture median **8.30%**, 1024 viewport **9.77%**,
+1440 viewport **7.14%**; no capture moved more than 0.5pp. With zero extensions
+installed, `extension_worlds` is empty and the page pump has no extra work, so
+the zero-extension rendering delta is zero.
+
+### Phase 2 Chrome half: not started in this commit
+
+The next part is real CRX3 installation: parse the `Cr24` header, verify the
+RSA signature against the embedded public key, derive the 32-character ID from
+that key the way Chrome does, reject tampered packages and a CRX whose ID does
+not match the manifest `key`, then install from `.crx`. ZIP reading and crypto
+must remain pure Rust. Dependencies will be audited before they enter the
+lockfile; no C toolchain, `ring` or OpenSSL. It is not present in the Phase 1b
+commit, so this section must not be read as a capability yet.
 
 ## Known gaps, ranked by impact
 

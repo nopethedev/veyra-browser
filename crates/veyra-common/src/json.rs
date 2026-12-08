@@ -47,6 +47,13 @@ impl Json {
         }
     }
 
+    pub fn as_object_entries(&self) -> Option<&[(String, Json)]> {
+        match self {
+            Json::Obj(v) => Some(v),
+            _ => None,
+        }
+    }
+
     pub fn string(s: impl Into<String>) -> Json {
         Json::Str(s.into())
     }

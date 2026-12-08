@@ -3063,6 +3063,7 @@ impl Page {
             page_url,
             false,
             Rc::new(RefCell::new(Vec::new())),
+            Rc::new(RefCell::new(Vec::new())),
             storage,
         );
         js.note_source(name, source);
@@ -3134,6 +3135,15 @@ impl Page {
             self.errors.push(format!("uncaught: {e} [stack: {}]", e.stack.join("; ")));
         }
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
+        // Content-script worlds have their own timer queues. They were only
+        // evaluated once in the first slice; long-lived ports and ordinary
+        // setTimeout in a content script need their turns too.
+        for world in &mut self.extension_worlds {
+            let _ = world.js.run_due_timers(now);
+            if let Err(e) = world.js.run_microtasks() {
+                self.extension_errors.push(format!("content timer: {e}"));
+            }
+        }
         for _ in 0..4 {
             if expired(deadline) {
                 break;
@@ -4568,6 +4578,15 @@ impl Page {
 
     pub fn take_errors(&mut self) -> Vec<String> {
         std::mem::take(&mut self.errors)
+    }
+
+    /// Author-level CSS contributed by an extension's `content_scripts.css`.
+    /// It is inserted after the page's own sheets, which is enough for the
+    /// documented cascade subset; removing an extension does not unwind CSS
+    /// already applied to an open document.
+    pub fn add_extension_css(&mut self, css: &str) {
+        self.state.borrow_mut().extra_css.push(css.to_string());
+        self.rebuild();
     }
 
     pub fn run_timers_once(&mut self) {

@@ -12,6 +12,14 @@ fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mv3-probe")
 }
 
+fn fixture_mv2() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mv2-probe")
+}
+
+fn fixture_event() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mv2-event")
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "veyra-ext-{}-{name}",
@@ -243,5 +251,158 @@ fn manifest_only_page_load_is_unaffected() {
         eval(&mut page, "document.getElementById('page').textContent"),
         "page"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[test]
+fn mv2_persistent_background_and_async_response() {
+    let dir = scratch("mv2");
+    let url = page_url(&dir);
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let id = browser.load_extension(fixture_mv2()).expect("MV2 fixture loads");
+    assert!(browser.extension_errors().is_empty(), "{:?}", browser.extension_errors());
+    browser.open(&url);
+    // The first pump evaluates the content script and posts to the port; the
+    // browser tick runs the background port's timer, and the next pump
+    // delivers the reply back to the content world.
+    for _ in 0..4 {
+        browser.poll();
+        if let Some(page) = browser.active_page_mut() {
+            page.pump();
+        }
+    }
+    {
+        let page = browser.active_page_mut().expect("active page");
+        page.pump();
+        assert_eq!(
+            eval(page, "document.getElementById('veyra-mv2-probe').textContent"),
+            "content script: Veyra MV2 Persistent Probe"
+        );
+        assert_eq!(
+            eval(page, "document.documentElement.getAttribute('data-veyra-mv2-reply')"),
+            "mv2-pong"
+        );
+        assert_eq!(
+            eval(page, "document.documentElement.getAttribute('data-veyra-mv2-kind')"),
+            "mv2-persistent"
+        );
+        assert_eq!(
+            eval(page, "document.documentElement.getAttribute('data-veyra-mv2-manifest-version')"),
+            "2"
+        );
+        assert_eq!(
+            eval(page, "document.documentElement.getAttribute('data-veyra-port-message')"),
+            "welcome:probe-port"
+        );
+    }
+    {
+        let host = browser.extensions.clone();
+        host.borrow_mut().set_idle_timeout(Duration::ZERO);
+        host.borrow_mut().tick();
+        assert!(
+            host.borrow().instance(&id).unwrap().background_running,
+            "persistent MV2 background must not be suspended"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mv2_event_page_suspends_and_wakes() {
+    let dir = scratch("event");
+    let url = page_url(&dir);
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let id = browser.load_extension(fixture_event()).expect("event fixture loads");
+    browser.open(&url);
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        assert_eq!(
+            eval(page, "document.documentElement.getAttribute('data-veyra-event-reply')"),
+            "event-pong"
+        );
+        assert_eq!(
+            eval(page, "document.documentElement.getAttribute('data-veyra-event-kind')"),
+            "mv2-event-page"
+        );
+    }
+    {
+        let host = browser.extensions.clone();
+        host.borrow_mut().set_idle_timeout(Duration::ZERO);
+        host.borrow_mut().tick();
+        assert!(!host.borrow().instance(&id).unwrap().background_running);
+    }
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.extension_worlds[0]
+            .js
+            .eval_script(
+                "chrome.runtime.sendMessage({type:'event-ping'}, function(r){ \
+                 document.documentElement.setAttribute('data-veyra-event-wake', r.reply); });",
+            )
+            .expect("wake message sends");
+        assert_eq!(
+            eval(page, "document.documentElement.getAttribute('data-veyra-event-wake')"),
+            "event-pong"
+        );
+    }
+    assert!(browser.extensions.borrow().instance(&id).unwrap().background_running);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn manager_installs_two_disables_and_uninstalls_without_clobbering() {
+    let dir = scratch("manager");
+    let url = page_url(&dir);
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let mv3 = browser.load_extension(fixture()).expect("MV3 fixture loads");
+    let mv2 = browser.load_extension(fixture_mv2()).expect("MV2 fixture loads");
+    assert_ne!(mv3, mv2);
+    let listed = browser.extensions();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(listed.iter().all(|e| e.enabled));
+    assert!(listed.iter().any(|e| e.name == "Veyra MV3 Probe"));
+    assert!(listed.iter().any(|e| e.name == "Veyra MV2 Persistent Probe"));
+
+    assert!(browser.set_extension_enabled(&mv2, false));
+    browser.open(&url);
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        assert_eq!(
+            eval(page, "document.getElementById('veyra-extension-probe') !== null"),
+            "true"
+        );
+        assert_eq!(
+            eval(page, "document.getElementById('veyra-mv2-probe') === null"),
+            "true"
+        );
+    }
+    assert!(!browser.extensions().iter().find(|e| e.id == mv2).unwrap().enabled);
+
+    assert!(browser.set_extension_enabled(&mv2, true));
+    assert!(browser.uninstall_extension(&mv3));
+    assert!(!browser.uninstall_extension(&mv3), "second uninstall is a no-op");
+    let listed = browser.extensions();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, mv2);
+
+    browser.open(&url);
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        assert_eq!(
+            eval(page, "document.getElementById('veyra-extension-probe') === null"),
+            "true"
+        );
+        assert_eq!(
+            eval(page, "document.getElementById('veyra-mv2-probe') !== null"),
+            "true"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -272,6 +272,7 @@ impl Browser {
     /// builds the page one bounded step per call. Returns true on the frame the
     /// new page is installed in the tab.
     pub fn poll(&mut self) -> bool {
+        crate::extensions::ExtensionHost::pump_backgrounds(&self.extensions);
         self.extensions.borrow_mut().tick();
         if let Some(pending) = self.pending.take() {
             match pending.rx.try_recv() {
@@ -357,6 +358,18 @@ impl Browser {
 
     pub fn extension_errors(&self) -> Vec<String> {
         self.extensions.borrow().errors.clone()
+    }
+
+    pub fn extensions(&self) -> Vec<crate::extensions::ExtensionInfo> {
+        self.extensions.borrow().list()
+    }
+
+    pub fn set_extension_enabled(&mut self, id: &str, enabled: bool) -> bool {
+        self.extensions.borrow_mut().set_enabled(id, enabled)
+    }
+
+    pub fn uninstall_extension(&mut self, id: &str) -> bool {
+        self.extensions.borrow_mut().uninstall(id)
     }
 
     fn attach_extensions(&self, page: &mut Page) {

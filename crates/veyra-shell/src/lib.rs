@@ -997,19 +997,34 @@ fn text_width(fonts: &FontSystem, text: &str, spec: &FontSpec) -> f32 {
 }
 
 fn extension_label(browser: &Browser) -> String {
-    let host = browser.extensions.borrow();
-    let instances: Vec<String> = host
-        .instances()
-        .map(|i| format!("{} {}", i.package.manifest.name, i.package.manifest.version))
-        .collect();
-    if instances.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "ext: {} · MV3 background: cooperative event-loop emulation · storage.sync: local-only",
-            instances.join(", ")
-        )
+    let infos = browser.extensions();
+    if infos.is_empty() {
+        return String::new();
     }
+    let instances: Vec<String> = infos
+        .iter()
+        .map(|i| {
+            format!(
+                "{} {} (MV{}{})",
+                i.name,
+                i.version,
+                i.manifest_version,
+                if i.enabled { "" } else { ", disabled" }
+            )
+        })
+        .collect();
+    let mut features = Vec::new();
+    if infos.iter().any(|i| i.manifest_version == 2) {
+        features.push("MV2 backgrounds: persistent/event pages");
+    }
+    if infos.iter().any(|i| i.manifest_version == 3) {
+        features.push("MV3 background: cooperative event-loop emulation");
+    }
+    format!(
+        "ext: {} · {} · storage.sync: local-only",
+        instances.join(", "),
+        features.join(" · ")
+    )
 }
 
 fn draw_text(
