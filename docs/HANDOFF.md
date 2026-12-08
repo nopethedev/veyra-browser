@@ -2,15 +2,19 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. Snapshot: `1ac2650` plus the performance, scroll and damage rounds, verified
-2026-12-07 — workspace tests green (476), testsite 150/150, conformance 115/115.
-Latest fidelity sweep (`artifacts/realpages-final5`, 62 captures, final
-binaries): all-capture median **8.34%** differing pixels, 1024x768 9.77%,
-1440x900 7.34% — identical to the previous round's medians. 49 of 62 captures
-have byte-identical diff values; the two captures more than 0.5 pp worse are
-drift (Wikipedia 1024: Veyra PNG unchanged, Chromium PNG changed) or a
-pre-existing outlier (dawn-product 1024: the pre-round binary also measures
-4.98% against the same Chromium PNG). Scroll frame p95 on the current set:
+below. Snapshot: the five-gap closing round, verified 2026-12-08 — workspace tests
+green (488), testsite 161/161, conformance 115/115.
+Latest fidelity sweep (`artifacts/realpages-gap5`, 62 captures, fresh Chromium):
+all-capture median **8.34% → 8.26%**, 1024x768 **9.77% → 9.77%**, 1440x900
+**7.34% → 7.17%**; 60-stable **8.34% → 8.26%**, 58-comparable **8.75% → 8.34%**.
+46 of 62 captures have byte-identical diff values. The only large move is
+live ad content: GridByExample is **+8.27pp/+8.50pp** because both engines now
+paint a BuySellAds overlay but receive different creatives (Chromium NVIDIA L4,
+Veyra Google Cloud), not because of layout. HN and Wikipedia improved by
+0.72–0.92pp and Lobsters/USA.gov moved 0.39–0.65pp on their live feeds. Median
+document-height error is **0.369% → 0.390%** all 62 and **0.440% → 0.473%**
+over 60 stable; the entire stable move is GridByExample's live-ad container
+(Veyra 11884 vs Chromium 11910; baseline both 11910). Scroll frame p95 on the current set:
 usagov 25 ms (six scroll-time rebuilds, was 60-117 ms), css2-propidx 29-31 ms,
 MDN 15-22 ms, Wikipedia 10-11 ms, dawn and rust-book under 3 ms. A performance sweep measures the same 31 pages for load phases and
 scroll frames; its baseline is in
@@ -24,7 +28,7 @@ blockers are listed first, and the ranked engine gaps are in
 
 Read this before trusting a screenshot or a sweep number.
 
-### Gaps closed in the gap-closing round (2026-12-07)
+### Gaps closed in the gap-closing round (2026-12-07–08)
 
 - **High-DPI backing store and `devicePixelRatio`.** `LoadOptions.dpr` now
   carries device pixels per CSS pixel into `Page`; layout still sees CSS
@@ -54,8 +58,13 @@ Read this before trusting a screenshot or a sweep number.
   `crates/veyra-engine/tests/cors.rs` passes with real loopback servers for
   allowed/blocked, preflight allowed/blocked, credentials, cookies, redirects,
   cross-origin redirects, no-cors and XHR. `testsite` now has nine CORS cases;
-  Veyra and Chromium both report **159/159 pass, 0 fail**. The remaining CORS
-  subtleties are listed under open gaps.
+  the final suite reports **161/161 pass, 0 fail** under Veyra (the redirect
+  fixture now stays cross-origin under either loopback name, and manual
+  redirects assert Chromium's status-0 opaqueredirect shape). The remaining
+  CORS details still open: `Access-Control-Max-Age` is ignored (every
+  non-simple request re-preflights), `Access-Control-Expose-Headers: *` is
+  treated as a literal header name rather than a wildcard, and
+  `Access-Control-Allow-Private-Network` is not implemented.
 - **Persistent IndexedDB with cursors.** IndexedDB records now mirror to one
   JSON file per origin+database under the profile directory (`~/.veyra/indexeddb/`,
   supplied through `LoadOptions.storage_dir`; the CLI and Browser pass their
@@ -76,6 +85,32 @@ Read this before trusting a screenshot or a sweep number.
   structured-clone JSON values persist (Dates round-trip; Maps, typed arrays
   and cycles do not), and `indexedDB.databases()` lists the current page's
   leases rather than reading the profile.
+- **Shadow DOM `::part()` matching.** The selector parser now accepts
+  `::part(name)`, the rule index treats a document part rule as a universal
+  candidate, and the cascade lets only those rules cross the shadow boundary.
+  A candidate must carry the exposed `part` token before the selector's host
+  part (`#host::part(btn)`) is matched, so an exposed token is required and
+  non-exposed nodes stay unstyled. Before the fix both shadow nodes were
+  `rgb(0, 0, 0)` while the light node was correct; `tests/fixtures/part.html`
+  plus `crates/veyra-engine/tests/shadow_parts.rs` now prove
+  `#host::part(btn)` → `rgb(11, 22, 33)` and `#host::part(label)` →
+  `rgb(44, 55, 66)` while unrelated light content keeps its own color.
+- **Canvas 2D filters, OffscreenCanvas and createImageBitmap.** `ctx.filter`
+  accepts `blur(px)`, `brightness()`, `grayscale()` and `opacity()` (numbers
+  or percentages), applies them to the layer of each drawing call (including
+  `drawImage`), and never re-filters already-painted pixels. Three box-blur
+  passes approximate the CSS Gaussian in premultiplied alpha. `OffscreenCanvas`
+  is a real pixel-backed canvas with `getContext('2d')`,
+  `transferToImageBitmap()` (which clears the source) and `convertToBlob()`;
+  `createImageBitmap()` resolves a copied drawable bitmap for canvas, image and
+  ImageData sources. `crates/veyra-engine/tests/canvas_2d.rs` grew from 20 to
+  24 tests covering grayscale/brightness/opacity isolation, blur spread,
+  OffscreenCanvas transfer and createImageBitmap draw-back. Still open:
+  `contrast`, `saturate`, `sepia`, `invert`, `hue-rotate`, `drop-shadow` and
+  `url()` filters are not implemented (an unknown function makes the whole
+  value `none`, matching Chromium's invalid-value behavior), Blob sources are
+  unsupported, and the returned bitmap is a canvas-backed copy rather than a
+  distinct `ImageBitmap` instance.
 
 ### Verified gaps from the WebGL / platform round (audit of `264424d..1ac2650`)
 
@@ -83,20 +118,6 @@ Every entry below was reproduced on this machine on 2026-12-07 and is stated as
 what the code does, not as what a commit message says it does. These are the
 gaps a release note must not paper over.
 
-- **Shadow DOM `::part()` is not matched.** `::slotted()` works (cascade
-  handles it at `crates/veyra-css/src/cascade.rs:850`), but a host rule
-  `#h::part(btn){color:red}` leaves the button black while Chromium paints it
-  red. Next: parse `::part()`, carry the part names across the shadow boundary
-  during matching, and add a fixture beside the existing shadow tests.
-- **Canvas 2D drawing is real, but three APIs are missing.** The 20 canvas
-  tests pass. `Path2D` exists, while `'filter' in ctx` is false,
-  `createImageBitmap()` always rejects (`prelude.js:627`), and
-  `new OffscreenCanvas(4,4)` returns an inert object whose `getContext` is
-  `undefined` (`bindings.rs:1540` creates only a constructor stub). Next:
-  implement `ctx.filter` (the paint crate already has blur/colour kernels used
-  by SVG), implement OffscreenCanvas 2D off the same surface without a DOM node,
-  or throw a clear “not supported” from those constructors instead of exposing
-  a dead object.
 - **SVG markers and filter regions are genuinely absent.** `<marker>` is in the
   ignored-element list (`crates/veyra-paint/src/svg.rs:1676` and `:1696`), so
   marker geometry never paints; `apply_filter` takes `_bbox` and never uses it
@@ -126,7 +147,7 @@ gaps a release note must not paper over.
   release notes.
 - **The testsite's three.js section is manual and CDN-fed.**
   `testsite/public/three-demo.js:1` loads `three` from jsdelivr when a person
-  clicks “Run three.js test”; the automated testsite result (150/150) does not
+  clicks “Run three.js test”; the automated testsite result (161/161) does not
   exercise WebGL at all. The reproducible WebGL check is
   `scripts/threejs_shots.mjs`, not the testsite. Next: either bundle three.js
   locally for the test page and make one automated assertion, or label the
@@ -426,7 +447,7 @@ engines, and writes to `artifacts/webgl-lab/`. It needs the lavapipe variables a
 
 ### Testsite
 
-`testsite` is a dependency-free Node server with about 150 JavaScript, DOM, Web API,
+`testsite` is a dependency-free Node server with about 161 JavaScript, DOM, Web API,
 CSS, image, SVG, form and network checks. Start it and evaluate the page:
 
 ```bash
@@ -439,7 +460,7 @@ Run the in-page tests with the sysroot/lavapipe variables exported if you want t
 WebGL context check to see an adapter. The expected final line in this checkpoint is:
 
 ```text
-VEYRA-RESULTS {"done":true,"pass":150,"fail":0,"total":150,"failures":[]}
+VEYRA-RESULTS {"done":true,"pass":161,"fail":0,"total":161,"failures":[]}
 ```
 
 `node scripts/testsite_shots.mjs` is a different tool: it starts its own server at port
@@ -502,6 +523,37 @@ It writes:
 
 Screenshots use Chromium full-page capture and Veyra's whole layout height; diffs use
 `shotdiff --pad`, so differing document heights are not treated as a crash.
+
+### Gap-closing round, 2026-12-08 (fresh Chromium, 62 captures)
+
+`artifacts/realpages-gap5/` holds the sweep after the DPR, CORS, IndexedDB,
+`::part()` and Canvas round. The 31 wide sites were split across four harness
+processes, each pairing Veyra with a fresh Chromium capture at the same
+viewport, then merged; every capture therefore has a same-day reference.
+Baseline is `artifacts/realpages-final5/report.json` (2026-12-07, fresh
+Chromium).
+
+- **All 62: 8.34% → 8.26%; 1024x768 9.77% → 9.77%; 1440x900 7.34% → 7.17%.**
+  60-stable (lite-cnn excluded): **8.34% → 8.26%**; 58-comparable (dawn-product
+  also excluded): **8.75% → 8.34%**.
+- **46 of 62 captures have byte-identical diff percentages** (within 0.005pp).
+  Three captures improved by more than 0.2pp (Hacker News 1024 8.95→8.03,
+  Hacker News 1440 6.44→5.72, Wikipedia 1024 18.28→17.52); all three are
+  live front-page/search-result changes with unchanged Veyra heights.
+- **No engine layout regression.** The two >0.5pp stable-page moves are both
+  GridByExample (11.31→19.58 at 1024, 10.94→19.44 at 1440). Crops show both
+  engines painting a BuySellAds overlay but with different creatives:
+  Chromium received an NVIDIA L4 ad, Veyra a Google Cloud ad; the BSA script's
+  own request logs a rejected cross-origin preflight in Veyra. The surrounding
+  cards, heading and text match. Lobsters 1024 (+0.55) and USA.gov 1024 (+0.65)
+  are live feeds/GTM, and no Veyra document height changed on them.
+- **Median absolute document-height error: 0.369% → 0.390% all 62; 0.440% →
+  0.473% over 60 stable; 0.369% → 0.390% over 58 comparable.** The entire
+  stable move is GridByExample's ad container (Veyra 11884/7408 vs Chromium
+  11910/7434; baseline 11910/7434). Wikipedia 1024's height error improved
+  3.16% → 1.20% (Veyra 29,864 vs Chromium 30,227).
+- **dawn-product's two captures remain the Shopify bot challenge** (900px page,
+  no stylesheets), and lite-cnn remains excluded as changing news content.
 
 ### Second round, 2026-12-06 (fresh captures)
 
@@ -1467,13 +1519,12 @@ flex baselines, page-load performance) is described in docs/HANDOFF.md. Do not u
 automatic-table-column-distribution round was reverted and its evidence is in the
 hard-parts section of docs/HANDOFF.md.
 
-Verified on 2026-12-07: cargo test --workspace is green (467), layout conformance
-is 115/115 cases, testsite is 150/150 checks. Tenth-round sweep against shared
-Chromium captures: all-62 median 8.995 -> 8.950%, 54-stable 8.850 -> 8.845%,
-height error 0.468 -> 0.355% (absolute medians move with live content between
-capture days; compare builds only against the same Chromium captures). An
-unlanded auto-column attempt from an earlier round must not be reported as an
-improvement.
+Verified on 2026-12-08: cargo test --workspace is green (488 passed, 1 ignored),
+layout conformance is 115/115 cases, testsite is 161/161 checks. The five-gap
+round added real DPR, CORS, persistent IndexedDB, `::part()` and Canvas 2D
+filters/bitmap APIs; their before/after evidence is in the closed-gaps section
+below. Sweep numbers are recorded there; compare builds only against the same
+Chromium captures, and never report live-content swings as code wins.
 
 Build: cargo build --release -p veyra
 Test:  cargo test --workspace
