@@ -126,7 +126,7 @@ fn handle(mut s: TcpStream) -> std::io::Result<()> {
     };
     write!(
         s,
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{out}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\n{extra}Connection: close\r\n\r\n{out}",
         out.len()
     )?;
     Ok(())
@@ -175,7 +175,7 @@ fn fetch_follows_manual_and_error_redirect_modes() {
     assert_eq!(
         out,
         format!(
-            r#"[[true,"http://127.0.0.1:{port}/final",200],[302,false],"TypeError"]"#
+            r#"[[true,"http://127.0.0.1:{port}/final",200],[0,false],"TypeError"]"#
         ),
         "redirect follow/manual/error"
     );

@@ -164,8 +164,11 @@ const server = http.createServer(async function (req, res) {
     }
     if (p === '/api/cors/redirect-cross') {
       const origin = req.headers.origin || '';
+      // Keep the final hop cross-origin from the page whichever loopback name
+      // the suite runs under, so the Origin header is observable there too.
+      const host = origin.indexOf('//localhost') === 0 ? '127.0.0.1' : 'localhost';
       res.writeHead(302, {
-        Location: 'http://127.0.0.1:' + PORT + '/api/cors/allowed',
+        Location: 'http://' + host + ':' + PORT + '/api/cors/allowed',
         'Access-Control-Allow-Origin': origin,
       });
       return res.end();
