@@ -62,6 +62,9 @@ struct Shell {
     local_clipboard: String,
     overlay: Overlay,
     status: String,
+    /// Persistent disclosure for the extension runtime. It must stay visible
+    /// because the MV3 background is a cooperative emulation, not a Worker.
+    extension_label: String,
     mouse_down: bool,
     last_size: (usize, usize),
     last_tick: Instant,
@@ -78,7 +81,20 @@ struct Shell {
 }
 
 pub fn run(home: Option<String>) -> Result<(), String> {
+    run_with_extensions(home, &[])
+}
+
+pub fn run_with_extensions(home: Option<String>, extensions: &[String]) -> Result<(), String> {
     let mut browser = Browser::new(Size::new(1280.0, 700.0));
+    for dir in extensions {
+        match browser.load_extension(dir) {
+            Ok(id) => eprintln!("veyra: loaded extension {id} from {dir}"),
+            Err(e) => eprintln!("veyra: extension {dir}: {e}"),
+        }
+    }
+    for error in browser.extension_errors() {
+        eprintln!("veyra: extension error: {error}");
+    }
     // minifb exposes a framebuffer, not a display-density API, so the desktop
     // shell can only take a ratio from the environment. Android passes its
     // real display density. Page pixels are rasterised at this ratio and
@@ -116,6 +132,7 @@ pub fn run(home: Option<String>) -> Result<(), String> {
     window.set_key_repeat_rate(0.035);
     let typed = Rc::new(RefCell::new(Vec::new()));
     window.set_input_callback(Box::new(TypedChars(typed.clone())));
+    let extension_label = extension_label(&browser);
     let mut shell = Shell {
         browser,
         fonts: FontSystem::new(),
@@ -126,6 +143,7 @@ pub fn run(home: Option<String>) -> Result<(), String> {
         local_clipboard: String::new(),
         overlay: Overlay::None,
         status: String::new(),
+        extension_label,
         mouse_down: false,
         last_size: (0, 0),
         last_tick: Instant::now(),
@@ -716,6 +734,10 @@ impl Shell {
             self.draw_overlay(&mut canvas, w, h);
         }
 
+        if !self.extension_label.is_empty() {
+            let label = self.extension_label.clone();
+            draw_text(&mut self.fonts, &mut canvas, &label, 12.0, h as f32 - 34.0, 24.0, 11.0, false, DIM, Rect::new(0.0, 0.0, w as f32, h as f32));
+        }
         if !self.status.is_empty() {
             let status = self.status.clone();
             let bg = Rect::new(12.0, h as f32 - 34.0, (status.chars().count() as f32 * 7.4 + 24.0).min(w as f32 - 24.0), 24.0);
@@ -972,6 +994,22 @@ impl Shell {
 /// Pen advance of `text` as `draw_text` lays it out.
 fn text_width(fonts: &FontSystem, text: &str, spec: &FontSpec) -> f32 {
     text.chars().filter(|c| *c != '\n' && *c != '\r').map(|c| fonts.glyph(spec, c).advance).sum()
+}
+
+fn extension_label(browser: &Browser) -> String {
+    let host = browser.extensions.borrow();
+    let instances: Vec<String> = host
+        .instances()
+        .map(|i| format!("{} {}", i.package.manifest.name, i.package.manifest.version))
+        .collect();
+    if instances.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "ext: {} · MV3 background: cooperative event-loop emulation · storage.sync: local-only",
+            instances.join(", ")
+        )
+    }
 }
 
 fn draw_text(

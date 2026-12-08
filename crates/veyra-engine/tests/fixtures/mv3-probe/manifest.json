@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Veyra MV3 Probe",
+  "version": "1.0.0",
+  "description": "Fixture for Veyra's isolated-content-world and background-message tests.",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "permissions": ["storage"]
+}

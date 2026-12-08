@@ -14,6 +14,7 @@ veyra-css.workspace = true
 veyra-layout.workspace = true
 veyra-paint.workspace = true
 veyra-js.workspace = true
+veyra-ext.workspace = true
 veyra-gpu.workspace = true
 
 [dev-dependencies]

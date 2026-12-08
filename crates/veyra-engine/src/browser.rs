@@ -1,6 +1,8 @@
 //! Tabs, session history, bookmarks and the persistent browser profile.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
@@ -10,6 +12,7 @@ const FRAME_BUDGET: Duration = Duration::from_millis(300);
 use veyra_common::{Point, Size, Url};
 use veyra_net::Client;
 
+use crate::extensions::ExtensionHost;
 use crate::page::{fetch_document, LoadOptions, LoadStep, LoadedDocument, Page};
 
 pub struct Tab {
@@ -84,6 +87,8 @@ pub struct Browser {
     pub dpr: f32,
     pub client: Arc<Client>,
     pub profile: Option<PathBuf>,
+    /// Loaded unpacked extensions, their background runtimes and persistence.
+    pub extensions: Rc<RefCell<ExtensionHost>>,
     pub downloads: Vec<String>,
     /// Waiting for bytes, and then for the page to finish building.
     pending: Option<PendingNavigation>,
@@ -103,6 +108,7 @@ impl Browser {
             dpr: 1.0,
             client,
             profile: default_profile(),
+            extensions: ExtensionHost::new(None),
             downloads: Vec::new(),
             pending: None,
             building: None,
@@ -145,7 +151,8 @@ impl Browser {
     }
 
     pub fn open(&mut self, url: &str) -> &mut Tab {
-        let page = Page::load_with_client(self.client.clone(), url, self.options());
+        let mut page = Page::load_with_client(self.client.clone(), url, self.options());
+        self.attach_extensions(&mut page);
         self.record_visit(&page);
         let tab = Tab {
             history: vec![page.url.clone()],
@@ -167,7 +174,8 @@ impl Browser {
     }
 
     pub fn new_tab(&mut self, url: &str) {
-        let page = Page::load_with_client(self.client.clone(), url, self.options());
+        let mut page = Page::load_with_client(self.client.clone(), url, self.options());
+        self.attach_extensions(&mut page);
         self.record_visit(&page);
         let tab = Tab {
             history: vec![page.url.clone()],
@@ -264,6 +272,7 @@ impl Browser {
     /// builds the page one bounded step per call. Returns true on the frame the
     /// new page is installed in the tab.
     pub fn poll(&mut self) -> bool {
+        self.extensions.borrow_mut().tick();
         if let Some(pending) = self.pending.take() {
             match pending.rx.try_recv() {
                 Ok(loaded) => {
@@ -338,8 +347,25 @@ impl Browser {
         self.building.as_ref().map(|page| page.url.to_string())
     }
 
+    /// Load one unpacked extension directory. The storage root follows the
+    /// browser profile, so `storage.local` survives a normal browser restart.
+    pub fn load_extension(&mut self, dir: impl AsRef<std::path::Path>) -> Result<String, String> {
+        let root = self.profile.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
+        self.extensions.borrow_mut().set_storage_root(root);
+        ExtensionHost::load_unpacked(&self.extensions, dir)
+    }
+
+    pub fn extension_errors(&self) -> Vec<String> {
+        self.extensions.borrow().errors.clone()
+    }
+
+    fn attach_extensions(&self, page: &mut Page) {
+        crate::extensions::attach_page(&self.extensions, page);
+    }
+
     fn install(&mut self, tab_index: usize, index: Option<usize>, kind: NavKind, mut page: Page) {
         page.set_frame_budget(Some(FRAME_BUDGET));
+        self.attach_extensions(&mut page);
         if kind == NavKind::Navigate {
             self.record_visit(&page);
         }

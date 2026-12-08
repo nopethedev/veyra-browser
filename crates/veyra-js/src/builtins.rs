@@ -523,6 +523,11 @@ pub fn install(it: &mut Interp) {
     });
 
     let function_ctor = it.native("Function", 1, |it, _, args| {
+        if it.extension_csp {
+            return Err(JsError::type_error(
+                "EvalError: Function constructor is disabled in an extension context (extension CSP)",
+            ));
+        }
         let params: Vec<String> = args
             .iter()
             .take(args.len().saturating_sub(1))
@@ -1539,6 +1544,11 @@ pub fn install(it: &mut Interp) {
         Ok(Value::Object(obj))
     });
     it.set_global("Function", it.native("Function", 1, |it, _, args| {
+        if it.extension_csp {
+            return Err(JsError::type_error(
+                "EvalError: Function constructor is disabled in an extension context (extension CSP)",
+            ));
+        }
         // Dynamic functions are compiled in the global scope, like the web
         // API. Feature detectors (MediaWiki's startup is one) probe this.
         let split = args.len().saturating_sub(1);

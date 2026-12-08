@@ -571,6 +571,11 @@ impl ImageInfo for EngineImages<'_> {
 /// Web and ECMAScript APIs implemented in JavaScript on top of the bindings.
 const PRELUDE_JS: &str = include_str!("prelude.js");
 
+pub struct ExtensionWorld {
+    pub name: String,
+    pub js: Interp,
+}
+
 pub struct Page {
     /// Caret state the paint cache was drawn with; a caret move repaints
     /// without relayout.
@@ -587,6 +592,10 @@ pub struct Page {
     pub dpr: f32,
     pub state: Rc<RefCell<DomState>>,
     pub js: Interp,
+    /// Isolated worlds created by content scripts. They share the DOM state
+    /// with the page but not its global object or JavaScript heap.
+    pub extension_worlds: Vec<ExtensionWorld>,
+    pub extension_errors: Vec<String>,
     pub fonts: Rc<FontSystem>,
     pub layout: Option<LayoutTree>,
     /// `DomState::geom_epoch` when `layout` was built.
@@ -1024,6 +1033,9 @@ impl Drop for Page {
             Err(_) => Vec::new(),
         };
         self.js.shutdown_with_roots(&js_roots);
+        for mut world in self.extension_worlds.drain(..) {
+            world.js.shutdown_with_roots(&[]);
+        }
         if let Ok(mut s) = self.state.try_borrow_mut() {
             s.wrappers.clear();
             s.dom_api_objects.clear();
@@ -1187,6 +1199,8 @@ impl Page {
             dpr: opts.dpr.clamp(0.5, 4.0),
             state,
             js,
+            extension_worlds: Vec::new(),
+            extension_errors: Vec::new(),
             fonts,
             layout: None,
             layout_epoch: 0,
@@ -3017,6 +3031,56 @@ impl Page {
             self.state.borrow_mut().reload = false;
         }
         r
+    }
+
+    /// Evaluate one content script in a fresh isolated world. The world gets
+    /// its own `Interp`, global object and `window`, but binds the same DOM
+    /// state as the page; no page JS value is reachable from it and its values
+    /// are not reachable from the page.
+    pub fn run_extension_script(
+        &mut self,
+        source: &str,
+        name: &str,
+        host: Rc<RefCell<crate::extensions::ExtensionHost>>,
+        extension_id: &str,
+        page_url: &str,
+    ) -> Result<(), String> {
+        let storage = host
+            .borrow()
+            .instance(extension_id)
+            .map(|i| i.storage_handle())
+            .ok_or_else(|| format!("extension {extension_id} is not loaded"))?;
+        let mut js = Interp::new(Box::new(veyra_js::NullHost::default()));
+        js.extension_csp = true;
+        {
+            let _registry = js.enter_registry();
+            bindings::install(&mut js, self.state.clone());
+        }
+        crate::extensions::install_api(
+            &mut js,
+            host,
+            extension_id,
+            page_url,
+            false,
+            Rc::new(RefCell::new(Vec::new())),
+            storage,
+        );
+        js.note_source(name, source);
+        js.current_source = Some(name.to_string());
+        let result = js.eval_script(source);
+        js.current_source = None;
+        match result {
+            Ok(_) => {
+                let _ = js.run_microtasks();
+                self.extension_worlds.push(ExtensionWorld { name: name.to_string(), js });
+                Ok(())
+            }
+            Err(e) => {
+                let message = format!("{name}: {e}");
+                self.extension_errors.push(message.clone());
+                Err(message)
+            }
+        }
     }
 
     pub fn run_js(&mut self, source: &str) -> Result<String, String> {

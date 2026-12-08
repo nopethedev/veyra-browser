@@ -1645,12 +1645,20 @@ dependencies = [
  "veyra-common",
  "veyra-css",
  "veyra-dom",
+ "veyra-ext",
  "veyra-gpu",
  "veyra-html",
  "veyra-js",
  "veyra-layout",
  "veyra-net",
  "veyra-paint",
+]
+
+[[package]]
+name = "veyra-ext"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "veyra-common",
 ]
 
 [[package]]

@@ -6,6 +6,7 @@ pub mod browser;
 pub mod canvas_api;
 pub mod dom_api;
 pub mod event_api;
+pub mod extensions;
 pub mod page;
 pub mod state;
 pub mod style_api;

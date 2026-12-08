@@ -2,20 +2,19 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. Snapshot: the table/SVG/Canvas/WebGL round, verified 2026-12-08 —
-workspace tests green (503), testsite 161/161, conformance 128/128.
-Latest fidelity sweep (`artifacts/sweep-gap6`, 62 captures, fresh Chromium):
-all-capture median **8.205% → 8.30%**, 1024x768 **9.77% → 9.77%**, 1440x900
-**7.17% → 7.14%**. Markdown Guide's 1440 capture falls **8.75% → 5.25%** on the
-new table code; 1024 stays 7.83→7.89 because four ±24px table wraps remain.
-HN moved **+1.42pp/+1.08pp** on its live feed: the Chrome capture itself changed
-7.08% between runs with unchanged heights. Dawn product moved **−2.02pp/−0.82pp**
-because Veyra now passes Shopify's challenge instead of capturing its 403 page.
-IANA is **+0.74pp** at 1024 only: its document is 21px shorter, its table rows
-match Chromium's heights, and the 59k-px table stacks from a header that starts
-85px higher. No other capture moved by 1pp; CSS2 and Python docs are unchanged.
-The automatic table column work has landed; the remaining wraps are a 2.4px
-column-distribution error caused by ~10px-wider max-content measurements.
+below. Snapshot: the table/SVG/Canvas/WebGL round plus the first extension
+slice, verified 2026-12-08 — workspace tests green (511), testsite 161/161,
+conformance 128/128. Latest fidelity sweep (`artifacts/sweep-ext`, 62 captures,
+fresh Chromium): all-capture median **8.30%**, 1024x768 **9.77%**, 1440x900
+**7.14%**, all unchanged from `sweep-gap6`. Markdown Guide's 1440 capture stays
+**5.25%**; 1024 stays 7.89 because four ±24px table wraps remain.
+The extension slice is loader-adjacent but inert for extension-free pages; the
+sweep medians are unchanged and the test site and conformance suite still pass.
+USAGov at 1024 is the only capture over 0.5pp against the old report
+(47.45% → 43.38% with fresh Chromium), but Chromium's own capture changed
+16.79% against that run and Veyra's 1024 document height stayed 3615 px.
+The automatic table column work remains in place; the remaining wraps are a
+2.4px column-distribution error caused by ~10px-wider max-content measurements.
 Several fidelity fixes in this checkpoint are deliberately incomplete; the open
 blockers are listed first, and the ranked engine gaps are in
 [Known gaps](#known-gaps-ranked-by-impact).
@@ -1480,6 +1479,76 @@ Not verified, or known broken:
   `adb reverse` and the `localhost` URL rule instead.
 - The APK is large and signed only with a local development key; no Play Store packaging,
   adaptive icon, splash screen, crash reporting or 64-bit-only split was done.
+
+## Extensions (Phase 0 compatibility probe + Phase 1a slice)
+
+This is a deliberately narrow execution model, not store support and not a
+complete WebExtensions implementation. The acceptance fixture is
+`crates/veyra-engine/tests/fixtures/mv3-probe`; the tests are
+`crates/veyra-engine/tests/extensions.rs`. The standalone Phase 0 record is
+`docs/PHASE0-EXTENSIONS.md`.
+
+### Phase 0 catalogue
+
+All four source trees were parsed with `veyra-js`'s own parser. No JavaScript
+syntax workstream is needed: every file parsed. The failures in the execution
+probe were missing extension or DOM surfaces, not parser failures.
+
+| Extension | Source and version | Parse result | Execution probe | Missing surfaces for a real run |
+|---|---|---|---|---|
+| uBlock Origin Lite | `artifacts/ext-phase0/ddkjiahejlhfcafbddmgiahcphecmpfh.crx`; CRX3, 9,229,911 bytes; manifest `2026.1204.2038`; MV3; module service worker `/js/background.js` | **344/344 JS files parsed, 0 failed** | Parsed only; the probe did not execute the module import graph | `declarativeNetRequest` static/dynamic rules, `offscreen`, `scripting`, `userScripts`, `alarms`, `tabs`, runtime/tab lifecycle events, extension pages, service-worker module loading |
+| Dark Reader | `artifacts/ext-phase0/eimadpbcbfnmbkopoojfekhnkhdbieeh.crx`; CRX3, 858,730 bytes; `4.9.135`; MV3; classic background script | **9/9 parsed, 0 failed** | `background/index.js` executes to its top-level `chrome.*.addListener` registration and fails because the event object is absent; `inject/index.js` fails on `document.addEventListener` in the bare probe, as expected | Real DOM/window in the content world, `fontSettings`, `scripting`, `tabs`, `alarms`, `commands`, `permissions`, `contextMenus`, full runtime event objects |
+| JSON Viewer | `artifacts/ext-phase0/json-viewer` source clone; Chrome update endpoint returned HTTP 204 with 0 bytes for `gbmdgpbipfallnflgajpaliibnhdgobh`; manifest `0.18.1`, MV2 | **63/63 extension JS files parsed, 0 failed** | Not executed; the source tree is unbuilt and lacks `extension/assets` | MV2 background pages, `chrome.runtime`/`tabs`/`storage` surfaces, the missing build assets; source-only acceptance |
+| ClearURLs | `artifacts/ext-phase0/ClearURLs-Addon` source clone (store listing removed around Aug 2025); `1.28.0`, MV2 | **31/31 parsed, 0 failed** | `browser-polyfill.js` and `core_js/tools.js` execute; the full background needs browser APIs the probe did not provide | `webRequest`/`webRequestBlocking`, `webNavigation`, `tabs`, `downloads`, `contextMenus`, DOM/window for content scripts; source-only acceptance |
+
+Bare-`Interp` builtins probe (before DOM bindings): present `fetch`, timers,
+`Promise`, `Proxy`, `Reflect`, `TextEncoder`/`TextDecoder`, `URL`, `atob`/`btoa`,
+`structuredClone`, `Intl`, `WeakRef`, `FinalizationRegistry`, `BigInt`,
+`WebAssembly`, `Worker`, `MessageChannel`/`MessagePort`, `console`, `crypto`,
+`globalThis`. Absent: `Blob`, `File`, `FileReader`, `XMLHttpRequest`,
+`MutationObserver`, `EventTarget`, `CustomEvent`, `navigator`, `location`,
+`document`, `window`, `self`, `chrome`, `browser`, `indexedDB`, `performance`,
+`requestAnimationFrame`, `require`/`module`/`exports`/`global`. The engine's DOM
+bindings supply the page/content DOM names; extension APIs are supplied by the
+new bridge.
+
+**Decision:** no JS-compatibility workstream comes first. Phase 1a is the same
+8–12 days of runtime/host work estimated before the probe.
+
+### What Phase 1a actually supports
+
+| Surface | State |
+|---|---|
+| Unpacked directory and `manifest.json` | supported; MV3 is the tested path; MV1 is rejected explicitly, MV2 manifests parse but are not an acceptance target |
+| Extension ID | synthetic deterministic 32-hex ID for an unpacked directory; one `chrome-extension://<id>/` origin is exposed through `runtime.getURL`, but there is no navigable extension-page handler |
+| Content scripts | supported for the tested match subset (`<all_urls>`, `*://*/*`, scheme/host wildcards and path globs), one isolated `Interp` per script file, shared DOM, script JS only; CSS and declared `run_at` scheduling are parsed but not executed |
+| Isolation | supported both ways: page globals are invisible to content/background worlds, extension globals are invisible to page JS; tests assert both directions |
+| Background | **approximated**: cooperative event-loop emulation, not a real MV3 Worker. Scripts run in a separate `Interp` at load; `runtime.onMessage` can reply synchronously; `Browser::poll` suspends after 30 s idle, and an incoming message re-evaluates the background before delivery |
+| `chrome.runtime` | supported: `id`, `getManifest`, `getURL`, `onMessage` in the background, `sendMessage` from content with a synchronous callback response |
+| `chrome.storage.local` | supported: callback `get`/`set`/`remove`/`clear`, persisted as JSON under the profile; survives a browser restart |
+| `chrome.storage.sync` | **approximated**: aliased to the local store and labelled local-only; it does not sync |
+| Extension CSP | enforced per extension world: `eval` and the `Function` constructor throw; manifests allowing `unsafe-eval`, `unsafe-inline` or remote script sources are rejected. Page CSP and page behavior are unchanged |
+| CRX/XPI installs, extension pages/action popups/options, `tabs`, `scripting`, `alarms`, DNR, MV2 `webRequest`, ports/`connect`, async `sendResponse`, content CSS, remote code | unsupported / absent in this slice |
+
+The engine-side code is `crates/veyra-engine/src/extensions.rs`; package
+manifest/ID/storage policy is `crates/veyra-ext`. The shell discloses the
+emulation and local-only `storage.sync` in its extension label.
+
+### Phase 1a gate evidence
+
+`cargo test --workspace`: **511 passed, 0 failed** (503 baseline + 5 extension
+acceptance tests + 3 `veyra-ext` unit tests). `veyra-engine/tests/extensions.rs`
+covers visible DOM mutation, message round-trip, both isolation directions,
+CSP denial, idle suspend/wake and storage persistence. Layout conformance is
+**128/128**; the test site is **161/161 in both Veyra and Chromium**. The
+extension-free page test in the same file also passes.
+
+The loader-adjacent extension slice was also checked with the 62-capture sweep
+above. No median moved. USAGov at 1024 is the only capture over 0.5pp against
+the old report (47.45% → 43.38% with fresh Chromium), but Chromium's own
+capture changed 16.79% against that run and Veyra's 1024 document height stayed
+3615 px; re-running Veyra against the stored Chromium capture gives 46.80%
+(47.45% before), i.e. live-page content, not an engine rendering change.
 
 ## Known gaps, ranked by impact
 

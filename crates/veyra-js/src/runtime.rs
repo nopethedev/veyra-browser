@@ -243,6 +243,9 @@ pub struct Interp {
     /// live at the end so their presence does not move the hot interpreter
     /// fields that the call benchmark measures.
     pub member_cache_enabled: bool,
+    /// Extension contexts run under a strict CSP: dynamic code generation is
+    /// disabled rather than being allowed and merely documented.
+    pub extension_csp: bool,
     member_get_cache: Vec<Option<MemberGetCacheEntry>>,
     member_set_cache: Vec<Option<MemberSetCacheEntry>>,
     /// Unique namespace for the top-level script currently executing. Each
@@ -360,6 +363,7 @@ impl Interp {
             bytecode_enabled: std::env::var_os("VEYRA_NO_BYTECODE").is_none(),
             bytecode_runs: 0,
             member_cache_enabled: std::env::var_os("VEYRA_NO_MEMBER_CACHE").is_none(),
+            extension_csp: false,
             member_get_cache: (0..MEMBER_CACHE_SIZE).map(|_| None).collect(),
             member_set_cache: (0..MEMBER_CACHE_SIZE).map(|_| None).collect(),
             stack: Vec::new(),
@@ -801,6 +805,11 @@ impl Interp {
     /// subsequent scripts, matching classic-script eval semantics closely
     /// enough for page loaders and instrumentation shims.
     pub fn eval_source(&mut self, src: &str) -> Result<Value, JsError> {
+        if self.extension_csp {
+            return Err(JsError::type_error(
+                "EvalError: eval is disabled in an extension context (extension CSP)",
+            ));
+        }
         let _registry_guard = self.enter_registry();
         let stmts = crate::parser::parse_program(src).map_err(|e| {
             let mut err = JsError::syntax_error(e.message);

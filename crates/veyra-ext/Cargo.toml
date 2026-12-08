@@ -1,0 +1,9 @@
+[package]
+name = "veyra-ext"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unpacked extension packages, manifest validation and extension storage"
+
+[dependencies]
+veyra-common.workspace = true

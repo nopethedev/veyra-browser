@@ -45,9 +45,28 @@ fn main() -> ExitCode {
 }
 
 fn real_main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    let mut extensions = Vec::new();
+    let mut args = Vec::new();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == "--load-extension" {
+            if let Some(dir) = raw.get(i + 1) {
+                extensions.push(dir.clone());
+            }
+            i += 2;
+        } else if let Some(dir) = raw[i].strip_prefix("--load-extension=") {
+            if !dir.is_empty() {
+                extensions.push(dir.to_string());
+            }
+            i += 1;
+        } else {
+            args.push(raw[i].clone());
+            i += 1;
+        }
+    }
     if args.is_empty() {
-        return match veyra_shell::run(None) {
+        return match veyra_shell::run_with_extensions(None, &extensions) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("veyra: {e}");
@@ -58,7 +77,7 @@ fn real_main() -> ExitCode {
     match args[0].as_str() {
         "ui" => {
             let home = args.get(1).cloned();
-            match veyra_shell::run(home) {
+            match veyra_shell::run_with_extensions(home, &extensions) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("veyra: {e}");
@@ -80,7 +99,7 @@ fn real_main() -> ExitCode {
             ExitCode::SUCCESS
         }
         url if url.starts_with("http://") || url.starts_with("https://") || url.contains('.') => {
-            match veyra_shell::run(Some(url.to_string())) {
+            match veyra_shell::run_with_extensions(Some(url.to_string()), &extensions) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("veyra: {e}");
@@ -102,6 +121,7 @@ fn print_help() {
          Usage:\n\
          veyra [url]                     Open the browser window (optionally at a URL)\n\
          veyra ui [url]                  Same as above\n\
+             --load-extension=<dir>      Load an unpacked MV3 extension (repeatable)\n\
          veyra shot <url> <out.png>      Render a page headlessly to a PNG\n\
              --width N --height N --wait MS --scroll Y --script JS --full-page --dpr N\n\
          veyra dump <url>                Print document/render/JS diagnostics\n\
