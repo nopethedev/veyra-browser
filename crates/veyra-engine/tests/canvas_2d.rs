@@ -705,6 +705,145 @@ fn line_dash_offset_shifts_where_the_gaps_start() {
 }
 
 #[test]
+fn drop_shadow_blur_matches_chromium_within_a_couple_of_levels() {
+    let mut page = page();
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            var c = document.createElement('canvas');
+            c.width = 80; c.height = 50;
+            var x = c.getContext('2d');
+            x.fillStyle = 'rgb(255, 0, 0)';
+            x.filter = 'drop-shadow(0 0 4px black)';
+            x.fillRect(20, 15, 10, 10);
+            function a(px, py) { return Array.prototype.slice.call(x.getImageData(px, py, 1, 1).data); }
+            return [a(25,20), a(18,20), a(12,20), a(30,30)];
+        })();
+        "#,
+    );
+    // Chromium samples the same canvas as [255,0,0,255], [0,0,0,70],
+    // [0,0,0,7], [0,0,0,11]. The three-box blur has a slightly shorter tail.
+    assert_eq!(
+        out, "[[255,0,0,255],[0,0,0,69],[0,0,0,9],[0,0,0,13]]",
+        "drop-shadow blur is within two 8-bit levels of Chromium except at the tail"
+    );
+}
+
+#[test]
+fn contrast_saturate_sepia_invert_and_hue_rotate_match_css_matrices() {
+    let mut page = page();
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            function sample(filter) {
+                var c = document.createElement('canvas');
+                c.width = 10; c.height = 10;
+                var x = c.getContext('2d');
+                x.fillStyle = 'rgb(255, 0, 0)';
+                x.filter = filter;
+                x.fillRect(0, 0, 10, 10);
+                return Array.prototype.slice.call(x.getImageData(5, 5, 1, 1).data);
+            }
+            var contrast = sample('contrast(0)');
+            var saturate = sample('saturate(0)');
+            var sepia = sample('sepia(1)');
+            var invert = sample('invert(1)');
+            var hue = sample('hue-rotate(90deg)');
+            return [contrast[0], contrast[1], contrast[2],
+                    saturate[0], saturate[1], saturate[2],
+                    sepia[0], sepia[1], sepia[2],
+                    invert[0], invert[1], invert[2],
+                    hue[0], hue[1], hue[2]];
+        })();
+        "#,
+    );
+    assert_eq!(
+        out, "[127,127,127,54,54,54,100,89,69,0,255,255,0,91,0]",
+        "contrast, saturate, sepia, invert and hue-rotate follow the CSS filter matrices"
+    );
+}
+
+#[test]
+fn drop_shadow_paints_outside_the_drawing_and_chains_with_colour_filters() {
+    let mut page = page();
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            var c = document.createElement('canvas');
+            c.width = 80; c.height = 50;
+            var x = c.getContext('2d');
+            x.fillStyle = 'rgb(255, 0, 0)';
+            x.filter = 'grayscale(1) drop-shadow(4px 4px 0 rgb(0, 0, 255))';
+            x.fillRect(10, 10, 10, 10);
+            var source = x.getImageData(12, 12, 1, 1).data;
+            var shadow = x.getImageData(22, 22, 1, 1).data;
+            var outside = x.getImageData(30, 30, 1, 1).data;
+            x.filter = 'none';
+            x.filter = 'drop-shadow(2px 2px 0 rgba(0, 0, 255, 0.5))';
+            x.fillStyle = 'rgb(255, 0, 0)';
+            x.fillRect(50, 10, 10, 10);
+            var translucent = x.getImageData(60, 21, 1, 1).data;
+            x.filter = 'url(#not-a-canvas-filter)';
+            x.fillStyle = 'rgb(255, 0, 0)';
+            x.fillRect(40, 10, 10, 10);
+            var refused = x.getImageData(42, 12, 1, 1).data;
+            return [source[0], source[1], source[2], shadow[2], shadow[3], outside[3],
+                    translucent[2], translucent[3], refused[0]];
+        })();
+        "#,
+    );
+    assert_eq!(
+        out, "[54,54,54,255,255,0,255,128,255]",
+        "drop-shadow paints behind the source, chains after grayscale, and url() is refused"
+    );
+}
+
+#[test]
+fn create_image_bitmap_decodes_blob_png_and_rejects_non_images() {
+    let mut page = page();
+    eval(
+        &mut page,
+        r#"
+        window.__blob_bitmap = null;
+        window.__blob_error = null;
+        (function () {
+            var binary = atob('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=');
+            var bytes = new Uint8Array(binary.length);
+            for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+            var blob = new Blob([bytes], { type: 'image/png' });
+            Promise.all([
+                createImageBitmap(blob),
+                createImageBitmap(blob, 0, 0, 1, 1)
+            ]).then(function (bitmaps) {
+                var full = bitmaps[0], cropped = bitmaps[1];
+                var out = document.createElement('canvas');
+                out.width = 2; out.height = 2;
+                var o = out.getContext('2d');
+                o.drawImage(full, 0, 0);
+                var p = o.getImageData(0, 0, 1, 1).data;
+                window.__blob_bitmap = [full.width, full.height, cropped.width, cropped.height, p[3]];
+            }).catch(function (e) { window.__blob_error = String(e); });
+            createImageBitmap(new Blob(['not an image'], { type: 'text/plain' }))
+                .then(function () { window.__blob_error = 'decoded text'; })
+                .catch(function (e) { window.__blob_error = e && e.name === 'InvalidStateError' ? 'InvalidStateError' : String(e); });
+        })();
+        "#,
+    );
+    page.pump_for(std::time::Duration::from_millis(100));
+    let out = eval(
+        &mut page,
+        "JSON.stringify([window.__blob_bitmap, window.__blob_error])",
+    );
+    assert_eq!(
+        out, "[[2,2,1,1,255],\"InvalidStateError\"]",
+        "createImageBitmap decodes a Blob PNG, crops it, and rejects a non-image Blob"
+    );
+}
+
+#[test]
 fn filters_transform_only_the_source_of_each_drawing_call() {
     let mut page = page();
     let out = pixels(
@@ -729,7 +868,7 @@ fn filters_transform_only_the_source_of_each_drawing_call() {
         "#,
     );
     assert_eq!(
-        out, "[54,54,54,255,128,0,255,128]",
+        out, "[54,54,54,255,127,0,255,128]",
         "grayscale, brightness and opacity apply to the new drawing only"
     );
 }

@@ -834,79 +834,199 @@ fn text_width(fonts: &FontSystem, text: &str, font: &str) -> f32 {
 enum FilterOp {
     Blur(f32),
     Brightness(f32),
+    Contrast(f32),
     Grayscale(f32),
+    Invert(f32),
     Opacity(f32),
+    Saturate(f32),
+    Sepia(f32),
+    HueRotate(f32),
+    DropShadow {
+        dx: f32,
+        dy: f32,
+        blur: f32,
+        color: Color,
+    },
 }
 
 /// Parses the filter functions Canvas 2D implements. An unknown function makes
-/// the whole value invalid, as in Chromium (`ctx.filter = 'sepia(1)'` falls
-/// back to `none`), so pages never get a partially wrong filter silently.
+/// the whole value invalid, as in Chromium (`ctx.filter = 'url(#x)'` without a
+/// resolver falls back to `none`), so pages never get a partially wrong filter
+/// silently.
 fn parse_filter(spec: &str) -> Option<Vec<FilterOp>> {
     let trimmed = spec.trim();
     if trimmed.eq_ignore_ascii_case("none") {
         return Some(Vec::new());
     }
     let mut ops = Vec::new();
-    let mut i = 0usize;
-    let bytes = trimmed.as_bytes();
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
+    let mut rest = trimmed;
+    while !rest.trim_start().is_empty() {
+        let s = rest.trim_start();
+        let bytes = s.as_bytes();
+        let mut name_end = 0usize;
+        while name_end < bytes.len()
+            && (bytes[name_end].is_ascii_alphanumeric() || bytes[name_end] == b'-')
+        {
+            name_end += 1;
         }
-        if i >= bytes.len() {
-            break;
-        }
-        let name_start = i;
-        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') {
-            i += 1;
-        }
-        let name = &trimmed[name_start..i];
-        if i >= bytes.len() || bytes[i] != b'(' {
+        if name_end == 0 || bytes.get(name_end) != Some(&b'(') {
             return None;
         }
-        i += 1;
-        let arg_start = i;
-        while i < bytes.len() && bytes[i] != b')' {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            return None;
-        }
-        let raw = trimmed[arg_start..i].trim();
-        i += 1;
-        match name {
-            "blur" => {
-                let px = raw.strip_suffix("px")?.trim().parse::<f32>().ok()?;
-                if !px.is_finite() || px < 0.0 {
-                    return None;
-                }
-                ops.push(FilterOp::Blur(px));
-            }
-            "brightness" | "grayscale" | "opacity" => {
-                let (number, percent) = if let Some(v) = raw.strip_suffix('%') {
-                    (v.trim().parse::<f32>().ok()?, true)
-                } else {
-                    (raw.parse::<f32>().ok()?, false)
-                };
-                if !number.is_finite() {
-                    return None;
-                }
-                let unit = if percent { number / 100.0 } else { number };
-                match name {
-                    "brightness" => {
-                        if unit < 0.0 {
-                            return None;
-                        }
-                        ops.push(FilterOp::Brightness(unit));
+        // Find the matching close parenthesis: colour arguments contain their
+        // own parentheses, e.g. drop-shadow(0 2px 4px rgba(0, 0, 0, .5)).
+        let mut depth = 0usize;
+        let mut close = None;
+        for (offset, ch) in s[name_end..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(name_end + offset);
+                        break;
                     }
-                    "grayscale" => ops.push(FilterOp::Grayscale(unit.clamp(0.0, 1.0))),
-                    _ => ops.push(FilterOp::Opacity(unit.clamp(0.0, 1.0))),
                 }
+                _ => {}
             }
-            _ => return None,
         }
+        let close = close?;
+        let name = s[..name_end].to_ascii_lowercase();
+        let raw = s[(name_end + 1)..close].trim();
+        ops.push(parse_filter_function(&name, raw)?);
+        rest = &s[(close + 1)..];
     }
     Some(ops)
+}
+
+/// One filter function. Percentages are resolved against 1, as CSS does.
+fn parse_filter_function(name: &str, raw: &str) -> Option<FilterOp> {
+    match name {
+        "blur" => {
+            let radius = parse_length(raw)?;
+            if radius < 0.0 {
+                return None;
+            }
+            Some(FilterOp::Blur(radius))
+        }
+        "brightness" | "contrast" | "grayscale" | "invert" | "opacity" | "saturate" | "sepia" => {
+            let amount = parse_amount(raw)?;
+            if amount < 0.0 {
+                return None;
+            }
+            Some(match name {
+                "brightness" => FilterOp::Brightness(amount),
+                "contrast" => FilterOp::Contrast(amount),
+                "grayscale" => FilterOp::Grayscale(amount.clamp(0.0, 1.0)),
+                "invert" => FilterOp::Invert(amount.clamp(0.0, 1.0)),
+                "opacity" => FilterOp::Opacity(amount.clamp(0.0, 1.0)),
+                "saturate" => FilterOp::Saturate(amount),
+                _ => FilterOp::Sepia(amount.clamp(0.0, 1.0)),
+            })
+        }
+        "hue-rotate" => Some(FilterOp::HueRotate(parse_angle(raw)?)),
+        "drop-shadow" => {
+            let parts = split_ws_top_level(raw)?;
+            let mut lengths = Vec::new();
+            let mut color = None;
+            for part in parts {
+                if lengths.len() < 3 {
+                    if let Some(v) = parse_length(part) {
+                        lengths.push(v);
+                        continue;
+                    }
+                }
+                if color.is_none() {
+                    if let Some(c) = Color::parse(part) {
+                        color = Some(c);
+                        continue;
+                    }
+                }
+                return None;
+            }
+            if lengths.len() < 2 || lengths.get(2).copied().unwrap_or(0.0) < 0.0 {
+                return None;
+            }
+            Some(FilterOp::DropShadow {
+                dx: lengths[0],
+                dy: lengths[1],
+                blur: lengths.get(2).copied().unwrap_or(0.0),
+                // CSS' initial currentColor is black here: the canvas filter
+                // has no element colour to inherit from.
+                color: color.unwrap_or(Color::BLACK),
+            })
+        }
+        // SVG filter references need the document's filter graph, which the
+        // canvas surface does not own; they stay invalid rather than painting
+        // the unfiltered source as if it had worked.
+        _ => None,
+    }
+}
+
+fn parse_amount(raw: &str) -> Option<f32> {
+    let (number, percent) = if let Some(v) = raw.strip_suffix('%') {
+        (v.trim().parse::<f32>().ok()?, true)
+    } else {
+        (raw.trim().parse::<f32>().ok()?, false)
+    };
+    number.is_finite().then_some(if percent { number / 100.0 } else { number })
+}
+
+fn parse_length(raw: &str) -> Option<f32> {
+    let raw = raw.trim();
+    let value = if raw == "0" {
+        0.0
+    } else {
+        raw.strip_suffix("px")?.trim().parse::<f32>().ok()?
+    };
+    value.is_finite().then_some(value)
+}
+
+fn parse_angle(raw: &str) -> Option<f32> {
+    let raw = raw.trim();
+    let (number, factor) = if let Some(v) = raw.strip_suffix("deg") {
+        (v.trim().parse::<f32>().ok()?, 1.0)
+    } else if let Some(v) = raw.strip_suffix("grad") {
+        (v.trim().parse::<f32>().ok()?, 0.9)
+    } else if let Some(v) = raw.strip_suffix("rad") {
+        (v.trim().parse::<f32>().ok()?, 180.0 / std::f32::consts::PI)
+    } else if let Some(v) = raw.strip_suffix("turn") {
+        (v.trim().parse::<f32>().ok()?, 360.0)
+    } else {
+        (raw.parse::<f32>().ok()?, 1.0)
+    };
+    number.is_finite().then_some(number * factor)
+}
+
+/// Whitespace-separated arguments, ignoring spaces inside `rgba(...)`.
+fn split_ws_top_level(s: &str) -> Option<Vec<&str>> {
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
+            c if c.is_ascii_whitespace() && depth == 0 => {
+                if i > start {
+                    out.push(&s[start..i]);
+                }
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    if start < s.len() {
+        out.push(&s[start..]);
+    }
+    Some(out)
 }
 
 /// Three box-blur passes approximate the Gaussian CSS filters specify. The
@@ -979,11 +1099,22 @@ fn filter_canvas(mut canvas: Canvas, spec: &str) -> Canvas {
     let Some(ops) = parse_filter(spec) else { return canvas };
     for op in ops {
         match op {
-            FilterOp::Blur(radius) => blur_pixels(&mut canvas.pixels, canvas.width, canvas.height, radius),
+            FilterOp::Blur(radius) => {
+                blur_pixels(&mut canvas.pixels, canvas.width, canvas.height, radius)
+            }
             FilterOp::Brightness(factor) => {
                 for p in canvas.pixels.chunks_exact_mut(4) {
                     for v in &mut p[..3] {
-                        *v = (*v as f32 * factor).clamp(0.0, 255.0).round() as u8;
+                        *v = (*v as f32 * factor).clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+            FilterOp::Contrast(amount) => {
+                let offset = 0.5 - 0.5 * amount;
+                for p in canvas.pixels.chunks_exact_mut(4) {
+                    for v in &mut p[..3] {
+                        *v = (((*v as f32 / 255.0 - 0.5) * amount + offset).clamp(0.0, 1.0)
+                            * 255.0) as u8;
                     }
                 }
             }
@@ -995,14 +1126,135 @@ fn filter_canvas(mut canvas: Canvas, spec: &str) -> Canvas {
                     }
                 }
             }
+            FilterOp::Invert(amount) => {
+                for p in canvas.pixels.chunks_exact_mut(4) {
+                    for v in &mut p[..3] {
+                        let c = *v as f32 / 255.0;
+                        *v = (((1.0 - amount) * c + amount * (1.0 - c)).clamp(0.0, 1.0)
+                            * 255.0) as u8;
+                    }
+                }
+            }
             FilterOp::Opacity(amount) => {
                 for p in canvas.pixels.chunks_exact_mut(4) {
                     p[3] = (p[3] as f32 * amount).clamp(0.0, 255.0).round() as u8;
                 }
             }
+            FilterOp::Saturate(amount) => {
+                let m = [
+                    [0.213 + 0.787 * amount, 0.715 - 0.715 * amount, 0.072 - 0.072 * amount],
+                    [0.213 - 0.213 * amount, 0.715 + 0.285 * amount, 0.072 - 0.072 * amount],
+                    [0.213 - 0.213 * amount, 0.715 - 0.715 * amount, 0.072 + 0.928 * amount],
+                ];
+                apply_color_matrix(&mut canvas.pixels, m);
+            }
+            FilterOp::Sepia(amount) => {
+                let a = amount;
+                let m = [
+                    [0.393 * a + (1.0 - a), 0.769 * a, 0.189 * a],
+                    [0.349 * a, 0.686 * a + (1.0 - a), 0.168 * a],
+                    [0.272 * a, 0.534 * a, 0.131 * a + (1.0 - a)],
+                ];
+                apply_color_matrix(&mut canvas.pixels, m);
+            }
+            FilterOp::HueRotate(degrees) => {
+                let angle = degrees.to_radians();
+                let (sin, cos) = angle.sin_cos();
+                let m = [
+                    [
+                        0.213 + cos * 0.787 - sin * 0.213,
+                        0.715 - cos * 0.715 - sin * 0.715,
+                        0.072 - cos * 0.072 + sin * 0.928,
+                    ],
+                    [
+                        0.213 - cos * 0.213 + sin * 0.143,
+                        0.715 + cos * 0.285 + sin * 0.140,
+                        0.072 - cos * 0.072 - sin * 0.283,
+                    ],
+                    [
+                        0.213 - cos * 0.213 - sin * 0.787,
+                        0.715 - cos * 0.715 + sin * 0.715,
+                        0.072 + cos * 0.928 + sin * 0.072,
+                    ],
+                ];
+                apply_color_matrix(&mut canvas.pixels, m);
+            }
+            FilterOp::DropShadow { dx, dy, blur, color } => {
+                drop_shadow(&mut canvas, dx, dy, blur, color)
+            }
         }
     }
     canvas
+}
+
+/// Applies a 3x3 colour matrix to straight-alpha sRGB pixels. Canvas filter
+/// functions use the sRGB matrices from Filter Effects, not linear RGB.
+fn apply_color_matrix(pixels: &mut [u8], m: [[f32; 3]; 3]) {
+    for p in pixels.chunks_exact_mut(4) {
+        let r = p[0] as f32;
+        let g = p[1] as f32;
+        let b = p[2] as f32;
+        // Chromium rounds colour-matrix outputs (sepia red's green is 89, not
+        // 88); the scalar shorthand filters below truncate instead.
+        p[0] = (m[0][0] * r + m[0][1] * g + m[0][2] * b).clamp(0.0, 255.0).round() as u8;
+        p[1] = (m[1][0] * r + m[1][1] * g + m[1][2] * b).clamp(0.0, 255.0).round() as u8;
+        p[2] = (m[2][0] * r + m[2][1] * g + m[2][2] * b).clamp(0.0, 255.0).round() as u8;
+    }
+}
+
+/// Paints the filtered source's alpha as a shadow colour, blurs that shadow,
+/// offsets it, then composites the source over it. The drawing layer spans the
+/// whole canvas, so the shadow can fall outside the original draw rectangle.
+fn drop_shadow(canvas: &mut Canvas, dx: f32, dy: f32, blur: f32, color: Color) {
+    let w = canvas.width;
+    let h = canvas.height;
+    if w == 0 || h == 0 {
+        return;
+    }
+    let mut shadow = vec![0u8; w * h * 4];
+    let shadow_alpha = color.a as f32 / 255.0;
+    for (i, src) in canvas.pixels.chunks_exact(4).enumerate() {
+        let a = src[3] as f32 / 255.0 * shadow_alpha;
+        if a > 0.0 {
+            let at = i * 4;
+            shadow[at] = color.r;
+            shadow[at + 1] = color.g;
+            shadow[at + 2] = color.b;
+            shadow[at + 3] = (a * 255.0).round() as u8;
+        }
+    }
+    if blur > 0.0 {
+        blur_pixels(&mut shadow, w, h, blur);
+    }
+    let ox = dx.round() as isize;
+    let oy = dy.round() as isize;
+    let src = canvas.pixels.clone();
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let at = (y * w + x) * 4;
+            let sx = x as isize - ox;
+            let sy = y as isize - oy;
+            let sh = if sx >= 0 && sy >= 0 && (sx as usize) < w && (sy as usize) < h {
+                let si = (sy as usize * w + sx as usize) * 4;
+                [shadow[si], shadow[si + 1], shadow[si + 2], shadow[si + 3]]
+            } else {
+                [0; 4]
+            };
+            let sa = src[at + 3] as f32 / 255.0;
+            let ba = sh[3] as f32 / 255.0;
+            let oa = sa + ba * (1.0 - sa);
+            if oa <= 0.0 {
+                continue;
+            }
+            for k in 0..3 {
+                let v = (src[at + k] as f32 * sa + sh[k] as f32 * ba * (1.0 - sa)) / oa;
+                out[at + k] = v.clamp(0.0, 255.0).round() as u8;
+            }
+            out[at + 3] = (oa * 255.0).round() as u8;
+        }
+    }
+    canvas.pixels = out;
 }
 
 fn sync(state: &Rc<RefCell<DomState>>, node: veyra_dom::NodeId, surface: &Rc<RefCell<CanvasSurface>>) {

@@ -644,16 +644,53 @@
     def(c, '_isImageBitmap', true);
     return c;
   }
+  function cropBitmap(bitmap, sx, sy, sw, sh) {
+    if (!(sw > 0) || !(sh > 0)) throw new RangeError('createImageBitmap: crop size must be positive');
+    var cropped = document.createElement('canvas');
+    cropped.width = Math.floor(sw); cropped.height = Math.floor(sh);
+    cropped.getContext('2d').drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh);
+    def(cropped, 'close', function () {});
+    def(cropped, '_isImageBitmap', true);
+    return cropped;
+  }
+  function bitmapFromBlob(source, sx, sy, sw, sh) {
+    return new Promise(function (resolve, reject) {
+      var bytes = source._bytes;
+      if (!bytes || !bytes.length) {
+        reject(new DOMException('The source image could not be decoded.', 'InvalidStateError'));
+        return;
+      }
+      var binary = '', step = 0x8000;
+      for (var i = 0; i < bytes.length; i += step) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+      }
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var bitmap = bitmapCanvas(img);
+          if (typeof sx === 'number' && typeof sy === 'number' &&
+              typeof sw === 'number' && typeof sh === 'number') {
+            bitmap = cropBitmap(bitmap, sx, sy, sw, sh);
+          }
+          resolve(bitmap);
+        } catch (e) { reject(e); }
+      };
+      img.onerror = function () {
+        reject(new DOMException('The source image could not be decoded.', 'InvalidStateError'));
+      };
+      var type = /^image\//i.test(source.type || '') ? source.type : 'image/png';
+      img.src = 'data:' + type + ';base64,' + btoa(binary);
+    });
+  }
   def(G, 'createImageBitmap', function (source, sx, sy, sw, sh) {
+    if (G.Blob && source instanceof G.Blob) {
+      return bitmapFromBlob(source, sx, sy, sw, sh);
+    }
     try {
       var bitmap = bitmapCanvas(source);
-      if (typeof sx === 'number' && typeof sw === 'number') {
-        var cropped = document.createElement('canvas');
-        cropped.width = sw; cropped.height = sh;
-        cropped.getContext('2d').drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh);
-        def(cropped, 'close', function () {});
-        def(cropped, '_isImageBitmap', true);
-        bitmap = cropped;
+      if (typeof sx === 'number' && typeof sy === 'number' &&
+          typeof sw === 'number' && typeof sh === 'number') {
+        bitmap = cropBitmap(bitmap, sx, sy, sw, sh);
       }
       return resolved(bitmap);
     } catch (e) {
