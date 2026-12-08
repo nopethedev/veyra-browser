@@ -335,10 +335,14 @@ impl WebGLState {
                 }
                 BindingKind::Sampler | BindingKind::SamplerCompare => {
                     let tex = self.texture_units.get(&unit()).and_then(|v| v.0).and_then(|id| self.textures.get(&id));
-                    let mut desc = sampler_descriptor(tex);
+                    let samp = self.bound_samplers.get(&unit()).and_then(|id| self.samplers.get(id));
+                    let mut desc = sampler_descriptor(tex, samp);
                     if b.kind == BindingKind::SamplerCompare {
                         // `sampler2DShadow` compares with TEXTURE_COMPARE_FUNC.
-                        let func = tex.and_then(|t| t.compare_func).unwrap_or(LEQUAL);
+                        let func = samp
+                            .map(|s| s.compare_func)
+                            .or_else(|| tex.and_then(|t| t.compare_func))
+                            .unwrap_or(LEQUAL);
                         desc.compare = Some(depth_compare(func));
                         desc.lod_max_clamp = 0.0;
                     }
@@ -620,14 +624,15 @@ fn texture_complete(t: &TextureObject) -> bool {
     true
 }
 
-fn sampler_descriptor(tex: Option<&TextureObject>) -> wgpu::SamplerDescriptor<'static> {
+fn sampler_descriptor(tex: Option<&TextureObject>, samp: Option<&SamplerObject>) -> wgpu::SamplerDescriptor<'static> {
     let address = |mode: u32| match mode {
         CLAMP_TO_EDGE => wgpu::AddressMode::ClampToEdge,
         MIRRORED_REPEAT => wgpu::AddressMode::MirrorRepeat,
         _ => wgpu::AddressMode::Repeat,
     };
-    let (min, mag, wrap_s, wrap_t) = tex
-        .map(|t| (t.min_filter, t.mag_filter, t.wrap_s, t.wrap_t))
+    let (min, mag, wrap_s, wrap_t) = samp
+        .map(|s| (s.min_filter, s.mag_filter, s.wrap_s, s.wrap_t))
+        .or_else(|| tex.map(|t| (t.min_filter, t.mag_filter, t.wrap_s, t.wrap_t)))
         .unwrap_or((LINEAR, LINEAR, CLAMP_TO_EDGE, CLAMP_TO_EDGE));
     wgpu::SamplerDescriptor {
         label: Some("veyra webgl sampler"),

@@ -47,10 +47,11 @@ const METHODS: &[&str] = &[
     "bindAttribLocation",
 ];
 
-/// WebGL 2 additions on a `webgl2` context. The ones three.js and similar
-/// libraries depend on do real work; 3D/compressed textures, uniform
-/// blocks, queries, samplers objects and transform feedback are accepted
-/// and do nothing, so feature detection rather than a TypeError decides.
+/// WebGL 2 additions on a `webgl2` context. Samplers, instancing, 2D
+/// storage/upload, buffer read/copy and 3D storage do real work. Uniform
+/// blocks, queries, transform feedback, compressed textures, MSAA and
+/// render-to-float are refused with INVALID_OPERATION (except the
+/// spec-shaped INVALID_INDEX for a missing uniform block).
 const METHODS2: &[&str] = &[
     "texStorage2D", "texStorage3D", "texImage3D", "texSubImage3D", "copyTexSubImage3D",
     "compressedTexImage2D", "compressedTexImage3D", "compressedTexSubImage2D", "compressedTexSubImage3D",
@@ -605,11 +606,55 @@ fn image_source(
 
 fn webgl2_call(it: &mut Interp, gl: &Rc<RefCell<WebGLState>>, name: &str, args: &[Value]) -> Result<Value, JsError> {
     let n = |i: usize| number_arg(args, i);
+    // WebGL 2 features the wgpu backend cannot represent.  Refuse them with a
+    // real GL error instead of accepting a call that does nothing.
+    if matches!(
+        name,
+        "texSubImage3D"
+            | "copyTexSubImage3D"
+            | "compressedTexImage2D"
+            | "compressedTexImage3D"
+            | "compressedTexSubImage2D"
+            | "compressedTexSubImage3D"
+            | "framebufferTextureLayer"
+            | "blitFramebuffer"
+    ) {
+        gl.borrow_mut().record_error(v::INVALID_OPERATION);
+        return Ok(Value::Undefined);
+    }
     match name {
         "texStorage2D" => gl.borrow_mut().tex_storage_2d(n(0) as u32, n(1) as i32, n(2) as u32, n(3) as i32, n(4) as i32),
+        "texStorage3D" => gl.borrow_mut().tex_storage_3d(
+            n(0) as u32, n(1) as i32, n(2) as u32, n(3) as i32, n(4) as i32, n(5) as i32,
+        ),
+        "texImage3D" => {
+            if n(6) != 0.0 {
+                gl.borrow_mut().record_error(v::INVALID_VALUE);
+                return Ok(Value::Undefined);
+            }
+            let pixels = typed::buffer_source_bytes(&arg(args, 9));
+            gl.borrow_mut().tex_image_3d(
+                n(0) as u32,
+                n(1) as i32,
+                n(2) as u32,
+                n(3) as i32,
+                n(4) as i32,
+                n(5) as i32,
+                n(7) as u32,
+                n(8) as u32,
+                pixels.as_deref(),
+            );
+        }
         "renderbufferStorageMultisample" => {
-            // No multisampling here: a single-sample buffer of the same size.
-            gl.borrow_mut().renderbuffer_storage(n(0) as u32, n(2) as u32, n(3) as i32, n(4) as i32)
+            let samples = n(1) as i32;
+            if samples > 1 {
+                // wgpu can allocate a multisampled texture, but the render
+                // path has no resolve/blit step; accepting it would read an
+                // unresolved target.
+                gl.borrow_mut().record_error(v::INVALID_OPERATION);
+            } else {
+                gl.borrow_mut().renderbuffer_storage(n(0) as u32, n(2) as u32, n(3) as i32, n(4) as i32);
+            }
         }
         "vertexAttribIPointer" => gl.borrow_mut().vertex_attrib_pointer(
             n(0).max(0.0) as u32, n(1) as i32, n(2) as u32, false, n(3) as i32, n(4) as i64,
@@ -655,19 +700,140 @@ fn webgl2_call(it: &mut Interp, gl: &Rc<RefCell<WebGLState>>, name: &str, args: 
                     g.clear(v::DEPTH_BUFFER_BIT);
                     g.clear_depth(saved);
                 }
-                _ => {}
+                _ => g.record_error(v::INVALID_ENUM),
             }
         }
+        "drawBuffers" => {
+            let buffers = array_values(&arg(args, 0)).unwrap_or_default();
+            let values: Vec<u32> = buffers.iter().map(|v| v.to_number() as u32).collect();
+            if values.is_empty() {
+                gl.borrow_mut().record_error(v::INVALID_VALUE);
+            } else if values.len() > 1 {
+                // Only COLOR_ATTACHMENT0 exists on the framebuffer model.
+                gl.borrow_mut().record_error(v::INVALID_OPERATION);
+            } else if !matches!(values[0], v::COLOR_ATTACHMENT0 | v::BACK | v::NONE) {
+                gl.borrow_mut().record_error(v::INVALID_ENUM);
+            }
+        }
+        "readBuffer" => {
+            let mode = n(0) as u32;
+            if !matches!(mode, v::COLOR_ATTACHMENT0 | v::BACK | v::NONE) {
+                gl.borrow_mut().record_error(v::INVALID_OPERATION);
+            }
+        }
+        "uniformMatrix2x3fv" | "uniformMatrix3x2fv" | "uniformMatrix2x4fv" | "uniformMatrix4x2fv" | "uniformMatrix3x4fv" | "uniformMatrix4x3fv" => {
+            // The uniform translator stores square matrices only; accepting a
+            // non-square setter would leave the shader uniform unchanged.
+            gl.borrow_mut().record_error(v::INVALID_OPERATION);
+        }
+        "getBufferSubData" => {
+            let target = n(0) as u32;
+            let offset = n(1) as i64;
+            let dst = arg(args, 2);
+            let dst_offset = if args.len() > 3 { n(3).max(0.0) as usize } else { 0 };
+            let size = if args.len() > 4 {
+                n(4).max(0.0) as i64
+            } else {
+                typed::view_of(&dst)
+                    .map(|v| (v.bytes.borrow().len().saturating_sub(v.offset + dst_offset)) as i64)
+                    .unwrap_or(0)
+            };
+            let bytes = gl.borrow().buffer_range(target, offset, size);
+            match bytes {
+                Ok(bytes) => write_pixels_at(&dst, dst_offset, &bytes),
+                Err(code) => gl.borrow_mut().record_error(code),
+            }
+        }
+        "copyBufferSubData" => {
+            gl.borrow_mut().copy_buffer_sub_data(
+                n(0) as u32, n(1) as u32, n(2) as i64, n(3) as i64, n(4) as i64,
+            );
+        }
+        "bindBufferBase" | "bindBufferRange" => {
+            // Uniform and transform-feedback buffer binding is not backed by
+            // the shader translator; a call must not look successful.
+            gl.borrow_mut().record_error(v::INVALID_OPERATION);
+        }
         "getUniformBlockIndex" => return Ok(Value::Number(4294967295.0)),
-        "fenceSync" | "createSampler" | "createQuery" | "createTransformFeedback" => return Ok(handle(it, "sync", 1)),
-        "clientWaitSync" => return Ok(Value::Number(0x911A as f64)),
-        "getSyncParameter" => return Ok(Value::Number(0x9119 as f64)),
-        "getQueryParameter" => return Ok(Value::Number(0.0)),
-        "getFragDataLocation" => return Ok(Value::Number(0.0)),
-        "isSync" | "isSampler" | "isQuery" | "isTransformFeedback" => return Ok(Value::Bool(false)),
-        "getInternalformatParameter" => return Ok(it.array_from(vec![Value::Number(1.0)])),
-        "getIndexedParameter" | "getQuery" | "getActiveUniformBlockName" | "getTransformFeedbackVarying" => return Ok(Value::Null),
-        "getUniformIndices" | "getActiveUniforms" => return Ok(it.array_from(Vec::new())),
+        "uniformBlockBinding" | "getActiveUniformBlockParameter" | "getActiveUniformBlockName" => {
+            gl.borrow_mut().record_error(v::INVALID_OPERATION);
+        }
+        "getUniformIndices" | "getActiveUniforms" => {
+            gl.borrow_mut().record_error(v::INVALID_OPERATION);
+            return Ok(Value::Null);
+        }
+        "getInternalformatParameter" => {
+            let target = n(0) as u32;
+            let internal = n(1) as u32;
+            let pname = n(2) as u32;
+            if target != v::TEXTURE_2D || pname != 0x80A9 {
+                gl.borrow_mut().record_error(v::INVALID_ENUM);
+            } else if matches!(internal, v::RGBA | v::RGB | v::LUMINANCE | v::ALPHA | v::LUMINANCE_ALPHA | 0x8051 | 0x8058 | 0x8C43) {
+                // Single-sample storage is the only real renderbuffer path.
+                return Ok(it.array_from(vec![Value::Number(1.0)]));
+            } else {
+                gl.borrow_mut().record_error(v::INVALID_ENUM);
+            }
+        }
+        "fenceSync" => return Ok(handle(it, "sync", 1)),
+        "clientWaitSync" | "waitSync" | "getSyncParameter" => {
+            gl.borrow_mut().record_error(v::INVALID_OPERATION);
+            return Ok(Value::Number(0.0));
+        }
+        "isSync" => return Ok(Value::Bool(object_id(it, &arg(args, 0), "sync") != 0)),
+        "createSampler" => return Ok(handle(it, "sampler", gl.borrow_mut().create_sampler())),
+        "deleteSampler" => {
+            gl.borrow_mut().delete_sampler(object_id(it, &arg(args, 0), "sampler"));
+        }
+        "bindSampler" => {
+            gl.borrow_mut().bind_sampler(n(0).max(0.0) as u32, object_id(it, &arg(args, 1), "sampler"));
+        }
+        "samplerParameteri" | "samplerParameterf" => {
+            let sampler = object_id(it, &arg(args, 0), "sampler");
+            if name == "samplerParameterf" {
+                gl.borrow_mut().sampler_parameterf(sampler, n(1) as u32, n(2) as f32);
+            } else {
+                gl.borrow_mut().sampler_parameteri(sampler, n(1) as u32, n(2) as i32);
+            }
+        }
+        "isSampler" => return Ok(Value::Bool(gl.borrow().is_sampler(object_id(it, &arg(args, 0), "sampler")))),
+        "createQuery" => return Ok(handle(it, "query", 1)),
+        "deleteQuery" => {}
+        "beginQuery" | "endQuery" | "getQuery" | "getQueryParameter" => {
+            // The backend has no GPU query pool; accepting and later returning
+            // zero would be a lie.
+            gl.borrow_mut().record_error(v::INVALID_OPERATION);
+            if name == "getQuery" {
+                return Ok(Value::Null);
+            }
+        }
+        "isQuery" => return Ok(Value::Bool(object_id(it, &arg(args, 0), "query") != 0)),
+        "createTransformFeedback" => return Ok(handle(it, "transform_feedback", 1)),
+        "deleteTransformFeedback" => {}
+        "bindTransformFeedback" | "beginTransformFeedback" | "endTransformFeedback" | "pauseTransformFeedback" | "resumeTransformFeedback" | "transformFeedbackVaryings" => {
+            gl.borrow_mut().record_error(v::INVALID_OPERATION);
+        }
+        "getTransformFeedbackVarying" => {
+            gl.borrow_mut().record_error(v::INVALID_OPERATION);
+            return Ok(Value::Null);
+        }
+        "isTransformFeedback" => return Ok(Value::Bool(object_id(it, &arg(args, 0), "transform_feedback") != 0)),
+        "getFragDataLocation" => {
+            // Fragment outputs are not tracked; MRT is not supported.
+            gl.borrow_mut().record_error(v::INVALID_OPERATION);
+            return Ok(Value::Number(-1.0));
+        }
+        "invalidateFramebuffer" | "invalidateSubFramebuffer" => {
+            // Invalidation is only a performance hint; validate the enums but
+            // otherwise leave the contents alone.
+            if n(0) as u32 != v::FRAMEBUFFER {
+                gl.borrow_mut().record_error(v::INVALID_ENUM);
+            }
+        }
+        "getIndexedParameter" => {
+            gl.borrow_mut().record_error(v::INVALID_OPERATION);
+            return Ok(Value::Null);
+        }
         "makeXRCompatible" => {
             let (p, d) = it.new_promise();
             it.resolve_promise(&d, Value::Undefined);
@@ -883,9 +1049,13 @@ fn shader_call(
 }
 
 fn write_pixels(value: &Value, bytes: &[u8]) {
+    write_pixels_at(value, 0, bytes);
+}
+
+fn write_pixels_at(value: &Value, offset: usize, bytes: &[u8]) {
     if let Some(view) = typed::view_of(value) {
         let mut data = view.bytes.borrow_mut();
-        let start = view.offset;
+        let start = view.offset + offset;
         for (i, b) in bytes.iter().enumerate() {
             if let Some(slot) = data.get_mut(start + i) {
                 *slot = *b;

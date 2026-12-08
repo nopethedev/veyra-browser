@@ -724,3 +724,71 @@ return out.join(' ');})();"#);
         "WebGL 2.0 half:128/128/64/255 cmp0.25,0.5,0.6:0 cmp0.25,0.5,0.4:255 cmp0.75,0.5,0.9:255 inst1:255 inst4:0 inst6:255 err:0"
     );
 }
+
+#[test]
+fn webgl2_unsupported_features_raise_errors() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(&mut page, r#"(function(){
+var c=document.createElement('canvas');c.width=8;c.height=8;const gl=c.getContext('webgl2');if(!gl)return 'no-gpu';
+const out=[];function err(){return gl.getError();}
+const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
+gl.texStorage3D(gl.TEXTURE_3D,1,gl.RGBA8,2,2,2);out.push('storage3d:'+err());
+gl.texImage3D(gl.TEXTURE_3D,0,gl.RGBA8,2,2,2,0,gl.RGBA,gl.UNSIGNED_BYTE,null);out.push('image3d:'+err());
+gl.bindTexture(gl.TEXTURE_3D,t);out.push('bind3d:'+err());
+gl.texSubImage3D(gl.TEXTURE_3D,0,0,0,0,1,1,1,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));out.push('sub3d:'+err());
+gl.compressedTexImage2D(gl.TEXTURE_2D,0,gl.COMPRESSED_RGBA_S3TC_DXT5_EXT,2,2,0,new Uint8Array(16));out.push('compressed:'+err());
+gl.bindTexture(gl.TEXTURE_2D,t);
+const q=gl.createQuery();gl.beginQuery(gl.ANY_SAMPLES_PASSED,q);out.push('beginquery:'+err());
+gl.getQueryParameter(q,gl.ANY_SAMPLES_PASSED);out.push('queryparam:'+err());
+const tf=gl.createTransformFeedback();gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK,tf);out.push('bindtf:'+err());
+gl.beginTransformFeedback(gl.POINTS);out.push('begintf:'+err());
+const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Uint8Array(8),gl.STATIC_DRAW);
+gl.bindBufferBase(gl.UNIFORM_BUFFER,0,b);out.push('ubo:'+err());
+const rb=gl.createRenderbuffer();gl.bindRenderbuffer(gl.RENDERBUFFER,rb);gl.renderbufferStorageMultisample(gl.RENDERBUFFER,4,gl.RGBA8,8,8);out.push('msaa:'+err());
+const fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);
+gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);out.push('drawbuffers:'+err());
+gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.drawBuffers([gl.BACK]);out.push('backbuffer:'+err());
+gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,t,0,0);out.push('texlayer:'+err());
+gl.blitFramebuffer(0,0,8,8,0,0,8,8,gl.COLOR_BUFFER_BIT,gl.NEAREST);out.push('blit:'+err());
+const ft=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,ft);gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA16F,4,4);out.push('floatstorage:'+err());
+const ffb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,ffb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,ft,0);out.push('floatrt:'+err());
+return JSON.stringify(out);})();"#);
+    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    // 3D storage is real; the sampling/update paths and the other refused
+    // capabilities raise INVALID_OPERATION (0x502).
+    assert_eq!(out, "[\"storage3d:0\",\"image3d:0\",\"bind3d:0\",\"sub3d:1282\",\"compressed:1282\",\"beginquery:1282\",\"queryparam:1282\",\"bindtf:1282\",\"begintf:1282\",\"ubo:1282\",\"msaa:1282\",\"drawbuffers:1282\",\"backbuffer:0\",\"texlayer:1282\",\"blit:1282\",\"floatstorage:0\",\"floatrt:1282\"]");
+}
+
+#[test]
+fn webgl2_sampler_objects_override_texture_sampling() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(&mut page, r#"(function(){
+var c=document.createElement('canvas');c.width=8;c.height=8;const gl=c.getContext('webgl2');if(!gl)return 'no-gpu';
+function sh(t,s){const x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);if(!gl.getShaderParameter(x,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(x);return x}
+const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,'#version 300 es\nin vec2 p; out vec2 v; void main(){v=p*0.5+0.5;gl_Position=vec4(p,0.0,1.0);}'));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,'#version 300 es\nprecision highp float;in vec2 v;uniform sampler2D t;out vec4 o;void main(){o=texture(t,vec2(v.x*2.0,v.y*0.5));}'));gl.linkProgram(p);
+const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,2,2,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,0,0,255,0,255,0,255,0,0,255,255,255,255,255,255]));
+const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+gl.useProgram(p);const loc=gl.getAttribLocation(p,'p');gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);gl.uniform1i(gl.getUniformLocation(p,'t'),0);
+const s=gl.createSampler();const isBefore=gl.isSampler(s);gl.samplerParameteri(s,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.samplerParameteri(s,gl.TEXTURE_MAG_FILTER,gl.NEAREST);gl.samplerParameteri(s,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.samplerParameteri(s,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+function draw(){gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);const px=new Uint8Array(4);gl.readPixels(4,4,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);return Array.from(px).join('/');}
+const repeat=draw();gl.bindSampler(0,s);const clamp=draw();gl.samplerParameteri(s,gl.TEXTURE_WRAP_S,gl.REPEAT);const repeatAgain=draw();gl.bindSampler(0,null);const deleted=[isBefore,gl.isSampler(s)];gl.deleteSampler(s);deleted.push(gl.isSampler(s));
+return JSON.stringify([repeat,clamp,repeatAgain,deleted,gl.getError()]);})();"#);
+    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    assert_eq!(out, "[\"255/0/0/255\",\"0/255/0/255\",\"255/0/0/255\",[true,true,false],0]", "sampler object wrap override");
+}
+
+#[test]
+fn webgl2_buffer_read_and_copy_are_real() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(&mut page, r#"(function(){
+var c=document.createElement('canvas');c.width=8;c.height=8;const gl=c.getContext('webgl2');if(!gl)return 'no-gpu';
+const a=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,a);gl.bufferData(gl.ARRAY_BUFFER,new Uint8Array([1,2,3,4,5,6,7,8]),gl.STATIC_DRAW);
+const b=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,b);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint8Array(8),gl.STATIC_DRAW);
+gl.copyBufferSubData(gl.ARRAY_BUFFER,gl.ELEMENT_ARRAY_BUFFER,1,2,4);
+const dst=new Uint8Array(6);gl.getBufferSubData(gl.ELEMENT_ARRAY_BUFFER,0,dst,1,5);
+const overlapBefore=gl.getError();gl.copyBufferSubData(gl.ARRAY_BUFFER,gl.ARRAY_BUFFER,1,2,4);const overlap=gl.getError();
+return JSON.stringify([Array.from(dst),overlapBefore,overlap]);})();"#);
+    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    assert_eq!(out, "[[0,2,3,4,5,0],0,1281]", "buffer copy/read and overlap refusal");
+}
