@@ -1931,6 +1931,8 @@ impl ComputedStyle {
             "font" => {
                 self.font_family = src.font_family.clone();
                 self.font_size = src.font_size;
+                self.font_size_medium = src.font_size_medium;
+                self.font_size_medium_resolved = src.font_size_medium_resolved;
                 self.font_weight = src.font_weight;
                 self.font_style = src.font_style;
                 self.line_height = src.line_height;
@@ -1939,7 +1941,11 @@ impl ComputedStyle {
                 self.line_height_unitless = src.line_height_unitless;
             }
             "font-family" => self.font_family = src.font_family.clone(),
-            "font-size" => self.font_size = src.font_size,
+            "font-size" => {
+                self.font_size = src.font_size;
+                self.font_size_medium = src.font_size_medium;
+                self.font_size_medium_resolved = src.font_size_medium_resolved;
+            }
             "font-weight" => self.font_weight = src.font_weight,
             "font-style" => self.font_style = src.font_style,
             "container-type" => self.container_type = src.container_type,
@@ -2355,41 +2361,43 @@ fn parse_flex_shorthand(style: &mut ComputedStyle, value: &str, ctx: &StyleCtx) 
 }
 
 fn parse_font_shorthand(style: &mut ComputedStyle, value: &str, ctx: &StyleCtx) {
-    // Very small subset: [style] [weight] size[/line-height] family
+    // [style] [variant] [weight] [stretch] size[/line-height] family. The
+    // shorthand resets every sub-property it omits, so a `font: 16px x` rule
+    // inside `<b>` is regular weight again.
     let tokens = split_tokens(value);
     let mut idx = 0;
+    let mut font_style = FontStyle::Normal;
+    let mut weight = 400u16;
     while idx < tokens.len() {
-        let t = &tokens[idx];
-        if matches!(t.as_str(), "italic" | "oblique") {
-            style.font_style = FontStyle::Italic;
-            idx += 1;
-            continue;
+        let t = tokens[idx].to_ascii_lowercase();
+        match t.as_str() {
+            "italic" | "oblique" => font_style = FontStyle::Italic,
+            "normal" | "small-caps" | "ultra-condensed" | "extra-condensed" | "condensed"
+            | "semi-condensed" | "semi-expanded" | "expanded" | "extra-expanded"
+            | "ultra-expanded" => {}
+            "bold" | "bolder" => weight = 700,
+            "lighter" => weight = 300,
+            _ => match t.parse::<u16>() {
+                Ok(n) => weight = n,
+                Err(_) => break,
+            },
         }
-        if matches!(t.as_str(), "bold" | "bolder" | "lighter") || t.parse::<u16>().is_ok() {
-            style.font_weight = match t.as_str() {
-                "bold" => 700,
-                "bolder" => 700,
-                "lighter" => 300,
-                _ => t.parse::<u16>().unwrap_or(400),
-            };
-            idx += 1;
-            continue;
-        }
-        break;
+        idx += 1;
     }
     if idx >= tokens.len() {
         return;
     }
+    style.font_style = font_style;
+    style.font_weight = weight;
     let size_token = &tokens[idx];
     let (size_part, line_part) = match size_token.split_once('/') {
         Some((s, l)) => (s, Some(l)),
         None => (size_token.as_str(), None),
     };
-    if let Some(l) = parse_length(size_part, ctx.font_size, ctx.root_font_size, ctx.viewport) {
-        if let Some(px) = l.resolve(ctx.font_size) {
-            style.font_size = px;
-        }
-    }
+    // The longhand resolves keywords and keeps the `medium` bookkeeping that
+    // decides whether a monospace family drops to the 13px fixed default; an
+    // explicit `font: 16px …` on body opts its `<code>` out of that.
+    style.apply("font-size", size_part, ctx);
     if let Some(lp) = line_part {
         if let Ok(n) = lp.trim().parse::<f32>() {
             style.line_height_factor = Some(n);
@@ -2413,8 +2421,7 @@ fn parse_font_shorthand(style: &mut ComputedStyle, value: &str, ctx: &StyleCtx) 
     }
     idx += 1;
     if idx < tokens.len() {
-        let family: Vec<String> = tokens[idx..].iter().map(|f| strip_quotes(f)).collect();
-        style.font_family = family.join(", ");
+        style.apply("font-family", &tokens[idx..].join(" "), ctx);
     }
 }
 
@@ -2948,6 +2955,27 @@ mod tests {
         assert!(s.apply("font-size", "16px", &ctx()));
         s.resolve_medium_monospace();
         assert_eq!(s.font_size, 16.0);
+    }
+
+    #[test]
+    fn font_shorthand_resets_its_longhands() {
+        // `body { font: 16px sans-serif }` is an explicit length, so a
+        // monospace descendant stays at 16px like Chromium's.
+        let c = ctx();
+        let mut body = ComputedStyle::inherit_base(&ComputedStyle::initial());
+        body.font_weight = 700;
+        assert!(body.apply("font", "16px Segoe UI, sans-serif", &c));
+        assert!(!body.font_size_medium);
+        assert_eq!(body.font_weight, 400);
+        assert_eq!(body.font_family, "Segoe UI, sans-serif");
+        let mut code = ComputedStyle::inherit_base(&body);
+        code.font_family = "monospace".into();
+        code.resolve_medium_monospace();
+        assert_eq!(code.font_size, 16.0);
+        // Keywords go through the longhand too.
+        let mut s = ComputedStyle::inherit_base(&ComputedStyle::initial());
+        assert!(s.apply("font", "italic bold small serif", &c));
+        assert_eq!((s.font_size, s.font_weight, s.font_style), (13.0, 700, FontStyle::Italic));
     }
 
     #[test]

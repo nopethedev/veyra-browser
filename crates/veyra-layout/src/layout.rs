@@ -2974,7 +2974,10 @@ impl<'a> Engine<'a> {
                     pending_space = None;
                 }
                 TokenKind::Space { width } => {
-                    if !current.is_empty() {
+                    // Collapsing keeps the first space of a run, so
+                    // `x </span> <b> y` takes the regular space's width, not
+                    // the wider bold one that comes last.
+                    if !current.is_empty() && pending_space.is_none() {
                         pending_space = Some(*width);
                     }
                 }
@@ -4323,43 +4326,83 @@ impl<'a> Engine<'a> {
             let (w, _) = self.measure_atomic(node, style, self.containing_block().w);
             return w;
         }
+        let mut line = MaxContentLine::default();
+        self.max_content_inline(node, style, depth, &mut line);
+        line.break_line();
+        self.clamp_intrinsic(style, line.widest + extra)
+    }
+
+    /// Feeds the inline content of `node` into `line`, the way the line
+    /// breaker would place it on one unbroken line.
+    ///
+    /// Inline elements are walked in the same stream as their parent's text,
+    /// because white-space collapsing ignores inline box boundaries: a space
+    /// only takes room when content sits on both sides of it on the line.
+    /// Measuring each inline child on its own and adding a space for every
+    /// whitespace edge counted the collapsible spaces around
+    /// `<td>\n  <code>…</code>\n</td>` (10px at 16px), so Markdown Guide's
+    /// code columns came out too wide and their tables wrapped differently.
+    /// A block-level child ends the current line, as its anonymous block
+    /// boxes do in layout.
+    fn max_content_inline(
+        &mut self,
+        node: NodeId,
+        style: &ComputedStyle,
+        depth: u32,
+        line: &mut MaxContentLine,
+    ) {
+        if depth > 30 {
+            return;
+        }
+        self.max_content_pseudo(node, PseudoElement::Before, line);
         let font = FontSpec::from_style(style);
         let space_w = self.fonts.measure(" ", &font) + style.word_spacing;
-        let mut total = 0.0f32;
-        let mut max = 0.0f32;
-        let mut has_text = false;
-        // A space that a text node ends with (or the next node begins with) is
-        // laid out by the line breaker as its own token, so max-content has to
-        // count it too. Dropping it sized a heading one space too narrow and
-        // wrapped its last word onto a second line.
-        let mut pending_space = false;
         for child in self.doc.rendered_children(node) {
             match self.doc.node(child).map(|n| n.node_type.clone()) {
-                Some(NodeType::Text(t)) => {
-                    has_text = true;
-                    let lead = t.starts_with([' ', '\t', '\n', '\r']);
-                    if total > 0.0 && (pending_space || lead) {
-                        total += space_w;
+                Some(NodeType::Text(t)) => match style.white_space {
+                    WhiteSpace::Normal | WhiteSpace::Nowrap => {
+                        self.max_content_collapsible(&t, style, &font, space_w, line)
                     }
-                    total += self.max_content_text_width(
-                        &t,
-                        &font,
-                        style.text_transform,
-                        style.word_spacing,
-                    );
-                    pending_space = t.ends_with([' ', '\t', '\n', '\r']);
-                }
+                    WhiteSpace::PreLine => {
+                        for (i, seg) in t.split('\n').enumerate() {
+                            if i > 0 {
+                                line.break_line();
+                            }
+                            self.max_content_collapsible(seg, style, &font, space_w, line);
+                        }
+                    }
+                    WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::BreakSpaces => {
+                        // Preserved white space: every segment breaks at its
+                        // newline and keeps its own spaces and tabs.
+                        let tab = "        ";
+                        for (i, seg) in t.split('\n').enumerate() {
+                            if i > 0 {
+                                line.break_line();
+                            }
+                            let seg = seg.trim_end_matches('\r');
+                            if seg.is_empty() {
+                                continue;
+                            }
+                            let seg = apply_text_transform(&seg.replace('\t', tab), style.text_transform);
+                            let w = self.fonts.measure(&seg, &font);
+                            line.push(w);
+                        }
+                    }
+                },
                 Some(NodeType::Element(_)) => {
                     let cs = self.style_of(child);
                     if cs.display == Display::None || cs.position.is_out_of_flow() {
                         continue;
                     }
+                    let tag = self.doc.tag_name(child);
                     // A `<br>` ends the line, so max-content is the widest
                     // segment, not the sum of both (MDN's hero heading).
-                    if self.doc.tag_name(child) == "br" {
-                        max = max.max(total);
-                        total = 0.0;
-                        pending_space = false;
+                    if tag == "br" {
+                        line.break_line();
+                        continue;
+                    }
+                    if cs.display == Display::Contents {
+                        self.max_content_inline(child, &cs, depth + 1, line);
                         continue;
                     }
                     // Margins are part of a child's contribution: a checkbox's
@@ -4367,30 +4410,76 @@ impl<'a> Engine<'a> {
                     // `<label><input type=checkbox> HTML</label>` came out
                     // 6px too narrow and wrapped its text.
                     let m = self.resolve_margins(&cs, 0.0);
+                    if cs.display == Display::Inline && !is_replaced_tag(tag) && !is_form_control(tag) {
+                        let pad = cs.padding.to_edges(0.0);
+                        let border = cs.border_edges_width();
+                        line.total += m.left + border.left + pad.left;
+                        self.max_content_inline(child, &cs, depth + 1, line);
+                        line.total += m.right + border.right + pad.right;
+                        continue;
+                    }
                     let w = self.max_content_width(child, &cs, depth + 1) + m.horizontal();
-                    if cs.display.is_inline_level() {
-                        if pending_space {
-                            total += space_w;
-                            pending_space = false;
-                        }
-                        total += w;
+                    if cs.display.is_inline_level() || is_replaced_tag(tag) && cs.display == Display::Inline {
+                        line.push(w);
+                    } else if cs.float != Float::None {
+                        line.widest = line.widest.max(w);
                     } else {
-                        max = max.max(w);
+                        line.break_line();
+                        line.widest = line.widest.max(w);
                     }
                 }
                 _ => {}
             }
         }
-        // Inline *elements* contribute to `total` just like direct text; the
-        // old check only looked at direct text nodes, so a block/flex item
-        // whose whole content was an inline-block child measured as zero and
-        // collapsed to its padding (Google's Sign in button, footer columns).
-        let inner = if total > 0.0 || has_text {
-            total.max(max)
-        } else {
-            max
+        self.max_content_pseudo(node, PseudoElement::After, line);
+    }
+
+    /// One collapsible text run: its words and inner spaces, plus at most one
+    /// space on either edge, which only takes room once content follows it.
+    fn max_content_collapsible(
+        &mut self,
+        t: &str,
+        style: &ComputedStyle,
+        font: &FontSpec,
+        space_w: f32,
+        line: &mut MaxContentLine,
+    ) {
+        let lead = t.starts_with(is_css_space);
+        let trail = t.ends_with(is_css_space);
+        if !t.split(is_css_space).any(|w| !w.is_empty()) {
+            if !t.is_empty() {
+                line.space(space_w);
+            }
+            return;
+        }
+        if lead {
+            line.space(space_w);
+        }
+        let w = self.max_content_text_width(t, font, style.text_transform, style.word_spacing);
+        line.push(w);
+        if trail {
+            line.space(space_w);
+        }
+    }
+
+    /// An in-flow `::before`/`::after` box of `node` on the current line.
+    fn max_content_pseudo(&mut self, node: NodeId, p: PseudoElement, line: &mut MaxContentLine) {
+        if !self.pseudo_generates_box(node, p) {
+            return;
+        }
+        let Some(ps) = self.styles.pseudo_style_rc(node, p) else {
+            return;
         };
-        self.clamp_intrinsic(style, inner + extra)
+        let m = self.resolve_margins(&ps, 0.0);
+        let w = self.pseudo_outer_width(&ps, 0.0) + m.horizontal();
+        if ps.display.is_inline_level() {
+            line.push(w);
+        } else if ps.float != Float::None {
+            line.widest = line.widest.max(w);
+        } else {
+            line.break_line();
+            line.widest = line.widest.max(w);
+        }
     }
 
     /// Applies the box's own definite `min-width`/`max-width` to an intrinsic
@@ -4578,8 +4667,19 @@ impl<'a> Engine<'a> {
                             let mut buf = [0u8; 4];
                             widest = widest.max(self.fonts.measure(ch.encode_utf8(&mut buf), &font));
                         }
-                    } else if style.white_space == WhiteSpace::Nowrap || style.white_space == WhiteSpace::Pre {
-                        widest = widest.max(self.fonts.measure(&text, &font));
+                    } else if style.white_space == WhiteSpace::Nowrap {
+                        // Newlines collapse to spaces like any other white
+                        // space; the run has no wrap opportunity.
+                        let words: Vec<&str> = text.split(is_css_space).filter(|w| !w.is_empty()).collect();
+                        widest = widest.max(self.fonts.measure(&words.join(" "), &font));
+                    } else if style.white_space == WhiteSpace::Pre {
+                        // Each preserved line is unbreakable on its own; a
+                        // `<pre>` is as wide as its longest line, not as all of
+                        // them joined.
+                        for seg in text.split('\n') {
+                            let seg = seg.trim_end_matches('\r').replace('\t', "        ");
+                            widest = widest.max(self.fonts.measure(&seg, &font));
+                        }
                     } else {
                         for word in text.split(is_css_space).filter(|w| !w.is_empty()) {
                             // A hyphen is a soft wrap opportunity: the
@@ -7883,6 +7983,41 @@ struct PlacedToken {
 /// ASCII whitespace as CSS collapsible whitespace. Notably NBSP is not here:
 /// it is a non-breaking space and must stay inside a word for measurement and
 /// line breaking.
+/// The line a max-content measurement is building (see `max_content_inline`).
+#[derive(Default)]
+struct MaxContentLine {
+    total: f32,
+    widest: f32,
+    /// A collapsible space after content, placed only if content follows.
+    pending: Option<f32>,
+    /// Whether anything but white space is on the line yet; a collapsible
+    /// space at the start of a line is removed.
+    content: bool,
+}
+
+impl MaxContentLine {
+    fn space(&mut self, w: f32) {
+        if self.content && self.pending.is_none() {
+            self.pending = Some(w);
+        }
+    }
+
+    fn push(&mut self, w: f32) {
+        if let Some(s) = self.pending.take() {
+            self.total += s;
+        }
+        self.total += w;
+        self.content = true;
+    }
+
+    fn break_line(&mut self) {
+        self.widest = self.widest.max(self.total);
+        self.total = 0.0;
+        self.pending = None;
+        self.content = false;
+    }
+}
+
 fn is_css_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\r' | '\n' | '\u{000C}')
 }

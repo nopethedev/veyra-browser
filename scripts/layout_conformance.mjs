@@ -163,6 +163,39 @@ const CASES = [
     keys: ['box', 'next'],
   },
 
+  {
+    // Collapsible spaces at a line's edges hang outside inline elements too:
+    // they take no room in a shrink-to-fit box (Markdown Guide's code cells).
+    name: 'max-content-edge-spaces', group: 'inline',
+    html: page('', `<div data-t=a style="float:left;line-height:20px">
+        <code>
+          Love**is**bold
+        </code>
+      </div><div style="clear:both"></div>
+      <div data-t=b style="float:left;line-height:20px"> <span> x </span> <b> y</b> </div>`),
+    keys: ['a', 'b'],
+  },
+  {
+    // `<pre>` lines are measured one by one, not joined into one line.
+    name: 'max-content-pre-lines', group: 'inline',
+    html: page('', `<div data-t=a style="float:left;line-height:20px"><pre style="margin:0">first line
+a much longer second line
+x</pre></div>`),
+    keys: ['a'],
+  },
+  {
+    // Fontconfig keeps the family and fakes the style: bold serif and bold
+    // italic sans keep their regular advances; `font:16px` on an ancestor
+    // keeps `monospace` at 16px instead of the 13px fixed default.
+    name: 'synthetic-style-widths', group: 'inline',
+    html: page('body{font:16px sans-serif}', `<div style="line-height:20px">
+      <span data-t=a style="font-family:serif;font-weight:bold">really important</span><br>
+      <span data-t=b style="font-family:serif;font-style:italic">really important</span><br>
+      <b><i data-t=c>really important</i></b><br>
+      <code data-t=d>really important</code></div>`),
+    keys: ['a', 'b', 'c', 'd'],
+  },
+
   // ---- floats ----------------------------------------------------------
   {
     name: 'float-left-pushes-line', group: 'float',

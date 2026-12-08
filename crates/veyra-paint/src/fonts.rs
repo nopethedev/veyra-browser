@@ -239,6 +239,12 @@ impl FontSystem {
         self.web.read().unwrap().len()
     }
 
+    /// Embedded face for `spec`. Fontconfig matches the family before the
+    /// style, so a family without a bold or italic face keeps its regular
+    /// face and the style is synthesised (see `synthetic_style`): bold serif
+    /// is DejaVu Serif emboldened, not DejaVu Sans Bold, and sans bold italic
+    /// is the oblique face emboldened. Switching faces instead measured
+    /// `<em><strong>` 18px and bold serif 15px wider than Chromium.
     fn base_index(&self, spec: &FontSpec) -> usize {
         let family = spec.family.to_ascii_lowercase();
         let mono = family.contains("mono") || family.contains("courier") || family.contains("consolas") || family.contains("menlo");
@@ -247,19 +253,29 @@ impl FontSystem {
         }
         let generic_serif = family.contains("serif") && !family.contains("sans-serif");
         let generic_sans = family.contains("sans-serif") || family.contains("arial") || family.contains("helvetica");
+        if generic_serif && !generic_sans {
+            return 3;
+        }
         if spec.italic {
-            if spec.bold() {
-                return 1;
-            }
             return 2;
         }
         if spec.bold() {
             return 1;
         }
-        if generic_serif && !generic_sans {
-            return 3;
-        }
         0
+    }
+
+    /// The bold and italic that face `idx` has to fake for `spec`, as
+    /// FreeType/Skia do when the matched face lacks them: (embolden, skew).
+    /// Only embedded faces are synthesised; downloaded faces are drawn as
+    /// declared.
+    fn synthetic_style(&self, idx: usize, spec: &FontSpec) -> (bool, bool) {
+        if idx >= self.fonts.len() {
+            return (false, false);
+        }
+        let has_bold = idx == 1;
+        let has_italic = idx == 2;
+        (spec.bold() && !has_bold, spec.italic && !has_italic)
     }
 
     /// First downloaded face that matches one of the requested families, best
@@ -542,7 +558,12 @@ impl FontSystem {
         let size_q = ((spec.size.max(1.0)) * 2.0).round().clamp(2.0, 800.0) as u32;
         let web = self.web.read().unwrap();
         let idx = self.face_for(&web, spec, ch) as u32;
-        let key = (idx, ch as u32, size_q);
+        let (fake_bold, fake_italic) = self.synthetic_style(idx as usize, spec);
+        let key = (
+            idx | if fake_bold { 0x4000_0000 } else { 0 } | if fake_italic { 0x2000_0000 } else { 0 },
+            ch as u32,
+            size_q,
+        );
         if let Some(g) = self.cache.lock().unwrap().get(&key) {
             return g.clone();
         }
@@ -554,14 +575,21 @@ impl FontSystem {
         };
         let px = size_q as f32 / 2.0 * adjust;
         let (metrics, bitmap) = font.rasterize(ch, px);
-        let glyph = Arc::new(Glyph {
+        let mut g = Glyph {
             width: metrics.width,
             height: metrics.height,
             xmin: metrics.xmin,
             ymin: metrics.ymin,
             advance: metrics.advance_width,
             bitmap,
-        });
+        };
+        if fake_bold {
+            g = embolden(g, px);
+        }
+        if fake_italic {
+            g = skew_oblique(g);
+        }
+        let glyph = Arc::new(g);
         drop(web);
         let mut cache = self.cache.lock().unwrap();
         if cache.len() >= GLYPH_CACHE_LIMIT {
@@ -851,6 +879,96 @@ impl FontSystem {
     }
 }
 
+
+/// Synthetic bold, as Skia asks FreeType for it: the outline grows by
+/// ppem/24 (`FT_Outline_Embolden`), the advance stays the same. Here the
+/// coverage is dilated right and up by that amount, the fractional part
+/// weighted, so the glyph keeps its origin and baseline.
+fn embolden(g: Glyph, ppem: f32) -> Glyph {
+    let strength = (ppem / 24.0).clamp(0.0, 4.0);
+    if g.width == 0 || g.height == 0 || strength <= 0.0 {
+        return g;
+    }
+    let reach = strength.ceil() as usize;
+    let frac = strength - strength.floor();
+    let weight = |d: usize| -> f32 {
+        if (d as f32) <= strength.floor() {
+            1.0
+        } else {
+            frac
+        }
+    };
+    let (w, h) = (g.width + reach, g.height + reach);
+    // Horizontal pass: each pixel takes the strongest coverage up to `reach`
+    // pixels to its left.
+    let mut horiz = vec![0f32; g.height * w];
+    for y in 0..g.height {
+        for x in 0..w {
+            let mut v = 0f32;
+            for d in 0..=reach {
+                if x >= d && x - d < g.width {
+                    v = v.max(g.bitmap[y * g.width + x - d] as f32 * weight(d));
+                }
+            }
+            horiz[y * w + x] = v;
+        }
+    }
+    // Vertical pass: rows grow upwards, so the new rows go on top and the
+    // bottom edge (and `ymin`) is unchanged.
+    let mut out = vec![0u8; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut v = 0f32;
+            for d in 0..=reach {
+                // Output row y corresponds to source row y - reach; a source
+                // row below it (larger index) spreads upwards into it.
+                let src = y as isize - reach as isize + d as isize;
+                if src >= 0 && (src as usize) < g.height {
+                    v = v.max(horiz[src as usize * w + x] * weight(d));
+                }
+            }
+            out[y * w + x] = v.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Glyph { width: w, height: h, xmin: g.xmin, ymin: g.ymin, advance: g.advance, bitmap: out }
+}
+
+/// Synthetic oblique: Skia's fake italic shears by 1/4 (x += y/4 above the
+/// baseline), resampled per row with linear weights.
+fn skew_oblique(g: Glyph) -> Glyph {
+    const SKEW: f32 = 0.25;
+    if g.width == 0 || g.height == 0 {
+        return g;
+    }
+    // Height of a row's centre above the baseline, in pixels.
+    let rise = |row: usize| g.ymin as f32 + (g.height - 1 - row) as f32 + 0.5;
+    let min_shift = SKEW * rise(g.height - 1);
+    let max_shift = SKEW * rise(0);
+    let base = min_shift.floor();
+    let w = g.width + (max_shift - base).ceil() as usize + 1;
+    let mut out = vec![0f32; w * g.height];
+    for row in 0..g.height {
+        let shift = SKEW * rise(row) - base;
+        let whole = shift.floor() as usize;
+        let f = shift - shift.floor();
+        for x in 0..g.width {
+            let c = g.bitmap[row * g.width + x] as f32;
+            out[row * w + x + whole] += c * (1.0 - f);
+            if x + whole + 1 < w {
+                out[row * w + x + whole + 1] += c * f;
+            }
+        }
+    }
+    Glyph {
+        width: w,
+        height: g.height,
+        xmin: g.xmin + base as i32,
+        ymin: g.ymin,
+        advance: g.advance,
+        bitmap: out.into_iter().map(|v| v.round().clamp(0.0, 255.0) as u8).collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -869,6 +987,34 @@ mod tests {
         assert!(!g.bitmap.is_empty());
         let m = fonts.metrics(&spec(16.0));
         assert!(m.ascent > 10.0 && m.descent > 0.0);
+    }
+
+    #[test]
+    fn missing_styles_are_synthesised_in_the_requested_family() {
+        let fonts = FontSystem::new();
+        let with = |family: &str, weight: u16, italic: bool| FontSpec {
+            family: family.into(),
+            size: 16.0,
+            weight,
+            italic,
+            letter_spacing: 0.0,
+        };
+        let text = "really important";
+        // Bold serif keeps DejaVu Serif's advances (Chromium: 131px), and
+        // bold italic sans keeps the oblique face's (128px).
+        let serif = fonts.measure(text, &with("serif", 400, false));
+        assert_eq!(fonts.measure(text, &with("serif", 700, false)), serif);
+        assert_eq!(fonts.measure(text, &with("serif", 400, true)), serif);
+        let oblique = fonts.measure(text, &with("sans-serif", 400, true));
+        assert_eq!(fonts.measure(text, &with("sans-serif", 700, true)), oblique);
+        // The faked glyph is drawn heavier (and sheared) but advances the same.
+        let plain = fonts.glyph(&with("serif", 400, false), 'H');
+        let bold = fonts.glyph(&with("serif", 700, false), 'H');
+        let ink = |g: &Glyph| g.bitmap.iter().map(|&v| v as u32).sum::<u32>();
+        assert!(ink(&bold) > ink(&plain) * 11 / 10);
+        assert_eq!(bold.advance, plain.advance);
+        let italic = fonts.glyph(&with("serif", 400, true), 'H');
+        assert!(italic.width > plain.width);
     }
 
     #[test]
