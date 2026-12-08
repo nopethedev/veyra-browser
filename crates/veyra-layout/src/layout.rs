@@ -5,7 +5,7 @@
 //! boxes for backgrounds/borders/clipping, and flat lists of text fragments
 //! and image placements for painting and hit-testing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use veyra_common::{Edges, Point, Rect, Size, Url};
@@ -100,6 +100,10 @@ pub struct LayoutBox {
     pub style: Rc<ComputedStyle>,
     pub kind: LayoutKind,
     pub rect: Rect,
+    /// Conservative page-coordinate ink reach of this box and its painted
+    /// descendants. Paint uses it to drop a whole subtree that misses the
+    /// clip; `finish_tree` fills it after layout.
+    pub paint_bounds: Rect,
     pub content: Rect,
     pub border: Edges,
     pub padding: Edges,
@@ -321,6 +325,18 @@ pub fn layout_document(
         root.rect.h = viewport.h;
         root.content.h = (viewport.h - root.padding.vertical() - root.border.vertical()).max(0.0);
     }
+    tree.texts = engine.texts;
+    tree.images = engine.images_out;
+    tree.root = Some(root);
+    finish_tree(&mut tree, doc);
+    tree
+}
+
+/// Recomputes the scrollable size, per-node boxes and script-visible metrics
+/// after a root or a subtree changed. Layout itself only produces the box tree
+/// and text; these maps are what `getBoundingClientRect` and damage diffing
+/// read, so every path that replaces boxes has to refresh them.
+fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     // Relatively positioned or overflowing content extends the scrollable
     // area even though it does not affect flow (Chromium's scrollWidth).
     fn overflow_bounds(b: &LayoutBox, right: &mut f32, bottom: &mut f32) {
@@ -344,15 +360,11 @@ pub fn layout_document(
             overflow_bounds(c, right, bottom);
         }
     }
+    let Some(root) = &tree.root else { return };
     let mut content_w = root.rect.right();
     let mut content_h = root.rect.bottom();
-    overflow_bounds(&root, &mut content_w, &mut content_h);
-    let content_h = content_h.max(viewport.h);
-    let content_w = content_w.max(viewport.w);
-    tree.content_size = Size::new(content_w, content_h);
-    tree.texts = engine.texts;
-    tree.images = engine.images_out;
-    tree.root = Some(root);
+    overflow_bounds(root, &mut content_w, &mut content_h);
+    tree.content_size = Size::new(content_w.max(tree.viewport.w), content_h.max(tree.viewport.h));
     // Text produces fragments, not boxes, so a line that overflows its block
     // (`height: 10px` with 19px text) is invisible to the box tree. Record the
     // ink extent per owning element so it counts as scrollable overflow.
@@ -365,43 +377,315 @@ pub fn layout_document(
     }
     let mut boxes = HashMap::new();
     let mut metrics = HashMap::new();
-    if let Some(root) = &tree.root {
-        let mut own: HashMap<NodeId, (Rect, LayoutKind)> = HashMap::new();
-        let mut generated: HashMap<NodeId, Rect> = HashMap::new();
-        collect_boxes(root, &mut own, &mut generated);
-        // A host's generated boxes are part of its geometry only when it has
-        // no box of its own (an `<a>` that is nothing but a `::before` icon)
-        // or when it is an inline, whose fragments contain them. A block or
-        // flex host reports its own border box: MDN's spotlight quote hangs
-        // its `::before` 24px outside and is still 533px wide in Chromium.
-        for (node, (rect, kind)) in &own {
-            let r = match (kind, generated.get(node)) {
-                (LayoutKind::Inline, Some(g)) => rect.union(g),
-                _ => *rect,
-            };
-            boxes.insert(*node, r);
+    let mut own: HashMap<NodeId, (Rect, LayoutKind)> = HashMap::new();
+    let mut generated: HashMap<NodeId, Rect> = HashMap::new();
+    collect_boxes(root, &mut own, &mut generated);
+    // A host's generated boxes are part of its geometry only when it has
+    // no box of its own (an `<a>` that is nothing but a `::before` icon)
+    // or when it is an inline, whose fragments contain them. A block or
+    // flex host reports its own border box: MDN's spotlight quote hangs
+    // its `::before` 24px outside and is still 533px wide in Chromium.
+    for (node, (rect, kind)) in &own {
+        let r = match (kind, generated.get(node)) {
+            (LayoutKind::Inline, Some(g)) => rect.union(g),
+            _ => *rect,
+        };
+        boxes.insert(*node, r);
+    }
+    for (node, g) in generated {
+        boxes.entry(node).or_insert(g);
+    }
+    // Row groups get no box of their own (rows are laid out straight
+    // into the table), but scripts measure them: `tbody` was 0x0 on
+    // every table page. Their border box spans their rows.
+    let mut groups: HashMap<NodeId, Rect> = HashMap::new();
+    for (node, rect) in &boxes {
+        let Some(parent) = doc.parent(*node) else { continue };
+        if matches!(doc.tag_name(parent), "tbody" | "thead" | "tfoot") && !own.contains_key(&parent) {
+            groups.entry(parent).and_modify(|r| *r = r.union(rect)).or_insert(*rect);
         }
-        for (node, g) in generated {
-            boxes.entry(node).or_insert(g);
-        }
-        // Row groups get no box of their own (rows are laid out straight
-        // into the table), but scripts measure them: `tbody` was 0x0 on
-        // every table page. Their border box spans their rows.
-        let mut groups: HashMap<NodeId, Rect> = HashMap::new();
-        for (node, rect) in &boxes {
-            let Some(parent) = engine.doc.parent(*node) else { continue };
-            if matches!(engine.doc.tag_name(parent), "tbody" | "thead" | "tfoot") && !own.contains_key(&parent) {
-                groups.entry(parent).and_modify(|r| *r = r.union(rect)).or_insert(*rect);
-            }
-        }
-        for (node, r) in groups {
-            boxes.insert(node, r);
-        }
-        collect_metrics(root, &text_bounds, &mut Vec::new(), &mut metrics);
+    }
+    for (node, r) in groups {
+        boxes.insert(node, r);
+    }
+    collect_metrics(root, &text_bounds, &mut Vec::new(), &mut metrics);
+    // Text can paint outside its owning box, and shadows paint outside the
+    // border box, so neither the box tree nor the text runs alone can answer
+    // "does this subtree touch the clip?". Fold both into one conservative
+    // rect per subtree; paint then drops whole branches for a band.
+    let mut ink: HashMap<NodeId, Rect> = HashMap::new();
+    for t in &tree.texts {
+        let Some(n) = t.owner.or(t.node) else { continue };
+        ink.entry(n).and_modify(|r| *r = r.union(&t.rect)).or_insert(t.rect);
+    }
+    if let Some(root) = tree.root.as_mut() {
+        fill_paint_bounds(root, &ink);
     }
     tree.boxes = boxes;
     tree.metrics = metrics;
-    tree
+}
+
+fn fill_paint_bounds(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
+    let mut r = b.rect;
+    if let Some(n) = b.node {
+        if let Some(t) = ink.get(&n) {
+            r = r.union(t);
+        }
+    }
+    // A transform can put the box anywhere; keep its whole branch unculled.
+    if b.style.transform.is_some() {
+        r = Rect::new(-1.0e6, -1.0e6, 2.0e6, 2.0e6);
+    }
+    for sh in &b.style.box_shadows {
+        if sh.inset {
+            continue;
+        }
+        let reach = sh.x.abs().max(sh.y.abs()) + sh.spread + sh.blur;
+        r = Rect::new(r.x - reach, r.y - reach, r.w + reach * 2.0, r.h + reach * 2.0);
+    }
+    for c in &mut b.children {
+        r = r.union(&fill_paint_bounds(c, ink));
+    }
+    b.paint_bounds = r;
+    r
+}
+
+fn box_path(root: &LayoutBox, node: NodeId) -> Option<Vec<usize>> {
+    if root.node == Some(node) {
+        return Some(Vec::new());
+    }
+    for (i, c) in root.children.iter().enumerate() {
+        if let Some(mut p) = box_path(c, node) {
+            p.insert(0, i);
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn box_at<'a>(root: &'a LayoutBox, path: &[usize]) -> Option<&'a LayoutBox> {
+    let mut b = root;
+    for i in path {
+        b = b.children.get(*i)?;
+    }
+    Some(b)
+}
+
+fn box_at_mut<'a>(root: &'a mut LayoutBox, path: &[usize]) -> Option<&'a mut LayoutBox> {
+    let mut b = root;
+    for i in path {
+        b = b.children.get_mut(*i)?;
+    }
+    Some(b)
+}
+
+fn subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
+    if let Some(n) = b.node {
+        out.insert(n);
+    }
+    for c in &b.children {
+        subtree_nodes(c, out);
+    }
+}
+
+/// Reflows one dirty subtree inside an out-of-flow container instead of the
+/// document. This is deliberately conservative: it accepts a block whose
+/// width is known from the previous layout, whose ancestors up to an
+/// out-of-flow/definite-height box are auto-height blocks with no following
+/// siblings, and stops there. The caller falls back to `layout_document` for
+/// every case it does not prove safe.
+pub fn relayout_subtree(
+    doc: &Document,
+    styles: &StyleEngine,
+    fonts: &dyn TextMeasure,
+    images: &dyn ImageInfo,
+    viewport: Size,
+    tree: &mut LayoutTree,
+    dirty: &[NodeId],
+) -> bool {
+    if tree.viewport != viewport || dirty.is_empty() {
+        return false;
+    }
+    let Some(root) = tree.root.as_ref() else { return false };
+    let mut paths = Vec::new();
+    for n in dirty {
+        let mut cur = Some(*n);
+        let mut found = None;
+        while let Some(c) = cur {
+            if let Some(p) = box_path(root, c) {
+                found = Some(p);
+                break;
+            }
+            cur = doc.parent(c);
+        }
+        let Some(p) = found else { return false };
+        paths.push(p);
+    }
+    let mut lca = paths[0].clone();
+    for p in &paths[1..] {
+        let n = lca.iter().zip(p).take_while(|(a, b)| a == b).count();
+        lca.truncate(n);
+    }
+    if lca.is_empty() {
+        return false;
+    }
+    let candidate = box_at(root, &lca).unwrap();
+    let Some(node) = candidate.node else { return false };
+    if candidate.kind != LayoutKind::Block
+        || candidate.style.display != Display::Block
+        || candidate.style.position != Position::Static
+        || candidate.style.float != Float::None
+        || candidate.style.transform.is_some()
+        || !candidate.style.height.is_auto()
+        || candidate.style.overflow_x != Overflow::Visible
+        || candidate.style.overflow_y != Overflow::Visible
+        || candidate.clip
+        || candidate.style.opacity < 0.999
+    {
+        return false;
+    }
+    let Some(parent_path) = lca.split_last().map(|(_, p)| p.to_vec()) else { return false };
+    let parent = box_at(root, &parent_path).unwrap();
+    let child_index = *lca.last().unwrap();
+    if child_index + 1 != parent.children.len() {
+        return false;
+    }
+    // Height changes propagate through auto-height block ancestors. Once the
+    // chain reaches an out-of-flow box, that box positions against its own
+    // containing block, so its siblings cannot move; require evidence that it
+    // is not shrink-wrapping this child (its old height already clips it).
+    let mut heights: Vec<Vec<usize>> = Vec::new();
+    let mut cur = lca.clone();
+    let mut stopped = false;
+    loop {
+        if cur.is_empty() {
+            break;
+        }
+        let p = &cur[..cur.len() - 1];
+        let parent = box_at(root, p).unwrap();
+        if parent.style.position != Position::Static {
+            let child = box_at(root, &cur).unwrap();
+            if parent.rect.bottom() + 0.5 >= child.rect.bottom() {
+                return false;
+            }
+            stopped = true;
+            break;
+        }
+        if !parent.style.height.is_auto() {
+            stopped = true;
+            break;
+        }
+        if *cur.last().unwrap() + 1 != parent.children.len()
+            || parent.kind != LayoutKind::Block
+            || parent.style.display != Display::Block
+            || parent.style.float != Float::None
+        {
+            return false;
+        }
+        heights.push(p.to_vec());
+        cur = p.to_vec();
+    }
+    if !stopped {
+        return false;
+    }
+    let old_h = candidate.rect.h;
+    let old_x = candidate.rect.x;
+    let old_y = candidate.rect.y;
+    let old_w = candidate.rect.w;
+    let kind = candidate.kind;
+    let pseudo = candidate.pseudo;
+    let mut old_nodes = HashSet::new();
+    subtree_nodes(candidate, &mut old_nodes);
+    let mut engine = Engine {
+        doc,
+        styles,
+        fonts,
+        images,
+        viewport,
+        texts: Vec::new(),
+        images_out: Vec::new(),
+        cb_stack: Vec::new(),
+        measuring: 0,
+        depth: 0,
+        active_floats: Vec::new(),
+        bfc_float_bottoms: Vec::new(),
+        pending_indent: 0.0,
+        suppress_auto_margins: false,
+        fitting_buttons: Vec::new(),
+        cell_border: None,
+        atomic_cache: HashMap::new(),
+        flex_baselines: HashMap::new(),
+        base_url_cache: std::cell::OnceCell::new(),
+        img_size_cache: std::cell::RefCell::new(HashMap::new()),
+        inline_cb_w: None,
+        max_content_cache: HashMap::new(),
+        min_content_cache: HashMap::new(),
+        icb_w: viewport.w,
+        debug_grid: false,
+    };
+    let mut new_box = engine.layout_element(
+        node,
+        pseudo,
+        old_x,
+        old_y,
+        old_w,
+        None,
+        Some(old_w),
+        None,
+        kind,
+        0,
+    );
+    new_box.rect.x = old_x;
+    new_box.rect.y = old_y;
+    new_box.rect.w = old_w;
+    let delta = new_box.rect.h - old_h;
+    let root = tree.root.as_mut().unwrap();
+    *box_at_mut(root, &lca).unwrap() = new_box;
+    for p in &heights {
+        if let Some(b) = box_at_mut(root, p) {
+            b.rect.h = (b.rect.h + delta).max(0.0);
+            b.content.h = (b.content.h + delta).max(0.0);
+        }
+    }
+    // Replace the old subtree's text and image runs in place, so paint order
+    // among the remaining runs is unchanged.
+    let mut first_text = tree.texts.len();
+    let mut kept = Vec::with_capacity(tree.texts.len());
+    for t in tree.texts.drain(..) {
+        let inside = t.node.is_some_and(|n| old_nodes.contains(&n))
+            || t.owner.is_some_and(|n| old_nodes.contains(&n));
+        if inside {
+            first_text = first_text.min(kept.len());
+        } else {
+            kept.push(t);
+        }
+    }
+    kept.splice(first_text..first_text, engine.texts);
+    tree.texts = kept;
+    let mut first_image = tree.images.len();
+    let mut kept = Vec::with_capacity(tree.images.len());
+    for im in tree.images.drain(..) {
+        if old_nodes.contains(&im.node) {
+            first_image = first_image.min(kept.len());
+        } else {
+            kept.push(im);
+        }
+    }
+    kept.splice(first_image..first_image, engine.images_out);
+    tree.images = kept;
+    finish_tree(tree, doc);
+    if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+        eprintln!(
+            "[incremental] <{}> id={:?} nodes={} h {:.1}->{:.1} delta={:.1}",
+            doc.tag_name(node),
+            doc.attr(node, "id"),
+            dirty.len(),
+            old_h,
+            old_h + delta,
+            delta
+        );
+    }
+    true
 }
 
 /// Fills `out` with each element's border box, border widths and scrollable
@@ -1328,6 +1612,7 @@ impl<'a> Engine<'a> {
             image,
             svg,
             scroll_size,
+            paint_bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
             collapsed_top,
             collapsed_bottom,
             abs_cb: None,
@@ -3161,6 +3446,7 @@ impl<'a> Engine<'a> {
                 image: None,
                 svg: None,
                 scroll_size: rect.size(),
+                paint_bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
                 collapsed_top: 0.0,
                 collapsed_bottom: 0.0,
                 abs_cb: None,
@@ -4410,6 +4696,7 @@ impl<'a> Engine<'a> {
                 image: None,
                 svg: None,
                 scroll_size: Size::new(w, inline_h),
+                paint_bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
                 collapsed_top: 0.0,
                 collapsed_bottom: 0.0,
                 abs_cb: None,
@@ -4454,6 +4741,7 @@ impl<'a> Engine<'a> {
             image: None,
             svg: None,
             scroll_size: rect.size(),
+            paint_bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
             collapsed_top: 0.0,
             collapsed_bottom: 0.0,
             abs_cb: None,
@@ -6779,6 +7067,7 @@ impl<'a> Engine<'a> {
                 image: None,
                 svg: None,
                 scroll_size: Size::ZERO,
+                paint_bounds: Rect::new(0.0, 0.0, 0.0, 0.0),
                 collapsed_top: 0.0,
                 collapsed_bottom: 0.0,
                 abs_cb: None,

@@ -1578,32 +1578,37 @@ impl Page {
             resolve_normal_line_heights(&mut s.styles, &*self.fonts);
         }
         let t1 = std::time::Instant::now();
-        veyra_css::values::begin_container_pass();
-        let mut tree = {
-            let s = self.state.borrow();
-            layout_document(
-                &s.doc,
-                &s.styles,
-                &*self.fonts,
-                &EngineImages(&s.images),
-                self.viewport,
-            )
-        };
-        // `cq` units resolve against a query container's size, which only
-        // layout knows. When a container turned out to be a different size than
-        // the style pass assumed, restyle and lay out once more so those
-        // declarations use the real size.
-        if veyra_css::values::commit_container_sizes() {
+        // A restyle that only moved one subtree can reflow that subtree in
+        // place. The layout crate decides whether the dirty roots share a
+        // root it can prove safe; anything else falls through to the full
+        // document below. This must not run after a full-restyle/DOM change,
+        // whose new boxes can be anywhere.
+        let mut incremental = false;
+        {
+            let mut s = self.state.borrow_mut();
+            let dirty: Vec<NodeId> = s.layout_dirty.drain().collect();
+            if !s.layout_full
+                && !dirty.is_empty()
+                && std::env::var_os("VEYRA_NO_INCREMENTAL").is_none()
             {
-                let mut s = self.state.borrow_mut();
-                s.styles.set_viewport(self.viewport.w, self.viewport.h);
-                let DomState { styles, doc, .. } = &mut *s;
-                styles.compute(doc);
-                resolve_normal_line_heights(styles, &*self.fonts);
-                s.styles_seq = s.mutation_seq;
+                if let Some(old) = self.layout.as_mut() {
+                    incremental = veyra_layout::relayout_subtree(
+                        &s.doc,
+                        &s.styles,
+                        &*self.fonts,
+                        &EngineImages(&s.images),
+                        self.viewport,
+                        old,
+                        &dirty,
+                    );
+                }
             }
+        }
+        let mut tree = if incremental {
+            self.layout.take().unwrap()
+        } else {
             veyra_css::values::begin_container_pass();
-            tree = {
+            let mut tree = {
                 let s = self.state.borrow();
                 layout_document(
                     &s.doc,
@@ -1613,8 +1618,34 @@ impl Page {
                     self.viewport,
                 )
             };
-            veyra_css::values::commit_container_sizes();
-        }
+            // `cq` units resolve against a query container's size, which only
+            // layout knows. When a container turned out to be a different size than
+            // the style pass assumed, restyle and lay out once more so those
+            // declarations use the real size.
+            if veyra_css::values::commit_container_sizes() {
+                {
+                    let mut s = self.state.borrow_mut();
+                    s.styles.set_viewport(self.viewport.w, self.viewport.h);
+                    let DomState { styles, doc, .. } = &mut *s;
+                    styles.compute(doc);
+                    resolve_normal_line_heights(styles, &*self.fonts);
+                    s.styles_seq = s.mutation_seq;
+                }
+                veyra_css::values::begin_container_pass();
+                tree = {
+                    let s = self.state.borrow();
+                    layout_document(
+                        &s.doc,
+                        &s.styles,
+                        &*self.fonts,
+                        &EngineImages(&s.images),
+                        self.viewport,
+                    )
+                };
+                veyra_css::values::commit_container_sizes();
+            }
+            tree
+        };
         let layout_ms = t1.elapsed().as_millis() as u64;
         self.timings.style_ms += (t1 - t0).as_millis() as u64;
         self.timings.layout_ms += layout_ms;

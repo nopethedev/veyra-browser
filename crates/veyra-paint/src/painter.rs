@@ -165,6 +165,7 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
         layer_budget: 6,
         svg_cache: HashMap::new(),
         fixed_mode: mode,
+        cull: std::env::var_os("VEYRA_PAINT_NO_CULL").is_none(),
         caret: cfg.caret,
         root: cfg.tree.root.as_ref().map(|r| r as *const LayoutBox).unwrap_or(std::ptr::null()),
         canvases: cfg.canvases,
@@ -194,6 +195,7 @@ struct Painter<'a> {
     /// colour, so a repeated icon is only drawn once.
     svg_cache: HashMap<(usize, u32, u32, u32), Arc<Image>>,
     fixed_mode: FixedMode,
+    cull: bool,
     caret: Option<(NodeId, usize, usize)>,
     /// The root box, which is always a stacking context.
     root: *const LayoutBox,
@@ -272,6 +274,22 @@ impl<'a> Painter<'a> {
             FixedMode::Skip => {}
         }
         let clip = self.clip_rect();
+        // The subtree's conservative ink reach decides whether anything at
+        // all can land in this band. A fixed box is mapped without scroll,
+        // exactly as its own paint is.
+        let pb = if b.style.position == Position::Fixed {
+            Rect::new(
+                (b.paint_bounds.x + self.offset.x) * self.scale,
+                (b.paint_bounds.y + self.offset.y) * self.scale,
+                b.paint_bounds.w * self.scale,
+                b.paint_bounds.h * self.scale,
+            )
+        } else {
+            self.map(b.paint_bounds)
+        };
+        if self.cull && pb.intersection(&clip).is_empty() {
+            return;
+        }
         let mapped = self.map(b.rect);
         let own_texts = b
             .node

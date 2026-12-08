@@ -121,6 +121,10 @@ pub struct DomState {
     /// Elements restyled since the paint tree was built whose new styles only
     /// change pixels; the paint tree takes their styles without a relayout.
     pub paint_patch: HashSet<NodeId>,
+    /// Elements whose restyle needs geometry: the nearest common layout root
+    /// can reflow just their subtree instead of the whole document. Emptied by
+    /// every layout, whether or not the subtree path accepted it.
+    pub layout_dirty: HashSet<NodeId>,
     /// A geometry change whose pixels cannot be described by the union of the
     /// changed boxes (a stacking or transform change, a changed pseudo box, a
     /// new stylesheet): the next repaint has to cover the viewport.
@@ -280,6 +284,7 @@ impl DomState {
             geom_epoch: 1,
             boxes_epoch: 0,
             paint_patch: HashSet::new(),
+            layout_dirty: HashSet::new(),
             layout_full: false,
             full_restyle: true,
             sheets_dirty: false,
@@ -547,6 +552,7 @@ impl DomState {
             }
             self.refresh_styles();
             self.dirty_nodes.clear();
+            self.layout_dirty.clear();
             self.full_restyle = false;
             self.geom_epoch += 1;
             self.layout_full = true;
@@ -603,7 +609,8 @@ impl DomState {
                     // Even when the batch needs a relayout, every element whose
                     // style changed still has to be repainted, so its box goes
                     // into the damage set.
-                    patched.extend(node_changed);
+                    patched.extend(node_changed.iter().copied());
+                    self.layout_dirty.extend(node_changed);
                     geom = true;
                     // Rectangle damage can only describe moved boxes. A change
                     // to stacking, a transform or the box's positioning
