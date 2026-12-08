@@ -1518,7 +1518,7 @@ bridge. No JS-compatibility workstream comes before the runtime.
 | Surface | State |
 |---|---|
 | Manifest V2 and V3 | **supported for loading**: `manifest_version`, name, version/version_name, background (`service_worker`, `scripts`, `page`, `persistent`, `type: module`), content scripts (`matches`, `exclude_matches`, `run_at`, `all_frames`, `js`, `css`), permissions/optional_permissions/host_permissions, web-accessible resources in the MV2 list and MV3 object forms, CSP in string and `extension_pages` forms, action/browser_action/page_action, options_ui/options_page, icons and commands. Paths are checked for package escape, required files must exist, action forms must match the manifest version, and MV1 returns `unsupported: Manifest V1` without loading code |
-| Unpacked install and ID | supported for directories; deterministic synthetic 32-hex ID. A second directory installs alongside the first and has its own storage. CRX3 install is the Phase 2 Chrome half below |
+| Unpacked install and ID | supported for directories (deterministic synthetic 32-hex ID) and signed `.crx` files (Chrome ID derived from the signing key). A second extension installs alongside the first and has its own storage |
 | Content scripts | supported for the match subset (`<all_urls>`, `*://*/*`, scheme/host wildcards and path globs); one isolated `Interp` per script file, shared DOM, JS and declared CSS are applied. `run_at` is parsed and recorded but all content scripts still run at the same post-load point; `all_frames` is parsed but frames are not implemented |
 | Isolation | supported both ways: page globals are invisible to content/background worlds, extension globals are invisible to page JS; tests assert both directions |
 | MV2 backgrounds | **supported**: persistent script backgrounds stay alive across the idle timer; non-persistent event pages (scripts or a page with external `<script src>` files) run and suspend, then re-evaluate on the next message. Inline scripts in background pages are rejected, matching extension CSP |
@@ -1531,7 +1531,7 @@ bridge. No JS-compatibility workstream comes before the runtime.
 | Extension CSP | enforced per extension world: `eval` and the `Function` constructor throw; manifests allowing `unsafe-eval`, `unsafe-inline` or remote script sources are rejected. Page CSP and page behavior are unchanged |
 | Action/options/icons/commands | parsed and validated as data; no action toolbar UI, popup runner or options page is implemented |
 | `tabs`, `scripting`, `alarms`, DNR, MV2 `webRequest`, context menus, remote code, XPI/AMO | unsupported / absent; listed again below as the next phases |
-| CRX3 install | implemented in the Phase 2 Chrome half (see below): header parse, RSA signature check against the embedded key, Chrome-style ID, manifest `key` match, ZIP extraction |
+| CRX3 install | **supported**: `Cr24` header parse, RSA/SHA-256 signature check against the embedded key, Chrome-style 32-character ID, signed-ID match, manifest `key` match, and guarded ZIP extraction (see the Phase 2 section) |
 
 The engine-side code is `crates/veyra-engine/src/extensions.rs`; package
 manifest/ID/storage/CRX policy is `crates/veyra-ext`. The shell discloses MV2
@@ -1555,15 +1555,48 @@ The last sweep remains all-capture median **8.30%**, 1024 viewport **9.77%**,
 installed, `extension_worlds` is empty and the page pump has no extra work, so
 the zero-extension rendering delta is zero.
 
-### Phase 2 Chrome half: not started in this commit
+### Phase 2 Chrome half: CRX3 installation
 
-The next part is real CRX3 installation: parse the `Cr24` header, verify the
-RSA signature against the embedded public key, derive the 32-character ID from
-that key the way Chrome does, reject tampered packages and a CRX whose ID does
-not match the manifest `key`, then install from `.crx`. ZIP reading and crypto
-must remain pure Rust. Dependencies will be audited before they enter the
-lockfile; no C toolchain, `ring` or OpenSSL. It is not present in the Phase 1b
-commit, so this section must not be read as a capability yet.
+`crates/veyra-ext/src/crx.rs` and `crx::zip` install a real `.crx` package
+from the store. The pipeline is:
+
+1. **Header.** `Cr24`, version 3, a bounded (1 MiB) protobuf `CrxFileHeader`.
+   The parser reads `sha256_with_rsa` proofs and `signed_header_data`; CRX2,
+   ZIP64 and ECDSA-only packages are refused with an explicit message.
+2. **Signature.** RSA PKCS#1 v1.5 / SHA-256 over
+   `"CRX3 SignedData\0" || u32le(len) || signed_header_data || zip`. The key
+   whose SHA-256 derives the 16-byte ID in the signed data must verify; a
+   tampered archive, a bad signature or a CRX ID that does not derive from the
+   key is rejected before any file is written.
+3. **ID.** First 16 bytes of SHA-256 over the DER SubjectPublicKeyInfo, each
+   nibble mapped to `a`–`p` — the 32-character Chrome ID.
+4. **Manifest key.** If the manifest declares `key`, its base64 DER must equal
+   the signing key; a mismatch is refused.
+5. **Extraction.** ZIP central-directory parse plus stored/deflate entries,
+   with path-traversal, absolute-path, backslash, drive-letter, control
+   character, symlink, duplicate-name, encrypted-entry, ZIP64, per-file size,
+   total size, compression-ratio and CRC-32 checks. Extraction is staged in a
+   sibling directory and renamed only after the manifest loads, so a rejected
+   package leaves no extension directory and no staging directory behind.
+
+`Browser::load_extension` accepts a directory or a `.crx` path (the CLI's
+`--load-extension` takes either). CRX packages extract under
+`<profile>/extensions/<id>`; without a profile they go to the session temp
+directory. Dependencies added after audit: `rsa 0.9.8`, `sha2 0.10.9` (with the
+`oid` feature) and `miniz_oxide 0.9.1`. All three are pure Rust; `rsa` pulls
+`num-bigint-dig`, `sha2` uses RustCrypto's digest stack and `miniz_oxide` is
+the pure-Rust miniz port. No C toolchain, `ring` or OpenSSL enters the tree.
+
+Evidence: `cargo test -p veyra-ext` runs 22 tests (7 CRX, 8 ZIP, 7 manifest/
+storage) covering valid verification, Chrome ID derivation, tampered archive,
+bad signature, wrong ID, CRX2/reject paths, traversal, symlink, duplicate,
+ratio/size limits, CRC corruption and staging cleanup; the engine acceptance
+file adds `crx_install_verifies_signature_and_runs_the_package` and
+`crx_install_rejects_a_tampered_package_without_writing_anything`.
+
+Not supported, stated rather than faked: ECDSA proofs, CRX2 packages, ZIP64,
+encrypted entries, and store update/manifest-fetch flows. There is no
+`.crx`-specific UI beyond the loader and the manager listing.
 
 ## Known gaps, ranked by impact
 

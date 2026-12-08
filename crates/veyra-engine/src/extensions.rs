@@ -195,35 +195,28 @@ impl ExtensionHost {
         dir: impl AsRef<std::path::Path>,
     ) -> Result<String, String> {
         let package = ExtensionPackage::load_unpacked(dir).map_err(|e| e.to_string())?;
-        let id = package.id.clone();
-        if host.borrow().instance(&id).is_some() {
-            return Err(format!("extension {id} is already installed"));
+        register_package(host, package)
+    }
+
+    /// Install a signed CRX3 package under `root` and load it. The package is
+    /// verified and its ID derived from the signing key before extraction, so
+    /// a tampered archive or a key that disagrees with the signed ID never
+    /// reaches the extension loader.
+    pub fn load_crx(
+        host: &Rc<RefCell<ExtensionHost>>,
+        bytes: &[u8],
+        root: Option<PathBuf>,
+    ) -> Result<String, String> {
+        let inspection = veyra_ext::crx::parse_and_verify(bytes).map_err(|e| e.to_string())?;
+        if host.borrow().instance(&inspection.id).is_some() {
+            return Err(format!("extension {} is already installed", inspection.id));
         }
-        let persistent = package
-            .manifest
-            .background
-            .as_ref()
-            .map(|b| b.persistent)
-            .unwrap_or(false);
-        let storage = Rc::new(RefCell::new(ExtensionStorage::new(
-            host.borrow().storage_root.clone(),
-            &id,
-        )));
-        let listeners = Rc::new(RefCell::new(Vec::new()));
-        let instance = ExtensionInstance {
-            package,
-            storage,
-            background: None,
-            background_listeners: listeners,
-            connect_listeners: Rc::new(RefCell::new(Vec::new())),
-            background_running: false,
-            enabled: true,
-            persistent,
-            last_activity: Instant::now(),
-        };
-        host.borrow_mut().instances.push(instance);
-        init_background(host, &id)?;
-        Ok(id)
+        let root = root
+            .unwrap_or_else(|| std::env::temp_dir().join("veyra-extensions"))
+            .join("extensions");
+        let dir = root.join(&inspection.id);
+        let installed = veyra_ext::install_crx(bytes, &dir).map_err(|e| e.to_string())?;
+        register_package(host, installed.package)
     }
 
     pub fn instances(&self) -> impl Iterator<Item = &ExtensionInstance> {
@@ -1038,4 +1031,35 @@ pub fn attach_page(host: &Rc<RefCell<ExtensionHost>>, page: &mut Page) {
 /// installer has one place to grow when CRX3 and XPI land.
 pub fn load_error_text(error: LoadError) -> String {
     error.to_string()
+}
+
+fn register_package(
+    host: &Rc<RefCell<ExtensionHost>>,
+    package: ExtensionPackage,
+) -> Result<String, String> {
+    let id = package.id.clone();
+    if host.borrow().instance(&id).is_some() {
+        return Err(format!("extension {id} is already installed"));
+    }
+    let persistent = package
+        .manifest
+        .background
+        .as_ref()
+        .map(|b| b.persistent)
+        .unwrap_or(false);
+    let storage_root = host.borrow().storage_root.clone();
+    let instance = ExtensionInstance {
+        package,
+        storage: Rc::new(RefCell::new(ExtensionStorage::new(storage_root, &id))),
+        background: None,
+        background_listeners: Rc::new(RefCell::new(Vec::new())),
+        connect_listeners: Rc::new(RefCell::new(Vec::new())),
+        background_running: false,
+        enabled: true,
+        persistent,
+        last_activity: Instant::now(),
+    };
+    host.borrow_mut().instances.push(instance);
+    init_background(host, &id)?;
+    Ok(id)
 }

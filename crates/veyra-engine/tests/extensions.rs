@@ -406,3 +406,107 @@ fn manager_installs_two_disables_and_uninstalls_without_clobbering() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const TEST_CRX_KEY: &str = "-----BEGIN PRIVATE KEY-----
+MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCzr0PJOXusEY4h
+YmCdrjYxLTbHDR+PSA/bTJy2oj9WBKVN5wQHyDFniUIaLNMJQFfEdvzCS+QzoSgX
+JW1LkA0gzu4zh9emE4M1J4ktXBJHHLDU1lt/lSBgjiX4tEBBNeqXKy82WV2hj0mW
+4kB8W9uNT8Z+xALdi7XmmjBE90fNI5IobHS3+2OT1zYur3kHN0kz3YUPoOLkVtc/
+bTSkD6Lsa6irWGrpUDVt43XQVN9x3xJXUqDfF2EonOPf22gQKMBIfDw5lvJMoQrm
+0O8Sdu79rVVlOWwkfDT8xkCdgVh/bIr+T9TFdESYQhxUTGNYfH5fuiUx2G/X1KHN
+njnKu1nnAgMBAAECggEAHdLXqnI1umVI36D82PnNxDMf+2vh3XNK282x2TJsLB0l
+9ByFnmZg+jFdsmCBlUXZC3frE14V/hJ1SATjSNPGX2Kum15PByFdTsOa0NeOWmqY
+WHX3xoum+GpqQlxl/yzcHMPYgz8pUPkqcAu/mPnaIsX8npUZcKeRb+QPDPNfjIcK
+LLgCjEGJ0hMW1XXMymk/LnrmXpl/uK8FCBUzKjvlzxXaTDSegsWai01DTmMfrc2S
+oWb6CsmuK7YOXkNF8pMTd55cwT/9xMipnh/jN8aKJdX21CnyKk7gExbmAK0YVZa1
+womXm+3tjGMcfRNJ0jV0o4ECSAUFP6aphbIP0oKp6QKBgQDymU2TQiCvvAY/onam
+faptw0jufFj/rWAyLiFXG0WteAohzpydhylywlKkytudAzIHve6/z3K4MjvKuwGM
+qU6BVoV9xNFy84zByxWqDdP/XuyubR2rHhrle10TvnK8UC1LqoQ4PTg43Sg7p8w9
+Y91XqybuUfHcl3dnwyV3vRv1kwKBgQC9nEOin/yfKFJpoEwxdmZvXDqimvjJ3SFz
+7NoJ/xRXpgvwS5U2Yox+EcfHV10MSAC+RwtjECrgxOOKPjjEPVZRjWu5l/gkpsWj
+wJwiH9sZUHlr2v5mFvKKYbfpXGg6pERmq85SgwlXYwEBL6vUpeJymNwZCEFTWvHL
+sfHisp5+3QKBgFbnrg+Dj9wEOiTPmTt5JvVdEKJGL0egHya6ubzPiz1iFBcaQaZ4
+xdNTY3GfLd7oRyLY2k8iDFGJxTuRlDOEbxgMG5P7TqCkOJcvnhomC/yeT6EIe6lS
+BoaQk74/6jAldKR3eBgBbkOIjiIYsSSIwsDmEfMrrb29EMw97w0e1IY7AoGAeL53
++6mx75B32revjZf+Z0/uLvpNEA93bCEaQF9ljuM4mw8mt/lNykJ8XB7wLA/2GTWY
+tL7o7zWySKiS8bS1sT1Dqm5yILTrCvpu8vQiTB6JE/vjIRPf4+uSeFLWNPHCdTdX
+Lggv/KwZSa4X2FTCvYNGNdKh9vjlHXf1tw1UDSkCgYAblUzvf3376RFZPpYFywmX
+LZGAvGplEUU3+K4gn+Id0YLrZ0yu4rV/WgYZJGvboC4ZlV1bRBuvk2fiwMeWvK50
+9qKT1SD+DltIuufky8Ey4/Q3S4iHA5mQb+L9e6uEaKcEhFnPlpt5aRPDeb2XL+Q5
+4p7JFkx3fD2fvEjF2kTc3g==
+-----END PRIVATE KEY-----";
+
+fn crx_fixture() -> veyra_ext::fixture::FixtureCrx {
+    let manifest = br#"{
+      "manifest_version": 3,
+      "name": "Veyra CRX Probe",
+      "version": "1.0.0",
+      "background": {"service_worker": "background.js"},
+      "content_scripts": [{"matches": ["<all_urls>"], "js": ["content.js"]}]
+    }"#;
+    let content = br#"document.documentElement.setAttribute('data-crx-id', chrome.runtime.id);
+document.documentElement.setAttribute('data-crx-name', chrome.runtime.getManifest().name);"#;
+    veyra_ext::fixture::make_crx(
+        TEST_CRX_KEY,
+        &[
+            ("manifest.json", &manifest[..]),
+            ("background.js", &b"chrome.runtime.id;"[..]),
+            ("content.js", &content[..]),
+        ],
+    )
+    .expect("signed fixture")
+}
+
+#[test]
+fn crx_install_verifies_signature_and_runs_the_package() {
+    let dir = scratch("crx");
+    let url = page_url(&dir);
+    let fixture = crx_fixture();
+    let crx_path = dir.join("probe.crx");
+    std::fs::write(&crx_path, &fixture.bytes).unwrap();
+    let profile = dir.join("profile.tsv");
+
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(profile.clone());
+    let id = browser.load_extension(&crx_path).expect("CRX installs");
+    assert_eq!(id, fixture.id, "ID must be derived from the signing key");
+    assert!(id.chars().all(|c| ('a'..='p').contains(&c)));
+    assert!(browser.extension_errors().is_empty(), "{:?}", browser.extension_errors());
+    // The package is extracted under the profile, not left in a temp staging dir.
+    let installed = dir.join("extensions").join(&id).join("manifest.json");
+    assert!(installed.is_file(), "missing {}", installed.display());
+
+    browser.open(&url);
+    let page = browser.active_page_mut().expect("active page");
+    page.pump();
+    assert_eq!(
+        eval(page, "document.documentElement.getAttribute('data-crx-id')"),
+        id
+    );
+    assert_eq!(
+        eval(page, "document.documentElement.getAttribute('data-crx-name')"),
+        "Veyra CRX Probe"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn crx_install_rejects_a_tampered_package_without_writing_anything() {
+    let dir = scratch("crx-bad");
+    let fixture = crx_fixture();
+    let mut bytes = fixture.bytes.clone();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x20;
+    let crx_path = dir.join("tampered.crx");
+    std::fs::write(&crx_path, &bytes).unwrap();
+
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let err = browser
+        .load_extension(&crx_path)
+        .expect_err("tampered CRX must be refused");
+    assert!(err.contains("signature"), "{err}");
+    assert!(browser.extensions().is_empty());
+    assert!(!dir.join("extensions").join(&fixture.id).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

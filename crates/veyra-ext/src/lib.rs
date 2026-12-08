@@ -11,6 +11,12 @@ use std::path::{Path, PathBuf};
 use veyra_common::json::{self, Json};
 use veyra_common::Url;
 
+pub mod crx;
+pub mod fixture;
+pub mod zip;
+
+pub use crx::{chrome_id, install_crx, parse_and_verify, CrxInspection, CrxInstall};
+
 pub const MV1_UNSUPPORTED: &str =
     "Manifest V1 is unsupported (Chrome removed it); no extension code was run";
 
@@ -109,12 +115,17 @@ pub enum LoadError {
     Io(String),
     Manifest(String),
     Unsupported(String),
+    /// A CRX/ZIP package failed its integrity, identity or path checks.
+    Package(String),
 }
 
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LoadError::Io(s) | LoadError::Manifest(s) | LoadError::Unsupported(s) => f.write_str(s),
+            LoadError::Io(s)
+            | LoadError::Manifest(s)
+            | LoadError::Unsupported(s)
+            | LoadError::Package(s) => f.write_str(s),
         }
     }
 }

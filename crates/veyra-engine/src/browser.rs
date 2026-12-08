@@ -348,12 +348,41 @@ impl Browser {
         self.building.as_ref().map(|page| page.url.to_string())
     }
 
-    /// Load one unpacked extension directory. The storage root follows the
-    /// browser profile, so `storage.local` survives a normal browser restart.
-    pub fn load_extension(&mut self, dir: impl AsRef<std::path::Path>) -> Result<String, String> {
+    /// Load an unpacked extension directory or a signed `.crx` file. The
+    /// storage root follows the browser profile, so `storage.local` survives a
+    /// normal browser restart. A CRX package is verified and extracted under
+    /// `<profile>/extensions/<id>` before it is loaded.
+    pub fn load_extension(&mut self, path: impl AsRef<std::path::Path>) -> Result<String, String> {
+        let path = path.as_ref();
         let root = self.profile.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
-        self.extensions.borrow_mut().set_storage_root(root);
-        ExtensionHost::load_unpacked(&self.extensions, dir)
+        self.extensions.borrow_mut().set_storage_root(root.clone());
+        if path.is_dir() {
+            return ExtensionHost::load_unpacked(&self.extensions, path);
+        }
+        let is_crx = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("crx"))
+            .unwrap_or(false);
+        if !is_crx || !path.is_file() {
+            return Err(format!(
+                "extension path is neither a directory nor a .crx file: {}",
+                path.display()
+            ));
+        }
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("extension {}: {e}", path.display()))?;
+        if meta.len() > veyra_ext::crx::MAX_PACKAGE {
+            return Err(format!(
+                "extension {} is {} bytes, above the {} byte limit",
+                path.display(),
+                meta.len(),
+                veyra_ext::crx::MAX_PACKAGE
+            ));
+        }
+        let bytes = std::fs::read(path)
+            .map_err(|e| format!("extension {}: {e}", path.display()))?;
+        ExtensionHost::load_crx(&self.extensions, &bytes, root)
     }
 
     pub fn extension_errors(&self) -> Vec<String> {

@@ -7,3 +7,8 @@ description = "Unpacked extension packages, manifest validation and extension st
 
 [dependencies]
 veyra-common.workspace = true
+# Pure-Rust CRX3 verification and ZIP inflation. No C toolchain, ring or
+# OpenSSL: rsa/num-bigint-dig, sha2 and miniz_oxide are Rust.
+rsa = "0.9.8"
+sha2 = { version = "0.10.9", features = ["oid"] }
+miniz_oxide = "0.9.1"
