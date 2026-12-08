@@ -761,3 +761,99 @@ fn scripting_injects_a_function_and_css_into_a_tab() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn fixture_net() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/net-probe")
+}
+
+fn fixture_dnr() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dnr-probe")
+}
+
+#[test]
+fn mv2_web_request_cancels_a_script_request() {
+    use veyra_net::testserver::{Route, TestServer};
+    let server = TestServer::start(vec![
+        Route::new(
+            "/page.html",
+            200,
+            "text/html",
+            r#"<!doctype html><html><body><p id="page">net</p>
+            <script src="/ok.js"></script>
+            <script src="/blocked.js"></script>
+            </body></html>"#,
+        ),
+        Route::new("/ok.js", 200, "text/javascript", "window.__ok = 1;"),
+        Route::new(
+            "/blocked.js",
+            200,
+            "text/javascript",
+            "window.__blocked = 1;",
+        ),
+    ]);
+    let url = format!("http://{}/page.html", server.addr);
+    let dir = scratch("mv2-net");
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    browser.load_extension(fixture_net()).expect("fixture loads");
+    browser.open(&url);
+    browser.poll();
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        assert_eq!(eval(page, "String(window.__ok)"), "1");
+        assert_eq!(eval(page, "String(window.__blocked)"), "undefined");
+    }
+    let requested = server.requests.lock().unwrap().clone();
+    assert!(
+        !requested.iter().any(|r| r.contains("/blocked.js")),
+        "blocked script reached the server: {requested:?}"
+    );
+    let blocked = browser.extensions.borrow().blocked_requests.clone();
+    assert!(blocked.iter().any(|u| u.contains("/blocked.js")), "{blocked:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mv3_dnr_blocks_a_stylesheet_request() {
+    use veyra_net::testserver::{Route, TestServer};
+    let server = TestServer::start(vec![
+        Route::new(
+            "/page.html",
+            200,
+            "text/html",
+            r#"<!doctype html><html><head>
+            <link rel="stylesheet" href="/track.css">
+            </head><body><p id="target">dnr</p></body></html>"#,
+        ),
+        Route::new(
+            "/track.css",
+            200,
+            "text/css",
+            "#target { color: rgb(9, 9, 9); }",
+        ),
+    ]);
+    let url = format!("http://{}/page.html", server.addr);
+    let dir = scratch("dnr-net");
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    browser.load_extension(fixture_dnr()).expect("fixture loads");
+    browser.open(&url);
+    browser.poll();
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        assert_eq!(
+            eval(page, "getComputedStyle(document.getElementById('target')).color"),
+            "rgb(0, 0, 0)"
+        );
+    }
+    let requested = server.requests.lock().unwrap().clone();
+    assert!(
+        !requested.iter().any(|r| r.contains("/track.css")),
+        "blocked stylesheet reached the server: {requested:?}"
+    );
+    let blocked = browser.extensions.borrow().blocked_requests.clone();
+    assert!(blocked.iter().any(|u| u.contains("/track.css")), "{blocked:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

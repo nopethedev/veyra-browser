@@ -1,0 +1,7 @@
+{
+  "manifest_version": 2,
+  "name": "Veyra WebRequest Probe",
+  "version": "1.0.0",
+  "permissions": ["webRequest", "http://*/*"],
+  "background": {"scripts": ["background.js"], "persistent": true}
+}

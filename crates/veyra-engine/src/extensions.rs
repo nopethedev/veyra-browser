@@ -44,6 +44,8 @@ pub struct ExtensionHost {
     /// optional permissions start ungranted. Nothing persists yet.
     granted: HashMap<String, Vec<String>>,
     alarms: Vec<Alarm>,
+    /// URLs an extension blocked, newest last, for the inspector and tests.
+    pub blocked_requests: Vec<String>,
     clock_ms: f64,
 }
 
@@ -120,6 +122,8 @@ pub struct WorldListeners {
     pub tab_updated: Vec<Value>,
     pub tab_removed: Vec<Value>,
     pub tab_activated: Vec<Value>,
+    /// MV2 `webRequest.onBeforeRequest` listeners that asked for blocking.
+    pub web_request: Vec<Value>,
 }
 
 pub type Listeners = Rc<RefCell<WorldListeners>>;
@@ -133,6 +137,19 @@ pub struct ExtensionInstance {
     pub enabled: bool,
     persistent: bool,
     last_activity: Instant,
+    /// MV3 `declarative_net_request` rules loaded from the package at install.
+    dnr_rules: Vec<DnrRule>,
+}
+
+/// One parsed `declarativeNetRequest` rule. Only the subset the engine can
+/// evaluate is represented: block/allow by substring `urlFilter` and
+/// `resourceTypes`. Priority decides between competing rules.
+#[derive(Clone, Debug)]
+pub struct DnrRule {
+    pub priority: u64,
+    pub action: String,
+    pub url_filter: Option<String>,
+    pub resource_types: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -165,6 +182,7 @@ impl ExtensionHost {
             calls: HashMap::new(),
             granted: HashMap::new(),
             alarms: Vec::new(),
+            blocked_requests: Vec::new(),
             clock_ms: 0.0,
         }))
     }
@@ -575,6 +593,63 @@ impl ExtensionHost {
 
     pub fn instances(&self) -> impl Iterator<Item = &ExtensionInstance> {
         self.instances.iter()
+    }
+
+    fn note_blocked(&mut self, entry: String) {
+        if self.blocked_requests.len() >= 1000 {
+            self.blocked_requests.remove(0);
+        }
+        self.blocked_requests.push(entry);
+    }
+
+    /// Whether an enabled extension blocks this request. MV3 DNR rules are
+    /// evaluated first (highest priority wins, a tie blocks); MV2 blocking
+    /// `webRequest` listeners run afterwards and only for URLs the extension
+    /// has a host permission for.
+    pub fn blocks_request(&mut self, url: &str, kind: &str) -> bool {
+        let mut best: Option<(u64, bool)> = None;
+        for instance in &self.instances {
+            if !instance.enabled {
+                continue;
+            }
+            for rule in &instance.dnr_rules {
+                if !dnr_rule_matches(rule, url, kind) {
+                    continue;
+                }
+                let block = rule.action == "block";
+                best = match best {
+                    None => Some((rule.priority, block)),
+                    Some((priority, was_block)) => {
+                        if rule.priority > priority || (rule.priority == priority && block) {
+                            Some((rule.priority, block))
+                        } else {
+                            Some((priority, was_block))
+                        }
+                    }
+                };
+            }
+        }
+        if best.map(|(_, block)| block).unwrap_or(false) {
+            self.note_blocked(format!("{url} (declarativeNetRequest)"));
+            return true;
+        }
+        let ids: Vec<String> = self
+            .instances
+            .iter()
+            .filter(|i| {
+                i.enabled
+                    && i.package.manifest.permissions.iter().any(|p| p == "webRequest")
+                    && host_permission_matches(&host_patterns(&i.package), url)
+            })
+            .map(|i| i.package.id.clone())
+            .collect();
+        for id in ids {
+            if web_request_blocks(self, &id, url, kind) {
+                self.note_blocked(format!("{url} (webRequest, {id})"));
+                return true;
+            }
+        }
+        false
     }
 
     pub fn instance(&self, id: &str) -> Option<&ExtensionInstance> {
@@ -1171,6 +1246,11 @@ pub fn install_api(
         .instance(id)
         .map(|i| i.package.manifest.text.clone())
         .unwrap_or_else(|| "{}".to_string());
+    let has_web_request = host
+        .borrow()
+        .instance(id)
+        .map(|i| i.package.manifest.permissions.iter().any(|p| p == "webRequest"))
+        .unwrap_or(false);
 
     let runtime = it.object();
     if let Some(o) = runtime.as_object() {
@@ -1749,6 +1829,37 @@ pub fn install_api(
         }
     }
 
+    let web_request_api = it.object();
+    if privileged {
+        let wr_listeners = listeners.clone();
+        let on_before = it.object();
+        if let Some(o) = on_before.as_object() {
+            define(
+                o,
+                "addListener",
+                it.native("webRequest.addListener", 3, move |it, _, args| {
+                    let callback = args.first().filter(|v| v.is_callable()).cloned();
+                    let blocking = args
+                        .get(2)
+                        .and_then(array_values)
+                        .map(|opts| {
+                            opts.iter()
+                                .any(|v| it.to_string(v).map(|s| s == "blocking").unwrap_or(false))
+                        })
+                        .unwrap_or(false);
+                    if blocking {
+                        if let Some(callback) = callback {
+                            wr_listeners.borrow_mut().web_request.push(callback);
+                        }
+                    }
+                    Ok(Value::Undefined)
+                }),
+            );
+        }
+        if let Some(o) = web_request_api.as_object() {
+            define(o, "onBeforeRequest", on_before);
+        }
+    }
     let scripting_api = it.object();
     if privileged {
         let exec_host = host.clone();
@@ -1894,6 +2005,9 @@ pub fn install_api(
             define(o, "alarms", alarms_api.clone());
             define(o, "permissions", permissions_api.clone());
             define(o, "scripting", scripting_api.clone());
+            if has_web_request {
+                define(o, "webRequest", web_request_api.clone());
+            }
         }
         define(o, "action", action.clone());
         // MV2 extensions reach the same badge surface through browserAction
@@ -2063,6 +2177,221 @@ fn tab_json(tab: &TabInfo) -> String {
     .stringify_pretty()
 }
 
+/// Read the extension's `declarative_net_request` rule files. Missing files,
+/// unsupported action types and regex filters are skipped; the engine only
+/// claims the documented subset.
+fn load_dnr_rules(package: &ExtensionPackage) -> Vec<DnrRule> {
+    let permissions = &package.manifest.permissions;
+    let declares = permissions.iter().any(|p| {
+        p == "declarativeNetRequest" || p == "declarativeNetRequestWithHostAccess"
+    });
+    if !declares {
+        return Vec::new();
+    }
+    let Some(dnr) = package.manifest.raw.get("declarative_net_request") else {
+        return Vec::new();
+    };
+    let mut rules = Vec::new();
+    for resource in dnr
+        .get("rule_resources")
+        .and_then(|r| r.as_array())
+        .unwrap_or(&[])
+    {
+        if resource.get("enabled").and_then(|e| e.as_bool()) == Some(false) {
+            continue;
+        }
+        let Some(path) = resource.get("path").and_then(|p| p.as_str()) else {
+            continue;
+        };
+        if path.split('/').any(|part| part == ".." || part == ".") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(package.dir.join(path)) else {
+            continue;
+        };
+        let Ok(Json::Arr(list)) = json::parse(&text) else {
+            continue;
+        };
+        for rule in list {
+            let action = rule
+                .get("action")
+                .and_then(|a| a.get("type"))
+                .and_then(|t| t.as_str())
+                .unwrap_or("block");
+            if action != "block" && action != "allow" {
+                continue;
+            }
+            let condition = rule.get("condition");
+            let url_filter = condition
+                .and_then(|c| c.get("urlFilter"))
+                .and_then(|f| f.as_str())
+                .map(|f| f.to_string());
+            let resource_types = condition
+                .and_then(|c| c.get("resourceTypes"))
+                .and_then(|t| t.as_array())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|t| t.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            rules.push(DnrRule {
+                priority: rule
+                    .get("priority")
+                    .and_then(|p| p.as_f64())
+                    .unwrap_or(1.0)
+                    .max(0.0) as u64,
+                action: action.to_string(),
+                url_filter,
+                resource_types,
+            });
+        }
+    }
+    rules
+}
+
+fn dnr_rule_matches(rule: &DnrRule, url: &str, kind: &str) -> bool {
+    if !rule.resource_types.is_empty()
+        && !rule
+            .resource_types
+            .iter()
+            .any(|t| t == "all" || t.eq_ignore_ascii_case(kind))
+    {
+        return false;
+    }
+    let Some(filter) = &rule.url_filter else {
+        return false;
+    };
+    // `urlFilter` is matched as a case-insensitive substring. The `||` and
+    // `^` anchor syntax is not interpreted yet; documented in HANDOFF.
+    let filter = filter.trim_start_matches("||");
+    url.to_ascii_lowercase()
+        .contains(&filter.to_ascii_lowercase())
+}
+
+/// Host patterns as MV2 keeps them: `host_permissions` plus any `permissions`
+/// entry that looks like a match pattern.
+fn host_patterns(package: &ExtensionPackage) -> Vec<String> {
+    let manifest = &package.manifest;
+    let mut patterns = manifest.host_permissions.clone();
+    patterns.extend(
+        manifest
+            .permissions
+            .iter()
+            .filter(|p| p.contains("://"))
+            .cloned(),
+    );
+    patterns
+}
+
+fn host_permission_matches(patterns: &[String], url: &str) -> bool {
+    let Some(parsed) = veyra_common::Url::parse(url) else {
+        return false;
+    };
+    for pattern in patterns {
+        if pattern == "<all_urls>" {
+            return true;
+        }
+        let Some((scheme, rest)) = pattern.split_once("://") else {
+            continue;
+        };
+        if scheme != "*" && !scheme.eq_ignore_ascii_case(&parsed.scheme) {
+            continue;
+        }
+        let host = rest.split('/').next().unwrap_or(rest);
+        if host == "*" {
+            return true;
+        }
+        if let Some(suffix) = host.strip_prefix("*.") {
+            if parsed.host.ends_with(suffix) {
+                return true;
+            }
+        } else if parsed.host.eq_ignore_ascii_case(host) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Run the blocking `onBeforeRequest` listeners of one extension. The
+/// background interpreter is taken out first so a listener that calls back
+/// into the browser does not see the host borrowed.
+fn web_request_blocks(host: &mut ExtensionHost, id: &str, url: &str, kind: &str) -> bool {
+    let Some(instance) = host.instance_mut(id) else {
+        return false;
+    };
+    let listeners = instance.listeners.borrow().web_request.clone();
+    if listeners.is_empty() {
+        return false;
+    }
+    let Some(mut background) = instance.background.take() else {
+        // A suspended event page has no listener yet; the request is allowed.
+        return false;
+    };
+    let info = background.object();
+    if let Some(o) = info.as_object() {
+        define(o, "url", Value::string(url.to_string()));
+        define(o, "method", Value::string("GET"));
+        define(o, "type", Value::string(kind.to_string()));
+        define(o, "tabId", Value::Number(-1.0));
+        define(o, "frameId", Value::Number(0.0));
+        define(o, "requestId", Value::string(format!("veyra-{url}")));
+        define(o, "timeStamp", Value::Number(background.now));
+    }
+    let mut blocked = false;
+    for listener in listeners {
+        match background.call_value(&listener, Value::Undefined, vec![info.clone()]) {
+            Ok(value) => {
+                let cancel = background
+                    .get_member(value.clone(), "cancel")
+                    .map(|v| v.truthy())
+                    .unwrap_or(false);
+                if cancel {
+                    blocked = true;
+                    break;
+                }
+            }
+            Err(e) => host.errors.push(format!("[{id}] onBeforeRequest: {e}")),
+        }
+    }
+    let _ = background.run_microtasks();
+    if let Some(instance) = host.instance_mut(id) {
+        instance.background = Some(background);
+    }
+    blocked
+}
+
+fn request_kind(resource_type: veyra_net::ResourceType) -> &'static str {
+    use veyra_net::ResourceType;
+    match resource_type {
+        ResourceType::Document => "main_frame",
+        ResourceType::StyleSheet => "stylesheet",
+        ResourceType::Script => "script",
+        ResourceType::Image => "image",
+        ResourceType::Font => "font",
+        ResourceType::Fetch => "xmlhttprequest",
+        ResourceType::Other => "other",
+    }
+}
+
+/// Install the thread's request filter. Rules are read from the host on every
+/// request, so installing, disabling or removing an extension needs no
+/// re-installation.
+pub fn install_request_filter(host: &Rc<RefCell<ExtensionHost>>) {
+    let weak = Rc::downgrade(host);
+    let filter: Rc<dyn Fn(&str, veyra_net::ResourceType) -> bool> =
+        Rc::new(move |url, resource_type| {
+            let Some(host) = weak.upgrade() else {
+                return false;
+            };
+            let blocked = host
+                .borrow_mut()
+                .blocks_request(url, request_kind(resource_type));
+            blocked
+        });
+    veyra_net::intercept::set_request_filter(Some(filter));
+}
+
 fn register_package(
     host: &Rc<RefCell<ExtensionHost>>,
     package: ExtensionPackage,
@@ -2078,6 +2407,7 @@ fn register_package(
         .map(|b| b.persistent)
         .unwrap_or(false);
     let storage_root = host.borrow().storage_root.clone();
+    let dnr_rules = load_dnr_rules(&package);
     let instance = ExtensionInstance {
         package,
         storage: Rc::new(RefCell::new(ExtensionStorage::new(storage_root, &id))),
@@ -2087,6 +2417,7 @@ fn register_package(
         enabled: true,
         persistent,
         last_activity: Instant::now(),
+        dnr_rules,
     };
     let manifest_permissions = instance.package.manifest.permissions.clone();
     let host_permissions = instance.package.manifest.host_permissions.clone();
@@ -2094,5 +2425,6 @@ fn register_package(
     host.borrow_mut()
         .grant_manifest_permissions(&id, &manifest_permissions, &host_permissions);
     init_background(host, &id)?;
+    install_request_filter(host);
     Ok(id)
 }

@@ -11,6 +11,7 @@ pub mod cookie;
 pub mod dns;
 pub mod proxy;
 pub mod download;
+pub mod intercept;
 pub mod testserver;
 
 pub use client::{

@@ -449,6 +449,11 @@ impl Client {
             if self.is_blocked(&current.host) {
                 return Err(NetError::Blocked(format!("{} is on the block list", current.host)));
             }
+            if crate::intercept::is_blocked(&current.to_string(), req.resource_type) {
+                return Err(NetError::Blocked(format!(
+                    "{current} was blocked by an extension"
+                )));
+            }
             if visited.contains(&current.to_string()) {
                 return Err(NetError::Http("redirect loop detected".into()));
             }
