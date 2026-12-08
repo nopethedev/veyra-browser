@@ -22,6 +22,7 @@ fn load(storage: &PathBuf) -> Page {
             max_script_bytes: 2_000_000,
             dpr: 1.0,
             storage_dir: Some(storage.clone()),
+            extensions: Vec::new(),
         },
     )
 }

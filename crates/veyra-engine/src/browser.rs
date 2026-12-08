@@ -920,6 +920,7 @@ mod tests {
                 max_script_bytes: 1_000_000,
                 dpr: 1.0,
                 storage_dir: None,
+                extensions: Vec::new(),
             },
         );
         browser.building = Some(page);

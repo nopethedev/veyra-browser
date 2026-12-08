@@ -3,16 +3,18 @@
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
 below. Snapshot: the table/SVG/Canvas/WebGL round plus the first extension
-slice, verified 2026-12-08 — workspace tests green (511), testsite 161/161,
-conformance 128/128. Latest fidelity sweep (`artifacts/sweep-ext`, 62 captures,
-fresh Chromium): all-capture median **8.30%**, 1024x768 **9.77%**, 1440x900
-**7.14%**, all unchanged from `sweep-gap6`. Markdown Guide's 1440 capture stays
-**5.25%**; 1024 stays 7.89 because four ±24px table wraps remain.
-The extension slice is loader-adjacent but inert for extension-free pages; the
-sweep medians are unchanged and the test site and conformance suite still pass.
-USAGov at 1024 is the only capture over 0.5pp against the old report
-(47.45% → 43.38% with fresh Chromium), but Chromium's own capture changed
-16.79% against that run and Veyra's 1024 document height stayed 3615 px.
+slice, verified 2026-12-08 — workspace tests green (**540**), testsite
+**161/161 in both Veyra and Chromium**, conformance **128/128**. Latest fidelity
+sweep (`artifacts/realpages`, 62 captures, fresh Chromium): all-capture median
+**8.30%**, 1024x768 **9.77%**, 1440x900 **7.11%** — unchanged within 0.03pp
+from `sweep-gap6`. Markdown Guide's 1024 capture is 7.89% (four ±24px table
+wraps remain); USAGov is the worst page at 46.8%/46.19%, the same
+Chromium-version freshness effect recorded before.
+The extension work adds pages, tabs, alarms, permissions, scripting, MV2
+webRequest and MV3 DNR behind `--load-extension`; extension-free pages take no
+new work in the loader, and the sweep/test/conformance numbers above were
+measured after that work. `artifacts/sweep-ext` and `artifacts/realpages` are
+regenerable; with 40 GB free no build output had to be deleted.
 The automatic table column work remains in place; the remaining wraps are a
 2.4px column-distribution error caused by ~10px-wider max-content measurements.
 Several fidelity fixes in this checkpoint are deliberately incomplete; the open
@@ -1531,7 +1533,7 @@ bridge. No JS-compatibility workstream comes before the runtime.
 | `chrome.storage.sync` | **approximated**: aliased to the local store and labelled local-only; it does not sync |
 | Extension CSP | enforced per extension world: `eval` and the `Function` constructor throw; manifests allowing `unsafe-eval`, `unsafe-inline` or remote script sources are rejected. Page CSP and page behavior are unchanged |
 | Action/options/icons/commands | action **badge** state is live (`chrome.action.setBadgeText`/`setBadgeBackgroundColor`/`getBadgeText`, aliased to `browserAction`/`pageAction`) and surfaced in the manager and shell extension label; options/icons/commands remain data only, and there is no toolbar, popup runner or options-page UI |
-| `tabs`, `alarms`, `permissions` | **supported in the background/extension-page world**: `tabs.query/get/getCurrent/create/update/remove` plus `onCreated/onUpdated/onRemoved/onActivated`, driven by the browser's real tab list; `alarms.create/clear/clearAll/getAll` plus `onAlarm` on an extension clock advanced each poll; `permissions.contains/getAll/request/remove`. `request` grants only permissions the manifest declared optional (no prompt UI), and grants are session-only. `tabs.sendMessage` and `scripting` are still absent |
+| `tabs`, `alarms`, `permissions` | **supported in the background/extension-page world**: `tabs.query/get/getCurrent/create/update/remove` plus `onCreated/onUpdated/onRemoved/onActivated`, driven by the browser's real tab list; `alarms.create/clear/clearAll/getAll` plus `onAlarm` on an extension clock advanced each poll; `permissions.contains/getAll/request/remove`. `request` grants only permissions the manifest declared optional (no prompt UI), and grants are session-only. `tabs.sendMessage` is still absent |
 | CRX3 install | **supported**: `Cr24` header parse, RSA/SHA-256 signature check against the embedded key, Chrome-style 32-character ID, signed-ID match, manifest `key` match, and guarded ZIP extraction (see the Phase 2 section) |
 
 The engine-side code is `crates/veyra-engine/src/extensions.rs`; package
@@ -1539,22 +1541,22 @@ manifest/ID/storage/CRX policy is `crates/veyra-ext`. The shell discloses MV2
 background support, the MV3 emulation and local-only `storage.sync` in its
 extension label. The CLI help says `--load-extension` accepts MV2/MV3.
 
-### Phase 1b gate evidence
+### Phase 1b gate evidence (updated after Phase 2/3)
 
-`cargo test --workspace`: **519 passed, 0 failed** (511 before this round + 5
-extension acceptance tests + 3 `veyra-ext` manifest tests; the extension
-acceptance file now has eight tests). The new tests cover MV2 persistent
-backgrounds, MV2 event-page suspend/wake, a second extension installing next to
-the first, enable/disable/uninstall, async `sendResponse` through a 0 ms timer,
-and a content↔background port round-trip. Layout conformance is **128/128**; the
-test site is **161/161 in both Veyra and Chromium**.
+`cargo test --workspace`: **540 passed, 0 failed**, one ignored. The extension
+acceptance file now has 15 tests: MV2 persistent/event backgrounds, isolation,
+storage across restart, manager install/disable/uninstall, CRX install and
+tamper rejection, extension pages under extension CSP, tabs/alarms/permissions
+against the real tab list, scripting (function source + CSS), and MV2
+webRequest/MV3 DNR blocking against a loopback server. `cargo test -p
+veyra-ext` runs 22 tests. Layout conformance is **128/128**; the test site is
+**161/161 in both Veyra and Chromium**; the 62-capture wide sweep was re-run
+because the request path gained a filter and reports all-capture median
+**8.30%**, 1024 **9.77%**, 1440 **7.11%**, 0 capture errors.
 
-The loader and network stack were not changed, and no extension is loaded in
-the ordinary page path, so the 62-capture sweep was not re-run for this round.
-The last sweep remains all-capture median **8.30%**, 1024 viewport **9.77%**,
-1440 viewport **7.14%**; no capture moved more than 0.5pp. With zero extensions
-installed, `extension_worlds` is empty and the page pump has no extra work, so
-the zero-extension rendering delta is zero.
+With zero extensions installed the request filter's closure returns false
+without touching an interpreter, `extension_worlds` is empty and the page pump
+has no extra work, so the zero-extension rendering delta is zero.
 
 ### Phase 2 Chrome half: CRX3 installation
 
@@ -1598,6 +1600,44 @@ file adds `crx_install_verifies_signature_and_runs_the_package` and
 Not supported, stated rather than faked: ECDSA proofs, CRX2 packages, ZIP64,
 encrypted entries, and store update/manifest-fetch flows. There is no
 `.crx`-specific UI beyond the loader and the manager listing.
+
+### Phase 3: extension pages, badges and browser APIs
+
+Built on the Phase 2 loader, all behind `--load-extension` and the in-process
+manager:
+
+1. **Extension pages.** `chrome-extension://<id>/<path>` documents load
+   package HTML, CSS, scripts, modules, fonts and images locally, never through
+   the network client, with the `chrome.*` bridge installed in the main world
+   before any page script. The extension CSP blocks inline scripts, remote
+   scripts/modules and `eval`/`Function`, and records the refusal.
+2. **Action badge.** `chrome.action.setBadgeText`/`getBadgeText`/
+   `setBadgeBackgroundColor` (aliased to `browserAction`/`pageAction`) update
+   per-extension state shown by the manager and the shell label. There is still
+   no toolbar, popup or options UI.
+3. **Tabs, alarms, permissions.** `tabs.query/get/getCurrent/create/update/
+   remove` plus create/update/remove/activate events read the browser's real tab
+   list; `alarms.create/clear/clearAll/getAll` plus `onAlarm` use an extension
+   clock advanced by `Browser::poll`; `permissions.contains/getAll/request/remove`
+   grant only manifest-declared optional permissions, session-only, with no
+   prompt. `tabs.sendMessage` remains absent.
+4. **Scripting.** `chrome.scripting.executeScript({target, files | func})` and
+   `insertCSS({target, files | css})` run in a fresh isolated world on the target
+   tab and return `[{frameId:0,result}]`. A real function value is rejected
+   because the engine keeps no closure source text; `func` takes a source
+   string. `allFrames`, MAIN world, `removeCSS` and script registration are
+   unsupported.
+5. **Network filtering.** MV3 static `declarativeNetRequest` rules (block/allow,
+   priority, substring `urlFilter`, `resourceTypes`) are loaded at install;
+   MV2 `webRequest.onBeforeRequest` blocking listeners run synchronously in the
+   request path. Both are consulted by the browser's HTTP/1.1 client for every
+   document, stylesheet, script, image, font, module, `fetch` and XHR. Unsupported
+   syntax and the HTTP/2/WebSocket/service-worker blind spots are in the Phase 1b
+   table and the network-scope row.
+
+The background interpreter is taken out of the host before it runs, so
+blocking listeners and `tabs`/`scripting` natives can call back into the
+browser without a double borrow.
 
 ## Known gaps, ranked by impact
 

@@ -329,6 +329,7 @@ fn cors_is_enforced_for_fetch_and_xhr() {
             max_script_bytes: 2_000_000,
             dpr: 1.0,
             storage_dir: None,
+            extensions: Vec::new(),
         },
     );
     let out = settle(&mut page);

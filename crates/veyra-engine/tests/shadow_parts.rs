@@ -20,6 +20,7 @@ fn document_part_rules_cross_the_shadow_boundary() {
             max_script_bytes: 1_000_000,
             dpr: 1.0,
             storage_dir: None,
+            extensions: Vec::new(),
         },
     );
     page.pump_for(Duration::from_millis(150));

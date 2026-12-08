@@ -24,7 +24,7 @@ fn a_windowed_page_loads_images_off_the_main_thread() {
     ]);
     let client = Arc::new(Client::new().expect("client"));
     let url = format!("http://{}/", server.addr);
-    let loaded = fetch_document(&client, &url);
+    let loaded = fetch_document(&client, &url, &[]);
     let mut page = Page::start_load(
         client,
         loaded,
@@ -34,6 +34,7 @@ fn a_windowed_page_loads_images_off_the_main_thread() {
             max_script_bytes: 1_000_000,
             dpr: 1.0,
             storage_dir: None,
+            extensions: Vec::new(),
         },
     );
     page.set_frame_budget(Some(Duration::from_millis(300)));

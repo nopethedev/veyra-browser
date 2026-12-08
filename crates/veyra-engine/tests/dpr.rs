@@ -19,6 +19,7 @@ fn load(dpr: f32) -> Page {
             max_script_bytes: 1_000_000,
             dpr,
             storage_dir: None,
+            extensions: Vec::new(),
         },
     )
 }
