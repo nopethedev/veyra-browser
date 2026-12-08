@@ -124,6 +124,14 @@ pub struct WorldListeners {
     pub tab_activated: Vec<Value>,
     /// MV2 `webRequest.onBeforeRequest` listeners that asked for blocking.
     pub web_request: Vec<Value>,
+    /// `permissions.onAdded` / `onRemoved`; grants happen at install time,
+    /// but published MV3 bundles subscribe to both at startup.
+    pub permission_added: Vec<Value>,
+    pub permission_removed: Vec<Value>,
+    pub command: Vec<Value>,
+    pub runtime_installed: Vec<Value>,
+    pub runtime_startup: Vec<Value>,
+    pub context_menu: Vec<Value>,
 }
 
 pub type Listeners = Rc<RefCell<WorldListeners>>;
@@ -152,6 +160,8 @@ pub struct DnrRule {
     pub action: String,
     pub url_filter: Option<String>,
     pub resource_types: Vec<String>,
+    pub request_domains: Vec<String>,
+    pub excluded_request_domains: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -629,6 +639,11 @@ impl ExtensionHost {
         self.blocked_requests.push(entry);
     }
 
+    /// Number of MV3 declarative rules loaded for diagnostics and acceptance.
+    pub fn dnr_rule_count(&self, id: &str) -> usize {
+        self.instance(id).map(|i| i.dnr_rules.len()).unwrap_or(0)
+    }
+
     /// Whether an enabled extension blocks this request. MV3 DNR rules are
     /// evaluated first (highest priority wins, a tie blocks); MV2 blocking
     /// `webRequest` listeners run afterwards and only for URLs the extension
@@ -846,7 +861,18 @@ fn init_background(host: &Rc<RefCell<ExtensionHost>>, id: &str) -> Result<(), St
         interp.note_source(&path, &source);
         let result: Result<(), JsError> = if module {
             match crate::extensions::parse_module_source(&source) {
-                Ok(m) => interp.eval_module(&m, &HashMap::new(), &path).map(|_| ()),
+                Ok(m) => {
+                    let mut loader = ModuleLoader {
+                        interp: &mut interp,
+                        package: &package,
+                        done: HashMap::new(),
+                        active: Vec::new(),
+                    };
+                    loader
+                        .run(&path, &m)
+                        .map(|_| ())
+                        .map_err(JsError::type_error)
+                }
                 Err(e) => Err(JsError::syntax_error(e)),
             }
         } else {
@@ -861,6 +887,20 @@ fn init_background(host: &Rc<RefCell<ExtensionHost>>, id: &str) -> Result<(), St
         }
     }
     let failed = first_error.is_some();
+    if !failed {
+        // Chrome fires runtime.onInstalled after the first top-level run;
+        // extensions configure themselves there, so installs that skip it
+        // start half-initialized (Dark Reader seeds its store this way).
+        let installed = listeners.borrow().runtime_installed.clone();
+        if !installed.is_empty() {
+            if let Ok(details) = interp.json_parse("{\"reason\":\"install\"}") {
+                for listener in installed {
+                    let _ = interp.call_value(&listener, Value::Undefined, vec![details.clone()]);
+                }
+                let _ = interp.run_microtasks();
+            }
+        }
+    }
     {
         let mut h = host.borrow_mut();
         if let Some(inst) = h.instance_mut(id) {
@@ -876,6 +916,99 @@ fn init_background(host: &Rc<RefCell<ExtensionHost>>, id: &str) -> Result<(), St
 
 fn parse_module_source(source: &str) -> Result<veyra_js::ast::ModuleAst, String> {
     veyra_js::parser::parse_module(source).map_err(|e| format!("{} at line {}", e.message, e.line))
+}
+
+/// Resolve an ES module specifier against the importing file. Extension
+/// packages only use root-relative or `./`/`../` specifiers.
+fn module_path(from: &str, source: &str) -> Option<String> {
+    if source.contains("://") || source.starts_with("data:") {
+        return None;
+    }
+    let mut parts: Vec<&str> = if source.starts_with('/') {
+        Vec::new()
+    } else {
+        from.rsplit_once('/').map(|(dir, _)| dir.split('/').collect()).unwrap_or_default()
+    };
+    for part in source.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Minimal ES module graph loader for extension backgrounds. Chrome lets an
+/// MV3 service worker import its own files; the JS runtime evaluates one
+/// module at a time, so dependencies are evaluated first and their exported
+/// bindings are passed in as the importer's import map. Cycles see whatever
+/// the partially evaluated dependency exported so far, which is the subset a
+/// background needs at startup.
+struct ModuleLoader<'a> {
+    interp: &'a mut Interp,
+    package: &'a veyra_ext::ExtensionPackage,
+    done: HashMap<String, HashMap<String, Value>>,
+    active: Vec<String>,
+}
+
+impl ModuleLoader<'_> {
+    fn run(
+        &mut self,
+        path: &str,
+        ast: &veyra_js::ast::ModuleAst,
+    ) -> Result<HashMap<String, Value>, String> {
+        let mut imports = HashMap::new();
+        for binding in &ast.imports {
+            let dep = module_path(path, &binding.source)
+                .ok_or_else(|| format!("unsupported module specifier {}", binding.source))?;
+            let exports = self.load(&dep)?;
+            if let Some(local) = &binding.default {
+                if let Some(value) = exports.get("default") {
+                    imports.insert(local.clone(), value.clone());
+                }
+            }
+            if let Some(local) = &binding.namespace {
+                let ns = self.interp.object();
+                if let Some(obj) = ns.as_object() {
+                    for (name, value) in &exports {
+                        define(obj, name, value.clone());
+                    }
+                }
+                imports.insert(local.clone(), ns);
+            }
+            for (imported, local) in &binding.named {
+                if let Some(value) = exports.get(imported) {
+                    imports.insert(local.clone(), value.clone());
+                }
+            }
+        }
+        self.interp
+            .eval_module(ast, &imports, path)
+            .map_err(|e| format!("{path}: {e}"))
+    }
+
+    fn load(&mut self, path: &str) -> Result<HashMap<String, Value>, String> {
+        if let Some(done) = self.done.get(path) {
+            return Ok(done.clone());
+        }
+        if self.active.iter().any(|p| p == path) {
+            return Ok(HashMap::new());
+        }
+        let source = self
+            .package
+            .read_script(path)
+            .map_err(|e| format!("{path}: {e}"))?;
+        let ast = parse_module_source(&source)?;
+        self.active.push(path.to_string());
+        self.interp.note_source(path, &source);
+        let result = self.run(path, &ast)?;
+        self.active.pop();
+        self.done.insert(path.to_string(), result.clone());
+        Ok(result)
+    }
 }
 
 fn storage_put(it: &mut Interp, result: &Value, key: &str, value: Json) -> Result<(), JsError> {
@@ -1267,6 +1400,33 @@ pub fn install_api(
 ) {
     let extension_id = id.to_string();
     let page_url = page_url.to_string();
+    // Both extension worlds are classic worker-like globals: published
+    // bundles (uBlock Origin Lite's ext-compat) read `self`, not just
+    // `globalThis`.
+    let global = it.global_object();
+    it.set_global("self", Value::Object(global));
+    // Worker-like extension worlds expose navigator; Dark Reader's bundle
+    // reads it during startup to choose its platform path.
+    if it.get_global("navigator").is_none() {
+        let navigator = it.object();
+        if let Some(o) = navigator.as_object() {
+            define(
+                o,
+                "userAgent",
+                Value::string(
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
+                     (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+                        .to_string(),
+                ),
+            );
+            define(o, "language", Value::string("en-US".to_string()));
+            let languages = it.array_from(vec![Value::string("en-US".to_string())]);
+            define(o, "languages", languages);
+            define(o, "platform", Value::string("Linux x86_64".to_string()));
+            define(o, "onLine", Value::Bool(true));
+        }
+        it.set_global("navigator", navigator);
+    }
 
     let manifest_text = host
         .borrow()
@@ -1327,7 +1487,24 @@ pub fn install_api(
                 }),
             );
         }
+        define(
+            o,
+            "setUninstallURL",
+            it.native("setUninstallURL", 1, |it, _, args| respond(it, &args, Value::Undefined)),
+        );
+        define(
+            o,
+            "getPlatformInfo",
+            it.native("runtime.getPlatformInfo", 1, |it, _, args| {
+                let info = it
+                    .json_parse(r#"{"os":"linux","arch":"x86-64","nacl_arch":"x86-64"}"#)
+                    .unwrap_or_else(|_| it.object());
+                respond(it, &args, info)
+            }),
+        );
         define(o, "onMessage", on_message);
+        define_event(it, o, "onInstalled", listeners.clone(), |w| &mut w.runtime_installed);
+        define_event(it, o, "onStartup", listeners.clone(), |w| &mut w.runtime_startup);
 
         let on_connect = it.object();
         if let Some(e) = on_connect.as_object() {
@@ -1853,6 +2030,8 @@ pub fn install_api(
                     respond(it, &args, Value::Bool(removable))
                 }),
             );
+            define_event(it, o, "onAdded", listeners.clone(), |w| &mut w.permission_added);
+            define_event(it, o, "onRemoved", listeners.clone(), |w| &mut w.permission_removed);
         }
     }
 
@@ -1885,6 +2064,37 @@ pub fn install_api(
         }
         if let Some(o) = web_request_api.as_object() {
             define(o, "onBeforeRequest", on_before);
+            // Read-only phases exist so MV2 bundles that subscribe at startup
+            // do not crash. They never fire: the engine has no response
+            // header rewrite and no redirect support.
+            for name in [
+                "onBeforeSendHeaders",
+                "onSendHeaders",
+                "onHeadersReceived",
+                "onResponseStarted",
+                "onCompleted",
+                "onErrorOccurred",
+            ] {
+                let event = it.object();
+                if let Some(e) = event.as_object() {
+                    define(
+                        e,
+                        "addListener",
+                        it.native("webRequest.addListener", 0, |_, _, _| Ok(Value::Undefined)),
+                    );
+                    define(
+                        e,
+                        "removeListener",
+                        it.native("webRequest.removeListener", 0, |_, _, _| Ok(Value::Undefined)),
+                    );
+                    define(
+                        e,
+                        "hasListener",
+                        it.native("webRequest.hasListener", 0, |_, _, _| Ok(Value::Bool(false))),
+                    );
+                }
+                define(o, name, event);
+            }
         }
     }
     let scripting_api = it.object();
@@ -2040,6 +2250,42 @@ pub fn install_api(
         );
     }
 
+    let commands_api = it.object();
+    if let Some(o) = commands_api.as_object() {
+        define(
+            o,
+            "getAll",
+            it.native("commands.getAll", 1, |it, _, args| respond(it, &args, it.array_from(Vec::new()))),
+        );
+        define_event(it, o, "onCommand", listeners.clone(), |w| &mut w.command);
+    }
+    let context_menus = it.object();
+    if let Some(o) = context_menus.as_object() {
+        define(
+            o,
+            "create",
+            it.native("contextMenus.create", 2, |it, _, args| {
+                respond(it, &args, Value::Number(1.0))
+            }),
+        );
+        define(
+            o,
+            "removeAll",
+            it.native("contextMenus.removeAll", 1, |it, _, args| respond(it, &args, Value::Undefined)),
+        );
+        define_event(it, o, "onClicked", listeners.clone(), |w| &mut w.context_menu);
+    }
+    let extension_api = it.object();
+    if let Some(o) = extension_api.as_object() {
+        define(
+            o,
+            "isAllowedFileSchemeAccess",
+            it.native("extension.isAllowedFileSchemeAccess", 1, |it, _, args| {
+                respond(it, &args, Value::Bool(false))
+            }),
+        );
+    }
+
     let chrome = it.object();
     if let Some(o) = chrome.as_object() {
         define(o, "runtime", runtime.clone());
@@ -2049,11 +2295,14 @@ pub fn install_api(
             define(o, "alarms", alarms_api.clone());
             define(o, "permissions", permissions_api.clone());
             define(o, "scripting", scripting_api.clone());
+            define(o, "commands", commands_api.clone());
+            define(o, "contextMenus", context_menus.clone());
             if has_web_request {
                 define(o, "webRequest", web_request_api.clone());
             }
         }
         define(o, "action", action.clone());
+        define(o, "extension", extension_api.clone());
         // MV2 extensions reach the same badge surface through browserAction
         // and pageAction. Only the badge calls exist; no popup or click
         // dispatch is claimed.
@@ -2161,6 +2410,10 @@ pub fn attach_extension_page(
 /// Attach every matching content script to a freshly built page. The page owns
 /// the isolated `Interp`; the host owns the persistent background runtime.
 pub fn attach_page(host: &Rc<RefCell<ExtensionHost>>, page: &mut Page) {
+    if page.extensions_attached {
+        return;
+    }
+    page.extensions_attached = true;
     let url = page.url.to_string();
     let (styles, scripts) = {
         let host = host.borrow();
@@ -2186,6 +2439,14 @@ pub fn attach_page(host: &Rc<RefCell<ExtensionHost>>, page: &mut Page) {
         }
         (styles, scripts)
     };
+    if std::env::var_os("VEYRA_DEBUG_EXT").is_some() {
+        let ready = page
+            .js
+            .eval_script("document.readyState")
+            .map(|v| page.js.to_string(&v).unwrap_or_default())
+            .unwrap_or_default();
+        eprintln!("attach_page {url} styles={} scripts={} ready={ready}", styles.len(), scripts.len());
+    }
     for (id, path, source) in styles {
         page.add_extension_css(&source);
         let _ = id;
@@ -2254,7 +2515,11 @@ fn load_dnr_rules(package: &ExtensionPackage) -> Vec<DnrRule> {
         if path.split('/').any(|part| part == ".." || part == ".") {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(package.dir.join(path)) else {
+        // Store manifests use root-relative paths (`/rulesets/...`); joining
+        // that directly would escape the package directory.
+        let Ok(text) =
+            std::fs::read_to_string(package.dir.join(path.trim_start_matches('/')))
+        else {
             continue;
         };
         let Ok(Json::Arr(list)) = json::parse(&text) else {
@@ -2283,7 +2548,27 @@ fn load_dnr_rules(package: &ExtensionPackage) -> Vec<DnrRule> {
                         .collect()
                 })
                 .unwrap_or_default();
+            let string_list = |key: &str| {
+                condition
+                    .and_then(|c| c.get(key))
+                    .and_then(|v| v.as_array())
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|v| v.as_str().map(|s| s.to_ascii_lowercase()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let request_domains: Vec<String> = string_list("requestDomains");
+            // Chrome rejects a rule with no condition; a manifest rule that
+            // only uses `regexFilter` (unsupported here) must not degrade to
+            // match-everything.
+            if url_filter.is_none() && request_domains.is_empty() {
+                continue;
+            }
             rules.push(DnrRule {
+                request_domains,
+                excluded_request_domains: string_list("excludedRequestDomains"),
                 priority: rule
                     .get("priority")
                     .and_then(|p| p.as_f64())
@@ -2299,6 +2584,32 @@ fn load_dnr_rules(package: &ExtensionPackage) -> Vec<DnrRule> {
 }
 
 fn dnr_rule_matches(rule: &DnrRule, url: &str, kind: &str) -> bool {
+    let host = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('@')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let domain_matches = |domain: &str| {
+        host == domain
+            || (host.ends_with(domain)
+                && host.len() > domain.len()
+                && host.as_bytes()[host.len() - domain.len() - 1] == b'.')
+    };
+    if !rule.request_domains.is_empty() && !rule.request_domains.iter().any(|d| domain_matches(d)) {
+        return false;
+    }
+    if rule.excluded_request_domains.iter().any(|d| domain_matches(d)) {
+        return false;
+    }
     if !rule.resource_types.is_empty()
         && !rule
             .resource_types
@@ -2308,13 +2619,154 @@ fn dnr_rule_matches(rule: &DnrRule, url: &str, kind: &str) -> bool {
         return false;
     }
     let Some(filter) = &rule.url_filter else {
-        return false;
+        // A rule can be scoped only by requestDomains/resourceTypes.
+        return true;
     };
-    // `urlFilter` is matched as a case-insensitive substring. The `||` and
-    // `^` anchor syntax is not interpreted yet; documented in HANDOFF.
-    let filter = filter.trim_start_matches("||");
-    url.to_ascii_lowercase()
-        .contains(&filter.to_ascii_lowercase())
+    dnr_url_filter_matches(filter, url)
+}
+
+/// Chrome's `urlFilter` subset used by real rulesets: `||domain` host anchors,
+/// `|` start/end anchors, `*` wildcards, and `^` as a separator (anything but
+/// a letter, digit, `_-.%`, or the end of the URL).
+fn dnr_url_filter_matches(filter: &str, url: &str) -> bool {
+    let url = url.to_ascii_lowercase();
+    let filter = filter.to_ascii_lowercase();
+    let (mut pattern, domain_anchor) = match filter.strip_prefix("||") {
+        Some(rest) => (rest, true),
+        None => (filter.as_str(), false),
+    };
+    let start_anchor = pattern.starts_with('|');
+    if start_anchor {
+        pattern = &pattern[1..];
+    }
+    let end_anchor = pattern.ends_with('|');
+    if end_anchor {
+        pattern = &pattern[..pattern.len() - 1];
+    }
+    if pattern.is_empty() {
+        return true;
+    }
+
+    let match_at = |start: usize| -> bool {
+        let mut p = pattern.chars().peekable();
+        let mut i = start;
+        let bytes = url.as_bytes();
+        while let Some(c) = p.next() {
+            match c {
+                '*' => {
+                    while p.peek() == Some(&'*') {
+                        p.next();
+                    }
+                    let rest: String = p.clone().collect();
+                    if rest.is_empty() {
+                        return !end_anchor;
+                    }
+                    let mut j = i;
+                    while j <= url.len() {
+                        if url.is_char_boundary(j) && dnr_match_from(&rest, &url[j..], end_anchor) {
+                            return true;
+                        }
+                        j += 1;
+                    }
+                    return false;
+                }
+                '^' => {
+                    let sep = i >= bytes.len()
+                        || !(bytes[i].is_ascii_alphanumeric()
+                            || matches!(bytes[i], b'_' | b'-' | b'.' | b'%'));
+                    if !sep {
+                        return false;
+                    }
+                }
+                ch => {
+                    if i >= url.len() || !url[i..].starts_with(ch) {
+                        return false;
+                    }
+                    i += ch.len_utf8();
+                }
+            }
+        }
+        !end_anchor || i == url.len()
+    };
+
+    if domain_anchor {
+        // The host token ends at the first separator or wildcard; it matches
+        // the exact host or a subdomain of it, never a path substring.
+        let host_end = pattern
+            .find(|c: char| c == '^' || c == '/' || c == '*' || c == ':')
+            .unwrap_or(pattern.len());
+        let token = &pattern[..host_end];
+        let host = url
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .unwrap_or(&url)
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or("")
+            .rsplit('@')
+            .next()
+            .unwrap_or("")
+            .split(':')
+            .next()
+            .unwrap_or("");
+        let host_match = host == token
+            || (host.ends_with(token)
+                && host.len() > token.len()
+                && host.as_bytes()[host.len() - token.len() - 1] == b'.');
+        if !host_match {
+            return false;
+        }
+        // Match the remainder against the URL from the end of the host.
+        let Some(offset) = url.find(host) else { return false };
+        return dnr_match_from(&pattern[host_end..], &url[offset + host.len()..], end_anchor);
+    }
+    if start_anchor {
+        return match_at(0);
+    }
+    // Unanchored filters match anywhere in the URL.
+    (0..=url.len()).any(|i| url.is_char_boundary(i) && match_at(i))
+}
+
+fn dnr_match_from(pattern: &str, text: &str, end_anchor: bool) -> bool {
+    if pattern.is_empty() {
+        return !end_anchor || text.is_empty();
+    }
+    let mut p = pattern.chars().peekable();
+    let mut i = 0;
+    while let Some(c) = p.next() {
+        match c {
+            '*' => {
+                while p.peek() == Some(&'*') {
+                    p.next();
+                }
+                let rest: String = p.clone().collect();
+                if rest.is_empty() {
+                    return !end_anchor;
+                }
+                for (j, _) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+                    if dnr_match_from(&rest, &text[j..], end_anchor) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            '^' => {
+                if i < text.len() {
+                    let c = text.as_bytes()[i];
+                    if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b'%') {
+                        return false;
+                    }
+                }
+            }
+            ch => {
+                if !text[i..].starts_with(ch) {
+                    return false;
+                }
+                i += ch.len_utf8();
+            }
+        }
+    }
+    !end_anchor || i == text.len()
 }
 
 /// Host patterns as MV2 keeps them: `host_permissions` plus any `permissions`
@@ -2510,4 +2962,43 @@ fn register_package(
     init_background(host, &id)?;
     install_request_filter(host);
     Ok(id)
+}
+
+#[cfg(test)]
+mod dnr_matcher_tests {
+    use super::*;
+
+    fn rule(domains: Vec<&str>, types: Vec<&str>) -> DnrRule {
+        DnrRule {
+            priority: 40,
+            action: "block".into(),
+            url_filter: None,
+            resource_types: types.into_iter().map(str::to_string).collect(),
+            request_domains: domains.into_iter().map(str::to_string).collect(),
+            excluded_request_domains: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn request_domains_and_url_filters_match_like_chrome() {
+        let r = rule(vec!["googlesyndication.com"], vec!["script"]);
+        assert!(dnr_rule_matches(&r, "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", "script"));
+        assert!(dnr_rule_matches(&r, "https://googlesyndication.com/x.js", "script"));
+        assert!(!dnr_rule_matches(&r, "https://notgooglesyndication.com/x.js", "script"));
+        assert!(!dnr_rule_matches(&r, "https://pagead2.googlesyndication.com/x.js", "image"));
+
+        let r = rule(vec![], vec![]);
+        let mut r = r;
+        r.url_filter = Some("||doubleclick.net^".into());
+        assert!(dnr_rule_matches(&r, "https://securepubads.g.doubleclick.net/tag/js/gpt.js", "script"));
+        assert!(!dnr_rule_matches(&r, "https://doubleclick.net.example.com/x", "script"));
+
+        r.url_filter = Some("|https://ads.example/".into());
+        assert!(dnr_rule_matches(&r, "https://ads.example/x", "image"));
+        assert!(!dnr_rule_matches(&r, "https://sub.ads.example/x", "image"));
+
+        r.url_filter = Some("*/track?*".into());
+        assert!(dnr_rule_matches(&r, "https://a.example/track?id=1", "xmlhttprequest"));
+        assert!(!dnr_rule_matches(&r, "https://a.example/track", "xmlhttprequest"));
+    }
 }

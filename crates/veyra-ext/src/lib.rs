@@ -704,8 +704,11 @@ fn require_file(dir: &Path, path: &str) -> Result<(), LoadError> {
 }
 
 fn validate_package_path(path: &str, field: &str) -> Result<(), LoadError> {
+    // Chrome accepts a root-relative path such as `/js/background.js` in a
+    // manifest (uBlock Origin Lite ships one), so one leading slash is fine;
+    // protocol-relative and traversal paths still are not.
     if path.is_empty()
-        || path.starts_with('/')
+        || path.starts_with("//")
         || path.contains("://")
         || path.split('/').any(|part| part == ".." || part == ".")
         || path.contains('\\')

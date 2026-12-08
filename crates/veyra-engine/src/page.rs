@@ -594,6 +594,9 @@ pub struct Page {
     /// any page with more pictures than the budget (BBC never finished).
     image_attempts: HashSet<String>,
     pub url: Url,
+    /// Content scripts have been attached to this document. Set once, because
+    /// the browser attaches them before `DOMContentLoaded` and again at commit.
+    pub extensions_attached: bool,
     pub status: u16,
     pub viewport: Size,
     /// Device pixels per CSS pixel, used by paint and screenshots.
@@ -1214,7 +1217,19 @@ impl Page {
         let started = Instant::now();
         let LoadedDocument { response, url, status, error: load_error } = loaded;
         let html = String::from_utf8_lossy(&response.body).to_string();
-        let (doc, stats) = parse_document(&html, url.clone());
+        let (mut doc, stats) = parse_document(&html, url.clone());
+        // `Document.contentType` is the response MIME type, not always HTML.
+        // JSON viewer extensions branch on it before formatting a document.
+        if let Some(ctype) = response
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+            .map(|(_, value)| value.split(';').next().unwrap_or(value).trim().to_ascii_lowercase())
+        {
+            if !ctype.is_empty() {
+                doc.content_type = ctype;
+            }
+        }
         let state = Rc::new(RefCell::new(DomState::new(doc, opts.viewport)));
         state.borrow_mut().dpr = opts.dpr.clamp(0.5, 4.0);
         state.borrow_mut().client = Some(client.clone());
@@ -1280,6 +1295,7 @@ impl Page {
 
         let mut page = Page {
             url: url.clone(),
+            extensions_attached: false,
             status,
             viewport: opts.viewport,
             dpr: opts.dpr.clamp(0.5, 4.0),
@@ -3176,6 +3192,14 @@ impl Page {
         match result {
             Ok(_) => {
                 let _ = js.run_microtasks();
+                if !js.output.is_empty() {
+                    let mut logs = self.console.borrow_mut();
+                    for line in js.output.drain(..) {
+                        if logs.len() < 2000 {
+                            logs.push(format!("[{name}] {line}"));
+                        }
+                    }
+                }
                 self.extension_worlds.push(ExtensionWorld { name: name.to_string(), js, listeners });
                 Ok(())
             }
@@ -4729,6 +4753,14 @@ impl Page {
         let _ = fire_event(&mut self.js, &self.state, root, "readystatechange", false);
         if let Err(e) = dispatch_event(&mut self.js, &self.state, root, "DOMContentLoaded") {
             self.errors.push(format!("DOMContentLoaded: {e}"));
+        }
+        // Content scripts run in their own interpreter but share the document.
+        // Deliver the event through each world too: callbacks created there are
+        // not reliably reached by the page interpreter's dispatch.
+        for world in &mut self.extension_worlds {
+            if let Err(e) = dispatch_event(&mut world.js, &self.state, root, "DOMContentLoaded") {
+                self.errors.push(format!("content DOMContentLoaded: {e}"));
+            }
         }
         self.timings.dcl_ms = self.started.elapsed().as_millis() as u64;
         if trace { eprintln!("FINISH dcl ms={} steps={} rss_mb={}", stage.elapsed().as_millis(), self.js.steps, rss_mb()); stage = std::time::Instant::now(); }

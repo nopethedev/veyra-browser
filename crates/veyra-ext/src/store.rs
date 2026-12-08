@@ -10,10 +10,22 @@ pub const CHROME_UPDATE_BASE: &str = "https://clients2.google.com/service/update
 pub const CHROME_PRODUCT_VERSION: &str = "140.0.0.0";
 
 /// Build the `update2/crx` install URL for a 32-character extension ID.
+fn update_query(id: &str) -> String {
+    // The full client shape matters: a bare `prodversion=...&x=id%3D...` query
+    // gets 204 for extensions whose manifest requires a newer Chrome, while
+    // Chrome's own parameters return the CRX. Keep them in Chrome's order.
+    format!(
+        "os=linux&arch=x86_64&os_arch=x86_64&nacl_arch=x86-64\
+         &prod=chromiumcrx&prodchannel=unknown&prodversion={CHROME_PRODUCT_VERSION}\
+         &lang=en-US"
+    )
+}
+
 pub fn webstore_crx_url(id: &str) -> String {
     format!(
-        "{CHROME_UPDATE_BASE}?response=redirect&prodversion={CHROME_PRODUCT_VERSION}\
-         &acceptformat=crx3&x=id%3D{id}%26uc"
+        "{CHROME_UPDATE_BASE}?response=redirect&{}&acceptformat=crx3\
+         &x=id%3D{id}%26installsource%3Dondemand%26uc",
+        update_query(id)
     )
 }
 
@@ -21,8 +33,9 @@ pub fn webstore_crx_url(id: &str) -> String {
 /// `response=redirect` the service answers with an update manifest XML.
 pub fn webstore_update_url(id: &str, installed_version: &str) -> String {
     format!(
-        "{CHROME_UPDATE_BASE}?prodversion={CHROME_PRODUCT_VERSION}\
-         &acceptformat=crx3&x=id%3D{id}%26v%3D{installed_version}%26uc"
+        "{CHROME_UPDATE_BASE}?{}&acceptformat=crx3\
+         &x=id%3D{id}%26v%3D{installed_version}%26uc",
+        update_query(id)
     )
 }
 
@@ -87,7 +100,7 @@ mod tests {
         let url = webstore_crx_url(id);
         assert!(url.starts_with(CHROME_UPDATE_BASE));
         assert!(url.contains("response=redirect"));
-        assert!(url.contains(&format!("x=id%3D{id}%26uc")));
+        assert!(url.contains(&format!("x=id%3D{id}%26installsource%3Dondemand%26uc")));
         assert!(url.contains("acceptformat=crx3"));
         let check = webstore_update_url(id, "1.2.3");
         assert!(check.contains("x=id%3D"));

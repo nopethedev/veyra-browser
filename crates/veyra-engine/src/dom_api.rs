@@ -2428,7 +2428,9 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
     getter(it, obj, "characterSet", state, root, |_, _, _| Ok(Value::string("UTF-8")));
     getter(it, obj, "charset", state, root, |_, _, _| Ok(Value::string("UTF-8")));
     getter(it, obj, "inputEncoding", state, root, |_, _, _| Ok(Value::string("UTF-8")));
-    getter(it, obj, "contentType", state, root, |_, _, _| Ok(Value::string("text/html")));
+    getter(it, obj, "contentType", state, root, |_, st, _| {
+        Ok(Value::string(st.borrow().doc.content_type.clone()))
+    });
     getter(it, obj, "compatMode", state, root, |_, _, _| Ok(Value::string("CSS1Compat")));
     getter(it, obj, "dir", state, root, |_, _, _| Ok(Value::string("")));
     // `document.domain` is the page's host. Feature-detection code and older

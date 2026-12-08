@@ -668,6 +668,10 @@ impl Browser {
                     let mut page = Page::start_load(client, loaded, options);
                     page.set_frame_budget(Some(FRAME_BUDGET));
                     crate::extensions::attach_extension_page(&self.extensions, &mut page);
+                    // Run content scripts before poll_load dispatches
+                    // DOMContentLoaded; otherwise `document.addEventListener`
+                    // registrations in a store content script never fire.
+                    self.attach_extensions(&mut page);
                     self.building = Some(page);
                     self.build_nav = Some((pending.tab, pending.index, pending.kind));
                 }
