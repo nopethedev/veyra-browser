@@ -1575,7 +1575,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     // WebGL context constructors must exist for feature detection: UI code
     // checks `typeof WebGLRenderingContext !== "undefined"` and otherwise
     // throws a ReferenceError.
-    for name in ["WebGLRenderingContext", "WebGL2RenderingContext", "OffscreenCanvas"] {
+    for name in ["WebGLRenderingContext", "WebGL2RenderingContext"] {
         let ctor = it.native(name, 0, |it, this, _| {
             Ok(match this.as_object() {
                 Some(o) if it.constructing => Value::Object(o.clone()),

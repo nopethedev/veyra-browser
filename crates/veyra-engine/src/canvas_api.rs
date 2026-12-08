@@ -78,6 +78,9 @@ struct CtxState {
     font: String,
     text_align: String,
     text_baseline: String,
+    /// A CSS filter list applied to each drawing operation, as in
+    /// `CanvasRenderingContext2D.filter`.
+    filter: String,
     transform: [f32; 6],
 }
 
@@ -106,6 +109,7 @@ impl CtxState {
             font: "10px sans-serif".into(),
             text_align: "start".into(),
             text_baseline: "alphabetic".into(),
+            filter: "none".into(),
             transform: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
         }
     }
@@ -826,6 +830,181 @@ fn text_width(fonts: &FontSystem, text: &str, font: &str) -> f32 {
     fonts.measure(text, &spec)
 }
 
+#[derive(Clone, Copy)]
+enum FilterOp {
+    Blur(f32),
+    Brightness(f32),
+    Grayscale(f32),
+    Opacity(f32),
+}
+
+/// Parses the filter functions Canvas 2D implements. An unknown function makes
+/// the whole value invalid, as in Chromium (`ctx.filter = 'sepia(1)'` falls
+/// back to `none`), so pages never get a partially wrong filter silently.
+fn parse_filter(spec: &str) -> Option<Vec<FilterOp>> {
+    let trimmed = spec.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Some(Vec::new());
+    }
+    let mut ops = Vec::new();
+    let mut i = 0usize;
+    let bytes = trimmed.as_bytes();
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') {
+            i += 1;
+        }
+        let name = &trimmed[name_start..i];
+        if i >= bytes.len() || bytes[i] != b'(' {
+            return None;
+        }
+        i += 1;
+        let arg_start = i;
+        while i < bytes.len() && bytes[i] != b')' {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return None;
+        }
+        let raw = trimmed[arg_start..i].trim();
+        i += 1;
+        match name {
+            "blur" => {
+                let px = raw.strip_suffix("px")?.trim().parse::<f32>().ok()?;
+                if !px.is_finite() || px < 0.0 {
+                    return None;
+                }
+                ops.push(FilterOp::Blur(px));
+            }
+            "brightness" | "grayscale" | "opacity" => {
+                let (number, percent) = if let Some(v) = raw.strip_suffix('%') {
+                    (v.trim().parse::<f32>().ok()?, true)
+                } else {
+                    (raw.parse::<f32>().ok()?, false)
+                };
+                if !number.is_finite() {
+                    return None;
+                }
+                let unit = if percent { number / 100.0 } else { number };
+                match name {
+                    "brightness" => {
+                        if unit < 0.0 {
+                            return None;
+                        }
+                        ops.push(FilterOp::Brightness(unit));
+                    }
+                    "grayscale" => ops.push(FilterOp::Grayscale(unit.clamp(0.0, 1.0))),
+                    _ => ops.push(FilterOp::Opacity(unit.clamp(0.0, 1.0))),
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(ops)
+}
+
+/// Three box-blur passes approximate the Gaussian CSS filters specify. The
+/// pixels are filtered in premultiplied alpha so transparent edges do not drag
+/// black into the blurred colour.
+fn blur_pixels(pixels: &mut [u8], width: usize, height: usize, radius: f32) {
+    let r = radius.round() as usize;
+    if r == 0 || width == 0 || height == 0 {
+        return;
+    }
+    let mut data: Vec<[f32; 4]> = pixels
+        .chunks_exact(4)
+        .map(|p| {
+            let a = p[3] as f32 / 255.0;
+            [p[0] as f32 * a, p[1] as f32 * a, p[2] as f32 * a, a]
+        })
+        .collect();
+    let mut next = data.clone();
+    let window = (r * 2 + 1) as f32;
+    for _ in 0..3 {
+        for y in 0..height {
+            for x in 0..width {
+                let mut sum = [0f32; 4];
+                for dx in -(r as isize)..=(r as isize) {
+                    let sx = x as isize + dx;
+                    if sx < 0 || sx >= width as isize {
+                        continue;
+                    }
+                    let p = data[y * width + sx as usize];
+                    for k in 0..4 {
+                        sum[k] += p[k];
+                    }
+                }
+                next[y * width + x] = [sum[0] / window, sum[1] / window, sum[2] / window, sum[3] / window];
+            }
+        }
+        for y in 0..height {
+            for x in 0..width {
+                let mut sum = [0f32; 4];
+                for dy in -(r as isize)..=(r as isize) {
+                    let sy = y as isize + dy;
+                    if sy < 0 || sy >= height as isize {
+                        continue;
+                    }
+                    let p = next[sy as usize * width + x];
+                    for k in 0..4 {
+                        sum[k] += p[k];
+                    }
+                }
+                data[y * width + x] = [sum[0] / window, sum[1] / window, sum[2] / window, sum[3] / window];
+            }
+        }
+    }
+    for (i, p) in data.iter().enumerate() {
+        let a = p[3].clamp(0.0, 1.0);
+        let at = i * 4;
+        if a <= 0.0 {
+            pixels[at..at + 4].fill(0);
+            continue;
+        }
+        for k in 0..3 {
+            pixels[at + k] = (p[k] / a).clamp(0.0, 255.0).round() as u8;
+        }
+        pixels[at + 3] = (a * 255.0).round() as u8;
+    }
+}
+
+/// Applies a parsed filter list to a layer rasterised for one drawing call.
+fn filter_canvas(mut canvas: Canvas, spec: &str) -> Canvas {
+    let Some(ops) = parse_filter(spec) else { return canvas };
+    for op in ops {
+        match op {
+            FilterOp::Blur(radius) => blur_pixels(&mut canvas.pixels, canvas.width, canvas.height, radius),
+            FilterOp::Brightness(factor) => {
+                for p in canvas.pixels.chunks_exact_mut(4) {
+                    for v in &mut p[..3] {
+                        *v = (*v as f32 * factor).clamp(0.0, 255.0).round() as u8;
+                    }
+                }
+            }
+            FilterOp::Grayscale(amount) => {
+                for p in canvas.pixels.chunks_exact_mut(4) {
+                    let l = 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
+                    for v in &mut p[..3] {
+                        *v = (*v as f32 + (l - *v as f32) * amount).clamp(0.0, 255.0).round() as u8;
+                    }
+                }
+            }
+            FilterOp::Opacity(amount) => {
+                for p in canvas.pixels.chunks_exact_mut(4) {
+                    p[3] = (p[3] as f32 * amount).clamp(0.0, 255.0).round() as u8;
+                }
+            }
+        }
+    }
+    canvas
+}
+
 fn sync(state: &Rc<RefCell<DomState>>, node: veyra_dom::NodeId, surface: &Rc<RefCell<CanvasSurface>>) {
     let s = surface.borrow();
     let image = Image::from_rgba(s.canvas.width, s.canvas.height, s.canvas.pixels.clone());
@@ -986,6 +1165,24 @@ pub fn make_canvas_context(
         let _ = default;
         define_accessor(&o, name, Some(get), Some(set), false);
     }
+    {
+        let s = surface.clone();
+        let get = it.native("filter", 0, move |_, _, _| {
+            Ok(Value::string(s.borrow().state.filter.clone()))
+        });
+        let s = surface.clone();
+        let set = it.native("filter", 1, move |it, _, args| {
+            let v = it.to_string(&arg(&args, 0))?;
+            let mut s = s.borrow_mut();
+            if parse_filter(&v).is_some() {
+                s.state.filter = v.trim().to_string();
+            } else {
+                s.state.filter = "none".into();
+            }
+            Ok(Value::Undefined)
+        });
+        define_accessor(&o, "filter", Some(get), Some(set), false);
+    }
 
     macro_rules! method {
         ($name:literal, $f:expr) => {{
@@ -993,6 +1190,26 @@ pub fn make_canvas_context(
             let surface = surface.clone();
             define(&o, $name, it.native($name, 0, move |it, _, args| {
                 let mut s = surface.borrow_mut();
+                let filter = s.state.filter.clone();
+                if $name != "putImageData" && filter != "none" {
+                    // CSS filters apply to the source of one drawing call, not
+                    // to what is already on the canvas. Rasterise the call into
+                    // a transparent layer, filter that layer, then composite
+                    // it, which also keeps a blur from smearing earlier pixels.
+                    let w = s.canvas.width.max(1);
+                    let h = s.canvas.height.max(1);
+                    let saved = std::mem::replace(&mut s.canvas, Canvas::transparent(w, h));
+                    let layer_before = s.snapshot_clip();
+                    let r = ($f)(it, &state, &mut s, args);
+                    s.restore_outside_clip(layer_before);
+                    let layer = std::mem::replace(&mut s.canvas, saved);
+                    let layer = filter_canvas(layer, &filter);
+                    let clip = s.canvas.bounds();
+                    s.canvas.composite(&layer, clip, 1.0, clip);
+                    drop(s);
+                    sync(&state, node, &surface);
+                    return r;
+                }
                 // `putImageData` is defined to ignore clipping; every other
                 // drawing call must be constrained by the active mask.
                 let before = if $name == "putImageData" { None } else { s.snapshot_clip() };
@@ -1400,6 +1617,14 @@ pub fn make_canvas_context(
                  img.width as f32, img.height as f32)
             };
             let mut s = surface.borrow_mut();
+            let filter = s.state.filter.clone();
+            let saved = if filter != "none" {
+                let w = s.canvas.width.max(1);
+                let h = s.canvas.height.max(1);
+                Some(std::mem::replace(&mut s.canvas, Canvas::transparent(w, h)))
+            } else {
+                None
+            };
             let (x0, y0) = s.map(dx, dy);
             let (x1, y1) = s.map(dx + dw, dy + dh);
             let clip = s.canvas.bounds();
@@ -1425,6 +1650,12 @@ pub fn make_canvas_context(
                 }
             } else {
                 s.canvas.draw_image_shared(&img, Rect::new(x0, y0, x1 - x0, y1 - y0), clip, 0.0, alpha, true);
+            }
+            if let Some(saved) = saved {
+                let layer = std::mem::replace(&mut s.canvas, saved);
+                let layer = filter_canvas(layer, &filter);
+                let clip = s.canvas.bounds();
+                s.canvas.composite(&layer, clip, 1.0, clip);
             }
             drop(s);
             sync(&state, node, &surface);

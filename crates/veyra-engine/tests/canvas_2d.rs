@@ -703,3 +703,116 @@ fn line_dash_offset_shifts_where_the_gaps_start() {
     );
     assert_eq!(out, "[0,255,0,10]", "lineDashOffset shifts the dash pattern");
 }
+
+#[test]
+fn filters_transform_only_the_source_of_each_drawing_call() {
+    let mut page = page();
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            var c = document.createElement('canvas');
+            c.width = 80; c.height = 30;
+            var x = c.getContext('2d');
+            x.fillStyle = 'rgb(255, 0, 0)';
+            x.filter = 'grayscale(1)';
+            x.fillRect(0, 0, 20, 20);
+            var gray = x.getImageData(5, 5, 1, 1).data;
+            x.filter = 'brightness(0.5)';
+            x.fillRect(25, 0, 20, 20);
+            var dim = x.getImageData(30, 5, 1, 1).data;
+            x.filter = 'opacity(0.5)';
+            x.fillRect(50, 0, 20, 20);
+            var faded = x.getImageData(55, 5, 1, 1).data;
+            return [gray[0], gray[1], gray[2], gray[3], dim[0], dim[1], faded[0], faded[3]];
+        })();
+        "#,
+    );
+    assert_eq!(
+        out, "[54,54,54,255,128,0,255,128]",
+        "grayscale, brightness and opacity apply to the new drawing only"
+    );
+}
+
+#[test]
+fn blur_spreads_the_drawing_into_transparent_pixels() {
+    let mut page = page();
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            var c = document.createElement('canvas');
+            c.width = 60; c.height = 60;
+            var x = c.getContext('2d');
+            x.filter = 'blur(5px)';
+            x.fillStyle = 'rgb(0, 0, 255)';
+            x.fillRect(20, 20, 20, 20);
+            var center = x.getImageData(30, 30, 1, 1).data;
+            var edge = x.getImageData(17, 30, 1, 1).data;
+            var outside = x.getImageData(2, 2, 1, 1).data;
+            return [center[2], center[3] > 200, edge[3] > 0 && edge[3] < 255, outside[3]];
+        })();
+        "#,
+    );
+    assert_eq!(
+        out, "[255,true,true,0]",
+        "blur keeps the centre nearly opaque, feathers the edge and leaves far pixels clear"
+    );
+}
+
+#[test]
+fn offscreen_canvas_and_image_bitmap_are_pixel_backed() {
+    let mut page = page();
+    let out = pixels(
+        &mut page,
+        r#"
+        (function () {
+            var off = new OffscreenCanvas(20, 20);
+            var o = off.getContext('2d');
+            o.fillStyle = 'rgb(0, 128, 0)';
+            o.fillRect(0, 0, 20, 20);
+            var bitmap = off.transferToImageBitmap();
+            var c = document.createElement('canvas');
+            c.width = 20; c.height = 20;
+            var x = c.getContext('2d');
+            x.drawImage(bitmap, 0, 0);
+            var p = x.getImageData(5, 5, 1, 1).data;
+            var cleared = o.getImageData(5, 5, 1, 1).data;
+            return [off.width, bitmap.width, p[1], cleared[3]];
+        })();
+        "#,
+    );
+    assert_eq!(
+        out, "[20,20,128,0]",
+        "OffscreenCanvas draws and transferToImageBitmap copies then clears it"
+    );
+}
+
+#[test]
+fn create_image_bitmap_resolves_a_drawable_bitmap() {
+    let mut page = page();
+    eval(
+        &mut page,
+        r#"
+        window.__bitmap = null;
+        (function () {
+            var c = document.createElement('canvas');
+            c.width = 8; c.height = 8;
+            var x = c.getContext('2d');
+            x.fillStyle = 'rgb(10, 20, 30)';
+            x.fillRect(0, 0, 8, 8);
+            createImageBitmap(c).then(function (bitmap) {
+                var out = document.createElement('canvas');
+                out.width = 8; out.height = 8;
+                var o = out.getContext('2d');
+                o.drawImage(bitmap, 0, 0);
+                var p = o.getImageData(2, 2, 1, 1).data;
+                window.__bitmap = [bitmap.width, bitmap.height, p[0], p[1], p[2]];
+            });
+        })();
+        "#,
+    );
+    page.pump_for(std::time::Duration::from_millis(50));
+    let out = eval(&mut page, "JSON.stringify(window.__bitmap)");
+    assert_eq!(out, "[8,8,10,20,30]", "createImageBitmap returns a copied, drawable bitmap");
+}

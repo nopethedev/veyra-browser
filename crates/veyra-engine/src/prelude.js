@@ -624,7 +624,79 @@
   def(G, 'webkitRequestAnimationFrame', G.requestAnimationFrame);
   def(G, 'webkitCancelAnimationFrame', G.cancelAnimationFrame);
   def(G, 'webkitURL', G.URL);
-  def(G, 'createImageBitmap', function () { return rejected('InvalidStateError', 'createImageBitmap is not supported'); });
+  function bitmapCanvas(source) {
+    if (source && source._canvas) source = source._canvas;
+    var c = document.createElement('canvas');
+    if (source && source.tagName === 'CANVAS') {
+      c.width = source.width; c.height = source.height;
+      c.getContext('2d').drawImage(source, 0, 0);
+    } else if (source && source.tagName === 'IMG') {
+      c.width = source.naturalWidth || source.width || 0;
+      c.height = source.naturalHeight || source.height || 0;
+      c.getContext('2d').drawImage(source, 0, 0);
+    } else if (source && source.data && typeof source.width === 'number') {
+      c.width = source.width; c.height = source.height;
+      c.getContext('2d').putImageData(source, 0, 0);
+    } else {
+      throw new TypeError('createImageBitmap: unsupported source');
+    }
+    def(c, 'close', function () {});
+    def(c, '_isImageBitmap', true);
+    return c;
+  }
+  def(G, 'createImageBitmap', function (source, sx, sy, sw, sh) {
+    try {
+      var bitmap = bitmapCanvas(source);
+      if (typeof sx === 'number' && typeof sw === 'number') {
+        var cropped = document.createElement('canvas');
+        cropped.width = sw; cropped.height = sh;
+        cropped.getContext('2d').drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh);
+        def(cropped, 'close', function () {});
+        def(cropped, '_isImageBitmap', true);
+        bitmap = cropped;
+      }
+      return resolved(bitmap);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  });
+  def(G, 'OffscreenCanvas', function OffscreenCanvas(width, height) {
+    var c = document.createElement('canvas');
+    c.width = width; c.height = height;
+    Object.defineProperty(this, '_canvas', { value: c, configurable: true });
+    Object.defineProperty(this, 'width', {
+      get: function () { return c.width; },
+      set: function (v) { c.width = v; },
+      configurable: true
+    });
+    Object.defineProperty(this, 'height', {
+      get: function () { return c.height; },
+      set: function (v) { c.height = v; },
+      configurable: true
+    });
+  });
+  def(G.OffscreenCanvas.prototype, 'getContext', function (type, opts) {
+    return this._canvas.getContext(type, opts);
+  });
+  def(G.OffscreenCanvas.prototype, 'transferToImageBitmap', function () {
+    var bitmap = bitmapCanvas(this._canvas);
+    var ctx = this._canvas.getContext('2d');
+    if (ctx) ctx.clearRect(0, 0, this._canvas.width, this._canvas.height);
+    return bitmap;
+  });
+  def(G.OffscreenCanvas.prototype, 'convertToBlob', function (opts) {
+    var self = this;
+    return new Promise(function (resolve, reject) {
+      try {
+        var url = self._canvas.toDataURL('image/png');
+        var bin = atob(url.split(',')[1]);
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        resolve(new Blob([bytes], { type: 'image/png' }));
+      } catch (e) { reject(e); }
+    });
+  });
+  abstract('ImageBitmap');
   getter(G, 'visualViewport', function () {
     var vv = {
       get width() { return G.innerWidth; }, get height() { return G.innerHeight; },
