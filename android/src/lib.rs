@@ -353,11 +353,12 @@ impl State {
             return;
         }
 
-        let page_y = (y - self.chrome_h) / self.scale;
+        let scale = self.scale;
+        let page_y = (y - self.chrome_h) / scale;
         let nav = self
             .browser()
             .active_page_mut()
-            .and_then(|page| page.handle_click(x / self.scale, page_y));
+            .and_then(|page| page.handle_click(x / scale, page_y));
         if let Some(url) = nav {
             self.dismiss_ime(app);
             self.navigate(&url.to_string());
