@@ -294,6 +294,71 @@ pub fn install_crx(bytes: &[u8], dest: impl AsRef<Path>) -> Result<CrxInstall, L
     })
 }
 
+/// Install a CRX over an existing copy of the same extension. Used by the
+/// Web Store update path: the new package is verified and staged first, then
+/// the old directory is moved aside and the staged copy renamed into place.
+pub fn install_crx_replacing(bytes: &[u8], dest: impl AsRef<Path>) -> Result<CrxInstall, LoadError> {
+    let inspection = parse_and_verify(bytes)?;
+    let dest = dest.as_ref();
+    let parent = dest
+        .parent()
+        .ok_or_else(|| LoadError::Package("extension destination has no parent".into()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| LoadError::Io(format!("create {}: {e}", parent.display())))?;
+    let file_name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("extension");
+    let stage = parent.join(format!(".{file_name}.part-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stage);
+    let extracted = match zip::extract(inspection.zip(bytes), &stage, &Limits::default()) {
+        Ok(extracted) => extracted,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(LoadError::Package(format!("CRX archive: {e}")));
+        }
+    };
+    let staged_package = match ExtensionPackage::load_unpacked_with_id(&stage, inspection.id.clone()) {
+        Ok(package) => package,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(e);
+        }
+    };
+    if let Some(declared) = staged_package.manifest.declared_key() {
+        let decoded = veyra_common::util::base64_decode(declared)
+            .ok_or_else(|| LoadError::Package("manifest key is not valid base64".into()))?;
+        if decoded != inspection.key_der {
+            let _ = std::fs::remove_dir_all(&stage);
+            return Err(LoadError::Package(
+                "manifest key does not match the CRX signing key".into(),
+            ));
+        }
+    }
+    let backup = parent.join(format!(".{file_name}.old-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&backup);
+    let had_old = dest.exists();
+    if had_old {
+        std::fs::rename(dest, &backup)
+            .map_err(|e| LoadError::Io(format!("replace {}: {e}", dest.display())))?;
+    }
+    if let Err(e) = std::fs::rename(&stage, dest) {
+        let _ = std::fs::remove_dir_all(&stage);
+        if had_old {
+            let _ = std::fs::rename(&backup, dest);
+        }
+        return Err(LoadError::Io(format!("install {}: {e}", dest.display())));
+    }
+    let _ = std::fs::remove_dir_all(&backup);
+    let package = ExtensionPackage::load_unpacked_with_id(dest, inspection.id.clone())?;
+    Ok(CrxInstall {
+        id: inspection.id,
+        dir: dest.to_path_buf(),
+        package,
+        extracted,
+    })
+}
+
 // --- Minimal protobuf -----------------------------------------------------
 //
 // The CRX header is a handful of length-delimited fields. Pulling in a

@@ -10,7 +10,7 @@ use std::time::Duration;
 const FRAME_BUDGET: Duration = Duration::from_millis(300);
 
 use veyra_common::{Point, Size, Url};
-use veyra_net::Client;
+use veyra_net::{Client, Request, ResourceType};
 
 use crate::extensions::ExtensionHost;
 use crate::page::{fetch_document, LoadOptions, LoadStep, LoadedDocument, Page};
@@ -460,6 +460,118 @@ impl Browser {
         self.active = self.tabs.len() - 1;
     }
 
+    /// Open a package document as its own tab with an explicit viewport. Used
+    /// for action popups and options pages; `chrome.*` is installed before the
+    /// document's scripts run, exactly as for any `chrome-extension://` page.
+    pub fn open_extension_surface(
+        &mut self,
+        extension_id: &str,
+        path: &str,
+        viewport: Size,
+    ) -> Result<u64, String> {
+        let dir = self
+            .extensions
+            .borrow()
+            .instance(extension_id)
+            .map(|i| i.package.dir.clone())
+            .ok_or_else(|| format!("extension {extension_id} is not loaded"))?;
+        let path = path.trim_start_matches('/');
+        if path.is_empty()
+            || path.split('/').any(|p| p == ".." || p == "." || p.is_empty())
+            || path.contains('\\')
+        {
+            return Err(format!("unsafe extension page path {path:?}"));
+        }
+        if !dir.join(path).is_file() {
+            return Err(format!(
+                "extension {extension_id} has no page {path}"
+            ));
+        }
+        let url = format!("chrome-extension://{extension_id}/{path}");
+        let mut options = self.options();
+        options.viewport = viewport;
+        let mut page = Page::load_with_extension_host(
+            self.client.clone(),
+            &url,
+            options,
+            self.extensions.clone(),
+        );
+        self.attach_extensions(&mut page);
+        let tab = Tab {
+            id: self.alloc_tab_id(),
+            history: vec![page.url.clone()],
+            page,
+            index: 0,
+            scroll_positions: vec![Point::ZERO],
+            pinned: false,
+            pending_url: None,
+        };
+        let tab_id = tab.id;
+        self.tabs.push(tab);
+        self.active = self.tabs.len() - 1;
+        Ok(tab_id)
+    }
+
+    pub fn action_popup_path(&self, extension_id: &str) -> Option<String> {
+        let host = self.extensions.borrow();
+        let instance = host.instance(extension_id)?;
+        let manifest = &instance.package.manifest;
+        manifest
+            .action
+            .as_ref()
+            .and_then(|a| a.default_popup.clone())
+            .or_else(|| {
+                manifest
+                    .browser_action
+                    .as_ref()
+                    .and_then(|a| a.default_popup.clone())
+            })
+            .or_else(|| {
+                manifest
+                    .page_action
+                    .as_ref()
+                    .and_then(|a| a.default_popup.clone())
+            })
+    }
+
+    pub fn options_page_path(&self, extension_id: &str) -> Option<String> {
+        let host = self.extensions.borrow();
+        let instance = host.instance(extension_id)?;
+        let manifest = &instance.package.manifest;
+        manifest
+            .options_ui
+            .as_ref()
+            .map(|o| o.page.clone())
+            .or_else(|| manifest.options_page.clone())
+    }
+
+    /// The action click surface. There is no toolbar yet, so this is the API a
+    /// manager or test uses: it opens the declared popup at a fixed 400×600
+    /// viewport (Chrome's maximum popup box is 800×600; content auto-sizing is
+    /// not implemented). `Ok(None)` means the action declares no popup.
+    pub fn click_action(&mut self, extension_id: &str) -> Result<Option<u64>, String> {
+        let Some(path) = self.action_popup_path(extension_id) else {
+            return Ok(None);
+        };
+        let tab = self.open_extension_surface(
+            extension_id,
+            &path,
+            Size::new(400.0, 600.0),
+        )?;
+        Ok(Some(tab))
+    }
+
+    /// Open the extension's options page as a normal tab at the browser
+    /// viewport. `options_ui.open_in_tab = false` is not honoured because there
+    /// is no chrome://extensions page to embed it in.
+    pub fn open_options_page(&mut self, extension_id: &str) -> Result<u64, String> {
+        let path = self
+            .options_page_path(extension_id)
+            .ok_or_else(|| format!("extension {extension_id} declares no options page"))?;
+        let viewport = self.viewport;
+        self.open_extension_surface(extension_id, &path, viewport)
+    }
+
     pub fn close_tab(&mut self, index: usize) {
         if index >= self.tabs.len() {
             return;
@@ -674,6 +786,224 @@ impl Browser {
 
     pub fn uninstall_extension(&mut self, id: &str) -> bool {
         self.extensions.borrow_mut().uninstall(id)
+    }
+
+    fn extension_install_root(&self) -> PathBuf {
+        self.profile
+            .as_ref()
+            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("extensions")
+    }
+
+    fn fetch_package_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
+        let response = self
+            .client
+            .fetch(Request::get(url).kind(ResourceType::Other))
+            .map_err(|e| format!("fetch {url}: {e}"))?;
+        if response.status != 200 {
+            return Err(format!("fetch {url}: HTTP {}", response.status));
+        }
+        if response.body.len() as u64 > veyra_ext::crx::MAX_PACKAGE {
+            return Err(format!(
+                "{url} is {} bytes, above the {} byte package limit",
+                response.body.len(),
+                veyra_ext::crx::MAX_PACKAGE
+            ));
+        }
+        Ok(response.body)
+    }
+
+    fn set_install_note(&mut self, id: &str, note: String) {
+        if let Some(inst) = self.extensions.borrow_mut().instance_mut(id) {
+            inst.install_note = note;
+        }
+    }
+
+    /// Install a Firefox XPI from bytes. Unsigned and self-signed packages are
+    /// accepted; the signature status is recorded on the extension.
+    pub fn install_xpi_bytes(&mut self, bytes: &[u8]) -> Result<String, String> {
+        let root = self.extension_install_root();
+        self.extensions.borrow_mut().set_storage_root(Some(root.clone()));
+        ExtensionHost::load_xpi(&self.extensions, bytes, Some(root))
+    }
+
+    pub fn install_xpi_file(&mut self, path: impl AsRef<std::path::Path>) -> Result<String, String> {
+        let path = path.as_ref();
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("extension {}: {e}", path.display()))?;
+        if meta.len() > veyra_ext::crx::MAX_PACKAGE {
+            return Err(format!(
+                "extension {} is {} bytes, above the {} byte limit",
+                path.display(),
+                meta.len(),
+                veyra_ext::crx::MAX_PACKAGE
+            ));
+        }
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("extension {}: {e}", path.display()))?;
+        self.install_xpi_bytes(&bytes)
+    }
+
+    /// Install the latest XPI for an add-on slug from AMO's `.xpi` endpoint.
+    pub fn install_from_amo(&mut self, slug: &str) -> Result<String, String> {
+        self.install_xpi_url(&veyra_ext::amo_xpi_url(slug))
+    }
+
+    /// Testable AMO path: `<base>/firefox/downloads/latest/<slug>/latest.xpi`.
+    pub fn install_from_amo_at(&mut self, base: &str, slug: &str) -> Result<String, String> {
+        let url = format!(
+            "{}/firefox/downloads/latest/{}/latest.xpi",
+            base.trim_end_matches('/'),
+            slug
+        );
+        self.install_xpi_url(&url)
+    }
+
+    pub fn install_xpi_url(&mut self, url: &str) -> Result<String, String> {
+        let bytes = self.fetch_package_bytes(url)?;
+        let id = self.install_xpi_bytes(&bytes)?;
+        let existing = self
+            .extensions
+            .borrow()
+            .instance(&id)
+            .map(|i| i.install_note.clone())
+            .unwrap_or_default();
+        self.set_install_note(&id, format!("{existing}; downloaded from {url}"));
+        Ok(id)
+    }
+
+    /// Install from Chrome's `update2/crx` endpoint using the extension ID.
+    pub fn install_from_webstore(&mut self, id: &str) -> Result<String, String> {
+        self.install_crx_url(&veyra_ext::webstore_crx_url(id), Some(id))
+    }
+
+    /// Testable Web Store path: `<base>/service/update2/crx?...`.
+    pub fn install_from_webstore_at(&mut self, base: &str, id: &str) -> Result<String, String> {
+        let url = veyra_ext::webstore_crx_url(id);
+        let url = match url.split_once("service/update2/crx") {
+            Some((_, rest)) => format!(
+                "{}/service/update2/crx{}",
+                base.trim_end_matches('/'),
+                rest
+            ),
+            None => url,
+        };
+        self.install_crx_url(&url, Some(id))
+    }
+
+    /// Download and verify a CRX, rejecting an ID that does not match the
+    /// requested one. Used by the Web Store install and update paths.
+    pub fn install_crx_url(&mut self, url: &str, expected_id: Option<&str>) -> Result<String, String> {
+        let bytes = self.fetch_package_bytes(url)?;
+        let inspection = veyra_ext::parse_and_verify(&bytes).map_err(|e| e.to_string())?;
+        if let Some(expected) = expected_id {
+            if inspection.id != expected {
+                return Err(format!(
+                    "store returned extension {}, expected {expected}",
+                    inspection.id
+                ));
+            }
+        }
+        let root = self.extension_install_root();
+        self.extensions.borrow_mut().set_storage_root(Some(root.clone()));
+        let id = ExtensionHost::load_crx(&self.extensions, &bytes, Some(root))?;
+        self.set_install_note(
+            &id,
+            format!("crx: Chrome Web Store update2/crx ({url})"),
+        );
+        Ok(id)
+    }
+
+    /// Ask Chrome's update service whether a newer version exists.
+    pub fn check_extension_update(&mut self, id: &str) -> Result<veyra_ext::UpdateCheck, String> {
+        self.check_extension_update_at("https://clients2.google.com", id)
+    }
+
+    pub fn check_extension_update_at(
+        &mut self,
+        base: &str,
+        id: &str,
+    ) -> Result<veyra_ext::UpdateCheck, String> {
+        let installed = self
+            .extensions
+            .borrow()
+            .instance(id)
+            .map(|i| i.package.manifest.version.clone())
+            .ok_or_else(|| format!("extension {id} is not installed"))?;
+        let url = veyra_ext::webstore_update_url(id, &installed);
+        let url = match url.split_once("service/update2/crx") {
+            Some((_, rest)) => format!(
+                "{}/service/update2/crx{}",
+                base.trim_end_matches('/'),
+                rest
+            ),
+            None => url,
+        };
+        let response = self
+            .client
+            .fetch(Request::get(&url).kind(ResourceType::Other))
+            .map_err(|e| format!("update check {url}: {e}"))?;
+        if response.status != 200 {
+            return Err(format!("update check {url}: HTTP {}", response.status));
+        }
+        let text = String::from_utf8_lossy(&response.body);
+        Ok(veyra_ext::parse_update_manifest(&text))
+    }
+
+    /// Install a newer version if the update service offers one. The package
+    /// directory is replaced and the background restarted; `storage.local`,
+    /// the badge, granted permissions and alarms are kept. There is no rollback
+    /// if the new package loads but misbehaves.
+    pub fn update_extension(&mut self, id: &str) -> Result<String, String> {
+        self.update_extension_at("https://clients2.google.com", id)
+    }
+
+    pub fn update_extension_at(&mut self, base: &str, id: &str) -> Result<String, String> {
+        let installed = self
+            .extensions
+            .borrow()
+            .instance(id)
+            .map(|i| i.package.manifest.version.clone())
+            .ok_or_else(|| format!("extension {id} is not installed"))?;
+        let check = self.check_extension_update_at(base, id)?;
+        if check.status != "ok" {
+            return Ok(format!("no update: status {}", check.status));
+        }
+        let Some(version) = check.version.clone() else {
+            return Ok("no update: manifest had no version".into());
+        };
+        if !veyra_ext::store::version_newer(&version, &installed) {
+            return Ok(format!("already current at {installed}"));
+        }
+        let url = check
+            .codebase
+            .clone()
+            .unwrap_or_else(|| veyra_ext::webstore_crx_url(id));
+        let bytes = self.fetch_package_bytes(&url)?;
+        let inspection = veyra_ext::parse_and_verify(&bytes).map_err(|e| e.to_string())?;
+        if inspection.id != id {
+            return Err(format!(
+                "update returned extension {}, expected {id}",
+                inspection.id
+            ));
+        }
+        let dir = self
+            .extensions
+            .borrow()
+            .instance(id)
+            .map(|i| i.package.dir.clone())
+            .ok_or_else(|| format!("extension {id} is not installed"))?;
+        let installed_package = veyra_ext::install_crx_replacing(&bytes, &dir)
+            .map_err(|e| e.to_string())?;
+        let note = format!("updated {installed} -> {version} from {url}");
+        crate::extensions::replace_extension(
+            &self.extensions,
+            id,
+            installed_package.package,
+            &note,
+        )?;
+        Ok(note)
     }
 
     fn attach_extensions(&self, page: &mut Page) {

@@ -139,6 +139,8 @@ pub struct ExtensionInstance {
     last_activity: Instant,
     /// MV3 `declarative_net_request` rules loaded from the package at install.
     dnr_rules: Vec<DnrRule>,
+    /// How the package arrived and, for XPI, its signature status.
+    pub install_note: String,
 }
 
 /// One parsed `declarativeNetRequest` rule. Only the subset the engine can
@@ -163,6 +165,8 @@ pub struct ExtensionInfo {
     pub persistent_background: bool,
     pub badge_text: String,
     pub badge_color: Option<String>,
+    /// `unpacked`, `crx`, an XPI signature status, or an update record.
+    pub install_note: String,
 }
 
 impl ExtensionHost {
@@ -268,6 +272,7 @@ impl ExtensionHost {
                 persistent_background: i.persistent,
                 badge_text: self.badges.get(&i.package.id).map(|b| b.text.clone()).unwrap_or_default(),
                 badge_color: self.badges.get(&i.package.id).and_then(|b| b.color.clone()),
+                install_note: i.install_note.clone(),
             })
             .collect()
     }
@@ -336,6 +341,28 @@ impl ExtensionHost {
         let dir = root.join(&inspection.id);
         let installed = veyra_ext::install_crx(bytes, &dir).map_err(|e| e.to_string())?;
         register_package(host, installed.package)
+    }
+
+    /// Install a Firefox XPI from bytes. The engine records the XPI signature
+    /// status (unsigned, or signed with digests checked but PKCS#7 unverified)
+    /// instead of claiming full AMO signature verification.
+    pub fn load_xpi(
+        host: &Rc<RefCell<ExtensionHost>>,
+        bytes: &[u8],
+        root: Option<PathBuf>,
+    ) -> Result<String, String> {
+        let root = root.unwrap_or_else(|| std::env::temp_dir().join("veyra-extensions"));
+        let installed = veyra_ext::install_xpi(bytes, &root).map_err(|e| e.to_string())?;
+        let note = format!(
+            "xpi: {} ({})",
+            installed.signature.status.as_str(),
+            installed.signature.detail
+        );
+        let id = register_package(host, installed.package)?;
+        if let Some(inst) = host.borrow_mut().instance_mut(&id) {
+            inst.install_note = note;
+        }
+        Ok(id)
     }
 
     /// Replace the browser's tab snapshot and fire create/remove/update/
@@ -1959,10 +1986,27 @@ pub fn install_api(
                     .badge(&get_id)
                     .map(|b| b.text)
                     .unwrap_or_default();
-                if let Some(cb) = args.first().filter(|v| v.is_callable()).cloned() {
+                if let Some(cb) = args.iter().find(|v| v.is_callable()).cloned() {
                     it.call_value(&cb, Value::Undefined, vec![Value::string(text.clone())])?;
                 }
                 Ok(Value::string(text))
+            }),
+        );
+        let get_color_host = host.clone();
+        let get_color_id = extension_id.clone();
+        define(
+            o,
+            "getBadgeBackgroundColor",
+            it.native("getBadgeBackgroundColor", 1, move |it, _, args| {
+                let color = get_color_host
+                    .borrow()
+                    .badge(&get_color_id)
+                    .and_then(|b| b.color.clone())
+                    .unwrap_or_else(|| "#000000".into());
+                if let Some(cb) = args.iter().find(|v| v.is_callable()).cloned() {
+                    it.call_value(&cb, Value::Undefined, vec![Value::string(color.clone())])?;
+                }
+                Ok(Value::string(color))
             }),
         );
         let color_host = host.clone();
@@ -2016,15 +2060,19 @@ pub fn install_api(
         define(o, "browserAction", action.clone());
         define(o, "pageAction", action);
     }
-    it.set_global("chrome", chrome.clone());
-    // Firefox's promise namespace is deliberately the same object for this
-    // slice: the APIs installed here have callback semantics, so pretending
-    // the calls return promises would be worse than exposing the callback API.
-    it.set_global("browser", chrome);
+    it.set_global("chrome", chrome);
+    // Firefox's promise namespace. The shim wraps the callback APIs above so
+    // `browser.tabs.query(...).then(...)` works; APIs with no implementation
+    // reject with a message naming them.
+    if let Err(e) = it.eval_script(crate::browser_compat::BROWSER_SHIM) {
+        host.borrow_mut()
+            .errors
+            .push(format!("[{id}] browser promise shim: {e}"));
+    }
 }
 
 impl ExtensionHost {
-    fn instance_mut(&mut self, id: &str) -> Option<&mut ExtensionInstance> {
+    pub(crate) fn instance_mut(&mut self, id: &str) -> Option<&mut ExtensionInstance> {
         self.instances.iter_mut().find(|i| i.package.id == id)
     }
 
@@ -2392,6 +2440,40 @@ pub fn install_request_filter(host: &Rc<RefCell<ExtensionHost>>) {
     veyra_net::intercept::set_request_filter(Some(filter));
 }
 
+/// Swap an installed extension's package after a verified update, preserving
+/// its storage, badge, granted permissions and alarms. The background world is
+/// shut down and re-initialized from the new package.
+pub fn replace_extension(
+    host: &Rc<RefCell<ExtensionHost>>,
+    id: &str,
+    package: ExtensionPackage,
+    note: &str,
+) -> Result<(), String> {
+    {
+        let mut h = host.borrow_mut();
+        let Some(inst) = h.instance_mut(id) else {
+            return Err(format!("extension {id} is not installed"));
+        };
+        if package.id != id {
+            return Err(format!(
+                "update package id {} does not match installed {id}",
+                package.id
+            ));
+        }
+        if let Some(mut background) = inst.background.take() {
+            background.shutdown();
+        }
+        inst.background_running = false;
+        inst.dnr_rules = load_dnr_rules(&package);
+        inst.package = package;
+        inst.install_note = note.to_string();
+        inst.listeners.borrow_mut().web_request.clear();
+        inst.listeners.borrow_mut().message.clear();
+    }
+    init_background(host, id)?;
+    Ok(())
+}
+
 fn register_package(
     host: &Rc<RefCell<ExtensionHost>>,
     package: ExtensionPackage,
@@ -2418,6 +2500,7 @@ fn register_package(
         persistent,
         last_activity: Instant::now(),
         dnr_rules,
+        install_note: "unpacked".into(),
     };
     let manifest_permissions = instance.package.manifest.permissions.clone();
     let host_permissions = instance.package.manifest.host_permissions.clone();

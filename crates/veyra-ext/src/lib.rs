@@ -13,9 +13,15 @@ use veyra_common::Url;
 
 pub mod crx;
 pub mod fixture;
+pub mod store;
+pub mod xpi;
 pub mod zip;
 
-pub use crx::{chrome_id, install_crx, parse_and_verify, CrxInspection, CrxInstall};
+pub use crx::{
+    chrome_id, install_crx, install_crx_replacing, parse_and_verify, CrxInspection, CrxInstall,
+};
+pub use store::{parse_update_manifest, webstore_crx_url, webstore_update_url, UpdateCheck};
+pub use xpi::{amo_xpi_url, install_xpi, XpiInstall, XpiSignature, XpiSignatureStatus};
 
 pub const MV1_UNSUPPORTED: &str =
     "Manifest V1 is unsupported (Chrome removed it); no extension code was run";

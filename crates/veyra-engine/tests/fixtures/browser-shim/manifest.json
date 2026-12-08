@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Veyra Browser Shim Probe",
+  "version": "1.0.0",
+  "permissions": ["tabs", "storage"],
+  "background": {"service_worker": "background.js"},
+  "content_scripts": [{"matches": ["<all_urls>"], "js": ["content.js"]}]
+}

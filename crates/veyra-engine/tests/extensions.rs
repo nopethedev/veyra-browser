@@ -857,3 +857,234 @@ fn mv3_dnr_blocks_a_stylesheet_request() {
     assert!(blocked.iter().any(|u| u.contains("/track.css")), "{blocked:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn xpi_bytes(version: &str, signed: bool) -> Vec<u8> {
+    let name = if signed { "Veyra XPI Signed" } else { "Veyra XPI Probe" };
+    let manifest = format!(
+        r#"{{"manifest_version":2,"name":"{name}","version":"{version}"}}"#
+    );
+    let mut files: Vec<(&str, &[u8])> = vec![("manifest.json", manifest.as_bytes())];
+    let digest_file;
+    let mut mf = String::from("Manifest-Version: 1.0\n\n");
+    if signed {
+        mf.push_str(&format!(
+            "Name: manifest.json\nSHA256-Digest: {}\n\n",
+            veyra_ext::xpi::sha256_base64(manifest.as_bytes())
+        ));
+        digest_file = mf.into_bytes();
+        files.push(("META-INF/manifest.mf", &digest_file));
+        files.push(("META-INF/mozilla.rsa", b"placeholder"));
+    }
+    veyra_ext::fixture::build_zip(&files, 8)
+}
+
+#[test]
+fn amo_xpi_installs_and_records_signature_status() {
+    use veyra_net::testserver::{Route, TestServer};
+    let unsigned = xpi_bytes("1.0", false);
+    let signed = xpi_bytes("1.0", true);
+    let server = TestServer::start(vec![
+        Route::new(
+            "/firefox/downloads/latest/xpi-probe/latest.xpi",
+            200,
+            "application/x-xpinstall",
+            unsigned,
+        ),
+        Route::new("/signed.xpi", 200, "application/x-xpinstall", signed),
+        Route::new("/broken.xpi", 200, "application/x-xpinstall", b"not a zip".to_vec()),
+    ]);
+    let dir = scratch("amo");
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let id = browser
+        .install_from_amo_at(&server.origin(), "xpi-probe")
+        .expect("AMO XPI installs");
+    let infos = browser.extensions();
+    assert_eq!(infos.len(), 1);
+    assert_eq!(infos[0].id, id);
+    assert_eq!(infos[0].name, "Veyra XPI Probe");
+    assert!(infos[0].install_note.contains("unsigned"), "{}", infos[0].install_note);
+    assert!(infos[0].install_note.contains("/latest.xpi"), "{}", infos[0].install_note);
+
+    let signed_id = browser
+        .install_xpi_url(&server.url("/signed.xpi"))
+        .expect("self-signed XPI installs");
+    let signed_info = browser
+        .extensions()
+        .into_iter()
+        .find(|i| i.id == signed_id)
+        .expect("signed extension listed");
+    assert!(signed_info.install_note.contains("self-signed"), "{}", signed_info.install_note);
+
+    assert!(browser.install_xpi_url(&server.url("/broken.xpi")).is_err());
+    assert_eq!(browser.extensions().len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn crx_versioned(version: &str) -> veyra_ext::fixture::FixtureCrx {
+    let manifest = format!(
+        r#"{{"manifest_version":3,"name":"Veyra Store Probe","version":"{version}",
+            "background":{{"service_worker":"background.js"}}}}"#
+    );
+    veyra_ext::fixture::make_crx(
+        TEST_CRX_KEY,
+        &[
+            ("manifest.json", manifest.as_bytes()),
+            ("background.js", &b"chrome.runtime.id;"[..]),
+        ],
+    )
+    .expect("signed fixture")
+}
+
+#[test]
+fn webstore_update2_installs_and_updates_a_newer_version() {
+    use veyra_net::testserver::{Route, TestServer};
+    let v1 = crx_versioned("1.0.0");
+    let v2 = crx_versioned("2.0.0");
+    let id = v1.id.clone();
+    let package_server = TestServer::start(vec![
+        Route::new("/v1.crx", 200, "application/x-chrome-extension", v1.bytes.clone()),
+        Route::new("/v2.crx", 200, "application/x-chrome-extension", v2.bytes.clone()),
+    ]);
+    let xml = format!(
+        r#"<?xml version="1.0"?><gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
+        <app appid="{id}"><updatecheck status="ok" version="2.0.0" codebase="{}"/></app></gupdate>"#,
+        package_server.url("/v2.crx")
+    );
+    let check_server = TestServer::start(vec![Route::new(
+        "/service/update2/crx",
+        200,
+        "application/xml",
+        xml,
+    )]);
+    let dir = scratch("store");
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let installed = browser
+        .install_crx_url(&package_server.url("/v1.crx"), Some(&id))
+        .expect("web store CRX installs");
+    assert_eq!(installed, id);
+    assert_eq!(browser.extensions()[0].version, "1.0.0");
+
+    let check = browser
+        .check_extension_update_at(&check_server.origin(), &id)
+        .expect("update check");
+    assert_eq!(check.status, "ok");
+    assert_eq!(check.version.as_deref(), Some("2.0.0"));
+
+    let note = browser
+        .update_extension_at(&check_server.origin(), &id)
+        .expect("update installs");
+    assert!(note.contains("1.0.0 -> 2.0.0"), "{note}");
+    assert_eq!(browser.extensions()[0].version, "2.0.0");
+    assert!(browser.extensions()[0].install_note.contains("updated"));
+
+    let again = browser
+        .update_extension_at(&check_server.origin(), &id)
+        .expect("second update check");
+    assert!(again.contains("already current"), "{again}");
+    let requested = check_server.requests.lock().unwrap().clone();
+    assert!(
+        requested
+            .iter()
+            .any(|r| r.contains("x=id%3D") && r.contains("%26v%3D1.0.0")),
+        "update check did not include the installed version: {requested:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn webstore_install_path_rejects_a_mismatched_id() {
+    use veyra_net::testserver::{Route, TestServer};
+    let fixture = crx_versioned("1.0.0");
+    let server = TestServer::start(vec![Route::new(
+        "/service/update2/crx",
+        200,
+        "application/x-chrome-extension",
+        fixture.bytes.clone(),
+    )]);
+    let dir = scratch("store-id");
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let other = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    assert!(browser
+        .install_from_webstore_at(&server.origin(), other)
+        .is_err());
+    assert!(browser.extensions().is_empty());
+    let requested = server.requests.lock().unwrap().clone();
+    assert!(requested[0].contains("x=id%3Daaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "{requested:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn browser_promise_shim_wraps_callback_apis_and_rejects_missing_ones() {
+    let dir = scratch("shim");
+    let url = page_url(&dir);
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let id = browser
+        .load_extension(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browser-shim"))
+        .expect("shim fixture loads");
+    browser.open(&url);
+    browser.poll();
+    {
+        let page = browser.active_page_mut().unwrap();
+        send_to_background(page, "chrome.runtime.sendMessage({type:'promise'}, function(){});");
+    }
+    for _ in 0..6 {
+        browser.poll();
+    }
+    let storage = browser
+        .extensions
+        .borrow()
+        .instance(&id)
+        .unwrap()
+        .storage_json()
+        .stringify_pretty();
+    assert!(storage.contains("\"promiseTabs\": 1") || storage.contains("\"promiseTabs\": 2"), "{storage}");
+    assert!(storage.contains("\"callbackTabs\": 1") || storage.contains("\"callbackTabs\": 2"), "{storage}");
+    assert!(
+        storage.contains("browser.bookmarks.getTree is not implemented by Veyra"),
+        "{storage}"
+    );
+    assert!(!storage.contains("\"bookmarks\": \"resolved\""), "{storage}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn action_popup_and_options_pages_are_real_extension_documents() {
+    let dir = scratch("ui");
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let id = browser
+        .load_extension(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ui-probe"))
+        .expect("UI fixture loads");
+    let popup_tab = browser.click_action(&id).expect("popup opens").expect("popup declared");
+    assert_eq!(browser.tabs[browser.active].id, popup_tab);
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        assert_eq!(page.url.scheme, "chrome-extension");
+        assert_eq!(page.url.path, "/popup.html");
+        assert_eq!(page.viewport.w, 400.0);
+        assert_eq!(page.viewport.h, 600.0);
+        assert_eq!(eval(page, "document.title"), format!("popup:{id}"));
+        assert_eq!(eval(page, "document.body.getAttribute('data-badge')"), "7");
+        assert_eq!(eval(page, "String(window.inlineRan)"), "undefined");
+        assert!(page.extension_errors.iter().any(|e| e.contains("inline")), "{:?}", page.extension_errors);
+    }
+
+    let options_tab = browser.open_options_page(&id).expect("options opens");
+    assert_eq!(browser.tabs[browser.active].id, options_tab);
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        assert_eq!(page.url.path, "/options.html");
+        assert_eq!(eval(page, "document.title"), format!("options:{id}"));
+        assert_eq!(eval(page, "document.body.getAttribute('data-badge')"), "7");
+    }
+    let infos = browser.extensions();
+    assert_eq!(infos[0].badge_text, "7");
+    assert_eq!(infos[0].badge_color.as_deref(), Some("#336699"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
