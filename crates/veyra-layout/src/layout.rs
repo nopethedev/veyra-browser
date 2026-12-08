@@ -3888,7 +3888,10 @@ impl<'a> Engine<'a> {
                     FormControlKind::Select => {
                         let spec = FontSpec::from_style(style);
                         let widest = form.options.iter().map(|o| self.fonts.measure(o, &spec)).fold(0.0, f32::max);
-                        widest + 20.0 + eh
+                        // `appearance: none` drops the arrow and the room
+                        // Chromium's menulist keeps for it.
+                        let arrow = if style.appearance_none { 0.0 } else { 20.0 };
+                        widest + arrow + eh
                     }
                     FormControlKind::Listbox => {
                         let spec = FontSpec::from_style(style);
@@ -4323,6 +4326,27 @@ impl<'a> Engine<'a> {
             return self.clamp_intrinsic(style, inner + extra);
         }
         if is_form_control(tag) && tag != "button" {
+            // A percentage width is indefinite while measuring intrinsic
+            // sizes, so the control contributes its natural width. Resolving
+            // Dawn's `.select__select { width: 100% }` against the current
+            // containing block made the sort `<select>` 680px instead of
+            // Chromium's 132px and swallowed the filter bar's `1fr` column.
+            let pct = |l: &Length| match l {
+                Length::Percent(_) => true,
+                Length::Calc { pct, .. } | Length::Clamped { pct, .. } => *pct != 0.0,
+                _ => false,
+            };
+            if pct(&style.width) || pct(&style.max_width) {
+                let mut auto = style.clone();
+                if pct(&auto.width) {
+                    auto.width = Length::Auto;
+                }
+                if pct(&auto.max_width) {
+                    auto.max_width = Length::Auto;
+                }
+                let (w, _) = self.measure_atomic(node, &auto, self.containing_block().w);
+                return w;
+            }
             let (w, _) = self.measure_atomic(node, style, self.containing_block().w);
             return w;
         }

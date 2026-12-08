@@ -1460,7 +1460,7 @@ impl<'a> Painter<'a> {
                         self.canvas.stroke_round_rect(r, 6.0 * s, 1.5 * s, ic, clip);
                     }
                 }
-                if form.kind == FormControlKind::Select {
+                if form.kind == FormControlKind::Select && !b.style.appearance_none {
                     let cx = content.right() - 8.0 * self.scale;
                     let cy = content.y + content.h / 2.0;
                     let s = 3.0 * self.scale;

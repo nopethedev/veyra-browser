@@ -196,6 +196,19 @@ x</pre></div>`),
     keys: ['a', 'b', 'c', 'd'],
   },
 
+  {
+    // A percentage width is indefinite in intrinsic sizing: the select
+    // contributes its natural width (Dawn's sort control), and
+    // `appearance: none` drops the arrow's room.
+    name: 'max-content-percent-select', group: 'inline',
+    html: page('', `<div data-t=a style="float:left"><select style="width:100%">
+        <option>Alphabetically, A-Z</option><option>Best selling</option></select></div>
+      <div style="clear:both"></div>
+      <div data-t=b style="float:left"><select style="width:100%;appearance:none;border:0;padding:0">
+        <option>Alphabetically, A-Z</option><option>Best selling</option></select></div>`),
+    keys: ['a', 'b'],
+  },
+
   // ---- floats ----------------------------------------------------------
   {
     name: 'float-left-pushes-line', group: 'float',

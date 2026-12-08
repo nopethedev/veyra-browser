@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-08T12:55:41.274Z",
+  "generatedAt": "2026-12-08T13:39:59.697Z",
   "viewport": "1280x800",
   "tolerance": 1.5,
   "cases": [
@@ -1822,6 +1822,71 @@
             "ch": 0,
             "sw": 0,
             "sh": 0
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "max-content-percent-select",
+      "group": "inline",
+      "file": "tests/conformance/inline--max-content-percent-select.html",
+      "chrome": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 146,
+            "h": 20,
+            "cw": 146,
+            "ch": 20,
+            "sw": 146,
+            "sh": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 20,
+            "w": 124,
+            "h": 19,
+            "cw": 124,
+            "ch": 19,
+            "sw": 124,
+            "sh": 19
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "a": {
+            "x": 0,
+            "y": 0,
+            "w": 146,
+            "h": 20,
+            "cw": 146,
+            "ch": 20,
+            "sw": 146,
+            "sh": 20
+          },
+          "b": {
+            "x": 0,
+            "y": 20,
+            "w": 124,
+            "h": 19,
+            "cw": 124,
+            "ch": 19,
+            "sw": 124,
+            "sh": 19
           }
         },
         "doc": {

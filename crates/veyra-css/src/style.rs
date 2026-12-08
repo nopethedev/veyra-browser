@@ -372,6 +372,10 @@ pub struct ComputedStyle {
     pub font_size_medium_resolved: bool,
     pub font_weight: u16,
     pub font_style: FontStyle,
+    /// `appearance: none` (or `-webkit-appearance: none`): the control drops
+    /// its native decorations. Only the `<select>` arrow and the room
+    /// reserved for it use this so far.
+    pub appearance_none: bool,
     pub container_type: ContainerType,
     /// `container-name` list, space separated. `@container name (...)` only
     /// matches an ancestor whose list contains `name`.
@@ -580,6 +584,7 @@ impl ComputedStyle {
             font_size_medium_resolved: false,
             font_weight: 400,
             font_style: FontStyle::Normal,
+            appearance_none: false,
             line_height: 19.2,
             line_height_factor: Some(1.2),
             line_height_normal: true,
@@ -1724,6 +1729,9 @@ impl ComputedStyle {
                 self.box_shadows = parse_shadows(v);
             }
             "font" => parse_font_shorthand(self, v, ctx),
+            "appearance" | "-webkit-appearance" | "-moz-appearance" => {
+                self.appearance_none = v.eq_ignore_ascii_case("none");
+            }
             // Logical properties, mapped to their physical equivalents for the
             // horizontal-tb LTR writing mode this engine supports. Without
             // them whole layout rules vanish: MDN's desktop nav keeps all of
@@ -1835,8 +1843,7 @@ impl ComputedStyle {
             | "animation-duration"
             | "text-shadow" | "filter" | "backdrop-filter" | "will-change"
             | "user-select" | "-webkit-user-select" | "pointer-events" | "outline" | "outline-offset"
-            | "outline-color" | "outline-style" | "outline-width" | "caret-color" | "appearance"
-            | "-webkit-appearance" | "resize" | "scroll-behavior" | "touch-action"
+            | "outline-color" | "outline-style" | "outline-width" | "caret-color" | "resize" | "scroll-behavior" | "touch-action"
             | "content-visibility" | "clip-path" | "isolation" | "mix-blend-mode"
             | "object-fit" | "object-position"
             | "column-rule" | "white-space-collapse" | "text-wrap" | "text-overflow"
