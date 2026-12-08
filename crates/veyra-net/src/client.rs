@@ -567,10 +567,18 @@ impl Client {
     }
 
     /// While prefetch lanes are busy on the request's host and it has no idle
-    /// socket, a plain GET joins a lane's queue: waiting for the request in
-    /// flight there is cheaper than opening a new connection.
+    /// socket, a render-blocking plain GET goes to the front of a lane's
+    /// queue: waiting for the request in flight there is cheaper than opening
+    /// a new connection.
     fn fetch_in_lane(&self, req: &Request) -> Option<Result<Response>> {
-        if !is_plain_get(req) || crate::intercept::is_blocked(&req.url, req.resource_type) {
+        // Images and other late loads keep their own connections, as with
+        // HTTP/1.1 in other browsers: queued behind one socket they arrived
+        // one by one and held up the load (Debian's photos).
+        let blocking = matches!(
+            req.resource_type,
+            ResourceType::StyleSheet | ResourceType::Script | ResourceType::Font
+        );
+        if !blocking || !is_plain_get(req) || crate::intercept::is_blocked(&req.url, req.resource_type) {
             return None;
         }
         let url = Url::parse(&req.url)?;
@@ -587,17 +595,8 @@ impl Client {
         {
             let mut lanes = self.prefetch_lanes.lock().unwrap();
             let host = lanes.get_mut(&key)?;
-            // Render-blocking requests go ahead of queued speculative ones;
-            // images and other late loads wait their turn behind them.
-            let blocking = matches!(
-                req.resource_type,
-                ResourceType::StyleSheet | ResourceType::Script | ResourceType::Font
-            );
-            if blocking {
-                host.queue.push_front((req.url.clone(), entry.clone()));
-            } else {
-                host.queue.push_back((req.url.clone(), entry.clone()));
-            }
+            // Render-blocking requests go ahead of queued speculative ones.
+            host.queue.push_front((req.url.clone(), entry.clone()));
         }
         self.wait_prefetched(&entry)
     }
