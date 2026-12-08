@@ -1215,12 +1215,68 @@ byte-identical across the last three sweeps while its Chromium PNG changed.
 This round changes only incremental frame painting; full-page captures do not
 use it.
 
-**What is still not incremental:** `layout_document` still runs for every
-genunine reflow (27-34 ms per usagov toggle; the damage path only removes the
-repaint). Subtree relayout needs a layout-crate entry point that can lay out a
-dirty subtree in its containing block and reuse clean boxes; there is currently
-only a full-document entry, so it is the next biggest cost together with band
-rasterisation (~30 ms per 120 px band on css2-propidx).
+### Incremental subtree relayout and band paint, 2026-12-08 (fourth round)
+
+Paired runs on the same machine, 48 scroll frames and the existing harness.
+Every comparison below is the pre-round binary against the final binary; page
+content and network timings drift, so do not compare these numbers with an
+older sweep.
+
+**Subtree relayout (`2138e4f`).** When a restyle's dirty boxes share one block
+root and that root's width is unchanged, `relayout_subtree` replaces just those
+boxes and every auto-height block ancestor, then stops at any out-of-flow or
+definite-height ancestor. All other cases still call `layout_document`; the
+conservative preconditions are in `veyra-layout/src/layout.rs`. Wikipedia's
+script-driven TOC updates, paired with `VEYRA_NO_INCREMENTAL=1`: at 1024x768
+frame p50 **151.2 -> 93.5 ms**, p95 **188.4 -> 113.5 ms**, cumulative layout
+**5,283 -> 854 ms**; at 1440x900 frame p50 **519.0 -> 474.7 ms**, p95 **615.2 ->
+545.2 ms**, layout **14,698 -> 13,884 ms**. Rebuild counts were 95 -> 83 at 1024
+and 62 -> 64 at 1440; faster frames let timers do more TOC work in the same
+wall time, so rebuild count is not a clean win metric here.
+
+The quiet-page floor is unchanged: danluu at 1024 is **0.4 ms p50 / 0.5 ms p95 /
+1 rebuild**, at 1440 **0.5 / 0.7 / 1**.
+
+**Band paint: opaque-covered shadows and subtree culling (`f1caf99`).** A large
+fixed banner with a blurred shadow painted six shadow passes and then covered
+their middle with its opaque background. `paint_shadows` now paints only the
+shadow outside the background's rounded plus shape; boxes with `background-clip:
+text`, a mask, translucent colour, clipping or opacity below 1 keep the old
+path. `LayoutBox::paint_bounds` also lets a band skip a subtree whose
+conservative ink cannot intersect it. Paired bands (p50 / p95):
+
+| page | viewport | before | after |
+|---|---|---:|---:|
+| css2-propidx | 1024 | 23.5 / 34.6 ms | **10.1 / 10.8 ms** |
+| css2-propidx | 1440 | 27.2 / 42.0 ms | **12.7 / 13.0 ms** |
+| rust-book | 1024 | 31.6 / 41.6 ms | **27.9 / 31.9 ms** |
+| rust-book | 1440 | 72.2 / 86.3 ms | **29.2 / 34.4 ms** |
+
+Paired frame p95 on the same runs: css2 33.3 -> 13.7 ms at 1024 and 50.5 -> 19.2
+ms at 1440; rust-book 53.1 -> 51.5 and 55.0 -> 49.2 ms. The rust-book 1440
+before figure is a single live-page run and is higher than the earlier round's
+33.9 ms median; treat the large shadow win as real but the exact size as noisy.
+
+`perf_page --paintcheck=1 --scrollcheck=6` is 0 differing bytes for usagov, dawn
+and Wikipedia at both viewports after the change. The
+`scroll_repaint_matches_a_full_repaint_with_shadows_and_fixed_boxes` test
+passes.
+
+**Fidelity.** The 31-site, 62-capture sweep was re-shot with the pre-round and
+final binaries against the same Chromium PNGs (`artifacts/realpages-perf-*` and
+`artifacts/realpages-base-perf-*`). Every capture has the same Veyra document
+height as the baseline, the all-capture median diff is **8.34% both ways**, the
+median absolute height error is **21 px both ways**, and the mean absolute
+per-capture diff change is **0.007 pp**. No capture moves by more than 0.5 pp.
+
+**Attempted and reverted: narrower fixed damage.** Skipping a moved fixed rect
+when an opaque fixed background fully covers it passed the scroll tests but
+changed no measured css2 frame, so the fixed damage path was left as it was.
+
+**Not fixed here.** `cargo test --workspace` has one pre-existing failure,
+`webgl2_buffer_read_and_copy_are_real`, which also fails at the pre-round commit;
+it is unrelated to layout or paint. All other workspace tests, layout
+conformance 128/128 and testsite 161/161 in both Veyra and Chromium pass.
 
 WebGL lead from this round: the "thin white streak and no shadows" three.js
 observation predates `0cbddd5`/`e5ab691`. The current tree renders three.js r162
@@ -1528,11 +1584,12 @@ Copy the fenced block below into a fresh session:
 
 ```text
 You are taking over Veyra, an independent Rust browser engine. The clean baseline
-is commit 8571cdf ("Lay out automatic table columns, spans and table widths like
-Chromium") plus this handoff-docs commit. The table/SVG/Canvas/WebGL round is
-described in docs/HANDOFF.md; do not use uncommitted experiments.
+is commit f1caf99 ("Skip shadow pixels an opaque background covers again") on top
+of 2138e4f; the table/SVG/Canvas/WebGL and incremental-layout rounds are
+described in docs/HANDOFF.md. Do not use uncommitted experiments.
 
-Verified on 2026-12-08: cargo test --workspace is green (503 passed, 0 failed),
+Verified on 2026-12-08: every workspace test passes except the pre-existing
+webgl2_buffer_read_and_copy_are_real failure (it also fails before this round),
 layout conformance is 128/128 cases, testsite is 161/161 checks in Veyra and in
 Chromium. The round added automatic table columns, SVG markers/filter regions,
 the remaining Canvas 2D filters/Blob bitmaps and a real WebGL 2 surface with
