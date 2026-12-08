@@ -195,6 +195,27 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
             );
         }
     }
+    // One-band-at-a-time cost: no timers, no bounce, just successive 120 px
+    // scrolls, so the number describes the incremental band paint a user sees
+    // while reading down a long table rather than a mix with scroll-up.
+    let band_steps = arg("bandtimes", 0.0) as usize;
+    let mut band_times = Vec::new();
+    if band_steps > 0 && scroll_max.y > 0.0 {
+        page.set_scroll(Point::new(0.0, 0.0));
+        page.paint();
+        let mut by = 0.0f32;
+        for _ in 0..band_steps {
+            by = (by + 120.0).min(scroll_max.y.floor());
+            page.set_scroll(Point::new(0.0, by));
+            let p = Instant::now();
+            page.paint();
+            band_times.push(p.elapsed().as_secs_f64() * 1000.0);
+            if by >= scroll_max.y.floor() {
+                break;
+            }
+        }
+        band_times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    }
     // Style/layout/paint counters keep accumulating during the scroll loop,
     // so read the final values, not the snapshot taken when the load ended.
     timings = page.timings;
@@ -231,6 +252,9 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "frame_max_ms": (frame_times.last().copied().unwrap_or(0.0) * 10.0).round() / 10.0,
         "timer_p95_ms": (percentile(&timer_times, 95.0) * 10.0).round() / 10.0,
         "paint_frame_p95_ms": (percentile(&paint_times, 95.0) * 10.0).round() / 10.0,
+        "band_p95_ms": (percentile(&band_times, 95.0) * 10.0).round() / 10.0,
+        "band_p50_ms": (percentile(&band_times, 50.0) * 10.0).round() / 10.0,
+        "band_n": band_times.len(),
         "scroll_height": scroll_max.y.round(),
         "scroll_check_steps": check_steps,
         "paint_check_diff": paint_check_diff,

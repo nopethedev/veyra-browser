@@ -484,6 +484,21 @@ impl<'a> Painter<'a> {
 
     fn paint_shadows(&mut self, b: &LayoutBox) {
         let clip = self.clip_rect();
+        // A shadow under an opaque background is painted and then covered
+        // again. On a large fixed banner the six blurred passes dominate a
+        // band repaint. Skip the covered inner rectangle: the rounded corners
+        // stay outside it and the background still covers the rest exactly.
+        let inner = if b.style.opacity >= 0.999
+            && b.style.background_color.a == 255
+            && b.style.background_clip != BackgroundClip::Text
+            && b.style.mask_image.is_none()
+            && !b.clip
+            && b.rect.w * b.rect.h > 20_000.0
+        {
+            Some((self.map(b.rect), b.style.border_radius * self.scale))
+        } else {
+            None
+        };
         for sh in &b.style.box_shadows {
             if sh.inset {
                 continue;
@@ -498,7 +513,11 @@ impl<'a> Painter<'a> {
             let blur = sh.blur * self.scale;
             let mapped = self.map(base);
             if blur <= 0.5 {
-                self.canvas.fill_round_rect(mapped, radius, sh.color, clip);
+                if let Some(inner) = inner {
+                    self.shadow_outside(mapped, radius, sh.color, clip, inner);
+                } else {
+                    self.canvas.fill_round_rect(mapped, radius, sh.color, clip);
+                }
             } else {
                 let steps = 6;
                 for i in 0..steps {
@@ -507,9 +526,36 @@ impl<'a> Painter<'a> {
                     let alpha = (sh.color.a as f32 * 0.32).clamp(0.0, 255.0) as u8;
                     let color = Color::rgba(sh.color.r, sh.color.g, sh.color.b, alpha);
                     let mapped = self.map(r);
-                    self.canvas
-                        .fill_round_rect(mapped, radius + grow * self.scale, color, clip);
+                    if let Some(inner) = inner {
+                        self.shadow_outside(mapped, radius + grow * self.scale, color, clip, inner);
+                    } else {
+                        self.canvas
+                            .fill_round_rect(mapped, radius + grow * self.scale, color, clip);
+                    }
                 }
+            }
+        }
+    }
+
+    /// Paints a shadow over `clip` but outside the opaque plus of a rounded
+    /// background: a central vertical strip and the left/right middle bands.
+    /// The four corner squares stay in, because the rounded background does
+    /// not cover them. The plus uses inward-rounded pixel edges so adjacent
+    /// strips never blend a boundary pixel twice.
+    fn shadow_outside(&mut self, r: Rect, radius: f32, color: Color, clip: Rect, (box_r, box_radius): (Rect, f32)) {
+        let rad = box_radius.min(box_r.w / 2.0).min(box_r.h / 2.0).max(0.0);
+        let x0 = (box_r.x + rad).ceil();
+        let x1 = (box_r.right() - rad).floor();
+        let y0 = (box_r.y + rad).ceil();
+        let y1 = (box_r.bottom() - rad).floor();
+        let top = Rect::new(clip.x, clip.y, clip.w, (y0 - clip.y).max(0.0));
+        let bottom = Rect::new(clip.x, y1, clip.w, (clip.bottom() - y1).max(0.0));
+        let left = Rect::new(clip.x, y0, (x0 - clip.x).max(0.0), (y1 - y0).max(0.0));
+        let right = Rect::new(x1, y0, (clip.right() - x1).max(0.0), (y1 - y0).max(0.0));
+        for part in [top, bottom, left, right] {
+            let part = part.intersection(&clip);
+            if !part.is_empty() {
+                self.canvas.fill_round_rect(r, radius, color, part);
             }
         }
     }
