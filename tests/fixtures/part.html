@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  #host::part(btn) { color: rgb(11, 22, 33); }
+  #host::part(label) { color: rgb(44, 55, 66); }
+  #host::part(btn):hover { color: rgb(77, 88, 99); }
+  .light { color: rgb(1, 1, 1); }
+</style>
+<div id="host"><span class="light">light</span></div>
+<script>
+  var host = document.getElementById('host');
+  var root = host.attachShadow({ mode: 'open' });
+  root.innerHTML = '<button part="btn" id="btn">Button</button><span part="label" id="label">Label</span>';
+  window.btn = root.getElementById('btn');
+  window.label = root.getElementById('label');
+  window.light = host.querySelector('.light');
+</script>

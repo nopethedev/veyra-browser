@@ -323,10 +323,11 @@ impl<'a> SelectorParser<'a> {
                         self.pos += 1;
                         let name = self.ident()?.to_ascii_lowercase();
                         specificity.c += 1;
-                        if name == "slotted" && self.peek() == Some(b'(') {
+                        if (name == "slotted" || name == "part") && self.peek() == Some(b'(') {
                             let inner = self.argument()?;
                             simples.push(SimpleSelector::PseudoClass(Box::new(PseudoClass::Any(vec![format!(
-                                "slotted({})",
+                                "{}({})",
+                                name,
                                 inner.trim()
                             )]))));
                         } else {
@@ -1080,6 +1081,14 @@ fn anb_matches(a: i32, b: i32, index: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn part_is_a_pseudo_element() {
+        let sel = Selector::parse("#host::part(btn)").expect("parse part selector");
+        assert_eq!(sel.pseudo_element.as_deref(), Some("part(btn)"));
+        assert_eq!(sel.compounds.len(), 1);
+        assert_eq!(sel.compounds[0].specificity.c, 1);
+    }
 
     #[test]
     fn parses_compound_and_specificity() {

@@ -233,6 +233,17 @@ impl RuleIndex {
         }
         self.ancestors.push(if filterable { Some(reqs) } else { None });
         for sel in selectors {
+            if sel
+                .pseudo_element
+                .as_deref()
+                .is_some_and(|p| p.starts_with("part("))
+            {
+                // A document `::part()` rule is matched against a node inside
+                // the host's shadow tree, but the selector's subject is the
+                // host; index it as universal so the part node is a candidate.
+                self.universal.push(eid);
+                continue;
+            }
             let Some(compound) = sel.compounds.last() else { continue };
             let mut id: Option<&String> = None;
             let mut class: Option<&String> = None;
@@ -259,7 +270,9 @@ impl RuleIndex {
 
     fn candidates(&self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Vec<u32> {
         let want = match pseudo {
-            None => 1u8,
+            // Part rules are pseudo-element selectors but apply to the normal
+            // style of a node inside the host's shadow tree.
+            None => 1u8 | 8,
             Some("before") => 2,
             Some("after") => 4,
             Some(_) => 8,
@@ -825,15 +838,28 @@ impl StyleEngine {
                 None => (!doc.is_in_shadow(node), false),
                 }
             };
-            if !in_scope {
-                continue;
-            }
             let sheet = if sheet_idx == 0 {
                 &self.ua
             } else {
                 &self.author[sheet_idx - 1]
             };
             let rule = &sheet.rules[rule_idx];
+            if !in_scope {
+                // A document `::part()` rule pierces the boundary. The
+                // per-selector check below skips the other selectors of a
+                // mixed rule, so only allow the rule through here.
+                let pierces = scope.is_none()
+                    && sheet_idx != 0
+                    && rule.selectors.iter().any(|s| {
+                        s.pseudo_element
+                            .as_deref()
+                            .and_then(parse_part)
+                            .is_some()
+                    });
+                if !pierces {
+                    continue;
+                }
+            }
             if !media_matches(&rule.media, &self.media) {
                 continue;
             }
@@ -847,6 +873,30 @@ impl StyleEngine {
             for sel in &rule.selectors {
                 ctx.scope = scope;
                 let pseudo_element = sel.pseudo_element.as_deref();
+                let part = pseudo_element.and_then(parse_part);
+                let part_pierces = part.is_some() && scope.is_none() && sheet_idx != 0;
+                if !in_scope && !part_pierces {
+                    continue;
+                }
+                if let Some(part_name) = part {
+                    if pseudo.is_some() || !doc.is_in_shadow(node) || !has_part(doc, node, part_name)
+                    {
+                        continue;
+                    }
+                    let mut host_selector = sel.clone();
+                    host_selector.pseudo_element = None;
+                    let host_matches = doc.shadow_roots.iter().any(|(host, root)| {
+                        doc.in_shadow_tree(node, *root)
+                            && matcher(doc, *host, &host_selector, &ctx)
+                    });
+                    if host_matches {
+                        best = Some(match best {
+                            Some(b) => b.max(sel.specificity),
+                            None => sel.specificity,
+                        });
+                    }
+                    continue;
+                }
                 let slotted = pseudo_element.and_then(parse_slotted);
                 if let Some(inner) = slotted {
                     if !assigned {
@@ -1858,6 +1908,22 @@ fn parse_slotted(pseudo: &str) -> Option<&str> {
     } else {
         Some(inner.trim())
     }
+}
+
+fn parse_part(pseudo: &str) -> Option<&str> {
+    let inner = pseudo.strip_prefix("part(")?.strip_suffix(')')?;
+    let name = inner.trim();
+    if name.is_empty() || name.contains(|c: char| c.is_ascii_whitespace()) {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+fn has_part(doc: &Document, node: NodeId, name: &str) -> bool {
+    doc.attr(node, "part")
+        .map(|v| v.split_ascii_whitespace().any(|p| p == name))
+        .unwrap_or(false)
 }
 
 fn selector_has_host(sel: &Selector) -> bool {
