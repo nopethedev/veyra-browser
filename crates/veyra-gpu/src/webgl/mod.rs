@@ -855,6 +855,12 @@ impl WebGLState {
             ELEMENT_ARRAY_BUFFER => self.element_buffer,
             _ => { self.set_error(INVALID_ENUM); return }
         };
+        // WebGL 2.0 §6.2: a buffer is either an element-array buffer or an
+        // other-data buffer, and copyBufferSubData may not cross that boundary.
+        if (read_target == ELEMENT_ARRAY_BUFFER) != (write_target == ELEMENT_ARRAY_BUFFER) {
+            self.set_error(INVALID_OPERATION);
+            return;
+        }
         let (Some(read_id), Some(write_id)) = (read_id, write_id) else {
             self.set_error(INVALID_OPERATION);
             return;

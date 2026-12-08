@@ -785,10 +785,16 @@ fn webgl2_buffer_read_and_copy_are_real() {
 var c=document.createElement('canvas');c.width=8;c.height=8;const gl=c.getContext('webgl2');if(!gl)return 'no-gpu';
 const a=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,a);gl.bufferData(gl.ARRAY_BUFFER,new Uint8Array([1,2,3,4,5,6,7,8]),gl.STATIC_DRAW);
 const b=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,b);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint8Array(8),gl.STATIC_DRAW);
+// WebGL 2.0 section 6.2: element-array and other-data buffers cannot be copied across.
 gl.copyBufferSubData(gl.ARRAY_BUFFER,gl.ELEMENT_ARRAY_BUFFER,1,2,4);
-const dst=new Uint8Array(6);gl.getBufferSubData(gl.ELEMENT_ARRAY_BUFFER,0,dst,1,5);
+const crossType=gl.getError();
+const dst=new Uint8Array(6);gl.getBufferSubData(gl.ARRAY_BUFFER,0,dst,1,5);
+// A same-buffer non-overlapping copy is legal and must move the bytes.
+gl.copyBufferSubData(gl.ARRAY_BUFFER,gl.ARRAY_BUFFER,0,4,4);
+const nonOverlap=gl.getError();
+const dst2=new Uint8Array(10);gl.getBufferSubData(gl.ARRAY_BUFFER,0,dst2,1,8);
 const overlapBefore=gl.getError();gl.copyBufferSubData(gl.ARRAY_BUFFER,gl.ARRAY_BUFFER,1,2,4);const overlap=gl.getError();
-return JSON.stringify([Array.from(dst),overlapBefore,overlap]);})();"#);
+return JSON.stringify([Array.from(dst),crossType,Array.from(dst2),nonOverlap,overlapBefore,overlap]);})();"#);
     if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
-    assert_eq!(out, "[[0,2,3,4,5,0],0,1281]", "buffer copy/read and overlap refusal");
+    assert_eq!(out, "[[0,1,2,3,4,5],1282,[0,1,2,3,4,1,2,3,4,0],0,0,1281]", "buffer copy/read, cross-type refusal and overlap refusal");
 }
