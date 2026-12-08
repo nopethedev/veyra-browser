@@ -339,6 +339,28 @@ pub struct Client {
     /// URL: the parser's own plain GET for the same URL takes the response
     /// instead of fetching it again.
     prefetched: Mutex<HashMap<String, Arc<Prefetched>>>,
+    /// Per-host prefetch lanes still running, so that a later prefetch call
+    /// joins them instead of racing them for the host's warm socket.
+    prefetch_lanes: Mutex<HashMap<String, HostLanes>>,
+}
+
+/// Only these can be served by a speculative fetch, which sends none of a
+/// request's extra headers, body, credentials mode or cache mode.
+fn is_plain_get(req: &Request) -> bool {
+    (req.method.is_empty() || req.method.eq_ignore_ascii_case("GET"))
+        && req.body.is_none()
+        && req.headers.is_empty()
+        && req.credentials == Credentials::Include
+        && req.cache_mode == CacheMode::Default
+        && req.redirect == RedirectMode::Follow
+        && req.initiator.is_none()
+        && !req.top_level
+}
+
+#[derive(Default)]
+struct HostLanes {
+    queue: std::collections::VecDeque<(String, Arc<Prefetched>)>,
+    running: usize,
 }
 
 /// One speculative fetch: filled by a worker, taken by the first plain GET
@@ -384,6 +406,7 @@ impl Client {
             next_id: Mutex::new(1),
             blocked_hosts: Mutex::new(Vec::new()),
             prefetched: Mutex::new(HashMap::new()),
+            prefetch_lanes: Mutex::new(HashMap::new()),
         })
     }
 
@@ -470,32 +493,67 @@ impl Client {
         if queue.is_empty() {
             return;
         }
-        queue.reverse();
-        let workers = WORKERS.min(queue.len());
-        let queue = Arc::new(Mutex::new(queue));
-        for _ in 0..workers {
-            let client = self.clone();
-            let queue = queue.clone();
-            std::thread::spawn(move || loop {
-                let Some((url, entry)) = queue.lock().unwrap().pop() else { break };
-                let result = client.fetch_direct(Request::get(url).kind(kind));
-                *entry.slot.lock().unwrap() = Some(result);
-                entry.ready.notify_all();
-            });
+        // One lane per connection. A host that already has an idle keep-alive
+        // socket (usually the document's own) is served mostly over it: a
+        // request on a warm socket costs one round trip, a fresh TLS connection
+        // three or more, so extra lanes there only pay off for long queues.
+        // A cold host gets up to six connections at once, as browsers open.
+        let mut hosts: Vec<(String, Vec<(String, Arc<Prefetched>)>)> = Vec::new();
+        for (url, entry) in queue {
+            let key = Url::parse(&url)
+                .map(|u| format!("{}://{}:{}", u.scheme, u.host, u.host_port()))
+                .unwrap_or_default();
+            match hosts.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, list)) => list.push((url, entry)),
+                None => hosts.push((key, vec![(url, entry)])),
+            }
+        }
+        for (key, list) in hosts {
+            let idle = self.pool.lock().unwrap().get(&key).map_or(0, |v| v.len());
+            let spawn = {
+                let mut lanes = self.prefetch_lanes.lock().unwrap();
+                let host = lanes.entry(key.clone()).or_default();
+                host.queue.extend(list);
+                let pending = host.queue.len();
+                let warm = idle > 0 || host.running > 0;
+                let wanted = if warm { idle.max(1) + (pending - 1) / 6 } else { WORKERS };
+                let wanted = wanted.clamp(1, WORKERS).min(pending + host.running);
+                let spawn = wanted.saturating_sub(host.running);
+                host.running += spawn;
+                if std::env::var_os("VEYRA_DEBUG_NETTIME").is_some() {
+                    eprintln!("PREFETCH {key} pending={pending} idle={idle} lanes+={spawn}");
+                }
+                spawn
+            };
+            for _ in 0..spawn {
+                let client = self.clone();
+                let key = key.clone();
+                std::thread::spawn(move || loop {
+                    let next = {
+                        let mut lanes = client.prefetch_lanes.lock().unwrap();
+                        let host = lanes.get_mut(&key).expect("lane registered");
+                        let next = host.queue.pop_front();
+                        if next.is_none() {
+                            host.running -= 1;
+                            if host.running == 0 {
+                                lanes.remove(&key);
+                            }
+                        }
+                        next
+                    };
+                    let Some((url, entry)) = next else { break };
+                    let result = client.fetch_direct(Request::get(url).kind(entry.kind));
+                    *entry.slot.lock().unwrap() = Some(result);
+                    entry.ready.notify_all();
+                });
+            }
         }
     }
 
     /// The speculative response for `req`, waiting for it if it is still in
     /// flight; `None` when `req` was not prefetched or is not a plain GET.
     fn take_prefetched(&self, req: &Request) -> Option<Result<Response>> {
-        let plain = (req.method.is_empty() || req.method.eq_ignore_ascii_case("GET"))
-            && req.body.is_none()
-            && req.headers.is_empty()
-            && req.credentials == Credentials::Include
-            && req.cache_mode == CacheMode::Default
-            && req.redirect == RedirectMode::Follow
-            && req.initiator.is_none();
-        if !plain {
+        if !is_plain_get(req) {
             return None;
         }
         let entry = {
@@ -505,6 +563,46 @@ impl Client {
                 _ => None,
             }
         }?;
+        self.wait_prefetched(&entry)
+    }
+
+    /// While prefetch lanes are busy on the request's host and it has no idle
+    /// socket, a plain GET joins a lane's queue: waiting for the request in
+    /// flight there is cheaper than opening a new connection.
+    fn fetch_in_lane(&self, req: &Request) -> Option<Result<Response>> {
+        if !is_plain_get(req) || crate::intercept::is_blocked(&req.url, req.resource_type) {
+            return None;
+        }
+        let url = Url::parse(&req.url)?;
+        let key = format!("{}://{}:{}", url.scheme, url.host, url.host_port());
+        if self.pool.lock().unwrap().get(&key).is_some_and(|v| !v.is_empty()) {
+            return None;
+        }
+        let entry = Arc::new(Prefetched {
+            kind: req.resource_type,
+            started: Instant::now(),
+            slot: Mutex::new(None),
+            ready: std::sync::Condvar::new(),
+        });
+        {
+            let mut lanes = self.prefetch_lanes.lock().unwrap();
+            let host = lanes.get_mut(&key)?;
+            // Render-blocking requests go ahead of queued speculative ones;
+            // images and other late loads wait their turn behind them.
+            let blocking = matches!(
+                req.resource_type,
+                ResourceType::StyleSheet | ResourceType::Script | ResourceType::Font
+            );
+            if blocking {
+                host.queue.push_front((req.url.clone(), entry.clone()));
+            } else {
+                host.queue.push_back((req.url.clone(), entry.clone()));
+            }
+        }
+        self.wait_prefetched(&entry)
+    }
+
+    fn wait_prefetched(&self, entry: &Prefetched) -> Option<Result<Response>> {
         // A worker that died never fills the slot: past the request timeout
         // the caller fetches the resource itself.
         let deadline = Instant::now() + self.timeout + Duration::from_secs(5);
@@ -522,6 +620,9 @@ impl Client {
     /// Performs a request, following redirects and consulting the cache.
     pub fn fetch(&self, req: Request) -> Result<Response> {
         if let Some(result) = self.take_prefetched(&req) {
+            return result;
+        }
+        if let Some(result) = self.fetch_in_lane(&req) {
             return result;
         }
         self.fetch_direct(req)
