@@ -696,6 +696,9 @@ pub struct Page {
     /// Work left in a load in progress. `poll_load` advances it one bounded
     /// step at a time so a heavy page cannot stall the window.
     load_jobs: Option<LoadJobs>,
+    /// The preload scan runs on the first load step, after extensions have
+    /// attached their request filters (see `prefetch_subresources`).
+    preload_scanned: bool,
     /// Wall-clock budget for one pump. A windowed browser sets this so a page's
     /// timer loop cannot hold a frame; batch callers leave it off and get the
     /// exact same timing as before.
@@ -1347,6 +1350,7 @@ impl Page {
             painted_caret: None,
             loading: true,
             load_jobs: None,
+            preload_scanned: false,
             frame_budget: None,
             image_fetcher: None,
             image_inflight: HashSet::new(),
@@ -1363,6 +1367,11 @@ impl Page {
     /// once per frame, so the window paints, scrolls and accepts input between
     /// steps instead of freezing until a heavy page has booted.
     pub fn poll_load(&mut self) -> LoadStep {
+        if !self.preload_scanned {
+            self.preload_scanned = true;
+            let opts = LoadOptions { viewport: self.viewport, scripts: self.scripts_enabled, ..LoadOptions::default() };
+            prefetch_subresources(&self.client, &self.state.borrow(), &opts);
+        }
         self.drain_image_fetches();
         let Some(mut jobs) = self.load_jobs.take() else {
             return LoadStep::Done;
@@ -4154,6 +4163,25 @@ impl Page {
     /// drains its own dynamic imports on the way out, but a classic script has
     /// no module frame to return to, so without this the promise would stay
     /// pending forever (bundlers split their bootstrap into dynamic chunks).
+    /// Starts fetching module URLs that are not loaded yet (see
+    /// `Client::prefetch`); `load_module`'s own fetch then takes them.
+    fn prefetch_modules(&self, urls: Vec<String>) {
+        if std::env::var_os("VEYRA_NO_PREFETCH").is_some() || self.extension_page {
+            return;
+        }
+        let wanted: Vec<String> = urls
+            .into_iter()
+            .filter(|r| {
+                (r.starts_with("http://") || r.starts_with("https://"))
+                    && !self.module_cache.contains_key(r)
+                    && !self.module_namespaces.contains_key(r)
+            })
+            .collect();
+        if !wanted.is_empty() {
+            self.client.prefetch(wanted, ResourceType::Script);
+        }
+    }
+
     fn flush_pending_imports(&mut self) {
         for _ in 0..32 {
             let pending = self.js.take_pending_imports();
@@ -4165,6 +4193,16 @@ impl Page {
             // (not whichever external script happens to be current).
             let document_base = self.state.borrow().base.to_string();
             let mut count = 0usize;
+            // `import()` calls made in one turn are independent: start all of
+            // them before loading the first (each load blocks on its fetch).
+            let urls: Vec<String> = pending
+                .iter()
+                .filter_map(|(spec, b, _, _)| {
+                    let base = if b.is_empty() { document_base.as_str() } else { b.as_str() };
+                    self.resolve_specifier(spec, base).ok()
+                })
+                .collect();
+            self.prefetch_modules(urls);
             for (specifier, import_base, resolve, reject) in pending {
                 let base = if import_base.is_empty() { document_base.clone() } else { import_base };
                 let outcome = self
@@ -4286,6 +4324,14 @@ impl Page {
         }
         specs.sort();
         specs.dedup();
+        // Start every not-yet-loaded dependency at once: the depth-first walk
+        // below fetches them one by one, and a bundle's chunk graph then cost
+        // a round trip per module (MDN: ~25 chunks, ~75ms apart).
+        let wanted: Vec<String> = specs
+            .iter()
+            .filter_map(|spec| self.resolve_specifier(spec, key).ok())
+            .collect();
+        self.prefetch_modules(wanted);
         let mut deps: HashMap<String, HashMap<String, Value>> = HashMap::new();
         for spec in specs {
             let resolved = self.resolve_specifier(&spec, key)?;
@@ -4370,6 +4416,14 @@ impl Page {
 
         // Dynamic imports requested while the module ran.
         let pending = self.js.take_pending_imports();
+        let urls: Vec<String> = pending
+            .iter()
+            .filter_map(|(spec, b, _, _)| {
+                let base = if b.is_empty() { key } else { b.as_str() };
+                self.resolve_specifier(spec, base).ok()
+            })
+            .collect();
+        self.prefetch_modules(urls);
         for (specifier, import_base, resolve, reject) in pending {
             let base = if import_base.is_empty() { key.to_string() } else { import_base };
             match self.resolve_specifier(&specifier, &base) {
@@ -5118,6 +5172,58 @@ fn finish_pump_budget_ms() -> u64 {
 }
 
 /// How long one animation frame may spend running page timers.
+/// The preload scanner: starts the parser-blocking stylesheets and classic
+/// scripts of a freshly parsed document on worker threads, so the loader's
+/// own fetches of them (still in document order) find the bytes already in
+/// flight. Only requests the loader makes as plain GETs are started.
+fn prefetch_subresources(client: &Arc<Client>, s: &DomState, opts: &LoadOptions) {
+    if std::env::var_os("VEYRA_NO_PREFETCH").is_some() {
+        return;
+    }
+    let mut css = Vec::new();
+    let mut js = Vec::new();
+    for n in s.doc.elements_in_document_order() {
+        let tag = s.doc.tag_name(n);
+        let wanted = match tag {
+            "link" => {
+                let rel = s.doc.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
+                let media = s.doc.attr(n, "media").unwrap_or("");
+                rel.split_whitespace().any(|r| r == "stylesheet")
+                    && s.doc.attr(n, "crossorigin").is_none()
+                    && (media.is_empty()
+                        || crate::style_api::media_matches(media, opts.viewport, false)
+                        || s.doc.attr(n, "onload").is_some())
+            }
+            "script" => {
+                let ty = s.doc.attr(n, "type").unwrap_or("").trim().to_ascii_lowercase();
+                // The loader fetches classic and module scripts alike as
+                // plain GETs, so both can be started early.
+                opts.scripts
+                    && (is_classic_script_type(&ty) || ty == "module")
+                    && s.doc.attr(n, "nomodule").is_none()
+            }
+            _ => false,
+        };
+        if !wanted {
+            continue;
+        }
+        let Some(href) = s.doc.attr(n, if tag == "link" { "href" } else { "src" }) else {
+            continue;
+        };
+        let url = s.base.resolve(href);
+        if !matches!(url.scheme.as_str(), "http" | "https") {
+            continue;
+        }
+        if tag == "link" { css.push(url.to_string()) } else { js.push(url.to_string()) }
+    }
+    if !css.is_empty() {
+        client.prefetch(css, ResourceType::StyleSheet);
+    }
+    if !js.is_empty() {
+        client.prefetch(js, ResourceType::Script);
+    }
+}
+
 fn timer_frame_budget_ms() -> u64 {
     std::env::var("VEYRA_FRAME_BUDGET_MS")
         .ok()

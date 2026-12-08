@@ -272,6 +272,7 @@ pub fn layout_document(
         images,
         viewport,
         texts: Vec::new(),
+        text_index: Default::default(),
         images_out: Vec::new(),
         cb_stack: Vec::new(),
         measuring: 0,
@@ -603,6 +604,7 @@ pub fn relayout_subtree(
         images,
         viewport,
         texts: Vec::new(),
+        text_index: Default::default(),
         images_out: Vec::new(),
         cb_stack: Vec::new(),
         measuring: 0,
@@ -951,6 +953,10 @@ struct Engine<'a> {
     /// against this, not against the full viewport.
     icb_w: f32,
     texts: Vec<TextFragment>,
+    /// Indices into `texts` of the fragments each node (text node or owning
+    /// element) produced, kept in step by `push_text`/`discard_since`, so a
+    /// moved subtree finds its fragments without scanning all of them.
+    text_index: veyra_dom::NodeMap<Vec<u32>>,
     images_out: Vec<ImagePlacement>,
     cb_stack: Vec<Rect>,
     measuring: u32,
@@ -2195,7 +2201,7 @@ impl<'a> Engine<'a> {
         let line_height = self.line_height(&style);
         let baseline = box_.content.y + text_extents(&self.fonts.metrics(&font), line_height).0;
         if self.measuring == 0 {
-            self.texts.push(TextFragment {
+            self.push_text(TextFragment {
                 text,
                 rect: Rect::new(x, box_.content.y, width, line_height),
                 baseline,
@@ -2688,7 +2694,7 @@ impl<'a> Engine<'a> {
         for index in deferred.drain(..) {
             let dy = at - children[index].rect.y;
             if dy.abs() > 0.01 {
-                shift_box(&mut children[index], &mut self.texts, &mut self.images_out, 0.0, dy);
+                self.shift_owned(&mut children[index], 0, 0, 0.0, dy);
             }
         }
     }
@@ -2822,7 +2828,62 @@ impl<'a> Engine<'a> {
         // Grid and flex placement can move a box after its inline content has
         // already produced fragments, so match fragments by node ownership
         // instead of relying on a positional watermark.
-        shift_box(b, &mut self.texts, &mut self.images_out, dx, dy);
+        self.shift_owned(b, 0, 0, dx, dy);
+    }
+
+    fn push_text(&mut self, f: TextFragment) {
+        let k = self.texts.len() as u32;
+        if let Some(n) = f.node {
+            self.text_index.entry(n).or_default().push(k);
+        }
+        if let Some(o) = f.owner.filter(|o| Some(*o) != f.node) {
+            self.text_index.entry(o).or_default().push(k);
+        }
+        self.texts.push(f);
+    }
+
+    /// Moves a laid-out subtree together with the text fragments and images
+    /// its nodes own (from index `min_text`/`min_image` on). Used when a
+    /// collapsed margin, flex/grid placement or table row moves a box after
+    /// its content produced fragments.
+    ///
+    /// Fragments are found through `text_index`, not by scanning the list: a
+    /// scan per placed table cell or flex item was quadratic in table size
+    /// and 47% of IANA's whole load (40.9 of 86.2 G instructions).
+    fn shift_owned(&mut self, b: &mut LayoutBox, min_text: usize, min_image: usize, dx: f32, dy: f32) {
+        let mut nodes = Vec::new();
+        collect_box_nodes(b, &mut nodes);
+        translate_box(b, dx, dy);
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        let mut hits: Vec<u32> = Vec::new();
+        for n in &nodes {
+            if let Some(list) = self.text_index.get(n) {
+                // Indices grow along each list, so skip below `min_text`.
+                let from = list.partition_point(|&k| (k as usize) < min_text);
+                hits.extend_from_slice(&list[from..]);
+            }
+        }
+        // A fragment is indexed under its text node and its owner; both can
+        // be in the subtree, and it must move once.
+        hits.sort_unstable();
+        hits.dedup();
+        for k in hits {
+            let t = &mut self.texts[k as usize];
+            t.rect.x += dx;
+            t.rect.y += dy;
+            t.baseline += dy;
+        }
+        if self.images_out.len() > min_image {
+            let set: veyra_dom::NodeSet = nodes.iter().copied().collect();
+            for i in &mut self.images_out[min_image..] {
+                if set.contains(&i.node) {
+                    i.rect.x += dx;
+                    i.rect.y += dy;
+                }
+            }
+        }
     }
 
     // ---- inline layout ---------------------------------------------------
@@ -3289,7 +3350,7 @@ impl<'a> Engine<'a> {
                             _ => 0.0,
                         };
                         if self.measuring == 0 {
-                            self.texts.push(TextFragment {
+                            self.push_text(TextFragment {
                                 text: text.clone(),
                                 rect,
                                 baseline,
@@ -4830,7 +4891,7 @@ impl<'a> Engine<'a> {
         let rect = Rect::new(x, y, w, h);
         let baseline = y + text_extents(&self.fonts.metrics(&font), h).0;
         if self.measuring == 0 && !text.is_empty() {
-            self.texts.push(TextFragment {
+            self.push_text(TextFragment {
                 text,
                 rect,
                 baseline,
@@ -5806,6 +5867,16 @@ impl<'a> Engine<'a> {
     }
 
     fn discard_since(&mut self, text_start: usize, image_start: usize) {
+        for k in (text_start..self.texts.len()).rev() {
+            let (node, owner) = (self.texts[k].node, self.texts[k].owner);
+            for n in [node, owner].into_iter().flatten() {
+                if let Some(list) = self.text_index.get_mut(&n) {
+                    if list.last() == Some(&(k as u32)) {
+                        list.pop();
+                    }
+                }
+            }
+        }
         self.texts.truncate(text_start);
         self.images_out.truncate(image_start);
     }
@@ -7121,15 +7192,7 @@ impl<'a> Engine<'a> {
             let mut b = cell.b;
             let dy = row_tops[start] - b.rect.y;
             if dy != 0.0 {
-                let t0 = cell.mark.0.min(self.texts.len());
-                let i0 = cell.mark.1.min(self.images_out.len());
-                shift_box(
-                    &mut b,
-                    &mut self.texts[t0..],
-                    &mut self.images_out[i0..],
-                    0.0,
-                    dy,
-                );
+                self.shift_owned(&mut b, cell.mark.0, cell.mark.1, 0.0, dy);
             }
             let extra = target_h - (b.rect.h + b.margin.vertical());
             if extra > 0.01 {
@@ -7140,15 +7203,7 @@ impl<'a> Engine<'a> {
                 };
                 if align_dy != 0.0 {
                     let (rect, content) = (b.rect, b.content);
-                    let t0 = cell.mark.0.min(self.texts.len());
-                    let i0 = cell.mark.1.min(self.images_out.len());
-                    shift_box(
-                        &mut b,
-                        &mut self.texts[t0..],
-                        &mut self.images_out[i0..],
-                        0.0,
-                        align_dy,
-                    );
+                    self.shift_owned(&mut b, cell.mark.0, cell.mark.1, 0.0, align_dy);
                     b.rect = rect;
                     b.content = content;
                 }
@@ -7404,14 +7459,8 @@ impl<'a> Engine<'a> {
             let dx = c as f32 * (cw + gap);
             let dy = -col_shift[c];
             match nested_in {
-                Some(p) => shift_box(
-                    &mut kids[p].children[i],
-                    &mut self.texts,
-                    &mut self.images_out,
-                    dx,
-                    dy,
-                ),
-                None => shift_box(&mut kids[i], &mut self.texts, &mut self.images_out, dx, dy),
+                Some(p) => self.shift_owned(&mut kids[p].children[i], 0, 0, dx, dy),
+                None => self.shift_owned(&mut kids[i], 0, 0, dx, dy),
             }
         }
         if let Some(p) = nested_in {
@@ -8167,41 +8216,6 @@ fn area_bounds(areas: &[Vec<String>], name: &str) -> Option<(usize, usize, usize
         }
     }
     bounds
-}
-
-/// Moves a laid-out subtree together with the text fragments and images it
-/// owns. Used when a collapsed margin changes where the box belongs.
-fn shift_box(
-    b: &mut LayoutBox,
-    texts: &mut [TextFragment],
-    images: &mut [ImagePlacement],
-    dx: f32,
-    dy: f32,
-) {
-    let mut nodes = Vec::new();
-    collect_box_nodes(b, &mut nodes);
-    translate_box(b, dx, dy);
-    if dx == 0.0 && dy == 0.0 {
-        return;
-    }
-    // A linear `contains` per fragment was nodes x fragments: shifting a
-    // whole table (a collapsed margin above it) took seconds.
-    let set: veyra_dom::NodeSet = nodes.iter().copied().collect();
-    for t in texts.iter_mut() {
-        let inside = t.node.is_some_and(|n| set.contains(&n))
-            || t.owner.is_some_and(|n| set.contains(&n));
-        if inside {
-            t.rect.x += dx;
-            t.rect.y += dy;
-            t.baseline += dy;
-        }
-    }
-    for i in images.iter_mut() {
-        if set.contains(&i.node) {
-            i.rect.x += dx;
-            i.rect.y += dy;
-        }
-    }
 }
 
 fn translate_box(b: &mut LayoutBox, dx: f32, dy: f32) {

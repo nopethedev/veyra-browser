@@ -3419,6 +3419,7 @@ pub(crate) fn scripts_connected(it: &mut Interp, st: &Rc<RefCell<DomState>>, roo
             .filter(|n| s.doc.tag_name(*n) == "script" && !s.executed_scripts.contains(n))
             .collect()
     };
+    let mut prefetch: Vec<String> = Vec::new();
     for node in scripts {
         let job = {
             let s = st.borrow();
@@ -3437,9 +3438,27 @@ pub(crate) fn scripts_connected(it: &mut Interp, st: &Rc<RefCell<DomState>>, roo
             }
         };
         match job {
-            None => st.borrow_mut().pending_scripts.push(node),
+            None => {
+                let mut s = st.borrow_mut();
+                // Start the download now: the pump fetches pending scripts one
+                // at a time, and a bundler's runtime inserts its chunks in a
+                // burst (MDN: ~50, ~35ms each back to back).
+                if let Some(src) = s.doc.attr(node, "src") {
+                    let url = s.base.resolve(src);
+                    if matches!(url.scheme.as_str(), "http" | "https") {
+                        prefetch.push(url.to_string());
+                    }
+                }
+                s.pending_scripts.push(node);
+            }
             Some(source) if source.trim().is_empty() => {}
             Some(source) => run_inline_script(it, st, node, &source),
+        }
+    }
+    if !prefetch.is_empty() && std::env::var_os("VEYRA_NO_PREFETCH").is_none() {
+        let client = st.borrow().client.clone();
+        if let Some(client) = client {
+            client.prefetch(prefetch, veyra_net::ResourceType::Script);
         }
     }
 }

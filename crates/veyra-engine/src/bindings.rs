@@ -2823,6 +2823,15 @@ pub(crate) fn subtree_elements(doc: &Document, root: NodeId) -> Vec<NodeId> {
 }
 
 pub(crate) fn connect_subtree(it: &mut Interp, state: &Rc<RefCell<DomState>>, root: NodeId) {
+    // Only defined custom elements have anything to upgrade or call. Pages
+    // without any skipped the walk of every inserted subtree, which a table
+    // script moving thousands of rows paid on each move.
+    {
+        let s = state.borrow();
+        if s.custom_elements.is_empty() && s.upgraded_elements.is_empty() {
+            return;
+        }
+    }
     if !state.borrow().doc.is_in_document(root) {
         return;
     }
@@ -2843,6 +2852,10 @@ pub(crate) fn connect_subtree(it: &mut Interp, state: &Rc<RefCell<DomState>>, ro
 }
 
 pub(crate) fn disconnect_subtree(it: &mut Interp, state: &Rc<RefCell<DomState>>, root: NodeId) {
+    // Only connected upgraded elements get a disconnectedCallback.
+    if state.borrow().connected_elements.is_empty() {
+        return;
+    }
     let mut nodes = subtree_elements(&state.borrow().doc, root);
     nodes.reverse();
     for node in nodes {

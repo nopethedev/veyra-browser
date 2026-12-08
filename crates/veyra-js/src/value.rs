@@ -1131,6 +1131,26 @@ pub fn define_with(
             return;
         }
     }
+    // Overwriting a plain data property with the same attributes is the
+    // common case (`obj.x = v` in a loop): update it in place instead of
+    // allocating a new key string and re-inserting it.
+    let value = match o.props.get_mut(key) {
+        Some(old)
+            if old.get.is_none()
+                && old.set.is_none()
+                && old.writable == writable
+                && old.enumerable == enumerable
+                && old.configurable == configurable =>
+        {
+            old.value = value;
+            None
+        }
+        _ => Some(value),
+    };
+    let Some(value) = value else {
+        bump_version(&mut o);
+        return;
+    };
     let structural = match o.props.get(key) {
         None => true,
         Some(old) => {

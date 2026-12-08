@@ -335,6 +335,19 @@ pub struct Client {
     next_id: Mutex<u64>,
     /// Hosts the browser must never contact (ad/tracker style block list).
     pub blocked_hosts: Mutex<Vec<String>>,
+    /// Subresources requested ahead of the parser (see `prefetch`), keyed by
+    /// URL: the parser's own plain GET for the same URL takes the response
+    /// instead of fetching it again.
+    prefetched: Mutex<HashMap<String, Arc<Prefetched>>>,
+}
+
+/// One speculative fetch: filled by a worker, taken by the first plain GET
+/// for the same URL and resource type.
+struct Prefetched {
+    kind: ResourceType,
+    started: Instant,
+    slot: Mutex<Option<Result<Response>>>,
+    ready: std::sync::Condvar,
 }
 
 impl Client {
@@ -370,6 +383,7 @@ impl Client {
             log_limit: 400,
             next_id: Mutex::new(1),
             blocked_hosts: Mutex::new(Vec::new()),
+            prefetched: Mutex::new(HashMap::new()),
         })
     }
 
@@ -398,6 +412,16 @@ impl Client {
     }
 
     fn record(&self, entry: NetEntry) {
+        if std::env::var_os("VEYRA_DEBUG_NETTIME").is_some() {
+            eprintln!(
+                "NET {:>6}ms {} {}{} {}",
+                entry.ms,
+                entry.status,
+                if entry.from_cache { "cache " } else { "" },
+                entry.url.chars().take(110).collect::<String>(),
+                entry.error.as_deref().unwrap_or("")
+            );
+        }
         let mut log = self.log.lock().unwrap();
         log.push(entry);
         let limit = self.log_limit;
@@ -407,8 +431,103 @@ impl Client {
         }
     }
 
+    /// Starts fetching `urls` (plain GETs of `kind`) on a few worker threads,
+    /// the way a browser's preload scanner does, so the parser's blocking
+    /// stylesheet and script fetches overlap instead of running one after
+    /// another (MDN's 60-odd chunks were ~35ms each, back to back). A later
+    /// `fetch` of the same URL that is a plain GET of the same kind waits
+    /// for and takes the speculative response; any other request ignores it.
+    pub fn prefetch(self: &Arc<Self>, urls: Vec<String>, kind: ResourceType) {
+        const WORKERS: usize = 6;
+        // Each worker gets the slot itself, not the URL: the loader may claim
+        // (and remove) an entry from the map before its worker starts, and a
+        // worker that looked the slot up again then never filled it.
+        let mut queue: Vec<(String, Arc<Prefetched>)> = Vec::new();
+        {
+            let mut map = self.prefetched.lock().unwrap();
+            // Speculative responses nobody claimed are dropped after a minute.
+            map.retain(|_, p| p.started.elapsed() < Duration::from_secs(60));
+            for url in urls {
+                if map.contains_key(&url) || queue.iter().any(|(u, _)| *u == url) {
+                    continue;
+                }
+                // Extension filters are per thread and may call back into the
+                // page's extensions: decide here, on the caller's thread, and
+                // leave a blocked URL to the loader's own (refused) fetch.
+                if crate::intercept::is_blocked(&url, kind) {
+                    continue;
+                }
+                let entry = Arc::new(Prefetched {
+                    kind,
+                    started: Instant::now(),
+                    slot: Mutex::new(None),
+                    ready: std::sync::Condvar::new(),
+                });
+                map.insert(url.clone(), entry.clone());
+                queue.push((url, entry));
+            }
+        }
+        if queue.is_empty() {
+            return;
+        }
+        queue.reverse();
+        let workers = WORKERS.min(queue.len());
+        let queue = Arc::new(Mutex::new(queue));
+        for _ in 0..workers {
+            let client = self.clone();
+            let queue = queue.clone();
+            std::thread::spawn(move || loop {
+                let Some((url, entry)) = queue.lock().unwrap().pop() else { break };
+                let result = client.fetch_direct(Request::get(url).kind(kind));
+                *entry.slot.lock().unwrap() = Some(result);
+                entry.ready.notify_all();
+            });
+        }
+    }
+
+    /// The speculative response for `req`, waiting for it if it is still in
+    /// flight; `None` when `req` was not prefetched or is not a plain GET.
+    fn take_prefetched(&self, req: &Request) -> Option<Result<Response>> {
+        let plain = (req.method.is_empty() || req.method.eq_ignore_ascii_case("GET"))
+            && req.body.is_none()
+            && req.headers.is_empty()
+            && req.credentials == Credentials::Include
+            && req.cache_mode == CacheMode::Default
+            && req.redirect == RedirectMode::Follow
+            && req.initiator.is_none();
+        if !plain {
+            return None;
+        }
+        let entry = {
+            let mut map = self.prefetched.lock().unwrap();
+            match map.get(&req.url) {
+                Some(e) if e.kind == req.resource_type => map.remove(&req.url),
+                _ => None,
+            }
+        }?;
+        // A worker that died never fills the slot: past the request timeout
+        // the caller fetches the resource itself.
+        let deadline = Instant::now() + self.timeout + Duration::from_secs(5);
+        let mut slot = entry.slot.lock().unwrap();
+        while slot.is_none() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            slot = entry.ready.wait_timeout(slot, left).unwrap().0;
+        }
+        slot.take()
+    }
+
     /// Performs a request, following redirects and consulting the cache.
     pub fn fetch(&self, req: Request) -> Result<Response> {
+        if let Some(result) = self.take_prefetched(&req) {
+            return result;
+        }
+        self.fetch_direct(req)
+    }
+
+    fn fetch_direct(&self, req: Request) -> Result<Response> {
         let started = Instant::now();
         let id = {
             let mut n = self.next_id.lock().unwrap();

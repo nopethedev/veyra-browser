@@ -65,6 +65,14 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     }
     let load_wall_ms = load_started.elapsed().as_secs_f64() * 1000.0;
     let mut timings = page.timings;
+    // Scroll the way the browser window does: with its frame budget set,
+    // images that scroll into view are fetched on worker threads and decoded
+    // when they arrive. Without it every lazy image was downloaded inside the
+    // frame, and GridByExample/Dawn product measured 2.6 s scroll frames the
+    // window never shows. `--sync-images` keeps the old batch behaviour.
+    if !std::env::args().any(|a| a == "--sync-images") {
+        page.set_frame_budget(Some(std::time::Duration::from_millis(300)));
+    }
 
     let t = Instant::now();
     page.paint();
