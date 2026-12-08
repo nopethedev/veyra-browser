@@ -2,11 +2,15 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. Snapshot: the text-metrics round (`fd5b49e`, `035ac77`) on top of the
-table/SVG/Canvas/WebGL round, the extension slice, store/UI round and element
-inspector, verified 2026-12-08 — workspace tests green (**563 passed, 0
-failed, 1 ignored**), testsite **161/161 in Veyra** (161/161 in Chromium,
-unchanged files), conformance **132/132**. The text-metrics round's own sweep
+below. Snapshot: the parallel-loading round (`6729cc9`..`b61977b`) on top of
+the text-metrics round (`fd5b49e`, `035ac77`), the table/SVG/Canvas/WebGL
+round, the extension slice, store/UI round and element inspector, verified
+2026-12-08 — workspace tests green (**563 passed, 0 failed, 1 ignored**),
+testsite **161/161 in Veyra** (161/161 in Chromium, unchanged files),
+conformance **132/132**. The parallel-loading round cut total
+navigation-to-DCL over the 30 sweep pages from 38.0 s to 24.9 s with an
+unchanged 60-capture sweep; see
+[its section](#parallel-subresource-loading-2026-12-08-fifth-round). The text-metrics round's own sweep
 (30 sites, Wikipedia left out at the user's request) is recorded in
 [its section](#text-metrics-round-2026-12-08-30-sites-60-captures-same-chromium-captures). The same tree adds live Web Store/AMO acceptance: one
 of the four requested extensions passes end to end (uBO Lite filtering), the
@@ -32,6 +36,31 @@ blockers are listed first, and the ranked engine gaps are in
 ## Hard parts / open blockers
 
 Read this before trusting a screenshot or a sweep number.
+
+### Open from the parallel-loading round (2026-12-08)
+
+- **Extension filters do not reach worker threads.** `intercept` keeps the
+  page's request filter in a `thread_local`, so the prefetch lanes and the
+  three image-fetch workers do not see it. Prefetch decides blocking on the
+  caller's thread before queueing (the DNR/webRequest tests cover stylesheets
+  and scripts), but an extension still **cannot block an asynchronously
+  fetched image**; that predates this round. Fixing it means making the filter
+  `Send` or asking the page thread per request.
+- **Prefetch is speculative.** A script that removes or rewrites a later
+  `<script>`/`<link>` before the parser reaches it still costs its download
+  (Chromium's preload scanner behaves the same). Only a plain GET (no body,
+  headers, initiator, non-default credentials/cache/redirect mode) can take a
+  prefetched response; anything else refetches. Unclaimed responses are kept
+  60 s.
+- **HTTP/1.1 only.** Lanes exist because there is no HTTP/2 multiplexing; on
+  this VM a new TLS connection costs ~400 ms through the proxy and a request
+  on a warm socket ~35 ms, so the lane counts are tuned for that ratio. On a
+  real network the ratio is smaller and more lanes may pay off.
+- **Perf harness frame numbers changed meaning.** `perf_page` now decodes
+  images on workers during the measured frames (window behaviour). Compare
+  frame p95 only between runs of the same harness, or pass `--sync-images`.
+- **Live pages swing single runs by ±300 ms.** Call a DCL regression only from
+  alternating paired runs of both binaries (see the round's section).
 
 ### Gaps closed in the text-metrics round (2026-12-08)
 
@@ -745,6 +774,15 @@ It writes:
 
 Screenshots use Chromium full-page capture and Veyra's whole layout height; diffs use
 `shotdiff --pad`, so differing document heights are not treated as a crash.
+
+### Parallel-loading round, 2026-12-08 (60 captures, same Chromium captures)
+
+`artifacts/realpages-r13` (`b61977b`) against `artifacts/realpages-r12-final`
+(`035ac77`), same Chromium PNGs: all 60 **8.84% -> 8.84%**, 52 comparable
+**8.80% -> 8.80%**, 1024x768 10.22% -> 10.22%, 1440x900 6.76% -> 6.96% (HN's
+live capture crossed the median; 6.76% -> 6.80% over comparable captures).
+Only live captures moved; details and the perf numbers are in
+[the round's section](#parallel-subresource-loading-2026-12-08-fifth-round).
 
 ### Text-metrics round, 2026-12-08 (30 sites, 60 captures, same Chromium captures)
 
@@ -1529,6 +1567,102 @@ observation predates `0cbddd5`/`e5ab691`. The current tree renders three.js r162
 and r187 within 0.96% of Chromium, with the shadow pass and no GL errors; see
 [WebGL and three.js](#webgl-and-threejs) for the repro. Not a live bug.
 
+### Parallel subresource loading, 2026-12-08 (fifth round)
+
+Commits `6729cc9`, `1f0a0ee`, `2e02866`, `b61977b`. Run in the window's load
+path (`VEYRA_LOAD_BUDGET_MS=300`), 30 wide sites without Wikipedia, 1024x768,
+one fresh process per page. `artifacts/perf/r13-before` is the pre-round
+binary (`c142abe`'s engine, old `perf_page`), `artifacts/perf/r13-after` is
+`b61977b`. Pages are live, so every single-run regression below was re-run in
+pairs (old and new binaries alternating, twice) before being called.
+
+**What was slow.** Every stylesheet, script and module was fetched back to back
+on the loader thread (~35 ms each through this VM's proxy, 60+ requests on
+MDN), and three pieces of work were quadratic: moving a laid-out box scanned
+every text fragment so far, overwriting a JS data property re-inserted its key,
+and every DOM insertion walked the inserted subtree for custom-element
+callbacks even on pages that define none.
+
+**Changes.**
+- *Preload scanner* (`prefetch_subresources` in `veyra-engine/src/page.rs`):
+  at the first `poll_load` (after extensions attach) the document's
+  stylesheets and classic/module scripts start on worker threads; scripts
+  inserted by script, a module's static imports and one turn's `import()`
+  calls are started together too. `Client::fetch` hands a later plain GET of
+  the same URL and kind the in-flight or finished response.
+- *Per-host lanes* (`veyra-net/src/client.rs`): the first version opened six
+  fresh TLS connections and made single-host pages slower (Lobsters DCL 312 ->
+  697 ms: each prefetch paid ~450 ms of handshake instead of ~35 ms on the warm
+  socket). A host with an idle keep-alive socket now gets one lane (more only
+  for queues longer than six), a cold host up to six; later prefetch calls
+  join running lanes, and a stylesheet/script/font GET for a busy host waits
+  at the front of a lane instead of dialing. Images keep their own
+  connections: queued behind one socket they held up Debian's load.
+- *Owner index for box moves* (`text_index`, `shift_owned` in
+  `veyra-layout/src/layout.rs`): proportional to the moved subtree; output
+  identical line for line on IANA, Dawn, Python docs, Bootstrap, Markdown
+  Guide and HN.
+- *JS/DOM*: an overwritten plain data property updates in place; connect /
+  disconnect walks are skipped when no custom element exists.
+- *Image queue*: visible images are retried every frame, and a slow one was
+  queued again each frame; every duplicate decoded and dropped the painted
+  bitmap. Exposed by the faster loads: MDN fetched its table diagram 30 times
+  with 8 rebuilds during the scroll (frame p95 ~55 ms); now 1 fetch, 1 rebuild.
+
+**Results, old -> new (single run per page).**
+
+| metric | before | after |
+|---|---:|---:|
+| median nav-to-DCL | 636 ms | 607 ms |
+| total DCL, 30 pages | 38.0 s | **24.9 s** |
+| median load | 1,952 ms | **1,423 ms** |
+| total load, 30 pages | 83.0 s | 70.5 s |
+| median scroll frame p95 | 2.0 ms | 1.95 ms |
+| pages over a 16.7 ms frame | 5 | 4 |
+| peak RSS, sum | 5,502 MB | 5,305 MB |
+
+16 pages have a DCL more than 10% faster, the heavy ones most: Dawn product
+5,106 -> 2,158 ms, Dawn collection 4,369 -> 1,620, MDN table 6,050 -> 3,673,
+Rust Book 1,468 -> 619, Bootstrap docs 1,608 -> 711, Markdown Guide 2,532 ->
+1,440, GridByExample 2,371 -> 1,490, Tailwind 1,118 -> 683, usa.gov 1,057 ->
+623. Scroll: usa.gov frame p95 33.3 -> 7.4 ms and Paul Graham 53.9 -> 12.5 ms
+(the duplicate image queue).
+
+**Single-run regressions and what the paired runs say.** DCL more than 10%
+slower on four pages: CERN (+15 ms, a 134 ms page), Debian, rust-blog and
+craigslist. Alternating paired runs (two each, DCL old / new): craigslist 512, 548 / 469, 487 ms (new faster); Debian 452, 744 / 664, 449 ms and rust-blog 456, 397 / 403, 575 ms (both builds swing ±300 ms run to run); CERN is within its own noise. Rust Book's frame p95 (80.9 -> 121.3 ms in the single run) is 109, 118 / 105, 77 ms paired, i.e. unchanged. MDN's frame p95 5.8 -> 12.9 ms is real and comes
+from content, not code: the old build never fetched the page's table diagram
+before the scroll started; the new one decodes it during the first frames.
+Load is >10% slower on four pages (npr-text, HN, craigslist, sqlite-docs), all
+small pages where a single 100-300 ms network swing decides it.
+
+**Harness change.** `perf_page` now scrolls with the window's 300 ms frame
+budget after load, so images decode on workers during the measured frames as
+they do in the window (`--sync-images` restores the batch behaviour). Debian's
+frame p95 is 23.5 ms async vs 7.8 ms with `--sync-images` on the same build, so
+compare frame numbers only between runs with the same harness.
+
+**Fidelity.** The 60-capture sweep (`artifacts/realpages-r13`, same Chromium
+PNGs as the text round) against `realpages-r12-final`: all 60 captures
+**8.84% -> 8.84%**, 58 without the Shopify bot challenge (dawn-product)
+**8.885% -> 8.975%**, 52 comparable (also without the live lite-cnn,
+craigslist and HN) **8.80% -> 8.80%**; 1024x768 10.22% -> 10.22%, 1440x900
+6.76% -> 6.96% (6.76% -> 6.80% over the 26 comparable 1440 captures). 51 of 60
+captures are within 0.05 pp and the mean absolute per-capture change is
+0.039 pp. Every Veyra document height is unchanged except Lobsters (1,817 ->
+1,869, live front page). The movers are all live content: HN +0.66/+0.46 pp
+(front page), lite-cnn +0.30 (news), usa.gov 1440 +0.42 (hero region only,
+418-1022 x 208-692, same height), MDN 1440 +0.08 (the pixel delta between the
+two Veyra captures is the three ad creatives), and Lobsters/GridByExample
+-0.1 pp. The 1440 median moves because HN's live capture crossed it; no
+change is attributed to code. Intermediate builds of the round
+(`1f0a0ee`, `2e02866`) were swept the same way with the same result.
+
+**Debug switches.** `VEYRA_DEBUG_NETTIME` prints each request and each lane
+decision (`PREFETCH host pending idle lanes+`); `VEYRA_NO_PREFETCH` turns the
+scanner off; `VEYRA_DEBUG_DIRTY` names the caller of every subtree restyle;
+`VEYRA_DEBUG_IMAGES` logs drained results and cache evictions.
+
 ## WebGL and three.js
 
 three.js r162 (its last release with a WebGL 1 fallback) and the current
@@ -1971,9 +2105,12 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
    Chromium, usa.gov is 5.8% shorter with its 46.8% pixel diff, IANA is only 0.2%
    shorter after the table pass; Debian header, Tailwind sidebar/step list and
    OpenBSD still collapse.
-5. **JavaScript-heavy loads are slow.** IANA spends ~15 s in DataTables'
-   script; the interpreter and full restyles after bulk DOM insertion are the
-   cost (row groups' 0×0 rects were fixed in the tenth round).
+5. **JavaScript-heavy loads are slow.** Network waits are mostly gone since
+   the parallel-loading round (subresources fetch in parallel); what remains
+   is the interpreter and full restyles after bulk DOM insertion — IANA's
+   DataTables (~4.5 s to load), MDN's `index.js` (~1 s of execution), Dawn's
+   theme scripts (~2 s of style). Row groups' 0×0 rects were fixed in the
+   tenth round.
 6. **Floats before a block whose top margin collapses through `body`** sit
    16 px too low (also in the old build).
 7. **Implemented in the last two sweeps**: `display: table` on any element
@@ -2012,8 +2149,9 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
    page. Its heights are close (−5.8%) but content is laid out differently; GTM
    hits the step limit. Root-cause the first large divergence with `--first=80`,
    then fix the callback/tag re-arm loop rather than papering over pixels.
-4. **Script-driven restyles.** After the tenth round, IANA's remaining load is
-   DataTables plus full restyles: more than 256 dirty nodes falls back to
+4. **Script-driven restyles.** With the network waits gone (parallel-loading
+   round), IANA's remaining load is DataTables plus full restyles (cumulative
+   style 1.4-1.7 s at 1024, Dawn product ~2 s): more than 256 dirty nodes falls back to
    restyling the whole document. Restyling only the inserted subtrees (and
    their sibling-selector dependents) is the next page-load lever; profile with
    `valgrind --tool=callgrind` on a reduced local copy (`<base href>` keeps its
@@ -2058,8 +2196,14 @@ Copy the fenced block below into a fresh session:
 
 ```text
 You are taking over Veyra, an independent Rust browser engine. The clean baseline
-is the latest main (text-metrics round, 035ac77 and its docs commit); every
+is the latest main (parallel-loading round, b61977b and its docs commit); every
 round is described in docs/HANDOFF.md. Do not use uncommitted experiments.
+The last round fetched subresources in parallel (per-host keep-alive lanes,
+preload scanner): total DCL over the 30 pages 38.0 -> 24.9 s, sweep unchanged.
+Its open items (extension filters are thread-local so image workers ignore
+them; HTTP/1.1 only; perf_page frame numbers now include async image decodes)
+are at the top of the Hard parts section. Call a perf regression only from
+alternating paired runs: live pages swing single runs by +-300 ms.
 
 Verified on 2026-12-08: cargo test --workspace 563 passed, 0 failed, 1 ignored;
 layout conformance 132/132 cases; testsite 161/161 checks in Veyra and in
@@ -2072,8 +2216,9 @@ never report live-content swings as code wins.
 Build: cargo build --release -p veyra
 Test:  cargo test --workspace
 Perf:  cargo build --release -p veyra-engine --example perf_page, then
-  node scripts/perf_sweep.mjs --set=wide --viewports=1024 (baseline numbers and
-  the two costs above are in the performance section of docs/HANDOFF.md)
+  VEYRA_LOAD_BUDGET_MS=300 node scripts/perf_sweep.mjs --set=wide --viewports=1024
+  (window load path; latest numbers in artifacts/perf/r13-after and the
+  parallel-loading section of docs/HANDOFF.md)
 Layout: node scripts/layout_conformance.mjs
 Test site: node testsite/server.js, then
   ./target/release/veyra eval http://127.0.0.1:7013/ 1 --console --after 40000
@@ -2087,7 +2232,8 @@ lavapipe also needs VK_ICD_FILENAMES pointing at lvp_icd.x86_64.json and its lib
 directory on LD_LIBRARY_PATH.
 
 Current open levers: script-driven restyles (>256 dirty nodes restyle the
-whole document; IANA's DataTables load); CSS2's 18%/20.12% table diff;
+whole document; IANA's DataTables load, Dawn's ~2 s of style); extension
+filters on worker threads; CSS2's 18%/20.12% table diff;
 Dawn collection's +154px and Python docs' +69px heights; HN's separate-table 860.8 vs 856.8 and 12px
 spacing; glyph rasterisation, which needs a native font library and the user's
 explicit approval; and usa.gov's GTM callback at ~42% pixel diff at 1440.
