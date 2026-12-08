@@ -394,6 +394,17 @@ impl DomState {
     /// `mark_node_dirty`, but let the restyle decide whether geometry moved,
     /// so recoloring an element on scroll does not relayout the page.
     pub fn mark_style_dirty(&mut self, node: NodeId) {
+        if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() {
+            let bt = std::backtrace::Backtrace::force_capture().to_string();
+            let site = bt
+                .lines()
+                .filter(|l| l.contains("veyra_engine::") && !l.contains("state::"))
+                .take(3)
+                .map(|l| l.trim().to_string())
+                .collect::<Vec<_>>()
+                .join(" <- ");
+            eprintln!("[dirty] style {node:?} from {site}");
+        }
         self.dirty = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
         if self.dirty_nodes.len() < 256 {

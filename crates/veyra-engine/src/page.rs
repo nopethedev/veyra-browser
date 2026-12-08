@@ -3710,6 +3710,12 @@ impl Page {
             // load) hostage. Queue HTTP(S) images on workers and decode the
             // results as they arrive; batch callers keep the synchronous path.
             if self.frame_budget.is_some() {
+                // Visible images are re-attempted every frame; one already on
+                // a worker must not be queued again (each duplicate decoded
+                // and dropped the painted bitmap while a slow image loaded).
+                if self.image_inflight.contains(&key) {
+                    continue;
+                }
                 if self.image_inflight.len() >= 12 {
                     // Leave it unattempted so a later pump can pick it up.
                     self.image_attempts.remove(&key);
@@ -3789,6 +3795,9 @@ impl Page {
                 Ok(item) => {
                     self.image_inflight.remove(&item.key);
                     let key = item.key;
+                    if std::env::var_os("VEYRA_DEBUG_IMAGES").is_some() {
+                        eprintln!("IMG drained {key} ok={}", item.result.is_ok());
+                    }
                     match item.result {
                         Ok(bytes) => {
                             if !self.state.borrow_mut().images.insert_bytes(&key, &bytes) {

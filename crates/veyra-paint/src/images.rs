@@ -165,6 +165,9 @@ impl ImageCache {
             let Some(victim) = victim else { break };
             if let Some(old) = self.entries.remove(&victim) {
                 self.bytes = self.bytes.saturating_sub(old.byte_len());
+                if std::env::var_os("VEYRA_DEBUG_IMAGES").is_some() {
+                    eprintln!("IMG evict {victim} ({} bytes, cache {} bytes)", old.byte_len(), self.bytes);
+                }
             }
             self.used.borrow_mut().remove(&victim);
         }
