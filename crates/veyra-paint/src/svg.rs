@@ -2,9 +2,9 @@
 //!
 //! Veyra renders SVG the way Chromium does for icons and logos: the document's
 //! `viewBox` is mapped into the element's box, geometry is flattened to
-//! polygons and filled with antialiased scanline coverage. Text, filters and
-//! masking are not part of the drawing model yet; those elements are skipped so
-//! the rest of the artwork still renders.
+//! polygons and filled with antialiased scanline coverage. Text, filters,
+//! clip paths, masks, gradients and markers have their own paint paths; only
+//! unsupported SVG animation/scripting is skipped.
 
 use std::collections::HashMap;
 
@@ -625,6 +625,9 @@ enum Cmd {
     Line(f32, f32),
     Cubic(f32, f32, f32, f32, f32, f32),
     Quad(f32, f32, f32, f32),
+    /// Elliptical arc from the current point to `(x, y)`. Kept as one command
+    /// so marker vertices do not follow its flattened samples.
+    Arc { rx: f32, ry: f32, rot: f32, large: bool, sweep: bool, x: f32, y: f32 },
     Close,
 }
 
@@ -837,6 +840,16 @@ fn flatten_path(d: &str) -> Vec<Vec<(f32, f32)>> {
                 last_ctrl = Some((x1, y1));
                 cur = (x, y);
             }
+            Cmd::Arc { rx, ry, rot, large, sweep, x, y } => {
+                if out.is_empty() {
+                    out.push(vec![cur]);
+                }
+                let mut pts = Vec::new();
+                flatten_arc(cur, (x, y), rx, ry, rot, large, sweep, &mut pts);
+                out.last_mut().unwrap().extend(pts);
+                last_ctrl = None;
+                cur = (x, y);
+            }
             Cmd::Close => {
                 if let Some(first) = out.last().and_then(|p| p.first().copied()) {
                     if out.last().map(|p| p.len() > 1).unwrap_or(false) {
@@ -990,12 +1003,7 @@ fn parse_path(d: &str) -> Vec<Cmd> {
                 let x = num!();
                 let y = num!();
                 let (x, y) = if rel { (cur.0 + x, cur.1 + y) } else { (x, y) };
-                let from = cur;
-                let mut pts = Vec::new();
-                flatten_arc(from, (x, y), rx, ry, rot, large, sweep, &mut pts);
-                for p in pts {
-                    out.push(Cmd::Line(p.0, p.1));
-                }
+                out.push(Cmd::Arc { rx, ry, rot, large, sweep, x, y });
                 cur = (x, y);
                 prev_ctrl = None;
             }
@@ -1056,6 +1064,11 @@ struct Style {
     clip_path: Option<String>,
     mask: Option<String>,
     filter: Option<String>,
+    /// Marker properties inherit, so a `<g marker-mid="url(#dot)">` applies
+    /// to every path in the group.
+    marker_start: Option<String>,
+    marker_mid: Option<String>,
+    marker_end: Option<String>,
 }
 
 /// Where a text run sits relative to the anchor point, `text-anchor`.
@@ -1102,6 +1115,9 @@ impl Style {
             clip_path: None,
             mask: None,
             filter: None,
+            marker_start: None,
+            marker_mid: None,
+            marker_end: None,
         }
     }
 
@@ -1228,6 +1244,21 @@ impl Style {
             "clip-path" => self.clip_path = paint_url(value),
             "mask" => self.mask = paint_url(value),
             "filter" => self.filter = paint_url(value),
+            "marker" => {
+                let id = paint_url(value);
+                if value.trim() == "none" {
+                    self.marker_start = None;
+                    self.marker_mid = None;
+                    self.marker_end = None;
+                } else {
+                    self.marker_start = id.clone();
+                    self.marker_mid = id.clone();
+                    self.marker_end = id;
+                }
+            }
+            "marker-start" => self.marker_start = paint_url(value),
+            "marker-mid" => self.marker_mid = paint_url(value),
+            "marker-end" => self.marker_end = paint_url(value),
             _ => {}
         };
         for name in [
@@ -1248,6 +1279,10 @@ impl Style {
             "clip-path",
             "mask",
             "filter",
+            "marker",
+            "marker-start",
+            "marker-mid",
+            "marker-end",
         ] {
             if let Some(v) = doc.attr(node, name) {
                 set(name, v);
@@ -1315,6 +1350,57 @@ impl Raster {
             self.pixels[i * 4 + 3] = oa;
         }
         self.cov.iter_mut().for_each(|c| *c = 0.0);
+    }
+
+    /// Source-over composite of `src` into this raster at device offset
+    /// `(dx, dy)`. Marker viewports render into a small offscreen raster so a
+    /// marker's clip costs its own bounds, not a full-canvas pass.
+    fn composite_at(&mut self, dx: i32, dy: i32, src: &Raster) {
+        for sy in 0..src.height as i32 {
+            let ty = sy + dy;
+            if ty < 0 || ty >= self.height as i32 {
+                continue;
+            }
+            for sx in 0..src.width as i32 {
+                let tx = sx + dx;
+                if tx < 0 || tx >= self.width as i32 {
+                    continue;
+                }
+                let si = (sy as usize * src.width + sx as usize) * 4;
+                let sa = src.pixels[si + 3];
+                if sa <= 0.0001 {
+                    continue;
+                }
+                let di = (ty as usize * self.width + tx as usize) * 4;
+                let da = self.pixels[di + 3];
+                let oa = sa + da * (1.0 - sa);
+                if oa <= 0.0 {
+                    continue;
+                }
+                for c in 0..3 {
+                    let sc = src.pixels[si + c];
+                    let dc = self.pixels[di + c];
+                    self.pixels[di + c] = (sc * sa + dc * da * (1.0 - sa)) / oa;
+                }
+                self.pixels[di + 3] = oa;
+            }
+        }
+    }
+
+    /// Clears every pixel outside the half-open device rectangle. Used for
+    /// the filter region, which is a canvas clip in SVG.
+    fn mask_rect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
+        for y in 0..self.height {
+            for x in 0..self.width {
+                if (x as i32) < x0 || (x as i32) >= x1 || (y as i32) < y0 || (y as i32) >= y1 {
+                    let i = (y * self.width + x) * 4;
+                    self.pixels[i] = 0.0;
+                    self.pixels[i + 1] = 0.0;
+                    self.pixels[i + 2] = 0.0;
+                    self.pixels[i + 3] = 0.0;
+                }
+            }
+        }
     }
 
     fn alpha_bounds(&self) -> Option<(f32, f32, f32, f32)> {
@@ -1393,8 +1479,8 @@ impl Raster {
         out
     }
 
-    fn blurred(&self, radius: i32) -> Raster {
-        if radius <= 0 {
+    fn blurred_xy(&self, radius_x: i32, radius_y: i32) -> Raster {
+        if radius_x <= 0 && radius_y <= 0 {
             return self.clone_pixels();
         }
         let n = self.width * self.height;
@@ -1407,7 +1493,7 @@ impl Raster {
             planes[3][i] = a;
         }
         for plane in &mut planes {
-            crate::blur::box_blur_alpha(plane, self.width, self.height, radius);
+            crate::blur::box_blur_alpha_xy(plane, self.width, self.height, radius_x, radius_y);
         }
         let mut out = Raster::new(self.width, self.height);
         for i in 0..n {
@@ -1695,6 +1781,157 @@ const SKIP: &[&str] = &[
     "metadata",
     "marker",
 ];
+
+#[derive(Clone, Copy)]
+struct MarkerAnchor {
+    p: (f32, f32),
+    /// Tangent of the segment arriving at this vertex.
+    inc: Option<(f32, f32)>,
+    /// Tangent of the segment leaving this vertex.
+    out: Option<(f32, f32)>,
+}
+
+struct MarkerSubpath {
+    anchors: Vec<MarkerAnchor>,
+    closed: bool,
+}
+
+fn marker_dir(from: (f32, f32), to: (f32, f32)) -> Option<(f32, f32)> {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let len = dx.hypot(dy);
+    if len < 1e-5 {
+        None
+    } else {
+        Some((dx / len, dy / len))
+    }
+}
+
+/// Vertices of a `d` path in marker terms: one subpath per `M`, with the
+/// incoming and outgoing tangent at each command endpoint. Curve control
+/// points affect the tangents but are not marker vertices themselves.
+fn marker_path_subpaths(d: &str) -> Vec<MarkerSubpath> {
+    let cmds = parse_path(d);
+    let mut out: Vec<MarkerSubpath> = Vec::new();
+    let mut anchors: Vec<MarkerAnchor> = Vec::new();
+    let mut cur = (0.0f32, 0.0f32);
+    let mut start = cur;
+    let flush = |anchors: &mut Vec<MarkerAnchor>, out: &mut Vec<MarkerSubpath>| {
+        if anchors.len() >= 2 {
+            out.push(MarkerSubpath { anchors: std::mem::take(anchors), closed: false });
+        } else {
+            anchors.clear();
+        }
+    };
+    for cmd in cmds {
+        match cmd {
+            Cmd::Move(x, y) => {
+                flush(&mut anchors, &mut out);
+                cur = (x, y);
+                start = cur;
+                anchors.push(MarkerAnchor { p: cur, inc: None, out: None });
+            }
+            Cmd::Line(x, y) => {
+                if anchors.is_empty() {
+                    anchors.push(MarkerAnchor { p: cur, inc: None, out: None });
+                }
+                let end = (x, y);
+                let dir = marker_dir(cur, end);
+                if let Some(last) = anchors.last_mut() {
+                    last.out = dir;
+                }
+                anchors.push(MarkerAnchor { p: end, inc: dir, out: None });
+                cur = end;
+            }
+            Cmd::Cubic(x1, y1, x2, y2, x, y) => {
+                if anchors.is_empty() {
+                    anchors.push(MarkerAnchor { p: cur, inc: None, out: None });
+                }
+                let end = (x, y);
+                let out_dir = marker_dir(cur, (x1, y1)).or_else(|| marker_dir(cur, end));
+                let in_dir = marker_dir((x2, y2), end).or_else(|| marker_dir(cur, end));
+                if let Some(last) = anchors.last_mut() {
+                    last.out = out_dir;
+                }
+                anchors.push(MarkerAnchor { p: end, inc: in_dir, out: None });
+                cur = end;
+            }
+            Cmd::Quad(x1, y1, x, y) => {
+                if anchors.is_empty() {
+                    anchors.push(MarkerAnchor { p: cur, inc: None, out: None });
+                }
+                let end = (x, y);
+                let out_dir = marker_dir(cur, (x1, y1)).or_else(|| marker_dir(cur, end));
+                let in_dir = marker_dir((x1, y1), end).or_else(|| marker_dir(cur, end));
+                if let Some(last) = anchors.last_mut() {
+                    last.out = out_dir;
+                }
+                anchors.push(MarkerAnchor { p: end, inc: in_dir, out: None });
+                cur = end;
+            }
+            Cmd::Arc { rx, ry, rot, large, sweep, x, y } => {
+                if anchors.is_empty() {
+                    anchors.push(MarkerAnchor { p: cur, inc: None, out: None });
+                }
+                let end = (x, y);
+                let mut pts = Vec::new();
+                flatten_arc(cur, end, rx, ry, rot, large, sweep, &mut pts);
+                let first = pts.first().copied().unwrap_or(end);
+                let last = pts.last().copied().unwrap_or(cur);
+                let out_dir = marker_dir(cur, first).or_else(|| marker_dir(cur, end));
+                let in_dir = marker_dir(last, end).or_else(|| marker_dir(cur, end));
+                if let Some(anchor) = anchors.last_mut() {
+                    anchor.out = out_dir;
+                }
+                anchors.push(MarkerAnchor { p: end, inc: in_dir, out: None });
+                cur = end;
+            }
+            Cmd::Close => {
+                if anchors.len() >= 2 {
+                    let first = anchors[0].p;
+                    let last = anchors.last().unwrap().p;
+                    let dir = marker_dir(last, first);
+                    anchors[0].inc = dir;
+                    if let Some(back) = anchors.last_mut() {
+                        back.out = dir;
+                    }
+                    // A closed subpath has no extra vertex at the join; the
+                    // first point is both the start and the geometric end.
+                    out.push(MarkerSubpath { anchors: std::mem::take(&mut anchors), closed: true });
+                }
+                cur = start;
+            }
+        }
+    }
+    flush(&mut anchors, &mut out);
+    out
+}
+
+fn marker_point_subpaths(points: &[(f32, f32)], closed: bool) -> Vec<MarkerSubpath> {
+    let mut pts = points.to_vec();
+    if closed && pts.len() > 1 && pts.first() == pts.last() {
+        pts.pop();
+    }
+    if pts.len() < 2 {
+        return Vec::new();
+    }
+    let mut anchors: Vec<MarkerAnchor> = Vec::with_capacity(pts.len());
+    for (i, p) in pts.iter().enumerate() {
+        let inc = if i == 0 {
+            if closed { marker_dir(*pts.last().unwrap(), *p) } else { None }
+        } else {
+            marker_dir(pts[i - 1], *p)
+        };
+        let out = if i + 1 < pts.len() {
+            marker_dir(*p, pts[i + 1])
+        } else if closed {
+            marker_dir(*p, pts[0])
+        } else {
+            None
+        };
+        anchors.push(MarkerAnchor { p: *p, inc, out });
+    }
+    vec![MarkerSubpath { anchors, closed }]
+}
 
 struct Renderer<'a> {
     doc: &'a XmlDoc,
@@ -2368,13 +2605,71 @@ impl<'a> Renderer<'a> {
     }
 
     /// Applies an SVG filter graph. Primitives read `in`/`in2` from the named
-    /// results (or the previous primitive), and filter regions are the whole
-    /// element raster: enough for the common blur/shadow/merge graphs without a
-    /// second clipping coordinate system.
-    fn apply_filter(&mut self, id: &str, source: Raster, _bbox: (f32, f32, f32, f32), ctm: Affine) -> Raster {
+    /// results (or the previous primitive). The filter element's region is a
+    /// real canvas clip: primitives see the whole source, but only the declared
+    /// region survives.
+    fn apply_filter(&mut self, id: &str, source: Raster, bbox: (f32, f32, f32, f32), ctm: Affine) -> Raster {
         let Some(&node) = self.doc.ids.get(id) else { return source };
         if self.doc.nodes[node].tag != "filter" {
             return source;
+        }
+        let object_units = self
+            .doc
+            .attr(node, "filterunits")
+            .map(|v| !v.trim().eq_ignore_ascii_case("userSpaceOnUse"))
+            .unwrap_or(true);
+        let primitive_object = self
+            .doc
+            .attr(node, "primitiveunits")
+            .map(|v| v.trim().eq_ignore_ascii_case("objectBoundingBox"))
+            .unwrap_or(false);
+        let axis = |size: f32| size.max(1e-4);
+        let length = |name: &str, default: &str, bbox_size: f32, viewport_size: f32| -> f32 {
+            let raw = self.doc.attr(node, name).unwrap_or(default).trim();
+            let value = parse_number(raw).unwrap_or(0.0);
+            let percent = raw.ends_with('%');
+            if object_units {
+                bbox_size * if percent { value / 100.0 } else { value }
+            } else if percent {
+                viewport_size * value / 100.0
+            } else {
+                value
+            }
+        };
+        let bw = axis(bbox.2);
+        let bh = axis(bbox.3);
+        let (rx, ry, rw, rh) = if object_units {
+            (
+                bbox.0 + length("x", "-10%", bw, 1.0),
+                bbox.1 + length("y", "-10%", bh, 1.0),
+                length("width", "120%", bw, 1.0),
+                length("height", "120%", bh, 1.0),
+            )
+        } else {
+            (
+                length("x", "-10%", 1.0, self.viewport.0),
+                length("y", "-10%", 1.0, self.viewport.1),
+                length("width", "120%", 1.0, self.viewport.0),
+                length("height", "120%", 1.0, self.viewport.1),
+            )
+        };
+        let mut dx0 = f32::MAX;
+        let mut dy0 = f32::MAX;
+        let mut dx1 = f32::MIN;
+        let mut dy1 = f32::MIN;
+        for (x, y) in [(rx, ry), (rx + rw, ry), (rx, ry + rh), (rx + rw, ry + rh)] {
+            let (px, py) = ctm.apply(x, y);
+            dx0 = dx0.min(px);
+            dy0 = dy0.min(py);
+            dx1 = dx1.max(px);
+            dy1 = dy1.max(py);
+        }
+        let fx0 = (dx0.floor().max(0.0) as i32).min( self.raster.width as i32);
+        let fy0 = (dy0.floor().max(0.0) as i32).min(self.raster.height as i32);
+        let fx1 = (dx1.ceil().max(0.0) as i32).min(self.raster.width as i32);
+        let fy1 = (dy1.ceil().max(0.0) as i32).min(self.raster.height as i32);
+        if rw <= 0.0 || rh <= 0.0 || fx1 <= fx0 || fy1 <= fy0 {
+            return Raster::new(source.width, source.height);
         }
         let source = Rc::new(source);
         let mut results: HashMap<String, Rc<Raster>> = HashMap::new();
@@ -2397,16 +2692,30 @@ impl<'a> Renderer<'a> {
                 "fegaussianblur" => {
                     let raw = self.doc.attr(child, "stddeviation").unwrap_or("0");
                     let mut vals = number_list(raw).into_iter();
-                    let sx = vals.next().unwrap_or(0.0).abs();
-                    let sy = vals.next().unwrap_or(sx).abs();
+                    let mut sx = vals.next().unwrap_or(0.0).abs();
+                    let mut sy = vals.next().unwrap_or(sx).abs();
+                    if primitive_object {
+                        sx *= bw;
+                        sy *= bh;
+                    }
                     let scale = ctm.axis_scale();
-                    let radius = ((sx.max(sy) * scale * 2.0).round() as i32).max(0);
-                    Rc::new((*input).blurred(radius))
+                    // A box of radius r has variance r^2/3; 1.6 sigma is
+                    // closer to a Gaussian than the old 2 sigma (which made
+                    // narrow shapes lose their solid centre).
+                    let rx = ((sx * scale * 1.6).round() as i32).max(0);
+                    let ry = ((sy * scale * 1.6).round() as i32).max(0);
+                    Rc::new((*input).blurred_xy(rx, ry))
                 }
                 "feoffset" => {
                     let scale = ctm.axis_scale();
-                    let dx = self.doc.number(child, "dx").unwrap_or(0.0) * scale;
-                    let dy = self.doc.number(child, "dy").unwrap_or(0.0) * scale;
+                    let mut dx = self.doc.number(child, "dx").unwrap_or(0.0);
+                    let mut dy = self.doc.number(child, "dy").unwrap_or(0.0);
+                    if primitive_object {
+                        dx *= bw;
+                        dy *= bh;
+                    }
+                    dx *= scale;
+                    dy *= scale;
                     Rc::new((*input).shifted(dx.round() as i32, dy.round() as i32))
                 }
                 "feflood" => {
@@ -2476,19 +2785,197 @@ impl<'a> Renderer<'a> {
             };
             last = key;
         }
-        results
+        let mut out = results
             .get(&last)
             .map(|r| (**r).clone())
-            .unwrap_or_else(|| (*source).clone())
+            .unwrap_or_else(|| (*source).clone());
+        out.mask_rect(fx0, fy0, fx1, fy1);
+        out
+    }
+
+    /// Places `marker-start`, `marker-mid` and `marker-end` at the vertices of
+    /// each subpath. A mid marker at a corner points along the bisector of the
+    /// incoming and outgoing tangents, which is what Chromium does.
+    fn render_markers(
+        &mut self,
+        _node: usize,
+        style: &Style,
+        ctm: Affine,
+        subpaths: &[MarkerSubpath],
+    ) {
+        if style.marker_start.is_none() && style.marker_mid.is_none() && style.marker_end.is_none() {
+            return;
+        }
+        for sub in subpaths {
+            let n = sub.anchors.len();
+            if n < 2 {
+                continue;
+            }
+            for (i, anchor) in sub.anchors.iter().enumerate() {
+                let id = if i == 0 {
+                    style.marker_start.as_deref()
+                } else if i + 1 == n {
+                    style.marker_end.as_deref()
+                } else {
+                    style.marker_mid.as_deref()
+                };
+                let Some(id) = id else { continue };
+                let dir = if sub.closed {
+                    // A closed subpath has a segment on both sides of every
+                    // vertex, including the first and last. Chromium orients
+                    // all three marker kinds on the bisector there.
+                    match (anchor.inc, anchor.out) {
+                        (Some(a), Some(b)) => {
+                            let mut x = a.0 + b.0;
+                            let mut y = a.1 + b.1;
+                            let len = x.hypot(y);
+                            if len < 1e-4 {
+                                x = b.0;
+                                y = b.1;
+                            } else {
+                                x /= len;
+                                y /= len;
+                            }
+                            Some((x, y))
+                        }
+                        (a, b) => a.or(b),
+                    }
+                } else if i == 0 {
+                    anchor.out.or(anchor.inc)
+                } else if i + 1 == n {
+                    anchor.inc.or(anchor.out)
+                } else {
+                    match (anchor.inc, anchor.out) {
+                        (Some(a), Some(b)) => {
+                            let mut x = a.0 + b.0;
+                            let mut y = a.1 + b.1;
+                            let len = x.hypot(y);
+                            if len < 1e-4 {
+                                x = b.0;
+                                y = b.1;
+                            } else {
+                                x /= len;
+                                y /= len;
+                            }
+                            Some((x, y))
+                        }
+                        (a, b) => a.or(b),
+                    }
+                };
+                let Some(dir) = dir else { continue };
+                let angle = dir.1.atan2(dir.0).to_degrees();
+                self.render_marker(id, anchor.p, angle, i == 0, style, ctm);
+            }
+        }
+    }
+
+    fn render_marker(
+        &mut self,
+        id: &str,
+        at: (f32, f32),
+        path_angle: f32,
+        is_start: bool,
+        style: &Style,
+        ctm: Affine,
+    ) {
+        let Some(&node) = self.doc.ids.get(id) else { return };
+        if self.doc.nodes[node].tag != "marker" {
+            return;
+        }
+        let user_units = self
+            .doc
+            .attr(node, "markerunits")
+            .map(|v| v.trim().eq_ignore_ascii_case("userSpaceOnUse"))
+            .unwrap_or(false);
+        let unit = if user_units { 1.0 } else { style.stroke_width };
+        if unit <= 0.0 {
+            return;
+        }
+        let mw = self.doc.number(node, "markerwidth").unwrap_or(3.0).max(0.0);
+        let mh = self.doc.number(node, "markerheight").unwrap_or(3.0).max(0.0);
+        if mw <= 0.0 || mh <= 0.0 {
+            return;
+        }
+        let refx = self.doc.number(node, "refx").unwrap_or(0.0);
+        let refy = self.doc.number(node, "refy").unwrap_or(0.0);
+        let vb = view_box_of(self.doc, node);
+        let stretch = self
+            .doc
+            .attr(node, "preserveaspectratio")
+            .map(|v| v.trim().eq_ignore_ascii_case("none"))
+            .unwrap_or(false);
+        let viewbox = vb
+            .map(|v| Affine::view_box(v, mw, mh, stretch))
+            .unwrap_or_else(Affine::identity);
+        // The reference point is in marker content coordinates, so it must
+        // pass through the viewBox mapping (including letterbox centring)
+        // before the viewport is moved onto the path vertex.
+        let (ref_view_x, ref_view_y) = viewbox.apply(refx, refy);
+        let orient_raw = self.doc.attr(node, "orient").unwrap_or("0").trim();
+        let auto = orient_raw.eq_ignore_ascii_case("auto");
+        let reverse = orient_raw.eq_ignore_ascii_case("auto-start-reverse");
+        let mut angle = if auto || reverse {
+            path_angle
+        } else {
+            parse_number(orient_raw).unwrap_or(0.0)
+        };
+        if reverse && is_start {
+            angle += 180.0;
+        }
+        let pre = ctm
+            .multiply(&Affine::translate(at.0, at.1))
+            .multiply(&Affine::rotate(angle, 0.0, 0.0))
+            .multiply(&Affine::scale(unit, unit));
+        let clip_ctm = pre.multiply(&Affine::translate(-ref_view_x, -ref_view_y));
+        let content_ctm = clip_ctm.multiply(&viewbox);
+        let mut marker_style = Style::initial();
+        marker_style.apply(self.doc, node, self.current);
+        let overflow = self
+            .doc
+            .attr(node, "overflow")
+            .map(|v| v.trim().eq_ignore_ascii_case("visible"))
+            .unwrap_or(false);
+        if overflow {
+            self.depth += 1;
+            self.render_nodes(node, &marker_style, content_ctm);
+            self.depth -= 1;
+            return;
+        }
+        let corners = [(0.0, 0.0), (mw, 0.0), (0.0, mh), (mw, mh)];
+        let mut x0 = f32::MAX;
+        let mut y0 = f32::MAX;
+        let mut x1 = f32::MIN;
+        let mut y1 = f32::MIN;
+        for (x, y) in corners {
+            let (px, py) = clip_ctm.apply(x, y);
+            x0 = x0.min(px);
+            y0 = y0.min(py);
+            x1 = x1.max(px);
+            y1 = y1.max(py);
+        }
+        let bx0 = (x0.floor() as i32).max(0);
+        let by0 = (y0.floor() as i32).max(0);
+        let bx1 = (x1.ceil() as i32).min(self.raster.width as i32);
+        let by1 = (y1.ceil() as i32).min(self.raster.height as i32);
+        if bx1 <= bx0 || by1 <= by0 {
+            return;
+        }
+        let mut off = self.new_like(Raster::new((bx1 - bx0) as usize, (by1 - by0) as usize));
+        off.depth = self.depth + 1;
+        let shifted = Affine::translate(-(bx0 as f32), -(by0 as f32)).multiply(&content_ctm);
+        off.render_nodes(node, &marker_style, shifted);
+        self.raster.composite_at(bx0, by0, &off.raster);
     }
 
     fn render_shape(&mut self, node: usize, tag: &str, style: &Style, ctm: Affine) {
         let mut polys: Vec<Vec<(f32, f32)>> = Vec::new();
+        let mut marker_paths: Vec<MarkerSubpath> = Vec::new();
         let num = |name: &str, default: f32| self.doc.number(node, name).unwrap_or(default);
         match tag {
             "path" => {
                 if let Some(d) = self.doc.attr(node, "d") {
                     polys = flatten_path(d);
+                    marker_paths = marker_path_subpaths(d);
                 }
             }
             "rect" => {
@@ -2516,10 +3003,10 @@ impl<'a> Renderer<'a> {
                 }
             }
             "line" => {
-                polys.push(vec![
-                    (num("x1", 0.0), num("y1", 0.0)),
-                    (num("x2", 0.0), num("y2", 0.0)),
-                ]);
+                let a = (num("x1", 0.0), num("y1", 0.0));
+                let b = (num("x2", 0.0), num("y2", 0.0));
+                polys.push(vec![a, b]);
+                marker_paths = marker_point_subpaths(&[a, b], false);
             }
             "polyline" | "polygon" => {
                 if let Some(pts) = self.doc.attr(node, "points") {
@@ -2531,7 +3018,10 @@ impl<'a> Renderer<'a> {
                         i += 2;
                     }
                     if tag == "polygon" && poly.len() > 2 {
+                        marker_paths = marker_point_subpaths(&poly, true);
                         poly.push(poly[0]);
+                    } else {
+                        marker_paths = marker_point_subpaths(&poly, false);
                     }
                     polys.push(poly);
                 }
@@ -2585,6 +3075,7 @@ impl<'a> Renderer<'a> {
                 );
             }
         }
+        self.render_markers(node, style, ctm, &marker_paths);
     }
 }
 
@@ -3697,6 +4188,133 @@ mod tests {
         </svg>"##;
         let img = render(svg, 20, 20, Color::BLACK).expect("render");
         assert!(ink(&img) > 30, "use should paint: {}", ink(&img));
+    }
+
+    #[test]
+    fn markers_sit_on_path_vertices_not_every_flattened_sample() {
+        let svg = r##"<svg width="300" height="120" viewBox="0 0 300 120"><defs>
+            <marker id="sq" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse">
+              <rect width="10" height="10" fill="#f00"/></marker></defs>
+            <polyline points="20,20 120,20 220,20" fill="none" stroke="#000" stroke-width="2"
+              marker-start="url(#sq)" marker-mid="url(#sq)" marker-end="url(#sq)"/>
+            <path d="M20 80 L120 80 C160 20 200 140 240 80 L280 80" fill="none" stroke="#000"
+              stroke-width="2" marker-start="url(#sq)" marker-mid="url(#sq)" marker-end="url(#sq)"/>
+        </svg>"##;
+        let img = render(svg, 300, 120, Color::BLACK).expect("render");
+        for x in [20, 120, 220] {
+            let c = img.sample(x, 20);
+            assert!(c.r > 200 && c.g < 80, "square marker at {x},20: {c:?}");
+        }
+        let between = img.sample(70, 20);
+        assert!(between.r < 80, "no mid marker between vertices: {between:?}");
+        for x in [20, 120, 240, 280] {
+            let c = img.sample(x, 80);
+            assert!(c.r > 200 && c.g < 80, "curve endpoint marker at {x},80: {c:?}");
+        }
+        // The flattened curve's midpoint is a line pixel, not a marker vertex.
+        let curve_mid = img.sample(180, 80);
+        assert!(curve_mid.r < 120 && curve_mid.g < 120, "curve midpoint {curve_mid:?}");
+    }
+
+    #[test]
+    fn marker_overflow_clips_at_the_marker_viewport() {
+        let svg = r##"<svg width="120" height="80" viewBox="0 0 120 80"><defs>
+            <marker id="m" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse" orient="auto">
+              <rect x="-5" y="-5" width="30" height="30" fill="#f00"/></marker></defs>
+            <line x1="20" y1="40" x2="60" y2="40" stroke="#000" stroke-width="1" marker-end="url(#m)"/>
+        </svg>"##;
+        let img = render(svg, 120, 80, Color::BLACK).expect("render");
+        assert!(img.sample(60, 40).r > 200, "centre paints: {:?}", img.sample(60, 40));
+        // Viewport is 55..65 around the vertex; the oversized square is clipped.
+        assert_eq!(img.sample(68, 40).a, 0, "right overflow clipped");
+        assert_eq!(img.sample(60, 32).a, 0, "top overflow clipped");
+    }
+
+    #[test]
+    fn marker_ref_is_mapped_through_a_letterboxed_viewbox() {
+        let svg = r##"<svg width="160" height="100" viewBox="0 0 160 100"><defs>
+            <marker id="m" viewBox="0 0 10 20" markerWidth="20" markerHeight="20"
+                    refX="5" refY="10" markerUnits="userSpaceOnUse" orient="auto">
+              <circle cx="5" cy="10" r="4" fill="#f00"/></marker></defs>
+            <line x1="20" y1="50" x2="100" y2="50" stroke="#000" stroke-width="2" marker-end="url(#m)"/>
+        </svg>"##;
+        let img = render(svg, 160, 100, Color::BLACK).expect("render");
+        assert!(img.sample(100, 50).r > 200, "ref point lands on the vertex: {:?}", img.sample(100, 50));
+        assert_eq!(img.sample(108, 50).a, 0, "letterboxing must not shift the ref point right");
+    }
+
+    #[test]
+    fn an_arc_is_one_marker_segment_not_its_flattened_samples() {
+        let svg = r##"<svg width="160" height="140" viewBox="0 0 160 140"><defs>
+            <marker id="sq" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse">
+              <rect width="10" height="10" fill="#f00"/></marker></defs>
+            <path d="M20 120 A60 60 0 0 1 140 120" fill="none" stroke="#000" marker-mid="url(#sq)"/>
+        </svg>"##;
+        let img = render(svg, 160, 140, Color::BLACK).expect("render");
+        let red = img.pixels.chunks_exact(4).filter(|p| p[0] > 200 && p[1] < 80).count();
+        assert_eq!(red, 0, "an arc has no interior marker vertices");
+    }
+
+    #[test]
+    fn stroke_width_marker_units_scale_the_whole_viewport() {
+        let svg = r##"<svg width="160" height="80" viewBox="0 0 160 80"><defs>
+            <marker id="m" markerWidth="4" markerHeight="4" refX="2" refY="2" orient="auto">
+              <rect width="4" height="4" fill="#f00"/></marker></defs>
+            <line x1="20" y1="40" x2="100" y2="40" stroke="#000" stroke-width="8" marker-end="url(#m)"/>
+        </svg>"##;
+        let img = render(svg, 160, 80, Color::BLACK).expect("render");
+        // 4 marker units x 8px stroke = a 32px viewport around the endpoint.
+        assert!(img.sample(112, 40).r > 200, "marker body: {:?}", img.sample(112, 40));
+        assert_eq!(img.sample(117, 40).a, 0, "viewport ends at 116");
+        assert_eq!(img.sample(100, 22).a, 0, "viewport ends near row 24");
+    }
+
+    #[test]
+    fn userspace_filter_percentages_are_relative_to_the_viewport() {
+        let svg = r##"<svg width="320" height="240" viewBox="0 0 320 240"><defs>
+            <filter id="u" filterUnits="userSpaceOnUse" x="10%" y="10%" width="50%" height="50%">
+              <feGaussianBlur stdDeviation="2"/></filter></defs>
+            <rect x="0" y="0" width="300" height="200" fill="#16a34a" filter="url(#u)"/>
+        </svg>"##;
+        let img = render(svg, 320, 240, Color::BLACK).expect("render");
+        assert!(img.sample(40, 40).g > 120, "inside percentage region: {:?}", img.sample(40, 40));
+        assert_eq!(img.sample(20, 40).a, 0, "left of the region");
+        assert_eq!(img.sample(200, 40).a, 0, "right of the region");
+        assert_eq!(img.sample(40, 10).a, 0, "above the region");
+    }
+
+    #[test]
+    fn filter_regions_clip_object_and_userspace_units() {
+        let svg = r##"<svg width="320" height="240" viewBox="0 0 320 240"><defs>
+            <filter id="middle" x="25%" y="25%" width="50%" height="50%"><feGaussianBlur stdDeviation="4"/></filter>
+            <filter id="user" filterUnits="userSpaceOnUse" x="20" y="100" width="60" height="40"><feGaussianBlur stdDeviation="4"/></filter>
+          </defs>
+          <rect x="20" y="20" width="120" height="60" fill="#2563eb" filter="url(#middle)"/>
+          <rect x="20" y="100" width="120" height="60" fill="#dc2626" filter="url(#user)"/>
+        </svg>"##;
+        let img = render(svg, 320, 240, Color::BLACK).expect("render");
+        assert!(img.sample(80, 50).b > 180, "object region centre: {:?}", img.sample(80, 50));
+        for (x, y) in [(40, 50), (112, 50), (80, 30), (80, 70)] {
+            assert_eq!(img.sample(x, y).a, 0, "outside object region at {x},{y}");
+        }
+        assert!(img.sample(50, 120).r > 150, "user region centre: {:?}", img.sample(50, 120));
+        for (x, y) in [(15, 120), (85, 120), (50, 95), (50, 145)] {
+            assert_eq!(img.sample(x, y).a, 0, "outside user region at {x},{y}");
+        }
+    }
+
+    #[test]
+    fn object_bbox_primitive_units_keep_the_blurred_centre_solid() {
+        let svg = r##"<svg width="320" height="240" viewBox="0 0 320 240"><defs>
+            <filter id="p" x="-50%" y="-50%" width="200%" height="200%" primitiveUnits="objectBoundingBox">
+              <feGaussianBlur stdDeviation="0.15"/></filter></defs>
+            <rect x="180" y="100" width="120" height="60" fill="#7e22ce" filter="url(#p)"/>
+        </svg>"##;
+        let img = render(svg, 320, 240, Color::BLACK).expect("render");
+        let centre = img.sample(240, 130);
+        assert!(centre.a > 235, "blurred centre should stay solid: {centre:?}");
+        assert!(centre.b > 180 && centre.r < 180, "purple centre: {centre:?}");
+        assert!(img.sample(150, 130).a < 100, "horizontal falloff: {:?}", img.sample(150, 130));
     }
 
     #[test]

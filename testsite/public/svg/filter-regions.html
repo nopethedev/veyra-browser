@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>SVG filter regions</title>
+<style>html,body{margin:0;background:#fff}svg{display:block}</style></head><body>
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240" viewBox="0 0 320 240">
+  <defs>
+    <!-- objectBoundingBox percentages: region is the middle half of the bbox -->
+    <filter id="middle" x="25%" y="25%" width="50%" height="50%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <!-- userSpaceOnUse: fixed 60x40 region around the left cell -->
+    <filter id="userspace" filterUnits="userSpaceOnUse" x="20" y="100" width="60" height="40">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <!-- generous objectBoundingBox region lets the blur spill out -->
+    <filter id="wide" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <!-- primitiveUnits=objectBoundingBox: stdDeviation is a bbox fraction -->
+    <filter id="prim" x="-50%" y="-50%" width="200%" height="200%" primitiveUnits="objectBoundingBox">
+      <feGaussianBlur stdDeviation="0.15"/>
+    </filter>
+  </defs>
+  <rect x="20" y="20" width="120" height="60" fill="#2563eb" filter="url(#middle)"/>
+  <rect x="180" y="20" width="120" height="60" fill="#16a34a" filter="url(#wide)"/>
+  <rect x="20" y="100" width="120" height="60" fill="#dc2626" filter="url(#userspace)"/>
+  <rect x="180" y="100" width="120" height="60" fill="#7e22ce" filter="url(#prim)"/>
+</svg>
+</body></html>

@@ -1,0 +1,36 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>SVG path markers, ref and overflow</title>
+<style>html,body{margin:0;background:#fff}svg{display:block}</style></head><body>
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240" viewBox="0 0 320 240">
+  <defs>
+    <marker id="dot" viewBox="0 0 10 10" markerWidth="10" markerHeight="10" refX="5" refY="5"
+            markerUnits="userSpaceOnUse" orient="auto"><circle cx="5" cy="5" r="4" fill="#dc2626"/></marker>
+    <marker id="scaled" viewBox="0 0 10 10" markerWidth="20" markerHeight="20" refX="5" refY="5"
+            markerUnits="userSpaceOnUse" orient="auto"><circle cx="5" cy="5" r="4" fill="#2563eb"/></marker>
+    <marker id="fixed" viewBox="0 0 10 10" markerWidth="14" markerHeight="14" refX="5" refY="5"
+            markerUnits="userSpaceOnUse" orient="45"><path d="M0 5 L10 5" stroke="#16a34a" stroke-width="2"/></marker>
+    <marker id="clipped" markerWidth="10" markerHeight="10" refX="5" refY="5"
+            markerUnits="userSpaceOnUse" orient="auto"><rect x="-5" y="-5" width="20" height="20" fill="#7e22ce"/></marker>
+    <marker id="visible" markerWidth="10" markerHeight="10" refX="5" refY="5" overflow="visible"
+            markerUnits="userSpaceOnUse" orient="auto"><rect x="-5" y="-5" width="20" height="20" fill="#ea580c"/></marker>
+  </defs>
+
+  <!-- curve endpoints only; dots must not follow every flattening sample -->
+  <path d="M30 42 L104 42 C144 -8 184 92 224 42 L290 42" fill="none" stroke="#111"
+        stroke-width="2" marker-start="url(#dot)" marker-mid="url(#dot)" marker-end="url(#dot)"/>
+
+  <!-- 20px marker viewport with refX=5 in viewBox coords: centre stays on the vertex -->
+  <line x1="30" y1="112" x2="290" y2="112" stroke="#111" stroke-width="2"
+        marker-start="url(#scaled)" marker-end="url(#scaled)"/>
+
+  <!-- fixed orient: both green strokes turn 45 degrees -->
+  <line x1="30" y1="158" x2="290" y2="158" stroke="#111" stroke-width="2"
+        marker-start="url(#fixed)" marker-end="url(#fixed)"/>
+
+  <!-- overflow hidden clips at the 10x10 viewport; visible paints the whole 20x20 square -->
+  <line x1="30" y1="210" x2="120" y2="210" stroke="#111" stroke-width="2"
+        marker-start="url(#clipped)" marker-end="url(#clipped)"/>
+  <line x1="190" y1="210" x2="290" y2="210" stroke="#111" stroke-width="2"
+        marker-start="url(#visible)" marker-end="url(#visible)"/>
+</svg>
+</body></html>

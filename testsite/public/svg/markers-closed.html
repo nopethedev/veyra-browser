@@ -1,0 +1,14 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>SVG closed markers</title>
+<style>html,body{margin:0;background:#fff}svg{display:block}</style></head><body>
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160" viewBox="0 0 320 160">
+  <defs>
+    <marker id="m" markerWidth="8" markerHeight="8" refX="4" refY="4" markerUnits="userSpaceOnUse" orient="auto">
+      <rect width="8" height="8" fill="#dc2626"/></marker>
+  </defs>
+  <polygon points="40,30 140,30 140,90" fill="none" stroke="#111" stroke-width="2"
+    marker-start="url(#m)" marker-mid="url(#m)" marker-end="url(#m)"/>
+  <path d="M180 30 L280 30 L280 90 Z" fill="none" stroke="#111" stroke-width="2"
+    marker-start="url(#m)" marker-mid="url(#m)" marker-end="url(#m)"/>
+</svg>
+</body></html>

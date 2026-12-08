@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>SVG markers</title>
+<style>html,body{margin:0;background:#fff}svg{display:block}</style></head><body>
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240" viewBox="0 0 320 240">
+  <defs>
+    <marker id="sq" markerWidth="10" markerHeight="10" refX="5" refY="5" markerUnits="userSpaceOnUse">
+      <rect width="10" height="10" fill="#dc2626"/>
+    </marker>
+    <marker id="arrow" viewBox="0 0 10 10" markerWidth="12" markerHeight="12" refX="10" refY="5"
+            orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#2563eb"/>
+    </marker>
+    <marker id="back" viewBox="0 0 10 10" markerWidth="12" markerHeight="12" refX="10" refY="5"
+            orient="auto-start-reverse" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#16a34a"/>
+    </marker>
+    <marker id="thick" markerWidth="3" markerHeight="3" refX="1.5" refY="1.5"
+            orient="auto" markerUnits="strokeWidth">
+      <circle cx="1.5" cy="1.5" r="1.5" fill="#9333ea"/>
+    </marker>
+  </defs>
+
+  <!-- row 1: centred squares at every vertex of a polyline -->
+  <polyline points="24,32 92,32 160,72 228,32 296,32" fill="none" stroke="#111"
+            stroke-width="2" marker-start="url(#sq)" marker-mid="url(#sq)" marker-end="url(#sq)"/>
+
+  <!-- row 2: auto arrows along each segment -->
+  <polyline points="24,112 92,112 160,152 228,112 296,112" fill="none" stroke="#111"
+            stroke-width="2" marker-start="url(#arrow)" marker-mid="url(#arrow)" marker-end="url(#arrow)"/>
+
+  <!-- row 3: auto-start-reverse flips only the start marker -->
+  <line x1="24" y1="192" x2="296" y2="192" stroke="#111" stroke-width="2"
+        marker-start="url(#back)" marker-end="url(#back)"/>
+
+  <!-- row 4: markerUnits=strokeWidth scales with the 8px stroke -->
+  <line x1="24" y1="224" x2="296" y2="224" stroke="#111" stroke-width="8"
+        marker-start="url(#thick)" marker-mid="url(#thick)" marker-end="url(#thick)"/>
+</svg>
+</body></html>

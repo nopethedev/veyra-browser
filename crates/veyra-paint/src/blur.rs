@@ -5,11 +5,25 @@
 
 /// Blurs a single-channel alpha/colour plane in place.
 pub fn box_blur_alpha(alpha: &mut [f32], width: usize, height: usize, radius: i32) {
-    if radius <= 0 || width == 0 || height == 0 {
+    box_blur_alpha_xy(alpha, width, height, radius, radius);
+}
+
+/// Separable box blur with independent horizontal and vertical radii. SVG
+/// `primitiveUnits="objectBoundingBox"` scales the two `stdDeviation`
+/// components by the object's width and height, so a square blur is not
+/// generally correct.
+pub fn box_blur_alpha_xy(
+    alpha: &mut [f32],
+    width: usize,
+    height: usize,
+    radius_x: i32,
+    radius_y: i32,
+) {
+    if (radius_x <= 0 && radius_y <= 0) || width == 0 || height == 0 {
         return;
     }
     let mut tmp = vec![0.0f32; alpha.len()];
-    let r = radius as isize;
+    let r = radius_x.max(0) as isize;
     for y in 0..height {
         let mut sum = 0.0f32;
         for x in -r..=r {
@@ -29,6 +43,7 @@ pub fn box_blur_alpha(alpha: &mut [f32], width: usize, height: usize, radius: i3
             }
         }
     }
+    let r = radius_y.max(0) as isize;
     for x in 0..width {
         let mut sum = 0.0f32;
         for y in -r..=r {

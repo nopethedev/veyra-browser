@@ -25,6 +25,10 @@ const FIXTURES = [
   ['clip-mask', 'clipPath units, nested transforms and mask luminance'],
   ['filters', 'blur, offset/flood, blend, composite, merge and color matrix'],
   ['use-symbol', 'use, symbol, switch, nested transforms and embedded image'],
+  ['markers', 'markers: markerWidth/Height, units and orient'],
+  ['markers-path', 'path markers on curves and subpaths'],
+  ['markers-closed', 'closed path marker joins'],
+  ['filter-regions', 'filter regions: objectBoundingBox vs userSpaceOnUse'],
 ];
 
 fs.mkdirSync(OUT, { recursive: true });
