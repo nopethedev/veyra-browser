@@ -29,6 +29,75 @@ pub struct ExtensionHost {
     idle_timeout: Duration,
     ports: HashMap<u64, PortState>,
     next_port: u64,
+    /// Action badge state set through `chrome.action`. There is no toolbar
+    /// yet, so this is the source the shell label and manager read.
+    badges: HashMap<String, Badge>,
+    /// The browser's tabs as of the last frame. `chrome.tabs.query`/`get`
+    /// read this snapshot; mutations are queued for the browser to apply.
+    tabs: Vec<TabInfo>,
+    /// Last snapshot that fired create/remove/update/activate events.
+    announced_tabs: Vec<TabInfo>,
+    commands: Vec<HostCommand>,
+    next_command: u64,
+    calls: HashMap<u64, PendingCall>,
+    /// Session-only permissions. Manifest permissions are granted at load;
+    /// optional permissions start ungranted. Nothing persists yet.
+    granted: HashMap<String, Vec<String>>,
+    alarms: Vec<Alarm>,
+    clock_ms: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabInfo {
+    pub id: u64,
+    pub url: String,
+    pub title: String,
+    pub active: bool,
+    pub index: u32,
+    pub window_id: u32,
+}
+
+#[derive(Debug)]
+pub enum HostCommand {
+    CreateTab { url: String, active: bool, call: u64 },
+    UpdateTab { tab_id: u64, url: Option<String>, active: Option<bool>, call: u64 },
+    RemoveTabs { tab_ids: Vec<u64>, call: u64 },
+    ExecuteScript {
+        extension_id: String,
+        tab_id: Option<u64>,
+        files: Vec<String>,
+        source: Option<String>,
+        all_frames: bool,
+        world: String,
+        call: u64,
+    },
+    InsertCss {
+        extension_id: String,
+        tab_id: Option<u64>,
+        files: Vec<String>,
+        code: Option<String>,
+        call: u64,
+    },
+}
+
+struct PendingCall {
+    extension_id: String,
+    callback: Option<Value>,
+    resolve: Option<Rc<dyn Fn(&mut Interp, Value)>>,
+}
+
+#[derive(Clone, Debug)]
+struct Alarm {
+    extension_id: String,
+    name: String,
+    when_ms: f64,
+    period_ms: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Badge {
+    pub text: String,
+    pub color: Option<String>,
 }
 
 struct PortState {
@@ -40,12 +109,26 @@ struct PortState {
     closed: bool,
 }
 
+/// Listener stores for one JavaScript world. Background and extension-page
+/// worlds own one each; content worlds keep theirs on the page.
+#[derive(Default)]
+pub struct WorldListeners {
+    pub message: Vec<Value>,
+    pub connect: Vec<Value>,
+    pub alarm: Vec<Value>,
+    pub tab_created: Vec<Value>,
+    pub tab_updated: Vec<Value>,
+    pub tab_removed: Vec<Value>,
+    pub tab_activated: Vec<Value>,
+}
+
+pub type Listeners = Rc<RefCell<WorldListeners>>;
+
 pub struct ExtensionInstance {
     pub package: ExtensionPackage,
     storage: Rc<RefCell<ExtensionStorage>>,
     background: Option<Interp>,
-    background_listeners: Rc<RefCell<Vec<Value>>>,
-    connect_listeners: Rc<RefCell<Vec<Value>>>,
+    listeners: Listeners,
     pub background_running: bool,
     pub enabled: bool,
     persistent: bool,
@@ -61,6 +144,8 @@ pub struct ExtensionInfo {
     pub enabled: bool,
     pub background_running: bool,
     pub persistent_background: bool,
+    pub badge_text: String,
+    pub badge_color: Option<String>,
 }
 
 impl ExtensionHost {
@@ -72,6 +157,15 @@ impl ExtensionHost {
             idle_timeout: Duration::from_secs(30),
             ports: HashMap::new(),
             next_port: 1,
+            badges: HashMap::new(),
+            tabs: Vec::new(),
+            announced_tabs: Vec::new(),
+            commands: Vec::new(),
+            next_command: 1,
+            calls: HashMap::new(),
+            granted: HashMap::new(),
+            alarms: Vec::new(),
+            clock_ms: 0.0,
         }))
     }
 
@@ -87,7 +181,7 @@ impl ExtensionHost {
                 background.shutdown();
             }
             inst.background_running = false;
-            inst.background_listeners.borrow_mut().clear();
+            inst.listeners.borrow_mut().message.clear();
         }
     }
 
@@ -128,6 +222,7 @@ impl ExtensionHost {
     /// Called from the browser frame loop. It only suspends; waking is driven
     /// by an incoming message so a suspended world never runs on its own.
     pub fn tick(&mut self) {
+        self.advance_alarms(16.0);
         let timeout = self.idle_timeout;
         let idle: Vec<String> = self
             .instances
@@ -153,6 +248,8 @@ impl ExtensionHost {
                 enabled: i.enabled,
                 background_running: i.background_running,
                 persistent_background: i.persistent,
+                badge_text: self.badges.get(&i.package.id).map(|b| b.text.clone()).unwrap_or_default(),
+                badge_color: self.badges.get(&i.package.id).and_then(|b| b.color.clone()),
             })
             .collect()
     }
@@ -165,8 +262,8 @@ impl ExtensionHost {
                     background.shutdown();
                 }
                 inst.background_running = false;
-                inst.background_listeners.borrow_mut().clear();
-                inst.connect_listeners.borrow_mut().clear();
+                inst.listeners.borrow_mut().message.clear();
+                inst.listeners.borrow_mut().connect.clear();
             }
             true
         } else {
@@ -183,6 +280,10 @@ impl ExtensionHost {
             background.shutdown();
         }
         removed.storage.borrow().delete();
+        self.badges.remove(id);
+        self.granted.remove(id);
+        self.alarms.retain(|a| a.extension_id != id);
+        self.calls.retain(|_, c| c.extension_id != id);
         true
     }
 
@@ -219,6 +320,259 @@ impl ExtensionHost {
         register_package(host, installed.package)
     }
 
+    /// Replace the browser's tab snapshot and fire create/remove/update/
+    /// activate events for the difference. Extensions without the `tabs`
+    /// permission get no events, matching Chrome's access rule.
+    pub fn sync_tabs(&mut self, tabs: Vec<TabInfo>) {
+        let previous = std::mem::replace(&mut self.announced_tabs, tabs.clone());
+        self.tabs = tabs.clone();
+        if previous.is_empty() && self.announced_tabs.len() == tabs.len() {
+            return;
+        }
+        let mut events: Vec<(String, String)> = Vec::new();
+        for tab in &tabs {
+            match previous.iter().find(|t| t.id == tab.id) {
+                None => events.push(("created".into(), tab_json(tab))),
+                Some(old) => {
+                    if old.url != tab.url || old.title != tab.title {
+                        events.push(("updated".into(), tab_json(tab)));
+                    }
+                    if !old.active && tab.active {
+                        events.push(("activated".into(), tab_json(tab)));
+                    }
+                }
+            }
+        }
+        for old in &previous {
+            if !tabs.iter().any(|t| t.id == old.id) {
+                events.push(("removed".into(), tab_json(old)));
+            }
+        }
+        if events.is_empty() {
+            return;
+        }
+        for (kind, payload) in events {
+            let ids: Vec<String> = self
+                .instances
+                .iter()
+                .filter(|i| i.enabled && has_tabs_permission(&i.package))
+                .map(|i| i.package.id.clone())
+                .collect();
+            for id in ids {
+                self.fire(&id, &kind, &payload);
+            }
+        }
+    }
+
+    fn fire(&mut self, id: &str, kind: &str, payload: &str) {
+        let Some(inst) = self.instances.iter_mut().find(|i| i.package.id == id) else {
+            return;
+        };
+        let Some(mut background) = inst.background.take() else { return };
+        let listeners = {
+            let world = inst.listeners.borrow();
+            match kind {
+                "created" => world.tab_created.clone(),
+                "updated" => world.tab_updated.clone(),
+                "removed" => world.tab_removed.clone(),
+                "activated" => world.tab_activated.clone(),
+                kind => {
+                    let _ = kind;
+                    Vec::new()
+                }
+            }
+        };
+        if let Ok(value) = background.json_parse(payload) {
+            for listener in listeners {
+                let _ = background.call_value(&listener, Value::Undefined, vec![value.clone()]);
+            }
+            let _ = background.run_microtasks();
+        }
+        if let Some(inst) = self.instances.iter_mut().find(|i| i.package.id == id) {
+            inst.background = Some(background);
+        }
+    }
+
+    pub fn tab_snapshot(&self) -> Vec<TabInfo> {
+        self.tabs.clone()
+    }
+
+    pub fn queue_command(&mut self, command: HostCommand) {
+        self.commands.push(command);
+    }
+
+    pub fn take_commands(&mut self) -> Vec<HostCommand> {
+        std::mem::take(&mut self.commands)
+    }
+
+    /// Register a deferred response. The browser answers with
+    /// `complete_command` after it has applied the tab/scripting operation.
+    pub fn alloc_call(
+        &mut self,
+        extension_id: &str,
+        callback: Option<Value>,
+        resolve: Option<Rc<dyn Fn(&mut Interp, Value)>>,
+    ) -> u64 {
+        let id = self.next_command;
+        self.next_command += 1;
+        self.calls.insert(
+            id,
+            PendingCall {
+                extension_id: extension_id.to_string(),
+                callback,
+                resolve,
+            },
+        );
+        id
+    }
+
+    /// Deliver a command result to the background world that asked for it.
+    pub fn complete_call(&mut self, call_id: u64, value_json: &str) {
+        let Some(call) = self.calls.remove(&call_id) else { return };
+        let Some(inst) = self.instances.iter_mut().find(|i| i.package.id == call.extension_id) else {
+            return;
+        };
+        let Some(mut background) = inst.background.take() else { return };
+        let value = background.json_parse(value_json).unwrap_or(Value::Undefined);
+        if let Some(callback) = call.callback {
+            let _ = background.call_value(&callback, Value::Undefined, vec![value.clone()]);
+        }
+        if let Some(resolve) = call.resolve {
+            resolve(&mut background, value);
+        }
+        let _ = background.run_microtasks();
+        if let Some(inst) = self.instances.iter_mut().find(|i| i.package.id == call.extension_id) {
+            inst.background = Some(background);
+        }
+    }
+
+    /// Advance the extension alarm clock and fire due alarms. Called with a
+    /// small step from `tick`, or directly by a probe that wants determinism.
+    pub fn advance_alarms(&mut self, ms: f64) {
+        self.clock_ms += ms.max(0.0);
+        let now = self.clock_ms;
+        let mut due: Vec<(String, String, f64, Option<f64>)> = Vec::new();
+        let mut keep = Vec::new();
+        for alarm in self.alarms.drain(..) {
+            if alarm.when_ms <= now {
+                due.push((
+                    alarm.extension_id.clone(),
+                    alarm.name.clone(),
+                    alarm.when_ms,
+                    alarm.period_ms,
+                ));
+                if let Some(period) = alarm.period_ms {
+                    keep.push(Alarm {
+                        when_ms: now + period,
+                        ..alarm
+                    });
+                }
+            } else {
+                keep.push(alarm);
+            }
+        }
+        self.alarms = keep;
+        for (extension_id, name, scheduled, period) in due {
+            let payload = Json::Obj(vec![
+                ("name".into(), Json::Str(name)),
+                ("scheduledTime".into(), Json::Num(scheduled)),
+                (
+                    "periodInMinutes".into(),
+                    period.map(|p| Json::Num(p / 60_000.0)).unwrap_or(Json::Null),
+                ),
+            ]);
+            let Some(inst) = self.instances.iter_mut().find(|i| i.package.id == extension_id) else {
+                continue;
+            };
+            let Some(mut background) = inst.background.take() else { continue };
+            let listeners = inst.listeners.borrow().alarm.clone();
+            if let Ok(value) = background.json_parse(&payload.stringify_pretty()) {
+                for listener in listeners {
+                    let _ = background.call_value(&listener, Value::Undefined, vec![value.clone()]);
+                }
+                let _ = background.run_microtasks();
+            }
+            if let Some(inst) = self.instances.iter_mut().find(|i| i.package.id == extension_id) {
+                inst.background = Some(background);
+            }
+        }
+    }
+
+    pub fn create_alarm(&mut self, extension_id: &str, name: &str, when_ms: f64, period_ms: Option<f64>) {
+        self.alarms.retain(|a| !(a.extension_id == extension_id && a.name == name));
+        self.alarms.push(Alarm {
+            extension_id: extension_id.to_string(),
+            name: name.to_string(),
+            when_ms,
+            period_ms,
+        });
+    }
+
+    pub fn clear_alarm(&mut self, extension_id: &str, name: Option<&str>) -> bool {
+        let before = self.alarms.len();
+        self.alarms.retain(|a| {
+            a.extension_id != extension_id || name.map(|n| a.name != n).unwrap_or(false)
+        });
+        self.alarms.len() != before
+    }
+
+    pub fn alarms_json(&self, extension_id: &str) -> Json {
+        Json::Arr(
+            self.alarms
+                .iter()
+                .filter(|a| a.extension_id == extension_id)
+                .map(|a| {
+                    Json::Obj(vec![
+                        ("name".into(), Json::Str(a.name.clone())),
+                        ("scheduledTime".into(), Json::Num(a.when_ms)),
+                        (
+                            "periodInMinutes".into(),
+                            a.period_ms.map(|p| Json::Num(p / 60_000.0)).unwrap_or(Json::Null),
+                        ),
+                    ])
+                })
+                .collect(),
+        )
+    }
+
+    pub fn grant_manifest_permissions(&mut self, id: &str, permissions: &[String], origins: &[String]) {
+        let entry = self.granted.entry(id.to_string()).or_default();
+        for permission in permissions.iter().chain(origins.iter()) {
+            if !entry.contains(permission) {
+                entry.push(permission.clone());
+            }
+        }
+    }
+
+    pub fn granted(&self, id: &str) -> Vec<String> {
+        self.granted.get(id).cloned().unwrap_or_default()
+    }
+
+    pub fn set_granted(&mut self, id: &str, list: Vec<String>) {
+        self.granted.insert(id.to_string(), list);
+    }
+
+    /// Package roots keyed by extension ID, for `chrome-extension://` pages.
+    pub fn package_dirs(&self) -> Vec<(String, PathBuf)> {
+        self.instances
+            .iter()
+            .filter(|i| i.enabled)
+            .map(|i| (i.package.id.clone(), i.package.dir.clone()))
+            .collect()
+    }
+
+    pub fn set_badge_text(&mut self, id: &str, text: &str) {
+        self.badges.entry(id.to_string()).or_default().text = text.to_string();
+    }
+
+    pub fn set_badge_color(&mut self, id: &str, color: String) {
+        self.badges.entry(id.to_string()).or_default().color = Some(color);
+    }
+
+    pub fn badge(&self, id: &str) -> Option<Badge> {
+        self.badges.get(id).cloned()
+    }
+
     pub fn instances(&self) -> impl Iterator<Item = &ExtensionInstance> {
         self.instances.iter()
     }
@@ -248,49 +602,6 @@ impl ExtensionHost {
 }
 
 impl ExtensionInstance {
-    pub fn dispatch_message(
-        &mut self,
-        message_json: &str,
-        sender_url: &str,
-    ) -> Option<String> {
-        let Some(background) = self.background.as_mut() else { return None };
-        let message = background.json_parse(message_json).ok()?;
-        let sender = background.object();
-        if let Some(o) = sender.as_object() {
-            define(o, "id", Value::string(self.package.id.clone()));
-            define(o, "url", Value::string(sender_url.to_string()));
-        }
-        let response: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-        let response_cb = response.clone();
-        let send_response = background.native("sendResponse", 1, move |it, _, args| {
-            let value = args.first().cloned().unwrap_or(Value::Undefined);
-            if let Ok(text) = it.json_stringify(&value) {
-                *response_cb.borrow_mut() = Some(text);
-            }
-            Ok(Value::Undefined)
-        });
-        let listeners = self.background_listeners.borrow().clone();
-        for listener in listeners {
-            if let Err(e) = background.call_value(
-                &listener,
-                Value::Undefined,
-                vec![message.clone(), sender.clone(), send_response.clone()],
-            ) {
-                // A listener throwing must not stop the remaining listeners or
-                // take down the browser; the error is exposed on the host.
-                eprintln!("[extension {}] onMessage: {e}", self.package.id);
-            }
-        }
-        // Async sendResponse is delivered in this cooperative model by
-        // draining microtasks and already-due 0ms timers after the listener
-        // returns. A response scheduled with a long timer is not waited for.
-        let _ = background.run_microtasks();
-        let now = background.now + 1_000.0;
-        let _ = background.run_due_timers(now);
-        let out = response.borrow().clone();
-        out
-    }
-
     pub fn storage_json(&self) -> Json {
         self.storage.borrow().as_object()
     }
@@ -300,12 +611,55 @@ impl ExtensionInstance {
     }
 }
 
+fn dispatch_message_in(
+    background: &mut Interp,
+    id: &str,
+    listeners: Vec<Value>,
+    message_json: &str,
+    sender_url: &str,
+) -> Option<String> {
+    let message = background.json_parse(message_json).ok()?;
+    let sender = background.object();
+    if let Some(o) = sender.as_object() {
+        define(o, "id", Value::string(id.to_string()));
+        define(o, "url", Value::string(sender_url.to_string()));
+    }
+    let response: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let response_cb = response.clone();
+    let send_response = background.native("sendResponse", 1, move |it, _, args| {
+        let value = args.first().cloned().unwrap_or(Value::Undefined);
+        if let Ok(text) = it.json_stringify(&value) {
+            *response_cb.borrow_mut() = Some(text);
+        }
+        Ok(Value::Undefined)
+    });
+    for listener in listeners {
+        if let Err(e) = background.call_value(
+            &listener,
+            Value::Undefined,
+            vec![message.clone(), sender.clone(), send_response.clone()],
+        ) {
+            // A listener throwing must not stop the remaining listeners or
+            // take down the browser; the error is exposed on the host.
+            eprintln!("[extension {id}] onMessage: {e}");
+        }
+    }
+    // Async sendResponse is delivered in this cooperative model by draining
+    // microtasks and already-due 0ms timers after the listener returns. A
+    // response scheduled with a long timer is not waited for.
+    let _ = background.run_microtasks();
+    let now = background.now + 1_000.0;
+    let _ = background.run_due_timers(now);
+    let out = response.borrow().clone();
+    out
+}
+
 fn wake_background(host: &Rc<RefCell<ExtensionHost>>, id: &str) -> Result<(), String> {
     {
         let mut h = host.borrow_mut();
         if let Some(inst) = h.instance_mut(id) {
-            inst.background_listeners.borrow_mut().clear();
-            inst.connect_listeners.borrow_mut().clear();
+            inst.listeners.borrow_mut().message.clear();
+            inst.listeners.borrow_mut().connect.clear();
             inst.background_running = false;
         }
     }
@@ -331,10 +685,22 @@ pub fn send_message(
     if !running && wake_background(host, id).is_err() {
         return None;
     }
-    let mut host = host.borrow_mut();
-    let inst = host.instance_mut(id)?;
-    inst.last_activity = Instant::now();
-    inst.dispatch_message(message, sender_url)
+    // The background interpreter must not run while the host is borrowed:
+    // a native it calls (tabs.query, storage, ports) borrows the host too.
+    let (mut background, listeners) = {
+        let mut h = host.borrow_mut();
+        let inst = h.instance_mut(id)?;
+        inst.last_activity = Instant::now();
+        let background = inst.background.take();
+        let listeners = inst.listeners.borrow().message.clone();
+        (background, listeners)
+    };
+    let mut background = background.take()?;
+    let out = dispatch_message_in(&mut background, id, listeners, message, sender_url);
+    if let Some(inst) = host.borrow_mut().instance_mut(id) {
+        inst.background = Some(background);
+    }
+    out
 }
 
 fn init_background(host: &Rc<RefCell<ExtensionHost>>, id: &str) -> Result<(), String> {
@@ -352,11 +718,11 @@ fn init_background(host: &Rc<RefCell<ExtensionHost>>, id: &str) -> Result<(), St
     }
     let mut interp = Interp::new(Box::new(NullHost::default()));
     interp.extension_csp = true;
-    let (listeners, connect_listeners, storage) = {
+    let (listeners, storage) = {
         let h = host.borrow();
         h.instance(id)
-            .map(|i| (i.background_listeners.clone(), i.connect_listeners.clone(), i.storage.clone()))
-            .unwrap_or_else(|| (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(ExtensionStorage::new(None, id)))))
+            .map(|i| (i.listeners.clone(), i.storage.clone()))
+            .unwrap_or_else(|| (Rc::new(RefCell::new(WorldListeners::default())), Rc::new(RefCell::new(ExtensionStorage::new(None, id)))))
     };
     install_api(
         &mut interp,
@@ -365,7 +731,6 @@ fn init_background(host: &Rc<RefCell<ExtensionHost>>, id: &str) -> Result<(), St
         "",
         true,
         listeners.clone(),
-        connect_listeners,
         storage.clone(),
     );
     let module = package
@@ -417,6 +782,152 @@ fn storage_put(it: &mut Interp, result: &Value, key: &str, value: Json) -> Resul
         define(obj, key, value);
     }
     Ok(())
+}
+
+
+fn respond(it: &mut Interp, args: &[Value], value: Value) -> Result<Value, JsError> {
+    if let Some(cb) = args.iter().find(|v| v.is_callable()).cloned() {
+        it.call_value(&cb, Value::Undefined, vec![value])?;
+        Ok(Value::Undefined)
+    } else {
+        let (promise, data) = it.new_promise();
+        it.resolve_promise(&data, value);
+        Ok(promise)
+    }
+}
+
+fn deferred_call(
+    it: &mut Interp,
+    host: &Rc<RefCell<ExtensionHost>>,
+    extension_id: &str,
+    args: &[Value],
+    command: impl FnOnce(u64) -> HostCommand,
+) -> Result<Value, JsError> {
+    let callback = args.iter().find(|v| v.is_callable()).cloned();
+    if let Some(callback) = callback {
+        let call = host
+            .borrow_mut()
+            .alloc_call(extension_id, Some(callback), None);
+        host.borrow_mut().queue_command(command(call));
+        Ok(Value::Undefined)
+    } else {
+        let (promise, data) = it.new_promise();
+        let resolve_data = data.clone();
+        let call = host.borrow_mut().alloc_call(
+            extension_id,
+            None,
+            Some(Rc::new(move |it: &mut Interp, value: Value| {
+                it.resolve_promise(&resolve_data, value);
+            })),
+        );
+        host.borrow_mut().queue_command(command(call));
+        Ok(promise)
+    }
+}
+
+fn number_of(it: &mut Interp, value: &Value) -> Option<f64> {
+    it.to_number_value(value).ok().filter(|n| n.is_finite())
+}
+
+fn member(it: &mut Interp, object: &Value, key: &str) -> Option<Value> {
+    it.get_member(object.clone(), key)
+        .ok()
+        .filter(|v| !v.is_undefined())
+}
+
+fn bool_member(it: &mut Interp, object: &Value, key: &str) -> Option<bool> {
+    member(it, object, key).and_then(|v| match v {
+        Value::Bool(b) => Some(b),
+        _ => None,
+    })
+}
+
+fn number_member(it: &mut Interp, object: &Value, key: &str) -> Option<f64> {
+    member(it, object, key).and_then(|v| number_of(it, &v))
+}
+
+fn string_member(it: &mut Interp, object: &Value, key: &str) -> Option<String> {
+    member(it, object, key).and_then(|v| it.to_string(&v).ok())
+}
+
+fn string_list_member(it: &mut Interp, object: &Value, key: &str) -> Vec<String> {
+    match member(it, object, key) {
+        Some(Value::String(s)) => vec![s.to_string()],
+        Some(value) => array_values(&value)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| it.to_string(v).ok())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
+
+pub fn tab_info_json(tab: &TabInfo) -> String {
+    tab_json_value(tab).stringify_pretty()
+}
+
+fn tab_json_value(tab: &TabInfo) -> Json {
+    Json::Obj(vec![
+        ("id".into(), Json::Num(tab.id as f64)),
+        ("url".into(), Json::Str(tab.url.clone())),
+        ("title".into(), Json::Str(tab.title.clone())),
+        ("active".into(), Json::Bool(tab.active)),
+        ("index".into(), Json::Num(tab.index as f64)),
+        ("windowId".into(), Json::Num(tab.window_id as f64)),
+    ])
+}
+
+fn permissions_json(granted: &[String]) -> Json {
+    let mut permissions = Vec::new();
+    let mut origins = Vec::new();
+    for entry in granted {
+        if entry.contains("://") || entry == "<all_urls>" {
+            origins.push(Json::Str(entry.clone()));
+        } else {
+            permissions.push(Json::Str(entry.clone()));
+        }
+    }
+    Json::Obj(vec![
+        ("permissions".into(), Json::Arr(permissions)),
+        ("origins".into(), Json::Arr(origins)),
+    ])
+}
+
+fn define_event(
+    it: &mut Interp,
+    object: &Rc<RefCell<veyra_js::value::Object>>,
+    name: &str,
+    listeners: Listeners,
+    pick: fn(&mut WorldListeners) -> &mut Vec<Value>,
+) {
+    let event = it.object();
+    if let Some(e) = event.as_object() {
+        let store = listeners.clone();
+        define(
+            e,
+            "addListener",
+            it.native("addListener", 1, move |_, _, args| {
+                if let Some(cb) = args.first().filter(|v| v.is_callable()) {
+                    pick(&mut store.borrow_mut()).push(cb.clone());
+                }
+                Ok(Value::Undefined)
+            }),
+        );
+        let store = listeners;
+        define(
+            e,
+            "removeListener",
+            it.native("removeListener", 1, move |_, _, args| {
+                let Some(cb) = args.first() else { return Ok(Value::Undefined) };
+                pick(&mut store.borrow_mut()).retain(|v| !v.same_value_zero(cb));
+                Ok(Value::Undefined)
+            }),
+        );
+    }
+    define(object, name, event);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -618,7 +1129,7 @@ fn open_port(
         let Some(inst) = h.instance_mut(extension_id) else {
             return Err(format!("extension {extension_id} is not loaded"));
         };
-        let listeners = inst.connect_listeners.borrow().clone();
+        let listeners = inst.listeners.borrow().connect.clone();
         (inst.background.take(), listeners)
     };
     if let Some(bg) = background.as_mut() {
@@ -649,8 +1160,7 @@ pub fn install_api(
     id: &str,
     page_url: &str,
     is_background: bool,
-    listeners: Rc<RefCell<Vec<Value>>>,
-    connect_listeners: Rc<RefCell<Vec<Value>>>,
+    listeners: Listeners,
     storage_values: Rc<RefCell<ExtensionStorage>>,
 ) {
     let extension_id = id.to_string();
@@ -694,7 +1204,7 @@ pub fn install_api(
                 "addListener",
                 it.native("addListener", 1, move |_, _, args| {
                     if let Some(cb) = args.first().filter(|v| v.is_callable()) {
-                        store.borrow_mut().push(cb.clone());
+                        store.borrow_mut().message.push(cb.clone());
                     }
                     Ok(Value::Undefined)
                 }),
@@ -705,7 +1215,7 @@ pub fn install_api(
                 "removeListener",
                 it.native("removeListener", 1, move |_, _, args| {
                     let Some(cb) = args.first() else { return Ok(Value::Undefined) };
-                    store.borrow_mut().retain(|v| !v.same_value_zero(cb));
+                    store.borrow_mut().message.retain(|v| !v.same_value_zero(cb));
                     Ok(Value::Undefined)
                 }),
             );
@@ -714,24 +1224,24 @@ pub fn install_api(
 
         let on_connect = it.object();
         if let Some(e) = on_connect.as_object() {
-            let store = connect_listeners.clone();
+            let store = listeners.clone();
             define(
                 e,
                 "addListener",
                 it.native("addListener", 1, move |_, _, args| {
                     if let Some(cb) = args.first().filter(|v| v.is_callable()) {
-                        store.borrow_mut().push(cb.clone());
+                        store.borrow_mut().connect.push(cb.clone());
                     }
                     Ok(Value::Undefined)
                 }),
             );
-            let store = connect_listeners.clone();
+            let store = listeners.clone();
             define(
                 e,
                 "removeListener",
                 it.native("removeListener", 1, move |_, _, args| {
                     let Some(cb) = args.first() else { return Ok(Value::Undefined) };
-                    store.borrow_mut().retain(|v| !v.same_value_zero(cb));
+                    store.borrow_mut().connect.retain(|v| !v.same_value_zero(cb));
                     Ok(Value::Undefined)
                 }),
             );
@@ -920,10 +1430,477 @@ pub fn install_api(
         define(o, "sync", local);
     }
 
+    let privileged = is_background || page_url.starts_with("chrome-extension://");
+    let tabs_api = it.object();
+    let alarms_api = it.object();
+    let permissions_api = it.object();
+    if privileged {
+        let snapshot_host = host.clone();
+        if let Some(o) = tabs_api.as_object() {
+            define(
+                o,
+                "query",
+                it.native("tabs.query", 2, move |it, _, args| {
+                    let info = args.first().cloned().unwrap_or(Value::Undefined);
+                    let active_filter = bool_member(it, &info, "active");
+                    let current_filter = bool_member(it, &info, "currentWindow");
+                    let url_filter = string_list_member(it, &info, "url");
+                    let tabs = snapshot_host.borrow().tab_snapshot();
+                    let mut out = Vec::new();
+                    for tab in tabs {
+                        if active_filter == Some(true) && !tab.active {
+                            continue;
+                        }
+                        if active_filter == Some(false) && tab.active {
+                            continue;
+                        }
+                        if current_filter == Some(true) && tab.window_id != 1 {
+                            continue;
+                        }
+                        if !url_filter.is_empty()
+                            && !url_filter.iter().any(|pattern| {
+                                pattern == &tab.url
+                                    || veyra_ext::match_pattern(pattern, &tab.url)
+                            })
+                        {
+                            continue;
+                        }
+                        out.push(tab_json_value(&tab));
+                    }
+                    let value = it
+                        .json_parse(&Json::Arr(out).stringify_pretty())
+                        .unwrap_or_else(|_| it.object());
+                    respond(it, &args, value)
+                }),
+            );
+            let get_host = host.clone();
+            define(
+                o,
+                "get",
+                it.native("tabs.get", 2, move |it, _, args| {
+                    let id = args.first().and_then(|v| number_of(it, v)).unwrap_or(0.0) as u64;
+                    let tab = get_host
+                        .borrow()
+                        .tab_snapshot()
+                        .into_iter()
+                        .find(|t| t.id == id);
+                    let value = match tab {
+                        Some(tab) => it
+                            .json_parse(&tab_json_value(&tab).stringify_pretty())
+                            .unwrap_or(Value::Undefined),
+                        None => Value::Undefined,
+                    };
+                    respond(it, &args, value)
+                }),
+            );
+            let current_host = host.clone();
+            define(
+                o,
+                "getCurrent",
+                it.native("tabs.getCurrent", 1, move |it, _, args| {
+                    let tab = current_host
+                        .borrow()
+                        .tab_snapshot()
+                        .into_iter()
+                        .find(|t| t.active);
+                    let value = match tab {
+                        Some(tab) => it
+                            .json_parse(&tab_json_value(&tab).stringify_pretty())
+                            .unwrap_or(Value::Undefined),
+                        None => Value::Undefined,
+                    };
+                    respond(it, &args, value)
+                }),
+            );
+            let create_host = host.clone();
+            let create_id = extension_id.clone();
+            define(
+                o,
+                "create",
+                it.native("tabs.create", 2, move |it, _, args| {
+                    let props = args.first().cloned().unwrap_or(Value::Undefined);
+                    let url = string_member(it, &props, "url").unwrap_or_else(|| "veyra://newtab".into());
+                    let active = bool_member(it, &props, "active").unwrap_or(true);
+                    deferred_call(it, &create_host, &create_id, &args, |call| {
+                        HostCommand::CreateTab { url, active, call }
+                    })
+                }),
+            );
+            let update_host = host.clone();
+            let update_id = extension_id.clone();
+            define(
+                o,
+                "update",
+                it.native("tabs.update", 3, move |it, _, args| {
+                    let tab_id = args.first().and_then(|v| number_of(it, v)).unwrap_or(0.0) as u64;
+                    let props = args.get(1).cloned().unwrap_or(Value::Undefined);
+                    let url = string_member(it, &props, "url");
+                    let active = bool_member(it, &props, "active");
+                    deferred_call(it, &update_host, &update_id, &args, |call| {
+                        HostCommand::UpdateTab { tab_id, url, active, call }
+                    })
+                }),
+            );
+            let remove_host = host.clone();
+            let remove_id = extension_id.clone();
+            define(
+                o,
+                "remove",
+                it.native("tabs.remove", 2, move |it, _, args| {
+                    let mut ids = Vec::new();
+                    if let Some(first) = args.first() {
+                        if let Some(items) = array_values(first) {
+                            for item in items {
+                                if let Some(n) = number_of(it, &item) {
+                                    ids.push(n as u64);
+                                }
+                            }
+                        } else if let Some(n) = number_of(it, first) {
+                            ids.push(n as u64);
+                        }
+                    }
+                    deferred_call(it, &remove_host, &remove_id, &args, |call| {
+                        HostCommand::RemoveTabs { tab_ids: ids, call }
+                    })
+                }),
+            );
+            define_event(it, o, "onCreated", listeners.clone(), |w| &mut w.tab_created);
+            define_event(it, o, "onUpdated", listeners.clone(), |w| &mut w.tab_updated);
+            define_event(it, o, "onRemoved", listeners.clone(), |w| &mut w.tab_removed);
+            define_event(it, o, "onActivated", listeners.clone(), |w| &mut w.tab_activated);
+        }
+
+        let create_host = host.clone();
+        let create_id = extension_id.clone();
+        if let Some(o) = alarms_api.as_object() {
+            define(
+                o,
+                "create",
+                it.native("alarms.create", 2, move |it, _, args| {
+                    let mut name = String::from("");
+                    let mut info = args.first().cloned().unwrap_or(Value::Undefined);
+                    if let Some(Value::String(n)) = args.first() {
+                        name = n.to_string();
+                        info = args.get(1).cloned().unwrap_or(Value::Undefined);
+                    }
+                    let delay = number_member(it, &info, "delayInMinutes");
+                    let period = number_member(it, &info, "periodInMinutes");
+                    let when = number_member(it, &info, "when");
+                    let when_ms = if let Some(when) = when {
+                        let now_epoch = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as f64)
+                            .unwrap_or(0.0);
+                        let clock = create_host.borrow().clock_ms;
+                        clock + (when - now_epoch).max(0.0)
+                    } else {
+                        let clock = create_host.borrow().clock_ms;
+                        let delay_minutes = delay.or(period).unwrap_or(0.0);
+                        clock + delay_minutes.max(0.0) * 60_000.0
+                    };
+                    create_host.borrow_mut().create_alarm(
+                        &create_id,
+                        &name,
+                        when_ms,
+                        period.map(|p| p * 60_000.0),
+                    );
+                    Ok(Value::Undefined)
+                }),
+            );
+            let clear_host = host.clone();
+            let clear_id = extension_id.clone();
+            define(
+                o,
+                "clear",
+                it.native("alarms.clear", 2, move |it, _, args| {
+                    let name = match args.first() {
+                        Some(v) => Some(it.to_string(v)?),
+                        None => None,
+                    };
+                    let cleared = clear_host
+                        .borrow_mut()
+                        .clear_alarm(&clear_id, name.as_deref());
+                    respond(it, &args, Value::Bool(cleared))
+                }),
+            );
+            let all_host = host.clone();
+            let all_id = extension_id.clone();
+            define(
+                o,
+                "clearAll",
+                it.native("alarms.clearAll", 1, move |it, _, args| {
+                    let cleared = all_host.borrow_mut().clear_alarm(&all_id, None);
+                    respond(it, &args, Value::Bool(cleared))
+                }),
+            );
+            let list_host = host.clone();
+            let list_id = extension_id.clone();
+            define(
+                o,
+                "getAll",
+                it.native("alarms.getAll", 1, move |it, _, args| {
+                    let list = list_host.borrow().alarms_json(&list_id);
+                    let value = it
+                        .json_parse(&list.stringify_pretty())
+                        .unwrap_or_else(|_| it.object());
+                    respond(it, &args, value)
+                }),
+            );
+            define_event(it, o, "onAlarm", listeners.clone(), |w| &mut w.alarm);
+        }
+
+        let (declared, optional, origins) = host
+            .borrow()
+            .instance(&extension_id)
+            .map(|i| {
+                (
+                    i.package.manifest.permissions.clone(),
+                    i.package.manifest.optional_permissions.clone(),
+                    i.package.manifest.host_permissions.clone(),
+                )
+            })
+            .unwrap_or_default();
+        if let Some(o) = permissions_api.as_object() {
+            let contains_host = host.clone();
+            let contains_id = extension_id.clone();
+            define(
+                o,
+                "contains",
+                it.native("permissions.contains", 2, move |it, _, args| {
+                    let wanted = args.first().cloned().unwrap_or(Value::Undefined);
+                    let granted = contains_host.borrow().granted(&contains_id);
+                    let requested: Vec<String> = string_list_member(it, &wanted, "permissions")
+                        .into_iter()
+                        .chain(string_list_member(it, &wanted, "origins"))
+                        .collect();
+                    let has_all = requested.iter().all(|p| granted.contains(p));
+                    respond(it, &args, Value::Bool(has_all))
+                }),
+            );
+            let all_granted_host = host.clone();
+            let all_granted_id = extension_id.clone();
+            define(
+                o,
+                "getAll",
+                it.native("permissions.getAll", 1, move |it, _, args| {
+                    let granted = all_granted_host.borrow().granted(&all_granted_id);
+                    let value = it
+                        .json_parse(&permissions_json(&granted).stringify_pretty())
+                        .unwrap_or_else(|_| it.object());
+                    respond(it, &args, value)
+                }),
+            );
+            let request_host = host.clone();
+            let request_id = extension_id.clone();
+            let request_optional = optional.clone();
+            define(
+                o,
+                "request",
+                it.native("permissions.request", 2, move |it, _, args| {
+                    let wanted = args.first().cloned().unwrap_or(Value::Undefined);
+                    let requested: Vec<String> = string_list_member(it, &wanted, "permissions")
+                        .into_iter()
+                        .chain(string_list_member(it, &wanted, "origins"))
+                        .collect();
+                    // No prompt UI exists, so only permissions the manifest
+                    // already declared optional can be granted.
+                    let allowed = requested
+                        .iter()
+                        .all(|p| request_optional.contains(p));
+                    if allowed {
+                        let mut granted = request_host.borrow().granted(&request_id);
+                        for p in &requested {
+                            if !granted.contains(p) {
+                                granted.push(p.clone());
+                            }
+                        }
+                        request_host.borrow_mut().set_granted(&request_id, granted);
+                    }
+                    respond(it, &args, Value::Bool(allowed))
+                }),
+            );
+            let remove_host = host.clone();
+            let remove_id = extension_id.clone();
+            let remove_optional = optional.clone();
+            let remove_declared = declared.clone();
+            let remove_origins = origins.clone();
+            define(
+                o,
+                "remove",
+                it.native("permissions.remove", 2, move |it, _, args| {
+                    let wanted = args.first().cloned().unwrap_or(Value::Undefined);
+                    let requested: Vec<String> = string_list_member(it, &wanted, "permissions")
+                        .into_iter()
+                        .chain(string_list_member(it, &wanted, "origins"))
+                        .collect();
+                    let removable = requested.iter().all(|p| {
+                        remove_optional.contains(p)
+                            && !remove_declared.contains(p)
+                            && !remove_origins.contains(p)
+                    });
+                    if removable {
+                        let mut granted = remove_host.borrow().granted(&remove_id);
+                        granted.retain(|p| !requested.contains(p));
+                        remove_host.borrow_mut().set_granted(&remove_id, granted);
+                    }
+                    respond(it, &args, Value::Bool(removable))
+                }),
+            );
+        }
+    }
+
+    let scripting_api = it.object();
+    if privileged {
+        let exec_host = host.clone();
+        let exec_id = extension_id.clone();
+        if let Some(o) = scripting_api.as_object() {
+            define(
+                o,
+                "executeScript",
+                it.native("scripting.executeScript", 2, move |it, _, args| {
+                    let injection = args.first().cloned().unwrap_or(Value::Undefined);
+                    let target = member(it, &injection, "target").unwrap_or(Value::Undefined);
+                    let tab_id = number_member(it, &target, "tabId").map(|n| n as u64);
+                    let files = string_list_member(it, &injection, "files");
+                    let world = string_member(it, &injection, "world")
+                        .unwrap_or_else(|| "ISOLATED".into());
+                    let function = member(it, &injection, "func");
+                    // The engine keeps no source text for closures, so a
+                    // function value cannot be serialized into another world.
+                    // A source string is accepted as a Veyra extension; files
+                    // are the portable path.
+                    let source = match function {
+                        Some(Value::String(code)) => Some(code.to_string()),
+                        Some(f) if f.is_undefined() => None,
+                        Some(_) => {
+                            return Err(veyra_js::JsError::type_error(
+                                "chrome.scripting.executeScript: func must be a source string; \
+                                 this engine does not retain function source text (use files)",
+                            ))
+                        }
+                        None => None,
+                    };
+                    deferred_call(it, &exec_host, &exec_id, &args, |call| {
+                        HostCommand::ExecuteScript {
+                            extension_id: exec_id.clone(),
+                            tab_id,
+                            files,
+                            source,
+                            all_frames: false,
+                            world,
+                            call,
+                        }
+                    })
+                }),
+            );
+            let css_host = host.clone();
+            let css_id = extension_id.clone();
+            define(
+                o,
+                "insertCSS",
+                it.native("scripting.insertCSS", 2, move |it, _, args| {
+                    let injection = args.first().cloned().unwrap_or(Value::Undefined);
+                    let target = member(it, &injection, "target").unwrap_or(Value::Undefined);
+                    let tab_id = number_member(it, &target, "tabId").map(|n| n as u64);
+                    let files = string_list_member(it, &injection, "files");
+                    let code = string_member(it, &injection, "css");
+                    deferred_call(it, &css_host, &css_id, &args, |call| {
+                        HostCommand::InsertCss {
+                            extension_id: css_id.clone(),
+                            tab_id,
+                            files,
+                            code,
+                            call,
+                        }
+                    })
+                }),
+            );
+        }
+    }
+
+    let action = it.object();
+    if let Some(o) = action.as_object() {
+        let set_host = host.clone();
+        let set_id = extension_id.clone();
+        define(
+            o,
+            "setBadgeText",
+            it.native("setBadgeText", 1, move |it, _, args| {
+                let detail = args.first().cloned().unwrap_or(Value::Undefined);
+                let text = it
+                    .get_member(detail, "text")
+                    .ok()
+                    .filter(|v| !v.is_undefined())
+                    .and_then(|v| it.to_string(&v).ok())
+                    .unwrap_or_default();
+                set_host.borrow_mut().set_badge_text(&set_id, &text);
+                Ok(Value::Undefined)
+            }),
+        );
+        let get_host = host.clone();
+        let get_id = extension_id.clone();
+        define(
+            o,
+            "getBadgeText",
+            it.native("getBadgeText", 1, move |it, _, args| {
+                let text = get_host
+                    .borrow()
+                    .badge(&get_id)
+                    .map(|b| b.text)
+                    .unwrap_or_default();
+                if let Some(cb) = args.first().filter(|v| v.is_callable()).cloned() {
+                    it.call_value(&cb, Value::Undefined, vec![Value::string(text.clone())])?;
+                }
+                Ok(Value::string(text))
+            }),
+        );
+        let color_host = host.clone();
+        let color_id = extension_id.clone();
+        define(
+            o,
+            "setBadgeBackgroundColor",
+            it.native("setBadgeBackgroundColor", 1, move |it, _, args| {
+                let detail = args.first().cloned().unwrap_or(Value::Undefined);
+                let color = it.get_member(detail, "color").ok();
+                let value = match color {
+                    Some(v) if !v.is_undefined() => {
+                        if let Some(items) = array_values(&v) {
+                            let mut parts = Vec::new();
+                            for item in items.iter().take(3) {
+                                let n = it.to_number_value(item).unwrap_or(0.0).clamp(0.0, 255.0) as u8;
+                                parts.push(format!("{n:02x}"));
+                            }
+                            format!("#{}", parts.concat())
+                        } else {
+                            it.to_string(&v).unwrap_or_default()
+                        }
+                    }
+                    _ => String::new(),
+                };
+                if !value.is_empty() {
+                    color_host.borrow_mut().set_badge_color(&color_id, value);
+                }
+                Ok(Value::Undefined)
+            }),
+        );
+    }
+
     let chrome = it.object();
     if let Some(o) = chrome.as_object() {
         define(o, "runtime", runtime.clone());
         define(o, "storage", storage.clone());
+        if privileged {
+            define(o, "tabs", tabs_api.clone());
+            define(o, "alarms", alarms_api.clone());
+            define(o, "permissions", permissions_api.clone());
+            define(o, "scripting", scripting_api.clone());
+        }
+        define(o, "action", action.clone());
+        // MV2 extensions reach the same badge surface through browserAction
+        // and pageAction. Only the badge calls exist; no popup or click
+        // dispatch is claimed.
+        define(o, "browserAction", action.clone());
+        define(o, "pageAction", action);
     }
     it.set_global("chrome", chrome.clone());
     // Firefox's promise namespace is deliberately the same object for this
@@ -986,6 +1963,39 @@ impl ExtensionHost {
     }
 }
 
+/// Install the `chrome.*` bridge in an extension page's own world and switch
+/// the page to extension CSP. Called before the page's scripts run, so a
+/// popup that calls `chrome.runtime` at top level works.
+pub fn attach_extension_page(
+    host: &Rc<RefCell<ExtensionHost>>,
+    page: &mut Page,
+) -> bool {
+    if page.url.scheme != "chrome-extension" {
+        return false;
+    }
+    let (id, storage) = {
+        let host = host.borrow();
+        let Some(instance) = host.instance(&page.url.host) else {
+            return false;
+        };
+        (instance.package.id.clone(), instance.storage_handle())
+    };
+    page.extension_page = true;
+    page.js.extension_csp = true;
+    // A page world has its own onMessage/onConnect listeners; sharing the
+    // background's list would deliver page messages to background callbacks.
+    install_api(
+        &mut page.js,
+        host.clone(),
+        &id,
+        &page.url.to_string(),
+        false,
+        Rc::new(RefCell::new(WorldListeners::default())),
+        storage,
+    );
+    true
+}
+
 /// Attach every matching content script to a freshly built page. The page owns
 /// the isolated `Interp`; the host owns the persistent background runtime.
 pub fn attach_page(host: &Rc<RefCell<ExtensionHost>>, page: &mut Page) {
@@ -1033,6 +2043,26 @@ pub fn load_error_text(error: LoadError) -> String {
     error.to_string()
 }
 
+pub fn has_tabs_permission(package: &ExtensionPackage) -> bool {
+    package
+        .manifest
+        .permissions
+        .iter()
+        .any(|p| p == "tabs" || p == "<all_urls>" || p.contains("://"))
+}
+
+fn tab_json(tab: &TabInfo) -> String {
+    Json::Obj(vec![
+        ("id".into(), Json::Num(tab.id as f64)),
+        ("url".into(), Json::Str(tab.url.clone())),
+        ("title".into(), Json::Str(tab.title.clone())),
+        ("active".into(), Json::Bool(tab.active)),
+        ("index".into(), Json::Num(tab.index as f64)),
+        ("windowId".into(), Json::Num(tab.window_id as f64)),
+    ])
+    .stringify_pretty()
+}
+
 fn register_package(
     host: &Rc<RefCell<ExtensionHost>>,
     package: ExtensionPackage,
@@ -1052,14 +2082,17 @@ fn register_package(
         package,
         storage: Rc::new(RefCell::new(ExtensionStorage::new(storage_root, &id))),
         background: None,
-        background_listeners: Rc::new(RefCell::new(Vec::new())),
-        connect_listeners: Rc::new(RefCell::new(Vec::new())),
+        listeners: Rc::new(RefCell::new(WorldListeners::default())),
         background_running: false,
         enabled: true,
         persistent,
         last_activity: Instant::now(),
     };
+    let manifest_permissions = instance.package.manifest.permissions.clone();
+    let host_permissions = instance.package.manifest.host_permissions.clone();
     host.borrow_mut().instances.push(instance);
+    host.borrow_mut()
+        .grant_manifest_permissions(&id, &manifest_permissions, &host_permissions);
     init_background(host, &id)?;
     Ok(id)
 }

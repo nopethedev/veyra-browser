@@ -16,6 +16,8 @@ use crate::extensions::ExtensionHost;
 use crate::page::{fetch_document, LoadOptions, LoadStep, LoadedDocument, Page};
 
 pub struct Tab {
+    /// Stable ID for `chrome.tabs`; it does not change when tabs reorder.
+    pub id: u64,
     pub page: Page,
     pub history: Vec<Url>,
     pub index: usize,
@@ -94,6 +96,7 @@ pub struct Browser {
     pending: Option<PendingNavigation>,
     building: Option<Page>,
     build_nav: Option<(usize, Option<usize>, NavKind)>,
+    next_tab_id: u64,
 }
 
 impl Browser {
@@ -113,6 +116,7 @@ impl Browser {
             pending: None,
             building: None,
             build_nav: None,
+            next_tab_id: 1,
         };
         browser.load_profile();
         browser.new_tab("veyra://newtab");
@@ -125,6 +129,260 @@ impl Browser {
         b
     }
 
+    fn alloc_tab_id(&mut self) -> u64 {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        id
+    }
+
+    fn extension_tab_snapshot(&self) -> Vec<crate::extensions::TabInfo> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| crate::extensions::TabInfo {
+                id: tab.id,
+                url: tab.url(),
+                title: tab.title(),
+                active: index == self.active,
+                index: index as u32,
+                window_id: 1,
+            })
+            .collect()
+    }
+
+    fn sync_extension_tabs(&self) {
+        self.extensions
+            .borrow_mut()
+            .sync_tabs(self.extension_tab_snapshot());
+    }
+
+    /// Apply tab mutations that extension code queued during this frame.
+    /// Results are delivered back into the background world that asked.
+    fn apply_extension_commands(&mut self) {
+        let commands = self.extensions.borrow_mut().take_commands();
+        for command in commands {
+            match command {
+                crate::extensions::HostCommand::CreateTab { url, active, call } => {
+                    let previous = self.active;
+                    self.new_tab(&url);
+                    if !active {
+                        self.active = previous;
+                    }
+                    let tab = self.tabs.last().map(|t| crate::extensions::TabInfo {
+                        id: t.id,
+                        url: t.url(),
+                        title: t.title(),
+                        active: self.active == self.tabs.len() - 1,
+                        index: (self.tabs.len() - 1) as u32,
+                        window_id: 1,
+                    });
+                    let json = tab
+                        .map(|t| crate::extensions::tab_info_json(&t))
+                        .unwrap_or_else(|| "null".into());
+                    self.extensions.borrow_mut().complete_call(call, &json);
+                }
+                crate::extensions::HostCommand::UpdateTab { tab_id, url, active, call } => {
+                    if let Some(index) = self.tabs.iter().position(|t| t.id == tab_id) {
+                        if active == Some(true) {
+                            self.activate(index);
+                        }
+                        if let Some(url) = url {
+                            self.active = index;
+                            self.navigate(&url);
+                        }
+                    }
+                    let tab = self
+                        .tabs
+                        .iter()
+                        .position(|t| t.id == tab_id)
+                        .map(|i| crate::extensions::TabInfo {
+                            id: self.tabs[i].id,
+                            url: self.tabs[i].url(),
+                            title: self.tabs[i].title(),
+                            active: i == self.active,
+                            index: i as u32,
+                            window_id: 1,
+                        });
+                    let json = tab
+                        .map(|t| crate::extensions::tab_info_json(&t))
+                        .unwrap_or_else(|| "null".into());
+                    self.extensions.borrow_mut().complete_call(call, &json);
+                }
+                crate::extensions::HostCommand::RemoveTabs { tab_ids, call } => {
+                    for id in tab_ids {
+                        if let Some(index) = self.tabs.iter().position(|t| t.id == id) {
+                            self.close_tab(index);
+                        }
+                    }
+                    self.extensions.borrow_mut().complete_call(call, "null");
+                }
+                crate::extensions::HostCommand::ExecuteScript {
+                    extension_id,
+                    tab_id,
+                    files,
+                    source,
+                    all_frames,
+                    world,
+                    call,
+                } => {
+                    let json = self.run_scripting_command(
+                        &extension_id,
+                        tab_id,
+                        files,
+                        source,
+                        all_frames,
+                        &world,
+                    );
+                    self.extensions.borrow_mut().complete_call(call, &json);
+                }
+                crate::extensions::HostCommand::InsertCss {
+                    extension_id,
+                    tab_id,
+                    files,
+                    code,
+                    call,
+                } => {
+                    let json = self.run_scripting_css(&extension_id, tab_id, files, code);
+                    self.extensions.borrow_mut().complete_call(call, &json);
+                }
+            }
+        }
+    }
+
+    /// Resolve a tab target: an explicit ID or the active tab.
+    fn scripting_tab(&self, tab_id: Option<u64>) -> Option<usize> {
+        match tab_id {
+            Some(id) => self.tabs.iter().position(|t| t.id == id),
+            None => Some(self.active).filter(|i| *i < self.tabs.len()),
+        }
+    }
+
+    fn run_scripting_command(
+        &mut self,
+        extension_id: &str,
+        tab_id: Option<u64>,
+        files: Vec<String>,
+        source: Option<String>,
+        all_frames: bool,
+        world: &str,
+    ) -> String {
+        let _ = all_frames;
+        if !world.eq_ignore_ascii_case("ISOLATED") {
+            // A MAIN-world injection would share the page's heap; this slice
+            // only runs isolated worlds, so say so rather than pretending.
+            self.extensions
+                .borrow_mut()
+                .errors
+                .push(format!("scripting: world {world} is unsupported (ISOLATED only)"));
+            return "[]".into();
+        }
+        let Some(index) = self.scripting_tab(tab_id) else {
+            return "[]".into();
+        };
+        let package_dir = self
+            .extensions
+            .borrow()
+            .instance(extension_id)
+            .map(|i| i.package.dir.clone());
+        let Some(package_dir) = package_dir else {
+            return "[]".into();
+        };
+        let mut script = source.unwrap_or_default();
+        for file in files {
+            if file.split('/').any(|p| p == ".." || p == ".") {
+                self.extensions
+                    .borrow_mut()
+                    .errors
+                    .push(format!("scripting: unsafe file path {file}"));
+                return "[]".into();
+            }
+            match std::fs::read_to_string(package_dir.join(file.trim_start_matches('/'))) {
+                Ok(text) => {
+                    script.push('\n');
+                    script.push_str(&text);
+                }
+                Err(e) => {
+                    self.extensions
+                        .borrow_mut()
+                        .errors
+                        .push(format!("scripting: file {file}: {e}"));
+                    return "[]".into();
+                }
+            }
+        }
+        if script.trim().is_empty() {
+            return "[]".into();
+        }
+        let page = &mut self.tabs[index].page;
+        let page_url = page.url.to_string();
+        match page.execute_extension_script(
+            &script,
+            "chrome.scripting",
+            self.extensions.clone(),
+            extension_id,
+            &page_url,
+        ) {
+            Ok(value) => {
+                let result = value.unwrap_or_else(|| "null".into());
+                format!("[{{\"frameId\":0,\"result\":{result}}}]")
+            }
+            Err(e) => {
+                self.extensions
+                    .borrow_mut()
+                    .errors
+                    .push(format!("scripting: {e}"));
+                "[]".into()
+            }
+        }
+    }
+
+    fn run_scripting_css(
+        &mut self,
+        extension_id: &str,
+        tab_id: Option<u64>,
+        files: Vec<String>,
+        code: Option<String>,
+    ) -> String {
+        let Some(index) = self.scripting_tab(tab_id) else {
+            return "null".into();
+        };
+        let package_dir = self
+            .extensions
+            .borrow()
+            .instance(extension_id)
+            .map(|i| i.package.dir.clone());
+        let Some(package_dir) = package_dir else {
+            return "null".into();
+        };
+        let mut css = code.unwrap_or_default();
+        for file in files {
+            if file.split('/').any(|p| p == ".." || p == ".") {
+                self.extensions
+                    .borrow_mut()
+                    .errors
+                    .push(format!("scripting: unsafe CSS path {file}"));
+                return "null".into();
+            }
+            match std::fs::read_to_string(package_dir.join(file.trim_start_matches('/'))) {
+                Ok(text) => {
+                    css.push('\n');
+                    css.push_str(&text);
+                }
+                Err(e) => {
+                    self.extensions
+                        .borrow_mut()
+                        .errors
+                        .push(format!("scripting: CSS file {file}: {e}"));
+                    return "null".into();
+                }
+            }
+        }
+        if !css.trim().is_empty() {
+            self.tabs[index].page.add_extension_css(&css);
+        }
+        "null".into()
+    }
+
     fn options(&self) -> LoadOptions {
         LoadOptions {
             viewport: self.viewport,
@@ -135,6 +393,7 @@ impl Browser {
                 .profile
                 .as_ref()
                 .and_then(|p| p.parent().map(|p| p.to_path_buf())),
+            extensions: self.extensions.borrow().package_dirs(),
         }
     }
 
@@ -151,10 +410,16 @@ impl Browser {
     }
 
     pub fn open(&mut self, url: &str) -> &mut Tab {
-        let mut page = Page::load_with_client(self.client.clone(), url, self.options());
+        let mut page = Page::load_with_extension_host(
+            self.client.clone(),
+            url,
+            self.options(),
+            self.extensions.clone(),
+        );
         self.attach_extensions(&mut page);
         self.record_visit(&page);
         let tab = Tab {
+            id: self.alloc_tab_id(),
             history: vec![page.url.clone()],
             page,
             index: 0,
@@ -174,10 +439,16 @@ impl Browser {
     }
 
     pub fn new_tab(&mut self, url: &str) {
-        let mut page = Page::load_with_client(self.client.clone(), url, self.options());
+        let mut page = Page::load_with_extension_host(
+            self.client.clone(),
+            url,
+            self.options(),
+            self.extensions.clone(),
+        );
         self.attach_extensions(&mut page);
         self.record_visit(&page);
         let tab = Tab {
+            id: self.alloc_tab_id(),
             history: vec![page.url.clone()],
             page,
             index: 0,
@@ -258,8 +529,9 @@ impl Browser {
         let client = self.client.clone();
         let (tx, rx) = mpsc::channel();
         let request = target.to_string();
+        let extension_dirs = self.options().extensions;
         std::thread::spawn(move || {
-            let loaded = fetch_document(&client, &request);
+            let loaded = fetch_document(&client, &request, &extension_dirs);
             let _ = tx.send(loaded);
         });
         if let Some(t) = self.tabs.get_mut(tab) {
@@ -274,6 +546,8 @@ impl Browser {
     pub fn poll(&mut self) -> bool {
         crate::extensions::ExtensionHost::pump_backgrounds(&self.extensions);
         self.extensions.borrow_mut().tick();
+        self.apply_extension_commands();
+        self.sync_extension_tabs();
         if let Some(pending) = self.pending.take() {
             match pending.rx.try_recv() {
                 Ok(loaded) => {
@@ -281,6 +555,7 @@ impl Browser {
                     let client = self.client.clone();
                     let mut page = Page::start_load(client, loaded, options);
                     page.set_frame_budget(Some(FRAME_BUDGET));
+                    crate::extensions::attach_extension_page(&self.extensions, &mut page);
                     self.building = Some(page);
                     self.build_nav = Some((pending.tab, pending.index, pending.kind));
                 }
@@ -412,7 +687,9 @@ impl Browser {
             self.record_visit(&page);
         }
         if tab_index >= self.tabs.len() {
+            let id = self.alloc_tab_id();
             self.tabs.push(Tab {
+                id,
                 history: vec![page.url.clone()],
                 page,
                 index: 0,

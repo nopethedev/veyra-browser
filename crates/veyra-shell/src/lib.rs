@@ -1004,12 +1004,18 @@ fn extension_label(browser: &Browser) -> String {
     let instances: Vec<String> = infos
         .iter()
         .map(|i| {
+            let badge = if i.badge_text.is_empty() {
+                String::new()
+            } else {
+                format!(" [badge {}]", i.badge_text)
+            };
             format!(
-                "{} {} (MV{}{})",
+                "{} {} (MV{}{}){}",
                 i.name,
                 i.version,
                 i.manifest_version,
-                if i.enabled { "" } else { ", disabled" }
+                if i.enabled { "" } else { ", disabled" },
+                badge
             )
         })
         .collect();

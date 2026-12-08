@@ -510,3 +510,254 @@ fn crx_install_rejects_a_tampered_package_without_writing_anything() {
     assert!(!dir.join("extensions").join(&fixture.id).exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn fixture_page() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/page-probe")
+}
+
+#[test]
+fn extension_pages_load_package_resources_under_extension_csp() {
+    let dir = scratch("page");
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let id = browser.load_extension(fixture_page()).expect("page fixture loads");
+
+    let info = browser
+        .extensions()
+        .into_iter()
+        .find(|e| e.id == id)
+        .expect("listed");
+    assert_eq!(info.badge_text, "7", "background set the badge");
+    assert_eq!(info.badge_color.as_deref(), Some("#0c2238"));
+
+    let url = format!("chrome-extension://{id}/page.html");
+    browser.open(&url);
+    let page = browser.active_page_mut().expect("active page");
+    page.pump();
+    assert_eq!(page.url.to_string(), url);
+    assert_eq!(
+        eval(page, "document.documentElement.getAttribute('data-page-js')"),
+        "ran"
+    );
+    assert_eq!(
+        eval(page, "document.documentElement.getAttribute('data-page-id')"),
+        id
+    );
+    assert_eq!(eval(page, "document.title"), "Probe Page JS");
+    assert_eq!(
+        eval(page, "getComputedStyle(document.getElementById('title')).color"),
+        "rgb(10, 20, 30)"
+    );
+
+    // Extension CSP: inline and remote scripts are refused, a package script
+    // still runs, and the refusals are recorded rather than silent.
+    let bad = format!("chrome-extension://{id}/bad.html");
+    browser.open(&bad);
+    let page = browser.active_page_mut().expect("active page");
+    page.pump();
+    assert_eq!(
+        eval(page, "document.documentElement.getAttribute('data-inline')"),
+        "null"
+    );
+    assert_eq!(
+        eval(page, "document.documentElement.getAttribute('data-remote')"),
+        "null"
+    );
+    assert_eq!(
+        eval(page, "document.documentElement.getAttribute('data-good')"),
+        "ran"
+    );
+    let errors = page.extension_errors.clone();
+    assert!(
+        errors.iter().any(|e| e.contains("CSP blocked script inline")),
+        "{errors:?}"
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("CSP blocked script https://example.com/remote.js")),
+        "{errors:?}"
+    );
+
+    // A request that tries to climb out of the package is refused.
+    let escape = format!("chrome-extension://{id}/%2e%2e/%2e%2e/etc/passwd");
+    browser.open(&escape);
+    let page = browser.active_page_mut().expect("active page");
+    page.pump();
+    let body = eval(page, "document.body.textContent");
+    assert!(!body.contains("root:"), "package escape leaked host file contents");
+
+    // The badge disappears with the extension.
+    assert!(browser.uninstall_extension(&id));
+    assert!(browser.extensions().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn fixture_apis() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/apis-probe")
+}
+
+fn send_to_background(page: &mut Page, script: &str) {
+    page.extension_worlds[0]
+        .js
+        .eval_script(script)
+        .expect("background message");
+}
+
+#[test]
+fn tabs_alarms_and_permissions_run_against_the_browser() {
+    let dir = scratch("apis");
+    let url = page_url(&dir);
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let id = browser.load_extension(fixture_apis()).expect("APIs fixture loads");
+    browser.open(&url);
+    // Two polls make the tab snapshot and the created event settle.
+    browser.poll();
+    browser.poll();
+
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        assert_eq!(
+            eval(page, "document.documentElement.getAttribute('data-apis-probe')"),
+            "ready"
+        );
+
+        // tabs.query sees the real tab list, with exactly one active tab.
+        send_to_background(
+            page,
+            "chrome.runtime.sendMessage({type:'tabs'}, function(r){ \
+             document.documentElement.setAttribute('data-tabs-query', JSON.stringify(r)); });",
+        );
+        let query = eval(page, "document.documentElement.getAttribute('data-tabs-query')");
+        assert!(query.contains("\"count\":1"), "{query}");
+        assert!(query.contains("\"active\":1"), "{query}");
+
+        // Manifest permissions are granted; declared-optional permissions are
+        // requestable without a prompt; undeclared ones are refused.
+        send_to_background(
+            page,
+            "chrome.runtime.sendMessage({type:'perm'}, function(r){ \
+             document.documentElement.setAttribute('data-perm', JSON.stringify(r)); });",
+        );
+        let perm = eval(page, "document.documentElement.getAttribute('data-perm')");
+        assert!(perm.contains("\"tabs\":true"), "{perm}");
+        send_to_background(
+            page,
+            "chrome.runtime.sendMessage({type:'request'}, function(r){ \
+             document.documentElement.setAttribute('data-request', JSON.stringify(r)); });",
+        );
+        let request = eval(page, "document.documentElement.getAttribute('data-request')");
+        assert!(request.contains("\"optional\":true"), "{request}");
+        assert!(request.contains("\"undeclared\":false"), "{request}");
+
+        // Alarms are scheduled and listed before the clock advances.
+        send_to_background(
+            page,
+            "chrome.runtime.sendMessage({type:'alarm'}, function(r){ \
+             document.documentElement.setAttribute('data-alarm', JSON.stringify(r)); });",
+        );
+        let alarm = eval(page, "document.documentElement.getAttribute('data-alarm')");
+        assert!(alarm.contains("\"alarms\":1"), "{alarm}");
+        assert!(alarm.contains("\"name\":\"probe\""), "{alarm}");
+    }
+
+    browser.extensions.borrow_mut().advance_alarms(100.0);
+    {
+        let storage = browser
+            .extensions
+            .borrow()
+            .instance(&id)
+            .unwrap()
+            .storage_json();
+        assert!(
+            storage.stringify_pretty().contains("\"fired\": \"probe\""),
+            "{}",
+            storage.stringify_pretty()
+        );
+    }
+
+    // tabs.create is applied by the browser, and its callback sees the tab.
+    let new_url = page_url(&dir);
+    {
+        let page = browser.active_page_mut().unwrap();
+        send_to_background(
+            page,
+            &format!(
+                "chrome.runtime.sendMessage({{type:'create', url:{new_url:?}}}, function(r){{ \
+                 document.documentElement.setAttribute('data-create', JSON.stringify(r)); }});"
+            ),
+        );
+    }
+    browser.poll();
+    assert_eq!(browser.tabs.len(), 2, "tabs.create opened a tab");
+    let storage = browser
+        .extensions
+        .borrow()
+        .instance(&id)
+        .unwrap()
+        .storage_json();
+    let text = storage.stringify_pretty();
+    assert!(text.contains("\"created\":"), "{text}");
+    assert!(text.contains("\"tabCreatedEvent\":"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scripting_injects_a_function_and_css_into_a_tab() {
+    let dir = scratch("scripting");
+    let url = page_url(&dir);
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let id = browser.load_extension(fixture_apis()).expect("APIs fixture loads");
+    browser.open(&url);
+    browser.poll();
+    let tab_id = browser.tabs[browser.active].id;
+
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        send_to_background(
+            page,
+            &format!(
+                "chrome.runtime.sendMessage({{type:'script', tabId:{tab_id}}}, function(r){{}});"
+            ),
+        );
+    }
+    browser.poll();
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        assert_eq!(
+            eval(page, "document.documentElement.getAttribute('data-scripted')"),
+            "from-scripting"
+        );
+    }
+    let storage = browser
+        .extensions
+        .borrow()
+        .instance(&id)
+        .unwrap()
+        .storage_json()
+        .stringify_pretty();
+    assert!(storage.contains("\"scripted\": \"page\""), "{storage}");
+
+    {
+        let page = browser.active_page_mut().unwrap();
+        send_to_background(
+            page,
+            &format!(
+                "chrome.runtime.sendMessage({{type:'css', tabId:{tab_id}}}, function(r){{}});"
+            ),
+        );
+    }
+    browser.poll();
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        assert_eq!(
+            eval(page, "getComputedStyle(document.getElementById('page')).color"),
+            "rgb(1, 2, 3)"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

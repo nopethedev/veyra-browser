@@ -47,7 +47,7 @@ impl Url {
         };
         let hierarchical = matches!(
             scheme.as_str(),
-            "http" | "https" | "ws" | "wss" | "ftp" | "file"
+            "http" | "https" | "ws" | "wss" | "ftp" | "file" | "chrome-extension"
         );
         if hierarchical {
             let mut rest = s;
@@ -179,7 +179,7 @@ impl Url {
     }
 
     pub fn is_special(&self) -> bool {
-        matches!(self.scheme.as_str(), "http" | "https" | "ws" | "wss" | "ftp" | "file")
+        matches!(self.scheme.as_str(), "http" | "https" | "ws" | "wss" | "ftp" | "file" | "chrome-extension")
     }
 
     pub fn is_http(&self) -> bool {

@@ -21,7 +21,6 @@
 
 use std::path::{Path, PathBuf};
 
-use rsa::pkcs8::EncodePublicKey;
 use rsa::pkcs8::DecodePublicKey;
 use rsa::Pkcs1v15Sign;
 use sha2::{Digest, Sha256};
@@ -382,6 +381,7 @@ impl<'a> Pb<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsa::pkcs8::EncodePublicKey;
     use crate::fixture::build_zip;
 
     fn pb_varint(mut value: u64, out: &mut Vec<u8>) {

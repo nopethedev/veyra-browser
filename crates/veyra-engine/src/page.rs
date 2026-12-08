@@ -37,6 +37,10 @@ pub struct LoadOptions {
     /// Profile directory for origin-scoped page storage (IndexedDB). `None`
     /// keeps storage in memory, which is what short-lived probes want.
     pub storage_dir: Option<PathBuf>,
+    /// Installed extension roots keyed by ID. `chrome-extension://<id>/…`
+    /// documents and their stylesheets, scripts, images and fonts resolve
+    /// inside that package and never touch the network client.
+    pub extensions: Vec<(String, PathBuf)>,
 }
 
 impl Default for LoadOptions {
@@ -47,6 +51,7 @@ impl Default for LoadOptions {
             max_script_bytes: 64_000_000,
             dpr: 1.0,
             storage_dir: None,
+            extensions: Vec::new(),
         }
     }
 }
@@ -574,6 +579,9 @@ const PRELUDE_JS: &str = include_str!("prelude.js");
 pub struct ExtensionWorld {
     pub name: String,
     pub js: Interp,
+    /// The world's `chrome.runtime.onMessage` listeners, so `tabs.sendMessage`
+    /// can deliver into this world after the load.
+    pub listeners: crate::extensions::Listeners,
 }
 
 pub struct Page {
@@ -596,6 +604,13 @@ pub struct Page {
     /// with the page but not its global object or JavaScript heap.
     pub extension_worlds: Vec<ExtensionWorld>,
     pub extension_errors: Vec<String>,
+    /// Installed extension roots, copied from `LoadOptions`. Only
+    /// `chrome-extension://` resources consult this list.
+    pub extension_packages: Vec<(String, PathBuf)>,
+    /// True for a `chrome-extension://` document: its own CSP applies (no
+    /// inline scripts, no remote scripts), and its main world gets the
+    /// extension bridge before any script runs.
+    pub extension_page: bool,
     pub fonts: Rc<FontSystem>,
     pub layout: Option<LayoutTree>,
     /// `DomState::geom_epoch` when `layout` was built.
@@ -782,9 +797,36 @@ fn local_resource(url: &Url) -> Option<Vec<u8>> {
     }
 }
 
+/// Resolve a `chrome-extension://<id>/<path>` URL inside an installed package.
+/// Components are percent-decoded and checked, so `%2e%2e` cannot leave the
+/// package root even though the URL parser already removes plain `..`.
+pub fn extension_path(dirs: &[(String, PathBuf)], url: &Url) -> Option<PathBuf> {
+    if url.scheme != "chrome-extension" {
+        return None;
+    }
+    let root = dirs.iter().find(|(id, _)| id == &url.host).map(|(_, dir)| dir)?;
+    let decoded = veyra_common::util::percent_decode(url.path.trim_start_matches('/'));
+    if decoded.contains('\\') || decoded.contains('\0') {
+        return None;
+    }
+    let mut path = root.clone();
+    for part in decoded.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return None;
+        }
+        path.push(part);
+    }
+    Some(path)
+}
+
+fn extension_bytes(dirs: &[(String, PathBuf)], url: &Url) -> Option<Vec<u8>> {
+    let path = extension_path(dirs, url)?;
+    std::fs::read(path).ok()
+}
+
 /// Fetches the document for a navigation. Local schemes are read directly and
 /// a failed request becomes the error page, so the window still says why.
-pub fn fetch_document(client: &Client, url: &str) -> LoadedDocument {
+pub fn fetch_document(client: &Client, url: &str, extensions: &[(String, PathBuf)]) -> LoadedDocument {
     let started = Instant::now();
     let target = Url::parse(url).unwrap_or_else(|| Url::parse("about:blank").unwrap());
     let response = if target.scheme == "file" {
@@ -801,6 +843,26 @@ pub fn fetch_document(client: &Client, url: &str) -> LoadedDocument {
                 elapsed_ms: 0,
             }),
             Err(e) => Err(veyra_net::NetError::Io(std::io::Error::new(e.kind(), e.to_string()))),
+        }
+    } else if target.scheme == "chrome-extension" {
+        match extension_path(extensions, &target).and_then(|path| {
+            let body = std::fs::read(&path).ok()?;
+            Some((path, body))
+        }) {
+            Some((path, body)) => Ok(Response {
+                url: target.clone(),
+                status: 200,
+                reason: "OK".into(),
+                headers: vec![("content-type".into(), guess_mime(&path, &body))],
+                body,
+                from_cache: false,
+                redirects: vec![],
+                elapsed_ms: 0,
+            }),
+            None => Err(veyra_net::NetError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("extension resource not found: {target}"),
+            ))),
         }
     } else if target.scheme == "veyra" || target.scheme == "about" {
         Ok(Response {
@@ -1100,12 +1162,36 @@ impl Page {
     /// comparison harness want, and what an interactive shell replaces with
     /// `start_load` + `poll_load` so it can keep painting.
     pub fn load_with_client(client: Arc<Client>, url: &str, opts: LoadOptions) -> Page {
+        Self::load_inner(client, url, opts, None)
+    }
+
+    /// Loads a page and, before any of its scripts run, installs the extension
+    /// bridge when the URL is a `chrome-extension://` document. The browser
+    /// uses this path; a bare `Page::load` has no extension host to bridge to.
+    pub fn load_with_extension_host(
+        client: Arc<Client>,
+        url: &str,
+        opts: LoadOptions,
+        host: Rc<RefCell<crate::extensions::ExtensionHost>>,
+    ) -> Page {
+        Self::load_inner(client, url, opts, Some(host))
+    }
+
+    fn load_inner(
+        client: Arc<Client>,
+        url: &str,
+        opts: LoadOptions,
+        extension_host: Option<Rc<RefCell<crate::extensions::ExtensionHost>>>,
+    ) -> Page {
         let started = Instant::now();
         let fetch_started = Instant::now();
-        let loaded = fetch_document(&client, url);
+        let loaded = fetch_document(&client, url, &opts.extensions);
         let fetch_ms = fetch_started.elapsed().as_millis() as u64;
         let mut page = Page::start_load(client, loaded, opts);
         page.timings.fetch_ms = fetch_ms;
+        if let Some(host) = extension_host {
+            crate::extensions::attach_extension_page(&host, &mut page);
+        }
         // Batch callers normally get the unbudgeted path so timing is
         // reproducible; `VEYRA_LOAD_BUDGET_MS` opts into the windowed pacing for
         // probing a page that would otherwise take minutes to settle.
@@ -1201,6 +1287,8 @@ impl Page {
             js,
             extension_worlds: Vec::new(),
             extension_errors: Vec::new(),
+            extension_packages: opts.extensions.clone(),
+            extension_page: false,
             fonts,
             layout: None,
             layout_epoch: 0,
@@ -3037,6 +3125,21 @@ impl Page {
     /// its own `Interp`, global object and `window`, but binds the same DOM
     /// state as the page; no page JS value is reachable from it and its values
     /// are not reachable from the page.
+    /// True when a resource belongs to the page's own package or disk rather
+    /// than the network: `file:`, `data:`, and installed `chrome-extension:`.
+    fn is_local_url(&self, url: &Url) -> bool {
+        matches!(url.scheme.as_str(), "file" | "data")
+            || (url.scheme == "chrome-extension"
+                && extension_path(&self.extension_packages, url).is_some())
+    }
+
+    fn local_bytes(&self, url: &Url) -> Option<Vec<u8>> {
+        if url.scheme == "chrome-extension" {
+            return extension_bytes(&self.extension_packages, url);
+        }
+        local_resource(url)
+    }
+
     pub fn run_extension_script(
         &mut self,
         source: &str,
@@ -3056,14 +3159,14 @@ impl Page {
             let _registry = js.enter_registry();
             bindings::install(&mut js, self.state.clone());
         }
+        let listeners = Rc::new(RefCell::new(crate::extensions::WorldListeners::default()));
         crate::extensions::install_api(
             &mut js,
             host,
             extension_id,
             page_url,
             false,
-            Rc::new(RefCell::new(Vec::new())),
-            Rc::new(RefCell::new(Vec::new())),
+            listeners.clone(),
             storage,
         );
         js.note_source(name, source);
@@ -3073,7 +3176,7 @@ impl Page {
         match result {
             Ok(_) => {
                 let _ = js.run_microtasks();
-                self.extension_worlds.push(ExtensionWorld { name: name.to_string(), js });
+                self.extension_worlds.push(ExtensionWorld { name: name.to_string(), js, listeners });
                 Ok(())
             }
             Err(e) => {
@@ -3081,6 +3184,57 @@ impl Page {
                 self.extension_errors.push(message.clone());
                 Err(message)
             }
+        }
+    }
+
+    /// Run a `chrome.scripting` injection in a fresh isolated world and return
+    /// the script's completion value as JSON. The world stays attached to the
+    /// page so its timers and listeners keep working, like a content script.
+    pub fn execute_extension_script(
+        &mut self,
+        source: &str,
+        name: &str,
+        host: Rc<RefCell<crate::extensions::ExtensionHost>>,
+        extension_id: &str,
+        page_url: &str,
+    ) -> Result<Option<String>, String> {
+        let storage = host
+            .borrow()
+            .instance(extension_id)
+            .map(|i| i.storage_handle())
+            .ok_or_else(|| format!("extension {extension_id} is not loaded"))?;
+        let mut js = Interp::new(Box::new(veyra_js::NullHost::default()));
+        js.extension_csp = true;
+        {
+            let _registry = js.enter_registry();
+            bindings::install(&mut js, self.state.clone());
+        }
+        let listeners = Rc::new(RefCell::new(crate::extensions::WorldListeners::default()));
+        crate::extensions::install_api(
+            &mut js,
+            host,
+            extension_id,
+            page_url,
+            false,
+            listeners.clone(),
+            storage,
+        );
+        js.note_source(name, source);
+        js.current_source = Some(name.to_string());
+        let result = js.eval_script(source);
+        js.current_source = None;
+        match result {
+            Ok(value) => {
+                let _ = js.run_microtasks();
+                let json = js.json_stringify(&value).ok();
+                self.extension_worlds.push(ExtensionWorld {
+                    name: name.to_string(),
+                    js,
+                    listeners,
+                });
+                Ok(json)
+            }
+            Err(e) => Err(format!("{name}: {e}")),
         }
     }
 
@@ -3491,6 +3645,16 @@ impl Page {
                 sync_settled += 1;
                 continue;
             }
+            if url.scheme == "chrome-extension" {
+                match self.local_bytes(&url) {
+                    Some(bytes) if self.state.borrow_mut().images.insert_bytes(&key, bytes.as_slice()) => {
+                        added += 1;
+                    }
+                    _ => self.state.borrow_mut().images.mark_failed(&key),
+                }
+                sync_settled += 1;
+                continue;
+            }
             // A page opened from disk paints its own images; `file:` never
             // reaches the network client, so read and decode it here.
             if url.scheme == "file" {
@@ -3751,7 +3915,7 @@ impl Page {
                 let url = base.resolve(src);
                 // A page opened from disk uses its own webfonts: `file:` and
                 // `data:` sources never go through the network client.
-                let local = url.scheme == "file" || url.scheme == "data";
+                let local = self.is_local_url(&url);
                 if !local && url.scheme != "http" && url.scheme != "https" {
                     continue;
                 }
@@ -3767,7 +3931,7 @@ impl Page {
                     Some(None) => continue,
                     None => {
                         let fetched = if local {
-                            local_resource(&url)
+                            self.local_bytes(&url)
                         } else {
                             match self
                                 .client
@@ -3832,14 +3996,22 @@ impl Page {
         if !self.css_seen.insert(key.clone()) {
             return;
         }
-        match self.client.fetch(Request::get(key.clone()).kind(ResourceType::StyleSheet)) {
-            Ok(resp) => {
-                if resp.body.len() <= 5_000_000 {
-                    let css = String::from_utf8_lossy(&resp.body).to_string();
+        let fetched = if self.is_local_url(&url) {
+            self.local_bytes(&url).map(|body| (body, url.clone()))
+        } else {
+            self.client
+                .fetch(Request::get(key.clone()).kind(ResourceType::StyleSheet))
+                .ok()
+                .map(|resp| (resp.body, resp.url))
+        };
+        match fetched {
+            Some((body, resp_url)) => {
+                if body.len() <= 5_000_000 {
+                    let css = String::from_utf8_lossy(&body).to_string();
                     if depth < 8 && css.contains("@import") {
                         let imported = veyra_css::parser::parse_stylesheet(
                             &css,
-                            &resp.url,
+                            &resp_url,
                             veyra_css::Origin::Author,
                         );
                         let env = veyra_css::values::MediaEnv {
@@ -3851,20 +4023,22 @@ impl Page {
                             if !veyra_css::parser::media_matches(&rule.media, &env) {
                                 continue;
                             }
-                            let import_url = resp.url.resolve(&rule.url);
-                            if import_url.scheme == "http" || import_url.scheme == "https" {
+                            let import_url = resp_url.resolve(&rule.url);
+                            if matches!(import_url.scheme.as_str(), "http" | "https")
+                                || self.is_local_url(&import_url)
+                            {
                                 self.fetch_css_imports(import_url, depth + 1);
                             }
                         }
                     }
                     // Relative `src` URLs belong to this sheet, so its font
                     // rules are resolved now, while its URL is known.
-                    self.queue_font_faces(&css, &resp.url);
+                    self.queue_font_faces(&css, &resp_url);
                     self.state.borrow_mut().net_css.push((key.clone(), css));
                     self.state.borrow_mut().mark_sheets_dirty();
                 }
             }
-            Err(e) => self.errors.push(format!("stylesheet {url}: {e}")),
+            None => self.errors.push(format!("stylesheet {url}: could not load")),
         }
     }
 
@@ -4010,6 +4184,14 @@ impl Page {
         stack: &mut Vec<String>,
         count: &mut usize,
     ) -> Result<HashMap<String, Value>, String> {
+        if self.extension_page
+            && key.contains("://")
+            && !key.starts_with("chrome-extension://")
+        {
+            return Err(format!(
+                "extension CSP blocked remote module {key}"
+            ));
+        }
         if let Some(ns) = self.module_cache.get(key) {
             return Ok(ns.clone());
         }
@@ -4036,6 +4218,12 @@ impl Page {
                         .unwrap_or(path);
                     std::fs::read_to_string(path)
                         .map_err(|e| format!("module {key}: {e}"))?
+                } else if key.starts_with("chrome-extension:") {
+                    let url = Url::parse(key).ok_or_else(|| format!("module {key}: bad URL"))?;
+                    let bytes = self
+                        .local_bytes(&url)
+                        .ok_or_else(|| format!("module {key}: not found"))?;
+                    String::from_utf8_lossy(&bytes).to_string()
                 } else {
                     let request = Request::get(key.to_string()).kind(ResourceType::Script);
                     let resp = self.client.fetch(request).map_err(|e| format!("module {key}: {e}"))?;
@@ -4356,8 +4544,9 @@ impl Page {
             veyra_common::util::parse_data_url(&url.to_string())
                 .map(|d| d.bytes)
                 .ok_or_else(|| "malformed data: URL".to_string())?
-        } else if url.scheme == "file" {
-            local_resource(url).ok_or_else(|| "file not found".to_string())?
+        } else if url.scheme == "file" || url.scheme == "chrome-extension" {
+            self.local_bytes(url)
+                .ok_or_else(|| format!("{} resource not found", url.scheme))?
         } else {
             let resp = self
                 .client
@@ -4401,6 +4590,21 @@ impl Page {
     /// Fetches and evaluates one `<script>` element.
     fn run_script_element(&mut self, job: ScriptJob) {
         let ScriptJob { node: script_node, src, ty, inline } = job;
+        if self.extension_page {
+            let allowed = src
+                .as_ref()
+                .map(|u| u.scheme == "chrome-extension" && u.host == self.url.host)
+                .unwrap_or(false);
+            if !allowed {
+                let what = src
+                    .as_ref()
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|| "inline".into());
+                self.extension_errors
+                    .push(format!("extension CSP blocked script {what}"));
+                return;
+            }
+        }
             // A parser script that page code already moved (and so ran) when
             // an earlier script re-inserted it must not run twice.
             if !self.state.borrow_mut().executed_scripts.insert(script_node) {
@@ -4585,7 +4789,13 @@ impl Page {
     /// documented cascade subset; removing an extension does not unwind CSS
     /// already applied to an open document.
     pub fn add_extension_css(&mut self, css: &str) {
-        self.state.borrow_mut().extra_css.push(css.to_string());
+        {
+            let mut s = self.state.borrow_mut();
+            s.extra_css.push(css.to_string());
+            // The incremental restyle only re-evaluates existing rules, so an
+            // injected sheet needs the full cascade pass to take effect.
+            s.mark_sheets_dirty();
+        }
         self.rebuild();
     }
 
