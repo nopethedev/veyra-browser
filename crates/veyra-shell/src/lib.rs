@@ -10,7 +10,8 @@ use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, Wind
 
 use veyra_gpu as gpu;
 use veyra_common::{Color, EditCommand, Rect, Size, TextEdit};
-use veyra_engine::{Browser, KeyInput, Page};
+use veyra_engine::devtools::highlight_color;
+use veyra_engine::{dock_height, panel_rect, Browser, DevPanel, KeyInput, Page};
 use veyra_paint::{Canvas, FontSystem};
 use veyra_layout::FontSpec;
 
@@ -32,7 +33,6 @@ const ACCENT_DARK: Color = Color::rgb(24, 62, 52);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Overlay {
     None,
-    DevTools,
     History,
     Bookmarks,
 }
@@ -61,6 +61,9 @@ struct Shell {
     /// Fallback clipboard when the system one is unavailable.
     local_clipboard: String,
     overlay: Overlay,
+    dev: DevPanel,
+    /// (pointer y, panel height) while the dock's top edge is being dragged.
+    dev_drag: Option<(f32, f32)>,
     status: String,
     /// Persistent disclosure for the extension runtime. It must stay visible
     /// because the MV3 background is a cooperative emulation, not a Worker.
@@ -142,6 +145,8 @@ pub fn run_with_extensions(home: Option<String>, extensions: &[String]) -> Resul
         clipboard: arboard::Clipboard::new().ok(),
         local_clipboard: String::new(),
         overlay: Overlay::None,
+        dev: DevPanel::new(),
+        dev_drag: None,
         status: String::new(),
         extension_label,
         mouse_down: false,
@@ -152,6 +157,7 @@ pub fn run_with_extensions(home: Option<String>, extensions: &[String]) -> Resul
         frame: None,
         buffer: Vec::new(),
     };
+    shell.dev.height = load_dev_height();
     shell.resize(1280, 820);
     while window.is_open() {
         let (w, h) = window.get_size();
@@ -250,6 +256,7 @@ pub fn run_with_extensions(home: Option<String>, extensions: &[String]) -> Resul
         }
     }
     shell.browser.save_profile();
+    save_dev_height(shell.dev.height);
     Ok(())
 }
 
@@ -282,8 +289,38 @@ impl Shell {
     fn resize(&mut self, w: usize, h: usize) {
         self.pending_render = true;
         self.last_size = (w, h);
-        let content_h = (h as f32 - CHROME_H).max(100.0);
+        // The page lays out into the space the chrome and the dock leave. On a
+        // phone the dock is a full-height sheet, so the page is kept at a
+        // minimal viewport behind it rather than reflowing to a sliver.
+        let content_h = if self.dev.open {
+            if w < 700 {
+                1.0
+            } else {
+                let dock = dock_height(w as f32, h as f32, CHROME_H, self.dev.height);
+                (h as f32 - CHROME_H - dock).max(1.0)
+            }
+        } else {
+            (h as f32 - CHROME_H).max(1.0)
+        };
         self.browser.set_viewport(Size::new(w as f32, content_h));
+    }
+
+    fn toggle_devtools(&mut self, w: usize, h: usize) {
+        let Shell { browser, dev, .. } = self;
+        let open = !dev.open;
+        match browser.active_page_mut() {
+            Some(page) => dev.set_open(page, open),
+            None => dev.open = open,
+        }
+        self.overlay = Overlay::None;
+        self.dev.console_focus = false;
+        self.dev_drag = None;
+        self.resize(w, h);
+    }
+
+    fn dev_panel_rect(&self, w: usize, h: usize) -> veyra_common::Rect {
+        let height = dock_height(w as f32, h as f32, CHROME_H, self.dev.height);
+        panel_rect(w, h, CHROME_H, height)
     }
 
     fn active_page_mut(&mut self) -> Option<&mut Page> {
@@ -314,7 +351,7 @@ impl Shell {
         self.editing = false;
         self.status.clear();
         let (w, h) = self.last_size;
-        self.browser.set_viewport(Size::new(w as f32, (h as f32 - CHROME_H).max(100.0)));
+        self.resize(w, h);
     }
 
     fn handle_input(&mut self, window: &mut Window, w: usize, h: usize) {
@@ -335,9 +372,17 @@ impl Shell {
             activity = true;
             match key {
                 Key::F5 => self.browser.reload(),
-                Key::F12 => self.toggle_overlay(Overlay::DevTools),
+                Key::F12 => self.toggle_devtools(w, h),
                 Key::Escape => {
-                    if self.editing {
+                    if self.dev.open {
+                        if self.dev.picker {
+                            self.dev.picker = false;
+                        } else if self.dev.console_focus {
+                            self.dev.console_focus = false;
+                        } else {
+                            self.toggle_devtools(w, h);
+                        }
+                    } else if self.editing {
                         self.editing = false;
                         self.address = TextEdit::default();
                         self.overlay = Overlay::None;
@@ -357,6 +402,7 @@ impl Shell {
                     self.editing = false;
                 }
                 Key::R if ctrl => self.browser.reload(),
+                Key::I if ctrl && shift => self.toggle_devtools(w, h),
                 Key::H if ctrl => self.toggle_overlay(Overlay::History),
                 Key::B if ctrl => self.toggle_overlay(Overlay::Bookmarks),
                 Key::D if ctrl => {
@@ -370,7 +416,12 @@ impl Shell {
                 Key::Left if alt => self.browser.back(),
                 Key::Right if alt => self.browser.forward(),
                 Key::Enter => {
-                    if self.editing {
+                    if self.dev.open && self.dev.console_focus {
+                        let Shell { browser, dev, .. } = self;
+                        if let Some(page) = browser.active_page_mut() {
+                            dev.submit_console(page);
+                        }
+                    } else if self.editing {
                         let value = self.address.text.clone();
                         self.navigate(&value);
                     } else {
@@ -405,6 +456,12 @@ impl Shell {
                 Key::PageDown => "PageDown",
                 _ => continue,
             };
+            if self.dev.open && self.dev.console_focus {
+                if name == "Backspace" {
+                    self.dev.console_input.pop();
+                }
+                continue;
+            }
             if self.editing {
                 let cmd = match name {
                     "Backspace" => Some(EditCommand::Backspace { word: ctrl }),
@@ -429,7 +486,14 @@ impl Shell {
             activity = true;
         }
         if !typed.is_empty() && !ctrl && !alt {
-            if self.editing {
+            if self.dev.open && self.dev.console_focus {
+                let Shell { browser, dev, .. } = self;
+                if let Some(page) = browser.active_page_mut() {
+                    for c in typed.chars() {
+                        dev.console_key(page, "", Some(c));
+                    }
+                }
+            } else if self.editing {
                 self.address.insert(&typed);
             } else if let Some(page) = self.active_page_mut() {
                 page.handle_text_input(&typed);
@@ -443,11 +507,42 @@ impl Shell {
         let (mx, my) = window.get_mouse_pos(MouseMode::Discard).unwrap_or((-1.0, -1.0));
         let down = window.get_mouse_down(MouseButton::Left);
         let pressed = down && !self.mouse_down;
+        let released = !down && self.mouse_down;
         if down || pressed {
             activity = true;
         }
+        if self.dev.open {
+            let panel = self.dev_panel_rect(w, h);
+            // Dragging the dock's top edge resizes it; the page relayouts at
+            // the new height on every step so no stale offset survives.
+            if pressed && w >= 700 && (my as f32 - panel.y).abs() <= 6.0 {
+                self.dev_drag = Some((my as f32, self.dev.height));
+                activity = true;
+            } else if let Some((start_y, start_h)) = self.dev_drag {
+                if down {
+                    let max = (h as f32 - CHROME_H - 120.0).max(140.0);
+                    self.dev.height = (start_h + start_y - my as f32).clamp(140.0, max);
+                    self.resize(w, h);
+                    activity = true;
+                }
+                if released {
+                    save_dev_height(self.dev.height);
+                    self.dev_drag = None;
+                }
+            }
+            if self.dev.picker && !down && my >= CHROME_H && (my as f32) < panel.y {
+                let before = self.dev.hover;
+                let Shell { browser, dev, .. } = self;
+                if let Some(page) = browser.active_page_mut() {
+                    dev.hover_at(page, mx as f32, my as f32 - CHROME_H);
+                }
+                if before != dev.hover {
+                    activity = true;
+                }
+            }
+        }
         self.mouse_down = down;
-        if pressed && mx >= 0.0 && my >= 0.0 {
+        if pressed && mx >= 0.0 && my >= 0.0 && self.dev_drag.is_none() {
             self.click(mx as f32, my as f32, w, h);
         }
         // Each axis scrolls its own direction. Feeding the vertical wheel into
@@ -459,16 +554,25 @@ impl Shell {
         if wheel_x.abs() > 0.01 || wheel_y.abs() > 0.01 {
             activity = true;
         }
-        if (wheel_x.abs() > 0.01 || wheel_y.abs() > 0.01)
-            && my as f32 >= CHROME_H
-            && self.overlay == Overlay::None
-        {
-            if let Some(page) = self.active_page_mut() {
-                // Whole pixels keep the incremental scroll path (shift the
-                // painted bitmap, rasterise only the exposed strip) usable.
-                let dx = (-wheel_x * 120.0).round();
-                let dy = (-wheel_y * 120.0).round();
-                page.scroll_by(dx, dy);
+        if wheel_x.abs() > 0.01 || wheel_y.abs() > 0.01 {
+            let panel_y = if self.dev.open { Some(self.dev_panel_rect(w, h).y) } else { None };
+            match panel_y {
+                Some(top) if (my as f32) >= top => {
+                    let Shell { browser, dev, .. } = self;
+                    if let Some(page) = browser.active_page_mut() {
+                        dev.wheel(page, wheel_y * 120.0);
+                    }
+                }
+                _ if my as f32 >= CHROME_H && self.overlay == Overlay::None => {
+                    if let Some(page) = self.active_page_mut() {
+                        // Whole pixels keep the incremental scroll path (shift the
+                        // painted bitmap, rasterise only the exposed strip) usable.
+                        let dx = (-wheel_x * 120.0).round();
+                        let dy = (-wheel_y * 120.0).round();
+                        page.scroll_by(dx, dy);
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -572,6 +676,28 @@ impl Shell {
     }
 
     fn click(&mut self, x: f32, y: f32, w: usize, h: usize) {
+        if self.dev.open {
+            let panel = self.dev_panel_rect(w, h);
+            if x >= panel.x && y >= panel.y {
+                let Shell { browser, dev, .. } = self;
+                if let Some(page) = browser.active_page_mut() {
+                    dev.click(page, x - panel.x, y - panel.y);
+                }
+                if !dev.open {
+                    self.resize(w, h);
+                }
+                self.pending_render = true;
+                return;
+            }
+            if self.dev.picker && y >= CHROME_H {
+                let Shell { browser, dev, .. } = self;
+                if let Some(page) = browser.active_page_mut() {
+                    dev.pick(page, x, y - CHROME_H);
+                }
+                self.pending_render = true;
+                return;
+            }
+        }
         if self.overlay != Overlay::None {
             if x > w as f32 - OVERLAY_W {
                 if y < TAB_H && x > w as f32 - 32.0 {
@@ -627,6 +753,8 @@ impl Shell {
                 self.browser.forward();
             } else if x < 112.0 {
                 self.browser.reload();
+            } else if x < 152.0 {
+                self.toggle_devtools(w, h);
             } else if x > w as f32 - 44.0 {
                 self.browser.bookmark_current();
                 self.status = if self.browser.is_bookmarked() {
@@ -703,22 +831,56 @@ impl Shell {
         self.draw_bookmarks(&mut canvas, w, h);
 
         let mut scroll_state = None;
-        if let Some(page) = self.active_page_mut() {
+        let mut highlight = None;
+        let Shell { browser, dev, .. } = self;
+        if let Some(page) = browser.active_page_mut() {
             // `paint` returns a cached bitmap until the page, scroll offset or
             // viewport changes, so idle frames only composite instead of
             // laying out and rasterizing the whole document again.
-            scroll_state = Some((page.content_size(), page.scroll()));
-            let dst = Rect::new(0.0, CHROME_H, (w as f32).max(1.0), (h as f32 - CHROME_H).max(1.0));
-            let clip = Rect::new(0.0, CHROME_H, w as f32, h as f32 - CHROME_H);
+            let viewport_h = page.viewport.h;
+            scroll_state = Some((page.content_size(), page.scroll(), viewport_h));
+            let dst = Rect::new(0.0, CHROME_H, (w as f32).max(1.0), viewport_h.max(1.0));
+            let clip = Rect::new(0.0, CHROME_H, w as f32, (h as f32 - CHROME_H).max(1.0));
             if canvas.is_recording() {
                 canvas.composite_list(page.display_list(), dst, 1.0, clip);
             } else {
                 let content = page.paint();
                 canvas.composite(content, dst, 1.0, clip);
             }
+            if dev.open && dev.picker {
+                if let Some(node) = dev.hover {
+                    if let Some(b) = page.devtools_box_model(node) {
+                        highlight = Some((b, page.scroll()));
+                    }
+                }
+            }
         }
-        if let Some((content_size, scroll)) = scroll_state {
-            self.draw_scrollbar(&mut canvas, content_size, scroll, w, h);
+        if let Some((b, scroll)) = highlight {
+            // Standard devtools colours, outermost first: margin orange,
+            // border yellow, padding green, content blue. The fills are
+            // translucent, so the nested boxes tint each other.
+            let clip = Rect::new(0.0, CHROME_H, w as f32, (h as f32 - CHROME_H).max(1.0));
+            for (part, r) in [
+                ("margin", b.margin),
+                ("border", b.border),
+                ("padding", b.padding),
+                ("content", b.content),
+            ] {
+                let screen = Rect::new(r.x - scroll.x, CHROME_H + r.y - scroll.y, r.w, r.h);
+                canvas.fill_rect(screen, highlight_color(part), clip);
+            }
+        }
+        if let Some((content_size, scroll, viewport_h)) = scroll_state {
+            self.draw_scrollbar(&mut canvas, content_size, scroll, w, h, viewport_h);
+        }
+
+        if self.dev.open {
+            let rect = self.dev_panel_rect(w, h);
+            let Shell { browser, dev, fonts, .. } = self;
+            match browser.active_page_mut() {
+                Some(page) => dev.paint(page, &mut canvas, fonts, rect),
+                None => canvas.fill_rect(rect, Color::rgb(24, 26, 31), Rect::new(0.0, 0.0, w as f32, h as f32)),
+            }
         }
 
         if self.browser.is_loading() {
@@ -734,11 +896,11 @@ impl Shell {
             self.draw_overlay(&mut canvas, w, h);
         }
 
-        if !self.extension_label.is_empty() {
+        if !self.extension_label.is_empty() && !self.dev.open {
             let label = self.extension_label.clone();
             draw_text(&mut self.fonts, &mut canvas, &label, 12.0, h as f32 - 34.0, 24.0, 11.0, false, DIM, Rect::new(0.0, 0.0, w as f32, h as f32));
         }
-        if !self.status.is_empty() {
+        if !self.status.is_empty() && !self.dev.open {
             let status = self.status.clone();
             let bg = Rect::new(12.0, h as f32 - 34.0, (status.chars().count() as f32 * 7.4 + 24.0).min(w as f32 - 24.0), 24.0);
             canvas.fill_round_rect(bg, 8.0, BG3, Rect::new(0.0, 0.0, w as f32, h as f32));
@@ -793,7 +955,19 @@ impl Shell {
                 clip,
             );
         }
-        let url_x = 116.0;
+        draw_text(
+            &mut self.fonts,
+            canvas,
+            "{}",
+            116.0,
+            y,
+            TOOL_H,
+            12.0,
+            true,
+            if self.dev.open { ACCENT } else { DIM },
+            clip,
+        );
+        let url_x = 152.0;
         let url_w = (w as f32 - url_x - 100.0).max(80.0);
         let bar = Rect::new(url_x, y + 8.0, url_w, 30.0);
         canvas.fill_round_rect(bar, 9.0, BG, clip);
@@ -829,7 +1003,7 @@ impl Shell {
         let star = if self.browser.is_bookmarked() { "*" } else { "+" };
         draw_text(&mut self.fonts, canvas, star, w as f32 - 38.0, y, TOOL_H, 18.0, false, if self.browser.is_bookmarked() { ACCENT } else { DIM }, clip);
         draw_text(&mut self.fonts, canvas, "H", w as f32 - 76.0, y, TOOL_H, 13.0, true, DIM, clip);
-        if !self.status.is_empty() {
+        if !self.status.is_empty() && !self.dev.open {
             let status = self.status.clone();
             draw_text(&mut self.fonts, canvas, &status, w as f32 - 330.0, y, TOOL_H, 11.0, false, DIM, clip);
         }
@@ -870,8 +1044,10 @@ impl Shell {
         scroll: veyra_common::Point,
         w: usize,
         h: usize,
+        viewport_h: f32,
     ) {
-        let content_h = (h as f32 - CHROME_H).max(1.0);
+        let content_h = viewport_h.max(1.0);
+        let _ = h;
         let total = content_size.h.max(content_h);
         if total <= content_h + 1.0 {
             return;
@@ -892,7 +1068,6 @@ impl Shell {
         canvas.fill_rect(Rect::new(x, 0.0, OVERLAY_W, h as f32), Color::rgb(18, 20, 25), clip);
         canvas.fill_rect(Rect::new(x, 0.0, 1.0, h as f32), BG3, clip);
         let title = match self.overlay {
-            Overlay::DevTools => "Developer tools",
             Overlay::History => "History",
             Overlay::Bookmarks => "Bookmarks",
             Overlay::None => "",
@@ -900,7 +1075,6 @@ impl Shell {
         draw_text(&mut self.fonts, canvas, title, x + 20.0, 0.0, 44.0, 14.0, true, FG, clip);
         draw_text(&mut self.fonts, canvas, "x", w as f32 - 28.0, 0.0, 44.0, 14.0, false, DIM, clip);
         match self.overlay {
-            Overlay::DevTools => self.draw_devtools(canvas, x, h, clip),
             Overlay::History => {
                 let mut y = 60.0;
                 let entries: Vec<(String, String)> = self
@@ -947,53 +1121,38 @@ impl Shell {
         }
     }
 
-    fn draw_devtools(&mut self, canvas: &mut Canvas, x: f32, h: usize, clip: Rect) {
-        let mut y = 56.0;
-        let report = self
-            .browser
-            .active_tab()
-            .map(|t| t.page.info())
-            .unwrap_or_else(|| "No page loaded".into());
-        for line in report.lines().take(4) {
-            draw_text(&mut self.fonts, canvas, line, x + 20.0, y, 17.0, 11.0, false, DIM, clip);
-            y += 17.0;
-        }
-        y += 10.0;
-        draw_text(&mut self.fonts, canvas, "Console", x + 20.0, y, 20.0, 13.0, true, FG, clip);
-        y += 24.0;
-        let (logs, errors, failed) = {
-            let tab = self.browser.active_tab();
-            match tab {
-                Some(t) => (
-                    t.page.console.borrow().iter().rev().take(40).cloned().collect::<Vec<_>>(),
-                    t.page.errors.iter().rev().take(40).cloned().collect::<Vec<_>>(),
-                    t.page.url.to_string(),
-                ),
-                None => (vec![], vec![], String::new()),
-            }
-        };
-        let _ = failed;
-        for log in errors.into_iter().rev() {
-            draw_text(&mut self.fonts, canvas, &truncate(&log, 70), x + 20.0, y, 15.0, 10.5, false, Color::rgb(248, 113, 113), clip);
-            y += 15.0;
-            if y > h as f32 - 24.0 {
-                return;
-            }
-        }
-        for log in logs {
-            draw_text(&mut self.fonts, canvas, &truncate(&log, 70), x + 20.0, y, 15.0, 10.5, false, FG, clip);
-            y += 15.0;
-            if y > h as f32 - 24.0 {
-                return;
-            }
-        }
-        draw_text(&mut self.fonts, canvas, "Ctrl+H history · Ctrl+B bookmarks · F12 close", x + 20.0, h as f32 - 26.0, 20.0, 10.0, false, DIM, clip);
-    }
 }
 
 /// Pen advance of `text` as `draw_text` lays it out.
 fn text_width(fonts: &FontSystem, text: &str, spec: &FontSpec) -> f32 {
     text.chars().filter(|c| *c != '\n' && *c != '\r').map(|c| fonts.glyph(spec, c).advance).sum()
+}
+
+fn shell_state_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(std::path::PathBuf::from))
+        .map(|h| h.join(".veyra").join("shell.tsv"))
+}
+
+/// The dock height the user left behind, so opening devtools next session
+/// restores it. Missing or invalid state means the default 260px.
+fn load_dev_height() -> f32 {
+    let Some(path) = shell_state_path() else { return 260.0 };
+    let Ok(text) = std::fs::read_to_string(path) else { return 260.0 };
+    text.lines()
+        .find_map(|line| line.strip_prefix("D\t"))
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|h| h.is_finite() && *h >= 140.0)
+        .unwrap_or(260.0)
+}
+
+fn save_dev_height(height: f32) {
+    let Some(path) = shell_state_path() else { return };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, format!("D\t{height}\n"));
 }
 
 fn extension_label(browser: &Browser) -> String {

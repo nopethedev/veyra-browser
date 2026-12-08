@@ -5,6 +5,7 @@ pub mod bindings;
 pub mod browser;
 pub mod browser_compat;
 pub mod canvas_api;
+pub mod devtools;
 pub mod dom_api;
 pub mod event_api;
 pub mod extensions;
@@ -16,4 +17,5 @@ mod webgl_constants;
 
 pub use browser::{Bookmark, Browser, HistoryEntry, Tab};
 pub use page::{fetch_document, key_code_for, live_pages, KeyInput, LoadOptions, LoadStep, LoadedDocument, Page};
+pub use devtools::{dock_height, panel_rect, DevConsoleEntry, DevPanel, DevSelection, DevTab};
 pub use state::DomState;

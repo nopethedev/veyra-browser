@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><style>
+  body { margin: 0; font-family: sans-serif; }
+  .card {
+    padding: 10px;
+    border: 2px solid #333333;
+    margin: 8px;
+    width: 300px;
+    color: rgb(10, 20, 30);
+    font-size: 16px;
+    line-height: 20px;
+  }
+  .extra { background-color: #f4f4f4; }
+</style></head>
+<body>
+  <div id="wrap"><div class="card extra" id="box"><p>Hello <b>world</b></p></div></div>
+  <script>
+    window.addItem = function () {
+      var d = document.createElement('div');
+      d.id = 'late';
+      d.textContent = 'late';
+      document.body.appendChild(d);
+    };
+  </script>
+</body></html>

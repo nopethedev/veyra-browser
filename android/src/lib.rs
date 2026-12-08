@@ -15,7 +15,7 @@ use android_activity::input::{
 use android_activity::ndk::hardware_buffer_format::HardwareBufferFormat;
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
 use veyra_common::{Color, Point, Rect, Size};
-use veyra_engine::{Browser, KeyInput, Page};
+use veyra_engine::{Browser, DevPanel, KeyInput, Page};
 use veyra_layout::FontSpec;
 use veyra_paint::{Canvas, FontSystem};
 
@@ -54,6 +54,7 @@ struct ChromeView {
     can_back: bool,
     loading: bool,
     loading_phase: f32,
+    dev_open: bool,
 }
 
 struct State {
@@ -74,6 +75,11 @@ struct State {
     loading_phase: f32,
     last_loading_frame: Instant,
     needs_render: bool,
+    dev: DevPanel,
+    /// The devtools console owns the IME instead of the URL bar or a page field.
+    dev_focus: bool,
+    /// Last physical window size, so toggling the sheet can relayout.
+    last_px: (usize, usize),
 }
 
 impl State {
@@ -94,12 +100,16 @@ impl State {
             loading_phase: 0.0,
             last_loading_frame: Instant::now(),
             needs_render: true,
+            dev: DevPanel::new(),
+            dev_focus: false,
+            last_px: (0, 0),
         }
     }
 
     fn resize(&mut self, width: usize, height: usize) {
         let width = width.max(1);
         let height = height.max(1);
+        self.last_px = (width, height);
         let chrome = (CHROME_DP * self.scale).clamp(CHROME_MIN_PX, CHROME_MAX_PX);
         self.chrome_h = chrome.round();
         // The page lays out in CSS pixels, not physical pixels. Android's
@@ -107,7 +117,9 @@ impl State {
         // physical pixels because it owns the top strip of the framebuffer.
         let page_px = height.saturating_sub(self.chrome_h as usize).max(1);
         let css_w = (width as f32 / self.scale).max(1.0);
-        let css_h = (page_px as f32 / self.scale).max(1.0);
+        // The devtools sheet takes over the whole page area, so the page behind
+        // it lays out at a minimal viewport instead of half a phone screen.
+        let css_h = if self.dev.open { 1.0 } else { (page_px as f32 / self.scale).max(1.0) };
         let viewport = (css_w.round() as usize, css_h.round() as usize);
         let changed = self.viewport != viewport;
         self.viewport = viewport;
@@ -159,6 +171,7 @@ impl State {
                 .map(|b| b.is_loading())
                 .unwrap_or(false),
             loading_phase: self.loading_phase,
+            dev_open: self.dev.open,
         }
     }
 
@@ -183,11 +196,12 @@ impl State {
     }
 
     fn dismiss_ime(&mut self, app: &AndroidApp) {
-        if self.url_focus || self.page_focus {
+        if self.url_focus || self.page_focus || self.dev_focus {
             app.hide_soft_input(false);
         }
         self.url_focus = false;
         self.page_focus = false;
+        self.dev_focus = false;
         self.url_draft.clear();
         self.ime_text.clear();
         self.needs_render = true;
@@ -249,6 +263,43 @@ impl State {
         self.needs_render = true;
     }
 
+    fn focus_dev(&mut self, app: &AndroidApp) {
+        self.url_focus = false;
+        self.page_focus = false;
+        self.dev_focus = true;
+        self.ime_text = self.dev.console_input.clone();
+        let n = self.ime_text.chars().count();
+        self.ime_selection = (n, n);
+        let mut options = ImeOptions::empty();
+        options.set_action(TextInputAction::Send);
+        app.set_ime_editor_info(
+            InputType::TYPE_CLASS_TEXT | InputType::TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+            TextInputAction::Send,
+            options,
+        );
+        app.set_text_input_state(TextInputState {
+            text: self.ime_text.clone(),
+            selection: TextSpan { start: n, end: n },
+            compose_region: None,
+        });
+        app.show_soft_input(false);
+        self.needs_render = true;
+    }
+
+    fn toggle_dev(&mut self, app: &AndroidApp) {
+        let open = !self.dev.open;
+        self.dev_focus = false;
+        self.dismiss_ime(app);
+        let State { browser, dev, .. } = self;
+        match browser.as_mut().and_then(|b| b.active_page_mut()) {
+            Some(page) => dev.set_open(page, open),
+            None => dev.open = open,
+        }
+        let (w, h) = self.last_px;
+        self.resize(w, h);
+        self.needs_render = true;
+    }
+
     fn apply_ime(&mut self, state: &TextInputState) {
         log::info!(
             "ime state: {} chars, url={}, page={}",
@@ -256,7 +307,9 @@ impl State {
             self.url_focus,
             self.page_focus
         );
-        if self.url_focus {
+        if self.dev_focus {
+            self.dev.console_input = state.text.clone();
+        } else if self.url_focus {
             self.url_draft = state.text.clone();
         } else if self.page_focus {
             let Some(input) = focused_page_input(self.browser.as_ref()) else {
@@ -326,7 +379,15 @@ impl State {
     }
 
     fn enter(&mut self, app: &AndroidApp) {
-        if self.url_focus {
+        if self.dev_focus {
+            let State { browser, dev, .. } = self;
+            if let Some(page) = browser.as_mut().and_then(|b| b.active_page_mut()) {
+                dev.submit_console(page);
+            }
+            self.ime_text.clear();
+            self.focus_dev(app);
+            self.needs_render = true;
+        } else if self.url_focus {
             self.submit_url(app);
         } else if self.page_focus {
             self.submit_page(app);
@@ -336,7 +397,11 @@ impl State {
     fn tap(&mut self, app: &AndroidApp, x: f32, y: f32) {
         log::info!("tap at {x:.0},{y:.0} (chrome_h {:.0})", self.chrome_h);
         if y < self.chrome_h {
-            let (back, bar) = chrome_rects(self.viewport.0 as f32 * self.scale, self.chrome_h, self.scale);
+            let (back, bar, dev) = chrome_rects(self.viewport.0 as f32 * self.scale, self.chrome_h, self.scale);
+            if dev.contains(Point::new(x, y)) {
+                self.toggle_dev(app);
+                return;
+            }
             if back.contains(Point::new(x, y)) || (x < bar.x && y < self.chrome_h) {
                 if self.url_focus || self.page_focus {
                     self.dismiss_ime(app);
@@ -353,6 +418,26 @@ impl State {
             return;
         }
 
+        if self.dev.open {
+            let State { browser, dev, .. } = self;
+            if let Some(page) = browser.as_mut().and_then(|b| b.active_page_mut()) {
+                dev.click(page, x, y - self.chrome_h);
+            }
+            if !dev.open {
+                let (w, h) = self.last_px;
+                self.dismiss_ime(app);
+                self.resize(w, h);
+                self.needs_render = true;
+                return;
+            }
+            if dev.console_focus {
+                self.focus_dev(app);
+            } else {
+                self.dismiss_ime(app);
+            }
+            self.needs_render = true;
+            return;
+        }
         let scale = self.scale;
         let page_y = (y - self.chrome_h) / scale;
         let nav = self
@@ -421,18 +506,19 @@ fn focused_page_input(browser: Option<&Browser>) -> Option<PageInput> {
     })
 }
 
-fn chrome_rects(width: f32, height: f32, scale: f32) -> (Rect, Rect) {
+fn chrome_rects(width: f32, height: f32, scale: f32) -> (Rect, Rect, Rect) {
     let pad = (7.0 * scale).max(6.0);
     let size = (height - pad * 2.0).max(1.0);
     let back = Rect::new(pad, pad, size, size);
     let x = back.right() + (9.0 * scale).max(6.0);
+    let dev = Rect::new(width - pad - size, pad, size, size);
     let bar = Rect::new(
         x,
         pad,
-        (width - x - pad).max(1.0),
+        (dev.x - x - (7.0 * scale).max(6.0)).max(1.0),
         (height - pad * 2.0).max(1.0),
     );
-    (back, bar)
+    (back, bar, dev)
 }
 
 fn draw_text(
@@ -469,7 +555,7 @@ fn paint_chrome(view: &ChromeView, fonts: &FontSystem) -> Canvas {
     let clip = Rect::new(0.0, 0.0, width, height);
     canvas.fill_rect(clip, Color::rgb(232, 234, 237), clip);
 
-    let (back, bar) = chrome_rects(width, height, view.scale);
+    let (back, bar, dev) = chrome_rects(width, height, view.scale);
     let back_color = if view.can_back {
         Color::rgb(60, 64, 67)
     } else {
@@ -493,6 +579,30 @@ fn paint_chrome(view: &ChromeView, fonts: &FontSystem) -> Canvas {
         back.x + (back.w - cw) * 0.5,
         back.y + back.h * 0.5 + back_spec.size * 0.34,
         back_color,
+        clip,
+    );
+
+    canvas.fill_round_rect(dev, dev.w * 0.5, Color::rgb(248, 249, 250), clip);
+    if view.dev_open {
+        canvas.stroke_round_rect(dev, dev.w * 0.5, 2.0 * view.scale, Color::rgb(26, 115, 232), clip);
+    }
+    let dev_spec = FontSpec {
+        family: "sans-serif".into(),
+        size: 14.0 * view.scale,
+        weight: 700,
+        italic: false,
+        letter_spacing: 0.0,
+    };
+    let dev_label = "{}";
+    let dw = text_width(fonts, &dev_spec, dev_label);
+    draw_text(
+        &mut canvas,
+        fonts,
+        &dev_spec,
+        dev_label,
+        dev.x + (dev.w - dw) * 0.5,
+        dev.y + dev.h * 0.5 + dev_spec.size * 0.34,
+        if view.dev_open { Color::rgb(26, 115, 232) } else { Color::rgb(60, 64, 67) },
         clip,
     );
 
@@ -648,7 +758,7 @@ fn run(app: AndroidApp) {
                                         state.dragging = true;
                                     }
                                 }
-                                if state.dragging && dy.abs() > 0.5 && y >= state.chrome_h {
+                                if state.dragging && dy.abs() > 1.0 && y >= state.chrome_h && !state.dev.open {
                                     // Touch deltas are physical; the document scrolls in CSS px.
                                     state.scroll(dy / state.scale);
                                 }
@@ -711,7 +821,9 @@ fn run(app: AndroidApp) {
             }
         }
         if back {
-            if state.url_focus || state.page_focus {
+            if state.dev.open {
+                state.toggle_dev(&app);
+            } else if state.url_focus || state.page_focus || state.dev_focus {
                 state.dismiss_ime(&app);
             } else {
                 state.back();
@@ -761,24 +873,35 @@ fn run(app: AndroidApp) {
 
         if state.needs_render {
             let view = state.chrome_view();
-            if let Some(page) = state.browser.as_mut().and_then(|b| b.active_page_mut()) {
-                present(&app, page, &view);
+            let State { browser, dev, .. } = &mut state;
+            if let Some(page) = browser.as_mut().and_then(|b| b.active_page_mut()) {
+                present(&app, page, &view, dev);
                 state.needs_render = false;
             }
         }
     }
 }
 
-fn present(app: &AndroidApp, page: &mut Page, view: &ChromeView) {
+fn present(app: &AndroidApp, page: &mut Page, view: &ChromeView, dev: &mut DevPanel) {
     let Some(window) = app.native_window() else { return };
     let win_w = window.width().max(1) as usize;
     let win_h = window.height().max(1) as usize;
     let fonts = page.fonts.clone();
     let chrome = paint_chrome(view, &fonts);
+    let chrome_h = view.height as usize;
+    let sheet = if dev.open {
+        let mut canvas = Canvas::new(win_w, win_h.saturating_sub(chrome_h).max(1));
+        let rect = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
+        dev.paint(page, &mut canvas, &fonts, rect);
+        Some(canvas)
+    } else {
+        None
+    };
     let canvas = page.paint();
     let w = win_w.min(canvas.width.max(1));
-    let h = win_h.min(canvas.height.max(1));
-    let chrome_h = view.height as usize;
+    // The sheet is painted below the chrome for the whole window; the page
+    // canvas is only a minimal viewport while the sheet covers it.
+    let h = if sheet.is_some() { win_h } else { win_h.min(canvas.height.max(1)) };
     if w == 0 || h == 0 {
         return;
     }
@@ -823,15 +946,16 @@ fn present(app: &AndroidApp, page: &mut Page, view: &ChromeView) {
             continue;
         }
         let src_row = y - chrome_h;
-        if src_row >= canvas.height {
+        let source = sheet.as_ref().unwrap_or(canvas);
+        if src_row >= source.height {
             continue;
         }
-        let src = src_row * canvas.width;
-        for x in 0..width.min(canvas.width) {
+        let src = src_row * source.width;
+        for x in 0..width.min(source.width) {
             let i = (src + x) * 4;
-            let r = canvas.pixels[i] as u32;
-            let g = canvas.pixels[i + 1] as u32;
-            let b = canvas.pixels[i + 2] as u32;
+            let r = source.pixels[i] as u32;
+            let g = source.pixels[i + 1] as u32;
+            let b = source.pixels[i + 2] as u32;
             unsafe {
                 *bits.add(dst + x) = r | (g << 8) | (b << 16) | 0xff00_0000;
             }

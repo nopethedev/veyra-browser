@@ -19,6 +19,16 @@ use crate::values::BoxSizing;
 use crate::ua::UA_CSS;
 use crate::values::{Display, Length, MediaEnv};
 
+/// One winning declaration, with the selector that supplied it.
+#[derive(Debug, Clone)]
+pub struct CascadedDeclaration {
+    pub property: String,
+    pub value: String,
+    pub selector: String,
+    pub origin: Origin,
+    pub important: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PseudoElement {
     Before,
@@ -516,6 +526,113 @@ impl StyleEngine {
             stats.css_bytes += s.bytes;
         }
         stats
+    }
+
+    /// The winning declaration for each requested property on `node`, as the
+    /// cascade resolves it. Unlike reading the computed style, this keeps the
+    /// selector and origin that won, which the inspector shows.
+    ///
+    /// Scope: document and user-agent sheets, media queries and cascade layers
+    /// are honoured. Shadow-scoped sheets, `::part`/`::slotted`, `@container`
+    /// rules and presentation hints are not walked here (they are when the
+    /// computed style is built), so a node styled only through one of those
+    /// reports no winner rather than a wrong one.
+    pub fn winning_declarations(
+        &self,
+        doc: &Document,
+        node: NodeId,
+        properties: &[&str],
+    ) -> Vec<CascadedDeclaration> {
+        let mut winners: HashMap<String, ((u8, u8, u32, u16, u16, u16, u32), u32, CascadedDeclaration)> = HashMap::new();
+        let ctx = MatchContext {
+            hover: self.hover,
+            active: self.active,
+            focus: self.focus,
+            target: self.target.as_deref(),
+            visited: &self.visited,
+            scope: None,
+        };
+        let mut seq: u32 = 0;
+        for (sheet_idx, sheet) in std::iter::once(&self.ua).chain(self.author.iter()).enumerate() {
+            for rule in &sheet.rules {
+                if !media_matches(&rule.media, &self.media) || rule.container.is_some() {
+                    continue;
+                }
+                let mut best: Option<Specificity> = None;
+                for sel in &rule.selectors {
+                    if sel.pseudo_element.is_some() {
+                        continue;
+                    }
+                    if matcher(doc, node, sel, &ctx) {
+                        best = Some(match best {
+                            Some(b) => b.max(sel.specificity),
+                            None => sel.specificity,
+                        });
+                    }
+                }
+                let Some(spec) = best else { continue };
+                let layer = rule
+                    .layer
+                    .and_then(|li| self.layer_ranks.get(sheet_idx).and_then(|v| v.get(li).copied()))
+                    .unwrap_or(u32::MAX);
+                for d in &rule.declarations {
+                    if !properties.is_empty() && !properties.contains(&d.name.as_str()) {
+                        continue;
+                    }
+                    let key = rank_key(sheet.origin, d.important, layer, spec, seq);
+                    let packed = key;
+                    let entry = CascadedDeclaration {
+                        property: d.name.clone(),
+                        value: d.value.clone(),
+                        selector: rule.selector_text.clone(),
+                        origin: sheet.origin,
+                        important: d.important,
+                    };
+                    let replace = winners
+                        .get(&d.name)
+                        .map(|(p, _, _)| packed >= *p)
+                        .unwrap_or(true);
+                    if replace {
+                        winners.insert(d.name.clone(), (packed, seq, entry));
+                    }
+                    seq = seq.wrapping_add(1);
+                }
+            }
+        }
+        if let Some(attr) = doc.attr(node, "style") {
+            for d in parse_declarations(attr) {
+                if !properties.is_empty() && !properties.contains(&d.name.as_str()) {
+                    continue;
+                }
+                let key = rank_key(
+                    Origin::Author,
+                    d.important,
+                    u32::MAX,
+                    Specificity { a: 1000, b: 0, c: 0 },
+                    seq,
+                );
+                let packed = key;
+                winners.insert(
+                    d.name.clone(),
+                    (
+                        packed,
+                        seq,
+                        CascadedDeclaration {
+                            property: d.name.clone(),
+                            value: d.value.clone(),
+                            selector: "element.style".into(),
+                            origin: Origin::Author,
+                            important: d.important,
+                        },
+                    ),
+                );
+                seq = seq.wrapping_add(1);
+            }
+        }
+        let mut out: Vec<(u32, CascadedDeclaration)> =
+            winners.into_values().map(|(_, seq, d)| (seq, d)).collect();
+        out.sort_by_key(|(seq, _)| *seq);
+        out.into_iter().map(|(_, d)| d).collect()
     }
 
     pub fn style(&self, node: NodeId) -> &ComputedStyle {
