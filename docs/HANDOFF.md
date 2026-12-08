@@ -3,13 +3,13 @@
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
 below. Snapshot: the table/SVG/Canvas/WebGL round plus the first extension
-slice, verified 2026-12-08 — workspace tests green (**540**), testsite
-**161/161 in both Veyra and Chromium**, conformance **128/128**. Latest fidelity
-sweep (`artifacts/realpages`, 62 captures, fresh Chromium): all-capture median
-**8.30%**, 1024x768 **9.77%**, 1440x900 **7.11%** — unchanged within 0.03pp
-from `sweep-gap6`. Markdown Guide's 1024 capture is 7.89% (four ±24px table
-wraps remain); USAGov is the worst page at 46.8%/46.19%, the same
-Chromium-version freshness effect recorded before.
+slice and store/UI round, verified 2026-12-08 — workspace tests green
+(**554**), testsite **161/161 in both Veyra and Chromium**, conformance
+**128/128**. Latest fidelity sweep (`artifacts/realpages`, 62 captures, fresh
+Chromium): all-capture median **8.29%**, 1024x768 **9.77%**, 1440x900
+**7.12%** — within 0.01pp of `sweep-gap6`. Markdown Guide's 1024 capture is
+7.89% (four ±24px table wraps remain); USAGov is the worst page at
+43.38%/46.19%, the same Chromium-version freshness effect recorded before.
 The extension work adds pages, tabs, alarms, permissions, scripting, MV2
 webRequest and MV3 DNR behind `--load-extension`; extension-free pages take no
 new work in the loader, and the sweep/test/conformance numbers above were
@@ -301,6 +301,63 @@ macOS/iOS. GPU frame times on the emulator are not phone numbers.
   Bing (stack overflow in the 1 MB `android_main` thread), physical ARM testing,
   text selection, and most browser chrome. See [Android](#android).
 
+### Gaps closed in the store / UI round (2026-12-08)
+
+- **XPI and AMO installs.** `crates/veyra-ext/src/xpi.rs` (commit `71c2df5`)
+  installs a plain-ZIP XPI through the existing extraction guards. It reads
+  `META-INF/manifest.mf` SHA-256 digests and records one of `Unsigned`,
+  `SignedSelfSigned` or `SignedDigestPartiallyChecked` on the extension; a
+  digest mismatch or a listed file that is missing rejects the package, and a
+  broken ZIP is refused before anything is renamed into place. **PKCS#7 is not
+  verified**: there is no signature-block parse, no signer trust and no AMO
+  chain check, so the status says only what was checked. XPI IDs are not
+  Firefox add-on IDs: they are the first 16 bytes of the package SHA-256 as
+  32 hex characters, so `storage` for an installed Firefox add-on is keyed by
+  a synthetic ID. AMO support is the single `.xpi` download endpoint
+  (`amo_xpi_url`); there is no version listing, no Firefox update check and no
+  policy requiring a signed package.
+- **Chrome Web Store installs and updates.** `crates/veyra-ext/src/store.rs`
+  builds the real `clients2.google.com/service/update2/crx?response=redirect
+  &prodversion=...&acceptformat=crx3&x=id%3D<32-char-id>%26v%3D<version>`
+  request, parses the Omaha XML update manifest, requires the returned
+  `<updatecheck codebase>` to point at a CRX, and verifies that the downloaded
+  package's derived ID matches the ID that was asked for before installing it
+  through `ExtensionHost::load_crx`. The update check sends the engine's
+  `prodversion` and installed version and compares versions numerically.
+  Installing a newer build stages the new directory, moves the old one aside,
+  renames the new one in and removes the old one; the background restarts while
+  storage, badge, permissions and alarms are preserved. **There is no
+  rollback**: if the new background fails after the swap, the old package is
+  already gone. It is an unauthenticated store request, so paid/licensed items
+  and account-bound installs are not supported, and only full CRX downloads are
+  used (no differential updates).
+- **`browser.*` promise namespace.** `crates/veyra-engine/src/browser_compat.rs`
+  wraps the installed `chrome.*` callbacks for tabs, alarms, permissions,
+  scripting, action and storage (including `storage.local/sync/managed`):
+  a call without a trailing function returns a Promise, a call with one is
+  forwarded unchanged, and runtime errors reject through
+  `chrome.runtime.lastError`. Namespaces with no implementation (`bookmarks`,
+  `history`, `downloads`, `windows`, `webRequest`, `menus`, ...) are Proxies
+  whose methods reject with `browser.<ns>.<method> is not implemented by
+  Veyra` (commit `71c2df5`). Limits: the wrapper copies the `chrome` object's
+  properties, so `browser.runtime.lastError` read directly is a stale copy
+  rather than a live getter; callback APIs not listed in the shim stay
+  callback-only; `browser.storage.sync` is the local-only alias, not Firefox
+  Sync.
+- **Popup and options pages.** `Browser::click_action` opens the manifest
+  `action`/`browser_action`/`page_action` `default_popup` as a real
+  `chrome-extension://` document at a fixed 400×600 viewport, and
+  `Browser::open_options_page` opens `options_ui.page` or `options_page` as a
+  normal tab. Both load through `open_extension_surface`
+  (`crates/veyra-engine/src/browser.rs`, commit `71c2df5`), so the extension
+  CSP and the `chrome.*` bridge are active before the page's scripts, and the
+  popup reads the action badge the background set. There is still no toolbar:
+  `click_action` is the action surface a manager or test calls. The popup does
+  not auto-size to its content, does not close on blur, and `options_ui
+  .open_in_tab = false` is ignored because there is no chrome://extensions
+  page to embed it in. `getBadgeBackgroundColor` returns a string rather than
+  Chrome's ColorArray.
+
 ## Standing rules for the next AI
 
 - **Rank fixes by page count, not by the worst page.** A change that improves
@@ -537,6 +594,15 @@ It writes:
 
 Screenshots use Chromium full-page capture and Veyra's whole layout height; diffs use
 `shotdiff --pad`, so differing document heights are not treated as a crash.
+
+### Store/UI round, 2026-12-08 (fresh Chromium, 62 captures)
+
+`node scripts/realpages_shots.mjs --set=wide` after `71c2df5`: 62 captures, all
+rendered, median **8.29%** differing pixels overall, **9.77%** at 1024x768 and
+**7.12%** at 1440x900. That is within 0.01pp of the previous round, so the
+XPI/store/browser-shim/UI work did not move rendering. Worst page is USAGov at
+43.38% (1024) and 46.19% (1440); Markdown Guide is 7.89% at 1024. Report:
+`artifacts/realpages/report.json`.
 
 ### Gap-closing round, 2026-12-08 (fresh Chromium, 62 captures)
 
@@ -1612,9 +1678,10 @@ manager:
    before any page script. The extension CSP blocks inline scripts, remote
    scripts/modules and `eval`/`Function`, and records the refusal.
 2. **Action badge.** `chrome.action.setBadgeText`/`getBadgeText`/
-   `setBadgeBackgroundColor` (aliased to `browserAction`/`pageAction`) update
-   per-extension state shown by the manager and the shell label. There is still
-   no toolbar, popup or options UI.
+   `getBadgeBackgroundColor`/`setBadgeBackgroundColor` (aliased to
+   `browserAction`/`pageAction`) update per-extension state shown by the
+   manager, the shell label and an open popup; `click_action` already opens the
+   declared popup (Phase 4), but there is still no toolbar.
 3. **Tabs, alarms, permissions.** `tabs.query/get/getCurrent/create/update/
    remove` plus create/update/remove/activate events read the browser's real tab
    list; `alarms.create/clear/clearAll/getAll` plus `onAlarm` use an extension
@@ -1638,6 +1705,22 @@ manager:
 The background interpreter is taken out of the host before it runs, so
 blocking listeners and `tabs`/`scripting` natives can call back into the
 browser without a double borrow.
+
+### Phase 4: XPI/AMO, Web Store installs, `browser.*` and extension UI
+
+All four surfaces above are implemented behind the Phase 2 loader and the
+in-process manager; the hard-parts entries at the top of this document state
+what is not verified. Evidence: `cargo test --workspace` reports **554 passed,
+0 failed, 1 ignored** (from 540 at `fdd31f1`); `cargo test -p veyra-ext` runs 31
+tests and `cargo test -p veyra-engine --test extensions` runs 20, including
+`amo_xpi_installs_and_records_signature_status`,
+`webstore_update2_installs_and_updates_a_newer_version`,
+`webstore_install_path_rejects_a_mismatched_id`,
+`browser_promise_shim_wraps_callback_apis_and_rejects_missing_ones` and
+`action_popup_and_options_pages_are_real_extension_documents`. The new fixtures
+are `crates/veyra-engine/tests/fixtures/browser-shim` and `.../ui-probe`. The
+store/XPI/UI code landed in commit `71c2df5`; this round's gates are recorded
+below.
 
 ## Known gaps, ranked by impact
 
