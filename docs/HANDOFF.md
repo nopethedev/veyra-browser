@@ -4,8 +4,11 @@ This is a **work-in-progress checkpoint**, not a finished release. The tree buil
 the workspace tests and testsite pass, and the last real-page sweep is recorded
 below. Snapshot: the table/SVG/Canvas/WebGL round plus the first extension
 slice, store/UI round and element inspector, verified 2026-12-08 — workspace
-tests green (**560**), testsite **161/161 in both Veyra and Chromium**,
-conformance **128/128**. Latest fidelity sweep (`artifacts/realpages`, 62
+tests green (**561**), testsite **161/161 in both Veyra and Chromium**,
+conformance **128/128**. The same tree adds live Web Store/AMO acceptance: one
+of the four requested extensions passes end to end (uBO Lite filtering), the
+other three reach stated failure points recorded in the extension section, and
+no failure is presented as a pass. Latest fidelity sweep (`artifacts/realpages`, 62
 captures, fresh Chromium): all-capture median **8.21%**, 1024x768 **9.73%**,
 1440x900 **7.06%** — no regression from the inspector round. Markdown Guide's
 1024 capture is 7.89% (four ±24px table wraps remain); USAGov is the worst page
@@ -358,6 +361,42 @@ macOS/iOS. GPU frame times on the emulator are not phone numbers.
   verified. Limits: no pointer hover picker, no drag-resize (it is a sheet),
   and the sheet has no swipe scrolling (wheel/list scrolling is not wired to
   touch drag).
+
+### Live store-extension round (2026-12-08)
+
+- **Web Store install URL.** Chrome's update endpoint needs its full client
+  query (`os`, `arch`, `os_arch`, `nacl_arch`, `prod`, `prodchannel`,
+  `prodversion`, `lang`, then `installsource=ondemand&uc`). The previous shorter
+  query returned 204 for every package. `crates/veyra-ext/src/store.rs` builds
+  the full query and the unit test pins it. Verified live: uBO Lite returned 200
+  and 9,229,911 bytes; Dark Reader 200/858,730; JSON Viewer 200/106,620;
+  ClearURLs' Chrome listing returns 204 and its store page redirects to an
+  empty-title listing, so its AMO XPI was used instead.
+- **MV3 background module graphs.** `background.type: module` now runs through a
+  module loader with static imports and `self`/`navigator`; uBO Lite's worker
+  starts with 17,993 DNR rules loaded. Extension runtime, permissions, commands,
+  contextMenus, extension pages and webRequest event stubs were filled in until
+  the published bundles reach their own registration code. This is still a
+  subset implementation; it proves these packages start, not that every API
+  behaves like Chrome.
+- **DNR `requestDomains` and anchored/wildcard filters.** Real uBO rules use
+  `requestDomains` plus `||host^` patterns, not only `urlFilter` substrings.
+  The matcher now handles both and blocked 10 real tracker requests on
+  theguardian.com (including `ophan.theguardian.com`), and blocked three direct
+  probes (`pagead2.googlesyndication.com`, `securepubads.g.doubleclick.net`,
+  `www.googletagmanager.com`). Still missing: regex filters, redirect and
+  modifyHeaders actions, allowAllRequests, tab/initiator scoping and priority
+  groups beyond the basic ordering.
+- **Content-script timing and MIME type.** Content scripts are now attached
+  before `poll_load` dispatches `DOMContentLoaded`, and `document.contentType`
+  comes from the response instead of always `text/html`. Both were required for
+  JSON Viewer to take its JSON path. They are necessary but not sufficient: the
+  package installs and receives `application/json`, yet still renders raw JSON
+  (see the acceptance table).
+- **Missing redirect/header rewriting.** ClearURLs' whole job is a redirect or
+  header rewrite. Veyra's `webRequest` can block but cannot redirect or mutate
+  request/response headers, so a real ClearURLs install cannot strip `utm_*`.
+  No fake pass was recorded.
 
 ### Gaps closed in the store / UI round (2026-12-08)
 
@@ -1547,10 +1586,11 @@ copies it to `android/target/release/apk/veyra.apk`. It downloads Gradle 8.7 to
 `/tmp` if it is missing and creates a local debug-only signing keystore under
 `android/` on first use. Neither the keystore nor `jniLibs` is committed.
 
-The current release APK is **19,487,404 bytes** (about 18.6 MiB), signed with
-APK signature v2. It is a universal APK carrying both ABI libraries. The
-debug build is 21,359,872 bytes. The package is `org.veyra.browser`; the
-launcher activity is `com.google.androidgamesdk.GameActivity`.
+The current release APK is **20,048,052 bytes** (about 19.1 MiB), SHA-256
+`0a594b2a13a7534cb31d1305d9f0beb454f1a8efb3f377016e06c4c7a3a75c1b`, signed
+with APK signature v2. It is a universal APK carrying both ABI libraries. The
+package is `org.veyra.browser`; the launcher activity is
+`com.google.androidgamesdk.GameActivity`.
 
 ```sh
 adb install -r android/target/release/apk/veyra.apk
@@ -1583,6 +1623,17 @@ Verified on a headless **API 34 x86_64 emulator** (1080x2340), not on a phone:
   [shell Back returned to the form](android/shell-back.png).
 - **Navigation:** example.com, iana.org, IANA's Root Zone page and the TLD table
   all rendered; tapping IANA links and a vertical drag worked.
+- **Inspector on device (2026-12-08):** installed this release APK on the same
+  headless API 34 x86_64 emulator, launched it, and waited for
+  `https://example.com/` to render with the URL chrome. Tapping `{}` opened the
+  new inspector dock; the Elements tree showed the live `<html>`/`<head>`/`<body>`
+  structure, tapping `<body>` selected `body` and the Styles tab reported the
+  box model (`content 256 x 818.5`, padding `0.2 32 32 32`, border-box
+  `320.0 x 850.8`), computed display/position/width/height/margin/colour and the
+  matched cascade. No `FATAL`/`AndroidRuntime` entry appeared in logcat.
+  `apksigner verify` exits 0: v2 `true`, v1/v3/v4 `false`; signed with the
+  local debug key. Screenshots: [panel](android/devtools-panel.png) and
+  [selection/styles](android/devtools-styles.png).
 - **three.js on device (2026-12-07):** installed the debug APK
   (`app-debug.apk`, 21,359,872 bytes), served
   `artifacts/threejs/demo.html` over `adb reverse tcp:8130 tcp:8130`, typed the
@@ -1792,6 +1843,34 @@ scroll clamping, dock geometry, and an offscreen paint of the tree, styles and
 console. Full gates: workspace **560 passed, 0 failed, 1 ignored**; conformance
 **128/128**; testsite **161/161** in Veyra and Chromium; 62-capture sweep
 median **8.21%** (1024 9.73%, 1440 7.06%). Code in `5b57652`.
+
+### Phase 6: live store-extension acceptance (2026-12-08)
+
+The four requested packages were installed from their real endpoints and run
+against the live web through `crates/veyra-engine/examples/live_extension.rs`.
+No loopback package or mocked store response was used.
+
+| Extension | Install | Background | Content script | Verdict |
+|---|---|---|---|---|
+| uBlock Origin Lite (`ddkjiahejlhfcafbddmgiahcphecmpfh`) | Chrome update 200, 9,229,911-byte CRX | running, 17,993 DNR rules | none by design (0 static scripts; uses `userScripts`) | **PASS** network filtering: 10 real tracker requests blocked on theguardian.com and all three ad/tracker probes blocked |
+| Dark Reader (`eimadpbcbfnmbkopoojfekhnkhdbieeh`) | Chrome update 200, 858,730-byte CRX | running | 3 declared, but no dark style reached the page | **FAIL at injection/rendering**: example.com and w3.org stayed `rgb(255,255,255)` with 0 dark styles; the dark help tab is the extension's own page, not evidence |
+| JSON Viewer (`aimiinbnnkboelefkjlenlgimcabobli`) | Chrome update 200, 106,620-byte CRX | running | 1 declared; response MIME was `application/json`, still no viewer | **FAIL at content-script injection/JSON path**: page stayed raw JSON (`spans=0`), no console error |
+| ClearURLs (AMO XPI, id `693601ba1f21c6940374f76acc2dd4bd`) | Chrome listing 204/removed; AMO XPI 200, signature PKCS#7 unverified | running | content path reached | **FAIL at network redirect**: Wikipedia URL kept `?utm_source=…&utm_medium=email&utm_campaign=veyra`; the engine cannot redirect or rewrite headers |
+
+Reproduce with the live harness, for example:
+
+```sh
+cargo run -p veyra-engine --example live_extension -- ubo-lite
+cargo run -p veyra-engine --example live_extension -- dark-reader
+cargo run -p veyra-engine --example live_extension -- json-viewer-real
+cargo run -p veyra-engine --example live_extension -- clearurls-amo
+```
+
+This is a manual live-network harness, not part of `cargo test`; store responses
+and pages change. The runtime changes are in commit `c49f758`; gates after it
+are workspace **561 passed, 0 failed, 1 ignored**, conformance **128/128** and
+testsite **161/161** in Veyra and Chromium. No painting or layout code changed,
+so the 62-capture sweep was not rerun for this round.
 
 ## Known gaps, ranked by impact
 
