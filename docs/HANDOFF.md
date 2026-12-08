@@ -2,10 +2,13 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. Snapshot: the table/SVG/Canvas/WebGL round plus the first extension
-slice, store/UI round and element inspector, verified 2026-12-08 — workspace
-tests green (**561**), testsite **161/161 in both Veyra and Chromium**,
-conformance **128/128**. The same tree adds live Web Store/AMO acceptance: one
+below. Snapshot: the text-metrics round (`fd5b49e`, `035ac77`) on top of the
+table/SVG/Canvas/WebGL round, the extension slice, store/UI round and element
+inspector, verified 2026-12-08 — workspace tests green (**563 passed, 0
+failed, 1 ignored**), testsite **161/161 in Veyra** (161/161 in Chromium,
+unchanged files), conformance **132/132**. The text-metrics round's own sweep
+(30 sites, Wikipedia left out at the user's request) is recorded in
+[its section](#text-metrics-round-2026-12-08-30-sites-60-captures-same-chromium-captures). The same tree adds live Web Store/AMO acceptance: one
 of the four requested extensions passes end to end (uBO Lite filtering), the
 other three reach stated failure points recorded in the extension section, and
 no failure is presented as a pass. Latest fidelity sweep (`artifacts/realpages`, 62
@@ -18,8 +21,10 @@ webRequest and MV3 DNR behind `--load-extension`; extension-free pages take no
 new work in the loader, and the sweep/test/conformance numbers above were
 measured after that work. `artifacts/sweep-ext` and `artifacts/realpages` are
 regenerable; with 40 GB free no build output had to be deleted.
-The automatic table column work remains in place; the remaining wraps are a
-2.4px column-distribution error caused by ~10px-wider max-content measurements.
+The automatic table column work remains in place. The ~10px max-content
+over-measure that caused Markdown Guide's 2.4px column error was collapsible
+white space, not glyph advances, and is fixed: all 214 Markdown Guide cells now
+measure exactly like Chromium and its 1024 capture is the same height (23,203px).
 Several fidelity fixes in this checkpoint are deliberately incomplete; the open
 blockers are listed first, and the ranked engine gaps are in
 [Known gaps](#known-gaps-ranked-by-impact).
@@ -27,6 +32,55 @@ blockers are listed first, and the ranked engine gaps are in
 ## Hard parts / open blockers
 
 Read this before trusting a screenshot or a sweep number.
+
+### Gaps closed in the text-metrics round (2026-12-08)
+
+Commits `fd5b49e` (layout/fonts), `035ac77` (form controls). Probes compared
+per-cell `max-content` widths in both engines (Markdown Guide: 214 cells,
+53 were exactly +10px or +18px in Veyra), then minimal fixtures.
+
+- **The "~10px wider text" was white space, not advances.**
+  `max_content_width_uncached` (`crates/veyra-layout/src/layout.rs`) added a
+  space for every whitespace edge of an inline child, so
+  `<td>\n  <code>…</code>\n</td>` measured two 5px spaces Chromium hangs or
+  drops. Inline content is now walked as one stream (`max_content_inline`,
+  `MaxContentLine`): a collapsible space only takes room with content on both
+  sides, inline elements add their margin/border/padding edges around their
+  contents, block children end the line, `<pre>`/`pre-wrap` lines are measured
+  one by one (min-content too: a `<pre>` was as wide as all its lines joined),
+  `pre-line` breaks at newlines, and in-flow `::before`/`::after` count.
+- **The line breaker kept the last space of a collapsed run.** `x </span> <b> y`
+  took the bold space's width (6px) instead of the first (5px), so a box sized
+  to its max-content wrapped. It now keeps the first.
+- **Family-first face matching with synthetic styles**
+  (`crates/veyra-paint/src/fonts.rs`, `base_index`, `synthetic_style`,
+  `embolden`, `skew_oblique`). Only DejaVu Sans has Bold/Oblique faces. Bold
+  serif used DejaVu Sans Bold (146px vs Chromium's 131px for "really
+  important"), italic serif used Sans Oblique, and sans bold italic used Sans
+  Bold (+18px). Like fontconfig, the family is kept and the style faked:
+  emboldening by ppem/24 and a 1/4 shear at raster time, advances unchanged.
+  The synthetic glyphs are a little greyer than FreeType's outline
+  emboldening (bitmap dilation); widths match.
+- **`font` shorthand** (`parse_font_shorthand`, `crates/veyra-css/src/style.rs`)
+  now resets weight/style, resolves size keywords and families through the
+  longhands (multi-word families were split into separate names) and clears the
+  `medium` flag, so `<code>` under `body { font: 16px … }` is 16px, not 13px.
+  `font: inherit` / `font-size: inherit` copy the flag too.
+- **Percentage-width form controls in max-content.** `.select__select
+  { width: 100% }` resolved against the current containing block (Dawn's sort
+  select 680px vs Chromium's 132px), swallowing the filter bar's `1fr` column.
+  Percent widths are now indefinite there. `appearance: none` is parsed
+  (`ComputedStyle::appearance_none`); a select with it drops the 20px arrow
+  allowance and the painted arrow. Other controls still ignore `appearance`.
+- **Evidence:** conformance 128 → **132/132** (new: edge spaces, `<pre>` lines,
+  synthetic-style widths, percent select); Markdown Guide cells 161/214 →
+  **214/214** exact; Python docs' three affected tables now match Chromium's
+  heights exactly (890/358/281 vs 889/358/281; old 915/307/281).
+- **Not done here:** Veyra's select is still ~2.6px wider than Chromium's
+  natural width; Dawn collection remains 154px taller than Chromium (2,510 vs
+  2,356, old 2,521) for reasons outside the filter bar; Python docs 1024 is
+  69px taller than Chromium (old 43px) because the old table heights had been
+  offsetting an unrelated over-height further down.
 
 ### Gaps closed in the gap-closing round (2026-12-07–08)
 
@@ -691,6 +745,34 @@ It writes:
 
 Screenshots use Chromium full-page capture and Veyra's whole layout height; diffs use
 `shotdiff --pad`, so differing document heights are not treated as a crash.
+
+### Text-metrics round, 2026-12-08 (30 sites, 60 captures, same Chromium captures)
+
+The user asked earlier in this project to stop hitting Wikipedia (429s), so
+this round runs the 30 wide sites without it: 60 captures. Both builds use the
+same Chromium screenshots (`artifacts/realpages-r12-new`, Chromium captured
+with the first round-build; `artifacts/realpages-r12-old` is `99ca0da`;
+`artifacts/realpages-r12-final` is `035ac77`). Old → final:
+
+- **All 60: median 8.84% → 8.84%**; 58 stable (lite-cnn excluded) **8.84% →
+  8.80%**; 56 comparable (dawn-product also excluded) **8.84% → 8.84%**.
+  1024x768 10.22% → 10.22%; **1440x900 7.55% → 6.76%**. Mean over 56 comparable
+  10.42 → 10.30.
+- **Median absolute height error unchanged** (0.305% all, 0.368% comparable).
+- 26 captures identical, 13 better by more than 0.05pp, 4 worse.
+  Better and structural: Markdown Guide 1024 7.83 → 5.91 (height now exactly
+  Chromium's 23,203), Hacker News 11.25 → 8.93 / 8.08 → 6.43 (height 1,228 →
+  1,217, Chromium 1,210; the exact pixel gain varies with the live front page —
+  an earlier run of the same build measured 7.66/5.52), Python docs 1024
+  13.11 → 12.58, CSS2 1440 20.32 → 20.12, Rust Book, Lobsters, GitHub login,
+  MDN table by ~0.1pp.
+- Worse: **lite-cnn 1024 +10.15** (live news; heights identical, excluded),
+  **craigslist 1024 +0.21** (the map's tiles had not finished loading in that
+  run; same height, the 1440 capture is identical), GridByExample 1440 +0.10
+  (BuySellAds creative), Python docs 1440 +0.09.
+- A mid-round run (`realpages-r12-new`, before `035ac77`) showed Dawn
+  collection 67px taller; that was the select sizing bug above, fixed before
+  the final run (2,510 vs old 2,521, Chromium 2,356).
 
 ### Store/UI round, 2026-12-08 (fresh Chromium, 62 captures)
 
@@ -1876,9 +1958,10 @@ so the 62-capture sweep was not rerun for this round.
 
 Ranked by how many of the 31 sweep pages each one visibly affects.
 
-1. **Glyph metrics and text layout** — every page. Shaped runs now keep
-   ligatures and paint their glyph ids; what remains is font metrics, kerning and
-   the small HN/Lobsters width drift seen in this round.
+1. **Glyph rasterisation** — every page. Advances, white-space measurement
+   and face matching now match Chromium on the probes (Markdown Guide 214/214
+   cells); what remains is fontdue coverage against FreeType hinting, which
+   needs a native library and the user's approval.
 2. **Missing icons** — Wikipedia's masked icons and grey tab bar, Dawn's search
    icon (account/cart now paint; the search sprite is still unresolved), Lobsters
    logo.
@@ -1914,13 +1997,13 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
 
 ## First three moves
 
-1. **Close the 2.4px max-content/column gap.** Automatic distribution has
-  landed at 23/23 table and 128/128 full conformance; the remaining Markdown
-  wraps come from ~10px-wider max-content text measurements, not the formula.
-  Compare per-cell max-content widths against Chromium on tables 3/12/14, then
-  fix glyph advances/rounding before touching column distribution again. Keep
-  `cargo test --workspace`, `node scripts/layout_conformance.mjs` and the
-  161-check testsite green.
+1. **Per-element width probes find more than screenshots.** The text-metrics
+  round found its bugs by comparing `getBoundingClientRect()` of every table
+  cell (and of a wrapped `display:inline-block; width:max-content` span) in
+  both engines, then reducing to fixtures. Repeat that on the next-worst
+  structural pages (CSS2's 18%/20%, Dawn collection's +154px, Python docs'
+  +69px) before touching formulas. Keep `cargo test --workspace`,
+  `node scripts/layout_conformance.mjs` (132) and the 161-check testsite green.
 2. **Decide glyph rasterisation with the user.** The final ~8.3% text pixel floor
    is dominated by fontdue versus FreeType coverage, not advances. Ask before
    adding a native font library; if the answer is no, document the floor and move
@@ -1975,14 +2058,12 @@ Copy the fenced block below into a fresh session:
 
 ```text
 You are taking over Veyra, an independent Rust browser engine. The clean baseline
-is commit f1caf99 ("Skip shadow pixels an opaque background covers again") on top
-of 2138e4f; the table/SVG/Canvas/WebGL and incremental-layout rounds are
-described in docs/HANDOFF.md. Do not use uncommitted experiments.
+is the latest main (text-metrics round, 035ac77 and its docs commit); every
+round is described in docs/HANDOFF.md. Do not use uncommitted experiments.
 
-Verified on 2026-12-08: every workspace test passes except the pre-existing
-webgl2_buffer_read_and_copy_are_real failure (it also fails before this round),
-layout conformance is 128/128 cases, testsite is 161/161 checks in Veyra and in
-Chromium. The round added automatic table columns, SVG markers/filter regions,
+Verified on 2026-12-08: cargo test --workspace 563 passed, 0 failed, 1 ignored;
+layout conformance 132/132 cases; testsite 161/161 checks in Veyra and in
+Chromium. Leave Wikipedia out of sweeps (the user asked; it rate-limits). The round added automatic table columns, SVG markers/filter regions,
 the remaining Canvas 2D filters/Blob bitmaps and a real WebGL 2 surface with
 explicit refusals; evidence is in the closed-gaps section. Sweep numbers are
 recorded there; compare builds only against the same Chromium captures, and
@@ -2005,9 +2086,9 @@ create artifacts/gpu-sysroot from Mesa/Ubuntu packages before the wide sweep.
 lavapipe also needs VK_ICD_FILENAMES pointing at lvp_icd.x86_64.json and its lib
 directory on LD_LIBRARY_PATH.
 
-Current open levers: the 2.4px max-content/column gap behind Markdown Guide's
-four ±24px wraps (Veyra measures text ~10px wider in three tables); CSS2's
-unchanged 18%/20.32% table diff; HN's separate-table 860.8 vs 856.8 and 12px
+Current open levers: script-driven restyles (>256 dirty nodes restyle the
+whole document; IANA's DataTables load); CSS2's 18%/20.12% table diff;
+Dawn collection's +154px and Python docs' +69px heights; HN's separate-table 860.8 vs 856.8 and 12px
 spacing; glyph rasterisation, which needs a native font library and the user's
 explicit approval; and usa.gov's GTM callback at ~42% pixel diff at 1440.
 
