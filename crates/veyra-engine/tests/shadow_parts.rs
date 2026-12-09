@@ -21,6 +21,7 @@ fn document_part_rules_cross_the_shadow_boundary() {
             dpr: 1.0,
             storage_dir: None,
             extensions: Vec::new(),
+            ..LoadOptions::default()
         },
     );
     page.pump_for(Duration::from_millis(150));

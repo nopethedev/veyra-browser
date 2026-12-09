@@ -91,6 +91,9 @@ pub struct Browser {
     pub profile: Option<PathBuf>,
     /// Loaded unpacked extensions, their background runtimes and persistence.
     pub extensions: Rc<RefCell<ExtensionHost>>,
+    /// Preferences behind `veyra://settings`, saved to `settings.tsv` next to
+    /// the profile file. The page and the navigation path share this handle.
+    pub settings: Rc<RefCell<crate::settings::Settings>>,
     pub downloads: Vec<String>,
     /// Waiting for bytes, and then for the page to finish building.
     pending: Option<PendingNavigation>,
@@ -112,6 +115,7 @@ impl Browser {
             client,
             profile: default_profile(),
             extensions: ExtensionHost::new(None),
+            settings: Rc::new(RefCell::new(crate::settings::Settings::default())),
             downloads: Vec::new(),
             pending: None,
             building: None,
@@ -384,9 +388,19 @@ impl Browser {
     }
 
     fn options(&self) -> LoadOptions {
+        let (scripts, user_scripts) = {
+            let settings = self.settings.borrow();
+            let scripts = !settings.block_scripts;
+            let scripts_list = if settings.user_scripts {
+                crate::settings::load_user_scripts(&settings.user_scripts_dir)
+            } else {
+                Vec::new()
+            };
+            (scripts, scripts_list)
+        };
         LoadOptions {
             viewport: self.viewport,
-            scripts: true,
+            scripts,
             max_script_bytes: 64_000_000,
             dpr: self.dpr,
             storage_dir: self
@@ -394,6 +408,9 @@ impl Browser {
                 .as_ref()
                 .and_then(|p| p.parent().map(|p| p.to_path_buf())),
             extensions: self.extensions.borrow().package_dirs(),
+            settings: Some(self.settings.clone()),
+            extension_host: Some(self.extensions.clone()),
+            user_scripts,
         }
     }
 
@@ -1162,6 +1179,10 @@ impl Browser {
 
     pub fn load_profile(&mut self) {
         let Some(path) = self.profile.clone() else { return };
+        // Settings sit next to the profile file and load even when the profile
+        // itself does not exist yet.
+        let settings_file = path.parent().map(|d| d.join("settings.tsv"));
+        self.settings = Rc::new(RefCell::new(crate::settings::Settings::load(settings_file)));
         let Ok(text) = std::fs::read_to_string(path) else { return };
         for line in text.lines() {
             let mut parts = line.split('\t');
@@ -1190,6 +1211,13 @@ impl Browser {
         let Some(path) = self.profile.clone() else { return };
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
+        }
+        {
+            let mut settings = self.settings.borrow_mut();
+            if settings.file.is_none() {
+                settings.file = path.parent().map(|d| d.join("settings.tsv"));
+            }
+            settings.save();
         }
         let mut out = String::new();
         for b in &self.bookmarks {
@@ -1255,6 +1283,9 @@ mod tests {
                 dpr: 1.0,
                 storage_dir: None,
                 extensions: Vec::new(),
+                settings: None,
+                extension_host: None,
+                user_scripts: Vec::new(),
             },
         );
         browser.building = Some(page);

@@ -20,6 +20,7 @@ fn load(dpr: f32) -> Page {
             dpr,
             storage_dir: None,
             extensions: Vec::new(),
+            ..LoadOptions::default()
         },
     )
 }

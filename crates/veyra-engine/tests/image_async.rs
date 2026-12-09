@@ -35,6 +35,7 @@ fn a_windowed_page_loads_images_off_the_main_thread() {
             dpr: 1.0,
             storage_dir: None,
             extensions: Vec::new(),
+            ..LoadOptions::default()
         },
     );
     page.set_frame_budget(Some(Duration::from_millis(300)));

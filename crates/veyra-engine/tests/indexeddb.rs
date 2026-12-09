@@ -23,6 +23,7 @@ fn load(storage: &PathBuf) -> Page {
             dpr: 1.0,
             storage_dir: Some(storage.clone()),
             extensions: Vec::new(),
+            ..LoadOptions::default()
         },
     )
 }

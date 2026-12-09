@@ -330,6 +330,7 @@ fn cors_is_enforced_for_fetch_and_xhr() {
             dpr: 1.0,
             storage_dir: None,
             extensions: Vec::new(),
+            ..LoadOptions::default()
         },
     );
     let out = settle(&mut page);

@@ -97,6 +97,22 @@ JavaScript and CSS APIs:
   badge (or a positioned `::before` icon) inside `display: flex`/`grid` had no
   box at all and never painted. Measured against Chromium: flex child
   `[10,5,20,20]`, grid child `[40,5,20,20]` in both engines.
+- **Settings and extensions have a page.** `veyra://settings` is a real
+  document with its own stylesheet and script. Its controls talk to the
+  browser through `window.veyra` (`getSettings`, `setSetting`,
+  `listExtensions`, `setExtensionEnabled`, `uninstallExtension`,
+  `listUserScripts`), which exists only on that document. An extension row
+  comes from the live extension host: turning it off shuts its background
+  down, and Remove uninstalls it. Two toggles change the next load: the
+  JavaScript sandbox stops the page's own scripts, and the user-script toggle
+  stops `*.user.js` files from running. The settings page itself stays live
+  with the sandbox on, so its controls can be used to turn it off. Settings
+  persist in `settings.tsv` next to the profile file.
+- **User scripts.** `*.user.js` files in the profile's `user-scripts` folder
+  run at document start in the page's own world, before the page's scripts.
+  `@match` uses scheme/host/path wildcards, `@include` is a substring or
+  glob, and `@exclude` wins. A file with no `@match` and no `@include` is
+  skipped. `tests/settings_page.rs` pins the match, the order and the toggle.
 - **A non-HTML response is one `<pre>`.** JSON, `text/plain` and other
   non-markup types render as their escaped body inside a single `<pre>` with
   `white-space: pre-wrap`, and `document.contentType` reports the response

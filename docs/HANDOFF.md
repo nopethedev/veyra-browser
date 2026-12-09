@@ -5,7 +5,7 @@ the workspace tests and testsite pass, and the last real-page sweep is recorded
 below. Snapshot: the parallel-loading round (`6729cc9`..`b61977b`) on top of
 the text-metrics round (`fd5b49e`, `035ac77`), the table/SVG/Canvas/WebGL
 round, the extension slice, store/UI round and element inspector, verified
-2026-12-09 — workspace tests green (**567 passed, 0 failed, 1 ignored**),
+2026-12-09 — workspace tests green (**570 passed, 0 failed, 1 ignored**),
 testsite **161/161 in Veyra** (161/161 in Chromium, unchanged files),
 conformance **132/132**. The parallel-loading round cut total
 navigation-to-DCL over the 30 sweep pages from 38.0 s to 24.9 s with an
@@ -97,6 +97,52 @@ lavapipe: `artifacts/gpu-sysroot` with `libvulkan1`, `mesa-vulkan-drivers` and
 copy, then `VK_ICD_FILENAMES` plus both sysroot lib dirs on `LD_LIBRARY_PATH`.
 Without that the testsite reports 160/161 (`Graphics / WebGL context: FAIL (no
 WebGL)`), which is the missing adapter, not a code failure.
+
+## Settings page, extensions, sandbox and user scripts (2026-12-09)
+
+`veyra://settings` is a generated document, like `veyra://newtab`. It has its
+own CSS and one inline script, and it is the only document that gets
+`window.veyra`: `getSettings()`, `setSetting(key, value)`, `listExtensions()`,
+`setExtensionEnabled(id, on)`, `uninstallExtension(id)` and
+`listUserScripts()`. The native functions close over the browser's own
+`Rc<RefCell<Settings>>` and `Rc<RefCell<ExtensionHost>>`, so a control changes
+live state, not a copy: the test disables an installed fixture and reads
+`Browser::extensions()`, then uninstalls it and reads an empty list.
+
+`LoadOptions` now carries `settings`, `extension_host` and `user_scripts`, and
+`Page::start_load` installs the bridge and runs user scripts before the first
+`poll_load`. Two details that a page load depends on:
+
+- `Url::parse("veyra://settings")` is opaque, so it reports an empty host and
+  the path `//settings`. `veyra_page_name` accepts both spellings. Before
+  this, every `veyra:` URL fell through to the new-tab document, because the
+  old branch only compared `target.host == "crashed"`.
+- The settings page forces `scripts_enabled` on. A JavaScript sandbox that
+  blocked the settings page would leave the toggle that turns it off
+  unreachable; the test checks the toggle still reflects the stored value.
+
+The sandbox toggle maps to `LoadOptions.scripts`, which already gates page
+scripts in `poll_load`; extension content scripts and user scripts still run.
+User scripts (`crates/veyra-engine/src/settings.rs::load_user_scripts`) parse
+`@name`, `@match`, `@include` and `@exclude` from the header, are read once per
+navigation in `Browser::options`, filtered by URL in `start_load`, and run in
+the page world. A test asserts the page's own script already sees the value
+the user script set, that a `@match` for another host does not run, and that
+the toggle stops it without deleting the file.
+
+Settings persist in `settings.tsv` next to `profile.tsv`
+(`block_scripts=…`, `user_scripts=…`, `user_scripts_dir=…`), loaded in
+`Browser::load_profile` and written by `Settings::save` after every set. The
+new-tab "Customize Veyra" link now opens `veyra://settings`.
+
+The screenshot used to check the page layout is `/tmp/settings.png` from a
+scratch example (not committed). Gates after this change: workspace tests
+**570 passed, 0 failed, 1 ignored**; conformance **132/132**; testsite
+**161/161**. (`tests/settings_page.rs` adds three tests.)
+
+Still open: no "load unpacked" control on the page (a path typed into a page
+needs a file picker or a browser command, neither of which exists yet), and a
+setting change applies to the next navigation, not to open tabs.
 
 ## Hard parts / open blockers
 

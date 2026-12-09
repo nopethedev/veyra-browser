@@ -41,6 +41,14 @@ pub struct LoadOptions {
     /// documents and their stylesheets, scripts, images and fonts resolve
     /// inside that package and never touch the network client.
     pub extensions: Vec<(String, PathBuf)>,
+    /// Profile settings. A `veyra://settings` document gets `window.veyra`
+    /// wired to this handle, so a control changes the browser's own state.
+    pub settings: Option<Rc<RefCell<crate::settings::Settings>>>,
+    /// Live extension host for the settings page's extension controls.
+    pub extension_host: Option<Rc<RefCell<crate::extensions::ExtensionHost>>>,
+    /// User scripts that apply to the next load, already read from disk.
+    /// `start_load` filters them by URL and runs them before page scripts.
+    pub user_scripts: Vec<crate::settings::UserScript>,
 }
 
 impl Default for LoadOptions {
@@ -52,6 +60,9 @@ impl Default for LoadOptions {
             dpr: 1.0,
             storage_dir: None,
             extensions: Vec::new(),
+            settings: None,
+            extension_host: None,
+            user_scripts: Vec::new(),
         }
     }
 }
@@ -832,6 +843,18 @@ struct LoadJobs {
     script_ms: u128,
 }
 
+/// Which built-in page a `veyra:`/`about:` URL names. The parser treats a
+/// non-special scheme as opaque, so `veyra://settings` arrives with an empty
+/// host and `//settings` as the path; both spellings must resolve to the same
+/// name.
+pub fn veyra_page_name(url: &Url) -> &str {
+    if !url.host.is_empty() {
+        return &url.host;
+    }
+    let path = url.path.trim_start_matches('/');
+    path.split('?').next().unwrap_or(path)
+}
+
 /// Bytes of a resource that never goes over the network: a `file:` path or an
 /// inline `data:` URL. Used for webfonts so a page opened from disk renders
 /// with the fonts it ships instead of falling back to the embedded ones.
@@ -918,8 +941,10 @@ pub fn fetch_document(client: &Client, url: &str, extensions: &[(String, PathBuf
             status: 200,
             reason: "OK".into(),
             headers: vec![("content-type".into(), "text/html; charset=utf-8".into())],
-            body: if target.host == "crashed" {
+            body: if crate::page::veyra_page_name(&target) == "crashed" {
                 crashed_html(&target)
+            } else if crate::page::veyra_page_name(&target) == "settings" {
+                crate::settings::settings_html()
             } else {
                 newtab_html()
             }
@@ -1388,7 +1413,10 @@ impl Page {
             image_events_seen: 0,
             last_scroll_event: Point::new(0.0, 0.0),
             script_texts: Vec::new(),
-            scripts_enabled: opts.scripts,
+            // The settings page is browser chrome: its controls must work even
+            // when the JavaScript sandbox blocks scripts for the page.
+            scripts_enabled: opts.scripts
+                || (url.scheme == "veyra" && crate::page::veyra_page_name(&url) == "settings"),
             max_script_bytes: opts.max_script_bytes,
             module_cache: HashMap::new(),
             module_namespaces: HashMap::new(),
@@ -1415,6 +1443,31 @@ impl Page {
         };
         if let Some(e) = load_error {
             page.errors.push(format!("navigation: {e}"));
+        }
+        // User scripts run here, before the first `poll_load`: they act as
+        // `run_at: document_start` scripts in the page's own world, so a
+        // page script cannot observe them arriving late.
+        for script in &opts.user_scripts {
+            if !crate::settings::applies(script, &page.url) {
+                continue;
+            }
+            match page.js.eval_script(&script.source) {
+                Ok(_) => page.scripts_run += 1,
+                Err(e) => page
+                    .errors
+                    .push(format!("user script {}: {e}", script.name)),
+            }
+        }
+        // `veyra://settings` is the only document with the settings bridge.
+        if page.url.scheme == "veyra" && crate::page::veyra_page_name(&page.url) == "settings" {
+            let settings = opts.settings.clone().unwrap_or_else(|| {
+                Rc::new(RefCell::new(crate::settings::Settings::default()))
+            });
+            let host = opts
+                .extension_host
+                .clone()
+                .unwrap_or_else(|| crate::extensions::ExtensionHost::new(None));
+            crate::settings::install_bridge(&mut page.js, settings, host);
         }
         page.load_jobs = Some(page.new_load_jobs());
         LIVE_PAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -5098,7 +5151,7 @@ body{margin:0;font-family:Arial,'DejaVu Sans',sans-serif;background:#fff;color:#
 <a class="tile" href="https://example.com"><div class="ico example">E</div><span class="label">Example.com</span></a>
 </div>
 </div>
-<a class="customize" href="veyra://newtab"><div class="pencil"></div>Customize Veyra</a>
+<a class="customize" href="veyra://settings"><div class="pencil"></div>Customize Veyra</a>
 <script>
 (function(){
   var form=document.querySelector('.search');

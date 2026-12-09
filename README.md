@@ -94,7 +94,7 @@ and verified without a display.
 - Own HTTP/1.1 client over `rustls` (TLS 1.2/1.3) with `webpki-roots`
 - DNS resolution, connection reuse, chunked transfer decoding, gzip/deflate bodies
 - Redirect chains, cookie jar with attributes, in-memory + on-disk response cache
-- `file://` and `about:newtab` document loading
+- `file://`, `about:newtab` and `veyra://settings` document loading
 - 3 MB per-script cap, response size caps, timeouts
 
 ### HTML & DOM (`veyra-html`, `veyra-dom`)
@@ -105,6 +105,11 @@ and verified without a display.
   `classList`, `dataset`, `innerHTML`/`outerHTML`/`textContent`, attribute APIs
 - `EventTarget` with capture/bubble phases, `click`, `input`, `submit`, `keydown`,
   `DOMContentLoaded`, `load`; real click dispatch from the shell
+- `veyra://settings`: extension list with on/off and remove, a JavaScript
+  sandbox toggle (blocks the page's own scripts, never the settings page) and a
+  user-script toggle; choices persist in `settings.tsv` next to the profile
+- User scripts: `*.user.js` files in `user-scripts` run at document start,
+  matched by `@match`/`@include`, excluded by `@exclude`
 
 ### CSS (`veyra-css`)
 - Stylesheet parser with `@media`, `@supports`, `@import`, `@font-face`, `@keyframes`

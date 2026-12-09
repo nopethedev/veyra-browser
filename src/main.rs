@@ -212,6 +212,7 @@ fn load_page(url: &str, flags: &Flags) -> Page {
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(|h| std::path::PathBuf::from(h).join(".veyra")),
             extensions: Vec::new(),
+            ..LoadOptions::default()
         },
     );
     if trace { eprintln!("CLI Page::load ms={}", t_load.elapsed().as_millis()); }
