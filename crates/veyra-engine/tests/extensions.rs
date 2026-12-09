@@ -814,6 +814,63 @@ fn mv2_web_request_cancels_a_script_request() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn fixture_redirect() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/redirect-probe")
+}
+
+#[test]
+fn mv2_web_request_redirects_and_rewrites_headers() {
+    use veyra_net::testserver::{Route, TestServer};
+    let server = TestServer::start(vec![Route::new(
+        "/clean",
+        200,
+        "text/html",
+        r#"<!doctype html><html><body><p id="page">clean</p>
+        <script>window.__search = location.search;</script></body></html>"#,
+    )
+    .with_header("X-Remove-Me", "1")]);
+    let url = format!(
+        "{}?utm_source=newsletter&utm_medium=email&utm_campaign=veyra",
+        server.url("/clean")
+    );
+    let dir = scratch("mv2-redirect");
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    browser.load_extension(fixture_redirect()).expect("fixture loads");
+    browser.open(&url);
+    browser.poll();
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        assert_eq!(eval(page, "location.href"), server.url("/clean"));
+        assert_eq!(eval(page, "String(window.__search)"), "");
+    }
+    // The redirect replaces the request before connection: the server must
+    // never see the tracking query.
+    let requested = server.requests.lock().unwrap().clone();
+    assert_eq!(requested.len(), 1, "redirect replaced the request: {requested:?}");
+    assert!(!requested[0].contains("utm_source"), "{requested:?}");
+    let raw = server.raw_requests.lock().unwrap().clone();
+    assert!(
+        raw[0].to_ascii_lowercase().contains("x-probe: veyra"),
+        "onBeforeSendHeaders did not add the header: {raw:?}"
+    );
+    // The response-header listener drops a header the server did send.
+    let response = browser
+        .client
+        .fetch(veyra_net::Request::get(server.url("/clean")))
+        .expect("fetch");
+    assert!(
+        !response
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("x-remove-me")),
+        "onHeadersReceived did not remove the header: {:?}",
+        response.headers
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn mv3_dnr_blocks_a_stylesheet_request() {
     use veyra_net::testserver::{Route, TestServer};

@@ -124,6 +124,10 @@ pub struct WorldListeners {
     pub tab_activated: Vec<Value>,
     /// MV2 `webRequest.onBeforeRequest` listeners that asked for blocking.
     pub web_request: Vec<Value>,
+    /// MV2 `webRequest.onBeforeSendHeaders` blocking listeners.
+    pub web_request_send_headers: Vec<Value>,
+    /// MV2 `webRequest.onHeadersReceived` blocking listeners.
+    pub web_request_headers_received: Vec<Value>,
     /// `permissions.onAdded` / `onRemoved`; grants happen at install time,
     /// but published MV3 bundles subscribe to both at startup.
     pub permission_added: Vec<Value>,
@@ -158,10 +162,19 @@ pub struct ExtensionInstance {
 pub struct DnrRule {
     pub priority: u64,
     pub action: String,
+    /// `action.redirect.url` for a `redirect` rule.
+    pub redirect: Option<String>,
     pub url_filter: Option<String>,
     pub resource_types: Vec<String>,
     pub request_domains: Vec<String>,
     pub excluded_request_domains: Vec<String>,
+}
+
+/// The two `webRequest` phases whose listeners may change header lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HeaderPhase {
+    Request,
+    Response,
 }
 
 #[derive(Clone, Debug)]
@@ -644,12 +657,21 @@ impl ExtensionHost {
         self.instance(id).map(|i| i.dnr_rules.len()).unwrap_or(0)
     }
 
-    /// Whether an enabled extension blocks this request. MV3 DNR rules are
-    /// evaluated first (highest priority wins, a tie blocks); MV2 blocking
-    /// `webRequest` listeners run afterwards and only for URLs the extension
-    /// has a host permission for.
-    pub fn blocks_request(&mut self, url: &str, kind: &str) -> bool {
-        let mut best: Option<(u64, bool)> = None;
+    /// The action an enabled extension wants for this request. MV3 DNR rules
+    /// are evaluated first (highest priority wins; at one priority a block
+    /// beats a redirect, which beats an allow); MV2 blocking `webRequest`
+    /// listeners run afterwards and only for URLs the extension has a host
+    /// permission for.
+    pub fn request_action(&mut self, url: &str, kind: &str) -> veyra_net::intercept::Action {
+        use veyra_net::intercept::Action;
+        fn rank(action: &Action) -> u8 {
+            match action {
+                Action::Block => 2,
+                Action::Redirect(_) => 1,
+                Action::Allow => 0,
+            }
+        }
+        let mut best: Option<(u64, Action)> = None;
         for instance in &self.instances {
             if !instance.enabled {
                 continue;
@@ -658,22 +680,42 @@ impl ExtensionHost {
                 if !dnr_rule_matches(rule, url, kind) {
                     continue;
                 }
-                let block = rule.action == "block";
+                let action = match rule.action.as_str() {
+                    "allow" => Action::Allow,
+                    "redirect" => match &rule.redirect {
+                        Some(target) => Action::Redirect(target.clone()),
+                        None => continue,
+                    },
+                    _ => Action::Block,
+                };
                 best = match best {
-                    None => Some((rule.priority, block)),
-                    Some((priority, was_block)) => {
-                        if rule.priority > priority || (rule.priority == priority && block) {
-                            Some((rule.priority, block))
+                    None => Some((rule.priority, action)),
+                    Some((priority, current)) => {
+                        if rule.priority > priority
+                            || (rule.priority == priority && rank(&action) > rank(&current))
+                        {
+                            Some((rule.priority, action))
                         } else {
-                            Some((priority, was_block))
+                            Some((priority, current))
                         }
                     }
                 };
             }
         }
-        if best.map(|(_, block)| block).unwrap_or(false) {
-            self.note_blocked(format!("{url} (declarativeNetRequest)"));
-            return true;
+        if let Some((_, action)) = best {
+            match &action {
+                Action::Block => {
+                    self.note_blocked(format!("{url} (declarativeNetRequest)"));
+                    return action;
+                }
+                Action::Redirect(target) => {
+                    self.note_blocked(format!("{url} -> {target} (declarativeNetRequest)"));
+                    return action;
+                }
+                // An allow rule only cancels lower-priority rules; MV2
+                // listeners still run, as in Chromium.
+                Action::Allow => {}
+            }
         }
         let ids: Vec<String> = self
             .instances
@@ -686,12 +728,52 @@ impl ExtensionHost {
             .map(|i| i.package.id.clone())
             .collect();
         for id in ids {
-            if web_request_blocks(self, &id, url, kind) {
-                self.note_blocked(format!("{url} (webRequest, {id})"));
-                return true;
+            match web_request_action(self, &id, url, kind) {
+                Action::Allow => {}
+                Action::Block => {
+                    self.note_blocked(format!("{url} (webRequest, {id})"));
+                    return Action::Block;
+                }
+                Action::Redirect(target) => {
+                    self.note_blocked(format!("{url} -> {target} (webRequest, {id})"));
+                    return Action::Redirect(target);
+                }
             }
         }
-        false
+        Action::Allow
+    }
+
+    /// Whether an enabled extension blocks this request (redirects are not
+    /// blocks; `request_action` is the full answer).
+    pub fn blocks_request(&mut self, url: &str, kind: &str) -> bool {
+        matches!(
+            self.request_action(url, kind),
+            veyra_net::intercept::Action::Block
+        )
+    }
+
+    /// Run MV2 `onBeforeSendHeaders`/`onHeadersReceived` listeners for this URL
+    /// and replace the header list where a listener returned one.
+    pub fn rewrite_headers(
+        &mut self,
+        url: &str,
+        kind: &str,
+        phase: HeaderPhase,
+        headers: &mut Vec<(String, String)>,
+    ) {
+        let ids: Vec<String> = self
+            .instances
+            .iter()
+            .filter(|i| {
+                i.enabled
+                    && i.package.manifest.permissions.iter().any(|p| p == "webRequest")
+                    && host_permission_matches(&host_patterns(&i.package), url)
+            })
+            .map(|i| i.package.id.clone())
+            .collect();
+        for id in ids {
+            web_request_headers(self, &id, url, kind, phase, headers);
+        }
     }
 
     pub fn instance(&self, id: &str) -> Option<&ExtensionInstance> {
@@ -2067,10 +2149,25 @@ pub fn install_api(
             // Read-only phases exist so MV2 bundles that subscribe at startup
             // do not crash. They never fire: the engine has no response
             // header rewrite and no redirect support.
+            let send = web_request_header_event(
+                it,
+                listeners.clone(),
+                "webRequest.onBeforeSendHeaders",
+                |w| &mut w.web_request_send_headers,
+            );
+            define(o, "onBeforeSendHeaders", send);
+            let received = web_request_header_event(
+                it,
+                listeners.clone(),
+                "webRequest.onHeadersReceived",
+                |w| &mut w.web_request_headers_received,
+            );
+            define(o, "onHeadersReceived", received);
+            // Read-only phases exist so MV2 bundles that subscribe at startup
+            // do not crash. They never fire: nothing reads their result yet.
             for name in [
-                "onBeforeSendHeaders",
                 "onSendHeaders",
-                "onHeadersReceived",
+                "onBeforeRedirect",
                 "onResponseStarted",
                 "onCompleted",
                 "onErrorOccurred",
@@ -2531,7 +2628,18 @@ fn load_dnr_rules(package: &ExtensionPackage) -> Vec<DnrRule> {
                 .and_then(|a| a.get("type"))
                 .and_then(|t| t.as_str())
                 .unwrap_or("block");
-            if action != "block" && action != "allow" {
+            if action != "block" && action != "allow" && action != "redirect" {
+                continue;
+            }
+            let redirect = rule
+                .get("action")
+                .and_then(|a| a.get("redirect"))
+                .and_then(|r| r.get("url"))
+                .and_then(|u| u.as_str())
+                .map(|u| u.to_string());
+            // A redirect rule without a target cannot be honoured, and
+            // treating it as a block would break the page instead.
+            if action == "redirect" && redirect.is_none() {
                 continue;
             }
             let condition = rule.get("condition");
@@ -2575,6 +2683,7 @@ fn load_dnr_rules(package: &ExtensionPackage) -> Vec<DnrRule> {
                     .unwrap_or(1.0)
                     .max(0.0) as u64,
                 action: action.to_string(),
+                redirect,
                 url_filter,
                 resource_types,
             });
@@ -2813,20 +2922,176 @@ fn host_permission_matches(patterns: &[String], url: &str) -> bool {
     false
 }
 
+/// Build one `webRequest` event object whose blocking listeners are stored
+/// in the given listener list. Header events get the same shape as
+/// `onBeforeRequest` so a bundle that subscribes blindly does not crash.
+fn web_request_header_event(
+    it: &mut Interp,
+    listeners: Listeners,
+    name: &'static str,
+    slot: fn(&mut WorldListeners) -> &mut Vec<Value>,
+) -> Value {
+    let event = it.object();
+    if let Some(e) = event.as_object() {
+        define(
+            e,
+            "addListener",
+            it.native(name, 3, move |it, _, args| {
+                let callback = args.first().filter(|v| v.is_callable()).cloned();
+                let blocking = args
+                    .get(2)
+                    .and_then(array_values)
+                    .map(|opts| {
+                        opts.iter()
+                            .any(|v| it.to_string(v).map(|s| s == "blocking").unwrap_or(false))
+                    })
+                    .unwrap_or(false);
+                if blocking {
+                    if let Some(callback) = callback {
+                        slot(&mut listeners.borrow_mut()).push(callback);
+                    }
+                }
+                Ok(Value::Undefined)
+            }),
+        );
+        define(
+            e,
+            "removeListener",
+            it.native("webRequest.removeListener", 0, |_, _, _| Ok(Value::Undefined)),
+        );
+        define(
+            e,
+            "hasListener",
+            it.native("webRequest.hasListener", 0, |_, _, _| Ok(Value::Bool(false))),
+        );
+    }
+    event
+}
+
+/// Turn a listener's return value into a header list. `None` means the
+/// listener did not return one, so the current list stays.
+fn header_list_from(
+    it: &mut Interp,
+    value: Value,
+    phase: HeaderPhase,
+) -> Option<Vec<(String, String)>> {
+    let key = match phase {
+        HeaderPhase::Request => "requestHeaders",
+        HeaderPhase::Response => "responseHeaders",
+    };
+    let list = it.get_member(value, key).ok()?;
+    let items = array_values(&list)?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let name = it
+            .get_member(item.clone(), "name")
+            .ok()
+            .and_then(|v| it.to_string(&v).ok())?;
+        if name.is_empty() {
+            continue;
+        }
+        let value = it
+            .get_member(item, "value")
+            .ok()
+            .and_then(|v| it.to_string(&v).ok())
+            .unwrap_or_default();
+        out.push((name, value));
+    }
+    Some(out)
+}
+
+/// Run the blocking `onBeforeSendHeaders`/`onHeadersReceived` listeners of one
+/// extension and apply the header list each one returns.
+fn web_request_headers(
+    host: &mut ExtensionHost,
+    id: &str,
+    url: &str,
+    kind: &str,
+    phase: HeaderPhase,
+    headers: &mut Vec<(String, String)>,
+) {
+    let Some(instance) = host.instance_mut(id) else {
+        return;
+    };
+    let listeners = {
+        let l = instance.listeners.borrow();
+        match phase {
+            HeaderPhase::Request => l.web_request_send_headers.clone(),
+            HeaderPhase::Response => l.web_request_headers_received.clone(),
+        }
+    };
+    if listeners.is_empty() {
+        return;
+    }
+    let Some(mut background) = instance.background.take() else {
+        return;
+    };
+    let info = background.object();
+    if let Some(o) = info.as_object() {
+        let key = match phase {
+            HeaderPhase::Request => "requestHeaders",
+            HeaderPhase::Response => "responseHeaders",
+        };
+        let list = background.array_from(
+            headers
+                .iter()
+                .map(|(k, v)| {
+                    let h = background.object();
+                    if let Some(r) = h.as_object() {
+                        define(r, "name", Value::string(k.clone()));
+                        define(r, "value", Value::string(v.clone()));
+                    }
+                    h
+                })
+                .collect(),
+        );
+        define(o, "url", Value::string(url.to_string()));
+        define(o, "method", Value::string("GET"));
+        define(o, "type", Value::string(kind.to_string()));
+        define(o, "tabId", Value::Number(-1.0));
+        define(o, "frameId", Value::Number(0.0));
+        define(o, "requestId", Value::string(format!("veyra-{url}")));
+        define(o, "timeStamp", Value::Number(background.now));
+        define(o, key, list);
+    }
+    for listener in listeners {
+        match background.call_value(&listener, Value::Undefined, vec![info.clone()]) {
+            Ok(value) => {
+                if let Some(next) = header_list_from(&mut background, value, phase) {
+                    *headers = next;
+                }
+            }
+            Err(e) => host
+                .errors
+                .push(format!("[{id}] webRequest header listener: {e}")),
+        }
+    }
+    let _ = background.run_microtasks();
+    if let Some(instance) = host.instance_mut(id) {
+        instance.background = Some(background);
+    }
+}
+
 /// Run the blocking `onBeforeRequest` listeners of one extension. The
 /// background interpreter is taken out first so a listener that calls back
 /// into the browser does not see the host borrowed.
-fn web_request_blocks(host: &mut ExtensionHost, id: &str, url: &str, kind: &str) -> bool {
+fn web_request_action(
+    host: &mut ExtensionHost,
+    id: &str,
+    url: &str,
+    kind: &str,
+) -> veyra_net::intercept::Action {
+    use veyra_net::intercept::Action;
     let Some(instance) = host.instance_mut(id) else {
-        return false;
+        return Action::Allow;
     };
     let listeners = instance.listeners.borrow().web_request.clone();
     if listeners.is_empty() {
-        return false;
+        return Action::Allow;
     }
     let Some(mut background) = instance.background.take() else {
         // A suspended event page has no listener yet; the request is allowed.
-        return false;
+        return Action::Allow;
     };
     let info = background.object();
     if let Some(o) = info.as_object() {
@@ -2838,7 +3103,7 @@ fn web_request_blocks(host: &mut ExtensionHost, id: &str, url: &str, kind: &str)
         define(o, "requestId", Value::string(format!("veyra-{url}")));
         define(o, "timeStamp", Value::Number(background.now));
     }
-    let mut blocked = false;
+    let mut action = Action::Allow;
     for listener in listeners {
         match background.call_value(&listener, Value::Undefined, vec![info.clone()]) {
             Ok(value) => {
@@ -2847,7 +3112,17 @@ fn web_request_blocks(host: &mut ExtensionHost, id: &str, url: &str, kind: &str)
                     .map(|v| v.truthy())
                     .unwrap_or(false);
                 if cancel {
-                    blocked = true;
+                    action = Action::Block;
+                    break;
+                }
+                // `redirectUrl` is what clearurls-style extensions return:
+                // the same request, minus its tracking parameters.
+                let redirect = match background.get_member(value, "redirectUrl") {
+                    Ok(Value::String(s)) if !s.is_empty() => Some(s.to_string()),
+                    _ => None,
+                };
+                if let Some(target) = redirect {
+                    action = Action::Redirect(target);
                     break;
                 }
             }
@@ -2858,7 +3133,7 @@ fn web_request_blocks(host: &mut ExtensionHost, id: &str, url: &str, kind: &str)
     if let Some(instance) = host.instance_mut(id) {
         instance.background = Some(background);
     }
-    blocked
+    action
 }
 
 fn request_kind(resource_type: veyra_net::ResourceType) -> &'static str {
@@ -2878,18 +3153,53 @@ fn request_kind(resource_type: veyra_net::ResourceType) -> &'static str {
 /// request, so installing, disabling or removing an extension needs no
 /// re-installation.
 pub fn install_request_filter(host: &Rc<RefCell<ExtensionHost>>) {
+    use veyra_net::intercept::Action;
     let weak = Rc::downgrade(host);
-    let filter: Rc<dyn Fn(&str, veyra_net::ResourceType) -> bool> =
-        Rc::new(move |url, resource_type| {
+    let request = {
+        let weak = weak.clone();
+        move |url: &str, resource_type: veyra_net::ResourceType| -> Action {
             let Some(host) = weak.upgrade() else {
-                return false;
+                return Action::Allow;
             };
-            let blocked = host
+            let action = host
                 .borrow_mut()
-                .blocks_request(url, request_kind(resource_type));
-            blocked
-        });
-    veyra_net::intercept::set_request_filter(Some(filter));
+                .request_action(url, request_kind(resource_type));
+            action
+        }
+    };
+    let request_headers = {
+        let weak = weak.clone();
+        move |url: &str, resource_type: veyra_net::ResourceType, headers: &mut Vec<(String, String)>| {
+            let Some(host) = weak.upgrade() else {
+                return;
+            };
+            host.borrow_mut().rewrite_headers(
+                url,
+                request_kind(resource_type),
+                HeaderPhase::Request,
+                headers,
+            );
+        }
+    };
+    let response_headers = {
+        let weak = weak.clone();
+        move |url: &str, resource_type: veyra_net::ResourceType, headers: &mut Vec<(String, String)>| {
+            let Some(host) = weak.upgrade() else {
+                return;
+            };
+            host.borrow_mut().rewrite_headers(
+                url,
+                request_kind(resource_type),
+                HeaderPhase::Response,
+                headers,
+            );
+        }
+    };
+    veyra_net::intercept::set_hooks(Some(Rc::new(veyra_net::intercept::Hooks {
+        request: Box::new(request),
+        request_headers: Box::new(request_headers),
+        response_headers: Box::new(response_headers),
+    })));
 }
 
 /// Swap an installed extension's package after a verified update, preserving
@@ -2919,8 +3229,11 @@ pub fn replace_extension(
         inst.dnr_rules = load_dnr_rules(&package);
         inst.package = package;
         inst.install_note = note.to_string();
-        inst.listeners.borrow_mut().web_request.clear();
-        inst.listeners.borrow_mut().message.clear();
+        let mut listeners = inst.listeners.borrow_mut();
+        listeners.web_request.clear();
+        listeners.web_request_send_headers.clear();
+        listeners.web_request_headers_received.clear();
+        listeners.message.clear();
     }
     init_background(host, id)?;
     Ok(())
@@ -2972,6 +3285,7 @@ mod dnr_matcher_tests {
         DnrRule {
             priority: 40,
             action: "block".into(),
+            redirect: None,
             url_filter: None,
             resource_types: types.into_iter().map(str::to_string).collect(),
             request_domains: domains.into_iter().map(str::to_string).collect(),

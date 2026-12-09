@@ -1,0 +1,7 @@
+{
+  "manifest_version": 2,
+  "name": "Veyra Redirect Probe",
+  "version": "1.0.0",
+  "permissions": ["webRequest", "webRequestBlocking", "http://*/*"],
+  "background": {"scripts": ["background.js"], "persistent": true}
+}

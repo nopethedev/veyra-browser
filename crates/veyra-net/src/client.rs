@@ -477,7 +477,9 @@ impl Client {
                 // Extension filters are per thread and may call back into the
                 // page's extensions: decide here, on the caller's thread, and
                 // leave a blocked URL to the loader's own (refused) fetch.
-                if crate::intercept::is_blocked(&url, kind) {
+                // A redirected URL is not prefetched either: this worker has no
+                // hooks, so it would hand back the response for the old URL.
+                if !matches!(crate::intercept::action(&url, kind), crate::intercept::Action::Allow) {
                     continue;
                 }
                 let entry = Arc::new(Prefetched {
@@ -578,7 +580,13 @@ impl Client {
             req.resource_type,
             ResourceType::StyleSheet | ResourceType::Script | ResourceType::Font
         );
-        if !blocking || !is_plain_get(req) || crate::intercept::is_blocked(&req.url, req.resource_type) {
+        if !blocking
+            || !is_plain_get(req)
+            || !matches!(
+                crate::intercept::action(&req.url, req.resource_type),
+                crate::intercept::Action::Allow
+            )
+        {
             return None;
         }
         let url = Url::parse(&req.url)?;
@@ -668,10 +676,31 @@ impl Client {
             if self.is_blocked(&current.host) {
                 return Err(NetError::Blocked(format!("{} is on the block list", current.host)));
             }
-            if crate::intercept::is_blocked(&current.to_string(), req.resource_type) {
-                return Err(NetError::Blocked(format!(
-                    "{current} was blocked by an extension"
-                )));
+            // MV2 `webRequest` blocking listeners and MV3 declarative rules
+            // see every hop, including one an extension itself redirected to.
+            match crate::intercept::action(&current.to_string(), req.resource_type) {
+                crate::intercept::Action::Allow => {}
+                crate::intercept::Action::Block => {
+                    return Err(NetError::Blocked(format!(
+                        "{current} was blocked by an extension"
+                    )));
+                }
+                crate::intercept::Action::Redirect(target) => {
+                    let next = current.resolve(&target);
+                    if !next.is_http() {
+                        return Err(NetError::UnsupportedScheme(next.scheme.clone()));
+                    }
+                    if visited.contains(&next.to_string()) {
+                        return Err(NetError::Http("redirect loop detected".into()));
+                    }
+                    if !redirects.contains(&next.to_string()) {
+                        redirects.push(next.to_string());
+                    }
+                    // Headers are rebuilt for the next hop, so no credential
+                    // is carried to another origin by the redirect.
+                    current = next;
+                    continue;
+                }
             }
             if visited.contains(&current.to_string()) {
                 return Err(NetError::Http("redirect loop detected".into()));
@@ -798,8 +827,15 @@ impl Client {
             }
 
             // ---- send -------------------------------------------------------
+            // Extension header listeners run on the final header list, after
+            // cookies and conditional headers are attached, as in Chromium.
+            crate::intercept::rewrite_request_headers(
+                &current.to_string(),
+                req.resource_type,
+                &mut headers,
+            );
             let result = self.send(&current, &method, &headers, body.as_deref());
-            let (status, reason, resp_headers, resp_body, conn_reusable) = match result {
+            let (status, reason, mut resp_headers, resp_body, conn_reusable) = match result {
                 Ok(v) => v,
                 Err(e) => {
                     self.stats.lock().unwrap().errors += 1;
@@ -820,6 +856,14 @@ impl Client {
                     return Err(e);
                 }
             };
+
+            // `webRequest.onHeadersReceived`: an extension may add or remove
+            // response headers (ClearURLs strips its own bookkeeping headers).
+            crate::intercept::rewrite_response_headers(
+                &current.to_string(),
+                req.resource_type,
+                &mut resp_headers,
+            );
 
             // ---- cookies ----------------------------------------------------
             if req.credentials == Credentials::Include {

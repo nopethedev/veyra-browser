@@ -53,6 +53,9 @@ pub struct TestServer {
     shutdown: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
     pub requests: Arc<Mutex<Vec<String>>>,
+    /// The full request head (request line plus headers) of every request, so
+    /// a test can check what a request-header rewrite actually sent.
+    pub raw_requests: Arc<Mutex<Vec<String>>>,
 }
 
 impl TestServer {
@@ -61,9 +64,11 @@ impl TestServer {
         let addr = listener.local_addr().unwrap();
         let shutdown = Arc::new(AtomicBool::new(false));
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let raw_requests = Arc::new(Mutex::new(Vec::new()));
         let routes = Arc::new(routes);
         let stop = shutdown.clone();
         let log = requests.clone();
+        let raw = raw_requests.clone();
         let handle = std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if stop.load(Ordering::SeqCst) {
@@ -71,13 +76,13 @@ impl TestServer {
                 }
                 match stream {
                     Ok(s) => {
-                        let _ = handle_conn(s, &routes, &log);
+                        let _ = handle_conn(s, &routes, &log, &raw);
                     }
                     Err(_) => break,
                 }
             }
         });
-        TestServer { addr, shutdown, handle: Some(handle), requests }
+        TestServer { addr, shutdown, handle: Some(handle), requests, raw_requests }
     }
 
     pub fn origin(&self) -> String {
@@ -99,7 +104,12 @@ impl Drop for TestServer {
     }
 }
 
-fn handle_conn(mut stream: TcpStream, routes: &[Route], log: &Mutex<Vec<String>>) -> std::io::Result<()> {
+fn handle_conn(
+    mut stream: TcpStream,
+    routes: &[Route],
+    log: &Mutex<Vec<String>>,
+    raw_log: &Mutex<Vec<String>>,
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
@@ -126,6 +136,7 @@ fn handle_conn(mut stream: TcpStream, routes: &[Route], log: &Mutex<Vec<String>>
         .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
         .map(|l| l[7..].trim().to_string());
     log.lock().unwrap().push(format!("{} {} cookie={:?}", method, target, cookie));
+    raw_log.lock().unwrap().push(head.to_string());
 
     let path = target.split('?').next().unwrap_or("/");
     let route = routes.iter().find(|r| r.path == path).cloned().unwrap_or_else(|| {
