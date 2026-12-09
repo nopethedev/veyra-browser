@@ -1219,19 +1219,29 @@ impl Page {
     pub fn start_load(client: Arc<Client>, loaded: LoadedDocument, opts: LoadOptions) -> Page {
         let started = Instant::now();
         let LoadedDocument { response, url, status, error: load_error } = loaded;
-        let html = String::from_utf8_lossy(&response.body).to_string();
-        let (mut doc, stats) = parse_document(&html, url.clone());
         // `Document.contentType` is the response MIME type, not always HTML.
         // JSON viewer extensions branch on it before formatting a document.
-        if let Some(ctype) = response
+        let ctype = response
             .headers
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
             .map(|(_, value)| value.split(';').next().unwrap_or(value).trim().to_ascii_lowercase())
-        {
-            if !ctype.is_empty() {
-                doc.content_type = ctype;
-            }
+            .unwrap_or_default();
+        let raw = String::from_utf8_lossy(&response.body).to_string();
+        // Chromium does not parse a JSON or plain-text response as HTML: it
+        // puts the escaped text in one `<pre>` (with pre-wrap). Content scripts
+        // such as JSON Viewer look for exactly that element and replace it.
+        let html = if is_text_document(&ctype) {
+            format!(
+                "<!doctype html><html><head></head><body><pre style=\"word-wrap: break-word; white-space: pre-wrap;\">{}</pre></body></html>",
+                escape_html(&raw)
+            )
+        } else {
+            raw
+        };
+        let (mut doc, stats) = parse_document(&html, url.clone());
+        if !ctype.is_empty() {
+            doc.content_type = ctype;
         }
         let state = Rc::new(RefCell::new(DomState::new(doc, opts.viewport)));
         state.borrow_mut().dpr = opts.dpr.clamp(0.5, 4.0);
@@ -5153,6 +5163,18 @@ fn extract_css_urls(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// MIME types Chromium shows as escaped text in one `<pre>` instead of parsing
+/// as markup. HTML, XHTML, SVG and XML keep a real parser (or none).
+fn is_text_document(ctype: &str) -> bool {
+    !ctype.is_empty()
+        && !matches!(
+            ctype,
+            "text/html" | "application/xhtml+xml" | "image/svg+xml" | "application/xml" | "text/xml"
+        )
+        && !ctype.starts_with("image/")
+        && !ctype.ends_with("+xml")
 }
 
 fn error_page(url: &Url, message: &str) -> String {
