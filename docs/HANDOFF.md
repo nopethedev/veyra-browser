@@ -80,15 +80,63 @@ build apart from the two changes):
   extra repaint at worst) and `-0.0 == 0.0` (identical pixels), so output is
   unchanged.
 
+Second chunk (same method, interleaved A/B, 3 sessions × 3 repeats, load CPU):
+
+| page | load CPU before | after | change (min) |
+|---|---:|---:|---:|
+| testsite | 154–160 ms | 137–162 ms | −11% |
+| dom-large | 422–484 ms | 364–475 ms | −14% |
+| table-large | 219–250 ms | 204–262 ms | −7% |
+
+- **`compute_style` walked the ancestor chain once per candidate rule.** The
+  document-sheet branch asked `doc.is_in_shadow(node)` inside the candidate
+  loop; it is now read once per element. Ranges overlap (the VM is shared), so
+  this is a small win, not a big one.
+- **`VEYRA_DEBUG_STYLE` was read with `std::env::var` for every element**
+  (environment lock plus allocation inside the cascade). It is now read once
+  per process through a `OnceLock`.
+
+Third chunk, paint:
+
+- **A shadow is no longer painted under a background that hides it.**
+  `paint_shadows` already skipped the covered centre for boxes over 20,000 px
+  with a solid `background-color`; a gradient-filled card did not qualify, so
+  every one of the 900 cards on the benchmark's paint page paid six full
+  blurred passes. `background_covers_box` now accepts any size whose
+  background is a solid opaque colour or opaque gradient stops, not scaled by
+  `background-size`, not `background-attachment: fixed`, not clipped, and not
+  masked. A test page of 900 such cards:
+
+  | metric | before | after |
+  |---|---:|---:|
+  | band repaint, median | 14.4 ms | 8.1 ms (−44%) |
+  | first raster | 83.4 ms | 43.5 ms (−48%) |
+  | scroll CPU, 48 frames | 948 ms | 530 ms (−44%) |
+
+  Pixels are unchanged, and this was checked byte for byte, not argued:
+  `veyra shot` of the 900-card page and of a purpose-built page (solid,
+  opaque gradient, translucent gradient, half-size background, image
+  background, all with a shadow) give identical PNG md5s before and after
+  (`106d53af…` and `a7027525…`).
+
 What is still slow (all measured, none fixed):
 
 - **The testsite spends 320 ms in style and 753 ms in layout** across its 224
   rebuilds, and 721 ms of CPU in 48 scroll frames. It is the page with timed
   DOM churn; nearly every geometry read after a mutation rebuilds.
-- **`paint-heavy` costs 84 ms for the first raster** and 16.7 ms per scroll
-  frame (95th percentile), just over the 16.7 ms 60 fps budget. Gradients,
-  radii and shadows in the band repaint are the suspects; no profile has been
-  taken of them yet.
+- **`paint-heavy` still costs 43 ms for the first raster** and ~8 ms per band
+  repaint (from 84 ms and 14.4 ms). The rest is the six blurred shadow passes
+  over the ring that the background does not cover, plus the gradient fills.
+  A real fix is one blurred mask per shadow instead of six rounded-rect
+  passes; that changes the painted result slightly and was not attempted in
+  this round.
+- **Every rebuild is a full document layout on the testsite** (220 of 220 in
+  the last run). Narrowing the shadow-DOM reason for forcing `layout_full` was
+  tried and changed nothing: `relayout_subtree` declines for its own reasons
+  (it requires the dirty root to be the last child of a static auto-height
+  block chain). The incremental path is effectively unused on real pages; the
+  next step is to measure which of its guards rejects the testsite's dirty
+  roots and relax the safe ones.
 - **`dom-large` spends ~175 ms in one cascade** for 12,007 elements under 800
   selectors (~15 µs per element). No style cache exists yet.
 

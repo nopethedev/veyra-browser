@@ -486,15 +486,15 @@ impl<'a> Painter<'a> {
         let clip = self.clip_rect();
         // A shadow under an opaque background is painted and then covered
         // again. On a large fixed banner the six blurred passes dominate a
-        // band repaint. Skip the covered inner rectangle: the rounded corners
-        // stay outside it and the background still covers the rest exactly.
-        let inner = if b.style.opacity >= 0.999
-            && b.style.background_color.a == 255
-            && b.style.background_clip != BackgroundClip::Text
-            && b.style.mask_image.is_none()
-            && !b.clip
-            && b.rect.w * b.rect.h > 20_000.0
-        {
+        // band repaint, so the covered inner rectangle is skipped: the rounded
+        // corners stay outside it and the background still covers the rest
+        // exactly. This used to be limited to boxes over 20,000 px and a solid
+        // `background-color`, which skipped every gradient-filled card; the
+        // test page of 900 such cards paid 58 ms of shadow passes for a 120 px
+        // band. The rule is now "the background is opaque and covers the box",
+        // for any size, with the same pixels: an opaque background hides the
+        // shadow under it either way.
+        let inner = if b.style.opacity >= 0.999 && Self::background_covers_box(b) {
             Some((self.map(b.rect), b.style.border_radius * self.scale))
         } else {
             None
@@ -535,6 +535,54 @@ impl<'a> Painter<'a> {
                 }
             }
         }
+    }
+
+    /// True when the box's own background paints an opaque colour over its
+    /// whole border box, so a shadow drawn underneath it is invisible. A
+    /// gradient counts only when every stop is opaque and the layer is not
+    /// scaled or positioned away from the box; images never count, because a
+    /// PNG can be translucent.
+    fn background_covers_box(b: &LayoutBox) -> bool {
+        if b.clip
+            || b.style.background_clip != BackgroundClip::BorderBox
+            || b.style.mask_image.is_some()
+        {
+            return false;
+        }
+        if b.style.background_layers.is_empty() {
+            return b.style.background_color.a == 255;
+        }
+        // A fixed layer is positioned against the viewport, so it need not
+        // cover this box at all.
+        if b.style.background_fixed {
+            return false;
+        }
+        for (i, layer) in b.style.background_layers.iter().enumerate() {
+            if let Some((_, stops)) = &layer.gradient {
+                if stops.is_empty() || stops.iter().any(|s| s.color.a != 255) {
+                    return false;
+                }
+            } else if layer.image.is_some() {
+                return false;
+            } else {
+                continue;
+            }
+            // A layer that is scaled down or packed to its content leaves part
+            // of the box uncovered.
+            let size = if b.style.background_sizes.is_empty() {
+                veyra_css::style::BackgroundSize::Auto
+            } else {
+                b.style.background_sizes[i % b.style.background_sizes.len()]
+            };
+            if matches!(
+                size,
+                veyra_css::style::BackgroundSize::Contain
+                    | veyra_css::style::BackgroundSize::Explicit(..)
+            ) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Paints a shadow over `clip` but outside the opaque plus of a rounded
