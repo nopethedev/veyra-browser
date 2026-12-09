@@ -1449,6 +1449,13 @@ fn open_port(
         let listeners = inst.listeners.borrow().connect.clone();
         (inst.background.take(), listeners)
     };
+    if std::env::var_os("VEYRA_DEBUG_EXT").is_some() {
+        eprintln!(
+            "PORT open id={port_id} ext={extension_id} name={name:?} background={} listeners={}",
+            background.is_some(),
+            listeners.len()
+        );
+    }
     if let Some(bg) = background.as_mut() {
         let port = make_port_object(bg, host.clone(), port_id, PortSide::Background);
         for listener in listeners {
@@ -1466,6 +1473,86 @@ fn open_port(
         }
     }
     Ok(port_id)
+}
+
+/// `fetch()` for an extension background: package resources only. A background
+/// world has no network client, and a store background's startup fetch is its
+/// own theme, locale or manifest file. The result is a thenable, so
+/// `await fetch(...)` settles without a real promise object.
+fn package_fetch(
+    it: &mut Interp,
+    host: &Rc<RefCell<ExtensionHost>>,
+    id: &str,
+    url: &str,
+) -> Result<Value, JsError> {
+    let parsed = veyra_common::Url::parse(url)
+        .ok_or_else(|| JsError::type_error(format!("fetch: invalid URL {url}")))?;
+    if parsed.scheme != "chrome-extension" || parsed.host != id {
+        return Err(JsError::type_error(format!(
+            "fetch: {url} is not a package resource; a background world can only fetch chrome-extension://{id}/..."
+        )));
+    }
+    let bytes = {
+        let h = host.borrow();
+        let inst = h
+            .instance(id)
+            .ok_or_else(|| JsError::type_error("extension is not loaded"))?;
+        crate::page::extension_path(&[(id.to_string(), inst.package.dir.clone())], &parsed)
+            .and_then(|path| std::fs::read(path).ok())
+    };
+    let found = bytes.is_some();
+    let body = bytes.unwrap_or_default();
+    let text = String::from_utf8_lossy(&body).to_string();
+    let response = package_response(it, url, found, &text);
+    // `then` hands the callback a plain response, never this thenable: a
+    // promise resolved with a thenable that resolves to itself loops forever.
+    let then_url = url.to_string();
+    let then_text = text.clone();
+    if let Some(r) = response.as_object() {
+        define(
+            r,
+            "then",
+            it.native("then", 2, move |it, _, args| {
+                let Some(on_ok) = args.first().filter(|v| v.is_callable()).cloned() else {
+                    return Ok(Value::Undefined);
+                };
+                let plain = package_response(it, &then_url, found, &then_text);
+                it.call_value(&on_ok, Value::Undefined, vec![plain])
+            }),
+        );
+    }
+    Ok(response)
+}
+
+/// The response fields `fetch()` callers read, without a `then`.
+fn package_response(it: &mut Interp, url: &str, found: bool, text: &str) -> Value {
+    let response = it.object();
+    if let Some(r) = response.as_object() {
+        define(r, "ok", Value::Bool(found));
+        define(r, "status", Value::Number(if found { 200.0 } else { 404.0 }));
+        define(
+            r,
+            "statusText",
+            Value::string(if found { "OK" } else { "Not Found" }),
+        );
+        define(r, "url", Value::string(url.to_string()));
+        let text_value = Value::string(text.to_string());
+        define(
+            r,
+            "text",
+            it.native("text", 0, move |_, _, _| Ok(text_value.clone())),
+        );
+        let json_text = text.to_string();
+        define(
+            r,
+            "json",
+            it.native("json", 0, move |it, _, _| {
+                it.json_parse(&json_text)
+                    .map_err(|e| JsError::type_error(format!("{e}")))
+            }),
+        );
+    }
+    response
 }
 
 /// Install the shared `chrome.*` / `browser.*` compatibility object in one
@@ -1794,6 +1881,23 @@ pub fn install_api(
         // under the sync name keeps extensions from crashing, but the UI and
         // HANDOFF label it as local-only rather than pretending it syncs.
         define(o, "sync", local);
+    }
+
+    // A background world has no DOM bindings, so it has no `fetch` at all.
+    // Store backgrounds read their own package assets with
+    // `fetch(chrome.runtime.getURL(...))` and await it during startup (JSON
+    // Viewer's default theme); without it the async body rejects and the port
+    // listener is never registered.
+    if is_background {
+        let fetch_host = host.clone();
+        let fetch_id = extension_id.clone();
+        it.set_global(
+            "fetch",
+            it.native("fetch", 1, move |it, _, args| {
+                let url = it.to_string(&args.first().cloned().unwrap_or(Value::Undefined))?;
+                package_fetch(it, &fetch_host, &fetch_id, &url)
+            }),
+        );
     }
 
     let privileged = is_background || page_url.starts_with("chrome-extension://");
@@ -2441,6 +2545,13 @@ impl ExtensionHost {
 
     fn port_post(&mut self, id: u64, from_background: bool, text: String) {
         let Some(port) = self.ports.get_mut(&id) else { return };
+        if std::env::var_os("VEYRA_DEBUG_EXT").is_some() {
+            eprintln!(
+                "PORT post id={id} from_background={from_background} bytes={} closed={}",
+                text.len(),
+                port.closed
+            );
+        }
         if port.closed {
             return;
         }
@@ -2453,11 +2564,18 @@ impl ExtensionHost {
 
     fn take_port_messages(&mut self, id: u64, from_background: bool) -> Vec<String> {
         let Some(port) = self.ports.get_mut(&id) else { return Vec::new() };
-        if from_background {
+        let out = if from_background {
             std::mem::take(&mut port.to_background)
         } else {
             std::mem::take(&mut port.to_content)
+        };
+        if !out.is_empty() && std::env::var_os("VEYRA_DEBUG_EXT").is_some() {
+            eprintln!(
+                "PORT take id={id} for_background={from_background} count={}",
+                out.len()
+            );
         }
+        out
     }
 
     fn disconnect_port(&mut self, id: u64) {

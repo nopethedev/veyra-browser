@@ -101,7 +101,14 @@ pub fn add_listener(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId
         if exists {
             return Ok(Value::Undefined);
         }
-        s.listeners.push(Listener { node, event: event.clone(), callback: callback.clone(), once, capture });
+        s.listeners.push(Listener {
+            node,
+            event: event.clone(),
+            callback: callback.clone(),
+            once,
+            capture,
+            world: it.world_id,
+        });
     }
     if let Some(sig) = signal {
         let st = state.clone();
@@ -349,7 +356,7 @@ pub fn dispatch_event_object(
         let s = state.borrow();
         s.listeners
             .iter()
-            .filter(|l| l.event == event_type && chain.contains(&l.node))
+            .filter(|l| l.world == it.world_id && l.event == event_type && chain.contains(&l.node))
             .cloned()
             .collect()
     };

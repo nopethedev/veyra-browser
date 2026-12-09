@@ -140,9 +140,17 @@ struct MemberSetCacheEntry {
     shape: u64,
 }
 
+/// Hands every interpreter a distinct world id, so a listener list shared by
+/// the page and its content worlds can tell whose callback is whose.
+static NEXT_WORLD_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 pub struct Interp {
     pub global: ObjRef,
     pub global_env: EnvRef,
+    /// Identity of this interpreter's JavaScript world. DOM listeners are
+    /// registered per world: a content script's callback must run in the
+    /// content world's heap, not the page's.
+    pub world_id: u64,
     /// Every object/environment this interpreter allocated, so shutdown can
     /// detach cycles that are no longer reachable from any root.
     pub registry: Rc<ObjectRegistry>,
@@ -319,6 +327,7 @@ impl Interp {
         let mut interp = Interp {
             global,
             global_env,
+            world_id: NEXT_WORLD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             registry,
             intrinsics,
             host,

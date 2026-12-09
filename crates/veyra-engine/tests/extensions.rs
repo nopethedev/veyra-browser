@@ -814,6 +814,46 @@ fn mv2_web_request_cancels_a_script_request() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn fixture_async_port() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mv3-async-port")
+}
+
+#[test]
+fn mv3_async_on_connect_registers_a_port_listener() {
+    use veyra_net::testserver::{Route, TestServer};
+    let server = TestServer::start(vec![Route::new(
+        "/page.html",
+        200,
+        "text/html",
+        "<!doctype html><html><body><p>async</p></body></html>",
+    )]);
+    let url = server.url("/page.html");
+    let dir = scratch("mv3-async-port");
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    browser.load_extension(fixture_async_port()).expect("fixture loads");
+    browser.open(&url);
+    for _ in 0..40 {
+        browser.poll();
+        if let Some(page) = browser.active_page_mut() {
+            page.run_event_loop_for(50);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let page = browser.active_page_mut().unwrap();
+    assert_eq!(
+        eval(page, "document.documentElement.getAttribute('data-dom-content')"),
+        "seen",
+        "a document_start content script must still see DOMContentLoaded"
+    );
+    assert_eq!(
+        eval(page, "document.documentElement.getAttribute('data-async')"),
+        "blue:init:probe-asset:1",
+        "the async onConnect listener never answered the port"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn fixture_redirect() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/redirect-probe")
 }

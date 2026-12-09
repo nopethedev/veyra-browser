@@ -26,6 +26,10 @@ pub struct Listener {
     pub callback: Value,
     pub once: bool,
     pub capture: bool,
+    /// The interpreter world that registered the callback. A dispatch runs
+    /// only its own world's listeners: a content script's function object
+    /// lives in another heap and cannot be called from the page's.
+    pub world: u64,
 }
 
 #[derive(Clone)]

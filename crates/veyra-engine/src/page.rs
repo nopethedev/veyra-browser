@@ -113,6 +113,9 @@ struct PageHost {
     /// the Fetch standard does before handing a request to the network layer.
     base: String,
     storage_dir: Option<PathBuf>,
+    /// Installed extension roots, so `fetch()` of a `chrome-extension://` URL
+    /// reads the package instead of asking the network client.
+    extension_packages: Vec<(String, PathBuf)>,
 }
 
 const CORS_SAFELISTED_RESPONSE_HEADERS: &[&str] = &[
@@ -311,6 +314,30 @@ impl Host for PageHost {
                 .map(|d| d.same_origin(&current))
                 .unwrap_or(false);
             let cross_here = origin_of(&current.to_string()) != current_origin;
+            // A package, disk or data URL is not a network request. A
+            // background's `fetch(chrome.runtime.getURL('theme.css'))` must
+            // resolve, as it does in Chromium; the network client has no
+            // handler for those schemes and rejected the promise.
+            if self.is_local_url(&current) {
+                let bytes = self.local_bytes(&current).ok_or_else(|| {
+                    format!("{} {url}: resource not found", method.to_uppercase())
+                })?;
+                let mime = veyra_net::guess_mime(&current.path)
+                    .unwrap_or("application/octet-stream")
+                    .to_string();
+                return Ok(FetchResponse {
+                    status: 200,
+                    url: current.to_string(),
+                    headers: vec![
+                        ("content-type".into(), mime),
+                        ("content-length".into(), bytes.len().to_string()),
+                    ],
+                    body: String::from_utf8_lossy(&bytes).to_string(),
+                    bytes: std::rc::Rc::new(bytes),
+                    redirected,
+                    response_type: "basic".into(),
+                });
+            }
             let mut req = if method == "POST" {
                 Request::post(
                     current.to_string(),
@@ -479,6 +506,21 @@ impl Host for PageHost {
 }
 
 impl PageHost {
+    /// True when a URL belongs to the page's own package or disk rather than
+    /// the network: `file:`, `data:` and installed `chrome-extension:`.
+    fn is_local_url(&self, url: &Url) -> bool {
+        matches!(url.scheme.as_str(), "file" | "data")
+            || (url.scheme == "chrome-extension"
+                && extension_path(&self.extension_packages, url).is_some())
+    }
+
+    fn local_bytes(&self, url: &Url) -> Option<Vec<u8>> {
+        if url.scheme == "chrome-extension" {
+            return extension_bytes(&self.extension_packages, url);
+        }
+        local_resource(url)
+    }
+
     fn storage_path(&self, key: &str) -> Option<PathBuf> {
         let dir = self.storage_dir.as_ref()?;
         let mut name = String::with_capacity(key.len() * 2);
@@ -1197,6 +1239,11 @@ impl Page {
         page.timings.fetch_ms = fetch_ms;
         if let Some(host) = extension_host {
             crate::extensions::attach_extension_page(&host, &mut page);
+            // Content scripts run before `poll_load` dispatches
+            // DOMContentLoaded, as `run_at: document_start` requires. This
+            // synchronous load path used to attach them after the whole load,
+            // so a content script's DOMContentLoaded listener never fired.
+            crate::extensions::attach_page(&host, &mut page);
         }
         // Batch callers normally get the unbudgeted path so timing is
         // reproducible; `VEYRA_LOAD_BUDGET_MS` opts into the windowed pacing for
@@ -1290,6 +1337,7 @@ impl Page {
             seed: 0x9e3779b97f4a7c15,
             base: url.to_string(),
             storage_dir: opts.storage_dir.clone(),
+            extension_packages: opts.extensions.clone(),
         };
         let mut js = Interp::new(Box::new(host));
         js.set_now(0.0);
