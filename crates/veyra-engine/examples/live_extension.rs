@@ -200,6 +200,11 @@ fn main() {
                 eval(page, "location.search"),
                 eval(page, "document.referrer")
             );
+            let blocked = host.borrow().blocked_requests.clone();
+            println!("NET redirected/blocked={}", blocked.len());
+            for entry in blocked.iter().take(5) {
+                println!("NET {entry}");
+            }
         }
         _ => {}
     }

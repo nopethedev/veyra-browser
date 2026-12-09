@@ -2250,9 +2250,8 @@ pub fn install_api(
         }
         if let Some(o) = web_request_api.as_object() {
             define(o, "onBeforeRequest", on_before);
-            // Read-only phases exist so MV2 bundles that subscribe at startup
-            // do not crash. They never fire: the engine has no response
-            // header rewrite and no redirect support.
+            // Header phases fire for real: a listener gets the header list and
+            // may replace it (ClearURLs strips its own bookkeeping headers).
             let send = web_request_header_event(
                 it,
                 listeners.clone(),

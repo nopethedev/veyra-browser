@@ -5,7 +5,7 @@ the workspace tests and testsite pass, and the last real-page sweep is recorded
 below. Snapshot: the parallel-loading round (`6729cc9`..`b61977b`) on top of
 the text-metrics round (`fd5b49e`, `035ac77`), the table/SVG/Canvas/WebGL
 round, the extension slice, store/UI round and element inspector, verified
-2026-12-08 — workspace tests green (**563 passed, 0 failed, 1 ignored**),
+2026-12-09 — workspace tests green (**567 passed, 0 failed, 1 ignored**),
 testsite **161/161 in Veyra** (161/161 in Chromium, unchanged files),
 conformance **132/132**. The parallel-loading round cut total
 navigation-to-DCL over the 30 sweep pages from 38.0 s to 24.9 s with an
@@ -32,6 +32,71 @@ measure exactly like Chromium and its 1024 capture is the same height (23,203px)
 Several fidelity fixes in this checkpoint are deliberately incomplete; the open
 blockers are listed first, and the ranked engine gaps are in
 [Known gaps](#known-gaps-ranked-by-impact).
+
+## Extension startup, redirects and text documents (2026-12-09)
+
+This round fixed the request path and the content-script start order. Every
+number below is from a run on this VM: workspace **567 passed, 0 failed, 1
+ignored** (58 test binaries), conformance **132/132**, testsite **161/161 in
+Veyra** and **161/161 in Chromium**.
+
+- **MV2 `webRequest` redirects and header phases are real.** The request hook
+  returns `Allow`, `Block` or `Redirect(url)` instead of a bool, every hop
+  (including an extension's own redirect) is filtered again, and
+  `onBeforeSendHeaders`/`onHeadersReceived` now hand listeners the real
+  `requestHeaders`/`responseHeaders` arrays and apply the list they return.
+  MV3 `declarativeNetRequest` also honours `redirect` rules. Fixture
+  `tests/fixtures/redirect-probe` plus
+  `mv2_web_request_redirects_and_rewrites_headers` asserts that a
+  `?utm_...` URL never reaches the server, that a request header is added and
+  that a response header (`X-Remove-Me`) is removed. Live ClearURLs (AMO
+  1.28.0) installs, runs its background and opens its content path, but still
+  does not rewrite the document URL in the harness window (0 net rewrites):
+  its rule set is fetched into storage after start, and the 6 s observation
+  window ended before a redirect was returned. That is the next thing to
+  measure, not a claim that it works.
+- **Content scripts start before `DOMContentLoaded`.** The synchronous load
+  path (`Browser::open`, `new_tab`) attached them after the whole load, so a
+  `run_at: document_start` script's `DOMContentLoaded` listener never fired;
+  JSON Viewer waits for exactly that event. `Page::load_with_extension_host`
+  now attaches them before `poll_load`.
+- **A dispatch only runs its own world's listeners.** Listeners live in the
+  shared `DomState`, so the page's dispatch used to call a content script's
+  callback from the page heap. Each listener records `world` (a per-`Interp`
+  id) and `dispatch_event_object` filters on it. This is what lets a content
+  script's `DOMContentLoaded` handler run at all.
+- **Background worlds have `fetch`.** They have no DOM bindings and therefore
+  had no `fetch`; a store background's `await fetch(chrome.runtime.getURL(...))`
+  threw, rejected its async `onConnect` body and never registered the port
+  listener. `package_fetch` serves package resources as a thenable response
+  (its `then` passes a plain response, so an `await` cannot resolve a
+  thenable with itself and spin the microtask loop). `Package` fetch of a
+  non-package URL rejects with a message naming the limit.
+  Fixture `mv3-async-port` pins the whole chain: content script → port →
+  async background that awaits `storage.get`, `storage.set` and a package
+  `fetch` → reply.
+- **JSON and plain text render as one `<pre>`.** A non-markup response was
+  parsed as HTML, so JSON Viewer found no `<pre>` and `text/plain` pages could
+  inject markup. The body is now the escaped text in a single pre with
+  `white-space: pre-wrap`, and `document.contentType` keeps the MIME type
+  (`tests/text_documents.rs`). Live JSON Viewer on
+  `api.github.com/repos/rust-lang/rust`: **0 spans and 0 stylesheets before,
+  330 spans and 1 stylesheet after**.
+- **Still open: Dark Reader.** Its four content scripts attach, but no port is
+  opened and the page stays white (`style_tags=2`, `dark_styles=0`, example.com
+  body `rgb(0,0,0)` on `rgb(238,238,238)`). Its declared `world: "MAIN"`
+  content script is still run in an isolated world, and its settings channel
+  (`sendMessage`/port to an MV3 service worker) is the next thing to trace.
+- **Canvas `url(#id)` filters are still refused** (`ctx.filter = 'url(#x)'`
+  falls back to `none`, pinned by `canvas_2d.rs`).
+
+Environment note: this VM has no GPU. Chromium needs
+`artifacts/sysroot` (`python3 artifacts/fetch-libs.py`), and WebGL needs
+lavapipe: `artifacts/gpu-sysroot` with `libvulkan1`, `mesa-vulkan-drivers` and
+`libllvm17t64`, `lvp_icd.x86_64.json`'s `library_path` rewritten to the local
+copy, then `VK_ICD_FILENAMES` plus both sysroot lib dirs on `LD_LIBRARY_PATH`.
+Without that the testsite reports 160/161 (`Graphics / WebGL context: FAIL (no
+WebGL)`), which is the missing adapter, not a code failure.
 
 ## Hard parts / open blockers
 

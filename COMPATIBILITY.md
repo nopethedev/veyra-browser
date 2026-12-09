@@ -97,6 +97,26 @@ JavaScript and CSS APIs:
   badge (or a positioned `::before` icon) inside `display: flex`/`grid` had no
   box at all and never painted. Measured against Chromium: flex child
   `[10,5,20,20]`, grid child `[40,5,20,20]` in both engines.
+- **A non-HTML response is one `<pre>`.** JSON, `text/plain` and other
+  non-markup types render as their escaped body inside a single `<pre>` with
+  `white-space: pre-wrap`, and `document.contentType` reports the response
+  MIME type. JSON Viewer's live page went from no `<pre>` and 0 spans to a
+  formatted tree of 330 spans with its own stylesheet; `tests/text_documents.rs`
+  pins both the element and the no-markup-injection rule.
+- **MV2 `webRequest` can redirect and rewrite headers.** A blocking
+  `onBeforeRequest` listener's `redirectUrl` replaces the request before the
+  connection is made (every later hop is filtered again, and MV3
+  `declarativeNetRequest` `redirect` rules work too), while
+  `onBeforeSendHeaders` and `onHeadersReceived` receive the real header arrays
+  and apply the list a listener returns. `redirect-probe` asserts a stripped
+  `?utm_...` URL never reaches the server and that request and response
+  headers can be changed.
+- **Content scripts run before `DOMContentLoaded`, in their own world.** A
+  `run_at: document_start` script's listener now fires on the event, and a
+  dispatch only invokes listeners registered by the dispatching interpreter.
+  Background worlds also have `fetch`, which serves package resources, so an
+  async `onConnect` body that awaits `fetch(chrome.runtime.getURL(...))`
+  registers its port listener (`mv3-async-port` fixture).
 - **`file:` resources** load on pages opened from disk. `@font-face` sources,
   CSS `background-image` and `<img>` all used to be dropped: the URL parser
   only accepted `data:` and http(s), and the loaders only spoke to the network
