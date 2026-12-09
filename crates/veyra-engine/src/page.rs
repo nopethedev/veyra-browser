@@ -87,9 +87,23 @@ pub struct PageTimings {
     pub style_ms: u64,
     /// Cumulative layout across every rebuild.
     pub layout_ms: u64,
+    /// Cumulative time inside page script evaluation: `<script>` elements,
+    /// modules, user scripts and the `DOMContentLoaded` dispatch. Timers and
+    /// observers are counted in `evloop_ms` instead.
+    pub script_ms: u64,
+    /// Cumulative time inside the event-loop turn: due timers, scripts inserted
+    /// by page code, microtasks and observers. Excludes image fetches and the
+    /// stylesheet collection that share the pump.
+    pub evloop_ms: u64,
     /// Cumulative rasterisation from `Page::paint`; cache hits are free.
     pub paint_ms: u64,
     pub rebuilds: u64,
+    /// Rebuilds that re-laid out the whole document, and rebuilds that only
+    /// reflowed the dirty subtrees.
+    pub full_layouts: u64,
+    pub subtree_layouts: u64,
+    /// Time inside the subtree reflow path, included in `layout_ms`.
+    pub subtree_layout_ms: u64,
     pub paints: u64,
     /// Paints that repaired only a rebuild's damage rectangles instead of
     /// rasterising the whole viewport.
@@ -1447,6 +1461,7 @@ impl Page {
         // User scripts run here, before the first `poll_load`: they act as
         // `run_at: document_start` scripts in the page's own world, so a
         // page script cannot observe them arriving late.
+        let user_scripts_started = Instant::now();
         for script in &opts.user_scripts {
             if !crate::settings::applies(script, &page.url) {
                 continue;
@@ -1458,6 +1473,8 @@ impl Page {
                     .push(format!("user script {}: {e}", script.name)),
             }
         }
+        page.timings.script_ms +=
+            user_scripts_started.elapsed().as_millis() as u64;
         // `veyra://settings` is the only document with the settings bridge.
         if page.url.scheme == "veyra" && crate::page::veyra_page_name(&page.url) == "settings" {
             let settings = opts.settings.clone().unwrap_or_else(|| {
@@ -1842,6 +1859,7 @@ impl Page {
                 }
             }
         }
+        let subtree_layout_started = Instant::now();
         let mut tree = if incremental {
             self.layout.take().unwrap()
         } else {
@@ -1888,6 +1906,12 @@ impl Page {
         self.timings.style_ms += (t1 - t0).as_millis() as u64;
         self.timings.layout_ms += layout_ms;
         self.timings.rebuilds += 1;
+        if incremental {
+            self.timings.subtree_layouts += 1;
+            self.timings.subtree_layout_ms += subtree_layout_started.elapsed().as_millis() as u64;
+        } else {
+            self.timings.full_layouts += 1;
+        }
         if trace { eprintln!("REBUILD layout ms={} rss_mb={}", layout_ms, rss_mb()); }
         if std::env::var_os("VEYRA_DEBUG_REBUILDS").is_some() {
             let n = REBUILD_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -3442,6 +3466,7 @@ impl Page {
                 self.extension_errors.push(format!("content timer: {e}"));
             }
         }
+        let turn_started = Instant::now();
         for _ in 0..4 {
             if expired(deadline) {
                 break;
@@ -3471,23 +3496,32 @@ impl Page {
                 break;
             }
         }
+        self.timings.evloop_ms += turn_started.elapsed().as_millis() as u64;
         // Stylesheet links inserted during the JS turn: fetch them and let the
         // new rules reach the next layout pass.
-        let link_count = {
-            let s = self.state.borrow();
-            s.doc
-                .elements_in_document_order()
-                .into_iter()
-                .filter(|n| {
-                    s.doc.tag_name(*n) == "link"
-                        && s.doc
-                            .attr(*n, "rel")
-                            .map(|r| r.to_ascii_lowercase().split_whitespace().any(|x| x == "stylesheet"))
-                            .unwrap_or(false)
-                })
-                .count()
+        let links_dirty = if std::env::var_os("VEYRA_LEGACY_LINK_SCAN").is_some() {
+            // A/B switch for the perf round: the old per-frame full-document
+            // link recount. Removed once the numbers are recorded.
+            let count = {
+                let s = self.state.borrow();
+                s.doc
+                    .elements_in_document_order()
+                    .into_iter()
+                    .filter(|n| {
+                        s.doc.tag_name(*n) == "link"
+                            && s.doc
+                                .attr(*n, "rel")
+                                .map(|r| r.to_ascii_lowercase().split_whitespace().any(|x| x == "stylesheet"))
+                                .unwrap_or(false)
+                    })
+                    .count()
+            };
+            count != self.css_link_count
+        } else {
+            let mut s = self.state.borrow_mut();
+            std::mem::take(&mut s.css_links_dirty)
         };
-        if link_count != self.css_link_count {
+        if links_dirty {
             self.collect_stylesheets();
         }
         // Images created or src-swapped by script (lazy loaders use
@@ -4600,7 +4634,9 @@ impl Page {
             self.scripts_run += 1;
             let mut stack = Vec::new();
             let inline_source = if src.is_some() { None } else { Some(inline.as_str()) };
+            let module_started = Instant::now();
             let result = self.load_module(&key, inline_source, &mut stack, &mut count);
+            self.timings.script_ms += module_started.elapsed().as_millis() as u64;
             self.state.borrow_mut().current_script = None;
             if std::env::var_os("VEYRA_DEBUG_MODULES").is_some() {
                 eprintln!("[veyra] module {key} -> {}", if result.is_ok() { "ok" } else { "error" });
@@ -4686,7 +4722,9 @@ impl Page {
                 self.scripts_run += 1;
                 self.js.note_source(&source_name, &source);
                 let prev_source = self.js.current_source.replace(source_name);
+                let eval_started = Instant::now();
                 let result = self.js.eval_script(&source);
+                self.timings.script_ms += eval_started.elapsed().as_millis() as u64;
                 self.js.current_source = prev_source;
                 self.state.borrow_mut().current_script = None;
                 // A script that fetched fine fires `load` even when it threw:
@@ -4858,6 +4896,7 @@ impl Page {
             self.js.current_source = None;
             crate::bindings::sync_shady_wrappers(&mut self.js, &self.state);
             let script_ms = script_start.elapsed().as_millis();
+            self.timings.script_ms += script_ms as u64;
             let script_steps = self.js.steps.saturating_sub(steps_before);
             self.state.borrow_mut().current_script = None;
             if debug_scripts {
@@ -4919,6 +4958,7 @@ impl Page {
     fn finish_load(&mut self) {
         let trace = std::env::var_os("VEYRA_DEBUG_LOAD").is_some();
         let mut stage = std::time::Instant::now();
+        let dcl_started = Instant::now();
         {
             let mut s = self.state.borrow_mut();
             s.doc.ready_state = "interactive".into();
@@ -4936,6 +4976,7 @@ impl Page {
                 self.errors.push(format!("content DOMContentLoaded: {e}"));
             }
         }
+        self.timings.script_ms += dcl_started.elapsed().as_millis() as u64;
         self.timings.dcl_ms = self.started.elapsed().as_millis() as u64;
         if trace { eprintln!("FINISH dcl ms={} steps={} rss_mb={}", stage.elapsed().as_millis(), self.js.steps, rss_mb()); stage = std::time::Instant::now(); }
         match self.frame_budget {

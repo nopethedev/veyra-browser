@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 //! One page's load and scroll cost, printed as a single JSON line.
 //!
 //!   cargo run --release -p veyra-engine --example perf_page -- \
@@ -14,16 +15,86 @@
 //! pixel scroll offsets, and a bounce between the top and the bottom of the
 //! document rather than a jump back to the top.
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use veyra_common::{Point, Size};
 use veyra_engine::{LoadOptions, Page};
+
+/// Counting allocator for `--alloc`: allocation churn is otherwise invisible
+/// without a profiler, and this machine has none. It only counts while the
+/// flag is on, and the two atomics per allocation slow the run down, so read
+/// the counts from an `--alloc` run and the timings from a normal one.
+struct Counting;
+static ALLOCS: AtomicU64 = AtomicU64::new(0);
+static ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
+static COUNTING: AtomicBool = AtomicBool::new(false);
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let p = System.alloc(layout);
+        if COUNTING.load(Ordering::Relaxed) {
+            ALLOCS.fetch_add(1, Ordering::Relaxed);
+            ALLOC_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
+        }
+        p
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout)
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let p = System.alloc_zeroed(layout);
+        if COUNTING.load(Ordering::Relaxed) {
+            ALLOCS.fetch_add(1, Ordering::Relaxed);
+            ALLOC_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
+        }
+        p
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let p = System.realloc(ptr, layout, new_size);
+        if COUNTING.load(Ordering::Relaxed) {
+            ALLOCS.fetch_add(1, Ordering::Relaxed);
+            if new_size > layout.size() {
+                ALLOC_BYTES.fetch_add((new_size - layout.size()) as u64, Ordering::Relaxed);
+            }
+        }
+        p
+    }
+}
+
+#[global_allocator]
+static GLOBAL: Counting = Counting;
+
+fn alloc_counts() -> (u64, u64) {
+    (ALLOCS.load(Ordering::Relaxed), ALLOC_BYTES.load(Ordering::Relaxed))
+}
 
 fn arg(name: &str, fallback: f64) -> f64 {
     let prefix = format!("--{name}=");
     std::env::args()
         .find_map(|a| a.strip_prefix(&prefix).and_then(|v| v.parse().ok()))
         .unwrap_or(fallback)
+}
+
+/// CPU nanoseconds burned by every thread in this process, summed from
+/// `/proc/self/task/*/schedstat`. Wall-clock time on this VM moves with the
+/// other tenants (a shared 4-core box), while CPU time does not, so CPU time
+/// is the number to compare two engine builds with. Linux only, like the RSS
+/// reader beside it.
+fn cpu_ns() -> u64 {
+    let mut total = 0u64;
+    let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
+        return 0;
+    };
+    for entry in dir.flatten() {
+        if let Ok(text) = std::fs::read_to_string(entry.path().join("schedstat")) {
+            if let Some(ns) = text.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()) {
+                total += ns;
+            }
+        }
+    }
+    total
 }
 
 fn rss_kb(field: &str) -> u64 {
@@ -47,6 +118,8 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 }
 
 fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
+    COUNTING.store(std::env::args().any(|a| a == "--alloc"), Ordering::Relaxed);
+    let cpu_started = cpu_ns();
     let load_started = Instant::now();
     let mut page = Page::load(
         url,
@@ -57,6 +130,11 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
             ..LoadOptions::default()
         },
     );
+    // Load finished. Paint before the settle window so "navigation to first
+    // paint" is the page's own boot cost, not the fixed wait.
+    let load_only_ms = load_started.elapsed().as_secs_f64() * 1000.0;
+    let (allocs_load, bytes_load) = alloc_counts();
+    let cpu_load_ns = cpu_ns().saturating_sub(cpu_started);
     // `Page::load` has already pumped the document to completion; the wait is
     // the same settling window the screenshot sweep uses, so timers, modules
     // and late layout see the same amount of page time.
@@ -65,6 +143,8 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     }
     let load_wall_ms = load_started.elapsed().as_secs_f64() * 1000.0;
     let mut timings = page.timings;
+    let (allocs_settle, _) = alloc_counts();
+    let cpu_settle_ns = cpu_ns();
     // Scroll the way the browser window does: with its frame budget set,
     // images that scroll into view are fetched on worker threads and decoded
     // when they arrive. Without it every lazy image was downloaded inside the
@@ -77,6 +157,8 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     let t = Instant::now();
     page.paint();
     let first_paint_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let nav_to_first_paint_ms = load_only_ms + first_paint_ms;
+    let cpu_after_paint_ns = cpu_ns();
 
     let scroll_max = page.max_scroll();
     let frames = frames.max(1);
@@ -226,6 +308,8 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     }
     // Style/layout/paint counters keep accumulating during the scroll loop,
     // so read the final values, not the snapshot taken when the load ended.
+    let (allocs_end, bytes_end) = alloc_counts();
+    let cpu_end_ns = cpu_ns();
     timings = page.timings;
     frame_times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     timer_times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -234,6 +318,15 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     let elements = {
         let s = page.state.borrow();
         s.doc.elements_in_document_order().len()
+    };
+    let (full_restyles, subtree_restyles, full_restyle_ms, subtree_restyle_ms) = {
+        let s = page.state.borrow();
+        (
+            s.full_restyles,
+            s.subtree_restyles,
+            s.full_restyle_ns / 1_000_000,
+            s.subtree_restyle_ns / 1_000_000,
+        )
     };
     let document_height = (scroll_max.y + viewport.h).round();
 
@@ -245,12 +338,39 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "fetch_ms": timings.fetch_ms,
         "dcl_ms": timings.dcl_ms,
         "dcl_total_ms": timings.fetch_ms + timings.dcl_ms,
+        "nav_to_first_paint_ms": (nav_to_first_paint_ms * 10.0).round() / 10.0,
+        "cpu_load_ms": (cpu_load_ns as f64 / 1_000_000.0 * 10.0).round() / 10.0,
+        "cpu_scroll_ms": ((cpu_end_ns.saturating_sub(cpu_after_paint_ns)) as f64 / 1_000_000.0 * 10.0)
+            .round()
+            / 10.0,
+        "cpu_total_ms": ((cpu_end_ns.saturating_sub(cpu_started)) as f64 / 1_000_000.0 * 10.0)
+            .round()
+            / 10.0,
+        "cpu_settle_ms": ((cpu_settle_ns.saturating_sub(cpu_load_ns + cpu_started)) as f64
+            / 1_000_000.0
+            * 10.0)
+            .round()
+            / 10.0,
         "parse_ms": timings.parse_ms,
+        "script_ms": timings.script_ms,
+        "evloop_ms": timings.evloop_ms,
+        "allocs_load": allocs_load,
+        "alloc_kb_load": bytes_load / 1024,
+        "allocs_settle": allocs_settle.saturating_sub(allocs_load),
+        "allocs_scroll": allocs_end.saturating_sub(allocs_settle),
+        "alloc_kb_scroll": (bytes_end / 1024).saturating_sub(bytes_load / 1024),
         "load_ms": timings.load_ms,
         "load_wall_ms": (load_wall_ms * 10.0).round() / 10.0,
         "style_ms": timings.style_ms,
         "layout_ms": timings.layout_ms,
         "rebuilds": timings.rebuilds,
+        "full_layouts": timings.full_layouts,
+        "subtree_layouts": timings.subtree_layouts,
+        "subtree_layout_ms": timings.subtree_layout_ms,
+        "full_restyles": full_restyles,
+        "subtree_restyles": subtree_restyles,
+        "full_restyle_ms": full_restyle_ms,
+        "subtree_restyle_ms": subtree_restyle_ms,
         "damage_paints": timings.damage_paints,
         "first_paint_ms": (first_paint_ms * 10.0).round() / 10.0,
         "paint_ms": timings.paint_ms,

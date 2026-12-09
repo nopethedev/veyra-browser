@@ -1,0 +1,497 @@
+// The repeatable performance benchmark.
+//
+// Unlike `perf_sweep.mjs` (31 live pages, network noise, a handful of
+// seconds of page time each), this runs a fixed set of local pages that the
+// script itself generates, plus the existing testsite. Same bytes every run,
+// same engine build, so two runs differ only in the engine.
+//
+//   node scripts/perf_bench.mjs                          # print a table
+//   node scripts/perf_bench.mjs --repeat=3               # minimum of 3 runs
+//   node scripts/perf_bench.mjs --baseline=perf/baseline.json
+//   node scripts/perf_bench.mjs --write-baseline         # replace the baseline
+//
+// Metrics per page (all from the engine's own timings, one fresh process):
+//   cpu_cost_ms            CPU time for the load plus the scroll frames
+//   nav_to_first_paint_ms  navigation start -> load finish -> first raster
+//   parse_ms               HTML tokenizer + tree builder ("DOM build")
+//   style_ms               cumulative cascade/computed style across rebuilds
+//   layout_ms              cumulative layout across rebuilds
+//   first_paint_ms         first full-viewport raster
+//   script_ms              script evaluation + DOMContentLoaded + event pump
+//   frame_p95_ms           48 scroll frames: timers + 120 px wheel + repaint
+//   peak_rss_mb            peak resident set size
+//
+// The comparison keeps the minimum of each metric over the repeats: for CPU
+// time the minimum is the least noisy estimator. A row is only called faster
+// or slower when the change is larger than the run-to-run spread recorded in
+// `spread` (max-min over the repeats of that metric).
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+const flag = (name, fallback) => {
+  const found = args.find((a) => a.startsWith(`--${name}=`));
+  return found ? found.split('=').slice(1).join('=') : fallback;
+};
+const has = (name) => args.includes(`--${name}`);
+
+const REPEAT = Math.max(1, Number(flag('repeat', 3)));
+const VIEWPORT = flag('viewport', '1024x768');
+const [WIDTH, HEIGHT] = VIEWPORT.split('x').map(Number);
+const WAIT = Number(flag('wait', 4000));
+const FRAMES = Number(flag('frames', 48));
+const ONLY = flag('only', '');
+const OUT = flag('out', 'artifacts/perf/bench');
+const BASELINE = flag('baseline', 'perf/baseline.json');
+const WRITE = has('write-baseline');
+const BIN = flag('bin', path.join('target', 'release', 'examples', 'perf_page'));
+const TESTSITE_PORT = Number(flag('testsite-port', 7013));
+const SERVE_LOG = process.env.PERF_SERVE_LOG === '1';
+
+// Kept in the report for diagnosis, not compared in the table.
+const DIAG = [
+  'rebuilds', 'paints', 'damage_paints', 'dcl_ms', 'fetch_ms', 'load_ms', 'evloop_ms',
+  'cpu_load_ms', 'cpu_scroll_ms', 'cpu_total_ms',
+];
+
+const METRICS = [
+  // CPU time is the comparison metric: this VM is shared, and wall clock moves
+  // with the other tenants while CPU time does not.
+  'cpu_cost_ms',
+  'nav_to_first_paint_ms',
+  'parse_ms',
+  'style_ms',
+  'layout_ms',
+  'first_paint_ms',
+  'script_ms',
+  'frame_p95_ms',
+  'peak_rss_mb',
+];
+
+// --- deterministic page generator ------------------------------------------
+
+// mulberry32: same seed, same words, every run on every machine.
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const WORDS = (
+  'layout paint engine cascade selector tokenizer paragraph margin border shadow ' +
+  'font glyph advance line box block inline flex grid table column cell text run ' +
+  'cache rebuild damage frame scroll viewport memory allocation string node tree'
+).split(' ');
+
+function sentence(r, n) {
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(WORDS[Math.floor(r() * WORDS.length)]);
+  // A capital and a full stop, so the line breaker sees real sentences.
+  out[0] = out[0][0].toUpperCase() + out[0].slice(1);
+  return `${out.join(' ')}.`;
+}
+
+const PAGES = {
+  // Long prose with inline markup: line breaking, shaping and cascade on text.
+  'text-heavy': () => {
+    const r = rng(11);
+    const body = [];
+    for (let i = 0; i < 900; i++) {
+      body.push(
+        `<p class="para">${sentence(r, 28)} <em>${sentence(r, 8)}</em> ` +
+          `${sentence(r, 18)} <a href="#x${i}"><code>${sentence(r, 3)}</code></a> ${sentence(r, 14)}</p>`,
+      );
+      if (i % 40 === 0) body.push(`<h2 id="h${i}">Section ${i}</h2>`);
+    }
+    return `<!doctype html><html><head><meta charset="utf-8"><title>text-heavy</title>
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; color: #222; }
+  main { width: 720px; margin: 0 auto; padding: 24px; }
+  p.para { margin: 0 0 12px; }
+  em { font-style: italic; }
+  code { font-family: monospace; background: #f4f4f4; padding: 1px 3px; }
+  a { color: #0645ad; }
+  h2 { font-size: 22px; margin: 24px 0 12px; }
+</style></head><body><main>${body.join('\n')}</main></body></html>`;
+  },
+
+  // Table layout: automatic columns over a wide grid, the slowest layout path.
+  'table-large': () => {
+    const r = rng(23);
+    const rows = [];
+    for (let i = 0; i < 700; i++) {
+      const cells = [];
+      for (let c = 0; c < 7; c++) {
+        const wide = c === 2 || c === 5;
+        cells.push(`<td>${wide ? sentence(r, 6) : Math.floor(r() * 100000)}</td>`);
+      }
+      rows.push(`<tr class="${i % 2 ? 'odd' : 'even'}">${cells.join('')}</tr>`);
+    }
+    const head = ['id', 'code', 'description', 'count', 'ratio', 'notes', 'status']
+      .map((h) => `<th>${h}</th>`)
+      .join('');
+    return `<!doctype html><html><head><meta charset="utf-8"><title>table-large</title>
+<style>
+  body { margin: 0; font: 14px/1.4 sans-serif; }
+  table { border-collapse: collapse; width: 960px; margin: 16px auto; }
+  th, td { border: 1px solid #ccc; padding: 4px 8px; text-align: left; }
+  th { background: #eee; }
+  tr.odd { background: #fafafa; }
+</style></head><body>
+<table><thead><tr>${head}</tr></thead><tbody>${rows.join('\n')}</tbody></table>
+</body></html>`;
+  },
+
+  // Many elements and many rules: selector matching and per-node style cost.
+  'dom-large': () => {
+    const rules = [];
+    for (let i = 0; i < 400; i++) {
+      rules.push(`.item.c${i % 40} span.k${i % 20} { padding-left: ${i % 3}px; }`);
+      rules.push(`section.block-${i % 50} .item:nth-child(${i % 7 === 0 ? 'odd' : 'even'}) { color: #${(i * 7919 % 0xffffff).toString(16).padStart(6, '0')}; }`);
+    }
+    const items = [];
+    for (let i = 0; i < 4000; i++) {
+      items.push(
+        `<div class="item c${i % 40}"><span class="k${i % 20}">row ${i}</span>` +
+          `<b>${i * 3 % 997}</b></div>`,
+      );
+    }
+    return `<!doctype html><html><head><meta charset="utf-8"><title>dom-large</title>
+<style>
+  body { margin: 0; font: 13px/1.4 sans-serif; }
+  main { display: flex; flex-wrap: wrap; width: 1000px; margin: 0 auto; }
+  .item { width: 190px; margin: 2px; border: 1px solid #ddd; }
+  ${rules.join('\n  ')}
+</style></head><body><main>${items.join('')}</main></body></html>`;
+  },
+
+  // Paint cost: radii, shadows, gradients and a repeated raster image.
+  'paint-heavy': () => {
+    const r = rng(37);
+    const cards = [];
+    for (let i = 0; i < 900; i++) {
+      const hue = Math.floor(r() * 360);
+      cards.push(
+        `<div class="card" style="--h:${hue}"><img src="logo.svg" alt="" width="16" height="16">` +
+          `<h3>${sentence(r, 3)}</h3><p>${sentence(r, 10)}</p></div>`,
+      );
+    }
+    return `<!doctype html><html><head><meta charset="utf-8"><title>paint-heavy</title>
+<style>
+  body { margin: 0; font: 14px/1.4 sans-serif; background: #20242c; }
+  main { display: flex; flex-wrap: wrap; width: 1000px; margin: 0 auto; padding: 8px; }
+  .card { width: 300px; margin: 8px; padding: 12px; border-radius: 10px;
+          background: linear-gradient(140deg, hsl(var(--h), 60%, 92%), hsl(var(--h), 55%, 74%));
+          box-shadow: 0 4px 12px rgba(0,0,0,0.45); }
+  .card h3 { margin: 6px 0; font-size: 16px; }
+  .card img { border-radius: 4px; float: right; }
+</style></head><body><main>${cards.join('')}</main></body></html>`;
+  },
+
+  // Script + incremental layout: a page that mutates the DOM after load, so
+  // script time, restyle and damage rectangles are all exercised.
+  'script-mutate': () => `<!doctype html><html><head><meta charset="utf-8"><title>script-mutate</title>
+<style>
+  body { margin: 0; font: 14px/1.4 sans-serif; }
+  ul { width: 800px; margin: 8px auto; padding: 0; list-style: none; }
+  li { border: 1px solid #ddd; padding: 3px 6px; margin: 2px 0; }
+  li.hot { background: #ffe9b0; border-color: #c90; }
+</style></head><body>
+<ul id="list"></ul>
+<script>
+  const list = document.getElementById('list');
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < 1200; i++) {
+    const li = document.createElement('li');
+    li.textContent = 'item ' + i;
+    li.setAttribute('data-i', String(i));
+    frag.appendChild(li);
+  }
+  list.appendChild(frag);
+  const all = list.children;
+  for (let round = 0; round < 3; round++) {
+    for (let i = 0; i < all.length; i += 3) all[i].className = 'hot';
+  }
+</script>
+</body></html>`,
+};
+
+// --- servers ---------------------------------------------------------------
+
+function serve(pages, port) {
+  const server = http.createServer((req, res) => {
+    const name = (req.url || '/').split('?')[0].replace(/^\//, '') || 'index';
+    const body = pages[name];
+    if (SERVE_LOG) console.error(`REQ ${req.url} -> ${name} ${body ? body.length : 'MISS'}`);
+    if (!body) {
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('not found');
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': name.endsWith('.svg') ? 'image/svg+xml' : 'text/html; charset=utf-8',
+      'content-length': Buffer.byteLength(body),
+    });
+    res.end(body);
+  });
+  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));
+}
+
+async function waitFor(url, tries = 40) {
+  for (let i = 0; i < tries; i++) {
+    const ok = await new Promise((resolve) => {
+      const req = http.get(url, (res) => {
+        res.resume();
+        resolve(true);
+      });
+      req.on('error', () => resolve(false));
+      req.setTimeout(1000, () => {
+        req.destroy();
+        resolve(false);
+      });
+    });
+    if (ok) return true;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return false;
+}
+
+// --- run one page ----------------------------------------------------------
+
+// Async on purpose: the benchmark's own page server runs inside this Node
+// process, and a synchronous spawn would block the event loop so the engine's
+// request could never be answered (it timed out after 25 s instead).
+function runOnce(url) {
+  return new Promise((resolve) => {
+    const child = spawn(
+      BIN,
+      [url, `--width=${WIDTH}`, `--height=${HEIGHT}`, `--wait=${WAIT}`, `--frames=${FRAMES}`],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), 300000);
+    child.stdout.on('data', (d) => (stdout += d));
+    child.stderr.on('data', (d) => (stderr += d));
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      const line = stdout.split('\n').find((l) => l.startsWith('PERF '));
+      if (!line) {
+        resolve({ error: stderr.split('\n').filter(Boolean).slice(-1)[0] || `exit ${code}` });
+        return;
+      }
+      try {
+        resolve(JSON.parse(line.slice(5)));
+      } catch (e) {
+        resolve({ error: `bad json: ${e}` });
+      }
+    });
+  });
+}
+
+const round = (n) => (n == null ? null : Math.round(n * 10) / 10);
+const median = (v) => {
+  if (!v.length) return null;
+  const s = [...v].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+
+function summarise(runs) {
+  const ok = runs.filter((r) => !r.error);
+  if (!ok.length) return { error: runs[runs.length - 1]?.error || 'no run' };
+  const row = { runs: ok.length, elements: ok[0].elements, document_height: ok[0].document_height };
+  row.spread = {};
+  for (const key of [...METRICS, ...DIAG]) {
+    const values = ok.map((r) => r[key]).filter((v) => typeof v === 'number');
+    if (!values.length) continue;
+    row[key] = round(Math.min(...values));
+    row[`${key}_median`] = round(median(values));
+    row.spread[key] = round(Math.max(...values) - Math.min(...values));
+  }
+  // One CPU number for the whole page: load + settle + scroll frames.
+  if (typeof row.cpu_total_ms === 'number') row.cpu_cost_ms = row.cpu_total_ms;
+  return row;
+}
+
+// --- main ------------------------------------------------------------------
+
+const generated = { 'logo.svg': fs.readFileSync('testsite/public/logo.svg', 'utf8') };
+for (const [name, make] of Object.entries(PAGES)) generated[name] = make();
+
+fs.mkdirSync(OUT, { recursive: true });
+if (has('dump-pages')) {
+  // Keep a copy of the exact bytes a run measured, for inspecting a page.
+  const dir = flag('dump-dir', 'artifacts/perf-pages');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [name, body] of Object.entries(generated)) {
+    fs.writeFileSync(path.join(dir, name.endsWith('.svg') ? name : `${name}.html`), body);
+  }
+  console.log(`pages written to ${dir}`);
+  process.exit(0);
+}
+// Port 0: let the OS pick a free port. A fixed port can collide with another
+// chat's server on this shared VM.
+const server = await serve(generated, Number(flag('port', 0)));
+const port = server.address().port;
+if (has('serve-only')) {
+  console.log(`http://127.0.0.1:${port}/text-heavy`);
+  await new Promise(() => {});
+}
+
+// The testsite is part of the corpus: it is the one page every other suite
+// already measures, so a perf number and a 161/161 result describe it too.
+const testsite = spawn('node', ['testsite/server.js'], {
+  env: { ...process.env, SERVER_PORT: String(TESTSITE_PORT) },
+  stdio: 'ignore',
+});
+const testsiteUp = await waitFor(`http://127.0.0.1:${TESTSITE_PORT}/`);
+
+const corpus = [
+  ...(testsiteUp
+    ? [{ name: 'testsite', url: `http://127.0.0.1:${TESTSITE_PORT}/` }]
+    : [{ name: 'testsite', error: 'testsite server did not start' }]),
+  ...Object.keys(PAGES).map((name) => ({ name, url: `http://127.0.0.1:${port}/${name}` })),
+].filter((p) => !ONLY || ONLY.split(',').includes(p.name));
+
+const sha = (() => {
+  const head = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  const dirty = spawnSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).stdout.trim() !== '';
+  return dirty ? `${head}-dirty` : head;
+})();
+
+const report = {
+  generatedAt: new Date().toISOString(),
+  build: sha,
+  viewport: `${WIDTH}x${HEIGHT}`,
+  settings: {
+    repeat: REPEAT,
+    wait_ms: WAIT,
+    frames: FRAMES,
+    env: Object.fromEntries(
+      Object.entries(process.env).filter(([k]) => k.startsWith('VEYRA_')),
+    ),
+  },
+  method:
+    'Local deterministic pages (plus the testsite) through examples/perf_page, one fresh process per run, ' +
+    'minimum of each timing over the repeats. nav_to_first_paint_ms = navigation start to load finish plus ' +
+    'first raster; parse_ms = HTML parse; style_ms/layout_ms = cumulative across rebuilds; script_ms = script ' +
+    'evaluation + DOMContentLoaded + event pump; frame_p95_ms = 48 scroll frames of timers + one 120 px wheel ' +
+    'notch + repaint; peak_rss_mb = VmHWM.',
+  rows: [],
+};
+
+for (const page of corpus) {
+  process.stdout.write(`\n=== ${page.name} `);
+  if (page.error) {
+    console.log(`SKIP: ${page.error}`);
+    report.rows.push({ name: page.name, error: page.error });
+    continue;
+  }
+  const runs = [];
+  for (let i = 0; i < REPEAT; i++) runs.push(await runOnce(page.url));
+  const row = { name: page.name, url: page.url, ...summarise(runs) };
+  report.rows.push(row);
+  if (row.error) console.log(`FAILED: ${row.error}`);
+  else {
+    console.log(
+      `cpu ${row.cpu_cost_ms}ms (load ${row.cpu_load_ms}, scroll ${row.cpu_scroll_ms}), ` +
+        `paint ${row.nav_to_first_paint_ms}ms (parse ${row.parse_ms}, style ${row.style_ms}, ` +
+        `layout ${row.layout_ms}, raster ${row.first_paint_ms}, script ${row.script_ms}), ` +
+        `frame p95 ${row.frame_p95_ms}ms, ${row.peak_rss_mb}MB, ${row.elements} elements`,
+    );
+  }
+  fs.writeFileSync(path.join(OUT, 'bench.json'), JSON.stringify(report, null, 2));
+}
+
+fs.writeFileSync(path.join(OUT, 'bench.json'), JSON.stringify(report, null, 2));
+server.close();
+testsite.kill();
+
+// --- compare / write -------------------------------------------------------
+
+function loadBaseline() {
+  if (!fs.existsSync(BASELINE)) return null;
+  return JSON.parse(fs.readFileSync(BASELINE, 'utf8'));
+}
+
+const lines = [];
+lines.push('# Veyra performance benchmark', '');
+lines.push(`Generated ${report.generatedAt} from build \`${report.build}\`, viewport ${report.viewport}.`);
+lines.push(`Settings: ${REPEAT} run(s) per page (minimum kept), wait ${WAIT} ms, ${FRAMES} scroll frames.`);
+if (Object.keys(report.settings.env).length) {
+  lines.push(`Engine environment: ${Object.entries(report.settings.env).map(([k, v]) => `\`${k}=${v}\``).join(', ')}.`);
+}
+lines.push('', report.method, '');
+
+const byName = new Map(report.rows.filter((r) => !r.error).map((r) => [r.name, r]));
+const base = loadBaseline();
+const header = ['page', ...METRICS.map((m) => m.replace('_ms', '').replace('_mb', ''))];
+lines.push(`| ${header.join(' | ')} |`, `|${header.map(() => '---').join('|')}|`);
+const sorted = [...byName.values()].sort((a, b) => b.nav_to_first_paint_ms - a.nav_to_first_paint_ms);
+for (const row of sorted) {
+  lines.push(`| ${row.name} | ${METRICS.map((m) => row[m] ?? '—').join(' | ')} |`);
+}
+
+lines.push(
+  '', '## Diagnostics', '',
+  '| page | cpu load | cpu scroll | rebuilds | paints | damage paints | DCL | event loop |',
+  '|---|---:|---:|---:|---:|---:|---:|---:|',
+);
+for (const row of sorted) {
+  lines.push(
+    `| ${row.name} | ${row.cpu_load_ms ?? '—'} | ${row.cpu_scroll_ms ?? '—'} | ${row.rebuilds ?? '—'} | ` +
+      `${row.paints ?? '—'} | ${row.damage_paints ?? '—'} | ${row.dcl_ms ?? '—'} | ${row.evloop_ms ?? '—'} |`,
+  );
+}
+
+if (base) {
+  const b = new Map(base.rows.filter((r) => !r.error).map((r) => [r.name, r]));
+  lines.push('', '## Change against the baseline', '');
+  lines.push(`Baseline build \`${base.build}\` from ${base.generatedAt}.`);
+  lines.push('', 'A delta is called a change only when it is larger than the spread of that metric over the repeats.');
+  lines.push('', `| page | metric | baseline | now | delta | spread |`, `|---|---|---:|---:|---:|---:|`);
+  for (const row of sorted) {
+    const old = b.get(row.name);
+    if (!old) continue;
+    for (const m of METRICS) {
+      if (typeof row[m] !== 'number' || typeof old[m] !== 'number') continue;
+      const delta = row[m] - old[m];
+      const pct = old[m] ? (delta / old[m]) * 100 : 0;
+      const spread = Math.max(row.spread?.[m] ?? 0, old.spread?.[m] ?? 0);
+      const significant = Math.abs(delta) > spread;
+      lines.push(
+        `| ${row.name} | ${m} | ${old[m]} | ${row[m]} | ${significant ? '' : '~'}` +
+          `${delta > 0 ? '+' : ''}${round(delta)} (${pct > 0 ? '+' : ''}${round(pct)}%) | ${round(spread)} |`,
+      );
+    }
+  }
+}
+
+const totals = {
+  nav_to_first_paint_ms: sorted.reduce((a, r) => a + (r.nav_to_first_paint_ms || 0), 0),
+  parse_ms: sorted.reduce((a, r) => a + (r.parse_ms || 0), 0),
+  style_ms: sorted.reduce((a, r) => a + (r.style_ms || 0), 0),
+  layout_ms: sorted.reduce((a, r) => a + (r.layout_ms || 0), 0),
+  first_paint_ms: sorted.reduce((a, r) => a + (r.first_paint_ms || 0), 0),
+  script_ms: sorted.reduce((a, r) => a + (r.script_ms || 0), 0),
+};
+lines.push('', '## Totals over the corpus', '');
+lines.push(Object.entries(totals).map(([k, v]) => `${k} **${round(v)}**`).join(' · '));
+
+fs.writeFileSync(path.join(OUT, 'bench.md'), lines.join('\n') + '\n');
+console.log(`\n${lines.slice(lines.indexOf('## Totals over the corpus')).join('\n')}`);
+console.log(`\nreport: ${path.join(OUT, 'bench.md')}`);
+
+if (WRITE) {
+  fs.mkdirSync(path.dirname(BASELINE), { recursive: true });
+  fs.writeFileSync(BASELINE, JSON.stringify(report, null, 2));
+  const md = lines.join('\n') + '\n';
+  fs.writeFileSync(BASELINE.replace(/\.json$/, '.md'), md);
+  console.log(`baseline written: ${BASELINE}`);
+}

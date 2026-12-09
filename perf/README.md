@@ -1,0 +1,66 @@
+# Performance benchmark
+
+`scripts/perf_bench.mjs` is the repeatable benchmark for engine speed. It runs
+the same local pages on every build and writes numbers that can be compared
+across commits.
+
+```bash
+node scripts/perf_bench.mjs                          # 6 pages, 3 runs each
+node scripts/perf_bench.mjs --baseline=perf/baseline.json
+node scripts/perf_bench.mjs --write-baseline          # replace perf/baseline.json
+node scripts/perf_bench.mjs --only=dom-large --repeat=5
+node scripts/perf_bench.mjs --dump-pages --dump-dir=/tmp/pages   # inspect the pages
+```
+
+## What it measures
+
+The benchmark runs `crates/veyra-engine/examples/perf_page` once per run in a
+fresh process (cold caches), and keeps the minimum of each metric over the
+repeats.
+
+| metric | meaning |
+|---|---|
+| `cpu_cost_ms` | CPU time of the whole page run (load, settle, scroll frames). **Use this to compare builds.** |
+| `cpu_load_ms` / `cpu_scroll_ms` | the same split into page load and the 48 scroll frames |
+| `nav_to_first_paint_ms` | navigation start, through load, to the first full raster |
+| `parse_ms` | HTML tokenizer and tree builder ("DOM build") |
+| `style_ms` | cumulative cascade and computed style across rebuilds |
+| `layout_ms` | cumulative layout across rebuilds |
+| `first_paint_ms` | first full-viewport raster |
+| `script_ms` | script evaluation, modules and the `DOMContentLoaded` dispatch |
+| `frame_p95_ms` | 48 scroll frames: timers, one 120 px wheel notch, repaint |
+| `peak_rss_mb` | peak resident memory (`VmHWM`) |
+
+Wall-clock time on this VM moves with the other tenants of the shared 4-core
+box (up to 40% between runs). CPU time, read from `/proc/self/task/*/schedstat`,
+does not, so a change is only called faster when `cpu_cost_ms` moved.
+
+`--alloc` in `perf_page` turns on a counting global allocator and reports
+`allocs_load`, `alloc_kb_load` and `allocs_scroll`. The counters slow the run
+down, so read allocations from an `--alloc` run and timings from a normal one.
+
+## Pages
+
+Six pages, all local so the bytes never change:
+
+- `testsite` — the existing 161-case test page (`testsite/server.js`).
+- `text-heavy` — 900 paragraphs of prose with inline markup (line breaking, shaping).
+- `table-large` — 700 rows × 7 columns with automatic table layout.
+- `dom-large` — 4,000 items (12,000 elements) under 800 selectors.
+- `paint-heavy` — 900 cards with radii, gradients, shadows and a repeating image.
+- `script-mutate` — 1,200 rows appended and restyled by a script after load.
+
+## Files
+
+- `perf/baseline.json` — the reference numbers, with `spread` (max − min over
+  the repeats) per metric. `perf/baseline.md` is the same run as a table.
+- `artifacts/perf/bench/bench.{json,md}` — the latest run (`--baseline` adds a
+  change table; a `~` prefix means the delta is inside the run-to-run spread).
+
+## Baseline provenance
+
+`perf/baseline.json` was measured on build `684d10c` plus the benchmark
+instrumentation only: the old per-frame link scan (`VEYRA_LEGACY_LINK_SCAN=1`)
+and the old debug-string style comparison. Two runs were merged by taking the
+minimum of each metric. Reproduce it by checking out that commit's engine
+sources with the same flag; later commits are compared against it directly.

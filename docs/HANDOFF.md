@@ -33,6 +33,75 @@ Several fidelity fixes in this checkpoint are deliberately incomplete; the open
 blockers are listed first, and the ranked engine gaps are in
 [Known gaps](#known-gaps-ranked-by-impact).
 
+## Performance round (2026-12-09)
+
+Performance work is now measured, not guessed. `scripts/perf_bench.mjs` runs
+six local pages (the testsite plus five deterministic generated ones: long
+prose, a 700-row table, 12,000 nodes under 800 selectors, 900 shadowed cards,
+and a script that mutates the DOM) through
+`crates/veyra-engine/examples/perf_page` in a fresh process per run. The
+baseline lives in `perf/baseline.json` and `perf/baseline.md`; `perf/README.md`
+lists every metric. Compare builds with `--baseline=perf/baseline.json`.
+
+**Wall clock is not usable on this VM.** Another tenant's build moved
+single-run wall time by up to 40%. `perf_page` therefore also reads CPU time
+per process (summed `/proc/self/task/*/schedstat`), and `cpu_cost_ms` is the
+metric a change is judged by. A change counts only when it beats the
+run-to-run spread; both binaries are run interleaved in one session, because
+CPU time still drifts between sessions.
+
+What got faster (interleaved A/B, 2 sessions × 2 repeats, minimum kept, same
+build apart from the two changes):
+
+| page | cpu before | cpu after | change |
+|---|---:|---:|---:|
+| dom-large (12,007 elements) | 1,362 ms | 691 ms | −49% |
+| text-heavy (3,630 elements) | 777 ms | 469 ms | −40% |
+| table-large (5,617 elements) | 637 ms | 393 ms | −38% |
+| script-mutate (1,208 elements) | 310 ms | 237 ms | −24% |
+| paint-heavy (3,607 elements) | 1,360 ms | 1,236 ms | −9% |
+| testsite (1,191 elements) | 3,451 ms | 3,552 ms | no change (~noise) |
+
+- **The pump no longer walks the document every frame to count stylesheet
+  links.** `pump_within` built `elements_in_document_order()` (a `Vec` of every
+  element, with a `tag_name`/`attr` test on each) on every pump, including
+  every scroll frame. `DomState::css_links_dirty` is now set by
+  `note_mutation` when a `<link>` is inserted, removed or has an attribute
+  changed, and the pump re-reads the link set only then. This is where the
+  large-page wins come from (50 pumps × 12,000 elements). `VEYRA_LEGACY_LINK_SCAN=1`
+  keeps the old scan for A/B runs; it is a temporary debug switch.
+- **Restyle damage compares styles with `PartialEq`, not Debug strings.**
+  `ComputedStyle` gained a derived `PartialEq` (plus it on `BackgroundLayer`
+  and `GradientStop`), and the three `format!("{a:?}") == format!("{b:?}")`
+  comparisons in `state.rs`/`style.rs` became `**a == **b`. Each comparison
+  used to format two whole computed styles. Measured effect on this corpus: no
+  change outside the spread, so it is kept as an allocation removal, not
+  claimed as a speedup. One semantic note: `NaN` now compares unequal (an
+  extra repaint at worst) and `-0.0 == 0.0` (identical pixels), so output is
+  unchanged.
+
+What is still slow (all measured, none fixed):
+
+- **The testsite spends 320 ms in style and 753 ms in layout** across its 224
+  rebuilds, and 721 ms of CPU in 48 scroll frames. It is the page with timed
+  DOM churn; nearly every geometry read after a mutation rebuilds.
+- **`paint-heavy` costs 84 ms for the first raster** and 16.7 ms per scroll
+  frame (95th percentile), just over the 16.7 ms 60 fps budget. Gradients,
+  radii and shadows in the band repaint are the suspects; no profile has been
+  taken of them yet.
+- **`dom-large` spends ~175 ms in one cascade** for 12,007 elements under 800
+  selectors (~15 µs per element). No style cache exists yet.
+
+Not done in this round: no sampler or profiler exists on this image (`perf`,
+`valgrind` and `heaptrack` are absent), so hot paths inside layout and paint
+are inferred from the engine's own phase timers plus `--alloc` allocation
+counts, not from a stack profile. The benchmark pages are synthetic and local,
+so a page that stresses the network, real CSS-in-JS or image decoding is not
+represented.
+
+Gates after this round: workspace **570 passed, 0 failed, 1 ignored**,
+conformance **132/132**, testsite **161/161**.
+
 ## Extension startup, redirects and text documents (2026-12-09)
 
 This round fixed the request path and the content-script start order. Every

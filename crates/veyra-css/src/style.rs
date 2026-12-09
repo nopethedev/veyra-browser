@@ -114,7 +114,7 @@ pub enum BackgroundSize {
 /// One background layer, in CSS order: the first layer paints on top. The
 /// engine supports one image and one gradient, but either may appear at any
 /// position in the list, so the order is preserved.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BackgroundLayer {
     pub image: Option<Url>,
     pub gradient: Option<(f32, Vec<GradientStop>)>,
@@ -276,7 +276,10 @@ pub enum GridAutoFlow {
     ColumnDense,
 }
 
-#[derive(Debug, Clone)]
+// `PartialEq` lets the restyle damage check compare two styles directly. It
+// used to `format!("{:?}")` both sides, which allocated and formatted the whole
+// (large) struct for every restyled element.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ComputedStyle {
     // Box generation and layout.
     pub display: Display,
@@ -500,7 +503,7 @@ impl ComputedStyle {
         c.mask_position = self.mask_position;
         c.mask_repeat = self.mask_repeat;
         c.custom_properties = self.custom_properties.clone();
-        format!("{c:?}") == format!("{self:?}")
+        c == *self
     }
 }
 

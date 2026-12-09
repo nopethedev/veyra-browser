@@ -1609,7 +1609,7 @@ pub fn parse_color_value(text: &str, current_color: Color) -> Option<Color> {
 }
 
 /// Basic CSS colour functions used by gradients (returns stop list).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GradientStop {
     pub color: Color,
     pub position: Option<f32>,

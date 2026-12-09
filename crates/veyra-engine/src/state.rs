@@ -141,6 +141,16 @@ pub struct DomState {
     pub carets: HashMap<NodeId, (usize, usize)>,
     /// A document `<style>` or stylesheet changed (see `update_document_sheets`).
     pub doc_sheets_dirty: bool,
+    /// Restyle counts and time, split by the full cascade and the targeted
+    /// subtree path, so a page's `style_ms` can be attributed.
+    pub full_restyles: u64,
+    pub subtree_restyles: u64,
+    pub full_restyle_ns: u64,
+    pub subtree_restyle_ns: u64,
+    /// A `<link>` was inserted, removed or had `rel`/`href`/`media` changed,
+    /// so the stylesheet link set has to be read again. The pump used to walk
+    /// every element to recount links on every frame; this flag replaces it.
+    pub css_links_dirty: bool,
     pub boxes: HashMap<NodeId, Rect>,
     /// Bounding boxes of the elements inside each `<svg>`, in document order,
     /// measured from its markup whenever layout changes.
@@ -294,6 +304,11 @@ impl DomState {
             sheets_dirty: false,
             carets: HashMap::new(),
             doc_sheets_dirty: false,
+            full_restyles: 0,
+            subtree_restyles: 0,
+            full_restyle_ns: 0,
+            subtree_restyle_ns: 0,
+            css_links_dirty: false,
             boxes: HashMap::new(),
             svg_boxes: HashMap::new(),
             metrics: HashMap::new(),
@@ -561,11 +576,14 @@ impl DomState {
             self.full_restyle = true;
         }
         self.sheets_dirty = false;
+        let restyle_started = std::time::Instant::now();
         if self.full_restyle || self.dirty_nodes.len() > 256 {
             if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() || std::env::var_os("VEYRA_DEBUG_LOAD").is_some() {
                 eprintln!("[restyle] full (flag={} nodes={})", self.full_restyle, self.dirty_nodes.len());
             }
             self.refresh_styles();
+            self.full_restyles += 1;
+            self.full_restyle_ns += restyle_started.elapsed().as_nanos() as u64;
             self.dirty_nodes.clear();
             self.layout_dirty.clear();
             self.full_restyle = false;
@@ -656,7 +674,7 @@ impl DomState {
                         }
                         let same = |a: &Option<Rc<veyra_css::ComputedStyle>>, b: Option<&Rc<veyra_css::ComputedStyle>>| match (a, b) {
                             (None, None) => true,
-                            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || format!("{a:?}") == format!("{b:?}"),
+                            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || **a == **b,
                             _ => false,
                         };
                         if !same(&snap.before, self.styles.pseudo.get(&(snap.node, PseudoElement::Before)))
@@ -685,6 +703,8 @@ impl DomState {
             self.paint_patch.extend(patched);
         }
         self.styles_seq = seq;
+        self.subtree_restyles += 1;
+        self.subtree_restyle_ns += restyle_started.elapsed().as_nanos() as u64;
     }
 
     /// Styles of `node`'s element subtree (with `::before`/`::after`), or
@@ -725,7 +745,7 @@ impl DomState {
         fn same(a: &Option<Rc<veyra_css::ComputedStyle>>, b: Option<&Rc<veyra_css::ComputedStyle>>) -> bool {
             match (a, b) {
                 (None, None) => true,
-                (Some(a), Some(b)) => Rc::ptr_eq(a, b) || format!("{a:?}") == format!("{b:?}"),
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b) || **a == **b,
                 _ => false,
             }
         }
@@ -1003,8 +1023,21 @@ impl DomState {
                 .chain(m.removed.iter())
                 .any(|n| self.doc.tag_name(*n) == "style");
         }
-        if affects_sheets && self.doc.is_in_shadow(m.target) {
-            // Only that shadow tree's cascade changed (see
+        // A `<link>` appearing, disappearing or changing its attributes makes
+        // the stylesheet link set stale. Recording it here lets the pump re-read
+        // the links instead of walking every element on every frame.
+        if !self.css_links_dirty {
+            let tag = self.doc.tag_name(m.target);
+            if tag == "link"
+                || m.added
+                    .iter()
+                    .chain(m.removed.iter())
+                    .any(|n| self.doc.tag_name(*n) == "link")
+            {
+                self.css_links_dirty = true;
+            }
+        }
+        if affects_sheets && self.doc.is_in_shadow(m.target) {            // Only that shadow tree's cascade changed (see
             // `update_scoped_sheets`); the target's host restyles with it.
             self.sheets_dirty = true;
         } else if affects_sheets {
