@@ -922,6 +922,10 @@ impl StyleEngine {
                 seq += 1;
             }
         }
+        // Read once per element, not once per candidate rule: this is an
+        // ancestor walk, and a document-sheet rule on a normal page otherwise
+        // paid it for every candidate the index returned.
+        let node_in_shadow = doc.is_in_shadow(node);
         let candidates = self.rule_index.candidates(doc, node, want_pseudo);
         for eid in &candidates {
             let (sheet_idx, rule_idx, _) = self.rule_index.entries[*eid as usize];
@@ -952,7 +956,7 @@ impl StyleEngine {
                         (false, false)
                     }
                 }
-                None => (!doc.is_in_shadow(node), false),
+                None => (!node_in_shadow, false),
                 }
             };
             let sheet = if sheet_idx == 0 {
@@ -996,7 +1000,7 @@ impl StyleEngine {
                     continue;
                 }
                 if let Some(part_name) = part {
-                    if pseudo.is_some() || !doc.is_in_shadow(node) || !has_part(doc, node, part_name)
+                    if pseudo.is_some() || !node_in_shadow || !has_part(doc, node, part_name)
                     {
                         continue;
                     }
@@ -1075,10 +1079,16 @@ impl StyleEngine {
         // `VEYRA_DEBUG_STYLE=SomeClass` traces how a matching element's font
         // properties were decided, which is how cascade winners are audited
         // against Chromium.
-        let debug_style = std::env::var("VEYRA_DEBUG_STYLE").ok();
+        // One environment read per process instead of one per element:
+        // `std::env::var` takes the environment lock and allocates, and this
+        // runs for every element in the cascade.
+        static DEBUG_STYLE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let debug_style = DEBUG_STYLE
+            .get_or_init(|| std::env::var("VEYRA_DEBUG_STYLE").ok())
+            .as_deref();
         let debug_here = debug_style.as_ref().is_some_and(|want| {
             doc.attr(node, "class")
-                .is_some_and(|class| class.contains(want.as_str()))
+                .is_some_and(|class| class.contains(*want))
         });
         if debug_here {
             eprintln!(

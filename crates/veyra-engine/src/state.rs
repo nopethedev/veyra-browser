@@ -614,6 +614,11 @@ impl DomState {
         // Compare old and new styles so a restyle that only changes pixels
         // keeps the current geometry. Shadow trees are restyled through their
         // hosts in ways this walk does not follow, so they always relayout.
+        // (Narrowing this to the dirty roots that actually touch a shadow tree
+        // was tried on 2026-12-09 and changed nothing: `relayout_subtree`
+        // declined for its own reasons, so the testsite still rebuilt every
+        // layout in full. Left as it was rather than carrying an unmeasured
+        // branch.)
         let mut geom = false;
         let mut full = !self.doc.shadow_roots.is_empty();
         let mut patched: Vec<NodeId> = Vec::new();
