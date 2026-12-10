@@ -68,3 +68,23 @@ The switch itself was removed on 2026-12-10 (`986cd40`), so a rebuild of that
 flag is no longer possible: compare a new build against the stored numbers,
 or run two builds interleaved in one session with `--bin=` as the handoff
 describes.
+
+## Debug and comparison switches
+
+- `VEYRA_NO_STYLE_CACHE=1` disables the per-pass style memo, so one binary can
+  render a page with and without it for a pixel comparison.
+- `VEYRA_NO_INCREMENTAL=1` disables the incremental layout path.
+- `VEYRA_DEBUG_INCREMENTAL=1` prints the guard that declined the incremental
+  layout, or why it was not attempted.
+- `VEYRA_DEBUG_PUMP=1`, `VEYRA_DEBUG_REBUILD`, `VEYRA_DEBUG_PAINT_BOX=1`,
+  `VEYRA_DEBUG_LOAD=1`, `VEYRA_DEBUG_DIRTY=1` print phase timings and dirty
+  sources.
+- `veyra shot --hover X,Y` and `veyra shot --focus SELECTOR` pin the `:hover`
+  and `:focus` state for an image comparison; nothing sets those states on a
+  normal load yet.
+
+## Pixel fixtures for state-dependent styles
+
+`perf/state-pages/` has two small pages with live-state, positional and sibling
+rules (`hover-focus.html`, `structural.html`). Serve the directory and shoot a
+page with and without `VEYRA_NO_STYLE_CACHE=1`; the md5s must match.

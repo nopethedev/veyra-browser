@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>structural and sibling selectors</title>
+<style>
+  body { margin: 0; font: 13px/1.4 sans-serif; }
+  ul { width: 520px; margin: 12px; padding: 0; list-style: none; }
+  li { padding: 4px 8px; background: #fff; }
+  /* Positional rules: answered by the key's structural bits. */
+  li:nth-child(odd) { background: #f2f2f2; }
+  li:nth-child(3n) { color: #06c; }
+  li:first-child { font-weight: bold; }
+  li:last-child { border-bottom: 2px solid #999; }
+  /* Sibling and relational rules: these rows must bypass the cache. */
+  li.on + li { background: #ffe9b0; }
+  li.spaced ~ li { margin-left: 6px; }
+  section:has(> .marker) { padding: 6px; border: 1px solid #b0c; }
+  :root .note { color: #333; }
+  .note[data-kind="tip"] { font-style: italic; }
+</style>
+</head>
+<body>
+<ul>
+  <li>row one</li>
+  <li class="on">row two</li>
+  <li>row three</li>
+  <li class="spaced">row four</li>
+  <li>row five</li>
+  <li>row six</li>
+</ul>
+<section><div class="marker note" data-kind="tip">a tip with :has on its section</div></section>
+<section><div class="note" data-kind="plan">an ordinary note</div></section>
+</body>
+</html>

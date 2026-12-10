@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>hover and focus states</title>
+<style>
+  body { margin: 0; font: 14px/1.4 sans-serif; background: #fafafa; }
+  main { width: 600px; margin: 16px auto; }
+  .card { padding: 10px; margin: 0 0 10px; background: #fff; border: 1px solid #ddd; }
+  /* Live-state rules: an element with any of these in its candidate list must
+     never be served from the style cache. */
+  .card:hover { background: #eef6ff; border-color: #4a90d9; }
+  .card:hover .title { color: #12437a; }
+  .card:hover + .card { margin-top: 14px; }
+  .card:focus-within { outline: 2px solid #4a90d9; }
+  input:focus { outline: 3px solid #d94a4a; background: #fff4f4; }
+  a:hover { color: #b00; text-decoration: none; }
+  /* Static rules around them, so cached and live elements share a page. */
+  #app .card .title { font-weight: bold; }
+  #app > .card { box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+  .card:nth-child(2n) { border-left-width: 4px; }
+</style>
+</head>
+<body>
+<main id="app">
+  <div class="card"><div class="title">First card</div><a href="#x">a link</a></div>
+  <div class="card"><div class="title">Second card</div><input id="field" value="focusable"></div>
+  <div class="card"><div class="title">Third card</div><a href="#y">another link</a></div>
+</main>
+</body>
+</html>

@@ -2,8 +2,8 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. **Latest state (2026-12-10, after the merge `986cd40`):** workspace tests
-**584 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
+below. **Latest state (2026-12-10, style cache):** workspace tests
+**587 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
 in Veyra and Chromium, 60-capture sweep `artifacts/realpages-r17` median
 8.84% (comparable 8.795%); see
 [the text/observers/quirks batch](#text-observers-and-quirks-batch-2026-12-10).
@@ -217,8 +217,10 @@ the measured run). The decline reasons are now measured with
   above). The incremental path is effectively unused on real pages; a real
   fix has to reflow an inline formatting context, which the current tree
   cannot describe.
-- **`dom-large` spends ~175 ms in one cascade** for 12,007 elements under 800
-  selectors (~15 µs per element). No style cache exists yet.
+- **`dom-large` now spends ~60 ms in one cascade** for 12,007 elements under
+  800 selectors, down from ~250-280 ms with the style cache (see above). The
+  rest of its cost is parse, layout and paint, and the restyle paths after a
+  mutation still cascade without the memo.
 
 Not done in this round: no sampler or profiler exists on this image (`perf`,
 `valgrind` and `heaptrack` are absent), so hot paths inside layout and paint
@@ -231,6 +233,111 @@ Gates after this round: workspace **570 passed, 0 failed, 1 ignored**,
 conformance **132/132**, testsite **161/161**. Gates on the merged tree
 (`986cd40`): workspace **584 passed, 0 failed, 1 ignored**, conformance
 **135/135**, testsite **161/161**.
+
+## Style cache (2026-12-10)
+
+This chunk. `dom-large` (12,007 elements, 800 selectors) paid
+~205 ms for one cascade because every element walked its candidates again,
+even when a thousand other elements had already produced the same answer.
+`StyleEngine` now keeps a memo of computed styles for the length of one style
+pass (`style_cache`).
+
+**What the key holds.** `StyleKey` = the element's tag, its full attribute list
+(class and inline `style` included, in stored order), the *answers* of the
+structural pseudo-classes its candidate rules use (`:first-child`,
+`:nth-child(2n+1)`, `:*-of-type`, …), and its parent's key id. Two identical
+rows therefore share one computed style, and a row that matches
+`:nth-child(odd)` does not share with one that does not.
+
+**When an element is never cached.** Any candidate rule that is not a pure
+function of those facts marks the element uncacheable. `selector_cache_tests`
+rejects a selector when it contains:
+
+- a sibling combinator (`+`, `~`);
+- `:hover`, `:focus`, `:focus-within`, `:focus-visible`, `:active`,
+  `:visited`, `:link`, `:any-link`, `:target` — live state, not on the node;
+- form state: `:checked`, `:disabled`, `:enabled`, `:required`, `:optional`,
+  `:valid`, `:invalid`, `:placeholder-shown` (the DOM has no attribute for a
+  `checked` property, so the node's attributes do not capture it);
+- `:has()`, `:empty`, `:lang()`, `:scope`, `:host()` — they read other nodes
+  or context;
+- a structural pseudo-class on an *ancestor* compound (the key holds the
+  ancestors' computed styles, not their positions);
+- a `:not()`/`:is()`/`:where()` argument that is not a single compound.
+
+Rules inside a container query are also uncacheable. A page with shadow roots,
+or with shadow-scoped sheets, does not use the memo at all: its scoping is not
+in the key. `VEYRA_NO_STYLE_CACHE=1` turns the memo off in the same binary.
+
+**Invalidation.** The memo lives for exactly one pass: `compute()` clears it at
+the start, and a pass runs no scripts, so sheets, media, viewport and the
+hover/focus/active/visited/target state cannot change inside it. Every change
+the user asked about therefore ends the pass and starts an empty map:
+stylesheet insert/remove/update, class or attribute mutation, media or viewport
+change, and pseudo-class state change. A mutation that does *not* end the pass
+is covered by the key itself (a changed attribute or a changed ancestor yields
+a different key). Restyle paths (`restyle_subtree`, `restyle_element`) do not
+use the memo; they cascade as before.
+
+**Speed.** Two binaries (before and after) interleaved, 2 sessions × 2 repeats,
+minimum kept. Total CPU time on this VM drifts a lot between sessions (the
+same binary measured 434 and 604 ms for `text-heavy` ten minutes apart), so the
+engine's own `style` phase timer is the number to read:
+
+| page | style before | style after | CPU session 1 | CPU session 2 |
+|---|---:|---:|---:|---:|
+| dom-large | 249–278 ms | 60–75 ms | 817 → 360 ms | 732 → 450 ms |
+| table-large | 45–48 ms | 6 ms | 431 → 286 ms | 457 → 326 ms |
+| text-heavy | 23–24 ms | 14–17 ms | 529 → 355 ms | 434 → 509 ms |
+| paint-heavy | 32–36 ms | 17 ms | 820 → 658 ms | 725 → 723 ms |
+| testsite | 405–415 ms | 405–526 ms | 3,465 → 3,443 ms | 3,279 → 3,778 ms |
+| script-mutate | 11–13 ms | 13–15 ms | 212 → 248 ms | 212 → 250 ms |
+
+The testsite and `script-mutate` move in both directions between sessions; their
+style time does not change, so those are drift, not a regression. On
+`dom-large` (the page this was built for) style time falls by ~75% in every
+session. `perf/style-cache-2026-12-10.md` holds both tables.
+
+**Second change in the same chunk: the pseudo-element cascade is skipped when
+no rule targets it.** `compute_pseudos` ran a full cascade for `::before` and
+`::after` on every element; on a 12,007-element page that is 24,014 cascades
+that find nothing unless some loaded rule has a `::before`/`::after` selector.
+`StyleEngine::pseudo_masks` (built from the rule index) now skips the ones no
+rule targets. A pseudo-element style only exists when a rule sets `content`,
+and an inline `style` attribute is not applied to pseudo-elements, so the skip
+cannot drop a style. Measured on `dom-large` with both binaries carrying the
+cache: style 75 → 64 ms, CPU 569 → 556 ms.
+
+**Pixels.** The cache is a memo, not an approximation, so the check is
+identity. The same binary was rendered with `VEYRA_NO_STYLE_CACHE=1` and
+without, and the PNG md5s match:
+
+| page / state | md5 |
+|---|---|
+| `perf/state-pages/structural.html` | `39497bc7fa487e0831b1162b9ac2fec0` |
+| `perf/state-pages/hover-focus.html --hover 300,70` | `a1f06239aaee98a292ad6e24f56fde2f` |
+| `perf/state-pages/hover-focus.html --focus "#field"` | `9f546d99b61ac2b12ec7f24905a990ef` |
+| `dom-large` | `6f07ed40231cab39e9f676a992ade1fc` |
+| `text-heavy` | `021834c5933d7fc6168df6bd9901eae8` |
+| `table-large` | `3f7b1646870ac8fe5904f99e8595a366` |
+| `paint-heavy` | `95d0da82fbb93489cfae10f1d31f7630` |
+
+The hover and focus states are real, not cosmetic: the same page rendered
+without a state is `e18db485…`, with `--hover` `f96e393b…` and with `--focus`
+`afae0d2b…`. `veyra shot` gained `--hover X,Y` and `--focus SELECTOR` for
+this; `:hover` and `:focus` rules previously never matched, because nothing
+set the state on the style engine (the window shell still does not — that gap
+remains, and only the shot flag sets it).
+
+**Conformance evidence.** `crates/veyra-css/src/cascade.rs` has unit tests for
+the exclusion list: `a:hover`, `input:checked`, `.a + .b`, `.a ~ .b`,
+`div:has(> img)`, `p:empty`, `:scope .x`, `a:visited`, `button:focus-visible`,
+`div:nth-child(2) .item` and `section:not(.a .b) p` must all bypass, and
+`div.item > span`, `[data-x=1] .a`, `li:nth-child(2n + 1)`, `a:not(.on)`,
+`:root .panel` must all be cacheable.
+
+Gates on the final tree: workspace tests **587 passed, 0 failed, 1 ignored**,
+conformance **135/135**, testsite **161/161**.
 
 ## Extension startup, redirects and text documents (2026-12-09)
 

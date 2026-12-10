@@ -2948,6 +2948,38 @@ impl Page {
         Some(best.0)
     }
 
+    /// The deepest element under a viewport point, or `None` over the page
+    /// background. Used to drive `:hover` for image comparisons.
+    pub fn node_at(&mut self, x: f32, y: f32) -> Option<veyra_dom::NodeId> {
+        self.ensure_layout();
+        let scroll = self.state.borrow().scroll;
+        let point = Point::new(x + scroll.x, y + scroll.y);
+        self.layout.as_ref().and_then(|l| l.hit_test(point))
+    }
+
+    /// Pins the `:hover` and `:focus` pseudo-class state for the next paint.
+    ///
+    /// The window shell does not track a pointer for styles yet, so nothing
+    /// sets these on a normal load; `veyra shot --hover` and `--focus` use this
+    /// to compare a page in a live state against a reference render.
+    pub fn set_style_state(
+        &mut self,
+        hover: Option<veyra_dom::NodeId>,
+        focus: Option<veyra_dom::NodeId>,
+    ) {
+        {
+            let mut s = self.state.borrow_mut();
+            s.styles.hover = hover;
+            s.styles.focus = focus;
+            s.dirty = true;
+            s.full_restyle = true;
+            s.layout_full = true;
+            s.geom_epoch += 1;
+            s.mutation_seq = s.mutation_seq.wrapping_add(1);
+        }
+        self.ensure_layout();
+    }
+
     pub fn handle_mouse(&mut self, event: &str, x: f32, y: f32) {
         self.ensure_layout();
         let scroll = self.state.borrow().scroll;

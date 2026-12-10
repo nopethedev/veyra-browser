@@ -1069,6 +1069,145 @@ fn is_form_control(tag: &str) -> bool {
     )
 }
 
+/// A structural pseudo-class whose answer depends only on where an element
+/// sits among its siblings, never on live state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StructuralTest {
+    FirstChild,
+    LastChild,
+    OnlyChild,
+    NthChild(i32, i32),
+    NthLastChild(i32, i32),
+    FirstOfType,
+    LastOfType,
+    OnlyOfType,
+    NthOfType(i32, i32),
+    NthLastOfType(i32, i32),
+}
+
+/// Where an element sits among its siblings, 1-based. The style cache keys on
+/// the *answers* of the structural tests a page uses, not on the raw position,
+/// so two rows that both match `:nth-child(odd)` share one computed style.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SiblingPosition {
+    pub index: usize,
+    pub count: usize,
+    pub type_index: usize,
+    pub type_count: usize,
+}
+
+impl StructuralTest {
+    pub fn matches(self, pos: SiblingPosition) -> bool {
+        match self {
+            StructuralTest::FirstChild => pos.index == 1,
+            StructuralTest::LastChild => pos.index == pos.count,
+            StructuralTest::OnlyChild => pos.count == 1,
+            StructuralTest::NthChild(a, b) => anb_matches(a, b, pos.index),
+            StructuralTest::NthLastChild(a, b) => {
+                anb_matches(a, b, (pos.count + 1).saturating_sub(pos.index))
+            }
+            StructuralTest::FirstOfType => pos.type_index == 1,
+            StructuralTest::LastOfType => pos.type_index == pos.type_count,
+            StructuralTest::OnlyOfType => pos.type_count == 1,
+            StructuralTest::NthOfType(a, b) => anb_matches(a, b, pos.type_index),
+            StructuralTest::NthLastOfType(a, b) => {
+                anb_matches(a, b, (pos.type_count + 1).saturating_sub(pos.type_index))
+            }
+        }
+    }
+
+    fn of(pseudo: &PseudoClass) -> Option<StructuralTest> {
+        Some(match pseudo {
+            PseudoClass::FirstChild => StructuralTest::FirstChild,
+            PseudoClass::LastChild => StructuralTest::LastChild,
+            PseudoClass::OnlyChild => StructuralTest::OnlyChild,
+            PseudoClass::NthChild(a, b) => StructuralTest::NthChild(*a, *b),
+            PseudoClass::NthLastChild(a, b) => StructuralTest::NthLastChild(*a, *b),
+            PseudoClass::FirstOfType => StructuralTest::FirstOfType,
+            PseudoClass::LastOfType => StructuralTest::LastOfType,
+            PseudoClass::OnlyOfType => StructuralTest::OnlyOfType,
+            PseudoClass::NthOfType(a, b) => StructuralTest::NthOfType(*a, *b),
+            PseudoClass::NthLastOfType(a, b) => StructuralTest::NthLastOfType(*a, *b),
+            _ => return None,
+        })
+    }
+}
+
+/// Whether one selector's match on an element is a function of facts a style
+/// cache can key on: the element's own tag and attributes, its ancestors' tag
+/// and attributes (through the parent's computed style), and the answers of
+/// the structural pseudo-classes listed in `tests`. Returns `None` when the
+/// selector reads anything else — a sibling combinator, a pseudo-class that
+/// depends on live state (`:hover`, `:checked`, `:link`, `:has()`, `:empty`,
+/// `:scope`, `:host()`), or a structural test on an ancestor.
+///
+/// This is the exclusion list the cache depends on: a wrong `Some` here is a
+/// wrong computed style, so anything not proven static returns `None`.
+pub fn selector_cache_tests(sel: &Selector) -> Option<Vec<StructuralTest>> {
+    if sel
+        .combinators
+        .iter()
+        .any(|c| matches!(c, Combinator::NextSibling | Combinator::SubsequentSibling))
+    {
+        return None;
+    }
+    let last = sel.compounds.len().checked_sub(1)?;
+    let mut tests = Vec::new();
+    for (i, compound) in sel.compounds.iter().enumerate() {
+        let subject = i == last;
+        for simple in &compound.simples {
+            if !simple_cache_static(simple, subject, &mut tests) {
+                return None;
+            }
+        }
+    }
+    Some(tests)
+}
+
+fn simple_cache_static(
+    simple: &SimpleSelector,
+    subject: bool,
+    tests: &mut Vec<StructuralTest>,
+) -> bool {
+    match simple {
+        SimpleSelector::Universal
+        | SimpleSelector::Type(_)
+        | SimpleSelector::Id(_)
+        | SimpleSelector::Class(_)
+        | SimpleSelector::Attribute { .. } => true,
+        SimpleSelector::PseudoClass(pc) => match &**pc {
+            // `:root` is answered by the ancestor chain the key already holds.
+            PseudoClass::Root => true,
+            // The arguments of `:not`/`:is`/`:where` test the same element.
+            // A compound-only argument adds only facts the key holds (an
+            // element's own attributes); a complex one would read ancestors'
+            // positions, which the key does not hold.
+            PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => {
+                list.iter().all(|inner| {
+                    inner.pseudo_element.is_none()
+                        && inner.compounds.len() == 1
+                        && inner.compounds[0]
+                            .simples
+                            .iter()
+                            .all(|s| simple_cache_static(s, subject, tests))
+                })
+            }
+            other => {
+                if !subject {
+                    return false;
+                }
+                match StructuralTest::of(other) {
+                    Some(t) => {
+                        tests.push(t);
+                        true
+                    }
+                    None => false,
+                }
+            }
+        },
+    }
+}
+
 fn anb_matches(a: i32, b: i32, index: usize) -> bool {
     let i = index as i32;
     if a == 0 {

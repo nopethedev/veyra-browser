@@ -329,6 +329,10 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         )
     };
     let document_height = (scroll_max.y + viewport.h).round();
+    let style_cache_hits = {
+        let s = page.state.borrow();
+        s.styles.stats.style_cache_hits
+    };
 
     serde_json::json!({
         "url": url,
@@ -362,6 +366,8 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "load_ms": timings.load_ms,
         "load_wall_ms": (load_wall_ms * 10.0).round() / 10.0,
         "style_ms": timings.style_ms,
+        // Elements served from the per-pass style memo instead of the cascade.
+        "style_cache_hits": style_cache_hits,
         "layout_ms": timings.layout_ms,
         "rebuilds": timings.rebuilds,
         "full_layouts": timings.full_layouts,

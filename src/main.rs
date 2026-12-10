@@ -145,6 +145,10 @@ struct Flags {
     console: bool,
     script: Option<String>,
     after: u64,
+    /// `--hover X,Y`: pin `:hover` on the element at that viewport point.
+    hover: Option<String>,
+    /// `--focus SELECTOR`: focus the first match, so `:focus` rules apply.
+    focus: Option<String>,
     positional: Vec<String>,
 }
 
@@ -187,6 +191,14 @@ fn parse_flags(args: &[String]) -> Flags {
             }
             "--script" => {
                 flags.script = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--hover" => {
+                flags.hover = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--focus" => {
+                flags.focus = args.get(i + 1).cloned();
                 i += 2;
             }
             other => {
@@ -233,7 +245,10 @@ fn load_page(url: &str, flags: &Flags) -> Page {
 fn shot(args: &[String]) -> ExitCode {
     let flags = parse_flags(args);
     if flags.positional.len() < 2 {
-        eprintln!("usage: veyra shot <url> <out.png> [--width N] [--height N] [--wait MS] [--scroll Y] [--full-page]");
+        eprintln!(
+            "usage: veyra shot <url> <out.png> [--width N] [--height N] [--wait MS] [--scroll Y] \
+             [--full-page] [--script JS] [--hover X,Y] [--focus SELECTOR]"
+        );
         return ExitCode::FAILURE;
     }
     let url = &flags.positional[0];
@@ -243,6 +258,42 @@ fn shot(args: &[String]) -> ExitCode {
         if let Err(e) = page.run_js(js) {
             eprintln!("script error: {e}");
         }
+    }
+    // Live-state pseudo-classes, so a :hover or :focus rule can be rendered
+    // and compared. A normal load leaves both unset.
+    if flags.hover.is_some() || flags.focus.is_some() {
+        if let Some(sel) = &flags.focus {
+            let js = format!(
+                "(function(){{var e=document.querySelector({sel:?}); if(e&&e.focus) e.focus();}})()"
+            );
+            if let Err(e) = page.run_js(&js) {
+                eprintln!("focus script error: {e}");
+            }
+        }
+        let focus = page.state.borrow().focused;
+        let hover = match flags.hover.as_deref() {
+            Some(spec) => match spec.split_once(',') {
+                Some((x, y)) => {
+                    let x = x.trim().parse::<f32>().unwrap_or(0.0);
+                    let y = y.trim().parse::<f32>().unwrap_or(0.0);
+                    page.node_at(x, y)
+                }
+                None => {
+                    eprintln!("veyra: --hover takes X,Y");
+                    None
+                }
+            },
+            None => None,
+        };
+        if std::env::var_os("VEYRA_DEBUG_SHOT").is_some() {
+            let s = page.state.borrow();
+            eprintln!(
+                "shot state: hover={:?} focus={:?}",
+                hover.map(|n| (s.doc.tag_name(n).to_string(), s.doc.attr(n, "class").unwrap_or(""))),
+                focus.map(|n| s.doc.tag_name(n).to_string())
+            );
+        }
+        page.set_style_state(hover, focus);
     }
     let png = if flags.full_page {
         page.screenshot_full_png()

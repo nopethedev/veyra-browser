@@ -27,3 +27,4 @@ android/app/src/main/jniLibs/
 android/.tmp/
 /artifacts/three-lab/
 /artifacts/dpr/
+/artifacts/perf-pages/

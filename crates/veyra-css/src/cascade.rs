@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use veyra_common::{Color, Url};
-use veyra_dom::selector::SimpleSelector;
+use veyra_dom::selector::{SiblingPosition, SimpleSelector, StructuralTest};
 use veyra_dom::{matcher, Combinator, Document, MatchContext, NodeId, Selector, Specificity};
 use veyra_common::Size;
 
@@ -64,6 +64,8 @@ pub struct StyleStats {
     pub candidates: usize,
     pub declarations: usize,
     pub pseudo_elements: usize,
+    /// Elements served from the pass memo instead of the cascade.
+    pub style_cache_hits: usize,
     pub ms: u64,
     pub sheets: usize,
     pub css_bytes: usize,
@@ -228,6 +230,14 @@ struct RuleIndex {
     /// tags that some strict ancestor of the subject must carry. `None` when
     /// a selector has no such requirement, so the entry can never be skipped.
     ancestors: Vec<Option<Vec<Vec<u32>>>>,
+    /// Per entry: every selector of the rule is a pure function of the facts a
+    /// style-cache key holds (see `selector_cache_tests`). An element with any
+    /// entry that is not is never served from the cache.
+    cacheable: Vec<bool>,
+    /// Every structural test used by a cacheable rule, deduplicated. The key
+    /// records which of them an element passes, so a page's `:nth-child` rules
+    /// do not force a key per position.
+    struct_tests: Vec<StructuralTest>,
 }
 
 /// Hash of an ancestor feature: kind byte (`#` id, `.` class, ` ` tag)
@@ -282,8 +292,24 @@ impl AncestorFilter {
 }
 
 impl RuleIndex {
-    fn add(&mut self, sheet: usize, rule: usize, selectors: &[Selector]) {
+    fn add(&mut self, sheet: usize, rule: usize, selectors: &[Selector], plain: bool) {
         let eid = self.entries.len() as u32;
+        // A rule inside a container query, or one with any selector that reads
+        // live state, makes every element it is a candidate for uncacheable.
+        let mut cacheable = plain;
+        for sel in selectors {
+            match veyra_dom::selector::selector_cache_tests(sel) {
+                Some(tests) => {
+                    for t in tests {
+                        if !self.struct_tests.contains(&t) {
+                            self.struct_tests.push(t);
+                        }
+                    }
+                }
+                None => cacheable = false,
+            }
+        }
+        self.cacheable.push(cacheable);
         let mut mask = 0u8;
         for sel in selectors {
             mask |= match sel.pseudo_element.as_deref() {
@@ -422,6 +448,58 @@ pub struct StyleEngine {
     pub stats: StyleStats,
     pub fallback: ComputedStyle,
     class_reach: std::cell::RefCell<ClassReachIndex>,
+    /// One style pass's memo of computed styles, keyed by everything the
+    /// cascade can read about an element (see `StyleKey`). Cleared at the
+    /// start of every pass, so sheets, media, the viewport and the hover /
+    /// focus / active / visited / target state cannot go stale inside it.
+    style_cache: HashMap<StyleKey, (Rc<ComputedStyle>, u32)>,
+    next_style_key: u32,
+    /// Structural tests the cacheable rules use; empty means no test is
+    /// needed and two same-looking elements always share a key.
+    struct_tests: Vec<StructuralTest>,
+    /// Whether this pass may use the cache: no shadow tree (its scoping is not
+    /// in the key) and a chain that has been cacheable all the way up.
+    cache_pass: bool,
+    /// Which pseudo-elements any loaded rule targets: bit 2 `::before`, bit 4
+    /// `::after`, as in `RuleIndex::entries`. When no rule targets one, its
+    /// cascade per element cannot produce `content` and is skipped.
+    pseudo_masks: u8,
+}
+
+/// Everything the cascade can read about one element that a key can hold:
+/// its tag and full attribute set, the answers of the structural tests its
+/// candidate rules use, and its parent's key. Anything else a selector could
+/// read makes its rule uncacheable (`selector_cache_tests`), so an element
+/// whose candidates include such a rule never reaches this map.
+#[derive(PartialEq, Eq, Hash)]
+struct StyleKey {
+    tag: String,
+    attrs: Vec<(String, String)>,
+    struct_bits: Vec<u64>,
+    parent: Option<u32>,
+}
+
+impl StyleKey {
+    fn of(
+        doc: &Document,
+        node: NodeId,
+        parent: Option<u32>,
+        tests: &[StructuralTest],
+        pos: SiblingPosition,
+    ) -> StyleKey {
+        let mut struct_bits = vec![0u64; tests.len().div_ceil(64)];
+        for (i, t) in tests.iter().enumerate() {
+            if t.matches(pos) {
+                struct_bits[i / 64] |= 1 << (i % 64);
+            }
+        }
+        StyleKey {
+            tag: doc.tag_name(node).to_string(),
+            attrs: doc.attrs(node).to_vec(),
+            struct_bits,
+            parent,
+        }
+    }
 }
 
 impl StyleEngine {
@@ -466,7 +544,7 @@ impl StyleEngine {
             .parent(node)
             .and_then(|p| self.styles.get(&p).cloned())
             .unwrap_or_else(|| Rc::new(self.fallback.clone()));
-        let (style, matched, decls, candidates) = self.compute_style(doc, node, &parent_style, None);
+        let (style, matched, decls, candidates, _cacheable) = self.compute_style(doc, node, &parent_style, None);
         self.stats.matched_rules += matched;
         self.stats.candidates += candidates;
         self.stats.declarations += decls;
@@ -530,6 +608,11 @@ impl StyleEngine {
             stats: StyleStats::default(),
             fallback: ComputedStyle::initial(),
             class_reach: Default::default(),
+            style_cache: HashMap::new(),
+            next_style_key: 0,
+            struct_tests: Vec::new(),
+            cache_pass: false,
+            pseudo_masks: 0xFF,
         }
     }
 
@@ -616,6 +699,7 @@ impl StyleEngine {
             return None;
         }
         self.rule_index = self.build_rule_index();
+        self.pseudo_masks = self.rule_index.entries.iter().fold(0u8, |m, e| m | e.2);
         self.layer_ranks = build_layer_ranks(&self.ua, &self.author);
         self.stats = self.collect_stats();
         Some(keys)
@@ -643,6 +727,7 @@ impl StyleEngine {
             }
         }
         self.rule_index = self.build_rule_index();
+        self.pseudo_masks = self.rule_index.entries.iter().fold(0u8, |m, e| m | e.2);
         self.layer_ranks = build_layer_ranks(&self.ua, &self.author);
         self.stats = self.collect_stats();
     }
@@ -820,11 +905,25 @@ impl StyleEngine {
             self.ua_quirks = doc.quirks_mode;
         }
         self.rule_index = self.build_rule_index();
+        self.pseudo_masks = self.rule_index.entries.iter().fold(0u8, |m, e| m | e.2);
         self.layer_ranks = build_layer_ranks(&self.ua, &self.author);
         self.styles.clear();
         self.pseudo.clear();
         self.stats = self.collect_stats();
         self.fallback = ComputedStyle::initial();
+        // The memo lives for one pass. Sheets, media, viewport and the pointer
+        // states are fixed inside it, and a mutation between passes changes
+        // the key (attributes, structure, ancestors), so there is nothing to
+        // invalidate that a fresh pass does not already drop.
+        self.style_cache.clear();
+        self.next_style_key = 0;
+        self.struct_tests = self.rule_index.struct_tests.clone();
+        // `VEYRA_NO_STYLE_CACHE=1` runs the same binary without the memo, so
+        // two renders can be compared pixel for pixel.
+        self.cache_pass = std::env::var_os("VEYRA_NO_STYLE_CACHE").is_none()
+            && doc.shadow_roots.is_empty()
+            && self.author_scopes.iter().all(|s| s.is_none())
+            && self.struct_tests.len() <= 512;
         // Without a query container, `cq` units resolve against the viewport.
         let prev_cq = crate::values::set_container_size(self.media.viewport.w, self.media.viewport.h);
         let Some(html) = doc.document_element() else {
@@ -833,16 +932,15 @@ impl StyleEngine {
             return;
         };
         let root_parent = ComputedStyle::initial();
-        let (root_style, matched, decls, candidates) = self.compute_style(doc, html, &root_parent, None);
-        self.stats.matched_rules += matched;
-        self.stats.candidates += candidates;
-        self.stats.declarations += decls;
+        let root_pos = SiblingPosition { index: 1, count: 1, type_index: 1, type_count: 1 };
+        let root_parent = Rc::new(root_parent);
+        let (root_style, root_key) =
+            self.styled(doc, html, &root_parent, None, true, root_pos);
         self.root_font_size = root_style.font_size;
-        let root_style = Rc::new(root_style);
         self.styles.insert(html, root_style.clone());
         self.stats.elements += 1;
         self.compute_pseudos(doc, html, &root_style);
-        self.style_children(doc, html, &root_style, self.media.viewport.w);
+        self.style_children(doc, html, &root_style, root_key, self.media.viewport.w);
         self.style_shadow_trees(doc);
         crate::values::set_container_size(prev_cq.0, prev_cq.1);
         self.stats.ms = started.elapsed().as_millis() as u64;
@@ -874,7 +972,7 @@ impl StyleEngine {
                 .parent(n)
                 .and_then(|p| self.styles.get(&p).cloned())
                 .unwrap_or_else(|| Rc::new(self.fallback.clone()));
-            let (style, matched, decls, candidates) = self.compute_style(doc, n, &parent_style, None);
+            let (style, matched, decls, candidates, _cacheable) = self.compute_style(doc, n, &parent_style, None);
             self.stats.matched_rules += matched;
             self.stats.candidates += candidates;
             self.stats.declarations += decls;
@@ -886,7 +984,7 @@ impl StyleEngine {
             .parent(node)
             .and_then(|p| self.styles.get(&p).cloned())
             .unwrap_or_else(|| Rc::new(self.fallback.clone()));
-        let (style, matched, decls, candidates) = self.compute_style(doc, node, &parent_style, None);
+        let (style, matched, decls, candidates, _cacheable) = self.compute_style(doc, node, &parent_style, None);
         self.stats.matched_rules += matched;
         self.stats.candidates += candidates;
         self.stats.declarations += decls;
@@ -894,7 +992,7 @@ impl StyleEngine {
         self.styles.insert(node, style.clone());
         self.compute_pseudos(doc, node, &style);
         let content_w = content_width_of(&style, self.media.viewport.w);
-        self.style_children(doc, node, &style, content_w);
+        self.style_children(doc, node, &style, None, content_w);
         // Shadow trees hosted inside the subtree inherit from their hosts, so
         // they are part of it too (outermost first).
         let mut hosts: Vec<(usize, NodeId, NodeId)> = doc
@@ -918,7 +1016,7 @@ impl StyleEngine {
         for (_, host, root) in hosts {
             let Some(host_style) = self.styles.get(&host).cloned() else { continue };
             let content_w = content_width_of(&host_style, self.media.viewport.w);
-            self.style_children(doc, root, &host_style, content_w);
+            self.style_children(doc, root, &host_style, None, content_w);
         }
     }
 
@@ -926,7 +1024,7 @@ impl StyleEngine {
         let mut index = RuleIndex::default();
         for (si, sheet) in std::iter::once(&self.ua).chain(self.author.iter()).enumerate() {
             for (ri, rule) in sheet.rules.iter().enumerate() {
-                index.add(si, ri, &rule.selectors);
+                index.add(si, ri, &rule.selectors, rule.container.is_none());
             }
         }
         index
@@ -937,8 +1035,50 @@ impl StyleEngine {
         for (host, root) in hosts {
             let Some(host_style) = self.styles.get(&host).cloned() else { continue };
             let content_w = content_width_of(&host_style, self.media.viewport.w);
-            self.style_children(doc, root, &host_style, content_w);
+            self.style_children(doc, root, &host_style, None, content_w);
         }
+    }
+
+    /// Computes one element's style, through the pass memo when its whole chain
+    /// from the root is cacheable. Returns the style and the key id its children
+    /// should use; `None` means the chain stops here and nothing below is
+    /// cached, because the parent's style is not determined by a key alone.
+    fn styled(
+        &mut self,
+        doc: &Document,
+        node: NodeId,
+        parent_style: &Rc<ComputedStyle>,
+        parent_key: Option<u32>,
+        may_cache: bool,
+        pos: SiblingPosition,
+    ) -> (Rc<ComputedStyle>, Option<u32>) {
+        let key = if may_cache && self.cache_pass {
+            Some(StyleKey::of(doc, node, parent_key, &self.struct_tests, pos))
+        } else {
+            None
+        };
+        if let Some(k) = &key {
+            if let Some((style, id)) = self.style_cache.get(k).map(|(s, id)| (s.clone(), *id)) {
+                self.stats.style_cache_hits += 1;
+                return (style, Some(id));
+            }
+        }
+        let (style, matched, decls, candidates, cacheable) =
+            self.compute_style(doc, node, parent_style, None);
+        self.stats.matched_rules += matched;
+        self.stats.candidates += candidates;
+        self.stats.declarations += decls;
+        let style = Rc::new(style);
+        let key_id = match key {
+            Some(k) if cacheable => {
+                let id = self.next_style_key;
+                self.next_style_key += 1;
+                self.style_cache.insert(k, (style.clone(), id));
+                Some(id)
+            }
+            _ => None,
+        };
+        (style, key_id)
     }
 
     /// Styles `parent`'s children. `parent_content_w` is the estimated content
@@ -949,17 +1089,26 @@ impl StyleEngine {
         doc: &Document,
         parent: NodeId,
         parent_style: &Rc<ComputedStyle>,
+        parent_key: Option<u32>,
         parent_content_w: f32,
     ) {
-        for child in doc.children(parent).to_vec() {
-            if !doc.is_element(child) {
-                continue;
-            }
-            let (style, matched, decls, candidates) = self.compute_style(doc, child, parent_style, None);
-            self.stats.matched_rules += matched;
-            self.stats.candidates += candidates;
-            self.stats.declarations += decls;
-            let style = Rc::new(style);
+        let kids: Vec<NodeId> = doc
+            .children(parent)
+            .iter()
+            .copied()
+            .filter(|c| doc.is_element(*c))
+            .collect();
+        // Structural test answers, computed once per parent so thousands of
+        // siblings cost one pass, not one walk per sibling.
+        let positions = if self.cache_pass && !self.struct_tests.is_empty() {
+            sibling_positions(doc, &kids)
+        } else {
+            Vec::new()
+        };
+        for (i, child) in kids.iter().copied().enumerate() {
+            let pos = positions.get(i).copied().unwrap_or_default();
+            let (style, child_key) =
+                self.styled(doc, child, parent_style, parent_key, parent_key.is_some(), pos);
             self.styles.insert(child, style.clone());
             self.stats.elements += 1;
             // Descendants of a query container resolve `cqw`/`cqh` against its
@@ -984,7 +1133,7 @@ impl StyleEngine {
                 Some(current)
             };
             self.compute_pseudos(doc, child, &style);
-            self.style_children(doc, child, &style, content_w);
+            self.style_children(doc, child, &style, child_key, content_w);
             // Shadow content inherits from its host and must be styled while
             // the host is known. A separate pass over the shadow-root map
             // visits nested roots in hash order, so a root whose host lives
@@ -992,7 +1141,7 @@ impl StyleEngine {
             // a style and then be skipped entirely (YouTube's Polymer element
             // tree lost its scoped styles that way).
             if let Some(root) = doc.shadow_root(child) {
-                self.style_children(doc, root, &style, content_w);
+                self.style_children(doc, root, &style, None, content_w);
             }
             if let Some(prev) = prev_cq {
                 crate::values::set_container_size(prev.0, prev.1);
@@ -1026,7 +1175,13 @@ impl StyleEngine {
 
     fn compute_pseudos(&mut self, doc: &Document, node: NodeId, parent_style: &Rc<ComputedStyle>) {
         for pe in [PseudoElement::Before, PseudoElement::After] {
-            let (mut style, _, _, _) = self.compute_style(doc, node, parent_style, Some(pe));
+            // No rule targets this pseudo-element, so its cascade cannot set
+            // `content`: the two cascades per element would find nothing. This
+            // skipped 24,014 cascades on a 12,007-element page.
+            if self.pseudo_masks & mask_of(pe) == 0 {
+                continue;
+            }
+            let (mut style, _, _, _, _) = self.compute_style(doc, node, parent_style, Some(pe));
             if let Some(raw) = style.content.clone() {
                 style.content = Some(resolve_content(&raw, doc, node));
                 self.pseudo.insert((node, pe), Rc::new(style));
@@ -1041,7 +1196,11 @@ impl StyleEngine {
         node: NodeId,
         parent: &ComputedStyle,
         pseudo: Option<PseudoElement>,
-    ) -> (ComputedStyle, usize, usize, usize) {
+    ) -> (ComputedStyle, usize, usize, usize, bool) {
+        // Whether every candidate rule is a pure function of the facts a style
+        // key holds. One rule that reads live state makes the whole element
+        // uncacheable, which is the conservative answer.
+        let mut cacheable = true;
         let mut style = ComputedStyle::inherit_base(parent);
         // (declaration, specificity, origin, source order, layer priority).
         let mut matched: Vec<(Declaration, Specificity, Origin, u32, u32)> = Vec::new();
@@ -1072,6 +1231,9 @@ impl StyleEngine {
         let node_in_shadow = doc.is_in_shadow(node);
         let candidates = self.rule_index.candidates(doc, node, want_pseudo);
         for eid in &candidates {
+            if !self.rule_index.cacheable[*eid as usize] {
+                cacheable = false;
+            }
             let (sheet_idx, rule_idx, _) = self.rule_index.entries[*eid as usize];
             let scope = if sheet_idx == 0 {
                 None
@@ -1407,7 +1569,7 @@ impl StyleEngine {
         if style.display == Display::None {
             style.opacity = 1.0;
         }
-        (style, matched_rules, matched.len(), candidates.len())
+        (style, matched_rules, matched.len(), candidates.len(), cacheable)
     }
 
     fn ctx(&self, style: &ComputedStyle, doc: &Document) -> StyleCtx {
@@ -1418,6 +1580,83 @@ impl StyleEngine {
             current_color: style.color,
             base_url: doc.base_url.clone(),
         }
+    }
+}
+
+/// Rule-index mask bit for a pseudo-element (`RuleIndex::entries`).
+fn mask_of(pe: PseudoElement) -> u8 {
+    match pe {
+        PseudoElement::Before => 2,
+        PseudoElement::After => 4,
+        PseudoElement::Marker | PseudoElement::Placeholder => 8,
+    }
+}
+
+/// 1-based position of every element child among its element siblings, plus
+/// the per-tag counts `:*-of-type` needs. One pass per parent, so a list with
+/// thousands of rows does not walk its siblings per row.
+fn sibling_positions(doc: &Document, kids: &[NodeId]) -> Vec<SiblingPosition> {
+    let mut type_counts: HashMap<&str, usize> = HashMap::new();
+    for k in kids {
+        *type_counts.entry(doc.tag_name(*k)).or_default() += 1;
+    }
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let mut out = Vec::with_capacity(kids.len());
+    for (i, k) in kids.iter().enumerate() {
+        let tag = doc.tag_name(*k);
+        let c = seen.entry(tag).or_default();
+        *c += 1;
+        out.push(SiblingPosition {
+            index: i + 1,
+            count: kids.len(),
+            type_index: *c,
+            type_count: *type_counts.get(tag).unwrap_or(&0),
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod style_cache_tests {
+    use super::*;
+
+    fn cache_tests(css: &str) -> Option<Vec<StructuralTest>> {
+        let sel = Selector::parse(css).expect("selector parses");
+        veyra_dom::selector::selector_cache_tests(&sel)
+    }
+
+    #[test]
+    fn static_selectors_are_cacheable() {
+        assert!(cache_tests("div.item > span").is_some());
+        assert!(cache_tests("[data-x=1] .a").is_some());
+        assert!(cache_tests("li:nth-child(2n + 1)").is_some());
+        assert!(cache_tests("a:not(.on)").is_some());
+        assert!(cache_tests(":root .panel").is_some());
+    }
+
+    #[test]
+    fn live_state_and_sibling_selectors_are_not_cacheable() {
+        for sel in [
+            "a:hover",
+            "input:checked",
+            ".a + .b",
+            ".a ~ .b",
+            "div:has(> img)",
+            "p:empty",
+            ":scope .x",
+            "a:visited",
+            "button:focus-visible",
+            "div:nth-child(2) .item",
+            "section:not(.a .b) p",
+        ] {
+            assert!(cache_tests(sel).is_none(), "{sel} must bypass the cache");
+        }
+    }
+
+    #[test]
+    fn structural_tests_are_reported_on_the_subject_only() {
+        assert_eq!(cache_tests("li:nth-child(odd)"), Some(vec![StructuralTest::NthChild(2, 1)]));
+        assert_eq!(cache_tests("li:first-child"), Some(vec![StructuralTest::FirstChild]));
     }
 }
 
