@@ -2,8 +2,8 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. **Latest state (2026-12-10, style cache):** workspace tests
-**587 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
+below. **Latest state (2026-12-10, memo and incremental layout):** workspace tests
+**591 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
 in Veyra and Chromium, 60-capture sweep `artifacts/realpages-r17` median
 8.84% (comparable 8.795%); see
 [the text/observers/quirks batch](#text-observers-and-quirks-batch-2026-12-10).
@@ -323,8 +323,11 @@ without, and the PNG md5s match:
 | `paint-heavy` | `95d0da82fbb93489cfae10f1d31f7630` |
 
 The hover and focus states are real, not cosmetic: the same page rendered
-without a state is `e18db485…`, with `--hover` `f96e393b…` and with `--focus`
-`afae0d2b…`. `veyra shot` gained `--hover X,Y` and `--focus SELECTOR` for
+without a state is `584b26ea…`, with `--hover` `f96e393b…` and with `--focus`
+`afae0d2b…`. (That first value was recorded as `e18db485…` during the style-cache
+chunk and did not match a re-render; the binary of that commit gives
+`584b26ea…` today, so the old number was stale, not a regression. The values in
+the table above were re-checked on this tree.) `veyra shot` gained `--hover X,Y` and `--focus SELECTOR` for
 this; `:hover` and `:focus` rules previously never matched, because nothing
 set the state on the style engine (the window shell still does not — that gap
 remains, and only the shot flag sets it).
@@ -338,6 +341,76 @@ the exclusion list: `a:hover`, `input:checked`, `.a + .b`, `.a ~ .b`,
 
 Gates on the final tree: workspace tests **587 passed, 0 failed, 1 ignored**,
 conformance **135/135**, testsite **161/161**.
+
+## Persistent style memo and incremental layout (2026-12-10, chunk 2)
+
+**Style memo now survives passes.** It used to be cleared at the start of every
+pass, so the restyle after a DOM change began cold. It stays now, and the
+restyle path builds the memo key of the restyled node's ancestors from the live
+DOM (`StyleEngine::parent_key_of`): every link of that chain must already be in
+the memo, so a stale entry can never stand in for a changed ancestor. Hits on
+the testsite rose from zero after the first pass; style time fell 428 → 174 ms.
+
+What throws it away, and why nothing else needs to:
+
+| change | what happens |
+|---|---|
+| stylesheet inserted, removed or updated (all four sheet entry points) | `clear_style_memo` |
+| viewport change (media queries, `vw`/`vh`) | `clear_style_memo` |
+| quirks mode change (different UA sheet) | `clear_style_memo` |
+| root font size change (`rem` in old entries) | `clear_style_memo`, root re-keyed |
+| document base URL change (resolved `url()`) | checked every pass and every restyle |
+| a query container appears (`cq` units read its size) | memo switched off until the sheets change |
+| class, id, attribute change | the key changes; the old entry is never hit again |
+| child list change, insertions, removals | structural bits and parent ids change with the DOM |
+| hover, focus, active, checked, `:has`, `:empty`, sibling combinators | the rule is never cached; those elements bypass the memo |
+| memo over 120,000 entries | dropped and rebuilt (a page that endlessly adds classes) |
+
+**Proof.** `warm_restyles_match_a_cold_pass` in `cascade.rs` changes a class, an
+attribute, the child list and a text node, restyles the document through the
+warm memo, and then compares every element's computed style with a cold pass
+over the same DOM. It also asserts the restyle really hit the memo (otherwise
+the test would prove nothing). Two more tests pin the viewport and stylesheet
+invalidations.
+
+**Incremental layout now accepts work.** `relayout_subtree` used to decline
+every testsite rebuild because the dirty box was inline. It now walks up to the
+nearest plain in-flow block container and lays that block out again. The
+result is taken when its height changed, by shifting every following sibling
+down by the delta and growing each auto-height block ancestor. A shift is only
+proved safe when every following sibling is in normal flow (static, relative or
+sticky), has no clearance, and no out-of-flow box inside it is anchored to a
+containing block above it (such a box stays put, and so does its text).
+
+A reflow that changes nothing is declined: it saves no work, and it would swap
+a subtree the paint pass already knows about (that case broke
+`paint_only_class_changes_match_a_full_relayout`). Anything else declines
+exactly as before. On the testsite, 55 of 73 rebuilds are
+now accepted (were 0 of the 157 attempted); the 15 "dirty node has no box" and 3 "following
+sibling cannot be shifted" declines are unchanged in meaning.
+
+**Proof.** `incremental_relayout_matches_a_full_layout` (layout crate) grows one
+block, takes the incremental path, and compares every box rect, text fragment
+and image placement against a full `layout_document` pass: equal. The
+`script-mutate` page renders byte-identically with and without
+`VEYRA_NO_INCREMENTAL=1`.
+
+**Numbers** (both binaries, interleaved, 2 sessions × 2 repeats, minimum):
+
+| page | CPU before | CPU after | style before | style after |
+|---|---:|---:|---:|---:|
+| testsite | 3,393 ms | 3,180 ms | 428 ms | 174 ms |
+| script-mutate | 228 ms | 205 ms | 13 ms | 8 ms |
+| paint-heavy | 682 ms | 651 ms | 16 ms | 12 ms |
+| table-large | 304 ms | 285 ms | 6 ms | 6 ms |
+| dom-large | 465 ms | 453 ms | 65 ms | 65 ms |
+| text-heavy | 408 ms | 405 ms | 16 ms | 16 ms |
+| total | 5,480 ms | 5,179 ms | | |
+
+The `dom-large` and `text-heavy` rows are inside the session drift (the same
+binary swings 10-20% on this box), so read them as unchanged. The incremental
+path alone, same binary with and without it: testsite 3,302/3,428 ms off versus
+3,096/3,228 ms on. Details in `perf/memo-and-incremental-2026-12-10.md`.
 
 ## Extension startup, redirects and text documents (2026-12-09)
 

@@ -57,6 +57,10 @@ impl PseudoElement {
     }
 }
 
+/// Ceiling on memo entries. A page that never stops adding classes would
+/// otherwise grow it for as long as it stays open.
+const MEMO_CAP: usize = 120_000;
+
 #[derive(Debug, Default, Clone)]
 pub struct StyleStats {
     pub elements: usize,
@@ -64,8 +68,12 @@ pub struct StyleStats {
     pub candidates: usize,
     pub declarations: usize,
     pub pseudo_elements: usize,
-    /// Elements served from the pass memo instead of the cascade.
+    /// Elements served from the style memo instead of the cascade.
     pub style_cache_hits: usize,
+    /// Entries in the memo at the end of the pass, and how many times it was
+    /// thrown away early (a cap or an invalidation).
+    pub style_cache_entries: usize,
+    pub style_cache_resets: usize,
     pub ms: u64,
     pub sheets: usize,
     pub css_bytes: usize,
@@ -448,12 +456,19 @@ pub struct StyleEngine {
     pub stats: StyleStats,
     pub fallback: ComputedStyle,
     class_reach: std::cell::RefCell<ClassReachIndex>,
-    /// One style pass's memo of computed styles, keyed by everything the
-    /// cascade can read about an element (see `StyleKey`). Cleared at the
-    /// start of every pass, so sheets, media, the viewport and the hover /
-    /// focus / active / visited / target state cannot go stale inside it.
+    /// Memo of computed styles, keyed by everything the cascade can read about
+    /// an element (see `StyleKey`). It survives between passes: a restyle after
+    /// a DOM change hits it for every element the change did not touch. See
+    /// `clear_style_memo` for what throws it away.
     style_cache: HashMap<StyleKey, (Rc<ComputedStyle>, u32)>,
     next_style_key: u32,
+    /// The document base a cached style may have resolved a URL against.
+    memo_base: Option<String>,
+    /// Set when the document uses a query container: `cq` units resolve
+    /// against a container's size, which the key does not hold, so nothing is
+    /// cached until the sheets change.
+    memo_unsafe: bool,
+    memo_resets: usize,
     /// Structural tests the cacheable rules use; empty means no test is
     /// needed and two same-looking elements always share a key.
     struct_tests: Vec<StructuralTest>,
@@ -544,11 +559,12 @@ impl StyleEngine {
             .parent(node)
             .and_then(|p| self.styles.get(&p).cloned())
             .unwrap_or_else(|| Rc::new(self.fallback.clone()));
-        let (style, matched, decls, candidates, _cacheable) = self.compute_style(doc, node, &parent_style, None);
-        self.stats.matched_rules += matched;
-        self.stats.candidates += candidates;
-        self.stats.declarations += decls;
-        if style != *old {
+        self.note_memo_env(doc);
+        let parent_key = self.parent_key_of(doc, node);
+        let pos = self.position_of(doc, node);
+        let (style, _kid) =
+            self.styled(doc, node, &parent_style, parent_key, parent_key.is_some(), pos);
+        if *style != *old {
             self.restyle_subtree(doc, node);
             return;
         }
@@ -610,9 +626,39 @@ impl StyleEngine {
             class_reach: Default::default(),
             style_cache: HashMap::new(),
             next_style_key: 0,
+            memo_base: None,
+            memo_unsafe: false,
+            memo_resets: 0,
             struct_tests: Vec::new(),
             cache_pass: false,
             pseudo_masks: 0xFF,
+        }
+    }
+
+    /// Drops every memo entry. Call it whenever something the key cannot hold
+    /// changes: the loaded sheets, the media state, the viewport, the document
+    /// base, or (through `memo_unsafe`) whether the page uses query containers.
+    /// Class, id and attribute changes need no call: they change the key, so
+    /// the old entry is simply never hit again.
+    pub fn clear_style_memo(&mut self, why: &str) {
+        if self.style_cache.is_empty() {
+            return;
+        }
+        if std::env::var_os("VEYRA_DEBUG_STYLE_CACHE").is_some() {
+            eprintln!("[style-cache] cleared ({}): {} entries", why, self.style_cache.len());
+        }
+        self.style_cache.clear();
+        self.next_style_key = 0;
+        self.memo_resets += 1;
+    }
+
+    /// Re-reads the two things a pass can change that no `StyleKey` holds: the
+    /// document base URL and the query-container flag.
+    fn note_memo_env(&mut self, doc: &Document) {
+        let base = doc.base_url.to_string();
+        if self.memo_base.as_deref() != Some(base.as_str()) {
+            self.clear_style_memo("document base changed");
+            self.memo_base = Some(base);
         }
     }
 
@@ -621,6 +667,8 @@ impl StyleEngine {
         self.author.push(sheet);
         self.class_reach.get_mut().key = u64::MAX;
         self.author_scopes.push(None);
+        self.clear_style_memo("stylesheet added");
+        self.memo_unsafe = false;
         self.collect_stats()
     }
 
@@ -631,6 +679,7 @@ impl StyleEngine {
         self.author.push(sheet);
         self.class_reach.get_mut().key = u64::MAX;
         self.author_scopes.push(Some(scope));
+        self.clear_style_memo("scoped stylesheet added");
         self.collect_stats()
     }
 
@@ -702,6 +751,8 @@ impl StyleEngine {
         self.pseudo_masks = self.rule_index.entries.iter().fold(0u8, |m, e| m | e.2);
         self.layer_ranks = build_layer_ranks(&self.ua, &self.author);
         self.stats = self.collect_stats();
+        self.clear_style_memo("document sheets changed");
+        self.memo_unsafe = false;
         Some(keys)
     }
 
@@ -730,6 +781,8 @@ impl StyleEngine {
         self.pseudo_masks = self.rule_index.entries.iter().fold(0u8, |m, e| m | e.2);
         self.layer_ranks = build_layer_ranks(&self.ua, &self.author);
         self.stats = self.collect_stats();
+        self.clear_style_memo("scoped sheets replaced");
+        self.memo_unsafe = false;
     }
 
     pub fn clear_author_sheets(&mut self) {
@@ -738,10 +791,20 @@ impl StyleEngine {
         self.author_scopes.clear();
         self.styles.clear();
         self.pseudo.clear();
+        self.clear_style_memo("author sheets cleared");
+        self.memo_unsafe = false;
     }
 
     pub fn set_viewport(&mut self, w: f32, h: f32) {
-        self.media.viewport = Size::new(w.max(1.0), h.max(1.0));
+        let next = Size::new(w.max(1.0), h.max(1.0));
+        if next != self.media.viewport {
+            // Media queries read the viewport, and `vw`/`vh` resolve against
+            // it, so every entry is suspect.
+            self.media.viewport = next;
+            self.clear_style_memo("viewport changed");
+            return;
+        }
+        self.media.viewport = next;
     }
 
     fn collect_stats(&mut self) -> StyleStats {
@@ -753,6 +816,8 @@ impl StyleEngine {
         for s in &self.author {
             stats.css_bytes += s.bytes;
         }
+        stats.style_cache_entries = self.style_cache.len();
+        stats.style_cache_resets = self.memo_resets;
         stats
     }
 
@@ -903,7 +968,9 @@ impl StyleEngine {
             self.ua = parse_stylesheet(&css, &base, Origin::UserAgent);
             self.class_reach.get_mut().key = u64::MAX;
             self.ua_quirks = doc.quirks_mode;
+            self.clear_style_memo("quirks mode changed");
         }
+        self.note_memo_env(doc);
         self.rule_index = self.build_rule_index();
         self.pseudo_masks = self.rule_index.entries.iter().fold(0u8, |m, e| m | e.2);
         self.layer_ranks = build_layer_ranks(&self.ua, &self.author);
@@ -911,16 +978,20 @@ impl StyleEngine {
         self.pseudo.clear();
         self.stats = self.collect_stats();
         self.fallback = ComputedStyle::initial();
-        // The memo lives for one pass. Sheets, media, viewport and the pointer
-        // states are fixed inside it, and a mutation between passes changes
-        // the key (attributes, structure, ancestors), so there is nothing to
-        // invalidate that a fresh pass does not already drop.
-        self.style_cache.clear();
-        self.next_style_key = 0;
-        self.struct_tests = self.rule_index.struct_tests.clone();
+        // The memo survives this pass, so the next full pass (a scroll, a
+        // resize that did not change the viewport, a reload of the same DOM)
+        // pays only for the elements whose key changed. The structural test
+        // list is part of the key layout: if its length or order moves, every
+        // stored key is meaningless.
+        let tests = self.rule_index.struct_tests.clone();
+        if self.struct_tests != tests {
+            self.clear_style_memo("structural tests changed");
+        }
+        self.struct_tests = tests;
         // `VEYRA_NO_STYLE_CACHE=1` runs the same binary without the memo, so
         // two renders can be compared pixel for pixel.
         self.cache_pass = std::env::var_os("VEYRA_NO_STYLE_CACHE").is_none()
+            && !self.memo_unsafe
             && doc.shadow_roots.is_empty()
             && self.author_scopes.iter().all(|s| s.is_none())
             && self.struct_tests.len() <= 512;
@@ -934,8 +1005,18 @@ impl StyleEngine {
         let root_parent = ComputedStyle::initial();
         let root_pos = SiblingPosition { index: 1, count: 1, type_index: 1, type_count: 1 };
         let root_parent = Rc::new(root_parent);
-        let (root_style, root_key) =
+        let prev_root_font = self.root_font_size;
+        let (mut root_style, mut root_key) =
             self.styled(doc, html, &root_parent, None, true, root_pos);
+        // `rem` units resolve against the root font size, which no key holds.
+        // If it moved, every cached entry may have resolved `rem` against the
+        // old one, so drop them and key the root again.
+        if (prev_root_font - root_style.font_size).abs() > 0.001 {
+            self.clear_style_memo("root font size changed");
+            let again = self.styled(doc, html, &root_parent, None, true, root_pos);
+            root_style = again.0;
+            root_key = again.1;
+        }
         self.root_font_size = root_style.font_size;
         self.styles.insert(html, root_style.clone());
         self.stats.elements += 1;
@@ -984,15 +1065,25 @@ impl StyleEngine {
             .parent(node)
             .and_then(|p| self.styles.get(&p).cloned())
             .unwrap_or_else(|| Rc::new(self.fallback.clone()));
-        let (style, matched, decls, candidates, _cacheable) = self.compute_style(doc, node, &parent_style, None);
-        self.stats.matched_rules += matched;
-        self.stats.candidates += candidates;
-        self.stats.declarations += decls;
-        let style = Rc::new(style);
+        self.note_memo_env(doc);
+        // The memo outlives passes, so a restyle starts from its ancestors'
+        // keys and the untouched part of the subtree is served from it.
+        let parent_key = self.parent_key_of(doc, node);
+        let pos = self.position_of(doc, node);
+        let (style, mut child_key) =
+            self.styled(doc, node, &parent_style, parent_key, parent_key.is_some(), pos);
+        // A root font-size change moves every `rem` value in the document.
+        if doc.document_element() == Some(node)
+            && (style.font_size - self.root_font_size).abs() > 0.001
+        {
+            self.root_font_size = style.font_size;
+            self.clear_style_memo("root font size changed");
+            child_key = None;
+        }
         self.styles.insert(node, style.clone());
         self.compute_pseudos(doc, node, &style);
         let content_w = content_width_of(&style, self.media.viewport.w);
-        self.style_children(doc, node, &style, None, content_w);
+        self.style_children(doc, node, &style, child_key, content_w);
         // Shadow trees hosted inside the subtree inherit from their hosts, so
         // they are part of it too (outermost first).
         let mut hosts: Vec<(usize, NodeId, NodeId)> = doc
@@ -1069,16 +1160,87 @@ impl StyleEngine {
         self.stats.candidates += candidates;
         self.stats.declarations += decls;
         let style = Rc::new(style);
+        // A query container publishes its size for `cq` units inside its
+        // descendants. That size is not part of a key, so once a page uses a
+        // container the memo is off until the sheets change.
+        if style.container_type != ContainerType::Normal && !self.memo_unsafe {
+            self.memo_unsafe = true;
+            self.cache_pass = false;
+            self.clear_style_memo("query container in use");
+        }
         let key_id = match key {
             Some(k) if cacheable => {
                 let id = self.next_style_key;
                 self.next_style_key += 1;
                 self.style_cache.insert(k, (style.clone(), id));
+                // The memo now outlives the pass, so it needs a ceiling: drop
+                // it rather than grow with every class a script ever sets.
+                if self.style_cache.len() > MEMO_CAP {
+                    self.clear_style_memo("memo cap reached");
+                }
                 Some(id)
             }
             _ => None,
         };
         (style, key_id)
+    }
+
+    /// The memo key of `node`'s parent, rebuilt from the live DOM. Every link
+    /// of the chain must already be in the memo, so a stale entry can never
+    /// stand in for a changed ancestor: the chain is recomputed, never trusted.
+    fn parent_key_of(&self, doc: &Document, node: NodeId) -> Option<u32> {
+        if !self.cache_pass {
+            return None;
+        }
+        let mut chain: Vec<NodeId> = Vec::new();
+        let mut cur = doc.parent(node);
+        while let Some(c) = cur {
+            // The document node above the root element is not styled.
+            if !doc.is_element(c) {
+                break;
+            }
+            chain.push(c);
+            cur = doc.parent(c);
+        }
+        chain.reverse();
+        // A chain that does not start at the document element cannot be the
+        // one the memo stored.
+        if chain.first() != Some(&doc.document_element()?) {
+            return None;
+        }
+        let mut key = None;
+        for (i, n) in chain.iter().copied().enumerate() {
+            let pos = if i == 0 {
+                SiblingPosition { index: 1, count: 1, type_index: 1, type_count: 1 }
+            } else {
+                self.position_of(doc, n)
+            };
+            let k = StyleKey::of(doc, n, key, &self.struct_tests, pos);
+            key = self.style_cache.get(&k).map(|(_, id)| *id);
+            key?;
+        }
+        key
+    }
+
+    /// 1-based position of `node` among its element siblings, for the
+    /// structural tests in the key. Only computed when a rule uses one.
+    fn position_of(&self, doc: &Document, node: NodeId) -> SiblingPosition {
+        if self.struct_tests.is_empty() {
+            return SiblingPosition::default();
+        }
+        let Some(parent) = doc.parent(node) else {
+            return SiblingPosition { index: 1, count: 1, type_index: 1, type_count: 1 };
+        };
+        let kids: Vec<NodeId> = doc
+            .children(parent)
+            .iter()
+            .copied()
+            .filter(|c| doc.is_element(*c))
+            .collect();
+        let Some(i) = kids.iter().position(|c| *c == node) else {
+            return SiblingPosition::default();
+        };
+        sibling_positions(doc, &kids).get(i).copied().unwrap_or_default()
     }
 
     /// Styles `parent`'s children. `parent_content_w` is the estimated content
@@ -1623,6 +1785,118 @@ mod style_cache_tests {
     fn cache_tests(css: &str) -> Option<Vec<StructuralTest>> {
         let sel = Selector::parse(css).expect("selector parses");
         veyra_dom::selector::selector_cache_tests(&sel)
+    }
+
+    fn engine_for(html: &str, css: &str) -> (Document, StyleEngine) {
+        let base = veyra_common::Url::parse("https://example.com/").unwrap();
+        let (doc, _) = veyra_html::parse_document(html, base);
+        let mut engine = StyleEngine::new();
+        engine.media.viewport = Size::new(1000.0, 800.0);
+        engine.add_stylesheet(css, &doc.base_url);
+        engine.compute(&doc);
+        (doc, engine)
+    }
+
+    /// The memo outlives a pass, so a restyle after a DOM change must land on
+    /// exactly the styles a cold pass over the same DOM produces. Every kind
+    /// of change the key is supposed to absorb is made here: a class, another
+    /// attribute, a new element that moves every `:nth-child` answer, and a
+    /// change inside an unrelated subtree.
+    #[test]
+    fn warm_restyles_match_a_cold_pass() {
+        let html = "<div id=box class=box><ul id=list class=list>\
+                    <li id=r1 class=row>a</li><li id=r2 class=row>b</li>\
+                    <li class=row>c</li><li class=row>d</li>\
+                    <li class=row>e</li></ul>\
+                    <p id=note class=note>n</p></div>\
+                    <section id=s><span id=tag class=tag>t</span></section>";
+        let css = ".box { color: #111 } .row { color: #222; margin: 1px }\
+                   .hot { color: #f00; font-weight: 700 }\
+                   .list > .row:nth-child(2n) { background-color: #eee }\
+                   p.note { color: #333 } .box .tag { color: #444 }\
+                   [data-x] { padding: 3px } .wide { letter-spacing: 2px }";
+        let (mut doc, mut warm) = engine_for(html, css);
+        let pass_hits = warm.stats.style_cache_hits;
+        assert!(pass_hits > 0, "the first pass reuses repeated rows");
+        let (wrap, list, note) = (
+            doc.query_selector(doc.root, "#box").unwrap(),
+            doc.query_selector(doc.root, "#list").unwrap(),
+            doc.query_selector(doc.root, "#note").unwrap(),
+        );
+        let r1 = doc.query_selector(doc.root, "#r1").unwrap();
+        let r2 = doc.query_selector(doc.root, "#r2").unwrap();
+        // A class change, an attribute change, an insertion that shifts every
+        // position, and a class change in a different subtree.
+        doc.set_attr(r1, "class", "row hot");
+        doc.set_attr(r2, "data-x", "1");
+        let extra = doc.create_element("li");
+        doc.set_attr(extra, "class", "row");
+        doc.insert_before(list, extra, Some(r1));
+        doc.set_attr(note, "class", "note wide");
+        let tag = doc.query_selector(doc.root, "#tag").unwrap();
+        doc.set_attr(tag, "class", "tag hot");
+        doc.set_text_content(note, "changed text");
+        // Restyle the whole document through the warm memo.
+        let before = warm.stats.style_cache_hits;
+        warm.restyle_subtree(&doc, wrap);
+        let s = doc.query_selector(doc.root, "#s").unwrap();
+        warm.restyle_subtree(&doc, s);
+        assert!(
+            warm.stats.style_cache_hits > before,
+            "the restyle hit the memo instead of recomputing everything"
+        );
+        // The same DOM, styled from scratch.
+        let mut cold = StyleEngine::new();
+        cold.media.viewport = Size::new(1000.0, 800.0);
+        cold.add_stylesheet(css, &doc.base_url);
+        cold.compute(&doc);
+        let mut checked = 0;
+        for n in doc.elements_in_document_order() {
+            let a = warm.style(n);
+            let b = cold.style(n);
+            assert_eq!(
+                a, b,
+                "<{}> id={:?} differs between the warm restyle and a cold pass",
+                doc.tag_name(n),
+                doc.attr(n, "id")
+            );
+            checked += 1;
+        }
+        assert!(checked >= 10, "the fixture styles every element");
+        // The insertion really did move the positional answers.
+        assert_ne!(
+            cold.style(r1).background_color,
+            warm.fallback.background_color,
+            "an even row is shaded"
+        );
+    }
+
+    /// A viewport change makes media queries and `vw` units answer differently,
+    /// so the memo must not survive it.
+    #[test]
+    fn viewport_change_drops_the_memo() {
+        let html = "<div id=a class=box>x</div>";
+        let css = ".box { color: #111 }\n@media (min-width: 700px) { .box { color: #0f0 } }";
+        let (doc, mut engine) = engine_for(html, css);
+        let a = doc.query_selector(doc.root, "#a").unwrap();
+        assert_eq!(engine.style(a).color, Color::rgb(0, 255, 0));
+        engine.set_viewport(500.0, 800.0);
+        assert_eq!(engine.stats.style_cache_entries, 0, "the viewport cleared it");
+        engine.compute(&doc);
+        assert_eq!(engine.style(a).color, Color::rgb(17, 17, 17));
+    }
+
+    /// A new stylesheet can restyle anything, so it drops the memo too.
+    #[test]
+    fn adding_a_stylesheet_drops_the_memo() {
+        let html = "<div id=a class=box>x</div>";
+        let (doc, mut engine) = engine_for(html, ".box { color: #111 }");
+        let a = doc.query_selector(doc.root, "#a").unwrap();
+        assert_eq!(engine.style(a).color, Color::rgb(17, 17, 17));
+        engine.add_stylesheet(".box { color: #00f }", &doc.base_url);
+        assert_eq!(engine.stats.style_cache_entries, 0);
+        engine.compute(&doc);
+        assert_eq!(engine.style(a).color, Color::rgb(0, 0, 255));
     }
 
     #[test]

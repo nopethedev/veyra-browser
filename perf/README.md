@@ -71,11 +71,14 @@ describes.
 
 ## Debug and comparison switches
 
-- `VEYRA_NO_STYLE_CACHE=1` disables the per-pass style memo, so one binary can
-  render a page with and without it for a pixel comparison.
+- `VEYRA_NO_STYLE_CACHE=1` disables the style memo, so one binary can render a
+  page with and without it for a pixel comparison.
+- `VEYRA_DEBUG_STYLE_CACHE=1` prints why the memo was dropped (which sheet,
+  viewport, container or cap) and how many entries went with it.
 - `VEYRA_NO_INCREMENTAL=1` disables the incremental layout path.
-- `VEYRA_DEBUG_INCREMENTAL=1` prints the guard that declined the incremental
-  layout, or why it was not attempted.
+- `VEYRA_DEBUG_INCREMENTAL=1` prints `accepted:` with the block, its old and new
+  height, or the guard that declined, or why it was not attempted. Count the
+  reasons to see which rule to look at next.
 - `VEYRA_DEBUG_PUMP=1`, `VEYRA_DEBUG_REBUILD`, `VEYRA_DEBUG_PAINT_BOX=1`,
   `VEYRA_DEBUG_LOAD=1`, `VEYRA_DEBUG_DIRTY=1` print phase timings and dirty
   sources.

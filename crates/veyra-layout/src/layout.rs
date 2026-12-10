@@ -480,6 +480,98 @@ fn box_at_mut<'a>(root: &'a mut LayoutBox, path: &[usize]) -> Option<&'a mut Lay
     Some(b)
 }
 
+/// Whether moving this box down by `dy` is exact. A float inside the subtree
+/// is fine: it moves with the box, and its containing block keeps its width,
+/// so what it pushes around inside the subtree does not change. Relative and
+/// sticky boxes are in normal flow, so their offset rides along. An
+/// out-of-flow box anchored to a containing block outside the moving subtree
+/// stays put, and so does everything inside it: the move must not touch it.
+fn rigid_shift_ok(b: &LayoutBox, root: Rect) -> bool {
+    if b.style.position == Position::Fixed {
+        return false;
+    }
+    if b.style.position == Position::Absolute {
+        let Some(cb) = b.abs_cb else { return false };
+        let inside = cb.x >= root.x - 0.5
+            && cb.y >= root.y - 0.5
+            && cb.x + cb.w <= root.x + root.w + 0.5
+            && cb.y + cb.h <= root.y + root.h + 0.5;
+        if !inside {
+            if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+                eprintln!("[incremental] not shiftable: <{}> abs outside", b.tag);
+            }
+            return false;
+        }
+        return b.children.iter().all(|c| rigid_shift_ok_inner(c));
+    }
+    b.children.iter().all(|c| rigid_shift_ok(c, root))
+}
+
+/// Children of an absolutely positioned box move with it unconditionally: its
+/// own containing block is inside the moving subtree.
+fn rigid_shift_ok_inner(b: &LayoutBox) -> bool {
+    if b.style.position == Position::Fixed {
+        return false;
+    }
+    b.children.iter().all(rigid_shift_ok_inner)
+}
+
+fn shift_box_down(b: &mut LayoutBox, dy: f32, root: Rect) {
+    b.rect.y += dy;
+    b.content.y += dy;
+    for c in &mut b.children {
+        if c.style.position == Position::Absolute {
+            let Some(cb) = c.abs_cb else { continue };
+            let inside = cb.x >= root.x - 0.5
+                && cb.y >= root.y - 0.5
+                && cb.x + cb.w <= root.x + root.w + 0.5
+                && cb.y + cb.h <= root.y + root.h + 0.5;
+            if !inside {
+                // Anchored above: this box stays where it is.
+                continue;
+            }
+        }
+        if c.style.position == Position::Fixed {
+            continue;
+        }
+        shift_box_down(c, dy, root);
+    }
+}
+
+/// DOM subtrees of the out-of-flow boxes that stay put inside a moving
+/// sibling, so their text does not move with it.
+fn collect_unmoved(doc: &Document, b: &LayoutBox, root: Rect, out: &mut HashSet<NodeId>) {
+    let stays = match b.style.position {
+        Position::Fixed => true,
+        Position::Absolute => match b.abs_cb {
+            Some(cb) => {
+                !(cb.x >= root.x - 0.5
+                    && cb.y >= root.y - 0.5
+                    && cb.x + cb.w <= root.x + root.w + 0.5
+                    && cb.y + cb.h <= root.y + root.h + 0.5)
+            }
+            None => true,
+        },
+        _ => false,
+    };
+    if stays {
+        if let Some(n) = b.node {
+            collect_dom_subtree(doc, n, out);
+        }
+        return;
+    }
+    for c in &b.children {
+        collect_unmoved(doc, c, root, out);
+    }
+}
+
+fn collect_dom_subtree(doc: &Document, n: NodeId, out: &mut HashSet<NodeId>) {
+    out.insert(n);
+    for c in doc.children(n) {
+        collect_dom_subtree(doc, *c, out);
+    }
+}
+
 fn subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
     if let Some(n) = b.node {
         out.insert(n);
@@ -489,12 +581,15 @@ fn subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
     }
 }
 
-/// Reflows one dirty subtree inside an out-of-flow container instead of the
-/// document. This is deliberately conservative: it accepts a block whose
-/// width is known from the previous layout, whose ancestors up to an
-/// out-of-flow/definite-height box are auto-height blocks with no following
-/// siblings, and stops there. The caller falls back to `layout_document` for
-/// every case it does not prove safe.
+/// Reflows one subtree instead of the whole document.
+///
+/// The dirty box is usually inline, so the smallest box whose height the change
+/// can move is the nearest in-flow block container above it; that block is laid
+/// out again at its old position and width. If its height changed, every
+/// following sibling is shifted down by the delta and each auto-height block
+/// ancestor grows, which is exact only when nothing in the shifted boxes is
+/// anchored to a containing block that stays put. The caller falls back to
+/// `layout_document` for every case this does not prove safe.
 pub fn relayout_subtree(
     doc: &Document,
     styles: &StyleEngine,
@@ -543,80 +638,43 @@ pub fn relayout_subtree(
     if lca.is_empty() {
         decline!("dirty roots meet only at the root");
     }
-    let candidate = box_at(root, &lca).unwrap();
-    let Some(node) = candidate.node else { decline!("lca box has no node") };
-    if candidate.kind != LayoutKind::Block {
-        decline!("lca box is not a block");
-    }
-    if candidate.style.display != Display::Block {
-        decline!("lca box is not display:block");
-    }
+    // The dirty box is usually inline: a text run, a span, an inline-block.
+    // Its style comes from the inline formatting context of the nearest
+    // ancestor that is a plain in-flow block container, so that block is the
+    // smallest box whose height the change can move. Walk up to it instead of
+    // declining on the inline box itself.
+    let mut candidate_path = lca.clone();
+    let candidate = loop {
+        let b = box_at(root, &candidate_path).unwrap();
+        if b.kind == LayoutKind::Block && b.style.display == Display::Block {
+            break b;
+        }
+        if candidate_path.is_empty() {
+            decline!("no block container above the dirty box");
+        }
+        candidate_path.pop();
+    };
+    let Some(node) = candidate.node else { decline!("the candidate block has no node") };
     if candidate.style.position != Position::Static {
-        decline!("lca box is positioned");
+        decline!("the candidate block is positioned");
     }
     if candidate.style.float != Float::None {
-        decline!("lca box floats");
+        decline!("the candidate block floats");
     }
     if candidate.style.transform.is_some() {
-        decline!("lca box has a transform");
+        decline!("the candidate block has a transform");
     }
     if !candidate.style.height.is_auto() {
-        decline!("lca box has a fixed height");
+        decline!("the candidate block has a fixed height");
     }
     if candidate.style.overflow_x != Overflow::Visible || candidate.style.overflow_y != Overflow::Visible {
-        decline!("lca box clips its overflow");
+        decline!("the candidate block clips its overflow");
     }
     if candidate.clip {
-        decline!("lca box is clipped by an ancestor");
+        decline!("the candidate block is clipped by an ancestor");
     }
     if candidate.style.opacity < 0.999 {
-        decline!("lca box is translucent");
-    }
-    let Some(parent_path) = lca.split_last().map(|(_, p)| p.to_vec()) else { decline!("lca is the root") };
-    let parent = box_at(root, &parent_path).unwrap();
-    let child_index = *lca.last().unwrap();
-    if child_index + 1 != parent.children.len() {
-        decline!("lca box is not the last child");
-    }
-    // Height changes propagate through auto-height block ancestors. Once the
-    // chain reaches an out-of-flow box, that box positions against its own
-    // containing block, so its siblings cannot move; require evidence that it
-    // is not shrink-wrapping this child (its old height already clips it).
-    let mut heights: Vec<Vec<usize>> = Vec::new();
-    let mut cur = lca.clone();
-    let mut stopped = false;
-    loop {
-        if cur.is_empty() {
-            break;
-        }
-        let p = &cur[..cur.len() - 1];
-        let parent = box_at(root, p).unwrap();
-        if parent.style.position != Position::Static {
-            let child = box_at(root, &cur).unwrap();
-            if parent.rect.bottom() + 0.5 >= child.rect.bottom() {
-                decline!("out-of-flow ancestor may shrink-wrap the child");
-            }
-            stopped = true;
-            break;
-        }
-        if !parent.style.height.is_auto() {
-            stopped = true;
-            break;
-        }
-        if *cur.last().unwrap() + 1 != parent.children.len() {
-            decline!("an ancestor block has following siblings");
-        }
-        if parent.kind != LayoutKind::Block || parent.style.display != Display::Block {
-            decline!("an ancestor is not a plain block");
-        }
-        if parent.style.float != Float::None {
-            decline!("an ancestor floats");
-        }
-        heights.push(p.to_vec());
-        cur = p.to_vec();
-    }
-    if !stopped {
-        decline!("the height chain reaches the root");
+        decline!("the candidate block is translucent");
     }
     let old_h = candidate.rect.h;
     let old_x = candidate.rect.x;
@@ -670,12 +728,106 @@ pub fn relayout_subtree(
     new_box.rect.y = old_y;
     new_box.rect.w = old_w;
     let delta = new_box.rect.h - old_h;
+    let same_box = delta.abs() < 0.5
+        && (new_box.rect.y - old_y).abs() < 0.5
+        && (new_box.rect.w - old_w).abs() < 0.5;
+    if same_box {
+        // The reflow found nothing new. Taking it adds no speed and swaps a
+        // subtree the paint pass already knows about, so leave the tree alone.
+        decline!("the reflow changed nothing");
+    }
+    if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() && !same_box {
+        eprintln!(
+            "[incremental] candidate <{}> id={:?} h {:.1}->{:.1} delta={:.1}",
+            doc.tag_name(node),
+            doc.attr(node, "id"),
+            old_h,
+            new_box.rect.h,
+            delta
+        );
+    }
+    // Otherwise a height change has to propagate through auto-height block
+    // ancestors, and only a chain with no following sibling can do that. Once
+    // the chain reaches an out-of-flow box, that box positions against its own
+    // containing block; require its old height to already cover the child, so
+    // it is not shrink-wrapping it.
+    let mut heights: Vec<Vec<usize>> = Vec::new();
+    // Boxes that ride along with the growth: the following siblings at each
+    // level, moved rigidly by `delta`. Nothing inside them can notice: no
+    // float reaches out of them, and no out-of-flow box would stay anchored to
+    // an ancestor while its container moves.
+    let mut shifted: Vec<Vec<usize>> = Vec::new();
+    if !same_box {
+        let mut cur = candidate_path.clone();
+        loop {
+            if cur.is_empty() {
+                // Reached the root; nothing above it moves.
+                break;
+            }
+            let parent_path = cur[..cur.len() - 1].to_vec();
+            let parent = box_at(root, &parent_path).unwrap();
+            if parent.style.position != Position::Static {
+                // An out-of-flow box sizes to its content and its siblings sit
+                // against a different container, so nothing above it moves.
+                break;
+            }
+            if parent.kind != LayoutKind::Block || parent.style.display != Display::Block {
+                decline!("an ancestor is not a plain block");
+            }
+            if parent.style.float != Float::None {
+                decline!("an ancestor floats");
+            }
+            let child_index = *cur.last().unwrap();
+            for (i, s) in parent.children.iter().enumerate().skip(child_index + 1) {
+                if !rigid_shift_ok(s, s.rect) {
+                    decline!("a following sibling cannot be shifted rigidly");
+                }
+                // `clear` would measure itself against the floats of the box
+                // that just grew, which are only laid out inside its new box.
+                if s.style.clear != Clear::None {
+                    decline!("a following sibling has clearance");
+                }
+                let mut p = parent_path.clone();
+                p.push(i);
+                shifted.push(p);
+            }
+            // The root box is the initial containing block: its height is the
+            // viewport's, so content growth does not change it.
+            let auto = parent.style.height.is_auto() && !parent_path.is_empty();
+            if auto {
+                heights.push(parent_path.clone());
+            } else {
+                // A definite height absorbs the change for everything above.
+                break;
+            }
+            cur = parent_path;
+        }
+        // Only the document's own flow is left; if its total height grows the
+        // root box grows with it, which `finish_tree` records.
+    }
+    let mut shift_nodes: HashSet<NodeId> = HashSet::new();
+    let mut stay_nodes: HashSet<NodeId> = HashSet::new();
+    for p in &shifted {
+        if let Some(b) = box_at(root, p) {
+            if let Some(n) = b.node {
+                collect_dom_subtree(doc, n, &mut shift_nodes);
+            }
+            let root_rect = b.rect;
+            collect_unmoved(doc, b, root_rect, &mut stay_nodes);
+        }
+    }
     let root = tree.root.as_mut().unwrap();
-    *box_at_mut(root, &lca).unwrap() = new_box;
+    *box_at_mut(root, &candidate_path).unwrap() = new_box;
     for p in &heights {
         if let Some(b) = box_at_mut(root, p) {
             b.rect.h = (b.rect.h + delta).max(0.0);
             b.content.h = (b.content.h + delta).max(0.0);
+        }
+    }
+    for p in &shifted {
+        let root_rect = box_at(root, p).map(|b| b.rect).unwrap_or_default();
+        if let Some(b) = box_at_mut(root, p) {
+            shift_box_down(b, delta, root_rect);
         }
     }
     // Replace the old subtree's text and image runs in place, so paint order
@@ -692,6 +844,17 @@ pub fn relayout_subtree(
         }
     }
     kept.splice(first_text..first_text, engine.texts);
+    // Text fragments of the boxes that rode down with the growth move too.
+    for t in kept.iter_mut() {
+        let moves = t.node.is_some_and(|n| shift_nodes.contains(&n))
+            || t.owner.is_some_and(|n| shift_nodes.contains(&n));
+        let stays = t.node.is_some_and(|n| stay_nodes.contains(&n))
+            || t.owner.is_some_and(|n| stay_nodes.contains(&n));
+        if moves && !stays {
+            t.rect.y += delta;
+            t.baseline += delta;
+        }
+    }
     tree.texts = kept;
     let mut first_image = tree.images.len();
     let mut kept = Vec::with_capacity(tree.images.len());
@@ -702,12 +865,17 @@ pub fn relayout_subtree(
             kept.push(im);
         }
     }
+    for im in kept.iter_mut() {
+        if shift_nodes.contains(&im.node) && !stay_nodes.contains(&im.node) {
+            im.rect.y += delta;
+        }
+    }
     kept.splice(first_image..first_image, engine.images_out);
     tree.images = kept;
     finish_tree(tree, doc);
     if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
         eprintln!(
-            "[incremental] <{}> id={:?} nodes={} h {:.1}->{:.1} delta={:.1}",
+            "[incremental] accepted: <{}> id={:?} nodes={} h {:.1}->{:.1} delta={:.1}",
             doc.tag_name(node),
             doc.attr(node, "id"),
             dirty.len(),
@@ -8634,6 +8802,98 @@ mod tests {
         styles.compute(&doc);
         let tree = layout_document(&doc, &styles, &crate::font::SimpleMeasure, &crate::font::NoImages, Size::new(width, 800.0));
         (doc, tree)
+    }
+
+    fn assert_same_layout(a: &LayoutTree, b: &LayoutTree, path: &str) {
+        fn walk(a: &LayoutBox, b: &LayoutBox, path: &str) {
+            assert_eq!(a.node, b.node, "box node differs at {path}");
+            let (ra, rb) = (a.rect, b.rect);
+            assert!(
+                (ra.x - rb.x).abs() < 0.05
+                    && (ra.y - rb.y).abs() < 0.05
+                    && (ra.w - rb.w).abs() < 0.05
+                    && (ra.h - rb.h).abs() < 0.05,
+                "<{}> at {path}: {:?} vs {:?}",
+                a.tag,
+                ra,
+                rb
+            );
+            assert_eq!(a.children.len(), b.children.len(), "child count differs at {path}");
+            for (i, (ca, cb)) in a.children.iter().zip(&b.children).enumerate() {
+                walk(ca, cb, &format!("{path}/{i}"));
+            }
+        }
+        let (Some(ra), Some(rb)) = (a.root.as_ref(), b.root.as_ref()) else {
+            panic!("one tree has no root");
+        };
+        walk(ra, rb, "");
+        assert_eq!(a.texts.len(), b.texts.len(), "text fragment count differs");
+        for (ta, tb) in a.texts.iter().zip(&b.texts) {
+            assert_eq!(ta.text, tb.text);
+            assert!(
+                (ta.rect.x - tb.rect.x).abs() < 0.05
+                    && (ta.rect.y - tb.rect.y).abs() < 0.05,
+                "text {:?} at {:?} vs {:?}",
+                ta.text,
+                ta.rect,
+                tb.rect
+            );
+        }
+        assert_eq!(a.images.len(), b.images.len(), "image count differs");
+    }
+
+    /// A reflow that grows one block must land on exactly the layout a full
+    /// pass gives: the block is laid out again, every following sibling is
+    /// shifted, and the ancestors grow.
+    #[test]
+    fn incremental_relayout_matches_a_full_layout() {
+        let html = "<div id=panel><p id=t>one</p></div>\
+                    <div id=side><div class=thumb></div><p>side</p></div>\
+                    <div id=tail><span>tail</span></div>";
+        let css = "body{margin:0;font-size:16px} p{margin:0} \
+                   #side{position:relative} .thumb{float:left;width:20px;height:40px;background:#ccc}";
+        let base = Url::parse("https://example.com/").unwrap();
+        let (mut doc, _) = parse_document(html, base);
+        let mut styles = StyleEngine::new();
+        styles.set_viewport(300.0, 800.0);
+        styles.add_stylesheet(css, &doc.base_url);
+        styles.compute(&doc);
+        let viewport = Size::new(300.0, 800.0);
+        let mut tree = layout_document(
+            &doc,
+            &styles,
+            &crate::font::SimpleMeasure,
+            &crate::font::NoImages,
+            viewport,
+        );
+        let panel = doc.get_element_by_id("panel").unwrap();
+        let t = doc.get_element_by_id("t").unwrap();
+        let before = tree.boxes[&panel];
+        // Long enough to wrap onto three lines at 300px.
+        doc.set_text_content(
+            t,
+            "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen",
+        );
+        styles.restyle_subtree(&doc, panel);
+        let accepted = relayout_subtree(
+            &doc,
+            &styles,
+            &crate::font::SimpleMeasure,
+            &crate::font::NoImages,
+            viewport,
+            &mut tree,
+            &[t],
+        );
+        assert!(accepted, "the panel and its following siblings can be proved safe");
+        assert!(tree.boxes[&panel].h > before.h, "the panel grew");
+        let full = layout_document(
+            &doc,
+            &styles,
+            &crate::font::SimpleMeasure,
+            &crate::font::NoImages,
+            viewport,
+        );
+        assert_same_layout(&tree, &full, "panel");
     }
 
     #[test]
