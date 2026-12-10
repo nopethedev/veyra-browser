@@ -710,11 +710,6 @@ pub struct Page {
     /// the page actually uses.
     pending_fonts: Vec<(veyra_css::FontFaceRule, Url)>,
     faces_seen: HashSet<String>,
-    /// Number of `<link rel=stylesheet>` elements seen by the last collection
-    /// pass. Pages that build their UI from JavaScript (GitHub's marketing
-    /// header, CSS modules) add links after load; the count tells `pump` when
-    /// a new pass is needed.
-    css_link_count: usize,
     /// `images_settled` when image events were last looked for.
     image_events_seen: u64,
     /// Scroll position the last `scroll` event reported.
@@ -1455,7 +1450,6 @@ impl Page {
             fonts_ms: 0,
             pending_fonts: Vec::new(),
             faces_seen: HashSet::new(),
-            css_link_count: 0,
             image_events_seen: 0,
             last_scroll_event: Point::new(0.0, 0.0),
             script_texts: Vec::new(),
@@ -1645,7 +1639,6 @@ impl Page {
     /// synchronous loader used to do before it walked each list.
     fn new_load_jobs(&mut self) -> LoadJobs {
         let links = self.stylesheet_links();
-        self.css_link_count = links.len();
         LoadJobs {
             phase: LoadPhase::Stylesheets,
             links: links.into_iter(),
@@ -1893,6 +1886,13 @@ impl Page {
                         &dirty,
                     );
                 }
+            } else if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+                eprintln!(
+                    "[incremental] not attempted: layout_full={} dirty={} no_tree={}",
+                    s.layout_full,
+                    dirty.len(),
+                    self.layout.is_none()
+                );
             }
         }
         let subtree_layout_started = Instant::now();
@@ -3552,25 +3552,9 @@ impl Page {
         let pt_js = pt0.elapsed();
         // Stylesheet links inserted during the JS turn: fetch them and let the
         // new rules reach the next layout pass.
-        let links_dirty = if std::env::var_os("VEYRA_LEGACY_LINK_SCAN").is_some() {
-            // A/B switch for the perf round: the old per-frame full-document
-            // link recount. Removed once the numbers are recorded.
-            let count = {
-                let s = self.state.borrow();
-                s.doc
-                    .elements_in_document_order()
-                    .into_iter()
-                    .filter(|n| {
-                        s.doc.tag_name(*n) == "link"
-                            && s.doc
-                                .attr(*n, "rel")
-                                .map(|r| r.to_ascii_lowercase().split_whitespace().any(|x| x == "stylesheet"))
-                                .unwrap_or(false)
-                    })
-                    .count()
-            };
-            count != self.css_link_count
-        } else {
+        // `note_mutation` records whether a `<link>` appeared, went away or
+        // changed, so the frame no longer walks every element to recount them.
+        let links_dirty = {
             let mut s = self.state.borrow_mut();
             std::mem::take(&mut s.css_links_dirty)
         };
@@ -3684,7 +3668,6 @@ impl Page {
 
     fn collect_stylesheets(&mut self) {
         let links = self.stylesheet_links();
-        self.css_link_count = links.len();
         for (url, media, activates_on_load) in links {
             if !media.is_empty()
                 && !crate::style_api::media_matches(&media, self.viewport, false)

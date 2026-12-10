@@ -64,3 +64,7 @@ instrumentation only: the old per-frame link scan (`VEYRA_LEGACY_LINK_SCAN=1`)
 and the old debug-string style comparison. Two runs were merged by taking the
 minimum of each metric. Reproduce it by checking out that commit's engine
 sources with the same flag; later commits are compared against it directly.
+The switch itself was removed on 2026-12-10 (`986cd40`), so a rebuild of that
+flag is no longer possible: compare a new build against the stored numbers,
+or run two builds interleaved in one session with `--bin=` as the handoff
+describes.

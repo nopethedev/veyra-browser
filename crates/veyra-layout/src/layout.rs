@@ -504,10 +504,23 @@ pub fn relayout_subtree(
     tree: &mut LayoutTree,
     dirty: &[NodeId],
 ) -> bool {
-    if tree.viewport != viewport || dirty.is_empty() {
-        return false;
+    // `VEYRA_DEBUG_INCREMENTAL=1` names the guard that declined, so a page
+    // that never takes this path says which rule to look at first.
+    macro_rules! decline {
+        ($why:expr) => {{
+            if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+                eprintln!("[incremental] declined: {}", $why);
+            }
+            return false;
+        }};
     }
-    let Some(root) = tree.root.as_ref() else { return false };
+    if tree.viewport != viewport {
+        decline!("viewport changed");
+    }
+    if dirty.is_empty() {
+        decline!("no dirty roots");
+    }
+    let Some(root) = tree.root.as_ref() else { decline!("no layout tree") };
     let mut paths = Vec::new();
     for n in dirty {
         let mut cur = Some(*n);
@@ -519,7 +532,7 @@ pub fn relayout_subtree(
             }
             cur = doc.parent(c);
         }
-        let Some(p) = found else { return false };
+        let Some(p) = found else { decline!("dirty node has no box") };
         paths.push(p);
     }
     let mut lca = paths[0].clone();
@@ -528,28 +541,42 @@ pub fn relayout_subtree(
         lca.truncate(n);
     }
     if lca.is_empty() {
-        return false;
+        decline!("dirty roots meet only at the root");
     }
     let candidate = box_at(root, &lca).unwrap();
-    let Some(node) = candidate.node else { return false };
-    if candidate.kind != LayoutKind::Block
-        || candidate.style.display != Display::Block
-        || candidate.style.position != Position::Static
-        || candidate.style.float != Float::None
-        || candidate.style.transform.is_some()
-        || !candidate.style.height.is_auto()
-        || candidate.style.overflow_x != Overflow::Visible
-        || candidate.style.overflow_y != Overflow::Visible
-        || candidate.clip
-        || candidate.style.opacity < 0.999
-    {
-        return false;
+    let Some(node) = candidate.node else { decline!("lca box has no node") };
+    if candidate.kind != LayoutKind::Block {
+        decline!("lca box is not a block");
     }
-    let Some(parent_path) = lca.split_last().map(|(_, p)| p.to_vec()) else { return false };
+    if candidate.style.display != Display::Block {
+        decline!("lca box is not display:block");
+    }
+    if candidate.style.position != Position::Static {
+        decline!("lca box is positioned");
+    }
+    if candidate.style.float != Float::None {
+        decline!("lca box floats");
+    }
+    if candidate.style.transform.is_some() {
+        decline!("lca box has a transform");
+    }
+    if !candidate.style.height.is_auto() {
+        decline!("lca box has a fixed height");
+    }
+    if candidate.style.overflow_x != Overflow::Visible || candidate.style.overflow_y != Overflow::Visible {
+        decline!("lca box clips its overflow");
+    }
+    if candidate.clip {
+        decline!("lca box is clipped by an ancestor");
+    }
+    if candidate.style.opacity < 0.999 {
+        decline!("lca box is translucent");
+    }
+    let Some(parent_path) = lca.split_last().map(|(_, p)| p.to_vec()) else { decline!("lca is the root") };
     let parent = box_at(root, &parent_path).unwrap();
     let child_index = *lca.last().unwrap();
     if child_index + 1 != parent.children.len() {
-        return false;
+        decline!("lca box is not the last child");
     }
     // Height changes propagate through auto-height block ancestors. Once the
     // chain reaches an out-of-flow box, that box positions against its own
@@ -567,7 +594,7 @@ pub fn relayout_subtree(
         if parent.style.position != Position::Static {
             let child = box_at(root, &cur).unwrap();
             if parent.rect.bottom() + 0.5 >= child.rect.bottom() {
-                return false;
+                decline!("out-of-flow ancestor may shrink-wrap the child");
             }
             stopped = true;
             break;
@@ -576,18 +603,20 @@ pub fn relayout_subtree(
             stopped = true;
             break;
         }
-        if *cur.last().unwrap() + 1 != parent.children.len()
-            || parent.kind != LayoutKind::Block
-            || parent.style.display != Display::Block
-            || parent.style.float != Float::None
-        {
-            return false;
+        if *cur.last().unwrap() + 1 != parent.children.len() {
+            decline!("an ancestor block has following siblings");
+        }
+        if parent.kind != LayoutKind::Block || parent.style.display != Display::Block {
+            decline!("an ancestor is not a plain block");
+        }
+        if parent.style.float != Float::None {
+            decline!("an ancestor floats");
         }
         heights.push(p.to_vec());
         cur = p.to_vec();
     }
     if !stopped {
-        return false;
+        decline!("the height chain reaches the root");
     }
     let old_h = candidate.rect.h;
     let old_x = candidate.rect.x;

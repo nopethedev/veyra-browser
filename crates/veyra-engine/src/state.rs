@@ -178,7 +178,8 @@ pub struct DomState {
     pub layout_dirty: HashSet<NodeId>,
     /// A geometry change whose pixels cannot be described by the union of the
     /// changed boxes (a stacking or transform change, a changed pseudo box, a
-    /// new stylesheet): the next repaint has to cover the viewport.
+    /// new stylesheet): the next repaint has to cover the viewport. This is a
+    /// paint fact only; it does not by itself mean the box tree is stale.
     pub layout_full: bool,
     pub full_restyle: bool,
     /// A `<style>` inside a shadow tree changed (see `update_scoped_sheets`).

@@ -2,8 +2,8 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. **Latest state (2026-12-10, final commit of the session):** workspace tests
-**577 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
+below. **Latest state (2026-12-10, after the merge `986cd40`):** workspace tests
+**584 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
 in Veyra and Chromium, 60-capture sweep `artifacts/realpages-r17` median
 8.84% (comparable 8.795%); see
 [the text/observers/quirks batch](#text-observers-and-quirks-batch-2026-12-10).
@@ -76,9 +76,10 @@ build apart from the two changes):
   element, with a `tag_name`/`attr` test on each) on every pump, including
   every scroll frame. `DomState::css_links_dirty` is now set by
   `note_mutation` when a `<link>` is inserted, removed or has an attribute
-  changed, and the pump re-reads the link set only then. This is where the
-  large-page wins come from (50 pumps × 12,000 elements). `VEYRA_LEGACY_LINK_SCAN=1`
-  keeps the old scan for A/B runs; it is a temporary debug switch.
+  changed,   and the pump re-reads the link set only then. This is where the
+  large-page wins come from (50 pumps × 12,000 elements). The temporary
+  `VEYRA_LEGACY_LINK_SCAN=1` A/B switch was removed on 2026-12-10 once the
+  numbers were recorded.
 - **Restyle damage compares styles with `PartialEq`, not Debug strings.**
   `ComputedStyle` gained a derived `PartialEq` (plus it on `BackgroundLayer`
   and `GradientStop`), and the three `format!("{a:?}") == format!("{b:?}")`
@@ -105,28 +106,96 @@ Second chunk (same method, interleaved A/B, 3 sessions × 3 repeats, load CPU):
   (environment lock plus allocation inside the cascade). It is now read once
   per process through a `OnceLock`.
 
-Third chunk, paint:
+Third chunk, paint: **a shadow no longer covers the box it belongs to.**
+The change in this chunk skipped the covered centre of a shadowed box whose
+background was opaque (`background_covers_box`, any size, solid or opaque
+gradient, not scaled, not fixed, not clipped, not masked). It was superseded
+on 2026-12-10 by the general rule from the text/observers batch: an outer
+shadow is drawn only outside the border box (`shadow_outside`), which also
+fixes transparent `::after` outlines and skips the covered centre on every
+box, not only on opaque ones. `background_covers_box` was unused after that
+and is deleted. The 900-card test page:
 
-- **A shadow is no longer painted under a background that hides it.**
-  `paint_shadows` already skipped the covered centre for boxes over 20,000 px
-  with a solid `background-color`; a gradient-filled card did not qualify, so
-  every one of the 900 cards on the benchmark's paint page paid six full
-  blurred passes. `background_covers_box` now accepts any size whose
-  background is a solid opaque colour or opaque gradient stops, not scaled by
-  `background-size`, not `background-attachment: fixed`, not clipped, and not
-  masked. A test page of 900 such cards:
+| metric | before | after |
+|---|---:|---:|
+| band repaint, median | 14.4 ms | 8.1 ms (−44%) |
+| first raster | 83.4 ms | 43.5 ms (−48%) |
+| scroll CPU, 48 frames | 948 ms | 530 ms (−44%) |
 
-  | metric | before | after |
-  |---|---:|---:|
-  | band repaint, median | 14.4 ms | 8.1 ms (−44%) |
-  | first raster | 83.4 ms | 43.5 ms (−48%) |
-  | scroll CPU, 48 frames | 948 ms | 530 ms (−44%) |
+Those numbers were taken with the rule this chunk introduced; the current
+rule skips at least as much. Pixels were checked byte for byte, not argued:
+`veyra shot` of the 900-card page and of a purpose-built page (solid,
+opaque gradient, translucent gradient, half-size background, image
+background, all with a shadow) gave identical PNG md5s before and after
+(`106d53af…` and `a7027525…`), and the conformance suite is 135/135 after the
+newer rule.
 
-  Pixels are unchanged, and this was checked byte for byte, not argued:
-  `veyra shot` of the 900-card page and of a purpose-built page (solid,
-  opaque gradient, translucent gradient, half-size background, image
-  background, all with a shadow) give identical PNG md5s before and after
-  (`106d53af…` and `a7027525…`).
+### Merge of 2026-12-10 and the following measurements
+
+The perf branch was merged with main (`bd275cf`) as `986cd40`. Conflicts were
+resolved in favour of main's newer behaviour (the shadow rule above,
+`ComputedStyle: PartialEq` from speed round 6) with this branch's
+instrumentation kept (`evloop_ms`, the restyle timer, `layout_stale` was not
+kept, see below).
+
+**The merged tree is 11.7% more CPU than the branch before the merge.** Both
+binaries were run interleaved in one session (2 sessions × 2 repeats, minimum
+kept):
+
+| page | before merge | after merge | change |
+|---|---:|---:|---:|
+| testsite | 3,260 ms | 3,579 ms | +9.8% |
+| text-heavy | 426 ms | 476 ms | +11.7% |
+| table-large | 357 ms | 482 ms | +35.2% |
+| dom-large | 687 ms | 686 ms | no change |
+| paint-heavy | 715 ms | 839 ms | +17.4% |
+| script-mutate | 198 ms | 239 ms | +21.0% |
+| total | 5,643 ms | 6,302 ms | +11.7% |
+
+The cost is text metrics: the merged tree takes FreeType's hinted advances and
+shapes `ff/fi/fl` through rustybuzz, so the widths now match Chromium
+(NPR 29 → 0 mismatched elements, HN 527 → 301). `table-large` is 700 rows of
+text, which is why it moves most; `dom-large` has little text and does not
+move. This is Claude's deliberate accuracy change, not an accident, and it is
+kept: conformance is 135/135 and the testsite 161/161 on the merged tree.
+
+Two further changes were tried on the merged tree and **not kept**, because
+they were not faster:
+
+- **Split `layout_full` into paint damage and layout invalidation**
+  (`layout_stale`), so a z-index or transform change still reflows the dirty
+  subtrees. It let 75 more rebuilds on the testsite attempt the incremental
+  path and every one of them declined for another guard, so the CPU did not
+  move. Reverted.
+- **Reflow the nearest block ancestor when the dirty box is inline or a text
+  box.** This was aimed at the 135 `lca box is not a block` declines on the
+testsite. The incremental path then accepted no additional rebuild (the
+  last-child and height-chain guards reject them) and the testsite CPU went
+  from 2,977 to 3,074 ms in the interleaved pairs, inside the 16% spread
+  between sessions and therefore not a win. Reverted.
+
+`VEYRA_LEGACY_LINK_SCAN` and its `css_link_count` bookkeeping are removed: the
+`css_links_dirty` flag is the only path now. `VEYRA_DEBUG_INCREMENTAL=1` is
+new and names the guard that declined, e.g. `[incremental] declined: lca box is
+not a block` or `[incremental] not attempted: layout_full=true dirty=2`.
+
+Final run of the merged tree, `node scripts/perf_bench.mjs --repeat=3`
+(`artifacts/perf/bench`), against `perf/baseline.json`:
+
+| page | baseline CPU | now CPU | change |
+|---|---:|---:|---:|
+| testsite | 3,641 ms | 3,168 ms | −13% |
+| text-heavy | 816 ms | 425 ms | −48% |
+| table-large | 706 ms | 340 ms | −52% |
+| dom-large | 1,476 ms | 690 ms | −53% |
+| paint-heavy | 1,405 ms | 810 ms | −42% |
+| script-mutate | 307 ms | 223 ms | −27% |
+| total | 8,350 ms | 5,656 ms | −32% |
+
+For reference, the same corpus measured 4,651 ms before the merge in the
+previous session, so the text-metrics work costs about 1 s of the 5.7 s. The
+baseline is a different build on a different day; the merge comparison above
+is the interleaved one and is the number to trust for that question.
 
 What is still slow (all measured, none fixed):
 
@@ -139,13 +208,15 @@ What is still slow (all measured, none fixed):
   A real fix is one blurred mask per shadow instead of six rounded-rect
   passes; that changes the painted result slightly and was not attempted in
   this round.
-- **Every rebuild is a full document layout on the testsite** (220 of 220 in
-  the last run). Narrowing the shadow-DOM reason for forcing `layout_full` was
-  tried and changed nothing: `relayout_subtree` declines for its own reasons
-  (it requires the dirty root to be the last child of a static auto-height
-  block chain). The incremental path is effectively unused on real pages; the
-  next step is to measure which of its guards rejects the testsite's dirty
-  roots and relax the safe ones.
+- **Every rebuild is a full document layout on the testsite** (177 of 177 in
+the measured run). The decline reasons are now measured with
+  `VEYRA_DEBUG_INCREMENTAL=1`: 135 rebuilds have a dirty box whose box is not a
+  block (an inline or an inline-block), 21 have a dirty node with no box at
+  all, 1 has a block that is not the last child, and the rest never got as far
+  as the guards. Relaxing the block case was measured and did not help (see
+  above). The incremental path is effectively unused on real pages; a real
+  fix has to reflow an inline formatting context, which the current tree
+  cannot describe.
 - **`dom-large` spends ~175 ms in one cascade** for 12,007 elements under 800
   selectors (~15 µs per element). No style cache exists yet.
 
@@ -157,7 +228,9 @@ so a page that stresses the network, real CSS-in-JS or image decoding is not
 represented.
 
 Gates after this round: workspace **570 passed, 0 failed, 1 ignored**,
-conformance **132/132**, testsite **161/161**.
+conformance **132/132**, testsite **161/161**. Gates on the merged tree
+(`986cd40`): workspace **584 passed, 0 failed, 1 ignored**, conformance
+**135/135**, testsite **161/161**.
 
 ## Extension startup, redirects and text documents (2026-12-09)
 
@@ -987,7 +1060,7 @@ node scripts/layout_conformance.mjs margin flex # selected groups
 
 This writes fixtures to `tests/conformance/` and results to
 `artifacts/layout-conformance.json`. The final run in this checkpoint reported
-**115/115 cases matching Chromium** at a 1.5px tolerance.
+**135/135 cases matching Chromium** at a 1.5px tolerance.
 
 Run one Rust regression directly with a test-name filter, for example:
 
