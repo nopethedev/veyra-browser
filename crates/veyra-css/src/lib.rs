@@ -7,7 +7,7 @@ pub mod style;
 pub mod ua;
 pub mod values;
 
-pub use cascade::{CascadedDeclaration, InvalidationKey, PseudoElement, StyleEngine, StyleStats};
+pub use cascade::{CascadedDeclaration, ClassReach, InvalidationKey, PseudoElement, StyleEngine, StyleStats};
 pub use parser::{
     parse_declarations, parse_stylesheet, Declaration, FontFaceRule, Origin, StyleRule, Stylesheet,
 };

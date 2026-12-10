@@ -1406,6 +1406,7 @@ impl<'a> Engine<'a> {
         let mut table_edges = Vec::new();
 
         let is_replaced = matches!(kind, LayoutKind::Replaced);
+        let mut provisional_cb: Option<(Rect, f32)> = None;
         if is_replaced {
             let (iw, ih) = if tag == "svg" {
                 self.svg_size(node, &style, content_w, cb_height)
@@ -1509,12 +1510,14 @@ impl<'a> Engine<'a> {
             let positioned = style.position != Position::Static;
             if positioned {
                 let padding = style.padding.to_edges(content_w);
-                self.cb_stack.push(Rect::new(
+                let cb = Rect::new(
                     content_x - padding.left,
                     content_y - padding.top,
                     content_w + padding.horizontal(),
-                    content_h + padding.vertical(),
-                ));
+                    content_h.max(0.0) + padding.vertical(),
+                );
+                provisional_cb = Some((cb, padding.vertical()));
+                self.cb_stack.push(cb);
             }
             // Margins of in-flow children collapse with this box's own
             // margins unless it establishes an independent formatting context.
@@ -1586,6 +1589,18 @@ impl<'a> Engine<'a> {
             }
         }
         content_h = self.clamp_height(&style, content_h, cb_height);
+        // Absolutely positioned descendants were placed while this box's
+        // height was still unknown; those anchored to its bottom or sized from
+        // its height are corrected now that it is (an `inset: 0` overlay in an
+        // auto-height header was only as tall as the header's padding).
+        if let Some((old_cb, pad_v)) = provisional_cb {
+            let new_cb = Rect::new(old_cb.x, old_cb.y, old_cb.w, content_h + pad_v);
+            if (new_cb.h - old_cb.h).abs() > 0.01 {
+                for c in &mut children {
+                    self.fix_abs_for_height(c, old_cb, new_cb);
+                }
+            }
+        }
 
         let rect = Rect::new(border_x, border_y, content_w + inner_extra, content_h + vertical_extra);
         let content = Rect::new(content_x, content_y, content_w, content_h);
@@ -2824,6 +2839,59 @@ impl<'a> Engine<'a> {
         b
     }
 
+    /// Re-places the out-of-flow boxes under `b` whose containing block was
+    /// `old` (laid out before its height was known) for the final `new`:
+    /// bottom-anchored boxes move, boxes sized from the block's height
+    /// (`top` + `bottom`, a percentage height) grow. Content inside a resized
+    /// box keeps its positions; it is laid out from the top either way.
+    fn fix_abs_for_height(&mut self, b: &mut LayoutBox, old: Rect, new: Rect) {
+        let same = |r: &Rect| {
+            (r.x - old.x).abs() < 0.01 && (r.y - old.y).abs() < 0.01 && (r.w - old.w).abs() < 0.01 && (r.h - old.h).abs() < 0.01
+        };
+        if b.abs_cb.as_ref().is_some_and(same) && b.style.position == Position::Absolute {
+            let st = b.style.clone();
+            let top = |h: f32| st.top.resolve(h);
+            let bottom = |h: f32| st.bottom.resolve(h);
+            let height = |h: f32| st.height.resolve(h);
+            let (t0, t1) = (top(old.h), top(new.h));
+            let (b0, b1) = (bottom(old.h), bottom(new.h));
+            let (h0, h1) = (height(old.h), height(new.h));
+            let mut dy = 0.0;
+            let mut dh = 0.0;
+            match (t0, b0, h0) {
+                (Some(_), Some(_), None) => {
+                    let (t0, t1, b0, b1) = (t0.unwrap(), t1.unwrap_or(0.0), b0.unwrap(), b1.unwrap_or(0.0));
+                    dy = t1 - t0;
+                    dh = (new.h - t1 - b1).max(0.0) - (old.h - t0 - b0).max(0.0);
+                }
+                (Some(_), _, Some(_)) => {
+                    dy = t1.unwrap_or(0.0) - t0.unwrap_or(0.0);
+                    dh = h1.unwrap_or(0.0) - h0.unwrap_or(0.0);
+                }
+                (None, Some(_), _) => {
+                    dh = h1.unwrap_or(0.0) - h0.unwrap_or(0.0);
+                    dy = (new.bottom() - b1.unwrap_or(0.0)) - (old.bottom() - b0.unwrap_or(0.0)) - dh;
+                }
+                (Some(_), None, None) => dy = t1.unwrap_or(0.0) - t0.unwrap_or(0.0),
+                (None, None, Some(_)) => dh = h1.unwrap_or(0.0) - h0.unwrap_or(0.0),
+                (None, None, None) => {}
+            }
+            if dh.abs() > 0.01 {
+                let dh = dh.max(-b.content.h);
+                b.rect.h += dh;
+                b.content.h += dh;
+                b.scroll_size.h = b.scroll_size.h.max(b.content.h);
+            }
+            if dy.abs() > 0.01 {
+                self.shift_owned(b, 0, 0, 0.0, dy);
+            }
+            b.abs_cb = Some(new);
+        }
+        for c in &mut b.children {
+            self.fix_abs_for_height(c, old, new);
+        }
+    }
+
     fn translate_subtree(&mut self, b: &mut LayoutBox, dx: f32, dy: f32, _text_start: usize, _image_start: usize) {
         // Grid and flex placement can move a box after its inline content has
         // already produced fragments, so match fragments by node ownership
@@ -3229,13 +3297,19 @@ impl<'a> Engine<'a> {
             // heading was 78.96px tall and GitHub's two-line h1 measured 158px
             // instead of Chromium's 123px.
             let (mut max_ascent, mut max_descent) = text_extents(&strut_m, line_height);
-            // Quirks mode's line-height quirk: a line with no text has no
-            // strut, so a line of images is exactly as tall as the images
-            // (no gap under a sliced-image table layout, as on Paul Graham's
-            // pages).
-            if self.doc.quirks_mode
-                && !line.iter().any(|p| matches!(&p.token.kind, TokenKind::Text { text } if !text.trim().is_empty()))
-            {
+            // Quirks mode's line height calculation quirk (HTML §quirks): an
+            // inline box without text, the block's own root inline box
+            // included, counts as `line-height: 0`. So the strut only applies
+            // when the line has text directly in the block; a line of images
+            // is exactly as tall as the images, and a line whose text sits in
+            // a `<font size=2>` is as tall as that text (Paul Graham's essay
+            // list: 5px spacer rows and 15px title rows, not 19px each).
+            let quirk_no_strut = self.doc.quirks_mode
+                && !line.iter().any(|p| {
+                    p.token.ancestors.is_empty()
+                        && matches!(&p.token.kind, TokenKind::Text { text } if !text.trim().is_empty())
+                });
+            if quirk_no_strut {
                 max_ascent = 0.0;
                 max_descent = 0.0;
             }
@@ -3289,10 +3363,25 @@ impl<'a> Engine<'a> {
                     }
                     _ => (0.0, 0.0),
                 };
+                if std::env::var_os("VEYRA_LINE_DEBUG").is_some() {
+                    eprintln!(
+                        "VEYRA-TOKEN {:?} node={:?} float={:?} a={a:.2} d={d:.2}",
+                        match &placed.token.kind {
+                            TokenKind::Text { text } => format!("text {text:?}"),
+                            TokenKind::Atomic { .. } => "atomic".into(),
+                            TokenKind::Box { .. } => "box".into(),
+                            TokenKind::Space { .. } => "space".into(),
+                            TokenKind::Newline => "newline".into(),
+                        },
+                        placed.token.node,
+                        placed.token.style.float
+                    );
+                }
                 max_ascent = max_ascent.max(a);
                 max_descent = max_descent.max(d);
             }
-            let line_h = (max_ascent + max_descent).max(line_height).max(box_h);
+            let floor = if quirk_no_strut && !line.is_empty() { 0.0 } else { line_height };
+            let line_h = (max_ascent + max_descent).max(floor).max(box_h);
             if std::env::var_os("VEYRA_LINE_DEBUG").is_some() {
                 eprintln!(
                     "VEYRA-LINE lh={line_height:.3} ascent={:.3} descent={:.3} max_ascent={max_ascent:.3} max_descent={max_descent:.3} box_h={box_h:.3} line_h={line_h:.3}",
@@ -5608,6 +5697,12 @@ impl<'a> Engine<'a> {
                     if content.h > 0.0 {
                         line_cross = line_cross.max(content.h);
                     }
+                    // A single line is also clamped to the container's own
+                    // min/max cross size (Flexbox §9.4 step 8), so a button
+                    // with `min-height` and `align-items: center` centres its
+                    // label instead of leaving it at the top. Percentages are
+                    // left out: their basis is the container's parent.
+                    line_cross = self.clamp_height(style, line_cross, None);
                 } else {
                     line_cross = line_cross.max(content.w);
                 }

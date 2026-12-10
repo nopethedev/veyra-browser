@@ -173,6 +173,9 @@ pub struct Interp {
     /// Source line of the statement currently executing, used in error stacks.
     pub current_line: u32,
     pub step_limit: u64,
+    /// Answers a global name nothing defines: the host's window named
+    /// properties (`<div id=foo>` is `window.foo` and the bare `foo`).
+    pub named_global: Option<Rc<dyn Fn(&mut Interp, &str) -> Option<Value>>>,
     pub step_log: bool,
     /// Label of the loop statement currently being entered, set by a labeled
     /// statement so `break`/`continue` can tell whether they target it.
@@ -341,6 +344,7 @@ impl Interp {
             now: 0.0,
             steps: 0,
             current_line: 0,
+            named_global: None,
             step_limit: std::env::var("VEYRA_MAX_STEPS")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -3258,7 +3262,18 @@ impl Interp {
                 break;
             }
         }
+        if Rc::ptr_eq(obj, &self.global) {
+            if let Some(v) = self.named_global_value(key) {
+                return Ok(v);
+            }
+        }
         Ok(Value::Undefined)
+    }
+
+    /// The host's named property for a global `name` nothing else defines.
+    fn named_global_value(&mut self, name: &str) -> Option<Value> {
+        let hook = self.named_global.clone()?;
+        hook(self, name)
     }
 
     pub fn set_member(&mut self, base: Value, key: &str, value: Value) -> Result<(), JsError> {
@@ -4727,6 +4742,9 @@ impl Interp {
                             return self.get_from_object(&p.0, name, &Value::Object(g));
                         }
                     }
+                    if let Some(v) = self.named_global_value(name) {
+                        return Ok(v);
+                    }
                     Err(JsError::reference_error(format!("{name} is not defined")))
                 }
             },
@@ -5714,6 +5732,9 @@ impl Interp {
                     if let Some((o, _)) = find_prop(&g, name) {
                         return self.get_from_object(&o, name, &Value::Object(g));
                     }
+                }
+                if let Some(v) = self.named_global_value(name) {
+                    return Ok(v);
                 }
                 Err(JsError::reference_error(format!("{name} is not defined")))
             }

@@ -82,10 +82,16 @@ input, button, select, textarea {
   font-size: 13.333px;
   display: inline-block;
 }
-/* Chromium computes every form control as border-box: `width: 100px;
-   padding: 6px` is 100px wide, `height: 40px` is 40px tall. An auto-width
-   text field is its intrinsic width plus padding and border. */
-input, button, select, textarea {
+/* Chromium's html.css: in standards mode text-like inputs and <textarea>
+   are content-box (`<input style="width:40px">` is 48px wide with its 2px
+   border and padding) while buttons, choice inputs, search, color, <select>,
+   <progress> and <meter> are border-box. Quirks mode makes every input but
+   the image type border-box (QUIRKS_CSS). An auto-width text field is its
+   intrinsic width plus padding and border either way. */
+input, textarea { box-sizing: content-box; }
+button, select, meter, progress,
+input[type="search"], input[type="checkbox"], input[type="radio"],
+input[type="button"], input[type="submit"], input[type="reset"], input[type="color"] {
   box-sizing: border-box;
 }
 input[type="text"], input[type="search"], input[type="email"], input[type="password"],
@@ -196,6 +202,7 @@ table {
   text-align: start;
 }
 form { margin-bottom: 1em; }
+input:not([type="image"]), textarea { box-sizing: border-box; }
 img[align="left"] { margin-right: 3px; }
 img[align="right"] { margin-left: 3px; }
 "#;

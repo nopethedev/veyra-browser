@@ -28,9 +28,10 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
             let mut s = st.borrow_mut();
             let mut classes = s.doc.classes(n);
             if !classes.contains(&class) {
+                let old = s.doc.attr(n, "class").unwrap_or("").to_string();
                 classes.push(class);
                 s.doc.set_attr(n, "class", &classes.join(" "));
-                s.mark_class_dirty(n);
+                s.mark_class_dirty(n, &old);
             }
         }
         Ok(Value::Undefined)
@@ -42,8 +43,16 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
             let mut s = st.borrow_mut();
             let mut classes = s.doc.classes(n);
             classes.retain(|c| c != &class);
-            s.doc.set_attr(n, "class", &classes.join(" "));
-            s.mark_class_dirty(n);
+            let value = classes.join(" ");
+            // Removing a class the element does not have changes no style.
+            // Dawn removes one from <html> on every turn, and each removal
+            // restyled and relaid out the whole page every frame.
+            let old = s.doc.attr(n, "class").unwrap_or("").to_string();
+            let changed = s.doc.attr(n, "class") != Some(value.as_str());
+            s.doc.set_attr(n, "class", &value);
+            if changed {
+                s.mark_class_dirty(n, &old);
+            }
         }
         Ok(Value::Undefined)
     });
@@ -60,8 +69,13 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
         } else if !want && has {
             classes.retain(|c| c != &class);
         }
-        s.doc.set_attr(n, "class", &classes.join(" "));
-        s.mark_class_dirty(n);
+        let value = classes.join(" ");
+        let old = s.doc.attr(n, "class").unwrap_or("").to_string();
+        let changed = s.doc.attr(n, "class") != Some(value.as_str());
+        s.doc.set_attr(n, "class", &value);
+        if changed {
+            s.mark_class_dirty(n, &old);
+        }
         Ok(Value::Bool(want))
     });
     let st = state.clone();
@@ -87,8 +101,9 @@ pub fn make_class_list(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: Nod
             false
         };
         if changed {
+            let old = s.doc.attr(n, "class").unwrap_or("").to_string();
             s.doc.set_attr(n, "class", &classes.join(" "));
-            s.mark_class_dirty(n);
+            s.mark_class_dirty(n, &old);
         }
         Ok(Value::Bool(changed))
     });

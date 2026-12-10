@@ -107,6 +107,18 @@ impl Conn {
         })
     }
 
+    /// Finishes the TLS handshake now instead of on the first request, so a
+    /// connection opened ahead of time is ready when one is sent on it.
+    pub fn handshake(&mut self) -> io::Result<()> {
+        if let Transport::Tls(stream) = &mut self.transport {
+            let StreamOwned { conn, sock } = &mut **stream;
+            while conn.is_handshaking() {
+                conn.complete_io(sock)?;
+            }
+        }
+        Ok(())
+    }
+
     fn available(&self) -> usize {
         self.buf.len() - self.pos
     }

@@ -2,7 +2,16 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. Snapshot: the parallel-loading round (`6729cc9`..`b61977b`) on top of
+below. **Latest state (2026-12-10, final commit of the session):** workspace tests
+**577 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
+in Veyra and Chromium, 60-capture sweep `artifacts/realpages-r17` median
+8.84% (comparable 8.795%); see
+[the text/observers/quirks batch](#text-observers-and-quirks-batch-2026-12-10).
+Snapshot: speed round 6 (`1dae023`, 2026-12-10: parallel web fonts,
+scroll-paint fixes, class-level style invalidation; workspace tests **570
+passed, 0 failed, 1 ignored**, conformance 132/132, testsite 161/161 in both
+engines, comparable sweep median unchanged; see
+[its section](#speed-round-6-2026-12-10)) on top of the parallel-loading round (`6729cc9`..`b61977b`) on top of
 the text-metrics round (`fd5b49e`, `035ac77`), the table/SVG/Canvas/WebGL
 round, the extension slice, store/UI round and element inspector, verified
 2026-12-09 — workspace tests green (**570 passed, 0 failed, 1 ignored**),
@@ -264,6 +273,29 @@ setting change applies to the next navigation, not to open tabs.
 ## Hard parts / open blockers
 
 Read this before trusting a screenshot or a sweep number.
+
+### Open from speed round 6 (2026-12-10)
+
+- **The VM changed between rounds.** `artifacts/perf/r14-after` was recorded
+  on a different host than `r13-after` (kernel `fc-v1478` vs `fc-v1362`);
+  pages this round cannot affect (example.com, CERN) moved +50-70 ms DCL.
+  Compare perf only from alternating paired runs of two binaries on one
+  machine (`perf_page` built at each commit); the section lists those.
+- **Class invalidation is selector-position based, not full invalidation
+  sets.** A class used only in an element's own compound restyles that
+  element (descendants only if its style changed); one followed by a
+  descendant/child combinator restyles its subtree; a sibling combinator,
+  `:has()`, `:host()` or a complex `:not()/:is()` argument restyles from the
+  parent, as before. `:has(.x)` on an ancestor above the parent is still not
+  re-matched (pre-existing). `className =` / `setAttribute('class')` still
+  take the generic attribute-mutation path.
+- **Fonts are downloaded only for code points the document has.** Text added
+  later by script triggers the face on the next rebuild; a canvas on the page
+  disables the filter (canvas can draw any string).
+- **`r14-after` has both viewports** (`perf_sweep.mjs` was run without
+  `--viewports=1024`, unlike `r13-after`); compare its 1024 rows only.
+- CSS2 property index `--scrollcheck` differs by 484 bytes after a scroll
+  step on both the old and new binary (pre-existing, fixed-header related).
 
 ### Open from the parallel-loading round (2026-12-08)
 
@@ -1002,6 +1034,19 @@ It writes:
 
 Screenshots use Chromium full-page capture and Veyra's whole layout height; diffs use
 `shotdiff --pad`, so differing document heights are not treated as a crash.
+
+### Speed round 6, 2026-12-10 (60 captures, same Chromium captures)
+
+`artifacts/realpages-r14` (`1dae023`'s engine) against `realpages-r13`, same
+Chromium PNGs: all 60 **8.84% -> 8.84%**, 52 comparable (without HN, lite-cnn,
+craigslist, dawn-product) **8.80% -> 8.80%**, 58 without the Shopify bot
+challenge 8.975% -> 8.935%. 50 of 60 captures are within 0.05 pp. Per
+viewport the medians moved (1024x768 10.22% -> 10.67%, 1440x900 6.96% ->
+7.39%) because HN's live capture crossed both medians (+1.26/+0.90 pp); no
+capture got worse except live ones. Movers: usa.gov -3.97/-1.68 pp (hero,
++70 px height, live), HN +1.26/+0.90 (front page), Lobsters -0.58/-0.41
+(front page, 1,869 -> 1,792 px), lite-cnn +0.49/+0.20, craigslist -0.20, MDN
+-0.16 (ad creatives). No change is attributed to code.
 
 ### Parallel-loading round, 2026-12-08 (60 captures, same Chromium captures)
 
@@ -1891,6 +1936,111 @@ decision (`PREFETCH host pending idle lanes+`); `VEYRA_NO_PREFETCH` turns the
 scanner off; `VEYRA_DEBUG_DIRTY` names the caller of every subtree restyle;
 `VEYRA_DEBUG_IMAGES` logs drained results and cache evictions.
 
+### Speed round 6, 2026-12-10
+
+Commit `1dae023`. Found by profiling (`perf record -g` works here once
+`linux-tools-generic` is installed; `VEYRA_DEBUG_PUMP=1` splits each event-loop
+turn into drain/js/refresh and each refresh into restyle/rebuild,
+`VEYRA_DEBUG_PAINT_BOX=1` names every box that takes more than 4 ms to paint,
+`VEYRA_DEBUG_LOAD=1` now prints `REBUILD fonts ms=`).
+
+**Loading.**
+- *Web fonts in parallel.* `load_pending_fonts` fetched every face one by one
+  inside the first rebuild (usa.gov: 14 faces x ~37 ms). It now prefetches the
+  faces it is about to load in one batch; usa.gov style 980 -> ~270 ms.
+- *`unicode-range` subsets* are downloaded only when the document's text
+  (text nodes, values, placeholders, alt, `content:`) has a code point in
+  range, as browsers do; rust-blog 11 -> 7 faces, rust-lang 11 -> 9.
+- *Preconnecting lanes.* A prefetch lane without an idle socket finishes its
+  TLS handshake before it claims a URL; claiming first left that URL waiting
+  ~400 ms while warm lanes emptied the queue. The pool keeps six sockets per
+  host (was four) to match the lanes.
+- *Images decode on the fetch workers*; Dawn's 1946 px JPEGs were decoded
+  inside scroll frames.
+
+**Scrolling and paint.**
+- *`opacity: 0` paints nothing.* mdBook's hidden code-block toolbars
+  (6,949 px wide) were each rendered into a layer and composited at zero:
+  Rust Book first paint 154 -> 10 ms, frame p95 170 -> 8 ms.
+- *Resampled image cache.* A large image drawn at another size keeps its
+  bilinear-resampled pixels per (image, size, sub-pixel phase); Dawn product
+  paint p95 124 -> 49 ms. Byte-identical with `--paintcheck`/`--scrollcheck`.
+- Fixed-content repaint covers the exact union of its regions, not their
+  bounding box; `subtree_bounds` is linear instead of texts x subtree.
+
+**Restyle.**
+- *Class invalidation* (`StyleEngine::class_reach`, see the open item above):
+  Dawn toggles classes on its sticky header and on `<body>` while scrolling;
+  each toggle restyled ~1,800 elements from the parent (40-60 ms a frame).
+  `classList.remove/toggle` that change nothing no longer restyle at all.
+- *`ComputedStyle: PartialEq`.* `same_layout` and the pseudo-element compare
+  formatted both styles with `{:?}`; with Dawn's custom-property maps that was
+  the top symbol of every restyle.
+- More than 256 dirty nodes collapse to their outermost subtrees before a
+  full restyle is chosen; the `:has()` cache is cleared for incremental
+  restyles (a class added inside `div:has(> .x)` never reached the `div`).
+
+**Numbers.** Same-machine alternating pairs (old `1e97268` vs new, min of 2):
+MDN load 7,383 -> 6,634 ms (style 1,173 -> 556), rust-blog 1,304 -> 1,048,
+markdown-guide 2,772 -> 2,503, usa.gov 4,722 -> 4,232, Dawn collection
+4,213 -> 3,762, Rust Book 1,466 -> 1,208, GitHub login 3,234 -> 2,989,
+govuk 998 -> 939, voidhosting 3,645 -> 3,512; equal within noise: HN, npr,
+css2 (three more pairs: mixed), Lobsters (+25-80 ms, all in the document's own
+fetch before any changed code runs; DCL 355-413 vs 369-381). Frames (48,
+`--wait=3000`): Dawn product p95 444 -> 93 ms, Dawn collection 299 -> 62 ms,
+Rust Book 170 -> 8 ms. `artifacts/perf/r14-after` (new VM, see open items)
+against `r13-after` over the 30 1024 rows: total style 11.6 -> 5.5 s, total
+load 70.5 -> 63.1 s, summed frame p95 658 -> 279 ms; pages over a 16.7 ms
+p95: dawn-product, rust-book, dawn-collection, iana-root -> dawn-product
+(61.9), dawn-collection (71.9), markdown-guide (20.8), css2 (17.6). Markdown
+Guide and css2 frame p95 rose 16.2 -> 20.8 and 13.8 -> 17.6 in that
+cross-VM run; not re-measured in pairs yet.
+
+### Text, observers and quirks batch, 2026-12-10
+
+Commits after `1e8ed4e` (observers + abspos `77b5cdc`, then the batch below).
+Found by diffing `compare_tree.mjs` output on NPR, HN, Dawn and Paul Graham.
+
+- **FreeType advances for the embedded DejaVu faces** (`veyra-paint/src/fonts.rs`,
+  `freetype_hinted_advance`): fixed-point size/scale/advance rounding, with the
+  ppem rounded to whole pixels for TrueType fonts whose `head.flags` bit 3 is
+  set. A 6,768-glyph probe (3 families x 2 weights x 12 sizes, ASCII) went from
+  6,655 to 6,768 matches with Chromium; NPR 29 -> 0 mismatched elements, HN
+  527 -> 301. `K` at 16px is 11px, not 10.
+- **`f` ligatures in embedded faces** (`embedded_shaped_glyphs`): runs
+  containing `ff/fi/fl` shape through rustybuzz in layout and in paint
+  (`ff` is one 11px glyph). Letter-spacing turns them off.
+- **Outer box-shadow excludes the border box** (`paint_shadows`): Dawn's input
+  and button outlines (`0 0 0 1px` on transparent `::after`) painted solid grey.
+- **Single-line flex container clamps its line to min-height** (was missing:
+  centred labels sat at the top of Dawn's 46px button).
+- **Form-control `box-sizing`** now follows Chromium's html.css: content-box for
+  text-like inputs and textarea in standards mode, border-box in quirks.
+- **Quirks line height**: only a line with text directly in the block gets the
+  strut, and its floor is the text's own height (Paul Graham's essay list
+  9,262 -> 5,023 px vs Chromium 5,019). `align=left/right` on images/tables
+  floats them, `hspace/vspace`, table `align=center`.
+- **Window named properties**: `<div id=foo>` is the global `foo`
+  (`Interp::named_global`, index rebuilt on DOM mutation).
+- Conformance gained `absolute-in-auto-height-block`, `flex-single-line-min-height`
+  and `quirks-line-height-and-image-align` (now 135/135).
+
+**Sweep** (`artifacts/realpages-r17`, final tree, same Chromium PNGs as r13): all
+60 **8.84% -> 8.84%**, 58 without the Shopify bot challenge 8.975 -> 8.885,
+52 comparable 8.80 -> 8.795; 1024x768 10.22 -> 10.21, 1440x900 6.96 -> 6.87.
+Real wins: Debian 13.57 -> 10.57 / 15.52 -> 13.43, Paul Graham essay
+11.67 -> 9.30 / 8.30 -> 6.61, Dawn product 1440 3.34 -> 2.23, Bootstrap docs
+-0.8 pp, NPR -0.9/-0.7. Live-content movers: usa.gov (hero), Lobsters
+(front page), HN +1.0/+0.7 (height 1217 -> 1214, live front page),
+lite-cnn +0.7. rust-lang.org +0.13/+0.15 pp (no height change) is the one
+small unexplained regression; not yet attributed.
+
+Open: Paul Graham `articles.html` still 4 px off (the `<map>` element and a
+float-clear `<br>` row); HN 301 elements still off; rust-lang.org and OpenBSD
+FAQ are 28-57 px taller than Chromium; text rasterisation (fontdue vs FreeType)
+remains the dominant pixel cause on 58/60 captures and needs a native-library
+decision from the user.
+
 ## WebGL and three.js
 
 three.js r162 (its last release with a WebGL 1 fallback) and the current
@@ -2334,11 +2484,11 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
    shorter after the table pass; Debian header, Tailwind sidebar/step list and
    OpenBSD still collapse.
 5. **JavaScript-heavy loads are slow.** Network waits are mostly gone since
-   the parallel-loading round (subresources fetch in parallel); what remains
-   is the interpreter and full restyles after bulk DOM insertion — IANA's
-   DataTables (~4.5 s to load), MDN's `index.js` (~1 s of execution), Dawn's
-   theme scripts (~2 s of style). Row groups' 0×0 rects were fixed in the
-   tenth round.
+   the parallel-loading round, and speed round 6 removed most restyle cost
+   (Dawn style 1.8 s -> ~0.13 s, MDN 1.0 -> 0.6 s); what remains is the
+   interpreter — IANA's DataTables (~1.5 s of style plus script), MDN's
+   `index.js` (~1 s of execution) — and Dawn's scroll frames (60-70 ms p95,
+   mostly lazy-image rebuilds and paint).
 6. **Floats before a block whose top margin collapses through `body`** sit
    16 px too low (also in the old build).
 7. **Implemented in the last two sweeps**: `display: table` on any element
@@ -2377,13 +2527,13 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
    page. Its heights are close (−5.8%) but content is laid out differently; GTM
    hits the step limit. Root-cause the first large divergence with `--first=80`,
    then fix the callback/tag re-arm loop rather than papering over pixels.
-4. **Script-driven restyles.** With the network waits gone (parallel-loading
-   round), IANA's remaining load is DataTables plus full restyles (cumulative
-   style 1.4-1.7 s at 1024, Dawn product ~2 s): more than 256 dirty nodes falls back to
-   restyling the whole document. Restyling only the inserted subtrees (and
-   their sibling-selector dependents) is the next page-load lever; profile with
-   `valgrind --tool=callgrind` on a reduced local copy (`<base href>` keeps its
-   CSS and scripts live) and confirm screenshots stay byte-identical.
+4. **IANA's style time and Dawn's scroll frames.** Speed round 6 made
+   restyles incremental for class changes and bulk inserts; IANA still spends
+   ~1.3-1.5 s in style (DataTables rewrites rows through `innerHTML`, which
+   takes the generic mutation path) and Dawn scrolls at 60-70 ms p95 from
+   lazy-image rebuilds. Profile with `perf record -g` (install
+   `linux-tools-generic`; `/usr/lib/linux-tools/*/perf`) and `VEYRA_DEBUG_PUMP=1`,
+   and keep `--paintcheck`/`--scrollcheck` at 0.
 5. **Debian's remaining 27 px block gap** (`div [1/1/0/0]`, 501.7 vs 529.1 px
    in `compare_tree.mjs`), now that its column widths match.
 

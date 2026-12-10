@@ -143,7 +143,9 @@ pub fn record_page(cfg: &PaintConfig) -> crate::DisplayList {
 /// region instead of a fresh canvas.
 pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMode) -> Canvas {
     let scale = cfg.scale.clamp(0.25, 4.0);
+    let t0 = std::time::Instant::now();
     let mut texts: HashMap<Option<NodeId>, Vec<&TextFragment>> = HashMap::new();
+    // (`VEYRA_DEBUG_PAINT_TIME` prints this region's setup and walk time.)
     for t in &cfg.tree.texts {
         texts.entry(t.owner).or_default().push(t);
     }
@@ -170,8 +172,12 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
         root: cfg.tree.root.as_ref().map(|r| r as *const LayoutBox).unwrap_or(std::ptr::null()),
         canvases: cfg.canvases,
     };
+    let t1 = std::time::Instant::now();
     if let Some(root) = &cfg.tree.root {
         painter.paint_box(root, false);
+    }
+    if std::env::var_os("VEYRA_DEBUG_PAINT_TIME").is_some() {
+        eprintln!("PAINTTIME setup={:?} walk={:?} clip={clip:?}", t1 - t0, t1.elapsed());
     }
     painter.canvas
 }
@@ -242,9 +248,32 @@ impl<'a> Painter<'a> {
     }
 
     fn paint_box(&mut self, b: &LayoutBox, skip_layer: bool) {
+        static DEBUG_BOX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *DEBUG_BOX.get_or_init(|| std::env::var_os("VEYRA_DEBUG_PAINT_BOX").is_some()) {
+            let t = std::time::Instant::now();
+            self.paint_box_inner(b, skip_layer);
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            if ms > 4.0 {
+                eprintln!(
+                    "PAINTBOX {ms:.1}ms node={:?} rect={:?} layer={} clip={} kids={} op={} tf={}",
+                    b.node, b.rect, skip_layer, b.clip, b.children.len(), b.style.opacity, b.style.transform.is_some()
+                );
+            }
+            return;
+        }
+        self.paint_box_inner(b, skip_layer)
+    }
+
+    fn paint_box_inner(&mut self, b: &LayoutBox, skip_layer: bool) {
         // `clip: rect(0,0,0,0)` takes the box and its subtree out of painting
         // while leaving it in the DOM (and readable to assistive tech).
         if b.style.clip_hidden || b.node.is_some_and(|n| self.hidden.contains(&n)) {
+            return;
+        }
+        // Opacity applies to the whole subtree, so nothing under a fully
+        // transparent box can show. Painting it into a layer only to composite
+        // at zero cost mdBook ~7 ms per hidden code-block toolbar per frame.
+        if b.style.opacity <= 0.0 {
             return;
         }
         match self.fixed_mode {
@@ -484,21 +513,15 @@ impl<'a> Painter<'a> {
 
     fn paint_shadows(&mut self, b: &LayoutBox) {
         let clip = self.clip_rect();
-        // A shadow under an opaque background is painted and then covered
-        // again. On a large fixed banner the six blurred passes dominate a
-        // band repaint, so the covered inner rectangle is skipped: the rounded
-        // corners stay outside it and the background still covers the rest
-        // exactly. This used to be limited to boxes over 20,000 px and a solid
-        // `background-color`, which skipped every gradient-filled card; the
-        // test page of 900 such cards paid 58 ms of shadow passes for a 120 px
-        // band. The rule is now "the background is opaque and covers the box",
-        // for any size, with the same pixels: an opaque background hides the
-        // shadow under it either way.
-        let inner = if b.style.opacity >= 0.999 && Self::background_covers_box(b) {
-            Some((self.map(b.rect), b.style.border_radius * self.scale))
-        } else {
-            None
-        };
+        // An outer shadow is drawn only outside the border box (CSS
+        // Backgrounds §7.1). Dawn draws its input and button outlines as
+        // `0 0 0 1px` shadows on transparent `::after` boxes; filling the
+        // whole shadow rectangle painted those boxes solid grey. The excluded
+        // area is a plus of whole pixels inside the box; the corner squares of
+        // a rounded box are still painted (approximation inside the curve).
+        // Under an opaque background this is pixel-identical to painting the
+        // full shadow and covering it, and skips the hidden work.
+        let inner = Some((self.map(b.rect), b.style.border_radius * self.scale));
         for sh in &b.style.box_shadows {
             if sh.inset {
                 continue;
@@ -535,54 +558,6 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-    }
-
-    /// True when the box's own background paints an opaque colour over its
-    /// whole border box, so a shadow drawn underneath it is invisible. A
-    /// gradient counts only when every stop is opaque and the layer is not
-    /// scaled or positioned away from the box; images never count, because a
-    /// PNG can be translucent.
-    fn background_covers_box(b: &LayoutBox) -> bool {
-        if b.clip
-            || b.style.background_clip != BackgroundClip::BorderBox
-            || b.style.mask_image.is_some()
-        {
-            return false;
-        }
-        if b.style.background_layers.is_empty() {
-            return b.style.background_color.a == 255;
-        }
-        // A fixed layer is positioned against the viewport, so it need not
-        // cover this box at all.
-        if b.style.background_fixed {
-            return false;
-        }
-        for (i, layer) in b.style.background_layers.iter().enumerate() {
-            if let Some((_, stops)) = &layer.gradient {
-                if stops.is_empty() || stops.iter().any(|s| s.color.a != 255) {
-                    return false;
-                }
-            } else if layer.image.is_some() {
-                return false;
-            } else {
-                continue;
-            }
-            // A layer that is scaled down or packed to its content leaves part
-            // of the box uncovered.
-            let size = if b.style.background_sizes.is_empty() {
-                veyra_css::style::BackgroundSize::Auto
-            } else {
-                b.style.background_sizes[i % b.style.background_sizes.len()]
-            };
-            if matches!(
-                size,
-                veyra_css::style::BackgroundSize::Contain
-                    | veyra_css::style::BackgroundSize::Explicit(..)
-            ) {
-                return false;
-            }
-        }
-        true
     }
 
     /// Paints a shadow over `clip` but outside the opaque plus of a rounded
@@ -1226,7 +1201,7 @@ impl<'a> Painter<'a> {
                 }
                 let g = self.fonts.glyph(spec, ch);
                 // Advances are hinted to whole pixels, matching `measure`.
-                pen -= g.advance.round() + spec.letter_spacing;
+                pen -= self.fonts.grid_advance(spec, ch).unwrap_or_else(|| g.advance.round()) + spec.letter_spacing;
                 let gx = (pen + g.xmin as f32).round() as i32;
                 let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
                 self.canvas
@@ -1235,7 +1210,7 @@ impl<'a> Painter<'a> {
             return;
         }
         if !rtl {
-            if let Some(glyphs) = self.fonts.shaped_glyphs(text, spec) {
+            if let Some(glyphs) = self.fonts.shaped_glyphs(text, spec).or_else(|| self.fonts.embedded_shaped_glyphs(text, spec)) {
                 let mut pen = left;
                 for sg in glyphs {
                     let g = self.fonts.glyph_by_id(spec, sg.face, sg.glyph_id);
@@ -1270,7 +1245,7 @@ impl<'a> Painter<'a> {
                 .draw_glyph(&g, gx, gy, color, clip, opacity);
             pen += match &shaped {
                 Some(adv) => adv.get(i).copied().unwrap_or(g.advance),
-                None => g.advance.round() + spec.letter_spacing,
+                None => self.fonts.grid_advance(spec, ch).unwrap_or_else(|| g.advance.round()) + spec.letter_spacing,
             };
         }
     }
@@ -1614,7 +1589,7 @@ impl<'a> Painter<'a> {
         opacity: f32,
         clip: Rect,
     ) {
-        if let Some(glyphs) = self.fonts.shaped_glyphs(text, spec) {
+        if let Some(glyphs) = self.fonts.shaped_glyphs(text, spec).or_else(|| self.fonts.embedded_shaped_glyphs(text, spec)) {
             let mut pen = x;
             for sg in glyphs {
                 let g = self.fonts.glyph_by_id(spec, sg.face, sg.glyph_id);
@@ -1647,7 +1622,7 @@ impl<'a> Painter<'a> {
                 .draw_glyph(&g, gx, gy, color, clip, opacity);
             pen += match &shaped {
                 Some(adv) => adv.get(i).copied().unwrap_or(g.advance),
-                None => g.advance.round() + spec.letter_spacing,
+                None => self.fonts.grid_advance(spec, ch).unwrap_or_else(|| g.advance.round()) + spec.letter_spacing,
             };
         }
     }
@@ -1713,37 +1688,27 @@ impl<'a> Painter<'a> {
     }
 
     fn subtree_bounds(&self, b: &LayoutBox) -> Rect {
+        // The subtree's nodes are collected once: testing each of the page's
+        // text fragments with its own subtree walk was quadratic, and mdBook's
+        // transformed sidebar (hundreds of links) cost ~100 ms per scroll frame.
         let mut out = b.rect;
+        let mut nodes: HashSet<NodeId> = HashSet::new();
         let mut stack = vec![b];
         while let Some(cur) = stack.pop() {
             out = union(out, cur.rect);
+            if let Some(n) = cur.node {
+                nodes.insert(n);
+            }
             for c in &cur.children {
                 stack.push(c);
             }
         }
         for t in self.all_texts {
-            let inside = t.owner.is_some_and(|o| self.node_in_subtree(b, o));
-            if inside {
+            if t.owner.is_some_and(|o| nodes.contains(&o)) {
                 out = union(out, t.rect);
             }
         }
         out
-    }
-
-    fn node_in_subtree(&self, root: &LayoutBox, node: NodeId) -> bool {
-        if root.node == Some(node) {
-            return true;
-        }
-        let mut stack = vec![root];
-        while let Some(cur) = stack.pop() {
-            if cur.node == Some(node) {
-                return true;
-            }
-            for c in &cur.children {
-                stack.push(c);
-            }
-        }
-        false
     }
 
     fn composite_transformed(&mut self, layer: &Canvas, bounds: Rect, t: &Transform2D, opacity: f32) {

@@ -118,7 +118,56 @@ impl Canvas {
             ops.push(DrawOp::Image { image: img.clone(), dst, clip, radius, opacity, smooth });
             return;
         }
+        // A large image drawn at a size other than its own is resampled per
+        // pixel on every paint; scrolling a product grid re-ran the bilinear
+        // filter for every visible image on every frame (Dawn: 7-19 ms each).
+        // Keep the resampled pixels for that size and sub-pixel phase.
+        if smooth && dst.w * dst.h >= 4096.0 && dst.w <= 4096.0 && dst.h <= 4096.0 {
+            if let Some(grid) = scaled_grid(img, dst) {
+                self.draw_scaled_grid(&grid, dst, clip, radius, opacity);
+                return;
+            }
+        }
         self.draw_image(img, dst, clip, radius, opacity, smooth);
+    }
+
+    fn draw_scaled_grid(&mut self, grid: &ScaledGrid, dst: Rect, clip: Rect, radius: f32, opacity: f32) {
+        let area = dst.intersection(&clip);
+        if area.is_empty() {
+            return;
+        }
+        let radius = radius.min(dst.w / 2.0).min(dst.h / 2.0);
+        let (ox, oy) = (dst.x.floor() as i32, dst.y.floor() as i32);
+        for y in (area.y.floor() as i32)..(area.bottom().ceil() as i32) {
+            let j = (y - oy) as usize;
+            if j >= grid.h {
+                continue;
+            }
+            for x in (area.x.floor() as i32)..(area.right().ceil() as i32) {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                if px < area.x || px > area.right() || py < area.y || py > area.bottom() {
+                    continue;
+                }
+                let i = (x - ox) as usize;
+                if i >= grid.w {
+                    continue;
+                }
+                let cov = if radius > 0.5 {
+                    let d = rounded_sdf(px, py, dst, radius);
+                    (0.5 - d).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                if cov <= 0.0 {
+                    continue;
+                }
+                let color = grid.pixels[j * grid.w + i];
+                if color.a > 0 {
+                    self.blend(x, y, color, cov * opacity);
+                }
+            }
+        }
     }
 
     /// Draws a shared glyph at integer pixel position `(x, y)`.
@@ -993,4 +1042,68 @@ mod tests {
         let png = c.to_png();
         assert_eq!(&png[1..4], b"PNG");
     }
+}
+
+/// An image resampled to one drawn size and sub-pixel phase: the colour of
+/// every device pixel of the destination box, indexed from its top-left
+/// whole pixel.
+struct ScaledGrid {
+    w: usize,
+    h: usize,
+    pixels: Vec<Color>,
+}
+
+thread_local! {
+    static SCALED: std::cell::RefCell<(std::collections::HashMap<(usize, u32, u32, u32, u32), (std::sync::Weak<Image>, Arc<ScaledGrid>)>, usize)> =
+        std::cell::RefCell::new((std::collections::HashMap::new(), 0));
+}
+
+/// The cached resampling of `img` for `dst`'s size and fractional offset,
+/// computed with the same bilinear filter `draw_image` uses. None when the
+/// grid would be too large to keep.
+fn scaled_grid(img: &Arc<Image>, dst: Rect) -> Option<Arc<ScaledGrid>> {
+    const BUDGET: usize = 96 << 20;
+    if img.width == 0 || img.height == 0 {
+        return None;
+    }
+    let (fx, fy) = (dst.x - dst.x.floor(), dst.y - dst.y.floor());
+    let key = (Arc::as_ptr(img) as usize, dst.w.to_bits(), dst.h.to_bits(), fx.to_bits(), fy.to_bits());
+    let found = SCALED.with(|c| {
+        let c = c.borrow();
+        c.0.get(&key).and_then(|(weak, grid)| weak.upgrade().filter(|live| Arc::ptr_eq(live, img)).map(|_| grid.clone()))
+    });
+    if found.is_some() {
+        return found;
+    }
+    let w = (fx + dst.w).ceil() as usize + 1;
+    let h = (fy + dst.h).ceil() as usize + 1;
+    let bytes = w * h * 4;
+    if bytes > BUDGET / 4 {
+        return None;
+    }
+    let mut pixels = Vec::with_capacity(w * h);
+    for j in 0..h {
+        let py = j as f32 + 0.5 - fy;
+        let v = (py / dst.h).clamp(0.0, 1.0) * (img.height - 1) as f32;
+        for i in 0..w {
+            let px = i as f32 + 0.5 - fx;
+            let u = (px / dst.w).clamp(0.0, 1.0) * (img.width - 1) as f32;
+            pixels.push(img.sample_bilinear(u, v));
+        }
+    }
+    let grid = Arc::new(ScaledGrid { w, h, pixels });
+    SCALED.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.1 + bytes > BUDGET {
+            c.0.retain(|_, (weak, _)| weak.strong_count() > 0);
+            c.1 = c.0.values().map(|(_, g)| g.w * g.h * 4).sum();
+            if c.1 + bytes > BUDGET {
+                c.0.clear();
+                c.1 = 0;
+            }
+        }
+        c.0.insert(key, (Arc::downgrade(img), grid.clone()));
+        c.1 += bytes;
+    });
+    Some(grid)
 }
