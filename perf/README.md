@@ -79,10 +79,6 @@ describes.
 - `VEYRA_DEBUG_INCREMENTAL=1` prints `accepted:` with the block, its old and new
   height, or the guard that declined, or why it was not attempted. Count the
   reasons to see which rule to look at next.
-- `VEYRA_NO_SHADOW_RASTER=1` puts every blurred box shadow back on the old
-  six-rect stack. That stack is what the box painted before the blurred raster
-  existed, so this switch is the "before" side of a shadow A/B and of a
-  before/after image pair.
 - `VEYRA_NO_SHADOW_CACHE=1` rebuilds every shadow raster on every frame, so the
   cost of the cache itself can be seen.
 - `VEYRA_DEBUG_SHADOW=1` prints one `SHADOW` line per paint region: shadow

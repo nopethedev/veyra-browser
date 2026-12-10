@@ -41,14 +41,25 @@ const result = await page.evaluate(async ([ua, ub]) => {
   let max = 0;
   let sum = 0;
   let total = pa.w * pa.h;
+  // Bounding box of the changed pixels, so it is visible at a glance whether
+  // only the shadows moved or something else did too.
+  let x0 = pa.w, y0 = pa.h, x1 = -1, y1 = -1;
   for (let i = 0; i < pa.d.length; i += 4) {
     let diff = 0;
     for (let k = 0; k < 3; k++) diff = Math.max(diff, Math.abs(pa.d[i + k] - pb.d[i + k]));
-    if (diff > 0) pixels++;
-    if (diff > max) max = diff;
     sum += diff;
+    if (diff === 0) continue;
+    pixels++;
+    if (diff > max) max = diff;
+    const p = i / 4;
+    const x = p % pa.w;
+    const y = (p / pa.w) | 0;
+    if (x < x0) x0 = x;
+    if (y < y0) y0 = y;
+    if (x > x1) x1 = x;
+    if (y > y1) y1 = y;
   }
-  return { w: pa.w, h: pa.h, pixels, total, share: pixels / total, max, mean: sum / total };
+  return { w: pa.w, h: pa.h, pixels, total, share: pixels / total, max, mean: sum / total, bbox: [x0, y0, x1 - x0 + 1, y1 - y0 + 1] };
 }, [url(a), url(b)]);
 await browser.close();
 
@@ -60,6 +71,7 @@ if (json) {
   console.log(
     `${result.w}x${result.h}: ${result.pixels} of ${result.total} pixels differ ` +
       `(${(result.share * 100).toFixed(2)}%), max channel delta ${result.max}/255, ` +
-      `mean ${result.mean.toFixed(3)}/255`,
+      `mean ${result.mean.toFixed(3)}/255, changed area x${result.bbox[0]} y${result.bbox[1]} ` +
+      `${result.bbox[2]}x${result.bbox[3]}`,
   );
 }

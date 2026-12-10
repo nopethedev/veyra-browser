@@ -68,12 +68,12 @@ cards is `raster_builds=0 raster_hits=4` at 0.58 ms. One frame in that run took
    outside the shape. `paint_bounds`, `fixed_ink` and `ink_margin` used `blur`,
    which would clip the outermost, nearly-empty part of the falloff. They now
    use `blur * 1.5`. This only widens the cull, so no pixel moves.
-5. **Small blurs keep the old stack.** Shadows under 2.5 device pixels stay on
-   the six-rect stack. A stack that fits inside two pixels lands entirely in the
-   anti-aliased edge, so it cannot band, and the pinned `hover-focus` goldens
-   are exactly that stack (`0 1px 2px rgba(0,0,0,.12)`). Anything wider bands
-   and now gets the raster. `VEYRA_NO_SHADOW_RASTER=1` forces the old path for
-   an A/B.
+5. **Small blurs use the exact kernel.** Below sigma 2 (`SMALL_SIGMA`) the blur
+   is a true separable Gaussian kernel of at most thirteen taps, not box
+   passes: three box passes match a Gaussian's variance but not its shape, and
+   a 1 px blur at 1x is sigma 0.5, where the box version is a hard edge. The
+   six-rect stack and its `VEYRA_NO_SHADOW_RASTER` switch are **deleted**; there
+   is one shadow path.
 
 ## Quality
 
@@ -118,13 +118,73 @@ paint-heavy:
 The two images are in `perf/paint-shadows-2026-12-10/`:
 [before](paint-shadows-2026-12-10/before.png) and
 [after](paint-shadows-2026-12-10/after.png). The before image was shot from the
-same binary with `VEYRA_NO_SHADOW_RASTER=1`, and its md5 equals the pinned
-golden, which is what makes the diff trustworthy.
+same binary with the old stack still in it (`VEYRA_NO_SHADOW_RASTER`, since
+deleted), and its md5 equals the pinned golden, which is what makes the diff
+trustworthy.
+
+### hover-focus, after the stack was deleted
+
+The follow-up chunk removed the stack entirely, so the `hover-focus` page moved
+as well. Its shadow is `0 1px 2px rgba(0,0,0,.12)`.
+
+| state | old md5 | new md5 | pixels changed | max delta | mean delta |
+|---|---|---|---:|---:|---:|
+| plain | `584b26ea5df4e23a452fd5f6b4510706` | `636e8102bab3ac411ba13918a54d1974` | 7,400 (0.94%) | 39/255 | 0.166/255 |
+| `--hover 300,70` | `a1f06239aaee98a292ad6e24f56fde2f` | `43ed8988c2a843eb25a4c50b69712f65` | 7,400 (0.94%) | 39/255 | 0.166/255 |
+| `--focus "#field"` | `9f546d99b61ac2b12ec7f24905a990ef` | `07aabfec0a544b6da855885c0324f4a5` | 7,400 (0.94%) | 39/255 | 0.166/255 |
+
+The changed pixels have one bounding box for all three states: x 210, y 15,
+604x213. That is the three cards' own rectangle, so only the shadow ring moved;
+no glyph, border, link or input pixel moved. Images:
+[plain before](paint-shadows-2026-12-10/hover-focus-plain-before.png) /
+[plain after](paint-shadows-2026-12-10/hover-focus-plain-after.png),
+[hover before](paint-shadows-2026-12-10/hover-focus-hover-before.png) /
+[hover after](paint-shadows-2026-12-10/hover-focus-hover-after.png),
+[focus before](paint-shadows-2026-12-10/hover-focus-focus-before.png) /
+[focus after](paint-shadows-2026-12-10/hover-focus-focus-after.png).
+
+The largest single change is 39/255 at (212, 78): 203 grey before, 242 after.
+That is the band right under the card's edge, where the six stacked layers were
+much darker than a correct Gaussian at sigma 1. The old shadow was too dark at
+the box edge and stopped dead a few pixels out; the new one fades properly.
+
+### Small shadows against a true Gaussian
+
+`small_blurs_match_a_gaussian_at_1x_and_2x`, square shape, reference is the
+shape's area coverage convolved with the exact Gaussian:
+
+| blur | scale | sigma (device px) | passes | max delta | mean delta |
+|---|---:|---:|---|---:|---:|
+| 1 px | 1x | 0.5 | exact kernel | 22/255 | 1.903/255 |
+| 2 px | 1x | 1.0 | exact kernel | 4/255 | 0.560/255 |
+| 3 px | 1x | 1.5 | exact kernel | 2/255 | 0.400/255 |
+| 1 px | 2x | 1.0 | exact kernel | 4/255 | 0.560/255 |
+| 2 px | 2x | 2.0 | exact kernel | 2/255 | 0.307/255 |
+| 3 px | 2x | 3.0 | box passes, radii 2.125 | 2/255 | 0.569/255 |
+
+Scale only enters through `sigma = blur * scale / 2`, so 1 px at 2x is the same
+job as 2 px at 1x and the numbers are identical. There is no per-device-pixel
+threshold left to break.
+
+**The one honest gap: a 1 px blur at 1x (sigma 0.5).** Max delta 22/255, mean
+1.903/255. The cause is that the shape is rasterised as per-pixel area coverage,
+which is itself a one-pixel box, so the result carries that extra blur on top of
+the Gaussian (effective sigma 0.58 instead of 0.5). At that size one pixel of
+softening is the whole feature: the shadow reads as a soft 3 px edge, not a
+smudge. Rendered at 1x:
+`box-shadow: 0 1px 2px rgba(0,0,0,.45)` gives the column under the box
+`175, 220, 248, 255, 255…` (white is 255) — a visible falloff, not an invisible
+or mushy band. A 1 px shadow cannot get sharper than its own anti-aliasing
+without turning into a hard edge.
+
+`scripts/png_diff.mjs` also prints the bounding box of the changed pixels now,
+which is how the "only the shadow" claim above was checked.
 
 ## A/B
 
-Same binary, same page, alternating runs: `VEYRA_NO_SHADOW_RASTER=1` (the code
-path that was there before) against the default. 3 sessions x 2 repeats each,
+Same binary, same page, alternating runs: the old six-rect stack (then behind
+`VEYRA_NO_SHADOW_RASTER`, now deleted) against the blurred raster. 3 sessions x
+2 repeats each,
 minimum of the session, with every session shown so the spread is visible.
 `paint-heavy` at 1024x768, 48 scroll frames by 120 px.
 
@@ -165,3 +225,8 @@ a cache hit and 1.43-1.50 ms when one new card enters, after.
   different scroll offset also builds nothing, and the image does move.
 - `painter::tests::a_blurred_shadow_fades_in_small_steps_and_ends` — smooth,
   monotonic falloff that ends.
+- `shadows::tests::small_blurs_match_a_gaussian_at_1x_and_2x` — the table above.
+
+No test was deleted for the stack removal. The painter tests that covered it
+(`renders_box_shadows_and_borders`, `a_blurred_shadow_fades_in_small_steps_and_ends`)
+run on the one remaining path.

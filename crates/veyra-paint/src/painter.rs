@@ -196,14 +196,6 @@ mod shadow {
     pub static BOXES: AtomicU64 = AtomicU64::new(0);
     pub static BLOBS: AtomicU64 = AtomicU64::new(0);
 
-    /// `VEYRA_NO_SHADOW_RASTER` puts every blurred shadow back on the old
-    /// six-rect stack. The pixels of that stack are the ones this box had
-    /// before the blurred raster existed, so the switch is what an A/B or a
-    /// before/after image is measured against.
-    pub fn raster_off() -> bool {
-        std::env::var_os("VEYRA_NO_SHADOW_RASTER").is_some()
-    }
-
     pub fn verbose() -> u8 {
         std::env::var("VEYRA_DEBUG_SHADOW")
             .ok()
@@ -254,13 +246,6 @@ struct Painter<'a> {
     root: *const LayoutBox,
     canvases: Option<&'a HashMap<NodeId, Arc<Image>>>,
 }
-
-/// Shadows under this blur (device pixels) keep the old stack of six
-/// translucent rounded rects. A blur that fits inside two pixels cannot band —
-/// the whole stack lands in the anti-aliased edge — and the pinned `hover-focus`
-/// goldens contain exactly that stack, so it stays as it is. Anything wider gets
-/// the blurred raster.
-const LEGACY_STACK_MAX_BLUR: f32 = 2.5;
 
 /// A box painted in its stacking context's positioned layers rather than
 /// where it sits in the tree, with the overflow clips of its ancestors
@@ -577,7 +562,6 @@ impl<'a> Painter<'a> {
         // full shadow and covering it, and skips the hidden work.
         let inner = Some((self.map(b.rect), b.style.border_radius * self.scale));
         let debug = shadow::verbose();
-        let (mut px_total, mut steps_taken, mut ns_total) = (0u64, 0u64, 0u64);
         for sh in &b.style.box_shadows {
             if sh.inset {
                 continue;
@@ -609,7 +593,7 @@ impl<'a> Painter<'a> {
                 } else {
                     self.canvas.fill_round_rect(mapped, radius, sh.color, clip);
                 }
-            } else if blur >= LEGACY_STACK_MAX_BLUR && !shadow::raster_off() {
+            } else {
                 // A real Gaussian, built once and blitted from the cache: the
                 // shadow's own pixels do not depend on the scroll offset, so a
                 // frame that only moved the viewport reuses them.
@@ -629,9 +613,6 @@ impl<'a> Painter<'a> {
                 if debug > 0 {
                     let ns = t.elapsed().as_nanos() as u64;
                     let px = (raster.w * raster.h) as u64;
-                    ns_total += ns;
-                    px_total += px;
-                    steps_taken += 1;
                     shadow::NS.fetch_add(ns, Ordering::Relaxed);
                     shadow::PX.fetch_add(px, Ordering::Relaxed);
                     shadow::STEPS.fetch_add(1, Ordering::Relaxed);
@@ -642,41 +623,6 @@ impl<'a> Painter<'a> {
                         );
                     }
                 }
-                let _ = (px_total, steps_taken, ns_total);
-            } else {
-                let steps = 6;
-                let t_steps = std::time::Instant::now();
-                for i in 0..steps {
-                    let grow = blur * (1.0 - i as f32 / steps as f32) * 0.9;
-                    let r = Rect::new(base.x - grow, base.y - grow, base.w + grow * 2.0, base.h + grow * 2.0);
-                    let alpha = (sh.color.a as f32 * 0.32).clamp(0.0, 255.0) as u8;
-                    let color = Color::rgba(sh.color.r, sh.color.g, sh.color.b, alpha);
-                    let mapped = self.map(r);
-                    let t = std::time::Instant::now();
-                    if let Some(inner) = inner {
-                        self.shadow_outside(mapped, radius + grow * self.scale, color, clip, inner);
-                    } else {
-                        self.canvas
-                            .fill_round_rect(mapped, radius + grow * self.scale, color, clip);
-                    }
-                    if debug > 0 {
-                        let ns = t.elapsed().as_nanos() as u64;
-                        let px = (mapped.intersection(&clip).w.max(0.0) * mapped.intersection(&clip).h.max(0.0)) as u64;
-                        ns_total += ns;
-                        px_total += px;
-                        steps_taken += 1;
-                        shadow::NS.fetch_add(ns, Ordering::Relaxed);
-                        shadow::PX.fetch_add(px, Ordering::Relaxed);
-                        shadow::STEPS.fetch_add(1, Ordering::Relaxed);
-                        if debug >= 2 {
-                            eprintln!(
-                                "SHADOWSTEP i={i} grow={grow:.1} box={:.0}x{:.0} px={px} us={:.0}",
-                                mapped.w, mapped.h, ns as f64 / 1000.0
-                            );
-                        }
-                    }
-                }
-                let _ = (t_steps, px_total, steps_taken, ns_total);
             }
         }
     }
@@ -2029,7 +1975,7 @@ mod tests {
             assert!(w[1] >= w[0], "the falloff must be monotonic: {column:?}");
             assert!(w[1] - w[0] <= 12, "no jumps in the falloff: {column:?}");
         }
-        // The old six-rect stack produced six plateaus and then stopped; a
+        // A stacked-rectangle fake produces a few plateaus and then stops; a
         // real blur uses most of the 8-bit range.
         let distinct = column.iter().collect::<std::collections::HashSet<_>>().len();
         assert!(distinct >= 20, "the falloff must be smooth, not stepped: {column:?}");

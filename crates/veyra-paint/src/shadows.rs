@@ -17,6 +17,8 @@ use std::rc::Rc;
 
 use veyra_common::Rect;
 
+use crate::blur::BoxPass;
+
 /// One cached raster, in device pixels, positioned at `(x, y)` on the canvas.
 pub struct Raster {
     /// Offset of the raster's top-left from `floor` of the shape's top-left.
@@ -83,38 +85,69 @@ fn q(v: f32) -> i32 {
 /// about half for one extra linear pass over the padded plane.
 pub const PASSES: usize = 4;
 
-/// The box radii whose combined variance matches `sigma`, so the blur is a
+/// The box passes whose combined variance matches `sigma`, so the blur is a
 /// Gaussian of the requested size and not a knee or a stub. One pass of radius
 /// `r` has variance `((2r + 1)^2 - 1) / 12`; the passes add up.
-pub fn box_radii(sigma: f32) -> [i32; PASSES] {
+///
+/// Whole-pixel radii are tried first and kept when they land within 3% of the
+/// wanted variance, which is every blur from about 3 px up (a 12 px blur is
+/// 1.8% off). Below that a whole-pixel radius is either zero blur or a three
+/// pixel one, so the passes go fractional instead: 0.375 of a radius-1 pass for
+/// sigma 1, and so on. That is what keeps a 1 px shadow soft at both 1x and 2x
+/// device scale instead of turning it into a hard edge.
+pub fn box_radii(sigma: f32) -> [BoxPass; PASSES] {
     let want = (sigma.max(0.0)).powi(2);
+    let var = |r: i32| (((2 * r + 1) * (2 * r + 1) - 1) as f32) / 12.0;
     let center = (((12.0 * want) / PASSES as f32 + 1.0).sqrt() - 1.0) / 2.0;
     let lo = center.floor().max(0.0) as i32;
     let hi = (lo + 1).max(1);
-    let var = |r: i32| (((2 * r + 1) * (2 * r + 1) - 1) as f32) / 12.0;
-    let mut best = [hi; PASSES];
+    let mut best = [BoxPass::whole(hi); PASSES];
     let mut best_err = f32::MAX;
-    // Small exhaustive search over `lo`/`hi`: each pass is one or the other.
+    // Small exhaustive search over `lo`/`hi`: each pass is whole one or the other.
     for mask in 0..(1u32 << PASSES) {
-        let radii = (0..PASSES)
-            .map(|i| if mask & (1 << i) != 0 { hi } else { lo })
-            .collect::<Vec<_>>();
-        let radii: [i32; PASSES] = radii.try_into().unwrap();
-        let err = (radii.iter().map(|&r| var(r)).sum::<f32>() - want).abs();
+        let radii = [0; PASSES].map(|_| 0);
+        let mut radii = radii;
+        for (i, r) in radii.iter_mut().enumerate() {
+            *r = if mask & (1 << i) != 0 { hi } else { lo };
+        }
+        let passes = radii.map(BoxPass::whole);
+        let err = (passes.iter().map(|p| p.variance()).sum::<f32>() - want).abs();
         if err < best_err {
             best_err = err;
-            best = radii;
+            best = passes;
         }
     }
-    best
+    if best_err <= want * 0.03 {
+        return best;
+    }
+    // Fractional: the largest whole radius under the target, topped up to it.
+    let share = want / PASSES as f32;
+    let mut r = 0;
+    while var(r + 1) <= share && r < 64 {
+        r += 1;
+    }
+    let (v0, v1) = (var(r), var(r + 1));
+    let frac = if v1 > v0 { ((share - v0) / (v1 - v0)).clamp(0.0, 1.0) } else { 0.0 };
+    [BoxPass { r, frac }; PASSES]
 }
 
-/// Rasterises the shape, blurs it and cuts the border box out of it.
-fn build(shape: Rect, radius: f32, sigma: f32, cut: Rect, cut_radius: f32) -> Raster {
-    let sigma = sigma.max(0.05);
-    // Three sigma covers all but 0.3% of a Gaussian, and the quantization to
-    // 8-bit alpha makes the rest zero, so nothing stops at the raster edge.
-    let pad = (3.0 * sigma).ceil() as i32 + 2;
+/// Up to this sigma the blur uses the exact Gaussian kernel instead of box
+/// passes. Three box passes match a Gaussian's variance but not its shape, and
+/// below sigma 2 the difference shows: a 1 px shadow at 1x is sigma 0.5, where
+/// the box approximation is a hard edge. The kernel is at most thirteen taps
+/// here, so the exact one is also the cheap one.
+pub const SMALL_SIGMA: f32 = 2.0;
+
+/// Empty margin around the shape: three sigma covers all but 0.3% of a
+/// Gaussian, and the quantization to 8-bit alpha makes the rest zero, so
+/// nothing stops at the raster edge.
+fn pad_for(sigma: f32) -> i32 {
+    (3.0 * sigma.max(0.05)).ceil() as i32 + 2
+}
+
+/// The shape's coverage, one f32 per pixel, with `pad` empty pixels around it.
+/// Pixel (0, 0) sits at `(floor(shape.x) - pad, floor(shape.y) - pad)`.
+fn coverage(shape: Rect, radius: f32, pad: i32) -> (Vec<f32>, usize, usize) {
     let x0 = shape.x.floor() as i32 - pad;
     let y0 = shape.y.floor() as i32 - pad;
     let x1 = shape.right().ceil() as i32 + pad;
@@ -123,7 +156,6 @@ fn build(shape: Rect, radius: f32, sigma: f32, cut: Rect, cut_radius: f32) -> Ra
     let h = (y1 - y0).max(1) as usize;
     let s = Rect::new(shape.x - x0 as f32, shape.y - y0 as f32, shape.w, shape.h);
     let radius = radius.clamp(0.0, s.w.min(s.h) / 2.0);
-
     let mut plane = vec![0.0f32; w * h];
     let (cx, cy) = (s.x + s.w / 2.0, s.y + s.h / 2.0);
     let (hx, hy) = (s.w / 2.0, s.h / 2.0);
@@ -147,10 +179,30 @@ fn build(shape: Rect, radius: f32, sigma: f32, cut: Rect, cut_radius: f32) -> Ra
             plane[y * w + x] = cov;
         }
     }
+    (plane, w, h)
+}
 
-    // Box passes, horizontal and vertical, with zero padding: the plane is
-    // three sigma wide of the shape, so the edge it cannot see is empty.
-    crate::blur::box_passes(&mut plane, w, h, &box_radii(sigma));
+/// Rasterises the shape, blurs it and cuts the border box out of it.
+fn build(shape: Rect, radius: f32, sigma: f32, cut: Rect, cut_radius: f32) -> Raster {
+    let sigma = sigma.max(0.05);
+    let pad = pad_for(sigma);
+    let x0 = shape.x.floor() as i32 - pad;
+    let y0 = shape.y.floor() as i32 - pad;
+    let x1 = shape.right().ceil() as i32 + pad;
+    let y1 = shape.bottom().ceil() as i32 + pad;
+    let w = (x1 - x0).max(1) as usize;
+    let h = (y1 - y0).max(1) as usize;
+    let (mut plane, _, _) = coverage(shape, radius, pad);
+
+    // The blur, with zero padding: the plane is three sigma wide of the shape,
+    // so the edge it cannot see is empty. A small sigma uses the exact kernel
+    // (three box passes stop looking like a Gaussian below about two) and a
+    // larger one the faster box passes.
+    if sigma <= SMALL_SIGMA {
+        crate::blur::gaussian_blur(&mut plane, w, h, sigma);
+    } else {
+        crate::blur::box_passes(&mut plane, w, h, &box_radii(sigma));
+    }
 
     // The shadow is not drawn under the box's own border box, so a transparent
     // box does not show a shadow through itself.
@@ -309,6 +361,59 @@ mod tests {
         assert_eq!(stats().1, 1);
     }
 
+    /// The right reference for an 8-bit raster: the shape's own pixel coverage
+    /// convolved with a Gaussian that is averaged over each source pixel too.
+    /// Comparing against a point-sampled Gaussian would count box-versus-point
+    /// sampling as error, which at sigma 0.5 is most of it.
+    fn gaussian_reference(shape: Rect, radius: f32, sigma: f32) -> Vec<f32> {
+        let pad = pad_for(sigma);
+        let (cov, w, h) = coverage(shape, radius, pad);
+        let reach = (3.0 * sigma).ceil() as i32 + 1;
+        let q = |d: f32| {
+            0.5 * (erf((d + 0.5) / (sigma * std::f32::consts::SQRT_2))
+                - erf((d - 0.5) / (sigma * std::f32::consts::SQRT_2)))
+        };
+        let mut out = vec![0.0f32; w * h];
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let mut sum = 0.0f32;
+                for j in -reach..=reach {
+                    let sy = y + j;
+                    if sy < 0 || sy >= h as i32 {
+                        continue;
+                    }
+                    let wy = q(j as f32);
+                    if wy <= 1e-7 {
+                        continue;
+                    }
+                    for i in -reach..=reach {
+                        let sx = x + i;
+                        if sx < 0 || sx >= w as i32 {
+                            continue;
+                        }
+                        sum += cov[sy as usize * w + sx as usize] * wy * q(i as f32);
+                    }
+                }
+                out[y as usize * w + x as usize] = sum;
+            }
+        }
+        out
+    }
+
+    /// Largest channel delta and mean absolute delta of a raster against the
+    /// reference above, in 255ths.
+    fn delta_against_gaussian(raster: &Raster, refly: &[f32]) -> (i32, f64) {
+        let mut max_delta = 0i32;
+        let mut sum = 0f64;
+        for (i, want) in refly.iter().enumerate() {
+            let got = raster.alpha[i] as f32;
+            let d = (got - (want.clamp(0.0, 1.0) * 255.0)).abs();
+            max_delta = max_delta.max(d.round() as i32);
+            sum += d as f64;
+        }
+        (max_delta, sum / refly.len().max(1) as f64)
+    }
+
     #[test]
     fn the_blur_matches_a_true_gaussian() {
         // A plain square (no radius, no cut) so the reference is a Gaussian
@@ -318,10 +423,7 @@ mod tests {
         let empty = Rect::new(0.0, 0.0, 0.0, 0.0);
         let raster = cached(s, 0.0, sigma, empty, 0.0);
         let radii = box_radii(sigma);
-        let varsum: f32 = radii
-            .iter()
-            .map(|&r| (((2 * r + 1) * (2 * r + 1) - 1) as f32) / 12.0)
-            .sum();
+        let varsum: f32 = radii.iter().map(|p| p.variance()).sum();
         assert!(
             (varsum - sigma * sigma).abs() < sigma * sigma * 0.12,
             "box radii {radii:?} give sigma {}, want {sigma}",
@@ -330,29 +432,8 @@ mod tests {
 
         let nx = raster.w;
         let ny = raster.h;
-        let mut max_delta = 0i32;
-        let mut sum_delta = 0f64;
-        let mut n = 0usize;
+        let (max_delta, mean) = delta_against_gaussian(&raster, &gaussian_reference(s, 0.0, sigma));
         let (ox, oy) = raster.origin(s.x, s.y);
-        for y in 0..ny {
-            for x in 0..nx {
-                let px = ox as f32 + x as f32 + 0.5 - s.x;
-                let py = oy as f32 + y as f32 + 0.5 - s.y;
-                // 2D Gaussian coverage of the square, separable in the sense
-                // that each axis is the Gaussian CDF over the square's span.
-                let g = erf((s.w - px) / (sigma * std::f32::consts::SQRT_2))
-                    - erf((-px) / (sigma * std::f32::consts::SQRT_2));
-                let gv = erf((s.h - py) / (sigma * std::f32::consts::SQRT_2))
-                    - erf((-py) / (sigma * std::f32::consts::SQRT_2));
-                let want = ((g / 2.0) * (gv / 2.0)).clamp(0.0, 1.0) * 255.0;
-                let got = raster.alpha[y * nx + x] as f32;
-                let d = (got - want).abs();
-                max_delta = max_delta.max(d.round() as i32);
-                sum_delta += d as f64;
-                n += 1;
-            }
-        }
-        let mean = sum_delta / n as f64;
         assert!(
             max_delta <= 4 && mean <= 0.7,
             "against a Gaussian: max channel delta {max_delta}/255, mean {mean:.3}/255, radii {radii:?}"
@@ -379,6 +460,41 @@ mod tests {
         // still there. Nothing stops at the box edge.
         let ring = cut.at(s.x, s.y, 5, 20);
         assert!(ring > 20, "the shadow outside the box is still painted: {ring}");
+    }
+
+    /// A 1, 2 or 3 px shadow blur at 1x and at 2x device scale. This is where a
+    /// per-device-pixel threshold breaks: sigma is half the blur, so at 1x a
+    /// 1 px blur is sigma 0.5 and a whole-pixel radius is either nothing or a
+    /// three-pixel smear. The passes go fractional there, and this pins that
+    /// the result still follows a real Gaussian.
+    #[test]
+    fn small_blurs_match_a_gaussian_at_1x_and_2x() {
+        let s = Rect::new(0.0, 0.0, 40.0, 40.0);
+        let empty = Rect::new(0.0, 0.0, 0.0, 0.0);
+        let mut worst = 0i32;
+        for &scale in &[1.0f32, 2.0] {
+            for &blur in &[1.0f32, 2.0, 3.0] {
+                let sigma = blur * scale / 2.0;
+                let r = cached(s, 0.0, sigma, empty, 0.0);
+                let (max_delta, mean) =
+                    delta_against_gaussian(&r, &gaussian_reference(s, 0.0, sigma));
+                eprintln!(
+                    "blur {blur} at {scale}x: sigma {sigma:.2}, radii {:?}, max {max_delta}/255, mean {mean:.3}/255",
+                    box_radii(sigma)
+                );
+                worst = worst.max(max_delta);
+                // Sigma 0.5 is the one case that cannot match: the shape is
+                // rasterised as per-pixel area coverage, which is itself a one
+                // pixel box, so the result carries that extra blur on top of
+                // the Gaussian (effective sigma 0.58, not 0.5). The delta is
+                // a slightly softer edge, not a dent; every wider sigma keeps
+                // the delta small.
+                let (max_bound, mean_bound) = if sigma < 0.75 { (24, 2.5) } else { (8, 1.2) };
+                assert!(max_delta <= max_bound, "blur {blur} at {scale}x: max {max_delta}/255");
+                assert!(mean <= mean_bound, "blur {blur} at {scale}x: mean {mean:.3}/255");
+            }
+        }
+        assert!(worst > 0, "the reference must actually be compared");
     }
 
     fn erf(x: f32) -> f32 {

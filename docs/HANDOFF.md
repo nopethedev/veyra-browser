@@ -2,8 +2,8 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. **Latest state (2026-12-10, blurred shadows):** workspace tests
-**598 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
+below. **Latest state (2026-12-10, one shadow path):** workspace tests
+**599 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
 in Veyra and Chromium, 60-capture sweep `artifacts/realpages-r17` median
 8.84% (comparable 8.795%); see
 [the text/observers/quirks batch](#text-observers-and-quirks-batch-2026-12-10).
@@ -315,16 +315,19 @@ without, and the PNG md5s match:
 | page / state | md5 |
 |---|---|
 | `perf/state-pages/structural.html` | `39497bc7fa487e0831b1162b9ac2fec0` |
-| `perf/state-pages/hover-focus.html --hover 300,70` | `a1f06239aaee98a292ad6e24f56fde2f` |
-| `perf/state-pages/hover-focus.html --focus "#field"` | `9f546d99b61ac2b12ec7f24905a990ef` |
+| `perf/state-pages/hover-focus.html --hover 300,70` | `43ed8988c2a843eb25a4c50b69712f65` |
+| `perf/state-pages/hover-focus.html --focus "#field"` | `07aabfec0a544b6da855885c0324f4a5` |
 | `dom-large` | `6f07ed40231cab39e9f676a992ade1fc` |
 | `text-heavy` | `021834c5933d7fc6168df6bd9901eae8` |
 | `table-large` | `3f7b1646870ac8fe5904f99e8595a366` |
 | `paint-heavy` | `95d0da82fbb93489cfae10f1d31f7630` |
 
 The hover and focus states are real, not cosmetic: the same page rendered
-without a state is `584b26ea…`, with `--hover` `f96e393b…` and with `--focus`
-`afae0d2b…`. (That first value was recorded as `e18db485…` during the style-cache
+without a state is `636e8102…`, with `--hover` `f96e393b…` and with `--focus`
+`afae0d2b…`. (The hover-focus values here are from after the blurred shadow
+chunk; that page carries a `0 1px 2px` shadow, so its three md5s moved with the
+rest of the shadows. Before that chunk they were `584b26ea…`, `a1f06239…` and
+`9f546d99…`.) (That first value was recorded as `e18db485…` during the style-cache
 chunk and did not match a re-render; the binary of that commit gives
 `584b26ea…` today, so the old number was stale, not a regression. The values in
 the table above were re-checked on this tree.) `veyra shot` gained `--hover X,Y` and `--focus SELECTOR` for
@@ -506,23 +509,31 @@ What it is now:
   `paint_bounds`, `fixed_ink` and `ink_margin`, so the outer falloff is not
   culled.
 
-Shadows under 2.5 device pixels still use the old stack: it cannot band inside
-two pixels, and it is exactly what the pinned `hover-focus` golden contains
-(`0 1px 2px rgba(0,0,0,.12)`). Everything wider uses the raster, which removes
-the banding the stack left there. `VEYRA_NO_SHADOW_RASTER=1` forces the old path;
-its `paint-heavy` md5 is the old golden, which is what the before/after pair in
-`perf/paint-shadows-2026-12-10/` was shot with.
+**Every blurred shadow is on the raster now.** The six-rect stack is gone,
+along with its `VEYRA_NO_SHADOW_RASTER` switch: there is one shadow path, so a
+render is the same in the window, in `shot` and in the display list. Below sigma
+2 the blur uses the exact separable Gaussian kernel instead of box passes (three
+box passes match a Gaussian's variance, not its shape, and a 1 px blur at 1x is
+sigma 0.5). See below for the numbers.
 
-**Pixels.** Eight of nine goldens are byte-identical. `paint-heavy` moves from
-`95d0da82…` to `b493f3e6…`: 89,521 of 786,432 pixels differ (11.38%), max channel
-delta 20/255, mean 1.583/255 — the shadow is softer and reaches further, which is
-the point.
+**Pixels.** `paint-heavy` moves from `95d0da82…` to `b493f3e6…`: 89,521 of
+786,432 pixels differ (11.38%), max channel delta 20/255, mean 1.583/255. The
+`hover-focus` page moved too, because it carries a `0 1px 2px` shadow: plain
+`584b26ea…` → `636e8102…`, hover `a1f06239…` → `43ed8988…`, focus `9f546d99…` →
+`07aabfec…`. Each of the three differs on 7,400 pixels (0.94%), max channel
+delta 39/255, mean 0.166/255, and every changed pixel lies inside the three
+cards (x 210, y 15, 604x213) — only the shadow ring moved. The rest of the tags
+(`structural`, `dom-large`, `text-heavy`, `table-large`, `script-mutate`) are
+byte-identical.
 
 **Tests.** `a_repeat_build_is_a_hit_and_every_input_invalidates_it`,
 `the_blur_matches_a_true_gaussian`, `a_scroll_only_repaint_reuses_the_shadow_raster`
-(a repaint and a scroll both build nothing) and
+(a repaint and a scroll both build nothing),
 `a_blurred_shadow_fades_in_small_steps_and_ends` (monotonic, no step over 12/255,
-at least 20 of the 8-bit values, ends before the raster edge).
+at least 20 of the 8-bit values, ends before the raster edge) and
+`small_blurs_match_a_gaussian_at_1x_and_2x` (1, 2 and 3 px blurs at both scales
+against the exact kernel). Deleting the stack removed no test: the two painter
+tests that covered shadows now run on the single remaining path.
 
 Details, both instrumentation tables and the A/B sessions are in
 `perf/paint-shadows-2026-12-10.md`.
