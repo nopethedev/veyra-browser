@@ -1121,7 +1121,7 @@ fn text_owner_rects(tree: &LayoutTree) -> HashMap<veyra_dom::NodeId, (Rect, usiz
 fn fixed_ink(b: &LayoutBox, ink: &mut Option<Rect>, nodes: &mut HashSet<veyra_dom::NodeId>, reach: &mut f32) {
     let st = &b.style;
     for sh in &st.box_shadows {
-        *reach = (*reach).max(sh.blur.abs() + sh.spread.abs() + sh.x.abs().max(sh.y.abs()));
+        *reach = (*reach).max(sh.blur.abs() * 1.5 + sh.spread.abs() + sh.x.abs().max(sh.y.abs()));
     }
     if let Some(n) = b.node {
         // Text counts only where its element is visible.
@@ -1156,7 +1156,7 @@ fn fixed_ink(b: &LayoutBox, ink: &mut Option<Rect>, nodes: &mut HashSet<veyra_do
 fn ink_margin(tree: &LayoutTree) -> f32 {
     fn walk(b: &LayoutBox, max: &mut f32) {
         for sh in &b.style.box_shadows {
-            let reach = sh.blur.abs() + sh.spread.abs() + sh.x.abs().max(sh.y.abs());
+            let reach = sh.blur.abs() * 1.5 + sh.spread.abs() + sh.x.abs().max(sh.y.abs());
             *max = (*max).max(reach);
         }
         for c in &b.children {

@@ -441,7 +441,9 @@ fn fill_paint_bounds(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
         if sh.inset {
             continue;
         }
-        let reach = sh.x.abs().max(sh.y.abs()) + sh.spread + sh.blur;
+        // A blurred shadow fades over three sigma, and sigma is half the blur,
+        // so its ink reaches 1.5 blur outside the (spread-grown) box.
+        let reach = sh.x.abs().max(sh.y.abs()) + sh.spread + sh.blur * 1.5;
         r = Rect::new(r.x - reach, r.y - reach, r.w + reach * 2.0, r.h + reach * 2.0);
     }
     for c in &mut b.children {

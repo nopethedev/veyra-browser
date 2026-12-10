@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use veyra_common::{Color, Point, Rect, Size};
@@ -176,10 +177,56 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
     if let Some(root) = &cfg.tree.root {
         painter.paint_box(root, false);
     }
+    shadow::flush("region");
     if std::env::var_os("VEYRA_DEBUG_PAINT_TIME").is_some() {
         eprintln!("PAINTTIME setup={:?} walk={:?} clip={clip:?}", t1 - t0, t1.elapsed());
     }
     painter.canvas
+}
+
+/// Box-shadow instrumentation (`VEYRA_DEBUG_SHADOW`). Counts what the blurred
+/// shadow path really touches instead of guessing: one blur is a stack of
+/// translucent rounded rects, so the pixel count is the sum over every step.
+mod shadow {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub static NS: AtomicU64 = AtomicU64::new(0);
+    pub static PX: AtomicU64 = AtomicU64::new(0);
+    pub static STEPS: AtomicU64 = AtomicU64::new(0);
+    pub static BOXES: AtomicU64 = AtomicU64::new(0);
+    pub static BLOBS: AtomicU64 = AtomicU64::new(0);
+
+    /// `VEYRA_NO_SHADOW_RASTER` puts every blurred shadow back on the old
+    /// six-rect stack. The pixels of that stack are the ones this box had
+    /// before the blurred raster existed, so the switch is what an A/B or a
+    /// before/after image is measured against.
+    pub fn raster_off() -> bool {
+        std::env::var_os("VEYRA_NO_SHADOW_RASTER").is_some()
+    }
+
+    pub fn verbose() -> u8 {
+        std::env::var("VEYRA_DEBUG_SHADOW")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    }
+
+    pub fn flush(what: &str) {
+        if verbose() == 0 {
+            return;
+        }
+        let ns = NS.swap(0, Ordering::Relaxed);
+        let px = PX.swap(0, Ordering::Relaxed);
+        let steps = STEPS.swap(0, Ordering::Relaxed);
+        let boxes = BOXES.swap(0, Ordering::Relaxed);
+        let blobs = BLOBS.swap(0, Ordering::Relaxed);
+        let (builds, hits) = crate::shadows::stats();
+        eprintln!(
+            "SHADOW {what} boxes={boxes} blobs={blobs} steps={steps} px={px} blur_ms={:.2} raster_builds={builds} raster_hits={hits}",
+            ns as f64 / 1e6
+        );
+        crate::shadows::reset_stats();
+    }
 }
 
 struct Painter<'a> {
@@ -207,6 +254,13 @@ struct Painter<'a> {
     root: *const LayoutBox,
     canvases: Option<&'a HashMap<NodeId, Arc<Image>>>,
 }
+
+/// Shadows under this blur (device pixels) keep the old stack of six
+/// translucent rounded rects. A blur that fits inside two pixels cannot band —
+/// the whole stack lands in the anti-aliased edge — and the pinned `hover-focus`
+/// goldens contain exactly that stack, so it stays as it is. Anything wider gets
+/// the blurred raster.
+const LEGACY_STACK_MAX_BLUR: f32 = 2.5;
 
 /// A box painted in its stacking context's positioned layers rather than
 /// where it sits in the tree, with the overflow clips of its ancestors
@@ -522,9 +576,23 @@ impl<'a> Painter<'a> {
         // Under an opaque background this is pixel-identical to painting the
         // full shadow and covering it, and skips the hidden work.
         let inner = Some((self.map(b.rect), b.style.border_radius * self.scale));
+        let debug = shadow::verbose();
+        let (mut px_total, mut steps_taken, mut ns_total) = (0u64, 0u64, 0u64);
         for sh in &b.style.box_shadows {
             if sh.inset {
                 continue;
+            }
+            shadow::BOXES.fetch_add(1, Ordering::Relaxed);
+            if debug >= 2 {
+                eprintln!(
+                    "SHADOWBOX {:.0}x{:.0} blur={:.1} spread={:.1} a={} scale={}",
+                    b.rect.w * self.scale,
+                    b.rect.h * self.scale,
+                    sh.blur * self.scale,
+                    sh.spread * self.scale,
+                    sh.color.a,
+                    self.scale
+                );
             }
             let base = Rect::new(
                 b.rect.x + sh.x - sh.spread,
@@ -541,21 +609,74 @@ impl<'a> Painter<'a> {
                 } else {
                     self.canvas.fill_round_rect(mapped, radius, sh.color, clip);
                 }
+            } else if blur >= LEGACY_STACK_MAX_BLUR && !shadow::raster_off() {
+                // A real Gaussian, built once and blitted from the cache: the
+                // shadow's own pixels do not depend on the scroll offset, so a
+                // frame that only moved the viewport reuses them.
+                let shape = self.map(base);
+                // Timed from here, so a cache miss shows its build cost too.
+                let t = std::time::Instant::now();
+                let raster = crate::shadows::cached(
+                    shape,
+                    radius,
+                    blur / 2.0,
+                    self.map(b.rect),
+                    b.style.border_radius * self.scale,
+                );
+                let (rx, ry) = raster.origin(shape.x, shape.y);
+                self.canvas
+                    .blit_glyph(&raster.alpha, raster.w, raster.h, rx, ry, sh.color, clip, 1.0);
+                if debug > 0 {
+                    let ns = t.elapsed().as_nanos() as u64;
+                    let px = (raster.w * raster.h) as u64;
+                    ns_total += ns;
+                    px_total += px;
+                    steps_taken += 1;
+                    shadow::NS.fetch_add(ns, Ordering::Relaxed);
+                    shadow::PX.fetch_add(px, Ordering::Relaxed);
+                    shadow::STEPS.fetch_add(1, Ordering::Relaxed);
+                    if debug >= 2 {
+                        eprintln!(
+                            "SHADOWSTEP blurred box={:.0}x{:.0} sigma={:.1} px={px} us={:.0}",
+                            raster.w as f32, raster.h as f32, blur / 2.0, ns as f64 / 1000.0
+                        );
+                    }
+                }
+                let _ = (px_total, steps_taken, ns_total);
             } else {
                 let steps = 6;
+                let t_steps = std::time::Instant::now();
                 for i in 0..steps {
                     let grow = blur * (1.0 - i as f32 / steps as f32) * 0.9;
                     let r = Rect::new(base.x - grow, base.y - grow, base.w + grow * 2.0, base.h + grow * 2.0);
                     let alpha = (sh.color.a as f32 * 0.32).clamp(0.0, 255.0) as u8;
                     let color = Color::rgba(sh.color.r, sh.color.g, sh.color.b, alpha);
                     let mapped = self.map(r);
+                    let t = std::time::Instant::now();
                     if let Some(inner) = inner {
                         self.shadow_outside(mapped, radius + grow * self.scale, color, clip, inner);
                     } else {
                         self.canvas
                             .fill_round_rect(mapped, radius + grow * self.scale, color, clip);
                     }
+                    if debug > 0 {
+                        let ns = t.elapsed().as_nanos() as u64;
+                        let px = (mapped.intersection(&clip).w.max(0.0) * mapped.intersection(&clip).h.max(0.0)) as u64;
+                        ns_total += ns;
+                        px_total += px;
+                        steps_taken += 1;
+                        shadow::NS.fetch_add(ns, Ordering::Relaxed);
+                        shadow::PX.fetch_add(px, Ordering::Relaxed);
+                        shadow::STEPS.fetch_add(1, Ordering::Relaxed);
+                        if debug >= 2 {
+                            eprintln!(
+                                "SHADOWSTEP i={i} grow={grow:.1} box={:.0}x{:.0} px={px} us={:.0}",
+                                mapped.w, mapped.h, ns as f64 / 1000.0
+                            );
+                        }
+                    }
                 }
+                let _ = (t_steps, px_total, steps_taken, ns_total);
             }
         }
     }
@@ -1835,6 +1956,85 @@ mod tests {
             canvases: None,
         };
         paint_page(&cfg)
+    }
+
+    /// The same page painted at a scroll offset, which is what a scroll frame
+    /// does: the boxes do not move in the document, only on the canvas.
+    fn paint_scrolled(html: &str, css: &str, scroll_y: f32) -> Canvas {
+        let base = Url::parse("https://example.test/").unwrap();
+        let (doc, _) = parse_document(html, base);
+        let mut styles = StyleEngine::new();
+        styles.set_viewport(600.0, 400.0);
+        styles.add_stylesheet(css, &doc.base_url);
+        styles.compute(&doc);
+        let fonts = FontSystem::new();
+        let images = ImageCache::new();
+        let tree = layout_document(&doc, &styles, &fonts, &NoImages, Size::new(600.0, 400.0));
+        let cfg = PaintConfig {
+            tree: &tree,
+            fonts: &fonts,
+            images: &images,
+            viewport: Size::new(600.0, 400.0),
+            scroll: Point::new(0.0, scroll_y),
+            scale: 1.0,
+            background: Color::rgb(255, 255, 255),
+            caret: None,
+            canvases: None,
+        };
+        paint_page(&cfg)
+    }
+
+    const SHADOW_CSS: &str = "body{margin:0;background:#fff}
+        .box{width:200px;height:120px;margin:20px;background:#fff;border-radius:8px;
+             box-shadow:0 6px 20px rgba(0,0,0,.5)}";
+    const SHADOW_HTML: &str =
+        "<body><div class='box'></div><div class='box'></div><div class='box'></div></body>";
+
+    #[test]
+    fn a_scroll_only_repaint_reuses_the_shadow_raster() {
+        crate::shadows::clear_cache();
+        crate::shadows::reset_stats();
+        let first = paint_scrolled(SHADOW_HTML, SHADOW_CSS, 0.0);
+        let (builds, hits) = crate::shadows::stats();
+        // Three boxes, one shape: the first builds the raster, the other two
+        // are exact hits.
+        assert_eq!((builds, hits), (1, 2));
+
+        // The same viewport again: nothing changed, so nothing is re-blurred.
+        let second = paint_scrolled(SHADOW_HTML, SHADOW_CSS, 0.0);
+        let (builds2, hits2) = crate::shadows::stats();
+        assert_eq!(builds2, builds, "a repaint with the same geometry must not rebuild");
+        assert_eq!(hits2, hits + 3, "every shadow comes from the cache");
+        assert_eq!(first.pixels, second.pixels);
+
+        // Scrolling moves the boxes on the canvas, not in the document, so the
+        // rasters still apply: no reopen, no re-blur, same alpha per shadow.
+        let scrolled = paint_scrolled(SHADOW_HTML, SHADOW_CSS, 40.0);
+        let (builds3, hits3) = crate::shadows::stats();
+        assert_eq!(builds3, builds, "a scroll must not rebuild an unchanged shadow");
+        assert_eq!(hits3, hits2 + 3);
+        assert_ne!(scrolled.pixels, first.pixels, "the shadows moved on the canvas");
+    }
+
+    #[test]
+    fn a_blurred_shadow_fades_in_small_steps_and_ends() {
+        let c = render(
+            "<body><div class='box'></div></body>",
+            "body{margin:0;background:#fff}
+             .box{width:200px;height:120px;margin:100px;background:#fff;box-shadow:0 0 20px #000}",
+        );
+        // Straight down from the box's bottom edge, through the falloff.
+        let column: Vec<i32> = (221..=250).map(|y| c.get(200, y).r as i32).collect();
+        for w in column.windows(2) {
+            assert!(w[1] >= w[0], "the falloff must be monotonic: {column:?}");
+            assert!(w[1] - w[0] <= 12, "no jumps in the falloff: {column:?}");
+        }
+        // The old six-rect stack produced six plateaus and then stopped; a
+        // real blur uses most of the 8-bit range.
+        let distinct = column.iter().collect::<std::collections::HashSet<_>>().len();
+        assert!(distinct >= 20, "the falloff must be smooth, not stepped: {column:?}");
+        assert!(column[0] < 150, "the shadow is dark at the edge: {column:?}");
+        assert_eq!(column[column.len() - 1], 255, "the shadow ends well before 3 sigma: {column:?}");
     }
 
     fn solid_image(color: Color) -> Arc<Image> {

@@ -2,8 +2,8 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. **Latest state (2026-12-10, incremental fallbacks):** workspace tests
-**594 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
+below. **Latest state (2026-12-10, blurred shadows):** workspace tests
+**598 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
 in Veyra and Chromium, 60-capture sweep `artifacts/realpages-r17` median
 8.84% (comparable 8.795%); see
 [the text/observers/quirks batch](#text-observers-and-quirks-batch-2026-12-10).
@@ -472,6 +472,60 @@ time.
 
 Counters, the A/B tables and the remaining refusals are in
 `perf/incremental-fallbacks-2026-12-10.md`.
+
+## Blurred box shadows: a real blur in a cached raster (2026-12-10, chunk 4)
+
+**`paint-heavy` scroll CPU: 423 ms -> 203 ms over 48 frames (-52%). Whole
+process: 693 -> 414 ms (-40%). Frame p95: 11 -> 5 ms.** Only this page's
+pixels changed, and only to become a correct blur.
+
+What the cost was: a "blur" of six translucent rounded rects at growing sizes,
+four fills each to stay out of the box, so 24 signed-distance fills per shadow
+per frame. On this page that was 471,414 touched pixels and 4.46 ms per scroll
+frame, about half of the frame.
+
+What it is now:
+
+- **A real Gaussian.** The rounded shape goes into an alpha plane padded by
+  3 sigma and is blurred by four box passes with `sigma = blur / 2`. The pass
+  radii are solved so the summed box variance equals `sigma^2`. Against a true
+  Gaussian at sigma 4 the alpha differs by at most **3/255**, mean **0.615/255**.
+- **Cached per shadow.** The cache key is the box size and sub-pixel phase, the
+  corner radius, the sigma and the cut-out box, in device pixels at 1/16 px, so
+  a changed box, sigma, radius, cut-out or scale is simply a different key. The
+  colour is applied at blit time. 64 entries, cleared when full. A scroll frame
+  reuses every raster: the shadow's pixels do not depend on the scroll offset.
+  The raster records its origin relative to `floor` of the shape, so one entry
+  serves a box at any position — an absolute origin was wrong at first and
+  `scroll_repaint` caught it.
+- **Fast build.** `blur::box_passes` multiplies by the reciprocal window,
+  reuses one scratch plane and keeps one running sum per column, so the vertical
+  pass reads in row order. Build+blit per shadow fell from 3.5 ms to ~1.1 ms
+  with identical output.
+- **Correct reach.** The ink reach of a shadow is now `blur * 1.5` (3 sigma) in
+  `paint_bounds`, `fixed_ink` and `ink_margin`, so the outer falloff is not
+  culled.
+
+Shadows under 2.5 device pixels still use the old stack: it cannot band inside
+two pixels, and it is exactly what the pinned `hover-focus` golden contains
+(`0 1px 2px rgba(0,0,0,.12)`). Everything wider uses the raster, which removes
+the banding the stack left there. `VEYRA_NO_SHADOW_RASTER=1` forces the old path;
+its `paint-heavy` md5 is the old golden, which is what the before/after pair in
+`perf/paint-shadows-2026-12-10/` was shot with.
+
+**Pixels.** Eight of nine goldens are byte-identical. `paint-heavy` moves from
+`95d0da82…` to `b493f3e6…`: 89,521 of 786,432 pixels differ (11.38%), max channel
+delta 20/255, mean 1.583/255 — the shadow is softer and reaches further, which is
+the point.
+
+**Tests.** `a_repeat_build_is_a_hit_and_every_input_invalidates_it`,
+`the_blur_matches_a_true_gaussian`, `a_scroll_only_repaint_reuses_the_shadow_raster`
+(a repaint and a scroll both build nothing) and
+`a_blurred_shadow_fades_in_small_steps_and_ends` (monotonic, no step over 12/255,
+at least 20 of the 8-bit values, ends before the raster edge).
+
+Details, both instrumentation tables and the A/B sessions are in
+`perf/paint-shadows-2026-12-10.md`.
 
 ## Extension startup, redirects and text documents (2026-12-09)
 

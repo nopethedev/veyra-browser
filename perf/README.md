@@ -79,6 +79,20 @@ describes.
 - `VEYRA_DEBUG_INCREMENTAL=1` prints `accepted:` with the block, its old and new
   height, or the guard that declined, or why it was not attempted. Count the
   reasons to see which rule to look at next.
+- `VEYRA_NO_SHADOW_RASTER=1` puts every blurred box shadow back on the old
+  six-rect stack. That stack is what the box painted before the blurred raster
+  existed, so this switch is the "before" side of a shadow A/B and of a
+  before/after image pair.
+- `VEYRA_NO_SHADOW_CACHE=1` rebuilds every shadow raster on every frame, so the
+  cost of the cache itself can be seen.
+- `VEYRA_DEBUG_SHADOW=1` prints one `SHADOW` line per paint region: shadow
+  boxes, blur steps, pixels touched, the time inside the shadow path, and how
+  many rasters were built versus served from the cache. `=2` adds a line per
+  shadow (`SHADOWBOX`) and per step (`SHADOWSTEP`) with its box size, sigma,
+  pixel count and time. `blur_ms` is the time inside the shadow path, not the
+  whole frame.
+- `node scripts/png_diff.mjs before.png after.png` prints how many pixels of
+  two PNGs differ, the largest channel delta and the mean.
 - `VEYRA_DEBUG_PUMP=1`, `VEYRA_DEBUG_REBUILD`, `VEYRA_DEBUG_PAINT_BOX=1`,
   `VEYRA_DEBUG_LOAD=1`, `VEYRA_DEBUG_DIRTY=1` print phase timings and dirty
   sources.
