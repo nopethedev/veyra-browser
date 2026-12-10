@@ -739,7 +739,10 @@ enum LoadPhase {
 
 struct ImageFetchResult {
     key: String,
-    result: std::result::Result<Vec<u8>, String>,
+    /// The decoded image (`None` when the bytes did not decode). Decoding
+    /// here keeps it off the page thread: Dawn's 1946 px product JPEGs took
+    /// tens of milliseconds each inside a scroll frame.
+    result: std::result::Result<Option<veyra_paint::Image>, String>,
 }
 
 struct ImageFetcher {
@@ -756,7 +759,7 @@ fn image_fetch_worker(
     while let Ok(url) = jobs.recv() {
         let key = url.to_string();
         let result = match client.fetch(Request::get(key.clone()).kind(ResourceType::Image)) {
-            Ok(resp) if resp.status < 400 => Ok(resp.body),
+            Ok(resp) if resp.status < 400 => Ok(veyra_paint::Image::decode(&resp.body)),
             Ok(resp) => Err(format!("HTTP {}", resp.status)),
             Err(e) => Err(e.to_string()),
         };
@@ -937,6 +940,35 @@ fn exposed_regions(dx: i32, dy: i32, w: f32, h: f32) -> Vec<Rect> {
         out.push(Rect::new(x, y0, band, rows));
     }
     out.retain(|r| !r.is_empty());
+    out
+}
+
+/// `r` grown to whole-pixel edges.
+fn snap_out(r: Rect) -> Rect {
+    let (x0, y0) = (r.x.floor(), r.y.floor());
+    Rect::new(x0, y0, (r.x + r.w).ceil() - x0, (r.y + r.h).ceil() - y0)
+}
+
+/// The parts of `r` outside `k`, as at most four disjoint rects.
+fn subtract_rect(r: Rect, k: &Rect) -> Vec<Rect> {
+    let i = r.intersection(k);
+    if i.is_empty() {
+        return vec![r];
+    }
+    let mut out = Vec::with_capacity(4);
+    let (r_bottom, i_bottom) = (r.y + r.h, i.y + i.h);
+    if i.y > r.y {
+        out.push(Rect::new(r.x, r.y, r.w, i.y - r.y));
+    }
+    if i_bottom < r_bottom {
+        out.push(Rect::new(r.x, i_bottom, r.w, r_bottom - i_bottom));
+    }
+    if i.x > r.x {
+        out.push(Rect::new(r.x, i.y, i.x - r.x, i.h));
+    }
+    if i.x + i.w < r.x + r.w {
+        out.push(Rect::new(i.x + i.w, i.y, r.x + r.w - (i.x + i.w), i.h));
+    }
     out
 }
 
@@ -1676,7 +1708,9 @@ impl Page {
             }
             used
         };
+        let t_fonts = std::time::Instant::now();
         self.load_pending_fonts(&used_faces);
+        if trace { eprintln!("REBUILD fonts ms={} loaded={}", t_fonts.elapsed().as_millis(), self.fonts_loaded); }
         // `ch`/`ex` are font metrics, and the page's own faces are in the
         // FontSystem only now. Refresh the ratios; when they moved, restyle so
         // lengths such as `inline-size: 16ch` resolve against the real font.
@@ -1694,11 +1728,13 @@ impl Page {
             )
         };
         if veyra_css::values::set_font_ratios(ch_ratio, ex_ratio) {
+            let t_ratio = std::time::Instant::now();
             let mut s = self.state.borrow_mut();
             s.styles.set_viewport(self.viewport.w, self.viewport.h);
             let DomState { styles, doc, .. } = &mut *s;
             styles.compute(doc);
             s.styles_seq = s.mutation_seq;
+            if trace { eprintln!("REBUILD ch/ex restyle ms={}", t_ratio.elapsed().as_millis()); }
         }
         {
             let mut s = self.state.borrow_mut();
@@ -1797,6 +1833,7 @@ impl Page {
             s.scroll = Point::new(s.scroll.x.clamp(0.0, max.x), s.scroll.y.clamp(0.0, max.y));
         }
         self.layout = Some(tree);
+        let t_tail = Instant::now();
         let debug_damage = std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some();
         if debug_damage {
             eprintln!(
@@ -1893,6 +1930,9 @@ impl Page {
             s.paint_patch.clear();
             s.layout_full = false;
         }
+        if std::env::var_os("VEYRA_DEBUG_PUMP").is_some() {
+            eprintln!("REBUILD tail damage={:?} since_start={:?}", t_tail.elapsed(), t0.elapsed());
+        }
         // The document changed under the painted bitmap; an idle shell that
         // reused it would skip the frame that shows the new layout.
         self.paint_stale = true;
@@ -1912,8 +1952,14 @@ impl Page {
     /// copied into the existing tree and only paint runs again; otherwise
     /// this is a full `rebuild`.
     pub fn refresh(&mut self) {
-        if !self.try_paint_patch() {
+        let t = Instant::now();
+        let patched = self.try_paint_patch();
+        let t_patch = t.elapsed();
+        if !patched {
             self.rebuild();
+        }
+        if std::env::var_os("VEYRA_DEBUG_PUMP").is_some() && t.elapsed() > Duration::from_millis(20) {
+            eprintln!("REFRESH patch={t_patch:?} patched={patched} rebuild={:?}", t.elapsed() - t_patch);
         }
     }
 
@@ -2547,20 +2593,24 @@ impl Page {
                 }
             }
             cover.retain(|r| !r.is_empty());
+            // Disjoint pieces of the exact union. Merging overlapping rects
+            // into their bounding box made a full-height fixed sidebar plus
+            // the full-width exposed band one viewport-sized pass every
+            // scroll frame (Rust Book). Pixels in the box but outside every
+            // cover rect hold no fixed ink, so leaving them out changes
+            // nothing. Edges are snapped out to whole pixels so neighbouring
+            // pieces never share (and paint twice) a partial pixel.
             let mut merged: Vec<Rect> = Vec::with_capacity(cover.len());
             for r in cover {
-                let mut r = r;
-                let mut i = 0;
-                while i < merged.len() {
-                    if !merged[i].intersection(&r).is_empty() {
-                        r = r.union(&merged[i]);
-                        merged.remove(i);
-                        i = 0;
-                        continue;
+                let r = snap_out(r).intersection(&bounds);
+                let mut pieces = vec![r];
+                for m in &merged {
+                    pieces = pieces.into_iter().flat_map(|p| subtract_rect(p, m)).collect();
+                    if pieces.is_empty() {
+                        break;
                     }
-                    i += 1;
                 }
-                merged.push(r);
+                merged.extend(pieces);
             }
             for rect in merged {
                 canvas = paint_region(&config, canvas, rect, FixedMode::Only);
@@ -3312,7 +3362,9 @@ impl Page {
     }
 
     fn pump_within(&mut self, budget: Option<Duration>) {
+        let pt0 = Instant::now();
         self.drain_image_fetches();
+        let pt_drain = pt0.elapsed();
         let deadline = budget.map(|b| Instant::now() + b);
         let expired = |d: Option<Instant>| d.map(|d| Instant::now() >= d).unwrap_or(false);
         self.drain_script_errors();
@@ -3360,6 +3412,7 @@ impl Page {
                 break;
             }
         }
+        let pt_js = pt0.elapsed();
         // Stylesheet links inserted during the JS turn: fetch them and let the
         // new rules reach the next layout pass.
         let link_count = {
@@ -3379,6 +3432,7 @@ impl Page {
         if link_count != self.css_link_count {
             self.collect_stylesheets();
         }
+        let pt_links = pt0.elapsed();
         // Images created or src-swapped by script (lazy loaders use
         // IntersectionObserver) are fetched after the JS turn settles.
         let images_dirty = self.state.borrow().images_dirty;
@@ -3389,6 +3443,7 @@ impl Page {
         if images_dirty || self.state.borrow().images_settled != self.image_events_seen {
             self.fire_image_events();
         }
+        let pt_images = pt0.elapsed();
         // The document scrolled since the last turn (the user, or script's
         // `scrollTo`): one `scroll` event, which bubbles to the window.
         let scroll = self.state.borrow().scroll;
@@ -3399,9 +3454,11 @@ impl Page {
                 self.errors.push(format!("scroll: {e}"));
             }
         }
+        let pt_scroll = pt0.elapsed();
         if self.state.borrow().dirty && !self.loading {
             self.refresh();
         }
+        let pt_refresh = pt0.elapsed();
         // Pages that build their UI from script (every app) detach as many
         // nodes as they attach; release the bookkeeping those nodes can no
         // longer be reached through.
@@ -3413,6 +3470,13 @@ impl Page {
         if self.errors.len() > 200 {
             let keep = self.errors.len() - 200;
             self.errors.drain(..keep);
+        }
+            if std::env::var_os("VEYRA_DEBUG_PUMP").is_some() && pt0.elapsed() > Duration::from_millis(20) {
+            eprintln!(
+                "PUMP total={:?} drain={:?} js={:?} links={:?} images={:?} scroll_ev={:?} refresh={:?}",
+                pt0.elapsed(), pt_drain, pt_js - pt_drain, pt_links - pt_js, pt_images - pt_links,
+                pt_scroll - pt_images, pt_refresh - pt_scroll
+            );
         }
     }
 
@@ -3799,10 +3863,16 @@ impl Page {
                         eprintln!("IMG drained {key} ok={}", item.result.is_ok());
                     }
                     match item.result {
-                        Ok(bytes) => {
-                            if !self.state.borrow_mut().images.insert_bytes(&key, &bytes) {
+                        Ok(decoded) => {
+                            let Some(image) = decoded else {
                                 self.state.borrow_mut().images.mark_failed(&key);
-                            } else {
+                                let mut s = self.state.borrow_mut();
+                                s.images_settled = s.images_settled.wrapping_add(1);
+                                settled += 1;
+                                continue;
+                            };
+                            self.state.borrow_mut().images.insert(&key, Arc::new(image));
+                            {
                                 self.paint_cache = None;
                                 self.layout_generation += 1;
                                 // A deferred image got its pixels after the
@@ -3933,6 +4003,74 @@ impl Page {
                 distance,
             )
         });
+        // A face limited by `unicode-range` is only downloaded when the
+        // document has text in that range, as in browsers: Google-Fonts-style
+        // CSS declares cyrillic, greek and vietnamese subsets that a Latin
+        // page never uses (rust-lang.org fetched 11 faces for 4). A canvas can
+        // draw any string, so a page with one keeps every face.
+        let code_points: Option<Vec<u32>> = {
+            let s = self.state.borrow();
+            let has_canvas = s.doc.elements_in_document_order().iter().any(|n| s.doc.tag_name(*n) == "canvas");
+            (!has_canvas && self.pending_fonts.iter().any(|(f, _)| !f.unicode_range.is_empty())).then(|| {
+                let mut points = s.doc.used_code_points();
+                for style in s.styles.pseudo.values() {
+                    if let Some(content) = &style.content {
+                        points.extend(content.chars().filter(|c| !c.is_ascii()).map(|c| c as u32));
+                    }
+                }
+                points.sort_unstable();
+                points.dedup();
+                points
+            })
+        };
+        let needed = |face: &veyra_css::FontFaceRule| match &code_points {
+            Some(points) if !face.unicode_range.is_empty() => face.unicode_range.iter().any(|&(lo, hi)| {
+                hi >= 0x20 && lo < 0x80 || {
+                    let at = points.partition_point(|&p| p < lo);
+                    points.get(at).is_some_and(|&p| p <= hi)
+                }
+            }),
+            _ => true,
+        };
+        // Start every face the loop below will want at once: fetched one by
+        // one inside the style pass, usa.gov's 14 faces cost ~0.5 s. The pass
+        // mirrors the loop's choices assuming each face loads; a guess that
+        // turns out wrong only leaves an unclaimed speculative response.
+        {
+            let mut per_family: HashMap<String, usize> = HashMap::new();
+            let mut wanted: Vec<String> = Vec::new();
+            for (face, base) in &self.pending_fonts {
+                if self.fonts_loaded + wanted.len() >= MAX_FONTS {
+                    break;
+                }
+                let family = family_of(face);
+                if (!used.is_empty() && !used.iter().any(|(f, _, _)| *f == family)) || !needed(face) {
+                    continue;
+                }
+                let count = per_family.entry(family).or_insert(0);
+                if *count >= MAX_PER_FAMILY {
+                    continue;
+                }
+                let weight = face.weight.unwrap_or(DEFAULT_WEIGHT);
+                let first = face.urls.iter().map(|src| base.resolve(src)).find(|url| {
+                    (url.scheme == "http" || url.scheme == "https") && !self.is_local_url(url)
+                });
+                let Some(url) = first else { continue };
+                let key = url.to_string();
+                if self.font_bytes.contains_key(&key)
+                    || self.faces_registered.contains(&font_face_key(&face.family, weight, face.italic, &key))
+                {
+                    continue;
+                }
+                *count += 1;
+                if !wanted.contains(&key) {
+                    wanted.push(key);
+                }
+            }
+            if wanted.len() > 1 {
+                self.client.prefetch(wanted, ResourceType::Font);
+            }
+        }
         let mut per_family: HashMap<String, usize> = HashMap::new();
         let mut i = 0usize;
         while i < self.pending_fonts.len() {
@@ -3941,7 +4079,8 @@ impl Page {
             }
             let (face, base) = self.pending_fonts[i].clone();
             let family = family_of(&face);
-            if !used.is_empty() && !used.iter().any(|(f, _, _)| *f == family) {
+            // Kept pending: a later rebuild may add text the face covers.
+            if (!used.is_empty() && !used.iter().any(|(f, _, _)| *f == family)) || !needed(&face) {
                 i += 1;
                 continue;
             }

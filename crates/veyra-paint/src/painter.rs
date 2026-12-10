@@ -143,7 +143,9 @@ pub fn record_page(cfg: &PaintConfig) -> crate::DisplayList {
 /// region instead of a fresh canvas.
 pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMode) -> Canvas {
     let scale = cfg.scale.clamp(0.25, 4.0);
+    let t0 = std::time::Instant::now();
     let mut texts: HashMap<Option<NodeId>, Vec<&TextFragment>> = HashMap::new();
+    // (`VEYRA_DEBUG_PAINT_TIME` prints this region's setup and walk time.)
     for t in &cfg.tree.texts {
         texts.entry(t.owner).or_default().push(t);
     }
@@ -170,8 +172,12 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
         root: cfg.tree.root.as_ref().map(|r| r as *const LayoutBox).unwrap_or(std::ptr::null()),
         canvases: cfg.canvases,
     };
+    let t1 = std::time::Instant::now();
     if let Some(root) = &cfg.tree.root {
         painter.paint_box(root, false);
+    }
+    if std::env::var_os("VEYRA_DEBUG_PAINT_TIME").is_some() {
+        eprintln!("PAINTTIME setup={:?} walk={:?} clip={clip:?}", t1 - t0, t1.elapsed());
     }
     painter.canvas
 }
@@ -242,9 +248,32 @@ impl<'a> Painter<'a> {
     }
 
     fn paint_box(&mut self, b: &LayoutBox, skip_layer: bool) {
+        static DEBUG_BOX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *DEBUG_BOX.get_or_init(|| std::env::var_os("VEYRA_DEBUG_PAINT_BOX").is_some()) {
+            let t = std::time::Instant::now();
+            self.paint_box_inner(b, skip_layer);
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            if ms > 4.0 {
+                eprintln!(
+                    "PAINTBOX {ms:.1}ms node={:?} rect={:?} layer={} clip={} kids={} op={} tf={}",
+                    b.node, b.rect, skip_layer, b.clip, b.children.len(), b.style.opacity, b.style.transform.is_some()
+                );
+            }
+            return;
+        }
+        self.paint_box_inner(b, skip_layer)
+    }
+
+    fn paint_box_inner(&mut self, b: &LayoutBox, skip_layer: bool) {
         // `clip: rect(0,0,0,0)` takes the box and its subtree out of painting
         // while leaving it in the DOM (and readable to assistive tech).
         if b.style.clip_hidden || b.node.is_some_and(|n| self.hidden.contains(&n)) {
+            return;
+        }
+        // Opacity applies to the whole subtree, so nothing under a fully
+        // transparent box can show. Painting it into a layer only to composite
+        // at zero cost mdBook ~7 ms per hidden code-block toolbar per frame.
+        if b.style.opacity <= 0.0 {
             return;
         }
         match self.fixed_mode {
@@ -1665,37 +1694,27 @@ impl<'a> Painter<'a> {
     }
 
     fn subtree_bounds(&self, b: &LayoutBox) -> Rect {
+        // The subtree's nodes are collected once: testing each of the page's
+        // text fragments with its own subtree walk was quadratic, and mdBook's
+        // transformed sidebar (hundreds of links) cost ~100 ms per scroll frame.
         let mut out = b.rect;
+        let mut nodes: HashSet<NodeId> = HashSet::new();
         let mut stack = vec![b];
         while let Some(cur) = stack.pop() {
             out = union(out, cur.rect);
+            if let Some(n) = cur.node {
+                nodes.insert(n);
+            }
             for c in &cur.children {
                 stack.push(c);
             }
         }
         for t in self.all_texts {
-            let inside = t.owner.is_some_and(|o| self.node_in_subtree(b, o));
-            if inside {
+            if t.owner.is_some_and(|o| nodes.contains(&o)) {
                 out = union(out, t.rect);
             }
         }
         out
-    }
-
-    fn node_in_subtree(&self, root: &LayoutBox, node: NodeId) -> bool {
-        if root.node == Some(node) {
-            return true;
-        }
-        let mut stack = vec![root];
-        while let Some(cur) = stack.pop() {
-            if cur.node == Some(node) {
-                return true;
-            }
-            for c in &cur.children {
-                stack.push(c);
-            }
-        }
-        false
     }
 
     fn composite_transformed(&mut self, layer: &Canvas, bounds: Rect, t: &Transform2D, opacity: f32) {

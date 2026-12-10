@@ -651,6 +651,38 @@ impl Document {
 
     // ---- content ---------------------------------------------------------
 
+    /// Every non-ASCII code point the document's text could render (text
+    /// nodes, shadow trees and detached nodes included, plus form values,
+    /// placeholders and alt text), sorted. ASCII is always assumed present.
+    /// Used to skip `@font-face` subsets whose `unicode-range` no text
+    /// needs, as browsers do.
+    pub fn used_code_points(&self) -> Vec<u32> {
+        let mut set: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut add = |s: &str| {
+            for c in s.chars() {
+                if !c.is_ascii() {
+                    set.insert(c as u32);
+                }
+            }
+        };
+        for n in &self.nodes {
+            match &n.node_type {
+                NodeType::Text(t) => add(t),
+                NodeType::Element(_) => {
+                    for (k, v) in &n.attrs {
+                        if matches!(k.as_str(), "value" | "placeholder" | "alt" | "label") {
+                            add(v);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out: Vec<u32> = set.into_iter().collect();
+        out.sort_unstable();
+        out
+    }
+
     pub fn text_content(&self, node: NodeId) -> String {
         let mut out = String::new();
         self.collect_text(node, &mut out);

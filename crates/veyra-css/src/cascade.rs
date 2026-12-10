@@ -69,6 +69,85 @@ pub struct StyleStats {
     pub css_bytes: usize,
 }
 
+/// How far a change to one class can reach, from what the loaded selectors
+/// do with it. Ordered: each level restyles a superset of the one before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ClassReach {
+    /// No selector mentions the class: no style can change.
+    None,
+    /// Only the element's own compound tests it: the element restyles, and
+    /// its descendants only through what they inherit.
+    Subject,
+    /// A descendant or child combinator follows it: the element's subtree.
+    Subtree,
+    /// A sibling combinator follows it, or it sits inside `:is()`, `:not()`,
+    /// `:has()` and the like: restyle from the parent.
+    Siblings,
+}
+
+#[derive(Default)]
+struct ClassReachIndex {
+    key: u64,
+    classes: HashMap<String, ClassReach>,
+    /// What a `[class…]` attribute selector can see of any class change.
+    any_class: ClassReach,
+}
+
+impl Default for ClassReach {
+    fn default() -> Self {
+        ClassReach::None
+    }
+}
+
+fn position_reach(sel: &Selector, i: usize) -> ClassReach {
+    if sel.combinators[i.min(sel.combinators.len())..]
+        .iter()
+        .any(|c| matches!(c, Combinator::NextSibling | Combinator::SubsequentSibling))
+    {
+        ClassReach::Siblings
+    } else if i + 1 >= sel.compounds.len() {
+        ClassReach::Subject
+    } else {
+        ClassReach::Subtree
+    }
+}
+
+/// Records what `simple` (in a compound whose change reaches `reach`) does
+/// with classes. A compound-only argument of `:not()`/`:is()`/`:where()`
+/// tests the same element as the compound it sits in; any other selector
+/// argument (complex ones, `:has()`, `:host()`) is assumed to reach siblings.
+fn note_class_use(index: &mut ClassReachIndex, simple: &SimpleSelector, reach: ClassReach) {
+    use veyra_dom::selector::{AttrOp, PseudoClass};
+    match simple {
+        SimpleSelector::Class(c) => {
+            let e = index.classes.entry(c.clone()).or_default();
+            *e = (*e).max(reach);
+        }
+        // `[class]` only tests presence, which a change between two
+        // non-empty lists keeps (the caller handles a list becoming empty).
+        SimpleSelector::Attribute { name, op, .. } if name.eq_ignore_ascii_case("class") && *op != AttrOp::Exists => {
+            index.any_class = index.any_class.max(reach);
+        }
+        SimpleSelector::PseudoClass(pc) => {
+            let (list, nested): (Vec<&Selector>, bool) = match &**pc {
+                PseudoClass::Not(l) | PseudoClass::Is(l) | PseudoClass::Where(l) => (l.iter().collect(), false),
+                PseudoClass::Host(Some(l)) => (l.iter().collect(), true),
+                PseudoClass::Has(entries) => (entries.iter().map(|e| &e.selector).collect(), true),
+                _ => (Vec::new(), false),
+            };
+            for inner in list {
+                let compound_only = !nested && inner.compounds.len() == 1;
+                for compound in &inner.compounds {
+                    for simple in &compound.simples {
+                        note_class_use(index, simple, if compound_only { reach } else { ClassReach::Siblings });
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// What a rule's subject selector requires of an element, for restyling
 /// only the elements a stylesheet change can reach.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -342,9 +421,65 @@ pub struct StyleEngine {
     layer_ranks: Vec<Vec<u32>>,
     pub stats: StyleStats,
     pub fallback: ComputedStyle,
+    class_reach: std::cell::RefCell<ClassReachIndex>,
 }
 
 impl StyleEngine {
+    /// How far adding or removing `class` on an element can change styles.
+    /// Built once per set of loaded sheets.
+    pub fn class_reach(&self, class: &str) -> ClassReach {
+        let key = self
+            .sheets_fingerprint()
+            .wrapping_mul(1_000_003)
+            .wrapping_add(self.ua.rules.len() as u64);
+        let mut index = self.class_reach.borrow_mut();
+        if index.key != key || key == 0 {
+            *index = ClassReachIndex { key, ..Default::default() };
+            for sheet in std::iter::once(&self.ua).chain(self.author.iter()) {
+                for rule in &sheet.rules {
+                    for sel in &rule.selectors {
+                        for (i, compound) in sel.compounds.iter().enumerate() {
+                            let reach = position_reach(sel, i);
+                            for simple in &compound.simples {
+                                note_class_use(&mut index, simple, reach);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        index.classes.get(class).copied().unwrap_or_default().max(index.any_class)
+    }
+
+    /// Restyles one element whose own selector matches may have changed but
+    /// whose descendants' may not (`ClassReach::Subject`): when its computed
+    /// style comes out the same, nothing below it can change either.
+    pub fn restyle_element(&mut self, doc: &Document, node: NodeId) {
+        if !doc.is_element(node) {
+            return;
+        }
+        let Some(old) = self.styles.get(&node).cloned() else {
+            self.restyle_subtree(doc, node);
+            return;
+        };
+        let parent_style = doc
+            .parent(node)
+            .and_then(|p| self.styles.get(&p).cloned())
+            .unwrap_or_else(|| Rc::new(self.fallback.clone()));
+        let (style, matched, decls, candidates) = self.compute_style(doc, node, &parent_style, None);
+        self.stats.matched_rules += matched;
+        self.stats.candidates += candidates;
+        self.stats.declarations += decls;
+        if style != *old {
+            self.restyle_subtree(doc, node);
+            return;
+        }
+        // Same style: keep the shared allocation so paint sees no change, but
+        // its `::before`/`::after` may still have matched differently.
+        self.pseudo.remove(&(node, PseudoElement::Before));
+        self.pseudo.remove(&(node, PseudoElement::After));
+        self.compute_pseudos(doc, node, &old);
+    }
     /// Lower-case names of the attributes any loaded rule can observe: tested
     /// by a selector (`[aria-expanded="true"]`) or read by `attr()`. A change
     /// to any other non-presentational attribute cannot alter a style.
@@ -394,12 +529,14 @@ impl StyleEngine {
             pseudo: HashMap::new(),
             stats: StyleStats::default(),
             fallback: ComputedStyle::initial(),
+            class_reach: Default::default(),
         }
     }
 
     pub fn add_stylesheet(&mut self, css: &str, url: &Url) -> StyleStats {
         let sheet = parse_stylesheet(css, url, Origin::Author);
         self.author.push(sheet);
+        self.class_reach.get_mut().key = u64::MAX;
         self.author_scopes.push(None);
         self.collect_stats()
     }
@@ -409,6 +546,7 @@ impl StyleEngine {
     pub fn add_stylesheet_scoped(&mut self, css: &str, url: &Url, scope: NodeId) -> StyleStats {
         let sheet = parse_stylesheet(css, url, Origin::Author);
         self.author.push(sheet);
+        self.class_reach.get_mut().key = u64::MAX;
         self.author_scopes.push(Some(scope));
         self.collect_stats()
     }
@@ -446,6 +584,7 @@ impl StyleEngine {
                 let sheet = parse_stylesheet(css, url, Origin::Author);
                 keys.extend(sheet_keys(&sheet)?);
                 self.author.insert(at, sheet);
+                self.class_reach.get_mut().key = u64::MAX;
                 self.author_scopes.insert(at, None);
                 at += 1;
             }
@@ -472,6 +611,7 @@ impl StyleEngine {
                 keys.extend(rule_keys(rule)?);
             }
             self.author[at] = sheet;
+            self.class_reach.get_mut().key = u64::MAX;
         } else {
             return None;
         }
@@ -489,6 +629,7 @@ impl StyleEngine {
         while i < self.author.len() {
             if self.author_scopes[i] == Some(root) {
                 self.author.remove(i);
+                self.class_reach.get_mut().key = u64::MAX;
                 self.author_scopes.remove(i);
             } else {
                 i += 1;
@@ -497,6 +638,7 @@ impl StyleEngine {
         for css in sheets {
             if !css.trim().is_empty() {
                 self.author.push(parse_stylesheet(css, url, Origin::Author));
+                self.class_reach.get_mut().key = u64::MAX;
                 self.author_scopes.push(Some(root));
             }
         }
@@ -507,6 +649,7 @@ impl StyleEngine {
 
     pub fn clear_author_sheets(&mut self) {
         self.author.clear();
+        self.class_reach.get_mut().key = u64::MAX;
         self.author_scopes.clear();
         self.styles.clear();
         self.pseudo.clear();
@@ -673,6 +816,7 @@ impl StyleEngine {
                 UA_CSS.to_string()
             };
             self.ua = parse_stylesheet(&css, &base, Origin::UserAgent);
+            self.class_reach.get_mut().key = u64::MAX;
             self.ua_quirks = doc.quirks_mode;
         }
         self.rule_index = self.build_rule_index();

@@ -510,7 +510,8 @@ impl Client {
         }
         for (key, list) in hosts {
             let idle = self.pool.lock().unwrap().get(&key).map_or(0, |v| v.len());
-            let spawn = {
+            let sample = Url::parse(&list[0].0);
+            let (spawn, warm_slots) = {
                 let mut lanes = self.prefetch_lanes.lock().unwrap();
                 let host = lanes.entry(key.clone()).or_default();
                 host.queue.extend(list);
@@ -519,16 +520,40 @@ impl Client {
                 let wanted = if warm { idle.max(1) + (pending - 1) / 6 } else { WORKERS };
                 let wanted = wanted.clamp(1, WORKERS).min(pending + host.running);
                 let spawn = wanted.saturating_sub(host.running);
+                // Idle sockets the running lanes are not already using.
+                let warm_slots = idle.saturating_sub(host.running);
                 host.running += spawn;
                 if std::env::var_os("VEYRA_DEBUG_NETTIME").is_some() {
                     eprintln!("PREFETCH {key} pending={pending} idle={idle} lanes+={spawn}");
                 }
-                spawn
+                (spawn, warm_slots)
             };
-            for _ in 0..spawn {
+            for lane in 0..spawn {
                 let client = self.clone();
                 let key = key.clone();
-                std::thread::spawn(move || loop {
+                // A lane without an idle socket opens its connection before
+                // it claims a URL. Claiming first left the URL waiting ~400 ms
+                // on the handshake while warm lanes emptied the rest of the
+                // queue, so the extra lanes made the batch finish later.
+                let preconnect = (lane >= warm_slots && (warm_slots > 0 || lane > 0))
+                    .then(|| sample.clone())
+                    .flatten();
+                std::thread::spawn(move || {
+                    if let Some(url) = preconnect {
+                        if let Ok(mut conn) = Conn::connect(
+                            &url.scheme,
+                            &url.host,
+                            url.host_port(),
+                            &client.tls,
+                            &client.dns,
+                            client.timeout,
+                        ) {
+                            if conn.handshake().is_ok() {
+                                client.return_conn(key.clone(), conn);
+                            }
+                        }
+                    }
+                    loop {
                     let next = {
                         let mut lanes = client.prefetch_lanes.lock().unwrap();
                         let host = lanes.get_mut(&key).expect("lane registered");
@@ -545,6 +570,7 @@ impl Client {
                     let result = client.fetch_direct(Request::get(url).kind(entry.kind));
                     *entry.slot.lock().unwrap() = Some(result);
                     entry.ready.notify_all();
+                    }
                 });
             }
         }
@@ -1100,7 +1126,8 @@ impl Client {
             return;
         }
         let list = pool.entry(key).or_default();
-        if list.len() < 4 {
+        // As many as a host's prefetch lanes, so their sockets stay warm.
+        if list.len() < 6 {
             list.push(conn);
         }
     }

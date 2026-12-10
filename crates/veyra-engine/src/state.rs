@@ -12,7 +12,13 @@ use veyra_js::value::PromiseData;
 use veyra_js::Value;
 use veyra_paint::{Image, ImageCache};
 use veyra_paint::fonts::FontSystem;
+
 use std::sync::Arc;
+
+/// Nodes queued for a subtree restyle before the next one falls back to the
+/// whole document. Queued nodes collapse to their outermost queued ancestors
+/// at restyle time; more than 256 such subtrees also restyles everything.
+const DIRTY_QUEUE_MAX: usize = 4096;
 
 /// The event target that stands for `window` in listener lists and event
 /// paths: the last stop after the document, and the target of `load`,
@@ -109,6 +115,10 @@ pub struct DomState {
     /// affects the whole document (sheet or media changes). Lets a mid-turn
     /// `getComputedStyle` restyle just what changed instead of the document.
     pub dirty_nodes: std::collections::HashSet<NodeId>,
+    /// Queued nodes whose change only their own selector matches can see
+    /// (`ClassReach::Subject`): restyled alone, descendants only if the
+    /// element's style changed. Any other queueing of the node clears it.
+    pub element_only: std::collections::HashSet<NodeId>,
     /// Attribute names the loaded stylesheets observe, with the sheets
     /// fingerprint they were computed for.
     pub referenced_attrs: Option<(u64, std::collections::HashSet<String>)>,
@@ -280,6 +290,7 @@ impl DomState {
             styles_seq: 0,
             style_sources_cache: None,
             dirty_nodes: std::collections::HashSet::new(),
+            element_only: std::collections::HashSet::new(),
             referenced_attrs: None,
             geom_epoch: 1,
             boxes_epoch: 0,
@@ -403,11 +414,16 @@ impl DomState {
                 .map(|l| l.trim().to_string())
                 .collect::<Vec<_>>()
                 .join(" <- ");
-            eprintln!("[dirty] style {node:?} from {site}");
+            eprintln!(
+                "[dirty] style {node:?} <{}> class={:?} from {site}",
+                self.doc.tag_name(node),
+                self.doc.attr(node, "class")
+            );
         }
         self.dirty = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
-        if self.dirty_nodes.len() < 256 {
+        self.element_only.remove(&node);
+        if self.dirty_nodes.len() < DIRTY_QUEUE_MAX {
             self.dirty_nodes.insert(node);
         } else {
             self.full_restyle = true;
@@ -421,10 +437,46 @@ impl DomState {
         self.mark_node_dirty(scope);
     }
 
-    /// `mark_style_dirty` for a class change, which sibling selectors can see.
-    pub fn mark_class_dirty(&mut self, node: NodeId) {
-        let scope = self.doc.parent(node).unwrap_or(node);
-        self.mark_style_dirty(scope);
+    /// A class change on `node` (its class attribute was `old`). Restyles
+    /// only as far as the loaded selectors can carry the classes that were
+    /// added or removed (`StyleEngine::class_reach`): Dawn toggles a class on
+    /// `<body>` while scrolling, and restyling from `<html>` every frame cost
+    /// ~50 ms for a change no visible selector depended on.
+    pub fn mark_class_dirty(&mut self, node: NodeId, old: &str) {
+        let new = self.doc.attr(node, "class").unwrap_or("").to_string();
+        let old_set: HashSet<&str> = old.split_ascii_whitespace().collect();
+        let new_set: HashSet<&str> = new.split_ascii_whitespace().collect();
+        let reach = old_set
+            .symmetric_difference(&new_set)
+            .map(|c| self.styles.class_reach(c))
+            .max()
+            .unwrap_or(veyra_css::ClassReach::None);
+        // An empty list and a non-empty one differ to `[class]` and
+        // `:not([class])` too, which `class_reach` does not track.
+        let reach = if old_set.is_empty() != new_set.is_empty() {
+            reach.max(veyra_css::ClassReach::Siblings)
+        } else {
+            reach
+        };
+        if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() {
+            eprintln!("[dirty] class {node:?} {old:?} -> {new:?} reach={reach:?}");
+        }
+        match reach {
+            veyra_css::ClassReach::None => {}
+            veyra_css::ClassReach::Subject => {
+                self.mark_style_dirty(node);
+                self.element_only.insert(node);
+            }
+            veyra_css::ClassReach::Subtree => {
+                self.mark_style_dirty(node);
+                self.element_only.remove(&node);
+            }
+            veyra_css::ClassReach::Siblings => {
+                let scope = self.doc.parent(node).unwrap_or(node);
+                self.mark_style_dirty(scope);
+                self.element_only.remove(&scope);
+            }
+        }
     }
 
     /// A stylesheet was added to the document (a `<link>` finished loading).
@@ -557,36 +609,55 @@ impl DomState {
             self.full_restyle = true;
         }
         self.sheets_dirty = false;
-        if self.full_restyle || self.dirty_nodes.len() > 256 {
+        // A node whose ancestor is also queued is restyled with it. Scripts
+        // that build a table or list insert hundreds of rows under one
+        // parent; they collapse to that parent's subtree here instead of
+        // restyling the whole document (IANA's DataTables, Dawn's theme).
+        let nodes: Vec<NodeId> = if self.full_restyle {
+            Vec::new()
+        } else {
+            let queued: HashSet<NodeId> = self.dirty_nodes.iter().copied().collect();
+            queued
+                .iter()
+                .copied()
+                .filter(|n| {
+                    let mut cur = self.doc.parent(*n);
+                    while let Some(p) = cur {
+                        // An element-only restyle does not cover its subtree.
+                        if queued.contains(&p) && !self.element_only.contains(&p) {
+                            return false;
+                        }
+                        cur = self.doc.parent(p);
+                    }
+                    true
+                })
+                .collect()
+        };
+        if self.full_restyle || nodes.len() > 256 {
             if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() || std::env::var_os("VEYRA_DEBUG_LOAD").is_some() {
-                eprintln!("[restyle] full (flag={} nodes={})", self.full_restyle, self.dirty_nodes.len());
+                eprintln!(
+                    "[restyle] full (flag={} nodes={} subtrees={})",
+                    self.full_restyle,
+                    self.dirty_nodes.len(),
+                    nodes.len()
+                );
             }
             self.refresh_styles();
             self.dirty_nodes.clear();
+            self.element_only.clear();
             self.layout_dirty.clear();
             self.full_restyle = false;
             self.geom_epoch += 1;
             self.layout_full = true;
             return;
         }
-        // A node whose ancestor is also queued is restyled with it.
-        let queued: HashSet<NodeId> = self.dirty_nodes.drain().collect();
-        let nodes: Vec<NodeId> = queued
-            .iter()
-            .copied()
-            .filter(|n| {
-                let mut cur = self.doc.parent(*n);
-                while let Some(p) = cur {
-                    if queued.contains(&p) {
-                        return false;
-                    }
-                    cur = self.doc.parent(p);
-                }
-                true
-            })
-            .collect();
+        // `:has()` answers are cached per style pass; this is a new one.
+        veyra_dom::selector::clear_has_cache();
+        let queued_len = self.dirty_nodes.len();
+        self.dirty_nodes.clear();
+        let element_only = std::mem::take(&mut self.element_only);
         if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() {
-            eprintln!("[restyle] subtrees={} queued={}", nodes.len(), queued.len());
+            eprintln!("[restyle] subtrees={} queued={}", nodes.len(), queued_len);
         }
         let seq = self.mutation_seq;
         // Compare old and new styles so a restyle that only changes pixels
@@ -595,8 +666,43 @@ impl DomState {
         let mut geom = false;
         let mut full = !self.doc.shadow_roots.is_empty();
         let mut patched: Vec<NodeId> = Vec::new();
+        let dbg_t = std::env::var_os("VEYRA_DEBUG_PUMP").is_some().then(std::time::Instant::now);
+        let (mut t_snap, mut t_restyle, mut t_cmp) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let mut restyled_elements = 0usize;
         for node in nodes {
+            let ts = std::time::Instant::now();
             let snapshot = self.style_snapshot(node);
+            t_snap += ts.elapsed();
+            restyled_elements += snapshot.as_ref().map_or(0, |s| s.len());
+            // Too large to snapshot, but only the element's own matches can
+            // have changed: when its style (and generated content) come out
+            // the same, nothing at all changed. `<body>` class toggles land here.
+            if snapshot.is_none() && element_only.contains(&node) {
+                use veyra_css::cascade::PseudoElement;
+                let before = |st: &Self| {
+                    (
+                        st.styles.styles.get(&node).cloned(),
+                        st.styles.pseudo.get(&(node, PseudoElement::Before)).cloned(),
+                        st.styles.pseudo.get(&(node, PseudoElement::After)).cloned(),
+                    )
+                };
+                let old = before(self);
+                {
+                    let DomState { styles, doc, .. } = self;
+                    styles.restyle_element(doc, node);
+                }
+                let new = before(self);
+                let same_rc = |a: &Option<Rc<veyra_css::ComputedStyle>>, b: &Option<Rc<veyra_css::ComputedStyle>>| match (a, b) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => Rc::ptr_eq(a, b) || **a == **b,
+                    _ => false,
+                };
+                if !(old.0.is_some() && same_rc(&old.0, &new.0) && same_rc(&old.1, &new.1) && same_rc(&old.2, &new.2)) {
+                    geom = true;
+                    full = true;
+                }
+                continue;
+            }
             if snapshot.is_none() {
                 if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
                     eprintln!(
@@ -609,8 +715,15 @@ impl DomState {
                 geom = true;
                 full = true;
             }
+            let ts = std::time::Instant::now();
             let DomState { styles, doc, .. } = self;
-            styles.restyle_subtree(doc, node);
+            if element_only.contains(&node) {
+                styles.restyle_element(doc, node);
+            } else {
+                styles.restyle_subtree(doc, node);
+            }
+            t_restyle += ts.elapsed();
+            let ts = std::time::Instant::now();
             if let Some(snapshot) = snapshot {
                 let mut node_patch = Vec::new();
                 let mut node_changed = Vec::new();
@@ -652,7 +765,7 @@ impl DomState {
                         }
                         let same = |a: &Option<Rc<veyra_css::ComputedStyle>>, b: Option<&Rc<veyra_css::ComputedStyle>>| match (a, b) {
                             (None, None) => true,
-                            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || format!("{a:?}") == format!("{b:?}"),
+                            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || **a == **b,
                             _ => false,
                         };
                         if !same(&snap.before, self.styles.pseudo.get(&(snap.node, PseudoElement::Before)))
@@ -666,6 +779,15 @@ impl DomState {
                         }
                     }
                 }
+            }
+            t_cmp += ts.elapsed();
+        }
+        if let Some(t) = dbg_t {
+            if t.elapsed() > std::time::Duration::from_millis(10) {
+                eprintln!(
+                    "RESTYLE total={:?} snapshot={t_snap:?} restyle={t_restyle:?} compare={t_cmp:?} elements={restyled_elements} geom={geom} full={full}",
+                    t.elapsed()
+                );
             }
         }
         if geom {
@@ -721,7 +843,7 @@ impl DomState {
         fn same(a: &Option<Rc<veyra_css::ComputedStyle>>, b: Option<&Rc<veyra_css::ComputedStyle>>) -> bool {
             match (a, b) {
                 (None, None) => true,
-                (Some(a), Some(b)) => Rc::ptr_eq(a, b) || format!("{a:?}") == format!("{b:?}"),
+                (Some(a), Some(b)) => Rc::ptr_eq(a, b) || **a == **b,
                 _ => false,
             }
         }
@@ -805,6 +927,7 @@ impl DomState {
                 }
                 // Siblings too: the new rule may be the target of `+`/`~`.
                 let scope = self.doc.parent(n).unwrap_or(n);
+                self.element_only.remove(&scope);
                 self.dirty_nodes.insert(scope);
             }
         }
@@ -847,6 +970,7 @@ impl DomState {
             let sheets = new_map.get(root).cloned().unwrap_or_default();
             self.styles.replace_scoped_sheets(*root, &sheets, &base);
             if let Some((host, _)) = self.doc.shadow_roots.iter().find(|(_, r)| *r == root) {
+                self.element_only.remove(host);
                 self.dirty_nodes.insert(*host);
             }
         }
@@ -864,6 +988,7 @@ impl DomState {
     pub fn restyle_all(&mut self) {
         self.refresh_styles();
         self.dirty_nodes.clear();
+        self.element_only.clear();
         self.full_restyle = false;
         self.sheets_dirty = false;
         self.doc_sheets_dirty = false;
@@ -1005,7 +1130,8 @@ impl DomState {
             self.sheets_dirty = true;
         } else if affects_sheets {
             self.doc_sheets_dirty = true;
-        } else if self.dirty_nodes.len() < 256 {
+        } else if self.dirty_nodes.len() < DIRTY_QUEUE_MAX {
+            self.element_only.remove(&m.target);
             self.dirty_nodes.insert(m.target);
             for n in m.added.iter().chain(m.removed.iter()) {
                 self.dirty_nodes.insert(*n);
