@@ -3297,13 +3297,19 @@ impl<'a> Engine<'a> {
             // heading was 78.96px tall and GitHub's two-line h1 measured 158px
             // instead of Chromium's 123px.
             let (mut max_ascent, mut max_descent) = text_extents(&strut_m, line_height);
-            // Quirks mode's line-height quirk: a line with no text has no
-            // strut, so a line of images is exactly as tall as the images
-            // (no gap under a sliced-image table layout, as on Paul Graham's
-            // pages).
-            if self.doc.quirks_mode
-                && !line.iter().any(|p| matches!(&p.token.kind, TokenKind::Text { text } if !text.trim().is_empty()))
-            {
+            // Quirks mode's line height calculation quirk (HTML §quirks): an
+            // inline box without text, the block's own root inline box
+            // included, counts as `line-height: 0`. So the strut only applies
+            // when the line has text directly in the block; a line of images
+            // is exactly as tall as the images, and a line whose text sits in
+            // a `<font size=2>` is as tall as that text (Paul Graham's essay
+            // list: 5px spacer rows and 15px title rows, not 19px each).
+            let quirk_no_strut = self.doc.quirks_mode
+                && !line.iter().any(|p| {
+                    p.token.ancestors.is_empty()
+                        && matches!(&p.token.kind, TokenKind::Text { text } if !text.trim().is_empty())
+                });
+            if quirk_no_strut {
                 max_ascent = 0.0;
                 max_descent = 0.0;
             }
@@ -3357,10 +3363,25 @@ impl<'a> Engine<'a> {
                     }
                     _ => (0.0, 0.0),
                 };
+                if std::env::var_os("VEYRA_LINE_DEBUG").is_some() {
+                    eprintln!(
+                        "VEYRA-TOKEN {:?} node={:?} float={:?} a={a:.2} d={d:.2}",
+                        match &placed.token.kind {
+                            TokenKind::Text { text } => format!("text {text:?}"),
+                            TokenKind::Atomic { .. } => "atomic".into(),
+                            TokenKind::Box { .. } => "box".into(),
+                            TokenKind::Space { .. } => "space".into(),
+                            TokenKind::Newline => "newline".into(),
+                        },
+                        placed.token.node,
+                        placed.token.style.float
+                    );
+                }
                 max_ascent = max_ascent.max(a);
                 max_descent = max_descent.max(d);
             }
-            let line_h = (max_ascent + max_descent).max(line_height).max(box_h);
+            let floor = if quirk_no_strut && !line.is_empty() { 0.0 } else { line_height };
+            let line_h = (max_ascent + max_descent).max(floor).max(box_h);
             if std::env::var_os("VEYRA_LINE_DEBUG").is_some() {
                 eprintln!(
                     "VEYRA-LINE lh={line_height:.3} ascent={:.3} descent={:.3} max_ascent={max_ascent:.3} max_descent={max_descent:.3} box_h={box_h:.3} line_h={line_h:.3}",
@@ -5676,6 +5697,12 @@ impl<'a> Engine<'a> {
                     if content.h > 0.0 {
                         line_cross = line_cross.max(content.h);
                     }
+                    // A single line is also clamped to the container's own
+                    // min/max cross size (Flexbox §9.4 step 8), so a button
+                    // with `min-height` and `align-items: center` centres its
+                    // label instead of leaving it at the top. Percentages are
+                    // left out: their basis is the container's parent.
+                    line_cross = self.clamp_height(style, line_cross, None);
                 } else {
                     line_cross = line_cross.max(content.w);
                 }

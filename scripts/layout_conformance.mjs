@@ -236,6 +236,15 @@ x</pre></div>`),
 
   // ---- flexbox ---------------------------------------------------------
   {
+    // A single-line flex container's line is clamped to the container's
+    // min-height, so centred and stretched items use the full height.
+    name: 'flex-single-line-min-height', group: 'flex',
+    html: page('', `<div data-t=c style="display:flex;align-items:center;min-height:46px;width:300px;padding:0 10px">
+        <span data-t=label>Add to cart</span></div>
+      <div data-t=s style="display:flex;min-height:45px;width:200px"><button data-t=b1>-</button><input style="width:40px"><button data-t=b2>+</button></div>
+      <div data-t=bb style="display:flex;align-items:flex-end;min-height:60px;box-sizing:border-box;padding:5px;border:2px solid"><i data-t=end>z</i></div>`),
+  },
+  {
     name: 'flex-grow-ratios', group: 'flex',
     html: page('', `<div data-t=f style="display:flex;width:400px">
       <div data-t=a style="flex:1"></div><div data-t=b style="flex:2"></div><div data-t=c style="flex:1"></div></div>`),
@@ -746,6 +755,19 @@ x</pre></div>`),
         <div style="height:30px"></div>
         <div data-t=gcover style="position:absolute;top:2px;bottom:2px;left:0;width:5px"></div>
       </div>`),
+  },
+  {
+    // No doctype: quirks mode. Image-only lines have no strut, a line whose
+    // text sits in an inline is as tall as that text, and `align` on an
+    // image floats it (HTML rendering rules), as on Paul Graham's pages.
+    name: 'quirks-line-height-and-image-align', group: 'position',
+    html: `<html><head><style>html{font-family:'DejaVu Sans'}</style></head><body style="margin:0">
+      <table cellspacing=0 cellpadding=0 width=435><tr><td data-t=spacer><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" height=5 width=1></td></tr>
+      <tr valign=top><td><img data-t=bullet src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" width=12 height=14 align=left hspace=2><font size=2><a data-t=title href=#>Making Startups Powerful</a><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" height=2 width=1><br></font></td></tr></table>
+      <div data-t=imgline><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" height=5 width=1></div>
+      <table data-t=ct align=center width=100><tr><td data-t=ctd>centred table, text not</td></tr></table>
+      <table data-t=rt align=right width=100><tr><td>r</td></tr></table><div style="clear:both"></div>
+      <div align=center data-t=dc><span data-t=dcs>x</span></div></body></html>`,
   },
   {
     name: 'fixed-position', group: 'position',

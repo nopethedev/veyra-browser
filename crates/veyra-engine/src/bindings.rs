@@ -1,6 +1,7 @@
 //! DOM, CSSOM and window bindings exposed to Veyra's JavaScript engine.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use veyra_common::Point;
@@ -17,6 +18,39 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     let root = state.borrow().doc.root;
     let document = wrap(it, &state, root);
     it.set_global("document", document.clone());
+
+    // Window named properties: `<div id=nav>` is `window.nav` and the bare
+    // global `nav` when no script defined that name (HTML §7.2.2.3; old pages
+    // and many inline handlers use it). `name` counts on a, embed, form,
+    // frame, iframe, img and object. The index is rebuilt only after the DOM
+    // changed, because feature checks like `window.jQuery` miss often.
+    let st = state.clone();
+    let index: Rc<RefCell<(u64, HashMap<String, NodeId>)>> = Rc::new(RefCell::new((u64::MAX, HashMap::new())));
+    it.named_global = Some(Rc::new(move |it: &mut Interp, name: &str| {
+        if name.is_empty() {
+            return None;
+        }
+        let node = {
+            let s = st.borrow();
+            let mut idx = index.borrow_mut();
+            if idx.0 != s.mutation_seq {
+                let mut map: HashMap<String, NodeId> = HashMap::new();
+                for n in s.doc.elements_in_document_order() {
+                    if let Some(id) = s.doc.attr(n, "id").filter(|v| !v.is_empty()) {
+                        map.entry(id.to_string()).or_insert(n);
+                    }
+                    if matches!(s.doc.tag_name(n), "a" | "embed" | "form" | "frame" | "iframe" | "img" | "object") {
+                        if let Some(nm) = s.doc.attr(n, "name").filter(|v| !v.is_empty()) {
+                            map.entry(nm.to_string()).or_insert(n);
+                        }
+                    }
+                }
+                *idx = (s.mutation_seq, map);
+            }
+            idx.1.get(name).copied()
+        }?;
+        Some(wrap(it, &st, node))
+    }));
 
     let st = state.clone();
     it.set_global(

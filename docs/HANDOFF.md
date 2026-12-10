@@ -2,7 +2,12 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. Snapshot: speed round 6 (`1dae023`, 2026-12-10: parallel web fonts,
+below. **Latest state (2026-12-10, final commit of the session):** workspace tests
+**577 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
+in Veyra and Chromium, 60-capture sweep `artifacts/realpages-r17` median
+8.84% (comparable 8.795%); see
+[the text/observers/quirks batch](#text-observers-and-quirks-batch-2026-12-10).
+Snapshot: speed round 6 (`1dae023`, 2026-12-10: parallel web fonts,
 scroll-paint fixes, class-level style invalidation; workspace tests **570
 passed, 0 failed, 1 ignored**, conformance 132/132, testsite 161/161 in both
 engines, comparable sweep median unchanged; see
@@ -1762,6 +1767,51 @@ p95: dawn-product, rust-book, dawn-collection, iana-root -> dawn-product
 (61.9), dawn-collection (71.9), markdown-guide (20.8), css2 (17.6). Markdown
 Guide and css2 frame p95 rose 16.2 -> 20.8 and 13.8 -> 17.6 in that
 cross-VM run; not re-measured in pairs yet.
+
+### Text, observers and quirks batch, 2026-12-10
+
+Commits after `1e8ed4e` (observers + abspos `77b5cdc`, then the batch below).
+Found by diffing `compare_tree.mjs` output on NPR, HN, Dawn and Paul Graham.
+
+- **FreeType advances for the embedded DejaVu faces** (`veyra-paint/src/fonts.rs`,
+  `freetype_hinted_advance`): fixed-point size/scale/advance rounding, with the
+  ppem rounded to whole pixels for TrueType fonts whose `head.flags` bit 3 is
+  set. A 6,768-glyph probe (3 families x 2 weights x 12 sizes, ASCII) went from
+  6,655 to 6,768 matches with Chromium; NPR 29 -> 0 mismatched elements, HN
+  527 -> 301. `K` at 16px is 11px, not 10.
+- **`f` ligatures in embedded faces** (`embedded_shaped_glyphs`): runs
+  containing `ff/fi/fl` shape through rustybuzz in layout and in paint
+  (`ff` is one 11px glyph). Letter-spacing turns them off.
+- **Outer box-shadow excludes the border box** (`paint_shadows`): Dawn's input
+  and button outlines (`0 0 0 1px` on transparent `::after`) painted solid grey.
+- **Single-line flex container clamps its line to min-height** (was missing:
+  centred labels sat at the top of Dawn's 46px button).
+- **Form-control `box-sizing`** now follows Chromium's html.css: content-box for
+  text-like inputs and textarea in standards mode, border-box in quirks.
+- **Quirks line height**: only a line with text directly in the block gets the
+  strut, and its floor is the text's own height (Paul Graham's essay list
+  9,262 -> 5,023 px vs Chromium 5,019). `align=left/right` on images/tables
+  floats them, `hspace/vspace`, table `align=center`.
+- **Window named properties**: `<div id=foo>` is the global `foo`
+  (`Interp::named_global`, index rebuilt on DOM mutation).
+- Conformance gained `absolute-in-auto-height-block`, `flex-single-line-min-height`
+  and `quirks-line-height-and-image-align` (now 135/135).
+
+**Sweep** (`artifacts/realpages-r17`, final tree, same Chromium PNGs as r13): all
+60 **8.84% -> 8.84%**, 58 without the Shopify bot challenge 8.975 -> 8.885,
+52 comparable 8.80 -> 8.795; 1024x768 10.22 -> 10.21, 1440x900 6.96 -> 6.87.
+Real wins: Debian 13.57 -> 10.57 / 15.52 -> 13.43, Paul Graham essay
+11.67 -> 9.30 / 8.30 -> 6.61, Dawn product 1440 3.34 -> 2.23, Bootstrap docs
+-0.8 pp, NPR -0.9/-0.7. Live-content movers: usa.gov (hero), Lobsters
+(front page), HN +1.0/+0.7 (height 1217 -> 1214, live front page),
+lite-cnn +0.7. rust-lang.org +0.13/+0.15 pp (no height change) is the one
+small unexplained regression; not yet attributed.
+
+Open: Paul Graham `articles.html` still 4 px off (the `<map>` element and a
+float-clear `<br>` row); HN 301 elements still off; rust-lang.org and OpenBSD
+FAQ are 28-57 px taller than Chromium; text rasterisation (fontdue vs FreeType)
+remains the dominant pixel cause on 58/60 captures and needs a native-library
+decision from the user.
 
 ## WebGL and three.js
 

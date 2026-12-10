@@ -513,21 +513,15 @@ impl<'a> Painter<'a> {
 
     fn paint_shadows(&mut self, b: &LayoutBox) {
         let clip = self.clip_rect();
-        // A shadow under an opaque background is painted and then covered
-        // again. On a large fixed banner the six blurred passes dominate a
-        // band repaint. Skip the covered inner rectangle: the rounded corners
-        // stay outside it and the background still covers the rest exactly.
-        let inner = if b.style.opacity >= 0.999
-            && b.style.background_color.a == 255
-            && b.style.background_clip != BackgroundClip::Text
-            && b.style.mask_image.is_none()
-            && !b.clip
-            && b.rect.w * b.rect.h > 20_000.0
-        {
-            Some((self.map(b.rect), b.style.border_radius * self.scale))
-        } else {
-            None
-        };
+        // An outer shadow is drawn only outside the border box (CSS
+        // Backgrounds §7.1). Dawn draws its input and button outlines as
+        // `0 0 0 1px` shadows on transparent `::after` boxes; filling the
+        // whole shadow rectangle painted those boxes solid grey. The excluded
+        // area is a plus of whole pixels inside the box; the corner squares of
+        // a rounded box are still painted (approximation inside the curve).
+        // Under an opaque background this is pixel-identical to painting the
+        // full shadow and covering it, and skips the hidden work.
+        let inner = Some((self.map(b.rect), b.style.border_radius * self.scale));
         for sh in &b.style.box_shadows {
             if sh.inset {
                 continue;
@@ -1207,7 +1201,7 @@ impl<'a> Painter<'a> {
                 }
                 let g = self.fonts.glyph(spec, ch);
                 // Advances are hinted to whole pixels, matching `measure`.
-                pen -= g.advance.round() + spec.letter_spacing;
+                pen -= self.fonts.grid_advance(spec, ch).unwrap_or_else(|| g.advance.round()) + spec.letter_spacing;
                 let gx = (pen + g.xmin as f32).round() as i32;
                 let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
                 self.canvas
@@ -1216,7 +1210,7 @@ impl<'a> Painter<'a> {
             return;
         }
         if !rtl {
-            if let Some(glyphs) = self.fonts.shaped_glyphs(text, spec) {
+            if let Some(glyphs) = self.fonts.shaped_glyphs(text, spec).or_else(|| self.fonts.embedded_shaped_glyphs(text, spec)) {
                 let mut pen = left;
                 for sg in glyphs {
                     let g = self.fonts.glyph_by_id(spec, sg.face, sg.glyph_id);
@@ -1251,7 +1245,7 @@ impl<'a> Painter<'a> {
                 .draw_glyph(&g, gx, gy, color, clip, opacity);
             pen += match &shaped {
                 Some(adv) => adv.get(i).copied().unwrap_or(g.advance),
-                None => g.advance.round() + spec.letter_spacing,
+                None => self.fonts.grid_advance(spec, ch).unwrap_or_else(|| g.advance.round()) + spec.letter_spacing,
             };
         }
     }
@@ -1595,7 +1589,7 @@ impl<'a> Painter<'a> {
         opacity: f32,
         clip: Rect,
     ) {
-        if let Some(glyphs) = self.fonts.shaped_glyphs(text, spec) {
+        if let Some(glyphs) = self.fonts.shaped_glyphs(text, spec).or_else(|| self.fonts.embedded_shaped_glyphs(text, spec)) {
             let mut pen = x;
             for sg in glyphs {
                 let g = self.fonts.glyph_by_id(spec, sg.face, sg.glyph_id);
@@ -1628,7 +1622,7 @@ impl<'a> Painter<'a> {
                 .draw_glyph(&g, gx, gy, color, clip, opacity);
             pen += match &shaped {
                 Some(adv) => adv.get(i).copied().unwrap_or(g.advance),
-                None => g.advance.round() + spec.letter_spacing,
+                None => self.fonts.grid_advance(spec, ch).unwrap_or_else(|| g.advance.round()) + spec.letter_spacing,
             };
         }
     }

@@ -1382,14 +1382,6 @@ impl StyleEngine {
             );
         }
 
-        // HTML `align` attribute and other presentational hints.
-        if pseudo.is_none() {
-            if let Some(align) = doc.attr(node, "align") {
-                if let Some(t) = crate::values::TextAlign::parse(align) {
-                    style.text_align = t;
-                }
-            }
-        }
         // Flex and grid items are blockified. Report `flex` instead of
         // `inline-flex` and lay the item out as a block-level box, the way a
         // real browser does; keeping the inline display made padded icon
@@ -1914,6 +1906,53 @@ fn presentation_hints(doc: &Document, node: NodeId) -> Vec<Declaration> {
     if let Some(height) = doc.attr(node, "height") {
         if matches!(tag, "table" | "td" | "th" | "tr") {
             out.push(hint("height", parse_html_dimension(height)));
+        }
+    }
+    // `align`, `hspace` and `vspace` as HTML's rendering section maps them.
+    // On images and other embedded content `align=left/right` floats the
+    // element (an essay-list bullet on Paul Graham's pages was laid out
+    // inline and made every row 2px taller); on a table it floats or centres
+    // the table; only block containers get `text-align` from it.
+    let embedded = matches!(tag, "img" | "object" | "embed" | "iframe")
+        || (tag == "input" && doc.attr(node, "type").is_some_and(|t| t.eq_ignore_ascii_case("image")));
+    if let Some(align) = doc.attr(node, "align") {
+        let a = align.trim().to_ascii_lowercase();
+        if embedded {
+            match a.as_str() {
+                "left" | "right" => out.push(hint("float", a.clone())),
+                "top" => out.push(hint("vertical-align", "top".into())),
+                "middle" | "absmiddle" | "abscenter" => out.push(hint("vertical-align", "middle".into())),
+                "bottom" | "baseline" => out.push(hint("vertical-align", "baseline".into())),
+                "texttop" => out.push(hint("vertical-align", "text-top".into())),
+                "absbottom" => out.push(hint("vertical-align", "bottom".into())),
+                _ => {}
+            }
+        } else if tag == "table" {
+            match a.as_str() {
+                "left" | "right" => out.push(hint("float", a.clone())),
+                "center" => {
+                    out.push(hint("margin-left", "auto".into()));
+                    out.push(hint("margin-right", "auto".into()));
+                }
+                _ => {}
+            }
+        } else if matches!(
+            tag,
+            "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "caption" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th"
+        ) && matches!(a.as_str(), "left" | "right" | "center" | "justify")
+        {
+            out.push(hint("text-align", a.clone()));
+        }
+    }
+    if embedded {
+        let px = |v: &str| v.trim().trim_end_matches("px").parse::<f32>().ok().filter(|n| *n >= 0.0);
+        if let Some(h) = doc.attr(node, "hspace").and_then(px) {
+            out.push(hint("margin-left", format!("{h}px")));
+            out.push(hint("margin-right", format!("{h}px")));
+        }
+        if let Some(v) = doc.attr(node, "vspace").and_then(px) {
+            out.push(hint("margin-top", format!("{v}px")));
+            out.push(hint("margin-bottom", format!("{v}px")));
         }
     }
     out

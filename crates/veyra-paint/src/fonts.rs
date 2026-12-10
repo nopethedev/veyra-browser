@@ -148,6 +148,10 @@ pub struct FontSystem {
     /// (face index, weight, size in quarter pixels). Parsing walks the
     /// font's GSUB/GPOS lookups; doing it per shaped run was 7% of a load.
     shape_faces: Mutex<HashMap<(usize, u16, u32), Arc<ShapeFace>>>,
+    /// Per embedded face: whether FreeType hints it at whole-pixel sizes.
+    embedded_integer_ppem: std::sync::OnceLock<Vec<bool>>,
+    /// The embedded faces' bytes as shaping input (`embedded_shaped_glyphs`).
+    embedded_bytes: std::sync::OnceLock<Vec<Arc<Vec<u8>>>>,
 }
 
 /// A parsed face that borrows its font bytes from the `Arc` it keeps.
@@ -172,6 +176,8 @@ impl FontSystem {
             plans: Mutex::new(HashMap::new()),
             widths: Mutex::new(HashMap::new()),
             shape_faces: Mutex::new(HashMap::new()),
+            embedded_integer_ppem: std::sync::OnceLock::new(),
+            embedded_bytes: std::sync::OnceLock::new(),
         }
     }
 
@@ -524,7 +530,11 @@ impl FontSystem {
         let size_q = ((spec.size.max(1.0)) * 2.0).round().clamp(2.0, 800.0) as u32;
         let web = self.web.read().unwrap();
         let base = self.fonts.len();
-        if face < base || face - base >= web.len() {
+        if face < base {
+            drop(web);
+            return self.embedded_glyph_by_id(spec, face, glyph_id, size_q);
+        }
+        if face - base >= web.len() {
             return self.glyph(spec, '\u{FFFD}');
         }
         let cache_key = (face as u32, 0x8000_0000 | (glyph_id & 0x7fff_ffff), size_q);
@@ -552,6 +562,105 @@ impl FontSystem {
         }
         cache.insert(cache_key, glyph.clone());
         glyph
+    }
+
+    /// A glyph id from an embedded face (a ligature from
+    /// `embedded_shaped_glyphs`), with the same synthetic bold/oblique the
+    /// per-character path applies.
+    fn embedded_glyph_by_id(&self, spec: &FontSpec, face: usize, glyph_id: u32, size_q: u32) -> Arc<Glyph> {
+        let (fake_bold, fake_italic) = self.synthetic_style(face, spec);
+        let key = (
+            face as u32 | if fake_bold { 0x4000_0000 } else { 0 } | if fake_italic { 0x2000_0000 } else { 0 },
+            0x8000_0000 | (glyph_id & 0x7fff_ffff),
+            size_q,
+        );
+        if let Some(g) = self.cache.lock().unwrap().get(&key) {
+            return g.clone();
+        }
+        let px = size_q as f32 / 2.0;
+        let (metrics, bitmap) = self.fonts[face].rasterize_indexed(glyph_id as u16, px);
+        let mut g = Glyph {
+            width: metrics.width,
+            height: metrics.height,
+            xmin: metrics.xmin,
+            ymin: metrics.ymin,
+            advance: metrics.advance_width,
+            bitmap,
+        };
+        if fake_bold {
+            g = embolden(g, px);
+        }
+        if fake_italic {
+            g = skew_oblique(g);
+        }
+        let glyph = Arc::new(g);
+        let mut cache = self.cache.lock().unwrap();
+        if cache.len() >= GLYPH_CACHE_LIMIT {
+            cache.retain(|_, g| Arc::strong_count(g) > 1);
+            if cache.len() >= GLYPH_CACHE_LIMIT {
+                cache.clear();
+            }
+        }
+        cache.insert(key, glyph.clone());
+        glyph
+    }
+
+    /// The shaped glyphs of a run drawn entirely by one embedded face, when
+    /// it contains an `f` ligature (`ff`, `fi`, `fl`, `ffi`, `ffl`) and no
+    /// letter-spacing. Chromium shapes the embedded DejaVu faces with
+    /// HarfBuzz, so `ff` is one 11px glyph at 16px, not two 6px `f`s: every
+    /// "office" and "different" was a pixel wider than Chromium's. Other runs
+    /// keep the per-character path. Layout measures with the same glyphs.
+    pub fn embedded_shaped_glyphs(&self, text: &str, spec: &FontSpec) -> Option<Vec<ShapedGlyph>> {
+        if !has_f_ligature(text) {
+            return None;
+        }
+        let web = self.web.read().unwrap();
+        let mut face = None;
+        for ch in text.chars() {
+            let f = self.face_for(&web, spec, ch);
+            if f >= self.fonts.len() || face.is_some_and(|x| x != f) {
+                return None;
+            }
+            face = Some(f);
+        }
+        drop(web);
+        self.embedded_ligature_run(face?, text, spec)
+    }
+
+    fn embedded_ligature_run(&self, face: usize, text: &str, spec: &FontSpec) -> Option<Vec<ShapedGlyph>> {
+        if spec.letter_spacing != 0.0 || !has_f_ligature(text) {
+            return None;
+        }
+        let data = self
+            .embedded_bytes
+            .get_or_init(|| [REGULAR, BOLD, OBLIQUE, SERIF, MONO].iter().map(|d| Arc::new(d.to_vec())).collect())
+            .get(face)?
+            .clone();
+        let size = spec.size.max(0.1);
+        let sf = self.shape_face(face, &data, 400, size)?;
+        let rb = &sf.face;
+        let upem = rb.units_per_em() as f32;
+        if upem <= 0.0 {
+            return None;
+        }
+        let integer_ppem = forces_integer_ppem(rb);
+        let shaped = self.shape_cached(face, rb, 400, size, text);
+        let mut out = Vec::with_capacity(shaped.len());
+        for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+            let raw = rb.glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(info.glyph_id as u16)).unwrap_or(0) as f32;
+            // Embedded faces kern on the pixel grid, as the per-character
+            // path does.
+            let kern = ((pos.x_advance as f32 - raw) / upem * size).round();
+            out.push(ShapedGlyph {
+                face,
+                glyph_id: info.glyph_id,
+                x_advance: freetype_hinted_advance(raw as i64, upem as i64, size, integer_ppem) + kern,
+                x_offset: pos.x_offset as f32 / upem * size,
+                y_offset: pos.y_offset as f32 / upem * size,
+            });
+        }
+        Some(out)
     }
 
     pub fn glyph(&self, spec: &FontSpec, ch: char) -> Arc<Glyph> {
@@ -688,6 +797,9 @@ impl FontSystem {
         // 10px as Chromium measures it), and measuring them with the raw
         // floats makes every line ~1% too wide. Downloadable fonts carry no
         // hinting, so their rendering path above keeps the fractional values.
+        if let Some(glyphs) = self.embedded_ligature_run(face, run, spec) {
+            return glyphs.iter().map(|g| g.x_advance).sum();
+        }
         let font = &self.fonts[face];
         let mut width = 0.0f32;
         let mut prev: Option<char> = None;
@@ -695,10 +807,34 @@ impl FontSystem {
             if let Some(p) = prev {
                 width += kern(font, p, ch, size).round();
             }
-            width += font.metrics(ch, size).advance_width.round() + spec.letter_spacing;
+            width += self.embedded_advance(face, ch, size) + spec.letter_spacing;
             prev = Some(ch);
         }
         width
+    }
+
+    /// An embedded face's advance for `ch` on the pixel grid, with
+    /// FreeType's arithmetic (`freetype_hinted_advance`). Layout and paint
+    /// both use this, so glyphs land where the line was measured.
+    fn embedded_advance(&self, face: usize, ch: char, size: f32) -> f32 {
+        let font = &self.fonts[face];
+        let upem = font.units_per_em();
+        let raw = font.metrics(ch, upem).advance_width.round() as i64;
+        let integer_ppem = *self.embedded_integer_ppem.get_or_init(|| {
+            [REGULAR, BOLD, OBLIQUE, SERIF, MONO].iter().map(|d| data_forces_integer_ppem(d)).collect()
+        })
+        .get(face)
+        .unwrap_or(&false);
+        freetype_hinted_advance(raw, upem as i64, size, integer_ppem)
+    }
+
+    /// The pixel-grid advance painting uses for `ch` when it is drawn from an
+    /// embedded face; `None` for a downloaded face.
+    pub fn grid_advance(&self, spec: &FontSpec, ch: char) -> Option<f32> {
+        let web = self.web.read().unwrap();
+        let face = self.face_for(&web, spec, ch);
+        drop(web);
+        (face < self.fonts.len()).then(|| self.embedded_advance(face, ch, spec.size.max(0.1)))
     }
 }
 
@@ -766,9 +902,69 @@ fn hinted_advance(
     let raw = face
         .glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(glyph_id as u16))
         .unwrap_or(0) as f32;
-    let base = (raw / upem * size).round();
+    let base = freetype_hinted_advance(raw as i64, upem as i64, size, forces_integer_ppem(face));
     let kern = (shaped_advance as f32 - raw) / upem * size;
     base + kern
+}
+
+fn has_f_ligature(text: &str) -> bool {
+    text.as_bytes().windows(2).any(|w| w[0] == b'f' && matches!(w[1], b'f' | b'i' | b'l'))
+}
+
+/// `head.flags` bit 3: the font asks for integer ppem sizes, so FreeType
+/// hints it at the size rounded to whole pixels (DejaVu sets it).
+fn forces_integer_ppem(face: &rustybuzz::Face) -> bool {
+    let raw = face.raw_face();
+    // FreeType rounds the ppem in its TrueType driver only; CFF fonts keep
+    // the fractional size whatever their `head` says.
+    raw.table(rustybuzz::ttf_parser::Tag::from_bytes(b"glyf")).is_some()
+        && raw
+            .table(rustybuzz::ttf_parser::Tag::from_bytes(b"head"))
+            .and_then(|head| head.get(16..18))
+            .is_some_and(|flags| flags[1] & 0x08 != 0)
+}
+
+/// The same flag read from a font file's bytes (embedded faces are fontdue
+/// fonts without a parsed rustybuzz face).
+fn data_forces_integer_ppem(data: &[u8]) -> bool {
+    rustybuzz::Face::from_slice(data, 0).is_some_and(|f| forces_integer_ppem(&f))
+}
+
+/// FreeType's hinted advance in whole pixels, with its fixed-point steps:
+/// the size goes to 26.6 (to whole pixels when the font forces integer
+/// ppem), the scale is a rounded 16.16 division, the scaled advance is
+/// rounded to 1/64 px and then to a pixel. Rounding the float advance once
+/// differs on halves: DejaVu `K` is 10.492 px at 16px, FreeType's 10.5 rounds
+/// to 11 as Chromium measures it; at 13.33px (form controls, `small`)
+/// Chromium measures DejaVu at 13 ppem, which a float rounding missed on 43 of
+/// 368 ASCII glyphs.
+fn freetype_hinted_advance(raw: i64, upem: i64, size: f32, integer_ppem: bool) -> f32 {
+    if upem <= 0 {
+        return 0.0;
+    }
+    let mut size26 = (size * 64.0).round() as i64;
+    if integer_ppem {
+        size26 = (size26 + 32) & !63;
+    }
+    let x_scale = ((size26 << 16) + upem / 2) / upem;
+    let adv26 = (raw * x_scale + 0x8000) >> 16;
+    ((adv26 + 32) & !63) as f32 / 64.0
+}
+
+#[cfg(test)]
+mod hinted_advance_tests {
+    use super::freetype_hinted_advance;
+
+    #[test]
+    fn matches_freetype_rounding_on_dejavu() {
+        // DejaVu Sans (upem 2048): K = 1343, M = 1767, F = 1178, i = 569.
+        assert_eq!(freetype_hinted_advance(1343, 2048, 16.0, true), 11.0);
+        assert_eq!(freetype_hinted_advance(569, 2048, 16.0, true), 4.0);
+        assert_eq!(freetype_hinted_advance(1767, 2048, 13.333, true), 11.0);
+        assert_eq!(freetype_hinted_advance(1178, 2048, 13.333, true), 7.0);
+        // Without integer ppem the fractional size is kept.
+        assert_eq!(freetype_hinted_advance(1767, 2048, 13.333, false), 12.0);
+    }
 }
 
 impl TextMeasure for FontSystem {
@@ -1032,6 +1228,23 @@ mod tests {
             (downloaded - embedded).abs() < 0.5,
             "downloaded={downloaded} embedded={embedded}"
         );
+    }
+
+    #[test]
+    fn embedded_faces_use_f_ligatures_and_freetype_advances() {
+        // Chromium (HarfBuzz + FreeType) on DejaVu Sans at 16px: `ff` is one
+        // 11px glyph, `office` 44px, `K` 11px (10.49 rounds via 1/64 px).
+        let fonts = FontSystem::new();
+        let s = spec(16.0);
+        assert_eq!(fonts.measure("ff", &s), 11.0);
+        assert_eq!(fonts.measure("office", &s), 44.0);
+        assert_eq!(fonts.measure("K", &s), 11.0);
+        let glyphs = fonts.embedded_shaped_glyphs("ff", &s).expect("ligature run");
+        assert_eq!(glyphs.len(), 1);
+        // Letter-spacing turns ligatures off, as in browsers.
+        let mut spaced = spec(16.0);
+        spaced.letter_spacing = 1.0;
+        assert!(fonts.embedded_shaped_glyphs("ff", &spaced).is_none());
     }
 
     #[test]
