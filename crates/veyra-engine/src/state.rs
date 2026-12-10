@@ -1134,6 +1134,20 @@ impl DomState {
         // their `name` attributes. Recompute it before anything reads the
         // flattened tree; layout, style scoping and assignedNodes all do.
         self.doc.distribute_slots();
+        // The style engine stores each element's memo key. An attribute can
+        // change the element's own key and every key below it, and a child list
+        // change can move a child's structural position, so both have to be
+        // dropped before the next restyle reads them.
+        match m.kind {
+            "attributes" => self.styles.invalidate_keys(&self.doc, m.target),
+            "childList" => {
+                self.styles.invalidate_child_keys(&self.doc, m.target);
+                for n in m.added.iter().chain(m.removed.iter()) {
+                    self.styles.invalidate_keys(&self.doc, *n);
+                }
+            }
+            _ => {}
+        }
         if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() {
             eprintln!(
                 "[dirty] {} <{}> attr={:?} +{} -{}",

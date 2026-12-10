@@ -2,8 +2,8 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. **Latest state (2026-12-10, memo and incremental layout):** workspace tests
-**591 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
+below. **Latest state (2026-12-10, incremental fallbacks):** workspace tests
+**594 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
 in Veyra and Chromium, 60-capture sweep `artifacts/realpages-r17` median
 8.84% (comparable 8.795%); see
 [the text/observers/quirks batch](#text-observers-and-quirks-batch-2026-12-10).
@@ -411,6 +411,67 @@ The `dom-large` and `text-heavy` rows are inside the session drift (the same
 binary swings 10-20% on this box), so read them as unchanged. The incremental
 path alone, same binary with and without it: testsite 3,302/3,428 ms off versus
 3,096/3,228 ms on. Details in `perf/memo-and-incremental-2026-12-10.md`.
+
+## Incremental layout fallbacks and the stored key map (2026-12-10, chunk 3)
+
+**Every testsite rebuild now takes the incremental path: 73 of 73, was 55 of 73.**
+
+| result (`VEYRA_DEBUG_INCREMENTAL=1`) | before | after |
+|---|---:|---:|
+| accepted | 55 | 73 |
+| declined: a following sibling cannot be shifted rigidly | 3 | 0 |
+| declined: dirty node has no box | 15 | 0 |
+
+What the two fallbacks were and what handles them now:
+
+- **No box.** 15 dirty nodes had none: 11 were elements the page had just
+  removed, plus a detached `<section>`, `<a>`, `<fragment>` and a custom
+  element. A removed node cannot change the layout it no longer has, and the
+  removal already dirtied the box it left, so those are now skipped instead of
+  costing a full pass. A node that is still in the document but has no box
+  anywhere up its chain, and any dirty node inside a shadow tree, still
+  declines: only a full pass can say where a missing box goes.
+- **Out-of-flow box in a following sibling.** The shift used to refuse when a
+  following sibling held an absolutely positioned descendant. It now works out
+  where that box is anchored: inside a box the shift moves, or on a box the
+  shift grows with a `bottom` offset, it moves down by the delta; on a box that
+  does not move it stays exactly where it is, and its text stays with it. A
+  percentage size against a grown box is still ambiguous and declines, as does a
+  fixed box (a viewport anchor that would not move) or one with no recorded
+  containing block.
+
+**The restyle no longer walks the ancestor chain.** `StyleEngine::node_keys`
+stores each element's memo key id, written when the element is keyed. A restyle
+reads its parent's id in one lookup. It is exact because the map is dropped
+whenever the facts a key holds change: an attribute change drops the element and
+its DOM subtree (`StyleEngine::invalidate_keys`), a child list change drops each
+child's subtree when a rule tests a structural pseudo-class
+(`invalidate_child_keys`), and every sheet, viewport, quirks, root-font-size or
+memo-cap change clears it. The engine calls both from the mutation record in
+`DomState::note_mutation`, so the invalidation sits next to the mutation that
+needs it.
+
+**Proof.** `a_detached_dirty_node_does_not_force_a_full_layout` and
+`out_of_flow_boxes_in_a_shifted_sibling_match_a_full_layout` (layout crate) both
+compare every box rect, text fragment and image placement with a full
+`layout_document` pass; the second also asserts the pinned badge moved and the
+hung one did not. `stored_keys_are_dropped_on_a_change_and_kept_otherwise`
+(veyra-css) pins the key map invalidations, and `warm_restyles_match_a_cold_pass`
+now performs the same invalidations the engine does and still equals a cold
+pass element by element.
+
+**Pixels did not move.** All nine md5s are the ones above;
+`script-mutate` (the page that mutates) is still `45842b9d…`.
+
+**Speed: none measurable.** The corpus A/B drifted 44% between its own base
+sessions, so the testsite and `script-mutate` were measured again on their own,
+3 sessions x 2 repeats, alternating binaries: testsite 3,108 ms before and
+3,101 ms after; `script-mutate` 219 ms before and 222 ms after. Both differences
+are inside the drift. The chunk buys coverage and removes the fallbacks, not
+time.
+
+Counters, the A/B tables and the remaining refusals are in
+`perf/incremental-fallbacks-2026-12-10.md`.
 
 ## Extension startup, redirects and text documents (2026-12-09)
 

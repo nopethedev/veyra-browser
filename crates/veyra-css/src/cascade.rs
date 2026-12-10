@@ -462,6 +462,11 @@ pub struct StyleEngine {
     /// `clear_style_memo` for what throws it away.
     style_cache: HashMap<StyleKey, (Rc<ComputedStyle>, u32)>,
     next_style_key: u32,
+    /// Memo key id of every element, kept so a restyle can read its parent's
+    /// key instead of rebuilding the ancestor chain from the DOM each time.
+    /// Exact because it is dropped whenever the facts a key holds change (see
+    /// `invalidate_keys`), not verified on read.
+    node_keys: HashMap<NodeId, u32>,
     /// The document base a cached style may have resolved a URL against.
     memo_base: Option<String>,
     /// Set when the document uses a query container: `cq` units resolve
@@ -626,6 +631,7 @@ impl StyleEngine {
             class_reach: Default::default(),
             style_cache: HashMap::new(),
             next_style_key: 0,
+            node_keys: HashMap::new(),
             memo_base: None,
             memo_unsafe: false,
             memo_resets: 0,
@@ -648,8 +654,29 @@ impl StyleEngine {
             eprintln!("[style-cache] cleared ({}): {} entries", why, self.style_cache.len());
         }
         self.style_cache.clear();
+        self.node_keys.clear();
         self.next_style_key = 0;
         self.memo_resets += 1;
+    }
+
+    /// Drops the stored key of `node` and everything below it. Their keys hold
+    /// this node's id, so they are meaningless once it can have changed.
+    pub fn invalidate_keys(&mut self, doc: &Document, node: NodeId) {
+        if self.node_keys.is_empty() {
+            return;
+        }
+        drop_subtree_keys(doc, node, &mut self.node_keys);
+    }
+
+    /// A child list change can move each child's structural position, which is
+    /// part of a key only when some rule tests one.
+    pub fn invalidate_child_keys(&mut self, doc: &Document, parent: NodeId) {
+        if self.node_keys.is_empty() || self.struct_tests.is_empty() {
+            return;
+        }
+        for c in doc.children(parent) {
+            drop_subtree_keys(doc, *c, &mut self.node_keys);
+        }
     }
 
     /// Re-reads the two things a pass can change that no `StyleKey` holds: the
@@ -1151,6 +1178,7 @@ impl StyleEngine {
         if let Some(k) = &key {
             if let Some((style, id)) = self.style_cache.get(k).map(|(s, id)| (s.clone(), *id)) {
                 self.stats.style_cache_hits += 1;
+                self.node_keys.insert(node, id);
                 return (style, Some(id));
             }
         }
@@ -1173,6 +1201,7 @@ impl StyleEngine {
                 let id = self.next_style_key;
                 self.next_style_key += 1;
                 self.style_cache.insert(k, (style.clone(), id));
+                self.node_keys.insert(node, id);
                 // The memo now outlives the pass, so it needs a ceiling: drop
                 // it rather than grow with every class a script ever sets.
                 if self.style_cache.len() > MEMO_CAP {
@@ -1185,41 +1214,18 @@ impl StyleEngine {
         (style, key_id)
     }
 
-    /// The memo key of `node`'s parent, rebuilt from the live DOM. Every link
-    /// of the chain must already be in the memo, so a stale entry can never
-    /// stand in for a changed ancestor: the chain is recomputed, never trusted.
+    /// The stored memo key of `node`'s parent, read in one lookup. It is only
+    /// there when the parent's own chain was keyed and nothing has invalidated
+    /// it since; a miss simply means the restyle does not use the memo.
     fn parent_key_of(&self, doc: &Document, node: NodeId) -> Option<u32> {
         if !self.cache_pass {
             return None;
         }
-        let mut chain: Vec<NodeId> = Vec::new();
-        let mut cur = doc.parent(node);
-        while let Some(c) = cur {
-            // The document node above the root element is not styled.
-            if !doc.is_element(c) {
-                break;
-            }
-            chain.push(c);
-            cur = doc.parent(c);
-        }
-        chain.reverse();
-        // A chain that does not start at the document element cannot be the
-        // one the memo stored.
-        if chain.first() != Some(&doc.document_element()?) {
+        let parent = doc.parent(node)?;
+        if !doc.is_element(parent) {
             return None;
         }
-        let mut key = None;
-        for (i, n) in chain.iter().copied().enumerate() {
-            let pos = if i == 0 {
-                SiblingPosition { index: 1, count: 1, type_index: 1, type_count: 1 }
-            } else {
-                self.position_of(doc, n)
-            };
-            let k = StyleKey::of(doc, n, key, &self.struct_tests, pos);
-            key = self.style_cache.get(&k).map(|(_, id)| *id);
-            key?;
-        }
-        key
+        self.node_keys.get(&parent).copied()
     }
 
     /// 1-based position of `node` among its element siblings, for the
@@ -1754,6 +1760,14 @@ fn mask_of(pe: PseudoElement) -> u8 {
     }
 }
 
+/// Removes `node` and its DOM descendants from the stored key map.
+fn drop_subtree_keys(doc: &Document, node: NodeId, keys: &mut HashMap<NodeId, u32>) {
+    keys.remove(&node);
+    for c in doc.children(node) {
+        drop_subtree_keys(doc, *c, keys);
+    }
+}
+
 /// 1-based position of every element child among its element siblings, plus
 /// the per-tag counts `:*-of-type` needs. One pass per parent, so a list with
 /// thousands of rows does not walk its siblings per row.
@@ -1836,6 +1850,11 @@ mod style_cache_tests {
         let tag = doc.query_selector(doc.root, "#tag").unwrap();
         doc.set_attr(tag, "class", "tag hot");
         doc.set_text_content(note, "changed text");
+        // The same invalidations the engine performs on each mutation record.
+        for n in [r1, r2, extra, note, tag] {
+            warm.invalidate_keys(&doc, n);
+        }
+        warm.invalidate_child_keys(&doc, list);
         // Restyle the whole document through the warm memo.
         let before = warm.stats.style_cache_hits;
         warm.restyle_subtree(&doc, wrap);
@@ -1869,6 +1888,32 @@ mod style_cache_tests {
             warm.fallback.background_color,
             "an even row is shaded"
         );
+    }
+
+    /// The stored key map must be dropped exactly when a key can change: a
+    /// class change makes the element and everything under it miss, and an
+    /// untouched sibling keeps its entry.
+    #[test]
+    fn stored_keys_are_dropped_on_a_change_and_kept_otherwise() {
+        let html = "<div id=wrap><p id=a class=t>a</p><p id=b class=t>b</p></div>";
+        // A structural test makes position part of the key, which is what a
+        // child list change can move.
+        let (doc, mut engine) = engine_for(html, ".t { color: #111 } p:nth-child(odd) { padding: 1px }");
+        let a = doc.query_selector(doc.root, "#a").unwrap();
+        let b = doc.query_selector(doc.root, "#b").unwrap();
+        let wrap = doc.query_selector(doc.root, "#wrap").unwrap();
+        assert!(engine.node_keys.contains_key(&a), "the pass stored a key");
+        assert!(engine.node_keys.contains_key(&b));
+        // A class change on `a` drops `a`, not its sibling.
+        engine.invalidate_keys(&doc, a);
+        assert!(!engine.node_keys.contains_key(&a));
+        assert!(engine.node_keys.contains_key(&b));
+        // A child list change on `wrap` drops both children.
+        engine.invalidate_child_keys(&doc, wrap);
+        assert!(!engine.node_keys.contains_key(&b));
+        // A sheet change drops everything.
+        engine.add_stylesheet(".t { color: #222 }", &doc.base_url);
+        assert!(engine.node_keys.is_empty());
     }
 
     /// A viewport change makes media queries and `vw` units answer differently,

@@ -486,29 +486,90 @@ fn box_at_mut<'a>(root: &'a mut LayoutBox, path: &[usize]) -> Option<&'a mut Lay
 /// sticky boxes are in normal flow, so their offset rides along. An
 /// out-of-flow box anchored to a containing block outside the moving subtree
 /// stays put, and so does everything inside it: the move must not touch it.
-fn rigid_shift_ok(b: &LayoutBox, root: Rect) -> bool {
+/// What the shift does to an out-of-flow box.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AbsFate {
+    /// Its containing block moves, or its bottom edge moves with it: the box
+    /// moves down by the delta too.
+    Moves,
+    /// It stays where it is, and so does everything inside it.
+    Stays,
+    /// It cannot be proven either way.
+    Refuse,
+}
+
+fn cb_inside(cb: Rect, root: Rect) -> bool {
+    cb.x >= root.x - 0.5
+        && cb.y >= root.y - 0.5
+        && cb.x + cb.w <= root.x + root.w + 0.5
+        && cb.y + cb.h <= root.y + root.h + 0.5
+}
+
+/// Boxes the shift moves down by the delta: every following sibling at every
+/// level, and the candidate itself. A containing block inside one of them rides
+/// down with the shift.
+fn cb_in_movers(cb: Rect, movers: &[Rect]) -> bool {
+    movers.iter().any(|m| cb_inside(cb, *m))
+}
+
+/// A containing block one of the shifted boxes grows: same top-left and width,
+/// and its bottom edge moves down by the delta with the box.
+fn cb_grown(cb: Rect, grown: &[Rect]) -> bool {
+    grown
+        .iter()
+        .any(|g| (cb.x - g.x).abs() < 0.5 && (cb.y - g.y).abs() < 0.5 && (cb.w - g.w).abs() < 0.5)
+}
+
+/// What a shift does to an out-of-flow box, from where its containing block
+/// sits: inside a box that moves (so the box moves), on a box whose bottom edge
+/// moves with the growth (so a `bottom`-anchored box moves), or on a box that
+/// stays exactly as it is (so the box stays, whatever offsets it uses).
+fn abs_fate(b: &LayoutBox, movers: &[Rect], grown: &[Rect]) -> AbsFate {
+    let Some(cb) = b.abs_cb else { return AbsFate::Refuse };
+    if cb_in_movers(cb, movers) {
+        return AbsFate::Moves;
+    }
+    if cb_grown(cb, grown) {
+        // Only the bottom edge of that box moved, so a box pinned to it moves
+        // and one hung from its top does not.
+        if !matches!(b.style.bottom, veyra_css::Length::Auto) {
+            return AbsFate::Moves;
+        }
+        // A percentage size resolves against the containing block height.
+        let percent = |l: &veyra_css::Length| matches!(l, veyra_css::Length::Percent(_));
+        if percent(&b.style.height) || percent(&b.style.width) {
+            return AbsFate::Refuse;
+        }
+    }
+    AbsFate::Stays
+}
+
+fn rigid_shift_ok(b: &LayoutBox, movers: &[Rect], grown: &[Rect]) -> bool {
     if b.style.position == Position::Fixed {
         return false;
     }
     if b.style.position == Position::Absolute {
-        let Some(cb) = b.abs_cb else { return false };
-        let inside = cb.x >= root.x - 0.5
-            && cb.y >= root.y - 0.5
-            && cb.x + cb.w <= root.x + root.w + 0.5
-            && cb.y + cb.h <= root.y + root.h + 0.5;
-        if !inside {
-            if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
-                eprintln!("[incremental] not shiftable: <{}> abs outside", b.tag);
+        return match abs_fate(b, movers, grown) {
+            // Its containing block moves with the shift, so the box and what is
+            // inside it move together.
+            AbsFate::Moves => b.children.iter().all(|c| rigid_shift_ok_inner(c)),
+            AbsFate::Stays => true,
+            // No recorded containing block: nothing to reason from.
+            AbsFate::Refuse => {
+                if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+                    eprintln!("[incremental] not shiftable: <{}> abs with no containing block", b.tag);
+                }
+                false
             }
-            return false;
-        }
-        return b.children.iter().all(|c| rigid_shift_ok_inner(c));
+        };
     }
-    b.children.iter().all(|c| rigid_shift_ok(c, root))
+    b.children.iter().all(|c| rigid_shift_ok(c, movers, grown))
 }
 
-/// Children of an absolutely positioned box move with it unconditionally: its
-/// own containing block is inside the moving subtree.
+/// Inside an absolutely positioned box that moves: everything laid out inside
+/// it moves with it, including a nested out-of-flow box (the moving box is its
+/// containing block). A fixed box anchors to the viewport, so it would not
+/// move, and it is refused.
 fn rigid_shift_ok_inner(b: &LayoutBox) -> bool {
     if b.style.position == Position::Fixed {
         return false;
@@ -516,42 +577,37 @@ fn rigid_shift_ok_inner(b: &LayoutBox) -> bool {
     b.children.iter().all(rigid_shift_ok_inner)
 }
 
-fn shift_box_down(b: &mut LayoutBox, dy: f32, root: Rect) {
+fn shift_box_down(b: &mut LayoutBox, dy: f32, movers: &[Rect], grown: &[Rect]) {
     b.rect.y += dy;
     b.content.y += dy;
     for c in &mut b.children {
         if c.style.position == Position::Absolute {
-            let Some(cb) = c.abs_cb else { continue };
-            let inside = cb.x >= root.x - 0.5
-                && cb.y >= root.y - 0.5
-                && cb.x + cb.w <= root.x + root.w + 0.5
-                && cb.y + cb.h <= root.y + root.h + 0.5;
-            if !inside {
-                // Anchored above: this box stays where it is.
-                continue;
+            match abs_fate(c, movers, grown) {
+                AbsFate::Moves => {}
+                // Anchored to a box that stays: it keeps its position, and so
+                // does everything inside it.
+                AbsFate::Stays | AbsFate::Refuse => continue,
             }
         }
         if c.style.position == Position::Fixed {
             continue;
         }
-        shift_box_down(c, dy, root);
+        shift_box_down(c, dy, movers, grown);
     }
 }
 
 /// DOM subtrees of the out-of-flow boxes that stay put inside a moving
 /// sibling, so their text does not move with it.
-fn collect_unmoved(doc: &Document, b: &LayoutBox, root: Rect, out: &mut HashSet<NodeId>) {
+fn collect_unmoved(
+    doc: &Document,
+    b: &LayoutBox,
+    movers: &[Rect],
+    grown: &[Rect],
+    out: &mut HashSet<NodeId>,
+) {
     let stays = match b.style.position {
         Position::Fixed => true,
-        Position::Absolute => match b.abs_cb {
-            Some(cb) => {
-                !(cb.x >= root.x - 0.5
-                    && cb.y >= root.y - 0.5
-                    && cb.x + cb.w <= root.x + root.w + 0.5
-                    && cb.y + cb.h <= root.y + root.h + 0.5)
-            }
-            None => true,
-        },
+        Position::Absolute => abs_fate(b, movers, grown) != AbsFate::Moves,
         _ => false,
     };
     if stays {
@@ -561,8 +617,20 @@ fn collect_unmoved(doc: &Document, b: &LayoutBox, root: Rect, out: &mut HashSet<
         return;
     }
     for c in &b.children {
-        collect_unmoved(doc, c, root, out);
+        collect_unmoved(doc, c, movers, grown, out);
     }
+}
+
+/// Whether `n` sits inside the document tree (a removed subtree does not).
+fn dom_connected(doc: &Document, n: NodeId) -> bool {
+    let mut cur = Some(n);
+    while let Some(c) = cur {
+        if c == doc.root {
+            return true;
+        }
+        cur = doc.parent(c);
+    }
+    false
 }
 
 fn collect_dom_subtree(doc: &Document, n: NodeId, out: &mut HashSet<NodeId>) {
@@ -627,8 +695,32 @@ pub fn relayout_subtree(
             }
             cur = doc.parent(c);
         }
-        let Some(p) = found else { decline!("dirty node has no box") };
+        let Some(p) = found else {
+            // No box anywhere up the chain. A node removed from the document,
+            // or one that lives in a detached fragment, has no box and needs
+            // none: the change is already covered by whatever dirties the box
+            // it used to sit in. A node that is still in the document but has
+            // no box means the tree is missing one, and only a full pass can
+            // say where it goes.
+            let connected = dom_connected(doc, *n);
+            if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+                eprintln!(
+                    "[incremental] no box: <{}> id={:?} connected={} display={:?}",
+                    doc.tag_name(*n),
+                    doc.attr(*n, "id"),
+                    connected,
+                    styles.style(*n).display
+                );
+            }
+            if connected || doc.is_in_shadow(*n) {
+                decline!("a connected node has no box in the layout tree");
+            }
+            continue;
+        };
         paths.push(p);
+    }
+    if paths.is_empty() {
+        decline!("every dirty node is outside the layout tree");
     }
     let mut lca = paths[0].clone();
     for p in &paths[1..] {
@@ -751,11 +843,19 @@ pub fn relayout_subtree(
     // the chain reaches an out-of-flow box, that box positions against its own
     // containing block; require its old height to already cover the child, so
     // it is not shrink-wrapping it.
+    // The boxes whose bottom edge moves down by `delta`: the candidate itself
+    // and each auto-height block ancestor the shift grows. An out-of-flow box
+    // anchored to one of them with a `bottom` offset moves with it.
     let mut heights: Vec<Vec<usize>> = Vec::new();
+    // Following siblings to shift, level by level, validated once the set of
+    // boxes that grow is known.
+    let mut levels: Vec<(Vec<usize>, usize)> = Vec::new();
+    // Filled below, after `heights`; declared here so the shift loop can use it.
+    let mut grown: Vec<Rect> = Vec::new();
     // Boxes that ride along with the growth: the following siblings at each
     // level, moved rigidly by `delta`. Nothing inside them can notice: no
-    // float reaches out of them, and no out-of-flow box would stay anchored to
-    // an ancestor while its container moves.
+    // float reaches out of them, and no out-of-flow box is left anchored to a
+    // containing block whose bottom edge moved.
     let mut shifted: Vec<Vec<usize>> = Vec::new();
     if !same_box {
         let mut cur = candidate_path.clone();
@@ -766,7 +866,7 @@ pub fn relayout_subtree(
             }
             let parent_path = cur[..cur.len() - 1].to_vec();
             let parent = box_at(root, &parent_path).unwrap();
-            if parent.style.position != Position::Static {
+            if matches!(parent.style.position, Position::Absolute | Position::Fixed) {
                 // An out-of-flow box sizes to its content and its siblings sit
                 // against a different container, so nothing above it moves.
                 break;
@@ -778,19 +878,7 @@ pub fn relayout_subtree(
                 decline!("an ancestor floats");
             }
             let child_index = *cur.last().unwrap();
-            for (i, s) in parent.children.iter().enumerate().skip(child_index + 1) {
-                if !rigid_shift_ok(s, s.rect) {
-                    decline!("a following sibling cannot be shifted rigidly");
-                }
-                // `clear` would measure itself against the floats of the box
-                // that just grew, which are only laid out inside its new box.
-                if s.style.clear != Clear::None {
-                    decline!("a following sibling has clearance");
-                }
-                let mut p = parent_path.clone();
-                p.push(i);
-                shifted.push(p);
-            }
+            levels.push((parent_path.clone(), child_index));
             // The root box is the initial containing block: its height is the
             // viewport's, so content growth does not change it.
             let auto = parent.style.height.is_auto() && !parent_path.is_empty();
@@ -805,6 +893,45 @@ pub fn relayout_subtree(
         // Only the document's own flow is left; if its total height grows the
         // root box grows with it, which `finish_tree` records.
     }
+    // The boxes whose bottom edge moves down by `delta`: the candidate itself
+    // and each ancestor the loop above grows.
+    if let Some(b) = box_at(root, &candidate_path) {
+        grown.push(b.rect);
+    }
+    for p in &heights {
+        if let Some(b) = box_at(root, p) {
+            grown.push(b.rect);
+        }
+    }
+    // Every box the shift moves: the candidate and each following sibling at
+    // every level. An out-of-flow box is placed against one of these and moves
+    // with it, or against something that does not move and stays put.
+    let mut movers: Vec<Rect> = Vec::new();
+    if let Some(b) = box_at(root, &candidate_path) {
+        movers.push(b.rect);
+    }
+    for (parent_path, child_index) in &levels {
+        let parent = box_at(root, parent_path).unwrap();
+        for s in parent.children.iter().skip(child_index + 1) {
+            movers.push(s.rect);
+        }
+    }
+    for (parent_path, child_index) in &levels {
+        let parent = box_at(root, parent_path).unwrap();
+        for (i, s) in parent.children.iter().enumerate().skip(child_index + 1) {
+            if !rigid_shift_ok(s, &movers, &grown) {
+                decline!("a following sibling cannot be shifted rigidly");
+            }
+            // `clear` would measure itself against the floats of the box that
+            // just grew, which are only laid out inside its new box.
+            if s.style.clear != Clear::None {
+                decline!("a following sibling has clearance");
+            }
+            let mut p = parent_path.clone();
+            p.push(i);
+            shifted.push(p);
+        }
+    }
     let mut shift_nodes: HashSet<NodeId> = HashSet::new();
     let mut stay_nodes: HashSet<NodeId> = HashSet::new();
     for p in &shifted {
@@ -812,8 +939,7 @@ pub fn relayout_subtree(
             if let Some(n) = b.node {
                 collect_dom_subtree(doc, n, &mut shift_nodes);
             }
-            let root_rect = b.rect;
-            collect_unmoved(doc, b, root_rect, &mut stay_nodes);
+            collect_unmoved(doc, b, &movers, &grown, &mut stay_nodes);
         }
     }
     let root = tree.root.as_mut().unwrap();
@@ -825,9 +951,8 @@ pub fn relayout_subtree(
         }
     }
     for p in &shifted {
-        let root_rect = box_at(root, p).map(|b| b.rect).unwrap_or_default();
         if let Some(b) = box_at_mut(root, p) {
-            shift_box_down(b, delta, root_rect);
+            shift_box_down(b, delta, &movers, &grown);
         }
     }
     // Replace the old subtree's text and image runs in place, so paint order
@@ -8894,6 +9019,93 @@ mod tests {
             viewport,
         );
         assert_same_layout(&tree, &full, "panel");
+    }
+
+    /// A node removed from the document is in the dirty list but has no box,
+    /// and must not cost a full pass.
+    #[test]
+    fn a_detached_dirty_node_does_not_force_a_full_layout() {
+        let (mut doc, mut styles) = styled_page();
+        let t = doc.get_element_by_id("t").unwrap();
+        let panel = doc.get_element_by_id("panel").unwrap();
+        let viewport = Size::new(300.0, 800.0);
+        let mut tree = layout_document(
+            &doc, &styles, &crate::font::SimpleMeasure, &crate::font::NoImages, viewport,
+        );
+        let detached = doc.create_element("div");
+        doc.set_text_content(
+            t,
+            "one two three four five six seven eight nine ten eleven twelve thirteen",
+        );
+        styles.restyle_subtree(&doc, panel);
+        let accepted = relayout_subtree(
+            &doc, &styles, &crate::font::SimpleMeasure, &crate::font::NoImages, viewport,
+            &mut tree, &[t, detached],
+        );
+        assert!(accepted, "the detached node is skipped");
+        let full = layout_document(
+            &doc, &styles, &crate::font::SimpleMeasure, &crate::font::NoImages, viewport,
+        );
+        assert_same_layout(&tree, &full, "detached");
+    }
+
+    /// An out-of-flow badge inside a shifted sibling: one pinned to the bottom
+    /// of its own card moves with the shift, one hung from the top of a card
+    /// that does not move stays put. Both must land where a full pass puts them.
+    #[test]
+    fn out_of_flow_boxes_in_a_shifted_sibling_match_a_full_layout() {
+        let html = "<div id=panel><p id=t>one</p></div>\
+                    <div id=side><div class=pinned style='position:absolute;bottom:6px;right:6px;\
+                    width:30px;height:20px'></div></div>\
+                    <div id=late><div class=hung style='position:absolute;top:2px;left:2px;\
+                    width:10px;height:10px'></div></div>";
+        let css = "body{margin:0;font-size:16px} p{margin:0}\
+                   #side{position:relative;height:60px} #late{height:40px}";
+        let base = Url::parse("https://example.com/").unwrap();
+        let (mut doc, _) = parse_document(html, base);
+        let mut styles = StyleEngine::new();
+        styles.set_viewport(300.0, 800.0);
+        styles.add_stylesheet(css, &doc.base_url);
+        styles.compute(&doc);
+        let viewport = Size::new(300.0, 800.0);
+        let mut tree = layout_document(
+            &doc, &styles, &crate::font::SimpleMeasure, &crate::font::NoImages, viewport,
+        );
+        let panel = doc.get_element_by_id("panel").unwrap();
+        let t = doc.get_element_by_id("t").unwrap();
+        doc.set_text_content(
+            t,
+            "one two three four five six seven eight nine ten eleven twelve thirteen fourteen",
+        );
+        styles.restyle_subtree(&doc, panel);
+        let pinned = doc.query_selector(doc.root, ".pinned").unwrap();
+        let hung = doc.query_selector(doc.root, ".hung").unwrap();
+        let before_pinned = tree.boxes[&pinned];
+        let before_hung = tree.boxes[&hung];
+        let accepted = relayout_subtree(
+            &doc, &styles, &crate::font::SimpleMeasure, &crate::font::NoImages, viewport,
+            &mut tree, &[t],
+        );
+        assert!(accepted, "an out-of-flow box no longer blocks the shift");
+        assert!(tree.boxes[&pinned].y > before_pinned.y, "the pinned badge rode down");
+        assert_eq!(tree.boxes[&hung].y, before_hung.y, "the hung badge stayed");
+        let full = layout_document(
+            &doc, &styles, &crate::font::SimpleMeasure, &crate::font::NoImages, viewport,
+        );
+        assert_same_layout(&tree, &full, "abs");
+    }
+
+    fn styled_page() -> (Document, StyleEngine) {
+        let base = Url::parse("https://example.com/").unwrap();
+        let (doc, _) = parse_document(
+            "<div id=panel><p id=t>one</p></div><div id=tail><span>tail</span></div>",
+            base,
+        );
+        let mut styles = StyleEngine::new();
+        styles.set_viewport(300.0, 800.0);
+        styles.add_stylesheet("body{margin:0;font-size:16px} p{margin:0}", &doc.base_url);
+        styles.compute(&doc);
+        (doc, styles)
     }
 
     #[test]
