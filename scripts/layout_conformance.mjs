@@ -727,6 +727,27 @@ x</pre></div>`),
       <div data-t=abs style="position:absolute;right:10px;bottom:20px;width:50px;height:40px"></div></div>`),
   },
   {
+    // Boxes anchored to the bottom of, or stretched over, an auto-height
+    // containing block: placed before that block's height is known, they
+    // must be corrected once it is (block, flex and grid containers).
+    name: 'absolute-in-auto-height-block', group: 'position',
+    html: page('', `<div data-t=blk style="position:relative;padding:10px">
+        <div style="height:50px"></div>
+        <div data-t=cover style="position:absolute;top:0;right:0;bottom:0;left:0"></div>
+        <div data-t=badge style="position:absolute;right:4px;bottom:4px;width:8px;height:8px"></div>
+        <div data-t=half style="position:absolute;left:0;top:50%;width:10px;height:50%"></div>
+      </div>
+      <div data-t=flex style="position:relative;display:flex;padding:12px 0;align-items:center">
+        <span style="display:inline-block;height:40px">x</span>
+        <div data-t=fcover style="position:absolute;inset:0"></div>
+        <div data-t=fbottom style="position:absolute;left:0;bottom:0;width:20px">y</div>
+      </div>
+      <div data-t=grid style="position:relative;display:grid;padding:6px">
+        <div style="height:30px"></div>
+        <div data-t=gcover style="position:absolute;top:2px;bottom:2px;left:0;width:5px"></div>
+      </div>`),
+  },
+  {
     name: 'fixed-position', group: 'position',
     html: page('', `<div data-t=f style="position:fixed;top:10px;left:10px;width:30px;height:30px"></div>`),
   },

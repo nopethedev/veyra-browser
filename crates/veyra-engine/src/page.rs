@@ -3458,6 +3458,23 @@ impl Page {
         if self.state.borrow().dirty && !self.loading {
             self.refresh();
         }
+        // Intersection observers see the layout this turn produced (and the
+        // current scroll). Their callbacks usually toggle classes or start
+        // image loads; those are picked up on the next turn.
+        let observed = !self.loading && {
+            let resized = crate::bindings::deliver_resizes(&mut self.js, &self.state);
+            crate::bindings::deliver_intersections(&mut self.js, &self.state) || resized
+        };
+        if observed {
+            if let Err(e) = self.js.run_microtasks() {
+                self.errors.push(format!("uncaught: {e} [stack: {}]", e.stack.join("; ")));
+            }
+            let images_dirty = self.state.borrow().images_dirty;
+            if images_dirty {
+                self.state.borrow_mut().images_dirty = false;
+                self.load_images();
+            }
+        }
         let pt_refresh = pt0.elapsed();
         // Pages that build their UI from script (every app) detach as many
         // nodes as they attach; release the bookkeeping those nodes can no

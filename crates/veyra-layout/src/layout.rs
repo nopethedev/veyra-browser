@@ -1406,6 +1406,7 @@ impl<'a> Engine<'a> {
         let mut table_edges = Vec::new();
 
         let is_replaced = matches!(kind, LayoutKind::Replaced);
+        let mut provisional_cb: Option<(Rect, f32)> = None;
         if is_replaced {
             let (iw, ih) = if tag == "svg" {
                 self.svg_size(node, &style, content_w, cb_height)
@@ -1509,12 +1510,14 @@ impl<'a> Engine<'a> {
             let positioned = style.position != Position::Static;
             if positioned {
                 let padding = style.padding.to_edges(content_w);
-                self.cb_stack.push(Rect::new(
+                let cb = Rect::new(
                     content_x - padding.left,
                     content_y - padding.top,
                     content_w + padding.horizontal(),
-                    content_h + padding.vertical(),
-                ));
+                    content_h.max(0.0) + padding.vertical(),
+                );
+                provisional_cb = Some((cb, padding.vertical()));
+                self.cb_stack.push(cb);
             }
             // Margins of in-flow children collapse with this box's own
             // margins unless it establishes an independent formatting context.
@@ -1586,6 +1589,18 @@ impl<'a> Engine<'a> {
             }
         }
         content_h = self.clamp_height(&style, content_h, cb_height);
+        // Absolutely positioned descendants were placed while this box's
+        // height was still unknown; those anchored to its bottom or sized from
+        // its height are corrected now that it is (an `inset: 0` overlay in an
+        // auto-height header was only as tall as the header's padding).
+        if let Some((old_cb, pad_v)) = provisional_cb {
+            let new_cb = Rect::new(old_cb.x, old_cb.y, old_cb.w, content_h + pad_v);
+            if (new_cb.h - old_cb.h).abs() > 0.01 {
+                for c in &mut children {
+                    self.fix_abs_for_height(c, old_cb, new_cb);
+                }
+            }
+        }
 
         let rect = Rect::new(border_x, border_y, content_w + inner_extra, content_h + vertical_extra);
         let content = Rect::new(content_x, content_y, content_w, content_h);
@@ -2822,6 +2837,59 @@ impl<'a> Engine<'a> {
             }
         }
         b
+    }
+
+    /// Re-places the out-of-flow boxes under `b` whose containing block was
+    /// `old` (laid out before its height was known) for the final `new`:
+    /// bottom-anchored boxes move, boxes sized from the block's height
+    /// (`top` + `bottom`, a percentage height) grow. Content inside a resized
+    /// box keeps its positions; it is laid out from the top either way.
+    fn fix_abs_for_height(&mut self, b: &mut LayoutBox, old: Rect, new: Rect) {
+        let same = |r: &Rect| {
+            (r.x - old.x).abs() < 0.01 && (r.y - old.y).abs() < 0.01 && (r.w - old.w).abs() < 0.01 && (r.h - old.h).abs() < 0.01
+        };
+        if b.abs_cb.as_ref().is_some_and(same) && b.style.position == Position::Absolute {
+            let st = b.style.clone();
+            let top = |h: f32| st.top.resolve(h);
+            let bottom = |h: f32| st.bottom.resolve(h);
+            let height = |h: f32| st.height.resolve(h);
+            let (t0, t1) = (top(old.h), top(new.h));
+            let (b0, b1) = (bottom(old.h), bottom(new.h));
+            let (h0, h1) = (height(old.h), height(new.h));
+            let mut dy = 0.0;
+            let mut dh = 0.0;
+            match (t0, b0, h0) {
+                (Some(_), Some(_), None) => {
+                    let (t0, t1, b0, b1) = (t0.unwrap(), t1.unwrap_or(0.0), b0.unwrap(), b1.unwrap_or(0.0));
+                    dy = t1 - t0;
+                    dh = (new.h - t1 - b1).max(0.0) - (old.h - t0 - b0).max(0.0);
+                }
+                (Some(_), _, Some(_)) => {
+                    dy = t1.unwrap_or(0.0) - t0.unwrap_or(0.0);
+                    dh = h1.unwrap_or(0.0) - h0.unwrap_or(0.0);
+                }
+                (None, Some(_), _) => {
+                    dh = h1.unwrap_or(0.0) - h0.unwrap_or(0.0);
+                    dy = (new.bottom() - b1.unwrap_or(0.0)) - (old.bottom() - b0.unwrap_or(0.0)) - dh;
+                }
+                (Some(_), None, None) => dy = t1.unwrap_or(0.0) - t0.unwrap_or(0.0),
+                (None, None, Some(_)) => dh = h1.unwrap_or(0.0) - h0.unwrap_or(0.0),
+                (None, None, None) => {}
+            }
+            if dh.abs() > 0.01 {
+                let dh = dh.max(-b.content.h);
+                b.rect.h += dh;
+                b.content.h += dh;
+                b.scroll_size.h = b.scroll_size.h.max(b.content.h);
+            }
+            if dy.abs() > 0.01 {
+                self.shift_owned(b, 0, 0, 0.0, dy);
+            }
+            b.abs_cb = Some(new);
+        }
+        for c in &mut b.children {
+            self.fix_abs_for_height(c, old, new);
+        }
     }
 
     fn translate_subtree(&mut self, b: &mut LayoutBox, dx: f32, dy: f32, _text_start: usize, _image_start: usize) {

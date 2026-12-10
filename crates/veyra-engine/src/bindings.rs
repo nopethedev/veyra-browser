@@ -1489,85 +1489,98 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     let st = state.clone();
     let io = it.native("IntersectionObserver", 1, move |it, _, args| {
         let cb = arg(&args, 0);
+        let options = arg(&args, 1);
         let obj = it.object();
         let Some(o) = obj.as_object().cloned() else { return Ok(obj) };
-        define(&o, "root", arg(&args, 1));
-        define(&o, "rootMargin", Value::string("0px"));
-        define(&o, "thresholds", arg(&args, 2));
+        let read = |it: &mut Interp, name: &str| -> Result<Value, JsError> {
+            match options.as_object() {
+                Some(opts) => it.get_member(Value::Object(opts.clone()), name),
+                None => Ok(Value::Undefined),
+            }
+        };
+        let root_value = read(it, "root")?;
+        let root = if matches!(root_value, Value::Undefined | Value::Null) {
+            None
+        } else {
+            node_of(it, &root_value).ok().filter(|n| st.borrow().doc.is_element(*n))
+        };
+        let margin_text = match read(it, "rootMargin")? {
+            Value::Undefined | Value::Null => "0px".to_string(),
+            v => it.to_string(&v)?,
+        };
+        let margin = parse_root_margin(&margin_text);
+        let mut thresholds: Vec<f64> = match read(it, "threshold")? {
+            Value::Undefined | Value::Null => vec![0.0],
+            v => {
+                let list = if veyra_js::value::is_array(&v) {
+                    let length = it.get_member(v.clone(), "length")?;
+                    let len = it.to_number_value(&length)? as usize;
+                    let mut out = Vec::with_capacity(len);
+                    for i in 0..len {
+                        let item = it.get_member_index(&v, i)?;
+                        out.push(it.to_number_value(&item)?);
+                    }
+                    out
+                } else {
+                    vec![it.to_number_value(&v)?]
+                };
+                if list.iter().any(|t| !t.is_finite() || *t < 0.0 || *t > 1.0) {
+                    return Err(JsError::range_error("Threshold values must be numbers between 0 and 1"));
+                }
+                list
+            }
+        };
+        if thresholds.is_empty() {
+            thresholds.push(0.0);
+        }
+        thresholds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let id = {
+            let mut s = st.borrow_mut();
+            s.next_observer += 1;
+            s.next_observer
+        };
+        define(&o, "root", if root.is_some() { root_value.clone() } else { Value::Null });
+        define(&o, "rootMargin", Value::string(format_root_margin(&margin)));
+        let threshold_values: Vec<Value> = thresholds.iter().map(|t| Value::Number(*t)).collect();
+        let threshold_array = it.array_from(threshold_values);
+        define(&o, "thresholds", threshold_array);
+        let observer = Value::Object(o.clone());
         let st_observe = st.clone();
-        let cb_observe = cb.clone();
-        let observer_for_cb = Value::Object(o.clone());
+        let observer_for_observe = observer.clone();
         define(&o, "observe", it.native("observe", 1, move |it, _, args| {
             let target = arg(&args, 0);
-            let node = node_of(it, &target).ok();
-            let cb = cb_observe.clone();
-            let observer = observer_for_cb.clone();
-            let st = st_observe.clone();
-            let notify = it.native("io", 0, move |it, _, _| {
-                let (rect, viewport, scroll) = {
-                    let s = st.borrow();
-                    (
-                        node.and_then(|n| s.boxes.get(&n).copied())
-                            .unwrap_or(veyra_common::Rect::new(0.0, 0.0, 0.0, 0.0)),
-                        s.viewport,
-                        s.scroll,
-                    )
-                };
-                // Only what is actually in the visual viewport intersects. Dawn
-                // defers product recommendations until their section scrolls
-                // near the viewport; treating every target as intersecting
-                // loaded a 449px section Chromium keeps empty on first paint.
-                let visible = rect.bottom() > scroll.y
-                    && rect.y < scroll.y + viewport.h
-                    && rect.right() > scroll.x
-                    && rect.x < scroll.x + viewport.w;
-                let entry = it.object();
-                if let Some(eo) = entry.as_object() {
-                    define(eo, "target", target.clone());
-                    define(eo, "isIntersecting", Value::Bool(visible));
-                    define(eo, "intersectionRatio", Value::Number(if visible { 1.0 } else { 0.0 }));
-                    define(eo, "time", Value::Number(it.now_ms()));
-                    let make_rect = |it: &mut Interp| {
-                        let r = it.object();
-                        if let Some(ro) = r.as_object() {
-                            for (k, v) in [
-                                ("x", rect.x), ("y", rect.y), ("top", rect.y), ("left", rect.x),
-                                ("right", rect.right()), ("bottom", rect.bottom()),
-                                ("width", rect.w), ("height", rect.h),
-                            ] {
-                                define(ro, k, Value::Number(v as f64));
-                            }
-                        }
-                        r
-                    };
-                    let bounding = make_rect(it);
-                    define(eo, "boundingClientRect", bounding);
-                    let intersection = if visible {
-                        make_rect(it)
-                    } else {
-                        let r = it.object();
-                        if let Some(ro) = r.as_object() {
-                            for (k, v) in [
-                                ("x", 0.0), ("y", 0.0), ("top", 0.0), ("left", 0.0),
-                                ("right", 0.0), ("bottom", 0.0), ("width", 0.0), ("height", 0.0),
-                            ] {
-                                define(ro, k, Value::Number(v));
-                            }
-                        }
-                        r
-                    };
-                    define(eo, "intersectionRect", intersection);
-                    define(eo, "rootBounds", Value::Null);
-                }
-                let entries = it.array_from(vec![entry]);
-                it.call_value(&cb, observer.clone(), vec![entries, observer.clone()])?;
-                Ok(Value::Undefined)
+            let Ok(node) = node_of(it, &target) else {
+                return Err(JsError::type_error("IntersectionObserver.observe: argument is not an Element"));
+            };
+            let mut s = st_observe.borrow_mut();
+            if s.intersection_targets.iter().any(|t| t.observer == id && t.node == node) {
+                return Ok(Value::Undefined);
+            }
+            s.intersection_targets.push(crate::state::IntersectionTarget {
+                observer: id,
+                node,
+                target,
+                callback: cb.clone(),
+                owner: observer_for_observe.clone(),
+                thresholds: thresholds.clone(),
+                margin,
+                root,
+                last: None,
             });
-            it.add_timer(notify, 0.0, false, vec![]);
             Ok(Value::Undefined)
         }));
-        define(&o, "unobserve", it.native("unobserve", 1, |_, _, _| Ok(Value::Undefined)));
-        define(&o, "disconnect", it.native("disconnect", 0, |_, _, _| Ok(Value::Undefined)));
+        let st_unobserve = st.clone();
+        define(&o, "unobserve", it.native("unobserve", 1, move |it, _, args| {
+            if let Ok(node) = node_of(it, &arg(&args, 0)) {
+                st_unobserve.borrow_mut().intersection_targets.retain(|t| !(t.observer == id && t.node == node));
+            }
+            Ok(Value::Undefined)
+        }));
+        let st_disconnect = st.clone();
+        define(&o, "disconnect", it.native("disconnect", 0, move |_, _, _| {
+            st_disconnect.borrow_mut().intersection_targets.retain(|t| t.observer != id);
+            Ok(Value::Undefined)
+        }));
         define(&o, "takeRecords", it.native("takeRecords", 0, |it, _, _| Ok(it.array_from(vec![]))));
         Ok(obj)
     });
@@ -1667,38 +1680,56 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     let st = state.clone();
     it.set_global("ResizeObserver", it.native("ResizeObserver", 1, move |it, _, args| {
         let cb = arg(&args, 0);
+        if !matches!(cb, Value::Object(_)) {
+            return Err(JsError::type_error("ResizeObserver: callback is not a function"));
+        }
         let obj = it.object();
         let Some(o) = obj.as_object().cloned() else { return Ok(obj) };
+        let id = {
+            let mut s = st.borrow_mut();
+            s.next_observer += 1;
+            s.next_observer
+        };
+        let observer = Value::Object(o.clone());
         let st_observe = st.clone();
-        define(&o, "observe", it.native("observe", 1, move |it, _, args| {
+        define(&o, "observe", it.native("observe", 2, move |it, _, args| {
             let target = arg(&args, 0);
-            let node = node_of(it, &target).ok();
-            let cb = cb.clone();
-            let st = st_observe.clone();
-            let notify = it.native("ro", 0, move |it, _, _| {
-                let rect = node
-                    .and_then(|n| st.borrow().boxes.get(&n).copied())
-                    .unwrap_or(veyra_common::Rect::new(0.0, 0.0, 0.0, 0.0));
-                let entry = it.object();
-                if let Some(eo) = entry.as_object() {
-                    define(eo, "target", target.clone());
-                    let content = it.object();
-                    if let Some(co) = content.as_object() {
-                        for (k, v) in [("width", rect.w), ("height", rect.h)] {
-                            define(co, k, Value::Number(v as f64));
-                        }
-                    }
-                    define(eo, "contentRect", content);
-                }
-                let entries = it.array_from(vec![entry]);
-                it.call_value(&cb, Value::Undefined, vec![entries, Value::Undefined])?;
-                Ok(Value::Undefined)
+            let Ok(node) = node_of(it, &target) else {
+                return Err(JsError::type_error("ResizeObserver.observe: argument is not an Element"));
+            };
+            let options = arg(&args, 1);
+            let border_box = if matches!(options, Value::Object(_)) {
+                let b = it.get_member(options.clone(), "box")?;
+                !matches!(b, Value::Undefined) && it.to_string(&b)? == "border-box"
+            } else {
+                false
+            };
+            let mut s = st_observe.borrow_mut();
+            // Observing again replaces the registration (and its box option).
+            s.resize_targets.retain(|t| !(t.observer == id && t.node == node));
+            s.resize_targets.push(crate::state::ResizeTarget {
+                observer: id,
+                node,
+                target,
+                callback: cb.clone(),
+                owner: observer.clone(),
+                border_box,
+                last: None,
             });
-            it.add_timer(notify, 0.0, false, vec![]);
             Ok(Value::Undefined)
         }));
-        define(&o, "unobserve", it.native("unobserve", 1, |_, _, _| Ok(Value::Undefined)));
-        define(&o, "disconnect", it.native("disconnect", 0, |_, _, _| Ok(Value::Undefined)));
+        let st_unobserve = st.clone();
+        define(&o, "unobserve", it.native("unobserve", 1, move |it, _, args| {
+            if let Ok(node) = node_of(it, &arg(&args, 0)) {
+                st_unobserve.borrow_mut().resize_targets.retain(|t| !(t.observer == id && t.node == node));
+            }
+            Ok(Value::Undefined)
+        }));
+        let st_disconnect = st.clone();
+        define(&o, "disconnect", it.native("disconnect", 0, move |_, _, _| {
+            st_disconnect.borrow_mut().resize_targets.retain(|t| t.observer != id);
+            Ok(Value::Undefined)
+        }));
         Ok(obj)
     }));
 
@@ -3380,4 +3411,239 @@ fn css_supports_selector(selector: &str) -> bool {
         && !sel.contains("::part(")
         && !sel.contains("::slotted(")
         && !sel.contains(":state(")
+}
+
+/// `rootMargin`: one to four `px` or `%` lengths, CSS margin order.
+fn parse_root_margin(text: &str) -> [(f32, bool); 4] {
+    let parts: Vec<(f32, bool)> = text
+        .split_ascii_whitespace()
+        .filter_map(|p| {
+            if let Some(v) = p.strip_suffix("px") {
+                v.parse::<f32>().ok().map(|v| (v, false))
+            } else if let Some(v) = p.strip_suffix('%') {
+                v.parse::<f32>().ok().map(|v| (v, true))
+            } else {
+                p.parse::<f32>().ok().filter(|v| *v == 0.0).map(|v| (v, false))
+            }
+        })
+        .collect();
+    let zero = (0.0, false);
+    match parts.as_slice() {
+        [a] => [*a; 4],
+        [a, b] => [*a, *b, *a, *b],
+        [a, b, c] => [*a, *b, *c, *b],
+        [a, b, c, d, ..] => [*a, *b, *c, *d],
+        [] => [zero; 4],
+    }
+}
+
+fn format_root_margin(m: &[(f32, bool); 4]) -> String {
+    m.iter()
+        .map(|(v, pct)| format!("{}{}", v, if *pct { "%" } else { "px" }))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Delivers `IntersectionObserver` entries for every target whose
+/// intersection with its root crossed a threshold since the last delivery
+/// (the first observation always delivers). Runs after layout, so scrolling a
+/// page re-evaluates its targets the way Chromium's per-frame update does:
+/// scroll-reveal animations and lazy loaders depended on that and stayed
+/// hidden when entries were only ever delivered once, at `observe()`.
+pub fn deliver_intersections(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> bool {
+    use veyra_common::Rect;
+    let batches: Vec<(Value, Value, Vec<(Value, Rect, Rect, Rect, bool, f64)>)> = {
+        let mut s = state.borrow_mut();
+        if s.intersection_targets.is_empty() || s.boxes.is_empty() {
+            return false;
+        }
+        let scroll = s.scroll;
+        let viewport = s.viewport;
+        let mut out: Vec<(u64, Value, Value, Vec<(Value, Rect, Rect, Rect, bool, f64)>)> = Vec::new();
+        let DomState { intersection_targets, boxes, doc, .. } = &mut *s;
+        for t in intersection_targets.iter_mut() {
+            let root_rect = match t.root {
+                Some(r) => boxes.get(&r).copied().map(|b| Rect::new(b.x - scroll.x, b.y - scroll.y, b.w, b.h)),
+                None => Some(Rect::new(0.0, 0.0, viewport.w, viewport.h)),
+            };
+            let Some(root_rect) = root_rect else { continue };
+            let px = |(v, pct): (f32, bool), basis: f32| if pct { v * basis / 100.0 } else { v };
+            let root_rect = Rect::new(
+                root_rect.x - px(t.margin[3], root_rect.w),
+                root_rect.y - px(t.margin[0], root_rect.h),
+                root_rect.w + px(t.margin[1], root_rect.w) + px(t.margin[3], root_rect.w),
+                root_rect.h + px(t.margin[0], root_rect.h) + px(t.margin[2], root_rect.h),
+            );
+            let in_doc = doc.is_in_document(t.node);
+            let target = boxes
+                .get(&t.node)
+                .copied()
+                .filter(|_| in_doc)
+                .map(|b| Rect::new(b.x - scroll.x, b.y - scroll.y, b.w, b.h));
+            let (rect, inter, intersecting) = match target {
+                Some(r) => {
+                    // Edge-adjacent and zero-area targets still intersect
+                    // (`Rect::new` clamps negative sizes, so compare edges).
+                    let (x0, y0) = (r.x.max(root_rect.x), r.y.max(root_rect.y));
+                    let (x1, y1) = ((r.x + r.w).min(root_rect.x + root_rect.w), (r.y + r.h).min(root_rect.y + root_rect.h));
+                    let touching = x1 >= x0 && y1 >= y0;
+                    (r, if touching { Rect::new(x0, y0, x1 - x0, y1 - y0) } else { Rect::new(0.0, 0.0, 0.0, 0.0) }, touching)
+                }
+                None => (Rect::new(0.0, 0.0, 0.0, 0.0), Rect::new(0.0, 0.0, 0.0, 0.0), false),
+            };
+            let area = rect.w as f64 * rect.h as f64;
+            let ratio = if !intersecting {
+                0.0
+            } else if area > 0.0 {
+                (inter.w as f64 * inter.h as f64 / area).min(1.0)
+            } else {
+                1.0
+            };
+            let crossed = if intersecting { t.thresholds.iter().filter(|th| ratio >= **th).count() } else { 0 };
+            let now = (intersecting, crossed);
+            if t.last == Some(now) {
+                continue;
+            }
+            t.last = Some(now);
+            let entry = (t.target.clone(), rect, inter, root_rect, intersecting, ratio);
+            match out.iter_mut().find(|(id, ..)| *id == t.observer) {
+                Some((.., list)) => list.push(entry),
+                None => out.push((t.observer, t.callback.clone(), t.owner.clone(), vec![entry])),
+            }
+        }
+        out.into_iter().map(|(_, cb, owner, list)| (cb, owner, list)).collect()
+    };
+    let ran = !batches.is_empty();
+    let time = it.now_ms();
+    for (callback, owner, list) in batches {
+        let mut entries = Vec::with_capacity(list.len());
+        for (target, rect, inter, root, intersecting, ratio) in list {
+            let entry = it.object();
+            if let Some(eo) = entry.as_object() {
+                let make_rect = |it: &mut Interp, r: Rect| {
+                    let v = it.object();
+                    if let Some(ro) = v.as_object() {
+                        for (k, n) in [
+                            ("x", r.x), ("y", r.y), ("top", r.y), ("left", r.x),
+                            ("right", r.x + r.w), ("bottom", r.y + r.h),
+                            ("width", r.w), ("height", r.h),
+                        ] {
+                            define(ro, k, Value::Number(n as f64));
+                        }
+                    }
+                    v
+                };
+                define(eo, "target", target);
+                define(eo, "isIntersecting", Value::Bool(intersecting));
+                define(eo, "isVisible", Value::Bool(false));
+                define(eo, "intersectionRatio", Value::Number(ratio));
+                define(eo, "time", Value::Number(time));
+                let b = make_rect(it, rect);
+                define(eo, "boundingClientRect", b);
+                let i = make_rect(it, inter);
+                define(eo, "intersectionRect", i);
+                let r = make_rect(it, root);
+                define(eo, "rootBounds", r);
+            }
+            entries.push(entry);
+        }
+        let array = it.array_from(entries);
+        if let Err(e) = it.call_value(&callback, owner.clone(), vec![array, owner]) {
+            let filename = state.borrow().doc.url.to_string();
+            crate::event_api::report_exception(it, state, &e, &filename);
+        }
+    }
+    ran
+}
+
+/// Delivers `ResizeObserver` entries: once after `observe()`, then whenever
+/// the observed box (content box unless `box: 'border-box'`) changes size.
+/// Carousels and virtual lists re-measure from these; delivering only the
+/// first entry left them sized for the first layout.
+pub fn deliver_resizes(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> bool {
+    type Sizes = (f32, f32, f32, f32, f32, f32);
+    let batches: Vec<(Value, Value, Vec<(Value, Sizes)>)> = {
+        let mut s = state.borrow_mut();
+        if s.resize_targets.is_empty() || s.boxes.is_empty() {
+            return false;
+        }
+        let mut out: Vec<(u64, Value, Value, Vec<(Value, Sizes)>)> = Vec::new();
+        let DomState { resize_targets, boxes, metrics, styles, doc, .. } = &mut *s;
+        for t in resize_targets.iter_mut() {
+            // (content w, content h, padding left, padding top, border-box w, border-box h)
+            let sizes: Sizes = match (doc.is_in_document(t.node), boxes.get(&t.node), styles.styles.get(&t.node)) {
+                (true, Some(b), Some(style)) => {
+                    let basis = doc.parent(t.node).and_then(|p| boxes.get(&p)).map_or(b.w, |p| p.w);
+                    let px = |l: &veyra_css::Length| l.resolve(basis).unwrap_or(0.0);
+                    let (bl, br, bt, bb) = metrics
+                        .get(&t.node)
+                        .map_or((0.0, 0.0, 0.0, 0.0), |m| (m.border.left, m.border.right, m.border.top, m.border.bottom));
+                    let (pl, pr, pt, pb) =
+                        (px(&style.padding.left), px(&style.padding.right), px(&style.padding.top), px(&style.padding.bottom));
+                    (
+                        (b.w - bl - br - pl - pr).max(0.0),
+                        (b.h - bt - bb - pt - pb).max(0.0),
+                        pl,
+                        pt,
+                        b.w,
+                        b.h,
+                    )
+                }
+                _ => (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            };
+            let observed = if t.border_box { (sizes.4, sizes.5) } else { (sizes.0, sizes.1) };
+            if t.last == Some(observed) {
+                continue;
+            }
+            t.last = Some(observed);
+            let entry = (t.target.clone(), sizes);
+            match out.iter_mut().find(|(id, ..)| *id == t.observer) {
+                Some((.., list)) => list.push(entry),
+                None => out.push((t.observer, t.callback.clone(), t.owner.clone(), vec![entry])),
+            }
+        }
+        out.into_iter().map(|(_, cb, owner, list)| (cb, owner, list)).collect()
+    };
+    let ran = !batches.is_empty();
+    let dpr = state.borrow().dpr;
+    for (callback, owner, list) in batches {
+        let mut entries = Vec::with_capacity(list.len());
+        for (target, (w, h, x, y, bw, bh)) in list {
+            let entry = it.object();
+            if let Some(eo) = entry.as_object() {
+                define(eo, "target", target);
+                let rect = it.object();
+                if let Some(ro) = rect.as_object() {
+                    for (k, v) in [
+                        ("x", x), ("y", y), ("left", x), ("top", y),
+                        ("right", x + w), ("bottom", y + h), ("width", w), ("height", h),
+                    ] {
+                        define(ro, k, Value::Number(v as f64));
+                    }
+                }
+                define(eo, "contentRect", rect);
+                let size = |it: &mut Interp, inline: f32, block: f32| {
+                    let o = it.object();
+                    if let Some(oo) = o.as_object() {
+                        define(oo, "inlineSize", Value::Number(inline as f64));
+                        define(oo, "blockSize", Value::Number(block as f64));
+                    }
+                    it.array_from(vec![o])
+                };
+                let content = size(it, w, h);
+                define(eo, "contentBoxSize", content);
+                let border = size(it, bw, bh);
+                define(eo, "borderBoxSize", border);
+                let device = size(it, (w * dpr).round(), (h * dpr).round());
+                define(eo, "devicePixelContentBoxSize", device);
+            }
+            entries.push(entry);
+        }
+        let array = it.array_from(entries);
+        if let Err(e) = it.call_value(&callback, owner.clone(), vec![array, owner]) {
+            let filename = state.borrow().doc.url.to_string();
+            crate::event_api::report_exception(it, state, &e, &filename);
+        }
+    }
+    ran
 }

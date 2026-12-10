@@ -49,6 +49,41 @@ pub struct Observer {
     pub character_data_old_value: bool,
 }
 
+/// One `IntersectionObserver.observe(target)` registration. Delivery
+/// compares the target's intersection with the root after every layout or
+/// scroll and queues an entry whenever its threshold state changes.
+#[derive(Clone)]
+pub struct IntersectionTarget {
+    pub observer: u64,
+    pub node: NodeId,
+    pub target: Value,
+    pub callback: Value,
+    pub owner: Value,
+    /// Sorted thresholds (`[0]` by default).
+    pub thresholds: Vec<f64>,
+    /// `rootMargin` as top, right, bottom, left: (value, is_percent).
+    pub margin: [(f32, bool); 4],
+    /// Explicit root element; `None` is the viewport.
+    pub root: Option<NodeId>,
+    /// (isIntersecting, thresholds crossed) at the last delivery; `None`
+    /// until the first one, which is always delivered.
+    pub last: Option<(bool, usize)>,
+}
+
+/// One `ResizeObserver.observe(target)` registration; an entry is delivered
+/// on observe and whenever the observed box's size changes after layout.
+#[derive(Clone)]
+pub struct ResizeTarget {
+    pub observer: u64,
+    pub node: NodeId,
+    pub target: Value,
+    pub callback: Value,
+    pub owner: Value,
+    /// `box: 'border-box'` instead of the default content box.
+    pub border_box: bool,
+    pub last: Option<(f32, f32)>,
+}
+
 /// A mutation record waiting for its observer's callback.
 #[derive(Clone)]
 pub struct QueuedRecord {
@@ -102,6 +137,8 @@ pub struct DomState {
     pub listeners: Vec<Listener>,
     pub observers: Vec<Observer>,
     pub next_observer: u64,
+    pub intersection_targets: Vec<IntersectionTarget>,
+    pub resize_targets: Vec<ResizeTarget>,
     pub dirty: bool,
     /// Bumped by every DOM/CSSOM mutation, and the sequence number of the DOM
     /// state the cached computed styles were built from. `getComputedStyle`
@@ -284,6 +321,8 @@ impl DomState {
             constructing_element: None,
             listeners: Vec::new(),
             observers: Vec::new(),
+            intersection_targets: Vec::new(),
+            resize_targets: Vec::new(),
             next_observer: 1,
             dirty: true,
             mutation_seq: 1,
