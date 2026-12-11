@@ -9479,13 +9479,16 @@ mod tests {
                  <span style='display:inline-block;margin-left:50px;width:120px'><span id=b class=vh>y</span></span>\
              </div>",
             "body{margin:0} .vh{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;white-space:nowrap}",
+            400.0,
         );
         let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
         let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
-        // The block child's content starts at 100 + 10 + 200; the inline-block
-        // child starts at 100 + 10 + 50.
-        assert!((a.x - 310.0).abs() < 1.0, "block static x: {}", a.x);
-        assert!((b.x - 160.0).abs() < 1.0, "inline-block static x: {}", b.x);
+        // The block child's content starts at 100 + 10 + 200 = 310 and the
+        // inline-block child at 100 + 10 + 50 = 160. The static position puts
+        // the box's margin edge there, and `.vh` has `margin: -1px`, so the
+        // border box sits 1px to the left, as it does in Chromium.
+        assert!((a.x - 309.0).abs() < 0.5, "block static x: {}", a.x);
+        assert!((b.x - 159.0).abs() < 0.5, "inline-block static x: {}", b.x);
     }
 
     #[test]
