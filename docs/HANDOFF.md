@@ -3346,12 +3346,17 @@ wait; the point here is that the two binaries agree, not the absolute value.
   tag (and on `main`), uploads the archives, and publishes the pre-release. A
   `windows-x86_64` leg also uploads the bare `veyra.exe`, so the release carries
   the `.zip` and the single `.exe`; both jobs print the size and SHA-256.
-- `.github/workflows/build-android.yml` builds the signed universal APK with
-  `scripts/android-apk.sh`: Temurin JDK 17, command-line tools with
-  `sdkmanager` (platform 34, build-tools 34.0.0, NDK r27c), both Android Rust
-  targets, cached Gradle home. It checks `apksigner verify`, prints the APK
-  size and SHA-256, uploads `veyra-android-<tag>.apk`, and attaches it to the
-  same release. It can also be started by hand for an existing tag.
+- The `android-apk` job inside `.github/workflows/build-alpha.yml` builds the
+  signed universal APK with `scripts/android-apk.sh`: Temurin JDK 17,
+  command-line tools with `sdkmanager` (platform 34, build-tools 34.0.0, NDK
+  r27c), both Android Rust targets, cached SDK/Gradle. It checks
+  `apksigner verify`, prints the APK size and SHA-256, uploads
+  `veyra-android-<tag>.apk`, and attaches it to the same release. It sits in
+  this file rather than a separate one because GitHub only offers
+  `workflow_dispatch` for workflow files that exist on the default branch.
+- A manual run takes a `tag` input: `gh workflow run build-alpha.yml --ref <branch>
+  -f tag=v0.1.0-alpha-f809082` rebuilds that tag's commit and attaches the
+  results to that tag's release without moving the tag.
 - **The APK job needs one repository secret: `ANDROID_KEYSTORE_BASE64`.** It
   holds the base64 of the development keystore (`android/veyra-release.keystore`,
   PKCS12, alias `veyra`, store and key password `veyraandroid`). The keystore is

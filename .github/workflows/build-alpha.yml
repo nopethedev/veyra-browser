@@ -161,6 +161,134 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  # The APK needs its own runner image (Ubuntu + JDK 17 + Android SDK/NDK), so
+  # it is a second job rather than another matrix leg. On a tag it attaches the
+  # signed APK to the same release the desktop job creates.
+  android-apk:
+    name: android-apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Work out the tag
+        id: tag
+        run: |
+          set -euo pipefail
+          tag="${{ github.event.inputs.tag }}"
+          if [ -z "$tag" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            tag="${{ github.ref_name }}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "android: building for tag '${tag:-<none>}' at $(git rev-parse --short HEAD)"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK 34, build-tools 34.0.0 and NDK r27c
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk/cmdline-tools"
+          curl -fsSL --retry 2 \
+            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip \
+            -o "$RUNNER_TEMP/cmdline-tools.zip"
+          unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$sdk/cmdline-tools"
+          mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+          yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" --licenses > /dev/null
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" \
+            "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973" > /dev/null
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$sdk/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          echo "android: SDK at $sdk, NDK at $sdk/ndk/27.0.12077973"
+
+      - name: Add the Android Rust targets
+        run: rustup target add aarch64-linux-android x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-apk
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle.properties') }}
+          restore-keys: gradle-
+
+      # The previous APK was signed with a development key that is not in the
+      # repository, so a new key would make the update unrecognisable.
+      - name: Stage the release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::Missing repository secret ANDROID_KEYSTORE_BASE64."
+            echo "The APK must be signed with the same development key as the previous release."
+            echo "Add a repository secret named ANDROID_KEYSTORE_BASE64 that holds the base64 of"
+            echo "android/veyra-release.keystore (PKCS12, alias veyra, store and key password"
+            echo "veyraandroid), then re-run this job."
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/veyra-release.keystore
+          test -s android/veyra-release.keystore
+
+      - name: Build the signed APK
+        run: ./scripts/android-apk.sh
+
+      - name: Check the signature, size and hash
+        run: |
+          set -euo pipefail
+          apk="android/target/release/apk/veyra.apk"
+          test -f "$apk"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$apk"
+          size=$(stat -c %s "$apk")
+          sha=$(sha256sum "$apk" | cut -d' ' -f1)
+          echo "APK path: $apk"
+          echo "APK size: $size bytes"
+          echo "APK sha256: $sha"
+          tag="${{ steps.tag.outputs.tag }}"
+          if [ -z "$tag" ]; then tag="$(git rev-parse --short HEAD)"; fi
+          name="veyra-android-$tag.apk"
+          cp "$apk" "$RUNNER_TEMP/$name"
+          echo "APK_NAME=$name" >> "$GITHUB_ENV"
+          echo "APK_SIZE=$size" >> "$GITHUB_ENV"
+          echo "APK_SHA=$sha" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APK_NAME }}
+          path: ${{ runner.temp }}/${{ env.APK_NAME }}
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Attach the APK to the tag's release
+        if: steps.tag.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 60); do
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              gh release upload "$TAG" "$RUNNER_TEMP/$APK_NAME" \
+                --repo "$GITHUB_REPOSITORY" --clobber
+              echo "android: attached $APK_NAME ($APK_SIZE bytes, sha256 $APK_SHA) to $TAG"
+              exit 0
+            fi
+            echo "android: release $TAG is not there yet ($attempt/60); waiting 10 s"
+            sleep 10
+          done
+          echo "::error::Release $TAG did not appear within 10 minutes; the APK is in this run's artifacts."
+          exit 1
+
   release:
     name: Publish pre-release
     # Tags publish their own release; a manual run with a tag input refreshes
