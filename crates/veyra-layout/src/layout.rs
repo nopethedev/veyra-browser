@@ -3470,10 +3470,20 @@ impl<'a> Engine<'a> {
                     let after_angle = current.last().is_some_and(|p| {
                         p.token.kind.is_text() && p.token.text.ends_with('>')
                     });
+                    // An atomic inline (inline-block, inline-flex/grid, a
+                    // replaced element, a form control) is a word of its own
+                    // for line breaking: Chromium wraps between two adjacent
+                    // ones even when no whitespace separates them. Wikipedia's
+                    // catlinks list is a run of inline-block <li> with no
+                    // spaces, so with no break opportunity the whole list was
+                    // one 4,323px line instead of five wrapped rows.
+                    let is_atomic = |k: &TokenKind| matches!(k, TokenKind::Atomic { .. });
                     let mut can_break = space > 0.0
                         || after_hyphen
                         || after_angle
-                        || token.style.overflow_wrap == OverflowWrap::Anywhere;
+                        || token.style.overflow_wrap == OverflowWrap::Anywhere
+                        || is_atomic(&token.kind)
+                        || current.last().is_some_and(|p| is_atomic(&p.token.kind));
                     // The tokenizer splits a hyphenated word into separate
                     // tokens, so shaping each token loses the kerning across
                     // the hyphen and their widths can add up a pixel wider
@@ -10074,6 +10084,24 @@ mod tests {
         let c = tree.boxes[&doc.get_element_by_id("c").unwrap()];
         assert!(b.w < a.w - 30.0, "size=14 width {} vs default {}", b.w, a.w);
         assert!(c.w < b.w - 30.0, "size=5 width {} vs size=14 {}", c.w, b.w);
+    }
+
+    #[test]
+    fn adjacent_atomic_inlines_wrap_without_whitespace() {
+        // Wikipedia's catlinks list is `<li>` inline-blocks with no spaces
+        // between them; Chromium wraps them, so they are soft break points.
+        let (doc, tree) = build(
+            "<div id=box><div id=a>1</div><div id=b>2</div><div id=c>3</div></div>",
+            "body{margin:0} #box{width:100px} #a,#b,#c{display:inline-block;width:40px;height:20px}",
+            300.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        let c = tree.boxes[&doc.get_element_by_id("c").unwrap()];
+        assert_eq!(a.y, 0.0);
+        assert_eq!(b.y, 0.0, "two 40px boxes fit in the 100px line");
+        assert_eq!(c.y, 20.0, "the third box wraps to a second line");
+        assert_eq!(c.x, 0.0, "the wrapped line starts at the content edge");
     }
 
     #[test]
