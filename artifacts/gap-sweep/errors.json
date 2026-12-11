@@ -1,0 +1,94 @@
+[
+  {
+    "key": "script error [inline:?] throw: TypeError: items is not defined [stack: at anonymous:N[inline-script-N]; at anonymous:N[i",
+    "pages": 2,
+    "names": [
+      "dawn-collection",
+      "dawn-product"
+    ]
+  },
+  {
+    "key": "module error [https://theme-dawn-demo.myshopify.com/cdn/shopifycloud/portable-wallets/latest/portable-wallets.en.js]: mo",
+    "pages": 1,
+    "names": [
+      "dawn-product"
+    ]
+  },
+  {
+    "key": "script error [https://cdn.privacy-mgmt.com/unified/wrapperMessagingWithoutDetection.js] RangeError: maximum call stack s",
+    "pages": 1,
+    "names": [
+      "bbc-news"
+    ]
+  },
+  {
+    "key": "script error [https://doc.rust-lang.org/book/book-NeNcbN.js:?] TypeError: cannot read properties of undefined (reading '",
+    "pages": 1,
+    "names": [
+      "rust-book"
+    ]
+  },
+  {
+    "key": "script error [https://interactive.guim.co.uk/atoms/N/N/N-naza-doc/naza-launch-premiere/v/N/app.js] TypeError: cannot rea",
+    "pages": 1,
+    "names": [
+      "guardian"
+    ]
+  },
+  {
+    "key": "script error [https://sourcepoint.theguardian.com/unified/wrapperMessagingWithoutDetection.js] RangeError: maximum call ",
+    "pages": 1,
+    "names": [
+      "guardian"
+    ]
+  },
+  {
+    "key": "script error [https://stackoverflow.com/cdn-cgi/challenge-platform/h/b/orchestrate/precursor_interstitial/vN?ray=aNbdfN]",
+    "pages": 1,
+    "names": [
+      "stackoverflow"
+    ]
+  },
+  {
+    "key": "script error [https://voidhosting.vip/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/vN?ray=aNdaN] SyntaxError: Can",
+    "pages": 1,
+    "names": [
+      "voidhosting"
+    ]
+  },
+  {
+    "key": "script https://dNeeNfcipN.cloudfront.net/track.js: network error: failed to lookup address information: No address assoc",
+    "pages": 1,
+    "names": [
+      "gridbyexample"
+    ]
+  },
+  {
+    "key": "script https://server.ethicalads.io/api/vN/decision/?publisher=markdownguide&ad_types=image-vN&div_ids=ad_N_N&callback=a",
+    "pages": 1,
+    "names": [
+      "markdown-guide"
+    ]
+  },
+  {
+    "key": "uncaught timer: RangeError: script exceeded its step limit [line N] [stack: at anonymous:N[https://www.googletagmanager.",
+    "pages": 1,
+    "names": [
+      "usagov"
+    ]
+  },
+  {
+    "key": "uncaught timer: TypeError: value is not a function: ji._NffdNfNfNbdNaddNbN [line N] [stack: at vu:N[https://voidhosting.",
+    "pages": 1,
+    "names": [
+      "voidhosting"
+    ]
+  },
+  {
+    "key": "uncaught timer: Uncaught Error: boom-test [line N] [stack: at anonymous:N[]]",
+    "pages": 1,
+    "names": [
+      "testsite"
+    ]
+  }
+]

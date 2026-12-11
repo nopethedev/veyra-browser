@@ -1,0 +1,31 @@
+[
+  {
+    "key": "script error [inline:?] throw: TypeError: items is not defined [stack: at anonymous:N[inline-script-N]; at anonymous:N[i",
+    "pages": 2,
+    "names": [
+      "dawn-collection",
+      "dawn-product"
+    ]
+  },
+  {
+    "key": "module error [https://theme-dawn-demo.myshopify.com/cdn/shopifycloud/portable-wallets/latest/portable-wallets.en.js]: mo",
+    "pages": 1,
+    "names": [
+      "dawn-product"
+    ]
+  },
+  {
+    "key": "script error [https://interactive.guim.co.uk/atoms/N/N/N-naza-doc/naza-launch-premiere/v/N/app.js] TypeError: cannot rea",
+    "pages": 1,
+    "names": [
+      "guardian"
+    ]
+  },
+  {
+    "key": "script error [https://sourcepoint.theguardian.com/unified/wrapperMessagingWithoutDetection.js] RangeError: maximum call ",
+    "pages": 1,
+    "names": [
+      "guardian"
+    ]
+  }
+]

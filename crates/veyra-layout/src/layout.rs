@@ -3122,7 +3122,13 @@ impl<'a> Engine<'a> {
                 (cb.right() - r - w - m.left - m.right, auto_forced)
             }
             (Some(l), None, None) => (cb.x + l, auto_forced),
-            _ => (cb.x + content.x.max(0.0), auto_forced),
+            // No offsets: the box keeps its static position, which `content`
+            // already carries in page coordinates. Adding `cb.x` as well put
+            // every `left: auto` box at its parent's offset twice: GOV.UK's
+            // hidden search label landed at x=1882 instead of x=931, and the
+            // same shape widened the document on The Guardian, Dawn and
+            // rust-lang.org.
+            _ => (content.x.max(0.0), auto_forced),
         };
         let (my, forced_h) = match (top, bottom, height) {
             (Some(t), Some(b), None) => (cb.y + t, Some((cb.h - t - b).max(0.0))),
@@ -9459,6 +9465,27 @@ mod tests {
         let h = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()].h;
         assert!((h("u") - 43.1875).abs() < 1e-4, "unitless line box {}", h("u"));
         assert!((h("e") - 22.40625).abs() < 1e-4, "length line box {}", h("e"));
+    }
+
+    #[test]
+    fn absolute_static_x_is_not_counted_twice() {
+        // A `left: auto` out-of-flow box sits at its static position in page
+        // coordinates. The containing block's own x was added on top of that,
+        // so a box inside an offset ancestor landed at x + 2 * offset.
+        let (doc, tree) = build(
+            "<div style='position:relative;margin-left:100px;padding:10px;height:80px'>\
+                 <div style='margin-left:200px'><span id=a class=vh>x</span></div>\
+                 <div style='height:30px'></div>\
+                 <span style='display:inline-block;margin-left:50px;width:120px'><span id=b class=vh>y</span></span>\
+             </div>",
+            "body{margin:0} .vh{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;white-space:nowrap}",
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        // The block child's content starts at 100 + 10 + 200; the inline-block
+        // child starts at 100 + 10 + 50.
+        assert!((a.x - 310.0).abs() < 1.0, "block static x: {}", a.x);
+        assert!((b.x - 160.0).abs() < 1.0, "inline-block static x: {}", b.x);
     }
 
     #[test]
