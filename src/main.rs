@@ -167,6 +167,8 @@ struct Flags {
     url: Option<String>,
     /// `--zoom N`: page zoom in percent, as the browser's zoom row sets it.
     zoom: Option<f32>,
+    /// `veyra chrome`: extension folders or `.crx` files to install first.
+    extensions: Vec<String>,
     positional: Vec<String>,
 }
 
@@ -253,6 +255,12 @@ fn parse_flags(args: &[String]) -> Flags {
             }
             "--zoom" => {
                 flags.zoom = args.get(i + 1).and_then(|v| v.parse().ok());
+                i += 2;
+            }
+            "--extension" => {
+                if let Some(path) = args.get(i + 1) {
+                    flags.extensions.push(path.clone());
+                }
                 i += 2;
             }
             other => {
@@ -386,7 +394,7 @@ fn chrome(args: &[String]) -> ExitCode {
     let Some(out) = flags.positional.first() else {
         eprintln!(
             "usage: veyra chrome <out.png> [--url U] [--width N] [--height N] [--menu] \
-             [--section NAME] [--wait MS]"
+             [--section NAME] [--extension PATH] [--wait MS]"
         );
         return ExitCode::FAILURE;
     };
@@ -402,6 +410,7 @@ fn chrome(args: &[String]) -> ExitCode {
         print: flags.print,
         save_assets: flags.save_assets,
         open_saved: flags.open_saved,
+        extensions: flags.extensions.clone(),
         wait: std::time::Duration::from_millis(wait),
     };
     match veyra_shell::snapshot(opts, std::path::Path::new(out)) {

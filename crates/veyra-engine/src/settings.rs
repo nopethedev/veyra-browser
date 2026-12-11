@@ -565,6 +565,32 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
 
 /// Install `window.veyra` on a `veyra://settings` document. Only that document
 /// gets it; a normal page has no path to these natives.
+/// The object the install controls read: `{ ok, id }` or `{ ok: false,
+/// reason }`. A failure always carries the reason the loader gave, so the
+/// page shows it instead of doing nothing.
+fn install_result(it: &Interp, result: Result<String, String>) -> Value {
+    match result {
+        Ok(id) => {
+            let o = it.object();
+            if let Some(r) = o.as_object() {
+                define(r, "ok", Value::Bool(true));
+                define(r, "id", Value::string(id));
+            }
+            o
+        }
+        Err(reason) => install_failure(it, &reason),
+    }
+}
+
+fn install_failure(it: &Interp, reason: &str) -> Value {
+    let o = it.object();
+    if let Some(r) = o.as_object() {
+        define(r, "ok", Value::Bool(false));
+        define(r, "reason", Value::string(reason.to_string()));
+    }
+    o
+}
+
 pub fn install_bridge(
     it: &mut Interp,
     settings: Rc<RefCell<Settings>>,
@@ -643,6 +669,38 @@ pub fn install_bridge(
                                 "backgroundRunning",
                                 Value::Bool(e.background_running),
                             );
+                            define(r, "source", Value::string(e.source.clone()));
+                            define(r, "note", Value::string(e.install_note.clone()));
+                            define(r, "dir", Value::string(e.dir.clone()));
+                            define(r, "background", Value::string(e.background_kind.clone()));
+                            define(r, "accessible", Value::Number(e.accessible as f64));
+                            define(
+                                r,
+                                "permissions",
+                                it.array_from(
+                                    e.permissions
+                                        .iter()
+                                        .map(|p| Value::string(p.clone()))
+                                        .collect(),
+                                ),
+                            );
+                            define(
+                                r,
+                                "matches",
+                                it.array_from(
+                                    e.content_matches
+                                        .iter()
+                                        .map(|m| Value::string(m.clone()))
+                                        .collect(),
+                                ),
+                            );
+                            define(
+                                r,
+                                "runAt",
+                                it.array_from(
+                                    e.run_at.iter().map(|m| Value::string(m.clone())).collect(),
+                                ),
+                            );
                         }
                         o
                     })
@@ -662,7 +720,7 @@ pub fn install_bridge(
                     .transpose()?
                     .unwrap_or_default();
                 let on = args.get(1).map(|v| v.truthy()).unwrap_or(false);
-                let ok = h.borrow_mut().set_enabled(&id, on);
+                let ok = ExtensionHost::set_enabled_live(&h, &id, on);
                 Ok(Value::Bool(ok))
             }),
         );
@@ -679,6 +737,50 @@ pub fn install_bridge(
                     .unwrap_or_default();
                 let ok = h.borrow_mut().uninstall(&id);
                 Ok(Value::Bool(ok))
+            }),
+        );
+        // extensions.loadUnpacked(path)
+        let h = host.clone();
+        define(
+            root,
+            "loadUnpackedExtension",
+            it.native("veyra.loadUnpackedExtension", 1, move |it, _, args| {
+                let path = args
+                    .first()
+                    .map(|v| it.to_string(v))
+                    .transpose()?
+                    .unwrap_or_default();
+                Ok(install_result(it, ExtensionHost::load_unpacked(&h, path.trim())))
+            }),
+        );
+        // extensions.installCrx(path): verified, then unpacked under the profile.
+        let h = host.clone();
+        let s = settings.clone();
+        define(
+            root,
+            "installCrxExtension",
+            it.native("veyra.installCrxExtension", 1, move |it, _, args| {
+                let path = args
+                    .first()
+                    .map(|v| it.to_string(v))
+                    .transpose()?
+                    .unwrap_or_default();
+                let path = path.trim().to_string();
+                let root = s
+                    .borrow()
+                    .file
+                    .as_ref()
+                    .and_then(|f| f.parent().map(|p| p.to_path_buf()));
+                let bytes = match std::fs::read(&path) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        return Ok(install_failure(it, &format!("cannot read {path}: {e}")))
+                    }
+                };
+                Ok(install_result(
+                    it,
+                    ExtensionHost::load_crx(&h, &bytes, root),
+                ))
             }),
         );
         // userScripts.list()
@@ -759,6 +861,13 @@ button.act:disabled:hover{background:#f8f9fa;}
 button.danger{font-family:inherit;font-size:12px;color:#b3261e;background:#ffffff;border:1px solid #dadce0;border-radius:4px;padding:4px 10px;cursor:pointer;}
 button.danger:hover{background:#fdf3f2;}
 .mono{font-family:'DejaVu Sans Mono','Courier New',monospace;font-size:12px;}
+input[type=text]{flex:1;min-width:180px;font-family:inherit;font-size:12.5px;padding:5px 8px;border:1px solid #dadce0;border-radius:4px;background:#ffffff;color:#202124;}
+button{font-family:inherit;font-size:12.5px;color:#1a73e8;background:#ffffff;border:1px solid #dadce0;border-radius:4px;padding:5px 11px;cursor:pointer;}
+button:hover{background:#f1f3f4;}
+button.danger:hover{background:#fdf3f2;}
+.detail{padding:8px 16px 10px;background:#f8f9fa;border-bottom:1px solid #e8eaed;font-size:11.5px;color:#5f6368;}
+.detail div{margin:1px 0;}
+.bad{color:#b3261e;}
 .empty{padding:14px 16px;font-size:12px;color:#5f6368;}
 @media (max-width:720px){
   .wrap{display:block;}
@@ -839,6 +948,11 @@ button.danger:hover{background:#fdf3f2;}
 <section class="pane" id="pane-extensions">
 <h2>Extensions</h2>
 <p class="lead">Extensions run in the in-process extension host. A Manifest V3 background is a cooperative event-loop emulation, not a Worker.</p>
+<div class="card">
+  <div class="row"><div class="grow"><div class="name">Load a package</div><div class="sub">A folder with a <span class="mono">manifest.json</span> (Manifest V2 or V3), or a signed <span class="mono">.crx</span> file. A CRX2 package is refused with its reason.</div></div></div>
+  <div class="row"><input id="extPath" type="text" spellcheck="false" placeholder="/path/to/extension or /path/to/extension.crx"><button class="act" id="loadUnpacked">Load folder</button><button class="act" id="installCrx">Install .crx</button></div>
+  <div class="row" id="extMessage" hidden><div class="grow"><div class="sub" id="extMessageText"></div></div></div>
+</div>
 <div class="card" id="extensions"><div class="empty">Loading…</div></div>
 <h2>User scripts</h2>
 <div class="card" id="userScriptList"><div class="empty">Loading…</div></div>
@@ -948,37 +1062,76 @@ button.danger:hover{background:#fdf3f2;}
     $('updateState').textContent = 'Not checked — the browser update check is not built yet.';
   }
 
+  function extMessage(text, bad) {
+    var row = $('extMessage');
+    var body = $('extMessageText');
+    if (!row || !body) return;
+    row.hidden = !text;
+    body.textContent = text;
+    body.className = bad ? 'sub bad' : 'sub';
+  }
+
+  function extensionRow(ext) {
+    var row = el('div', 'row');
+    var grow = el('div', 'grow');
+    var title = ext.name + ' ' + ext.version;
+    if (!ext.enabled) title += ' — disabled';
+    grow.appendChild(el('div', 'name', title));
+    var facts = ext.source + ' · manifest V' + ext.manifestVersion;
+    if (ext.background && ext.background !== 'none') facts += ' · ' + ext.background;
+    if (!ext.enabled) facts += ' · injects nothing';
+    grow.appendChild(el('div', 'sub', facts));
+    row.appendChild(grow);
+
+    var toggle = el('input');
+    toggle.type = 'checkbox';
+    toggle.checked = !!ext.enabled;
+    toggle.title = 'Enable or disable; the reload applies it';
+    toggle.addEventListener('change', function () {
+      if (!api.setExtensionEnabled(ext.id, toggle.checked)) {
+        extMessage('Could not change ' + ext.name + '.', true);
+      }
+      refreshExtensions();
+    });
+    row.appendChild(toggle);
+
+    var detail = el('button', '', 'Details');
+    detail.addEventListener('click', function () {
+      var box = row.nextSibling;
+      if (box && box.className === 'detail') {
+        row.parentNode.removeChild(box);
+        return;
+      }
+      var body = el('div', 'detail sub');
+      body.appendChild(el('div', '', 'id: ' + ext.id));
+      body.appendChild(el('div', '', 'from: ' + ext.note + ' at ' + ext.dir));
+      body.appendChild(el('div', '', 'permissions: ' + ((ext.permissions || []).join(', ') || 'none')));
+      body.appendChild(el('div', '', 'content scripts: ' + ((ext.matches || []).join('  ') || 'none') +
+        ((ext.runAt && ext.runAt.length) ? ' at ' + ext.runAt.join(', ') : '')));
+      body.appendChild(el('div', '', 'web accessible resources: ' + (ext.accessible || 0) + ' path(s)'));
+      row.parentNode.insertBefore(body, row.nextSibling);
+    });
+    row.appendChild(detail);
+
+    var remove = el('button', 'danger', 'Remove');
+    remove.addEventListener('click', function () {
+      if (!api.uninstallExtension(ext.id)) return;
+      refreshExtensions();
+    });
+    row.appendChild(remove);
+    return row;
+  }
+
   function renderExtensions() {
     var box = $('extensions');
     box.innerHTML = '';
     var list = state.extensions || [];
     if (!list.length) {
-      box.appendChild(el('div', 'empty', 'No extensions are installed.'));
+      box.appendChild(el('div', 'empty', 'No extensions are installed. Load a folder or a .crx above.'));
       return;
     }
     for (var i = 0; i < list.length; i++) {
-      (function (ext) {
-        var row = el('div', 'row');
-        var grow = el('div', 'grow');
-        grow.appendChild(el('div', 'name', ext.name + ' ' + ext.version));
-        grow.appendChild(el('div', 'sub', 'Manifest V' + ext.manifestVersion + ' · ' + ext.id + (ext.badge ? ' · badge ' + ext.badge : '')));
-        row.appendChild(grow);
-        var toggle = el('input');
-        toggle.type = 'checkbox';
-        toggle.checked = !!ext.enabled;
-        toggle.addEventListener('change', function () {
-          api.setExtensionEnabled(ext.id, toggle.checked);
-          refreshExtensions();
-        });
-        row.appendChild(toggle);
-        var remove = el('button', 'danger', 'Remove');
-        remove.addEventListener('click', function () {
-          if (!api.uninstallExtension(ext.id)) return;
-          refreshExtensions();
-        });
-        row.appendChild(remove);
-        box.appendChild(row);
-      })(list[i]);
+      box.appendChild(extensionRow(list[i]));
     }
   }
 
@@ -1038,6 +1191,23 @@ button.danger:hover{background:#fdf3f2;}
   bind('onStartup', 'onStartup', 'value');
   bind('blockScripts', 'blockScripts', 'checked');
   bind('userScripts', 'userScripts', 'checked');
+
+  var loadButton = $('loadUnpacked');
+  if (loadButton) loadButton.addEventListener('click', function () {
+    var path = $('extPath').value || '';
+    if (!path.trim()) { extMessage('Type the folder path first.', true); return; }
+    var result = api.loadUnpackedExtension(path);
+    extMessage(result.ok ? 'Loaded ' + result.id + '.' : result.reason, !result.ok);
+    if (result.ok) { $('extPath').value = ''; refreshExtensions(); }
+  });
+  var crxButton = $('installCrx');
+  if (crxButton) crxButton.addEventListener('click', function () {
+    var path = $('extPath').value || '';
+    if (!path.trim()) { extMessage('Type the .crx path first.', true); return; }
+    var result = api.installCrxExtension(path);
+    extMessage(result.ok ? 'Installed ' + result.id + '.' : result.reason, !result.ok);
+    if (result.ok) { $('extPath').value = ''; refreshExtensions(); }
+  });
 
   var initial = (window.location && window.location.hash ? window.location.hash : '').replace('#', '');
   show(initial);

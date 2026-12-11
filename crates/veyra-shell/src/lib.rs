@@ -464,6 +464,9 @@ pub struct Snapshot {
     pub save_assets: bool,
     /// With `save`, open the saved file from disk instead of Downloads.
     pub open_saved: bool,
+    /// Extension packages to install before the first navigation, so the
+    /// Extensions pane can be shown with a real one in it.
+    pub extensions: Vec<String>,
     /// Longest time to wait for the page to finish loading.
     pub wait: Duration,
 }
@@ -481,6 +484,7 @@ impl Default for Snapshot {
             print: false,
             save_assets: false,
             open_saved: false,
+            extensions: Vec::new(),
             wait: Duration::from_secs(20),
         }
     }
@@ -494,6 +498,20 @@ pub fn snapshot(opts: Snapshot, out: &std::path::Path) -> Result<(), String> {
     let h = opts.height.max(240);
     let mut browser = Browser::new(Size::new(w as f32, (h as f32 - CHROME_H).max(1.0)));
     browser.apply_settings();
+    if !opts.extensions.is_empty() {
+        // A throwaway profile next to nothing else: the pane lists what was
+        // loaded and the toggles write to this profile's `extensions.tsv`.
+        let profile = std::env::temp_dir().join(format!("veyra-snapshot-profile-{w}x{h}"));
+        let _ = std::fs::remove_dir_all(&profile);
+        let _ = std::fs::create_dir_all(&profile);
+        browser.profile = Some(profile.join("profile.tsv"));
+        for path in &opts.extensions {
+            match browser.load_extension(path) {
+                Ok(id) => eprintln!("extension {id} loaded from {path}"),
+                Err(e) => eprintln!("extension {path} failed: {e}"),
+            }
+        }
+    }
     let engine = browser.settings.borrow().search_engine.clone();
     let url = normalize_url(&opts.url, &engine);
     browser.navigate(&url);

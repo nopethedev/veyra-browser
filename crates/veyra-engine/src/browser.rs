@@ -9,6 +9,11 @@ use std::time::Duration;
 /// How long one load step in the window may spend before the shell paints.
 const FRAME_BUDGET: Duration = Duration::from_millis(300);
 
+/// How many stylesheets deep a complete save follows `@import` and `url()`.
+/// A cycle stops earlier, because a URL that was already fetched is never
+/// fetched again.
+const MAX_CSS_DEPTH: usize = 8;
+
 use veyra_common::{Point, Size, Url};
 use veyra_net::{Client, Request, ResourceType};
 
@@ -412,6 +417,7 @@ impl Browser {
                 .as_ref()
                 .and_then(|p| p.parent().map(|p| p.to_path_buf())),
             extensions: self.extensions.borrow().package_dirs(),
+            extensions_war: self.extensions.borrow().war_entries(),
             settings: Some(self.settings.clone()),
             extension_host: Some(self.extensions.clone()),
             user_scripts,
@@ -1278,10 +1284,16 @@ impl Browser {
         let mut urls: Vec<String> = Vec::new();
         let mut bodies: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
         let mut css_bodies: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let mut pending: Vec<(String, bool)> = html_refs.iter().map(|r| (r.url.clone(), r.css)).collect();
+        let mut pending: Vec<(String, bool, usize)> = html_refs
+            .iter()
+            .map(|r| (r.url.clone(), r.css, 1usize))
+            .collect();
         let mut css_left = 0usize;
+        // Following stops at eight stylesheets deep; a cycle is caught because
+        // a URL that was already fetched is never fetched again.
+        let mut too_deep = 0usize;
         let mut css_refs: std::collections::HashMap<String, Vec<dl::AssetRef>> = std::collections::HashMap::new();
-        while let Some((url, is_css)) = pending.pop() {
+        while let Some((url, is_css, depth)) = pending.pop() {
             if bodies.contains_key(&url) {
                 continue;
             }
@@ -1301,9 +1313,17 @@ impl Browser {
                 let (refs, left) = dl::css_refs(&css, &url);
                 css_left += left;
                 for r in &refs {
-                    if !bodies.contains_key(&r.url) {
-                        pending.push((r.url.clone(), false));
+                    if bodies.contains_key(&r.url) || !r.css {
+                        if !bodies.contains_key(&r.url) {
+                            pending.push((r.url.clone(), false, depth));
+                        }
+                        continue;
                     }
+                    if depth + 1 > MAX_CSS_DEPTH {
+                        too_deep += 1;
+                        continue;
+                    }
+                    pending.push((r.url.clone(), true, depth + 1));
                 }
                 css_refs.insert(url.clone(), refs);
                 css_bodies.insert(url.clone(), css);
@@ -1375,8 +1395,13 @@ impl Browser {
             return fail(self, e.to_string());
         }
         let left = html_left + css_left;
+        let deep = if too_deep > 0 {
+            format!(" · {too_deep} past the {MAX_CSS_DEPTH}-deep limit")
+        } else {
+            String::new()
+        };
         let label = format!(
-            "{name} + {saved} assets · {rewritten} links rewritten · {left} cross-origin left"
+            "{name} + {saved} assets · {rewritten} links rewritten · {left} cross-origin left{deep}"
         );
         self.downloads
             .borrow_mut()
@@ -1531,6 +1556,7 @@ mod tests {
                 dpr: 1.0,
                 storage_dir: None,
                 extensions: Vec::new(),
+                extensions_war: Vec::new(),
                 settings: None,
                 extension_host: None,
                 user_scripts: Vec::new(),

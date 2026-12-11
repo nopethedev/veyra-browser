@@ -70,6 +70,12 @@ pub fn parse_and_verify(bytes: &[u8]) -> Result<CrxInspection, LoadError> {
         ));
     }
     let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    if version == 2 {
+        return Err(LoadError::Package(
+            "CRX2 is not supported: Chrome stopped accepting CRX2 packages, and this              installer only verifies the CRX3 signature. Pack it as CRX3 (Chrome 75 or              later) and try again."
+                .into(),
+        ));
+    }
     if version != 3 {
         return Err(LoadError::Package(format!(
             "unsupported CRX version {version}; only CRX3 (version 3) is supported"
@@ -572,7 +578,9 @@ mod tests {
         let key = key_pair();
         let mut crx = build_crx(&key, &zip_bytes(), None, None);
         crx[4] = 2;
-        assert!(parse_and_verify(&crx).unwrap_err().to_string().contains("version 2"));
+        let err = parse_and_verify(&crx).unwrap_err().to_string();
+        assert!(err.contains("CRX2 is not supported"), "{err}");
+        assert!(err.contains("CRX3"), "{err}");
         let mut crx = build_crx(&key, &zip_bytes(), None, None);
         crx[0] = b'X';
         assert!(parse_and_verify(&crx).unwrap_err().to_string().contains("Cr24"));

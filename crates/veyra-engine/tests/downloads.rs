@@ -294,6 +294,85 @@ fn the_saved_page_loads_from_disk_and_renders() {
 }
 
 #[test]
+fn srcset_inline_style_and_iframes_are_rewritten() {
+    let dir = temp_dir("srcset");
+    let page_html = "<!doctype html><body>\
+<img srcset=\"/img/a.png 1x, https://other.test/b.png 2x\">\
+<iframe src=\"/frame.html\"></iframe>\
+<div style=\"background:url('/bg.png')\">x</div></body>";
+    let server = TestServer::start(vec![
+        Route::new("/page3", 200, "text/html", page_html),
+        Route::new("/img/a.png", 200, "image/png", PNG),
+        Route::new("/frame.html", 200, "text/html", "<p>frame</p>"),
+        Route::new("/bg.png", 200, "image/png", PNG),
+    ]);
+    let mut browser = Browser::new(Size::new(1024.0, 768.0));
+    browser.downloads = Rc::new(RefCell::new(Downloads::new(dir.clone())));
+    browser.navigate(&server.url("/page3"));
+    settle(&mut browser);
+    let index = browser.save_page_complete().expect("saved");
+    let files = format!(
+        "{}_files",
+        index.file_stem().and_then(|s| s.to_str()).expect("a stem")
+    );
+    let html = std::fs::read_to_string(&index).expect("html");
+    for want in [
+        format!("{files}/img/a.png 1x"),
+        format!("src=\"{files}/frame.html\""),
+        format!("url('{files}/bg.png')"),
+    ] {
+        assert!(html.contains(&want), "{want} missing from:\n{html}");
+    }
+    assert!(html.contains("https://other.test/b.png 2x"), "cross-origin kept");
+    assert!(dir.join(&files).join("img/a.png").exists());
+    assert!(dir.join(&files).join("frame.html").exists());
+    assert!(dir.join(&files).join("bg.png").exists());
+    let row = browser.downloads.borrow().entries.last().cloned().expect("row");
+    assert!(row.name.contains("3 links rewritten"), "row: {}", row.name);
+    assert!(row.name.contains("1 cross-origin left"), "row: {}", row.name);
+}
+
+#[test]
+fn a_nested_import_chain_is_followed_and_a_cycle_stops() {
+    let dir = temp_dir("import");
+    let page_html = "<!doctype html><head><link rel=stylesheet href=\"/nested/a.css\"></head>\
+<body><h1>Imports</h1></body>";
+    // a.css imports b.css, b.css imports a.css again: the cycle must not loop.
+    let server = TestServer::start(vec![
+        Route::new("/page4", 200, "text/html", page_html),
+        Route::new("/nested/a.css", 200, "text/css", "@import \"b.css\";h1{color:#c00}"),
+        Route::new(
+            "/nested/b.css",
+            200,
+            "text/css",
+            "@import url(a.css);body{background:url(x.png)}",
+        ),
+        Route::new("/nested/x.png", 200, "image/png", PNG),
+    ]);
+    let mut browser = Browser::new(Size::new(1024.0, 768.0));
+    browser.downloads = Rc::new(RefCell::new(Downloads::new(dir.clone())));
+    browser.navigate(&server.url("/page4"));
+    settle(&mut browser);
+    let index = browser.save_page_complete().expect("saved");
+    let files = format!(
+        "{}_files",
+        index.file_stem().and_then(|s| s.to_str()).expect("a stem")
+    );
+    let base = dir.join(&files).join("nested");
+    let a = std::fs::read_to_string(base.join("a.css")).expect("a.css");
+    let b = std::fs::read_to_string(base.join("b.css")).expect("b.css");
+    assert!(a.contains("@import \"b.css\""), "a.css: {a}");
+    assert!(b.contains("@import url(a.css)"), "b.css: {b}");
+    assert!(b.contains("url(x.png)"), "b.css: {b}");
+    assert!(base.join("x.png").exists(), "the image two stylesheets deep was saved");
+    let html = std::fs::read_to_string(&index).expect("html");
+    assert!(html.contains(&format!("{files}/nested/a.css")), "html: {html}");
+    // The cycle stopped: each file was fetched once and the row is honest.
+    let row = browser.downloads.borrow().entries.last().cloned().expect("row");
+    assert!(row.name.contains("links rewritten"), "row: {}", row.name);
+}
+
+#[test]
 fn printing_writes_one_png_sheet_per_viewport() {
     let dir = temp_dir("print");
     let (_server, mut browser) = browser_in(&dir);

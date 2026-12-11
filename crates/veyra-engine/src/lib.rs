@@ -19,7 +19,7 @@ mod webgl_constants;
 
 pub use browser::{Bookmark, Browser, HistoryEntry, Tab};
 pub use downloads::{Download, Downloads};
-pub use page::{fetch_document, key_code_for, live_pages, FindMatch, KeyInput, LoadOptions, LoadStep, LoadedDocument, Page, MAX_DPR};
+pub use page::{extension_readable, fetch_document, key_code_for, live_pages, FindMatch, KeyInput, LoadOptions, LoadStep, LoadedDocument, Page, MAX_DPR};
 pub use devtools::{dock_height, panel_rect, DevConsoleEntry, DevPanel, DevSelection, DevTab};
 pub use state::DomState;
 pub use settings::{load_user_scripts, applies as user_script_applies, Settings, UserScript};

@@ -3187,6 +3187,115 @@ are workspace **561 passed, 0 failed, 1 ignored**, conformance **128/128** and
 testsite **161/161** in Veyra and Chromium. No painting or layout code changed,
 so the 62-capture sweep was not rerun for this round.
 
+### Phase 7: loading, CRX3, `web_accessible_resources` and `run_at` (2026-12-11)
+
+This round made the extension path real end to end and closed the offline-save
+follow-ups. What is real, what is approximated and what is still missing:
+
+**Real**
+
+- **Unpacked loading.** `manifest.json` is read and validated (MV2 and MV3):
+  `name`, `version`, `description`, `icons`, `content_scripts`
+  (`matches`, `exclude_matches`, `js`, `css`, `run_at`, `all_frames`),
+  `background` / `background.service_worker`, `web_accessible_resources`
+  (MV2 string list and MV3 objects with `matches`), `permissions`,
+  `host_permissions`, `action` / `browser_action`, `options_ui`. A missing or
+  invalid manifest fails with the loader's own reason; the Extensions pane
+  prints it in the row under the install controls (`install_result` in
+  `settings.rs`). Nothing fails silently.
+- **CRX3 install.** The header is parsed, the RSA/SHA-256 signature is checked
+  against the publisher key in the header, and the ID is re-derived from that
+  key before extraction; a mismatch or a flipped payload byte is rejected
+  before anything is written. The package is unpacked to
+  `<profile>/extensions/<id>`, next to `settings.tsv`, and the pane shows the
+  version and `crx: signature verified, version …`. **CRX2 is refused** with
+  its own sentence ("CRX2 is not supported: … only verifies the CRX3
+  signature … Pack it as CRX3").
+- **Content scripts.** Matched scripts inject into the page in an isolated
+  world: they see the page DOM, and the page cannot see their globals or the
+  Rust bindings behind them. Matching CSS is injected into the page. Injection
+  happens on load and again after navigation. `run_at: document_start` runs
+  before `DOMContentLoaded`; `document_end` runs right after
+  `DOMContentLoaded`; `document_idle` runs after the `load` event
+  (`Page::run_deferred_content_scripts`).
+- **`web_accessible_resources`.** A page may read a package path only when an
+  entry lists it (glob match) and, when the entry has `matches`, the page URL
+  matches one of them. An extension's own `chrome-extension://` pages read
+  their whole package. Everything else in the folder is not reachable from a
+  page. `veyra_engine::extension_readable` is the single gate; both the page
+  host and the page use it.
+- **Enabled flag.** `extensions.tsv` in the profile root holds
+  `id<TAB>on|off`. A disabled extension injects nothing and runs no
+  background; the flag survives a restart. Enabling again restarts the
+  background (`ExtensionHost::set_enabled_live`).
+- **Manager UI.** `veyra://settings` → Extensions lists name, version, source
+  (`unpacked` / `crx` / `xpi`), manifest version and background kind, with an
+  enable toggle that takes effect on reload, a Details view (id, folder,
+  permissions, content-script matches and `run_at`, accessible-resource count),
+  Remove, and two actions: **Load folder** and **Install .crx**, both fed by a
+  path field and both reporting success or the loader's reason.
+
+**Approximated, and named as such**
+
+- An **MV3 background is a cooperative event-loop emulation, not a Worker**.
+  Timers and message wake-ups are pumped by the browser frame loop, and a
+  non-persistent background is suspended after 30 s idle. There is no
+  service-worker startup/shutdown lifecycle, no `importScripts` from the
+  worker global and no separate process.
+- `document_start` runs at the earliest point the engine has a page object —
+  after the document is parsed, before `DOMContentLoaded` — not before the
+  first page script byte runs. A page script that runs during parse can
+  therefore see the page before a `document_start` content script does.
+- `all_frames` is parsed and stored but only the main frame exists (there are
+  no out-of-process iframes), so it changes nothing.
+- `web_accessible_resources[].use_dynamic_url` is parsed and ignored.
+
+**Not built**
+
+- Extension updates beyond the store update path, `chrome.i18n`, sync storage
+  (local only), content-script injection into frames, and any UI for editing a
+  package. None of them is claimed in the pane.
+
+**Tests** (`cargo test -p veyra-engine --test extensions`, 27 tests): a signed
+CRX3 installs with its version and lands under the profile; a tampered CRX3 is
+rejected and installs nothing; a CRX2 is rejected with its reason; a content
+script injects on a matching URL and not on a non-matching one, reads the page
+DOM and its CSS applies; a disabled extension injects nothing; the toggle
+survives a restart; `web_accessible_resources` serves a listed path and refuses
+an unlisted one and a page its `matches` do not cover.
+
+### Offline-save follow-ups (2026-12-11)
+
+A "Save page with assets" now also rewrites same-origin `<img srcset>`
+candidates (one URL per candidate), `url(...)` inside any `style="…"` attribute
+and `<iframe src>`, and it leaves a `<link>` alone unless it is
+`rel=stylesheet`. Stylesheets are followed through `@import` (quoted string and
+`url()` forms) **up to 8 stylesheets deep**; a cycle stops earlier because a
+URL that was already fetched is never fetched again, and anything past the
+limit is reported in the row ("N past the 8-deep limit"). Cross-origin
+references are counted and left alone. Tests:
+`srcset_inline_style_and_iframes_are_rewritten` (3 rewritten, 1 cross-origin
+left) and `a_nested_import_chain_is_followed_and_a_cycle_stops` (a two-file
+import cycle plus an image two stylesheets deep, all loaded from disk).
+
+Proof frames: `perf/extensions-2026-12-11/extensions-pane-1024x768.png` (the
+pane with `Veyra MV3 Probe 1.0.0`, source `unpacked`, service-worker
+background) and `perf/extensions-2026-12-11/content-script-applied-1024x768.png`
+(a `file://` page whose blue badge was appended by that content script). No
+live display was used; both are headless frames from `veyra chrome`, and the
+behavior claims above rest on the unit tests, not on those pictures. `veyra
+chrome --extension PATH` (repeatable) installs a package before the first
+navigation, which is how both frames were made.
+
+Gates on this tree: workspace **661 passed, 0 failed, 1 ignored**; conformance
+**135/135**; testsite **161/161**. Pixel identity: the nine fixed pages were
+rendered with this tree and with the previous commit's binary in the same
+session and the md5s are identical (for example `perf/state-pages/structural.html`
+is `86156eb52abfca674f290cdfefb33a94` from both, `dom-large` is
+`815486f48708de3c4afbf893a4c91feb` from both). Those numbers differ from the
+older table above because that table was captured with a different viewport and
+wait; the point here is that the two binaries agree, not the absolute value.
+
 ## Known gaps, ranked by impact
 
 Ranked by how many of the 31 sweep pages each one visibly affects.

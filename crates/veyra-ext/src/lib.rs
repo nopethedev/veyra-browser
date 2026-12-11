@@ -385,6 +385,24 @@ impl Manifest {
             .collect()
     }
 
+    /// Whether a page at `page_url` may read the package path `path`.
+    ///
+    /// A path is readable only when an entry lists it and, when the entry has
+    /// `matches`, the page URL matches one of them (MV3 requires at least
+    /// one). An extension's own pages are handled by the caller.
+    pub fn allows_resource(&self, page_url: &str, path: &str) -> bool {
+        let path = path.trim_start_matches('/');
+        self.web_accessible_resources.iter().any(|entry| {
+            let listed = entry
+                .resources
+                .iter()
+                .any(|p| resource_pattern_matches(p, path));
+            listed
+                && (entry.matches.is_empty()
+                    || entry.matches.iter().any(|m| match_pattern(m, page_url)))
+        })
+    }
+
     pub fn declared_key(&self) -> Option<&str> {
         self.key.as_deref()
     }
@@ -793,6 +811,12 @@ fn unpacked_id(dir: &Path, name: &str) -> String {
 /// Match a Chrome match pattern against an absolute URL. This intentionally
 /// supports the forms the first milestone needs rather than claiming the full
 /// pattern grammar.
+/// Whether a `web_accessible_resources` glob (`img/*`, `*.png`, a plain path)
+/// covers a package path. Leading `/` is ignored on both sides.
+pub fn resource_pattern_matches(pattern: &str, path: &str) -> bool {
+    glob_match(pattern.trim_start_matches('/'), path.trim_start_matches('/'))
+}
+
 pub fn match_pattern(pattern: &str, url: &str) -> bool {
     if pattern == "<all_urls>" {
         return matches!(

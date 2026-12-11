@@ -1185,3 +1185,221 @@ fn action_popup_and_options_pages_are_real_extension_documents() {
     assert_eq!(infos[0].badge_color.as_deref(), Some("#336699"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Writes an unpacked extension into `dir/ext` and returns the folder.
+fn write_ext(dir: &Path, manifest: &str, files: &[(&str, &str)]) -> PathBuf {
+    let ext = dir.join("ext");
+    std::fs::create_dir_all(ext.join("img")).unwrap();
+    std::fs::write(ext.join("manifest.json"), manifest).unwrap();
+    for (name, body) in files {
+        std::fs::write(ext.join(name), body).unwrap();
+    }
+    ext
+}
+
+fn http_page(server_url: &str) -> String {
+    format!("{server_url}page")
+}
+
+#[test]
+fn content_scripts_run_on_matching_urls_only_and_read_the_page_dom() {
+    use veyra_net::testserver::{Route, TestServer};
+    let dir = scratch("match");
+    let ext = write_ext(
+        &dir,
+        r#"{"manifest_version":3,"name":"Match Probe","version":"1.2.3",
+            "content_scripts":[{"matches":["file:///*"],"js":["content.js"],
+            "css":["style.css"],"run_at":"document_start"}]}"#,
+        &[
+            (
+                "content.js",
+                "document.body.setAttribute('data-injected', document.getElementById('page').textContent);",
+            ),
+            ("style.css", "body{background-color:rgb(1,2,3)}"),
+        ],
+    );
+    let server = TestServer::start(vec![Route::new(
+        "/page",
+        200,
+        "text/html",
+        r#"<!doctype html><body><p id="page">http</p></body>"#,
+    )]);
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let id = browser.load_extension(&ext).expect("probe loads");
+    let info = browser
+        .extensions()
+        .into_iter()
+        .find(|i| i.id == id)
+        .expect("listed");
+    assert_eq!(info.version, "1.2.3");
+    assert_eq!(info.source, "unpacked");
+    assert_eq!(info.content_matches, vec!["file:///*".to_string()]);
+    assert_eq!(info.run_at, vec!["document_start".to_string()]);
+
+    let file_url = page_url(&dir);
+    browser.open(&file_url);
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        // The content script reads the page DOM from its isolated world.
+        assert_eq!(eval(page, "document.body.getAttribute('data-injected')"), "page");
+        // Its CSS applies to the page.
+        assert_eq!(
+            eval(page, "getComputedStyle(document.body).backgroundColor"),
+            "rgb(1, 2, 3)"
+        );
+    }
+
+    browser.open(&http_page(&server.url("")));
+    {
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        assert_eq!(eval(page, "String(document.body.getAttribute('data-injected'))"), "null");
+        assert!(
+            page.extension_worlds.is_empty(),
+            "no world on a non-matching URL"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_disabled_extension_injects_nothing_and_stays_disabled_after_a_restart() {
+    let dir = scratch("disabled");
+    let ext = write_ext(
+        &dir,
+        r#"{"manifest_version":3,"name":"Toggle Probe","version":"0.4.0",
+            "content_scripts":[{"matches":["file:///*"],"js":["content.js"]}]}"#,
+        &[(
+            "content.js",
+            "document.body.setAttribute('data-toggle', 'on');",
+        )],
+    );
+    let profile = dir.join("profile.tsv");
+    let file_url = page_url(&dir);
+    {
+        let mut browser = Browser::new(Size::new(800.0, 600.0));
+        browser.profile = Some(profile.clone());
+        let id = browser.load_extension(&ext).expect("probe loads");
+        assert!(browser.set_extension_enabled(&id, false), "the toggle takes");
+        browser.open(&file_url);
+        let page = browser.active_page_mut().unwrap();
+        page.pump();
+        assert_eq!(eval(page, "String(document.body.getAttribute('data-toggle'))"), "null");
+        assert!(page.extension_worlds.is_empty(), "a disabled extension injects nothing");
+    }
+    // A restart: same profile, same package. The flag came back from disk.
+    let mut again = Browser::new(Size::new(800.0, 600.0));
+    again.profile = Some(profile.clone());
+    let id = again.load_extension(&ext).expect("probe loads again");
+    let info = again
+        .extensions()
+        .into_iter()
+        .find(|i| i.id == id)
+        .expect("listed");
+    assert!(!info.enabled, "the toggle survived the restart");
+    assert!(profile.parent().unwrap().join("extensions.tsv").exists());
+    again.open(&file_url);
+    let page = again.active_page_mut().unwrap();
+    page.pump();
+    assert_eq!(eval(page, "String(document.body.getAttribute('data-toggle'))"), "null");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn web_accessible_resources_serve_only_the_listed_paths() {
+    use veyra_common::Url;
+    let dir = scratch("war");
+    let ext = write_ext(
+        &dir,
+        r#"{"manifest_version":3,"name":"WAR Probe","version":"1.0",
+            "web_accessible_resources":[{"resources":["img/*"],"matches":["https://allowed.test/*"]}]}"#,
+        &[("secret.txt", "private"), ("page.html", "<p>own page</p>")],
+    );
+    std::fs::write(ext.join("img/ok.png"), b"png").unwrap();
+    let package = veyra_ext::ExtensionPackage::load_unpacked(&ext).expect("manifest");
+    let id = package.id.clone();
+    let dirs = vec![(id.clone(), ext.clone())];
+    let war = vec![(
+        id.clone(),
+        package.manifest.web_accessible_resources.clone(),
+    )];
+    let listed = Url::parse(&format!("chrome-extension://{id}/img/ok.png")).unwrap();
+    let unlisted = Url::parse(&format!("chrome-extension://{id}/secret.txt")).unwrap();
+    let allowed_page = Url::parse("https://allowed.test/index.html").unwrap();
+    let other_page = Url::parse("https://elsewhere.test/index.html").unwrap();
+    let own_page = Url::parse(&format!("chrome-extension://{id}/page.html")).unwrap();
+
+    assert!(
+        veyra_engine::extension_readable(&dirs, &war, &allowed_page, &listed).is_some(),
+        "a listed path is served"
+    );
+    assert!(
+        veyra_engine::extension_readable(&dirs, &war, &allowed_page, &unlisted).is_none(),
+        "a path that is not listed is refused"
+    );
+    assert!(
+        veyra_engine::extension_readable(&dirs, &war, &other_page, &listed).is_none(),
+        "a page that the entry's matches do not cover is refused"
+    );
+    assert!(
+        veyra_engine::extension_readable(&dirs, &war, &own_page, &unlisted).is_some(),
+        "the extension's own pages read their whole package"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_crx_install_keeps_its_version_and_folder_and_a_tampered_one_is_rejected() {
+    let dir = scratch("crxverify");
+    let fixture = crx_fixture();
+    let good = dir.join("probe.crx");
+    std::fs::write(&good, &fixture.bytes).unwrap();
+    let profile = dir.join("profile.tsv");
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(profile.clone());
+    let id = browser.load_extension(&good).expect("signed CRX installs");
+    let info = browser
+        .extensions()
+        .into_iter()
+        .find(|i| i.id == id)
+        .expect("listed");
+    assert_eq!(info.version, "1.0.0");
+    assert_eq!(info.source, "crx", "{}", info.install_note);
+    assert!(info.install_note.contains("signature verified"), "{}", info.install_note);
+    assert_eq!(
+        PathBuf::from(&info.dir),
+        dir.join("extensions").join(&id),
+        "installed under the profile"
+    );
+
+    let mut tampered = fixture.bytes.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0x40;
+    let bad = dir.join("tampered.crx");
+    std::fs::write(&bad, &tampered).unwrap();
+    let err = browser.load_extension(&bad).unwrap_err();
+    assert!(err.contains("signature"), "{err}");
+    assert_eq!(browser.extensions().len(), 1, "the tampered file installed nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_crx2_package_is_rejected_with_its_reason() {
+    let dir = scratch("crx2");
+    let mut crx2 = Vec::new();
+    crx2.extend_from_slice(b"Cr24");
+    crx2.extend_from_slice(&2u32.to_le_bytes());
+    crx2.extend_from_slice(&0u32.to_le_bytes());
+    crx2.extend_from_slice(&[0u8; 32]);
+    let path = dir.join("old.crx");
+    std::fs::write(&path, &crx2).unwrap();
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    let err = browser.load_extension(&path).unwrap_err();
+    assert!(err.contains("CRX2 is not supported"), "{err}");
+    assert!(err.contains("CRX3"), "the reason says what to do instead: {err}");
+    assert!(browser.extensions().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

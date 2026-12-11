@@ -78,6 +78,10 @@ pub struct LoadOptions {
     /// documents and their stylesheets, scripts, images and fonts resolve
     /// inside that package and never touch the network client.
     pub extensions: Vec<(String, PathBuf)>,
+    /// `web_accessible_resources` per extension ID, copied from the host. A
+    /// page may read a package path only when an entry allows it; an
+    /// extension's own pages read their package in full.
+    pub extensions_war: Vec<(String, Vec<veyra_ext::WebAccessibleResource>)>,
     /// Profile settings. A `veyra://settings` document gets `window.veyra`
     /// wired to this handle, so a control changes the browser's own state.
     pub settings: Option<Rc<RefCell<crate::settings::Settings>>>,
@@ -100,6 +104,7 @@ impl Default for LoadOptions {
             dpr: 1.0,
             storage_dir: None,
             extensions: Vec::new(),
+            extensions_war: Vec::new(),
             settings: None,
             extension_host: None,
             user_scripts: Vec::new(),
@@ -182,6 +187,7 @@ struct PageHost {
     /// Installed extension roots, so `fetch()` of a `chrome-extension://` URL
     /// reads the package instead of asking the network client.
     extension_packages: Vec<(String, PathBuf)>,
+    extension_war: Vec<(String, Vec<veyra_ext::WebAccessibleResource>)>,
 }
 
 const CORS_SAFELISTED_RESPONSE_HEADERS: &[&str] = &[
@@ -577,14 +583,24 @@ impl PageHost {
     fn is_local_url(&self, url: &Url) -> bool {
         matches!(url.scheme.as_str(), "file" | "data")
             || (url.scheme == "chrome-extension"
-                && extension_path(&self.extension_packages, url).is_some())
+                && self.extension_resource(url).is_some())
     }
 
     fn local_bytes(&self, url: &Url) -> Option<Vec<u8>> {
         if url.scheme == "chrome-extension" {
-            return extension_bytes(&self.extension_packages, url);
+            return std::fs::read(self.extension_resource(url)?).ok();
         }
         local_resource(url)
+    }
+
+    /// The package file a page at this host's URL may read, if any.
+    fn extension_resource(&self, url: &Url) -> Option<PathBuf> {
+        extension_readable(
+            &self.extension_packages,
+            &self.extension_war,
+            &Url::parse(&self.base).unwrap_or_else(|| Url::parse("about:blank").expect("blank")),
+            url,
+        )
     }
 
     fn storage_path(&self, key: &str) -> Option<PathBuf> {
@@ -722,6 +738,15 @@ pub struct Page {
     /// Installed extension roots, copied from `LoadOptions`. Only
     /// `chrome-extension://` resources consult this list.
     pub extension_packages: Vec<(String, PathBuf)>,
+    /// `web_accessible_resources` per extension ID, copied from
+    /// `LoadOptions`. A page reads only the paths an entry allows.
+    pub extension_war: Vec<(String, Vec<veyra_ext::WebAccessibleResource>)>,
+    /// The host that content scripts talk to. Deferred scripts run from
+    /// `finish_load`, which needs it.
+    pub extension_host: Option<Rc<RefCell<crate::extensions::ExtensionHost>>>,
+    /// Content scripts waiting for their `run_at` point: id, name, source and
+    /// the point itself.
+    pub deferred_content: Vec<(String, String, String, String)>,
     /// True for a `chrome-extension://` document: its own CSP applies (no
     /// inline scripts, no remote scripts), and its main world gets the
     /// extension bridge before any script runs.
@@ -928,6 +953,33 @@ fn local_resource(url: &Url) -> Option<Vec<u8>> {
 /// Resolve a `chrome-extension://<id>/<path>` URL inside an installed package.
 /// Components are percent-decoded and checked, so `%2e%2e` cannot leave the
 /// package root even though the URL parser already removes plain `..`.
+/// The package file a page may read. An extension's own pages read their
+/// package in full; any other page gets only the paths listed in
+/// `web_accessible_resources` whose `matches` cover it.
+pub fn extension_readable(
+    dirs: &[(String, PathBuf)],
+    war: &[(String, Vec<veyra_ext::WebAccessibleResource>)],
+    page: &Url,
+    target: &Url,
+) -> Option<PathBuf> {
+    let path = extension_path(dirs, target)?;
+    if page.scheme == "chrome-extension" && page.host == target.host {
+        return Some(path);
+    }
+    let entries = war.iter().find(|(id, _)| *id == target.host)?.1.as_slice();
+    let rel = target.path.trim_start_matches('/');
+    let page_url = page.to_string();
+    let allowed = entries.iter().any(|entry| {
+        entry
+            .resources
+            .iter()
+            .any(|p| veyra_ext::resource_pattern_matches(p, rel))
+            && (entry.matches.is_empty()
+                || entry.matches.iter().any(|m| veyra_ext::match_pattern(m, &page_url)))
+    });
+    allowed.then_some(path)
+}
+
 pub fn extension_path(dirs: &[(String, PathBuf)], url: &Url) -> Option<PathBuf> {
     if url.scheme != "chrome-extension" {
         return None;
@@ -947,10 +999,6 @@ pub fn extension_path(dirs: &[(String, PathBuf)], url: &Url) -> Option<PathBuf> 
     Some(path)
 }
 
-fn extension_bytes(dirs: &[(String, PathBuf)], url: &Url) -> Option<Vec<u8>> {
-    let path = extension_path(dirs, url)?;
-    std::fs::read(path).ok()
-}
 
 /// Fetches the document for a navigation. Local schemes are read directly and
 /// a failed request becomes the error page, so the window still says why.
@@ -1453,6 +1501,7 @@ impl Page {
             base: url.to_string(),
             storage_dir: opts.storage_dir.clone(),
             extension_packages: opts.extensions.clone(),
+            extension_war: opts.extensions_war.clone(),
         };
         let mut js = Interp::new(Box::new(host));
         js.set_now(0.0);
@@ -1481,6 +1530,9 @@ impl Page {
             extension_worlds: Vec::new(),
             extension_errors: Vec::new(),
             extension_packages: opts.extensions.clone(),
+            extension_war: opts.extensions_war.clone(),
+            extension_host: None,
+            deferred_content: Vec::new(),
             extension_page: false,
             fonts,
             layout: None,
@@ -3574,14 +3626,40 @@ impl Page {
     fn is_local_url(&self, url: &Url) -> bool {
         matches!(url.scheme.as_str(), "file" | "data")
             || (url.scheme == "chrome-extension"
-                && extension_path(&self.extension_packages, url).is_some())
+                && self.extension_resource(url).is_some())
     }
 
     fn local_bytes(&self, url: &Url) -> Option<Vec<u8>> {
         if url.scheme == "chrome-extension" {
-            return extension_bytes(&self.extension_packages, url);
+            return std::fs::read(self.extension_resource(url)?).ok();
         }
         local_resource(url)
+    }
+
+    /// The package file a page at this host's URL may read, if any.
+    fn extension_resource(&self, url: &Url) -> Option<PathBuf> {
+        extension_readable(
+            &self.extension_packages,
+            &self.extension_war,
+            &self.url,
+            url,
+        )
+    }
+
+    /// Run the content scripts whose `run_at` point is `phase`. `document_end`
+    /// runs right after `DOMContentLoaded`; `document_idle` after `load`.
+    pub fn run_deferred_content_scripts(&mut self, phase: &str) {
+        let Some(host) = self.extension_host.clone() else { return };
+        let url = self.url.to_string();
+        let all = std::mem::take(&mut self.deferred_content);
+        let (ready, rest): (Vec<_>, Vec<_>) =
+            all.into_iter().partition(|script| script.3 == phase);
+        self.deferred_content = rest;
+        for (id, name, source, _) in ready {
+            if let Err(e) = self.run_extension_script(&source, &name, host.clone(), &id, &url) {
+                host.borrow_mut().errors.push(format!("content {name}: {e}"));
+            }
+        }
     }
 
     pub fn run_extension_script(
@@ -5349,6 +5427,9 @@ impl Page {
                 self.errors.push(format!("content DOMContentLoaded: {e}"));
             }
         }
+        // `run_at: document_end` scripts run once the document is parsed, just
+        // after DOMContentLoaded and before the load event.
+        self.run_deferred_content_scripts("document_end");
         self.timings.script_ms += dcl_started.elapsed().as_millis() as u64;
         self.timings.dcl_ms = self.started.elapsed().as_millis() as u64;
         if trace { eprintln!("FINISH dcl ms={} steps={} rss_mb={}", stage.elapsed().as_millis(), self.js.steps, rss_mb()); stage = std::time::Instant::now(); }
@@ -5365,6 +5446,8 @@ impl Page {
         if let Err(e) = fire_event(&mut self.js, &self.state, WINDOW, "load", false) {
             self.errors.push(format!("load: {e}"));
         }
+        // `document_idle` scripts follow the load event, as in Chrome.
+        self.run_deferred_content_scripts("document_idle");
         let _ = fire_event(&mut self.js, &self.state, WINDOW, "pageshow", false);
         if trace { eprintln!("FINISH load ms={} steps={} rss_mb={}", stage.elapsed().as_millis(), self.js.steps, rss_mb()); stage = std::time::Instant::now(); }
         self.collect_stylesheets();

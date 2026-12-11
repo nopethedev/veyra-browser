@@ -190,6 +190,19 @@ pub struct ExtensionInfo {
     pub badge_color: Option<String>,
     /// `unpacked`, `crx`, an XPI signature status, or an update record.
     pub install_note: String,
+    /// `unpacked`, `crx` or `xpi`: how the package arrived.
+    pub source: String,
+    /// The package folder on disk.
+    pub dir: String,
+    pub permissions: Vec<String>,
+    /// The match patterns content scripts claim, deduplicated.
+    pub content_matches: Vec<String>,
+    /// The `run_at` points the content scripts ask for.
+    pub run_at: Vec<String>,
+    /// `service worker`, `event page (persistent)`, `event page` or `none`.
+    pub background_kind: String,
+    /// How many `web_accessible_resources` paths the package lists.
+    pub accessible: usize,
 }
 
 impl ExtensionHost {
@@ -296,6 +309,47 @@ impl ExtensionHost {
                 badge_text: self.badges.get(&i.package.id).map(|b| b.text.clone()).unwrap_or_default(),
                 badge_color: self.badges.get(&i.package.id).and_then(|b| b.color.clone()),
                 install_note: i.install_note.clone(),
+                source: i
+                    .install_note
+                    .split(':')
+                    .next()
+                    .unwrap_or("unpacked")
+                    .to_string(),
+                dir: i.package.dir.display().to_string(),
+                permissions: i.package.manifest.permissions.clone(),
+                content_matches: {
+                    let mut all: Vec<String> = Vec::new();
+                    for script in &i.package.manifest.content_scripts {
+                        for m in &script.matches {
+                            if !all.contains(m) {
+                                all.push(m.clone());
+                            }
+                        }
+                    }
+                    all
+                },
+                run_at: i
+                    .package
+                    .manifest
+                    .content_scripts
+                    .iter()
+                    .map(|c| c.run_at.clone())
+                    .collect(),
+                background_kind: match &i.package.manifest.background {
+                    None => "none".into(),
+                    Some(bg) if !bg.scripts.is_empty() && bg.persistent => {
+                        "event page (persistent)".into()
+                    }
+                    Some(bg) if !bg.scripts.is_empty() => "event page".into(),
+                    Some(_) => "service worker".into(),
+                },
+                accessible: i
+                    .package
+                    .manifest
+                    .web_accessible_resources
+                    .iter()
+                    .map(|w| w.resources.len())
+                    .sum(),
             })
             .collect()
     }
@@ -311,6 +365,7 @@ impl ExtensionHost {
                 inst.listeners.borrow_mut().message.clear();
                 inst.listeners.borrow_mut().connect.clear();
             }
+            self.save_state();
             true
         } else {
             false
@@ -330,11 +385,78 @@ impl ExtensionHost {
         self.granted.remove(id);
         self.alarms.retain(|a| a.extension_id != id);
         self.calls.retain(|_, c| c.extension_id != id);
+        self.save_state();
         true
+    }
+
+    /// The manager's toggle. It can start a stopped background again, which
+    /// `set_enabled` alone cannot do without the shared handle.
+    pub fn set_enabled_live(
+        host: &Rc<RefCell<ExtensionHost>>,
+        id: &str,
+        enabled: bool,
+    ) -> bool {
+        let changed = host.borrow_mut().set_enabled(id, enabled);
+        if !changed || !enabled {
+            return changed;
+        }
+        let running = host
+            .borrow()
+            .instance(id)
+            .map(|i| i.background_running)
+            .unwrap_or(true);
+        if !running {
+            let _ = init_background(host, id);
+        }
+        changed
     }
 
     pub fn set_storage_root(&mut self, root: Option<PathBuf>) {
         self.storage_root = root;
+    }
+
+    /// `web_accessible_resources` per installed extension, for the page side's
+    /// resource gate.
+    pub fn war_entries(&self) -> Vec<(String, Vec<veyra_ext::WebAccessibleResource>)> {
+        self.instances
+            .iter()
+            .map(|i| (i.package.id.clone(), i.package.manifest.web_accessible_resources.clone()))
+            .collect()
+    }
+
+    /// Where the enabled flags live: `extensions.tsv` in the profile root,
+    /// next to `settings.tsv`. One line per extension: `id<TAB>enabled`.
+    fn state_path(&self) -> Option<PathBuf> {
+        self.storage_root.as_ref().map(|r| r.join("extensions.tsv"))
+    }
+
+    /// The enabled flag each installed ID was left with last run.
+    fn load_state(&self) -> HashMap<String, bool> {
+        let mut out = HashMap::new();
+        let Some(path) = self.state_path() else { return out };
+        let Ok(text) = std::fs::read_to_string(path) else { return out };
+        for line in text.lines() {
+            let mut parts = line.split('\t');
+            let (Some(id), Some(flag)) = (parts.next(), parts.next()) else { continue };
+            out.insert(id.to_string(), flag != "off");
+        }
+        out
+    }
+
+    fn save_state(&self) {
+        let Some(path) = self.state_path() else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let mut text = String::new();
+        for inst in &self.instances {
+            text.push_str(&format!(
+                "{}\t{}\n",
+                inst.package.id,
+                if inst.enabled { "on" } else { "off" }
+            ));
+        }
+        let _ = std::fs::write(&path, text);
     }
 
     pub fn load_unpacked(
@@ -363,7 +485,12 @@ impl ExtensionHost {
             .join("extensions");
         let dir = root.join(&inspection.id);
         let installed = veyra_ext::install_crx(bytes, &dir).map_err(|e| e.to_string())?;
-        register_package(host, installed.package)
+        let version = installed.package.manifest.version.clone();
+        let id = register_package(host, installed.package)?;
+        if let Some(inst) = host.borrow_mut().instance_mut(&id) {
+            inst.install_note = format!("crx: signature verified, version {version}");
+        }
+        Ok(id)
     }
 
     /// Install a Firefox XPI from bytes. The engine records the XPI signature
@@ -2666,12 +2793,35 @@ pub fn attach_page(host: &Rc<RefCell<ExtensionHost>>, page: &mut Page) {
         let _ = id;
         let _ = path;
     }
+    page.extension_host = Some(host.clone());
     for (id, path, source) in scripts {
         let name = format!("{id}:{path}");
-        if let Err(e) = page.run_extension_script(&source, &name, host.clone(), &id, &url) {
-            host.borrow_mut().errors.push(format!("content {name}: {e}"));
+        // `document_start` runs now, before `DOMContentLoaded`; the other two
+        // points are run by `Page::finish_load` at their own moment.
+        let run_at = run_at_for(&host, &id, &path);
+        if run_at == "document_start" {
+            if let Err(e) = page.run_extension_script(&source, &name, host.clone(), &id, &url) {
+                host.borrow_mut().errors.push(format!("content {name}: {e}"));
+            }
+        } else {
+            page.deferred_content
+                .push((id.clone(), name, source, run_at));
         }
     }
+}
+
+/// The `run_at` the script at `path` asked for. A script listed by two
+/// entries runs at the earlier point.
+fn run_at_for(host: &Rc<RefCell<ExtensionHost>>, id: &str, path: &str) -> String {
+    let host = host.borrow();
+    let Some(inst) = host.instance(id) else { return "document_idle".into() };
+    let mut point = "document_idle";
+    for script in &inst.package.manifest.content_scripts {
+        if script.js.iter().any(|p| p == path) && script.run_at == "document_start" {
+            point = "document_start";
+        }
+    }
+    point.to_string()
 }
 
 /// Convert a load error into the text shown by the shell/CLI. Kept here so the
@@ -3384,12 +3534,18 @@ fn register_package(
         dnr_rules,
         install_note: "unpacked".into(),
     };
+    let was_enabled = host.borrow().load_state().get(&id).copied().unwrap_or(true);
+    let mut instance = instance;
+    instance.enabled = was_enabled;
     let manifest_permissions = instance.package.manifest.permissions.clone();
     let host_permissions = instance.package.manifest.host_permissions.clone();
+    let enabled = instance.enabled;
     host.borrow_mut().instances.push(instance);
     host.borrow_mut()
         .grant_manifest_permissions(&id, &manifest_permissions, &host_permissions);
-    init_background(host, &id)?;
+    if enabled {
+        init_background(host, &id)?;
+    }
     install_request_filter(host);
     Ok(id)
 }

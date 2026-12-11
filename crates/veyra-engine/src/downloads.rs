@@ -256,18 +256,45 @@ fn same_origin(a: &veyra_common::Url, b: &veyra_common::Url) -> bool {
     a.scheme == b.scheme && a.host == b.host && a.port == b.port
 }
 
+/// Where a reference was found, which decides how it is resolved and whether
+/// its own references are followed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefKind {
+    /// `<img src>`, `<script src>`, `<iframe src>`: one URL.
+    Attr,
+    /// `<link rel=stylesheet href>`: a stylesheet, so it is followed.
+    Css,
+}
+
 /// The same-origin references in a document, in the order they appear, plus
 /// how many references were left alone because they point at another origin.
-/// Only `<img src>`, `<link rel=stylesheet href>` and `<script src>` are
-/// rewritten; every other attribute is left exactly as it was.
+///
+/// Covered: `<img src|srcset|style>`, `<script src>`, `<link rel=stylesheet
+/// href>`, `<iframe src>` and `url(...)` in any `style` attribute. Every other
+/// attribute is left exactly as it was.
 pub fn html_refs(html: &str, base: &str) -> (Vec<AssetRef>, usize) {
     let Some(base_url) = veyra_common::Url::parse(base) else {
         return (Vec::new(), 0);
     };
-    let mut refs = Vec::new();
+    let mut refs: Vec<AssetRef> = Vec::new();
     let mut left = 0usize;
     let lower = html.to_ascii_lowercase();
     let bytes = lower.as_bytes();
+    let mut push = |start: usize, end: usize, value: &str, css: bool, left: &mut usize| {
+        if value.trim().is_empty() || value.starts_with('#') || value.starts_with("data:") {
+            return;
+        }
+        match resolve_url(base, value) {
+            Some(url) if same_origin(&base_url, &url) => refs.push(AssetRef {
+                start,
+                end,
+                url: url.to_string(),
+                css,
+            }),
+            Some(_) => *left += 1,
+            None => {}
+        }
+    };
     let mut i = 0;
     while let Some(at) = lower[i..].find('<') {
         let tag_start = i + at;
@@ -277,15 +304,17 @@ pub fn html_refs(html: &str, base: &str) -> (Vec<AssetRef>, usize) {
             .map(|p| tag_start + p)
             .unwrap_or(lower.len());
         let tag = &lower[tag_start + 1..name_end];
-        let (attr, is_css) = match tag {
-            "img" => ("src", false),
-            "script" => ("src", false),
-            "link" => ("href", true),
-            _ => {
-                i = name_end.max(tag_start + 1);
-                continue;
-            }
+        let kind = match tag {
+            "img" => Some(RefKind::Attr),
+            "script" => Some(RefKind::Attr),
+            "iframe" | "frame" => Some(RefKind::Attr),
+            "link" => Some(RefKind::Css),
+            _ => None,
         };
+        if tag.is_empty() {
+            i = name_end.max(tag_start + 1);
+            continue;
+        }
         // The tag body ends at the first `>` outside quotes.
         let mut j = name_end;
         let mut quote: Option<u8> = None;
@@ -300,21 +329,58 @@ pub fn html_refs(html: &str, base: &str) -> (Vec<AssetRef>, usize) {
             }
             j += 1;
         }
-        if let Some((start, end, value)) = attr_value(&lower, name_end, j, attr) {
-            match resolve_url(base, &value) {
-                Some(url) if same_origin(&base_url, &url) => refs.push(AssetRef {
-                    start,
-                    end,
-                    url: url.to_string(),
-                    css: is_css,
-                }),
-                Some(_) => left += 1,
-                None => {}
+        let mut is_stylesheet = kind.is_some();
+        if kind == Some(RefKind::Css) {
+            // Only a stylesheet link is followed and rewritten; an icon or a
+            // preload is not part of the offline copy.
+            is_stylesheet = attr_value(&lower, name_end, j, "rel")
+                .map(|(_, _, v)| v.contains("stylesheet"))
+                .unwrap_or(false);
+        }
+        if is_stylesheet {
+            let attr = if kind == Some(RefKind::Css) { "href" } else { "src" };
+            if let Some((start, end, value)) = attr_value(&lower, name_end, j, attr) {
+                push(start, end, &value, kind == Some(RefKind::Css), &mut left);
+            }
+            if kind == Some(RefKind::Attr) {
+                if let Some((start, end, value)) = attr_value(&lower, name_end, j, "srcset") {
+                    for (s, e, candidate) in srcset_urls(&lower, start, end) {
+                        push(s, e, &candidate, false, &mut left);
+                    }
+                }
+            }
+        }
+        // A `style` attribute can appear on any tag.
+        if let Some((start, end, value)) = attr_value(&lower, name_end, j, "style") {
+            for (s, e, url) in css_url_spans(&lower, start, end) {
+                let _ = &value;
+                push(s, e, &url, false, &mut left);
             }
         }
         i = j.max(name_end + 1);
     }
+    refs.sort_by_key(|r| r.start);
+    refs.dedup_by_key(|r| r.start);
     (refs, left)
+}
+
+/// The URL spans in a `srcset` value: each candidate is a URL, then an
+/// optional descriptor.
+fn srcset_urls(text: &str, start: usize, end: usize) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let value = &text[start..end];
+    let mut offset = 0;
+    for candidate in value.split(',') {
+        let lead = candidate.len() - candidate.trim_start().len();
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty() {
+            let url = trimmed.split_whitespace().next().unwrap_or("");
+            let at = start + offset + lead;
+            out.push((at, at + url.len(), url.to_string()));
+        }
+        offset += candidate.len() + 1;
+    }
+    out
 }
 
 /// The quoted value of `attr` inside `tag`, as a byte range and text.
@@ -343,7 +409,12 @@ fn attr_value(tag: &str, from: usize, to: usize, attr: &str) -> Option<(usize, u
         }
         let q = body[k..].chars().next()?;
         if q != '"' && q != '\'' {
-            return None;
+            // An unquoted value (`rel=stylesheet`) runs to whitespace or `>`.
+            let start = from + k;
+            let len = tag[start..to]
+                .find(|c: char| c.is_ascii_whitespace())
+                .unwrap_or(to - start);
+            return Some((start, start + len, tag[start..start + len].to_string()));
         }
         let start = from + k + 1;
         let value = &tag[start..];
@@ -353,39 +424,86 @@ fn attr_value(tag: &str, from: usize, to: usize, attr: &str) -> Option<(usize, u
     None
 }
 
-/// The same-origin `url(...)` references in a stylesheet, plus how many were
-/// left alone for pointing at another origin. `@import` is not followed.
+/// `url(...)` spans inside a style attribute or a stylesheet, between two byte
+/// offsets of `text`.
+fn css_url_spans(text: &str, from: usize, to: usize) -> Vec<(usize, usize, String)> {
+    let mut out = Vec::new();
+    let slice = &text[from..to];
+    let lower = slice.to_ascii_lowercase();
+    let mut at = 0;
+    while let Some(found) = lower[at..].find("url(") {
+        let open = at + found;
+        let mut k = open + 4;
+        while slice.as_bytes().get(k).is_some_and(|b| b.is_ascii_whitespace()) {
+            k += 1;
+        }
+        let quote = slice.as_bytes().get(k).copied().filter(|b| *b == b'"' || *b == b'\'');
+        let value_start = if quote.is_some() { k + 1 } else { k };
+        let close = quote.unwrap_or(b')');
+        let Some(len) = slice.as_bytes()[value_start..].iter().position(|b| *b == close) else {
+            break;
+        };
+        let value = slice[value_start..value_start + len].trim().to_string();
+        out.push((from + value_start, from + value_start + len, value));
+        at = value_start + len;
+    }
+    out
+}
+
+/// The same-origin references in a stylesheet: `url(...)` values and
+/// `@import` targets (both the quoted string form and `url()`), plus how many
+/// were left alone for pointing at another origin. `@import` entries are
+/// marked `css`, so the caller follows them; the cycle guard and the depth
+/// limit live there.
 pub fn css_refs(css: &str, base: &str) -> (Vec<AssetRef>, usize) {
     let Some(base_url) = veyra_common::Url::parse(base) else {
         return (Vec::new(), 0);
     };
-    let mut refs = Vec::new();
+    let mut refs: Vec<AssetRef> = Vec::new();
     let mut left = 0usize;
+    let mut push = |start: usize, end: usize, value: &str, css: bool, left: &mut usize| {
+        if value.trim().is_empty() || value.starts_with('#') || value.starts_with("data:") {
+            return;
+        }
+        match resolve_url(base, value) {
+            Some(url) if same_origin(&base_url, &url) => refs.push(AssetRef {
+                start,
+                end,
+                url: url.to_string(),
+                css,
+            }),
+            Some(_) => *left += 1,
+            None => {}
+        }
+    };
+    for (start, end, value) in css_url_spans(css, 0, css.len()) {
+        // `@import url(x.css)` is a stylesheet, not an image.
+        let before = css[..start].trim_end();
+        let before = before.trim_end_matches(['"', '\'']).trim_end();
+        let is_import = before.ends_with("@import");
+        push(start, end, &value, is_import, &mut left);
+    }
+    // `@import "x.css";`
     let lower = css.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(at) = lower[from..].find("url(") {
-        let start = from + at + 4;
-        let mut k = start;
-        // Whitespace, then an optional quote.
+    let mut at = 0;
+    while let Some(found) = lower[at..].find("@import") {
+        let mut k = at + found + "@import".len();
         while css.as_bytes().get(k).is_some_and(|b| b.is_ascii_whitespace()) {
             k += 1;
         }
-        let quote = css.as_bytes().get(k).copied().filter(|b| *b == b'"' || *b == b'\'');
-        let value_start = if quote.is_some() { k + 1 } else { k };
-        let close = quote.unwrap_or(b')');
-        let Some(len) = css.as_bytes()[value_start..].iter().position(|b| *b == close) else {
-            break;
-        };
-        let value = css[value_start..value_start + len].trim().to_string();
-        match resolve_url(base, &value) {
-            Some(url) if same_origin(&base_url, &url) && !value.starts_with('#') => {
-                refs.push(AssetRef { start: value_start, end: value_start + len, url: url.to_string(), css: false });
+        let q = css.as_bytes().get(k).copied();
+        if q == Some(b'"') || q == Some(b'\'') {
+            let start = k + 1;
+            if let Some(len) = css.as_bytes()[start..].iter().position(|b| Some(*b) == q) {
+                push(start, start + len, &css[start..start + len], true, &mut left);
+                at = start + len;
+                continue;
             }
-            Some(_) => left += 1,
-            None => {}
         }
-        from = value_start + len;
+        at = k;
     }
+    refs.sort_by_key(|r| r.start);
+    refs.dedup_by_key(|r| r.start);
     (refs, left)
 }
 
