@@ -17,6 +17,7 @@ use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, Wind
 use veyra_gpu as gpu;
 use veyra_common::{Color, EditCommand, Rect, Size, TextEdit};
 use veyra_engine::devtools::highlight_color;
+use veyra_engine::print::Paper;
 use veyra_engine::{dock_height, panel_rect, Browser, DevPanel, KeyInput, Page};
 use veyra_paint::{Canvas, FontSystem};
 use veyra_layout::FontSpec;
@@ -68,6 +69,50 @@ impl FindBar {
         let n = self.matches.len();
         self.index = if back { (self.index + n - 1) % n } else { (self.index + 1) % n };
     }
+}
+
+/// The print dialog: the paper, the orientation, the page count and the
+/// first page of the print layout as a preview. Ctrl+P, the menu row and the
+/// snapshot path all open it instead of printing at once.
+struct PrintDialog {
+    paper: Paper,
+    /// Row the keyboard focus is on: 0 paper, 1 orientation, 2 save.
+    focus: usize,
+    /// Pages this document prints on with `paper`, when the preview layout ran.
+    pages: Option<usize>,
+    /// Page 1 of the print layout, one CSS pixel per pixel.
+    preview: Option<Canvas>,
+    /// Why the preview could not be made, if it could not.
+    error: Option<String>,
+}
+
+impl PrintDialog {
+    fn new(paper: Paper) -> PrintDialog {
+        PrintDialog { paper, focus: 0, pages: None, preview: None, error: None }
+    }
+
+    /// The row the dialog reports, e.g. `3 pages on A4 portrait`.
+    fn summary(&self) -> String {
+        let paper = self.paper.label();
+        match self.pages {
+            Some(1) => format!("1 page on {paper}"),
+            Some(n) => format!("{n} pages on {paper}"),
+            None => format!("no page count yet on {paper}"),
+        }
+    }
+}
+
+/// Where the print dialog's controls sit in window coordinates.
+struct PrintRects {
+    panel: Rect,
+    /// Page 1 thumbnail. `None` when the window is too narrow to show one.
+    preview: Option<Rect>,
+    /// Paper and orientation rows.
+    rows: [Rect; 2],
+    /// The page count line.
+    pages: Rect,
+    save: Rect,
+    close: Rect,
 }
 
 /// Device pixels per CSS pixel for the page: `base * zoom`, cut down to keep
@@ -313,6 +358,8 @@ pub(crate) struct Shell {
     last_desktop: Option<bool>,
     /// The find bar over the page, when it is open.
     find: Option<FindBar>,
+    /// The print dialog, when it is open.
+    print: Option<PrintDialog>,
     /// A window the user asked for while this one had the focus. The run loop
     /// reads it and opens the window; the shell itself cannot.
     window_request: Option<WindowRequest>,
@@ -608,6 +655,9 @@ pub struct Snapshot {
     pub section: Option<String>,
     /// Open the find bar with this query before the frame is drawn.
     pub find: Option<String>,
+    /// Open the print dialog, with its real page count and page 1, before the
+    /// frame is drawn.
+    pub print_dialog: bool,
     /// Save the loaded page into a temporary downloads folder, then show
     /// `veyra://downloads`, so a shot can prove the list has a real row.
     pub save: bool,
@@ -635,6 +685,7 @@ impl Default for Snapshot {
             menu: false,
             section: None,
             find: None,
+            print_dialog: false,
             save: false,
             print: false,
             save_assets: false,
@@ -754,6 +805,9 @@ pub fn snapshot(opts: Snapshot, out: &std::path::Path) -> Result<(), String> {
         }
         shell.find_refresh();
     }
+    if opts.print_dialog {
+        shell.open_print();
+    }
     let mut canvas = Canvas::new(w, h);
     shell.compose(&mut canvas, w, h);
     canvas.save_png(out).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
@@ -833,6 +887,7 @@ impl Shell {
             desktop,
             last_desktop: None,
             find: None,
+            print: None,
             window_request: None,
         }
     }
@@ -1032,6 +1087,22 @@ impl Shell {
                 self.pending_render = true;
                 continue;
             }
+            // The print dialog is modal: its rows take the arrows, Enter saves
+            // and Escape cancels. Every other key goes nowhere.
+            if self.print.is_some() {
+                match key {
+                    Key::Escape => self.close_print(),
+                    Key::Enter => self.print_save(),
+                    Key::Left => self.print_adjust(-1),
+                    Key::Right => self.print_adjust(1),
+                    Key::Up => self.print_focus(-1),
+                    Key::Down | Key::Tab => self.print_focus(1),
+                    Key::P if ctrl => self.close_print(),
+                    _ => {}
+                }
+                self.pending_render = true;
+                continue;
+            }
             match key {
                 Key::Menu => self.open_main_menu(w, h),
                 Key::F if alt => self.open_main_menu(w, h),
@@ -1080,7 +1151,7 @@ impl Shell {
                     };
                 }
                 Key::F if ctrl => self.open_find(),
-                Key::P if ctrl => self.print_page(),
+                Key::P if ctrl => self.open_print(),
                 Key::S if ctrl => self.save_page(false),
                 Key::U if ctrl => self.view_source(),
                 Key::J if ctrl => self.navigate("veyra://downloads"),
@@ -1122,7 +1193,7 @@ impl Shell {
 
         // Editing and navigation keys repeat while held.
         for key in window.get_keys_pressed(KeyRepeat::Yes) {
-            if self.menu_open() {
+            if self.menu_open() || self.print.is_some() {
                 continue;
             }
             let name = match key {
@@ -1183,7 +1254,21 @@ impl Shell {
         if !typed.is_empty() {
             activity = true;
         }
-        if !typed.is_empty() && !ctrl && !alt && !self.menu_open() {
+        // The print dialog's letters: `a` switches the paper, `o` flips the
+        // orientation and `s` saves, alongside the arrows.
+        if self.print.is_some() && !typed.is_empty() && !ctrl && !alt {
+            for c in typed.chars() {
+                match c.to_ascii_lowercase() {
+                    'a' => self.print_next_paper(),
+                    'o' => self.print_toggle_orientation(),
+                    's' => {
+                        self.print_save();
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        } else if !typed.is_empty() && !ctrl && !alt && !self.menu_open() {
             if self.dev.open && self.dev.console_focus {
                 let Shell { browser, dev, .. } = self;
                 if let Some(page) = browser.active_page_mut() {
@@ -1305,7 +1390,7 @@ impl Shell {
         if wheel_x.abs() > 0.01 || wheel_y.abs() > 0.01 {
             let panel_y = if self.dev.open { Some(self.dev_panel_rect(w, h).y) } else { None };
             match panel_y {
-                Some(top) if (my as f32) >= top => {
+                Some(top) if (my as f32) >= top && self.print.is_none() => {
                     let Shell { browser, dev, .. } = self;
                     if let Some(page) = browser.active_page_mut() {
                         dev.wheel(page, wheel_y * 120.0);
@@ -1313,7 +1398,8 @@ impl Shell {
                 }
                 _ if my as f32 >= CHROME_H
                     && self.overlay == Overlay::None
-                    && !self.menu_open() =>
+                    && !self.menu_open()
+                    && self.print.is_none() =>
                 {
                     // The wheel arrives in window pixels; the page scrolls in
                     // CSS pixels, so the deltas divide by the zoom.
@@ -1520,13 +1606,284 @@ impl Shell {
         self.pending_render = true;
     }
 
-    /// Prints to PNG sheets in the downloads folder.
-    fn print_page(&mut self) {
-        self.status = match self.browser.print_current() {
-            Ok(folder) => format!("Printed to {} · open Downloads to see it", folder.display()),
-            Err(e) => format!("Could not print: {e}"),
+    // ---- print ----------------------------------------------------------
+
+    /// Opens the print dialog at A4 portrait, with the real page count and a
+    /// preview of page 1. Ctrl+P, the menu row and the snapshot path use it.
+    fn open_print(&mut self) {
+        if self.print.is_some() {
+            return;
+        }
+        self.menu = None;
+        self.ctx = None;
+        self.overlay = Overlay::None;
+        self.find = None;
+        self.editing = false;
+        self.status.clear();
+        self.print = Some(PrintDialog::new(Paper::a4()));
+        self.print_refresh();
+    }
+
+    fn close_print(&mut self) {
+        if self.print.take().is_some() {
+            self.pending_render = true;
+        }
+    }
+
+    /// Lays the page out in print media on the dialog's paper and stores the
+    /// page count and page 1. Runs on open and on a paper change only: it is a
+    /// whole print layout plus one paint.
+    fn print_refresh(&mut self) {
+        let Some(paper) = self.print.as_ref().map(|d| d.paper) else { return };
+        let result = match self.browser.active_page_mut() {
+            Some(page) => page.print_preview(paper, 0),
+            None => Err("there is no page to print".to_string()),
+        };
+        if let Some(dialog) = self.print.as_mut() {
+            match result {
+                Ok((canvas, pages)) => {
+                    dialog.preview = Some(canvas);
+                    dialog.pages = Some(pages);
+                    dialog.error = None;
+                }
+                Err(e) => {
+                    dialog.preview = None;
+                    dialog.pages = None;
+                    dialog.error = Some(e);
+                }
+            }
+        }
+        self.pending_render = true;
+    }
+
+    /// Cycles the paper size, then rebuilds the preview.
+    fn print_next_paper(&mut self) {
+        if let Some(dialog) = self.print.as_mut() {
+            dialog.paper.size = dialog.paper.size.next();
+        }
+        self.print_refresh();
+    }
+
+    /// Flips portrait and landscape, then rebuilds the preview.
+    fn print_toggle_orientation(&mut self) {
+        if let Some(dialog) = self.print.as_mut() {
+            dialog.paper.landscape = !dialog.paper.landscape;
+        }
+        self.print_refresh();
+    }
+
+    /// Moves the keyboard focus between the paper row, the orientation row and
+    /// the save button.
+    fn print_focus(&mut self, step: isize) {
+        if let Some(dialog) = self.print.as_mut() {
+            dialog.focus = ((dialog.focus as isize + step).rem_euclid(3)) as usize;
+        }
+        self.pending_render = true;
+    }
+
+    /// Changes the value of the focused row: the paper size (there are only
+    /// two, so either arrow switches) or the orientation.
+    fn print_adjust(&mut self, _step: i32) {
+        let focus = self.print.as_ref().map(|d| d.focus).unwrap_or(0);
+        match focus {
+            0 => self.print_next_paper(),
+            1 => self.print_toggle_orientation(),
+            _ => {}
+        }
+    }
+
+    /// Saves the page as a PDF on the dialog's paper. A PDF failure falls back
+    /// to the PNG sheets in the same downloads folder.
+    fn print_save(&mut self) {
+        let Some(paper) = self.print.as_ref().map(|d| d.paper) else { return };
+        let result = self.browser.print_pdf_current(paper);
+        self.print_finish(result);
+    }
+
+    /// Closes the dialog and reports what happened. `Err` runs the PNG-sheet
+    /// fallback, so the user still has the sheets when the PDF path fails.
+    fn print_finish(&mut self, pdf: Result<(std::path::PathBuf, usize), String>) {
+        self.print = None;
+        self.status = match pdf {
+            Ok((path, pages)) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.display().to_string());
+                let folder = path
+                    .parent()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                let noun = if pages == 1 { "page" } else { "pages" };
+                format!("Saved {name} ({pages} {noun}) to {folder} — open Downloads to see it")
+            }
+            Err(reason) => match self.browser.print_current() {
+                Ok(folder) => format!(
+                    "PDF failed ({reason}); wrote PNG sheets instead to {}",
+                    folder.display()
+                ),
+                Err(e) => format!("Could not print: PDF failed ({reason}); PNG failed ({e})"),
+            },
         };
         self.pending_render = true;
+    }
+
+    /// The dialog's controls in window coordinates. The preview is dropped on
+    /// a narrow window, where the rows take the whole panel width.
+    fn print_rects(&self, w: usize, h: usize) -> PrintRects {
+        let wf = w as f32;
+        let hf = h as f32;
+        let preview_column = 240.0f32;
+        let pad = 16.0f32;
+        let with_preview = wf >= 620.0 && hf >= 420.0;
+        let width = (wf - 24.0).min(if with_preview { 640.0 } else { 420.0 }).max(280.0);
+        // Header, two rows, the page count line, the save button, the hint and
+        // the padding: the smallest panel that holds them all.
+        let body: f32 = 32.0 + 30.0 + 2.0 * 40.0 + 24.0 + 40.0 + 20.0;
+        let height = if with_preview {
+            (hf - 40.0).min(440.0).max(body.min(hf - 20.0))
+        } else {
+            body.min(hf - 20.0)
+        };
+        let panel = Rect::new(
+            ((wf - width) / 2.0).round(),
+            ((hf - height) / 2.0).round(),
+            width,
+            height,
+        );
+        let column_x = if with_preview { panel.x + pad * 2.0 + preview_column } else { panel.x + pad };
+        let column_w = if with_preview {
+            panel.w - (pad * 3.0 + preview_column)
+        } else {
+            panel.w - pad * 2.0
+        };
+        let top = panel.y + 46.0;
+        let rows = [
+            Rect::new(column_x, top, column_w, 34.0),
+            Rect::new(column_x, top + 40.0, column_w, 34.0),
+        ];
+        let pages = Rect::new(column_x, top + 82.0, column_w, 24.0);
+        let save = Rect::new(
+            panel.x + pad,
+            panel.y + panel.h - pad - 20.0 - 40.0,
+            panel.w - pad * 2.0,
+            40.0,
+        );
+        let close = Rect::new(panel.x + panel.w - 38.0, panel.y + 8.0, 28.0, 28.0);
+        let preview = if with_preview {
+            let content = self
+                .print
+                .as_ref()
+                .map(|d| d.paper.content_css())
+                .unwrap_or_else(|| Size::new(1.0, 1.0));
+            let max_h = (save.y - 12.0 - top).max(60.0);
+            let scale = (preview_column / content.w).min(max_h / content.h);
+            let pw = content.w * scale;
+            let ph = content.h * scale;
+            Some(Rect::new(
+                panel.x + pad,
+                top + (max_h - ph) / 2.0,
+                pw,
+                ph,
+            ))
+        } else {
+            None
+        };
+        PrintRects { panel, preview, rows, pages, save, close }
+    }
+
+    /// A press while the dialog is open: its rows, its buttons, or a press
+    /// outside that cancels. The dialog is modal, so nothing else sees it.
+    fn print_click(&mut self, x: f32, y: f32, w: usize, h: usize) {
+        let rects = self.print_rects(w, h);
+        let point = veyra_common::Point::new(x, y);
+        if rects.close.contains(point) || !rects.panel.contains(point) {
+            self.close_print();
+        } else if rects.save.contains(point) {
+            self.print_save();
+        } else if rects.rows[0].contains(point) {
+            if let Some(dialog) = self.print.as_mut() {
+                dialog.focus = 0;
+            }
+            self.print_next_paper();
+        } else if rects.rows[1].contains(point) {
+            if let Some(dialog) = self.print.as_mut() {
+                dialog.focus = 1;
+            }
+            self.print_toggle_orientation();
+        } else if let Some(dialog) = self.print.as_mut() {
+            dialog.focus = 2;
+        }
+        self.pending_render = true;
+    }
+
+    /// The print dialog: a dim backdrop, the paper and orientation rows, the
+    /// page count, page 1 as a thumbnail and the Save as PDF button.
+    fn draw_print_dialog(&mut self, canvas: &mut Canvas, w: usize, h: usize) {
+        let p = self.p;
+        let full = Rect::new(0.0, 0.0, w as f32, h as f32);
+        canvas.fill_rect(full, Color::rgba(0, 0, 0, 120), full);
+        let Some(dialog) = self.print.take() else { return };
+        let rects = self.print_rects(w, h);
+        let panel = rects.panel;
+        canvas.fill_round_rect(Rect::new(panel.x + 2.0, panel.y + 6.0, panel.w, panel.h), 12.0, p.shadow_mid, full);
+        canvas.fill_round_rect(panel, 12.0, p.surface, full);
+        canvas.stroke_round_rect(panel, 12.0, 1.0, p.line, full);
+
+        draw_text(&mut self.fonts, canvas, "Print", panel.x + 16.0, panel.y + 10.0, 26.0, 14.0, true, p.fg, full);
+        let hover_close = rects.close.contains(veyra_common::Point::new(self.pointer.0, self.pointer.1));
+        if hover_close {
+            canvas.fill_round_rect(rects.close, 6.0, p.raised, full);
+        }
+        draw_text(&mut self.fonts, canvas, "×", rects.close.x + 9.0, rects.close.y, rects.close.h, 16.0, false, p.dim, full);
+
+        // Rows: paper and orientation, each with its value and two arrows.
+        let values = [
+            dialog.paper.size.name().to_string(),
+            if dialog.paper.landscape { "Landscape".into() } else { "Portrait".into() },
+        ];
+        for (i, row) in rects.rows.iter().enumerate() {
+            let focused = dialog.focus == i;
+            canvas.fill_round_rect(*row, 7.0, if focused { p.accent_soft } else { p.raised }, full);
+            if focused {
+                canvas.stroke_round_rect(*row, 7.0, 1.0, p.accent, full);
+            }
+            draw_text(&mut self.fonts, canvas, if i == 0 { "Paper" } else { "Orientation" }, row.x + 12.0, row.y, row.h, 12.0, false, p.dim, full);
+            draw_text(&mut self.fonts, canvas, &values[i], row.x + 104.0, row.y, row.h, 13.0, true, p.fg, full);
+            draw_text(&mut self.fonts, canvas, "‹", row.right() - 46.0, row.y, row.h, 15.0, false, p.dim, full);
+            draw_text(&mut self.fonts, canvas, "›", row.right() - 24.0, row.y, row.h, 15.0, false, p.dim, full);
+        }
+        let summary = dialog.summary();
+        draw_text(&mut self.fonts, canvas, &summary, rects.pages.x, rects.pages.y, rects.pages.h, 12.0, false, if dialog.error.is_some() { p.dim } else { p.fg }, full);
+        if let Some(error) = dialog.error.as_deref() {
+            draw_text(&mut self.fonts, canvas, &truncate(error, 48), rects.pages.x, rects.pages.y + 20.0, 18.0, 11.0, false, p.dim, full);
+        }
+
+        // Page 1 as a thumbnail: the print layout the dialog asked the page for.
+        if let (Some(open), Some(preview)) = (rects.preview, dialog.preview.as_ref()) {
+            canvas.fill_rect(Rect::new(open.x + 1.0, open.y + 2.0, open.w, open.h), p.shadow_soft, full);
+            // The print canvas is the paper's content box: white paper under it.
+            canvas.fill_rect(open, Color::WHITE, full);
+            canvas.composite(preview, open, 1.0, full);
+            canvas.stroke_round_rect(open, 1.0, 1.0, p.line, full);
+            let label = match dialog.pages {
+                Some(n) if n > 1 => format!("page 1 of {n}"),
+                _ => "page 1".to_string(),
+            };
+            draw_text(&mut self.fonts, canvas, &label, open.x, open.y + open.h + 2.0, 18.0, 10.5, false, p.dim, full);
+        }
+
+        // The save button, focused by Tab and run by Enter.
+        canvas.fill_round_rect(rects.save, 8.0, p.accent, full);
+        if dialog.focus == 2 {
+            canvas.stroke_round_rect(Rect::new(rects.save.x - 3.0, rects.save.y - 3.0, rects.save.w + 6.0, rects.save.h + 6.0), 10.0, 1.0, p.accent, full);
+        }
+        draw_text(&mut self.fonts, canvas, "Save as PDF", rects.save.x + 14.0, rects.save.y, rects.save.h, 13.0, true, Color::WHITE, full);
+        draw_text(&mut self.fonts, canvas, "Enter", rects.save.right() - 54.0, rects.save.y, rects.save.h, 11.0, false, Color::WHITE, full);
+        let hint = "← → change · Tab moves · Enter saves · Esc cancels";
+        draw_text(&mut self.fonts, canvas, hint, panel.x + 16.0, rects.save.y + rects.save.h + 2.0, 18.0, 10.5, false, p.dim, full);
+
+        self.print = Some(dialog);
     }
 
     /// Opens the page's source in a new tab as read-only text.
@@ -1629,7 +1986,7 @@ impl Shell {
             )),
             I::separator(),
             I::action("print", "Print…", true, "")
-                .with_hint("Ctrl+P · one PNG sheet per screenful in the downloads folder"),
+                .with_hint("Ctrl+P · A4 or Letter, portrait or landscape, then Save as PDF"),
             I::action("find", "Find in page", true, "")
                 .with_hint("Ctrl+F · Enter goes to the next match, Esc closes"),
             I::action("cut", "Cut", true, "").with_hint("The address bar or the page selection"),
@@ -1755,7 +2112,7 @@ impl Shell {
             "about" => self.navigate("veyra://about"),
             "downloads" => self.navigate("veyra://downloads"),
             "find" => self.open_find(),
-            "print" => self.print_page(),
+            "print" => self.open_print(),
             "save" => self.save_page(false),
             "save_all" => self.save_page(true),
             "view_source" => self.view_source(),
@@ -2010,6 +2367,11 @@ impl Shell {
     pub(crate) fn click(&mut self, x: f32, y: f32, w: usize, h: usize) {
         // Any press takes the focus away from the three-dot button.
         self.menu_focus_ring = false;
+        // The print dialog is modal: a press is its own or it cancels.
+        if self.print.is_some() {
+            self.print_click(x, y, w, h);
+            return;
+        }
         // A click inside an open menu activates its row; a click anywhere else
         // closes the menu and stops there, so it cannot also navigate.
         if self.menu_open() {
@@ -2315,6 +2677,9 @@ impl Shell {
             }
         }
         self.draw_find_bar(&mut canvas, w);
+        if self.print.is_some() {
+            self.draw_print_dialog(&mut canvas, w, h);
+        }
 
         if self.dev.open {
             let rect = self.dev_panel_rect(w, h);
@@ -2843,6 +3208,7 @@ fn read_desktop_scheme() -> Option<bool> {
 #[cfg(test)]
 mod ui_tests {
     use super::*;
+    use veyra_engine::print::PaperSize;
 
     fn shell(width: usize, height: usize) -> Shell {
         let browser = Browser::new(Size::new(width as f32, (height as f32 - CHROME_H).max(1.0)));
@@ -3120,6 +3486,166 @@ mod ui_tests {
         assert!(shell.menu_focus_ring, "focus returns to the three-dot button");
         shell.click(300.0, 400.0, 1024, 768);
         assert!(!shell.menu_focus_ring, "a press elsewhere drops the ring");
+    }
+
+    /// A shell with a local page open and a throwaway downloads folder, so a
+    /// print test never writes into the user's own folder.
+    fn shell_for_print(tag: &str) -> (Shell, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "veyra-shell-print-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let page = dir.join("p.html");
+        std::fs::write(
+            &page,
+            "<!doctype html><title>Print me</title>\
+             <body style=\"margin:8px;font:16px/24px sans-serif\">\
+             <h1>Print me</h1><p>One two three four five.</p></body>",
+        )
+        .unwrap();
+        let mut shell = shell(1024, 768);
+        shell.browser.downloads = Rc::new(RefCell::new(veyra_engine::Downloads::new(
+            dir.join("dl"),
+        )));
+        shell.browser.navigate(&format!("file://{}", page.display()));
+        for _ in 0..400 {
+            if !shell.browser.is_loading() {
+                break;
+            }
+            shell.browser.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if let Some(page) = shell.browser.active_page_mut() {
+            page.run_event_loop_for(100);
+        }
+        let downloads = dir.join("dl");
+        (shell, downloads)
+    }
+
+    fn pdf_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("pdf"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn ctrl_p_opens_the_print_dialog_with_the_real_page_count() {
+        let (mut shell, _downloads) = shell_for_print("open");
+        shell.open_print();
+        let dialog = shell.print.as_ref().expect("the dialog is open");
+        assert_eq!(dialog.paper, Paper::a4());
+        assert_eq!(dialog.summary().split(' ').next(), Some("1"), "one page: {}", dialog.summary());
+        assert!(dialog.preview.is_some(), "page 1 is previewed");
+        assert!(dialog.error.is_none(), "{:?}", dialog.error);
+        // Escape closes it again.
+        shell.close_print();
+        assert!(shell.print.is_none());
+    }
+
+    #[test]
+    fn the_dialog_keys_change_the_paper_and_the_orientation() {
+        let (mut shell, _downloads) = shell_for_print("keys");
+        shell.open_print();
+        // The paper row starts focused: either arrow switches A4 and Letter.
+        assert_eq!(shell.print.as_ref().unwrap().focus, 0);
+        shell.print_adjust(1);
+        let dialog = shell.print.as_ref().unwrap();
+        assert_eq!(dialog.paper.size, PaperSize::Letter);
+        assert_eq!(dialog.summary().split(' ').last(), Some("portrait"));
+        // Tab moves to the orientation row, which flips in place.
+        shell.print_focus(1);
+        assert_eq!(shell.print.as_ref().unwrap().focus, 1);
+        shell.print_adjust(1);
+        let dialog = shell.print.as_ref().unwrap();
+        assert!(dialog.paper.landscape, "the orientation row flipped");
+        assert_eq!(dialog.summary().split(' ').last(), Some("landscape"));
+        assert!(dialog.pages.unwrap() >= 1, "a landscape layout still counts pages");
+        // `a` switches the paper back, as the row's arrow does.
+        shell.print_next_paper();
+        assert_eq!(shell.print.as_ref().unwrap().paper.size, PaperSize::A4);
+    }
+
+    #[test]
+    fn saving_from_the_dialog_writes_a_pdf_and_a_download_row() {
+        let (mut shell, downloads) = shell_for_print("save");
+        shell.open_print();
+        shell.print_save();
+        assert!(shell.print.is_none(), "saving closes the dialog");
+        assert!(shell.status.contains("Saved"), "status is {:?}", shell.status);
+        let files = pdf_files(&downloads);
+        assert_eq!(files.len(), 1, "one PDF in the downloads folder: {files:?}");
+        let bytes = std::fs::read(&files[0]).unwrap();
+        assert!(bytes.starts_with(b"%PDF-1.4"), "a real PDF file");
+        let row = shell
+            .browser
+            .downloads
+            .borrow()
+            .entries
+            .last()
+            .cloned()
+            .expect("a downloads row");
+        assert!(row.name.contains(".pdf"), "row is {:?}", row.name);
+        assert!(row.bytes > 0);
+    }
+
+    #[test]
+    fn a_pdf_failure_falls_back_to_the_png_sheets() {
+        let (mut shell, downloads) = shell_for_print("fallback");
+        shell.open_print();
+        shell.print_finish(Err("the page refused".into()));
+        assert!(shell.print.is_none());
+        assert!(shell.status.starts_with("PDF failed"), "status is {:?}", shell.status);
+        assert!(shell.status.contains("PNG"), "status is {:?}", shell.status);
+        let sheets: Vec<String> = std::fs::read_dir(&downloads)
+            .map(|entries| {
+                entries
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .filter(|n| n.starts_with("p-print") && n.ends_with(".png"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(!sheets.is_empty(), "the fallback wrote PNG sheets");
+    }
+
+    #[test]
+    fn the_print_dialog_fits_a_phone_and_a_desktop() {
+        for (w, h) in [(1024usize, 768usize), (412, 915)] {
+            let mut shell = shell(w, h);
+            shell.open_print();
+            let rects = shell.print_rects(w, h);
+            let panel = rects.panel;
+            assert!(panel.x >= 0.0 && panel.y >= 0.0, "{w}x{h}: panel at {panel:?}");
+            assert!(
+                panel.x + panel.w <= w as f32 && panel.y + panel.h <= h as f32,
+                "{w}x{h}: panel {panel:?} spills out"
+            );
+            for r in [rects.rows[0], rects.rows[1], rects.pages, rects.save, rects.close] {
+                assert!(
+                    r.x >= panel.x && r.x + r.w <= panel.x + panel.w,
+                    "{w}x{h}: {r:?} is outside the panel {panel:?}"
+                );
+                assert!(
+                    r.y >= panel.y && r.y + r.h <= panel.y + panel.h,
+                    "{w}x{h}: {r:?} is outside the panel {panel:?}"
+                );
+            }
+            if w < 620 {
+                assert!(rects.preview.is_none(), "{w}: a narrow window drops the thumbnail");
+            } else {
+                assert!(rects.preview.is_some(), "{w}: a wide window shows the thumbnail");
+            }
+            shell.close_print();
+        }
     }
 
     #[test]

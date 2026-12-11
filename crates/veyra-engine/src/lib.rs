@@ -11,6 +11,8 @@ pub mod downloads;
 pub mod event_api;
 pub mod extensions;
 pub mod page;
+pub mod pdf;
+pub mod print;
 pub mod settings;
 pub mod state;
 pub mod style_api;

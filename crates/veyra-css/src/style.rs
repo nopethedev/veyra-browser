@@ -279,6 +279,21 @@ pub enum GridAutoFlow {
 // `PartialEq` lets the restyle damage check compare two styles directly. It
 // used to `format!("{:?}")` both sides, which allocated and formatted the whole
 // (large) struct for every restyled element.
+/// Where a printed page may or must break around a box. The engine keeps only
+/// the two values pagination uses; `avoid`, `left` and `right` fall back to
+/// `Auto`/`Page` as noted at the parse site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BreakPage {
+    Auto,
+    Page,
+}
+
+impl Default for BreakPage {
+    fn default() -> Self {
+        BreakPage::Auto
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComputedStyle {
     // Box generation and layout.
@@ -413,6 +428,12 @@ pub struct ComputedStyle {
     pub white_space: WhiteSpace,
     pub word_break: WordBreak,
     pub overflow_wrap: OverflowWrap,
+    /// `break-before`/`page-break-before: page` starts a printed page here.
+    pub break_before: BreakPage,
+    /// `break-after`/`page-break-after: page` ends a printed page here.
+    pub break_after: BreakPage,
+    /// `break-inside`/`page-break-inside: avoid` keeps the box on one page.
+    pub break_inside_avoid: bool,
     pub direction: Direction,
     pub vertical_align: VerticalAlign,
 
@@ -607,6 +628,9 @@ impl ComputedStyle {
             white_space: WhiteSpace::Normal,
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
+            break_before: BreakPage::Auto,
+            break_after: BreakPage::Auto,
+            break_inside_avoid: false,
             direction: Direction::Ltr,
             vertical_align: VerticalAlign::Baseline,
             background_color: Color::TRANSPARENT,
@@ -1423,6 +1447,21 @@ impl ComputedStyle {
                     _ => OverflowWrap::Normal,
                 }
             }
+            "break-before" | "page-break-before" | "break-after" | "page-break-after" => {
+                // `page`/`always` force a break, `avoid` says nothing about
+                // one, and the multicolumn keywords are outside what
+                // pagination understands, so they stay `Auto`.
+                let page = matches!(v, "page" | "always" | "left" | "right" | "recto" | "verso");
+                let value = if page { BreakPage::Page } else { BreakPage::Auto };
+                if name.ends_with("before") {
+                    self.break_before = value;
+                } else {
+                    self.break_after = value;
+                }
+            }
+            "break-inside" | "page-break-inside" => {
+                self.break_inside_avoid = v == "avoid" || v == "avoid-page";
+            }
             "direction" => {
                 self.direction = if v == "rtl" { Direction::Rtl } else { Direction::Ltr }
             }
@@ -1979,6 +2018,11 @@ impl ComputedStyle {
             "white-space" => self.white_space = src.white_space,
             "word-break" => self.word_break = src.word_break,
             "overflow-wrap" => self.overflow_wrap = src.overflow_wrap,
+            "break-before" | "page-break-before" => self.break_before = src.break_before,
+            "break-after" | "page-break-after" => self.break_after = src.break_after,
+            "break-inside" | "page-break-inside" => {
+                self.break_inside_avoid = src.break_inside_avoid
+            }
             "direction" => self.direction = src.direction,
             "vertical-align" => self.vertical_align = src.vertical_align,
             "list-style-type" => self.list_style_type = src.list_style_type,

@@ -752,6 +752,10 @@ pub struct Page {
     /// extension bridge before any script runs.
     pub extension_page: bool,
     pub fonts: Rc<FontSystem>,
+    /// True while a print pass lays this page out with `@media print` and at
+    /// print paper width. Only `print_pdf` sets it, and it restores the screen
+    /// state before it returns.
+    pub printing: bool,
     pub layout: Option<LayoutTree>,
     /// `DomState::geom_epoch` when `layout` was built.
     layout_epoch: u64,
@@ -1535,6 +1539,7 @@ impl Page {
             deferred_content: Vec::new(),
             extension_page: false,
             fonts,
+            printing: false,
             layout: None,
             layout_epoch: 0,
             client,
@@ -1884,8 +1889,13 @@ impl Page {
             // whole-document restyle like a viewport change, because a media
             // query can change any element's rules.
             let dark = s.media_dark;
-            let media_changed = s.styles.media.prefers_dark != dark;
+            // `@media print` rules apply only while a print pass is running.
+            // The flag is part of the media identity, so a change is the same
+            // whole-document restyle a viewport change is.
+            let printing = self.printing;
+            let media_changed = s.styles.media.prefers_dark != dark || s.styles.media.print != printing;
             s.styles.media.prefers_dark = dark;
+            s.styles.media.print = printing;
             let t_compute = std::time::Instant::now();
             if viewport_changed
                 || media_changed

@@ -1447,6 +1447,51 @@ impl Browser {
         }
     }
 
+    /// Prints the current page to a PDF in the downloads folder, on the paper
+    /// the print dialog chose. The file name starts from the page title, so a
+    /// saved print keeps the name the page gives itself.
+    pub fn print_pdf_current(
+        &mut self,
+        paper: crate::print::Paper,
+    ) -> Result<(PathBuf, usize), String> {
+        let folder = self.downloads.borrow().dir.clone();
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return Err("There is no page to print.".into());
+        };
+        let source = tab.page.url.to_string();
+        let name = pdf_file_name(&tab.page.title(), &Browser::page_file_name(&tab.page));
+        let path = self.downloads.borrow().unique(&name);
+        match tab.page.print_pdf(paper) {
+            Ok(out) => {
+                if let Err(e) = std::fs::write(&path, &out.bytes) {
+                    let reason = format!("failed: {e}");
+                    self.downloads
+                        .borrow_mut()
+                        .record(&name, &source, folder, 0, &reason);
+                    return Err(reason);
+                }
+                let bytes = out.bytes.len() as u64;
+                let dropped = if out.dropped > 0 {
+                    format!(" · {} chars need a font outside the base 14", out.dropped)
+                } else {
+                    String::new()
+                };
+                let label = format!("{name} ({} pages{dropped})", out.pages);
+                self.downloads
+                    .borrow_mut()
+                    .record(&label, &source, path.clone(), bytes, "done");
+                Ok((path, out.pages))
+            }
+            Err(e) => {
+                let reason = format!("failed: {e}");
+                self.downloads
+                    .borrow_mut()
+                    .record(&name, &source, folder, 0, &reason);
+                Err(reason)
+            }
+        }
+    }
+
     pub fn load_profile(&mut self) {
         let Some(path) = self.profile.clone() else { return };
         // Settings sit next to the profile file and load even when the profile
@@ -1571,4 +1616,31 @@ mod tests {
         assert!(browser.building.is_none(), "stale build kept running");
         assert!(browser.build_nav.is_none());
     }
+}
+
+/// A PDF file name from the page title: path separators and control
+/// characters become dashes, and an empty title falls back to the URL name.
+fn pdf_file_name(title: &str, fallback: &str) -> String {
+    let mut stem: String = title
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    stem = stem.trim().trim_matches('-').trim().to_string();
+    if stem.is_empty() {
+        stem = fallback
+            .rsplit_once('.')
+            .map(|(s, _)| s.to_string())
+            .unwrap_or_else(|| fallback.to_string());
+    }
+    if stem.len() > 80 {
+        stem.truncate(80);
+        stem = stem.trim_end().to_string();
+    }
+    format!("{stem}.pdf")
 }

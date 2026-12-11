@@ -3443,15 +3443,124 @@ code.
   windows on the same origin share a zoom (Chrome's rule, not a leak); the GPU
   presenter is created per window, so two windows hold two swap chains.
 
+### Real PDF print (2026-12-11)
+
+Print now writes a real PDF. The writer is our own code, in
+`crates/veyra-engine/src/pdf.rs` (about 470 lines, no crate, no C library);
+`crates/veyra-engine/src/print.rs` owns paper geometry, the print-media layout
+and pagination.
+
+- **Paper geometry.** `print::Paper { size: A4 | Letter, landscape }`, margins
+  12.7 mm (half an inch). A4 is 595.28 × 841.89 pt, Letter 612 × 792 pt; the
+  content box is the paper minus the margins, in CSS pixels at 96 dpi. The page
+  is laid out **once at the content width** and then cut at the content height,
+  so a line wraps the way the paper's width makes it wrap.
+- **Print media.** `Page::printing` is part of the media identity (with the
+  viewport and `prefers-color-scheme`), so setting it forces the same whole
+  document restyle a viewport change does: `@media print` rules apply,
+  `@media screen` rules drop out, `matchMedia` follows. `print_layout()`
+  restores the viewport, the density, the scroll position and `print = false`
+  before it returns, and the next paint is a screen paint.
+- **Breaks.** `break-before`/`page-break-before` and `break-after`/
+  `page-break-after` accept `page`/`always`/`left`/`right` (all become a forced
+  change of page); `break-inside`/`page-break-inside: avoid` keeps a box that is
+  at most one page tall on one page. `avoid` on before/after and the
+  multicolumn keywords are parsed and ignored (they say nothing about pages).
+  There is no widows/orphans pass.
+- **Text.** Every word is a text showing operator at the x this engine
+  measured, in the **base-14** faces: Helvetica and its bold/italic faces, and
+  Courier for fixed-pitch families. `/Encoding /WinAnsiEncoding`, **no embedded
+  font, no `/Widths`**: a base-14 font already carries the standard Adobe
+  metrics in every viewer, so its widths are correct by definition. Said
+  plainly: the PDF is real, selectable, searchable text, but inside a word the
+  viewer uses Helvetica's advances, not our font's, so a word is a hair wider or
+  narrower than on screen. The alternative that removes that is embedding our
+  font program, which needs a subsetting writer and the font file's bytes; that
+  is a later item, not this chunk. Characters WinAnsi cannot carry (CJK,
+  emoji) are **dropped and counted**, never drawn as boxes; the count appears in
+  the Downloads row and in `veyra pdf`'s summary.
+- **Links.** Every `<a href>` with an http(s) target the layout placed becomes a
+  `/Annot /Subtype /Link /URI` rectangle over its box. Other schemes are not
+  link annotations (a `mailto:` or `javascript:` URL is not a URI action this
+  writer claims to support).
+- **Pictures.** Images the engine has decoded are `/XObject /Subtype /Image`
+  DeviceRGB (RGBA flattened on white), cropped to the part of the page they
+  show. Streams are zlib *stored* blocks, so the bytes stay readable and no
+  deflate code is needed; the cost is size (a photo is about its unpacked RGB
+  size, not a JPEG's).
+- **What the PDF does not draw:** gradients, shadows, border radius clipping,
+  borders, text decoration and CSS transforms are not emitted; a solid
+  `background-color` is a filled rectangle. Canvas and WebGL content is not
+  included. The text, the pictures, the backgrounds and the links are.
+- **Pagination limits, said plainly:** the document is one continuous column
+  cut at paper height. A positioned or floated box that crosses a page edge is
+  clipped there, not moved to the next page (Chrome would move some of them).
+  A `break-inside: avoid` box taller than a page is cut anyway.
+- **The dialog.** Ctrl+P or the menu's **Print…** opens the print dialog
+  (`crates/veyra-shell/src/lib.rs`): paper row (A4/Letter), orientation row
+  (portrait/landscape), the real page count, page 1 of the print layout as a
+  thumbnail, and a **Save as PDF** button. Keys: **←/→ change the focused row,
+  Tab/↑/↓ move, Enter saves, Esc cancels.** At 412 px wide the thumbnail is
+  dropped and the rows take the panel width. The file name comes from the page
+  title (`Cat report.pdf`), and a second print of the same title gets a
+  de-duplicated name. The Downloads list gets one row (`… (3 pages)`, plus the
+  dropped-character count when there is one).
+- **PNG sheets are the fallback.** They are written only when the PDF path
+  fails, and the status line says so (`PDF failed (…); wrote PNG sheets
+  instead`). The old Ctrl+P = PNG behaviour is gone.
+- **CLI:** `veyra pdf <url> <out.pdf> [--paper a4|letter] [--landscape]` prints
+  through the same path, so the proof file is the browser's own output.
+- **Tests.** `crates/veyra-engine/tests/pdf_print.rs` (**4 passed**): header,
+  page count against `/Count` and against the `/Type /Page` objects, every xref
+  offset checked against the object it names, the lead paragraph read back out
+  of the content streams, a base-14 font reference, a link annotation with the
+  absolute URL, an `@media print` line printed and a `@media screen` line
+  dropped, a screen screenshot byte-identical before and after a print, the
+  three media boxes, and a page edge that lands on a forced break.
+  `crates/veyra-shell` is at **40 passed** (5 new: dialog opens on Ctrl+P with
+  the real page count, keys change paper and orientation, saving writes a
+  `%PDF-1.4` file and a Downloads row, a PDF failure falls back to the PNG
+  sheets, the dialog fits 412x915 and 1024x768).
+- **Proof files** (`perf/pdf-print-2026-12-11/`), printed from
+  `print-proof.html` (the same page the frames show):
+  - `print-proof-a4.pdf` — **21,398 bytes, 3 pages, sha256
+    `8b884ddc7e792cad4d4c4f41a2b6c0aaf1d4686dea66cab5f4629cfc171bc088`**.
+  - `print-proof-a4-landscape.pdf` — **21,411 bytes, 3 pages, sha256
+    `996effb8025f505feebc70e9e02168ff708e9d71ce55177ce0331ad4839edd37`**.
+  - `print-dialog-1024x768.png` (226,040 bytes) and
+    `print-dialog-412x915.png` (184,688 bytes): the dialog over that page, the
+    preview thumbnail showing print media (no blue header, the print-only line
+    present) while the page behind still shows the screen rules.
+- **Gates on this tree:** workspace suite **680 passed, 0 failed, 1 ignored**
+  (was 671; the nine new are the 4 engine PDF tests and the 5 shell dialog
+  tests); `--test extensions` **27 passed**; layout conformance **135/135**;
+  testsite **161/161**. Pixel identity: all eight fixed renders are
+  byte-identical to the previous commit's binary (`39497bc7…` structural,
+  `636e8102…` hover-focus plain, `43ed8988…` hover, `6f07ed40…` dom-large,
+  `021834c5…` text-heavy, `3f7b1646…` table-large, `b493f3e6…` paint-heavy,
+  `45842b9d…` script-mutate), which is what a print-only change must do.
+- **Not seen, said plainly:** there is no display on this machine, so the click
+  path (clicking the button with a mouse) was not exercised; the frames come
+  from the headless snapshot path and the tests drive the keys. No PDF was
+  opened in an external viewer either: this image has no `pdftoppm`,
+  `pdfinfo`, Ghostscript or Python PDF library, and installing one is not
+  possible without root here. The bytes are checked by our own reader (offsets,
+  objects, count, extracted text), not by a second implementation, so a
+  **rendered PDF-to-PNG is not in this folder** — that needs a rasteriser, i.e.
+  a dependency the rules do not allow. Open the two PDFs in a viewer to confirm
+  the last step.
+
 ### Next three items, in order
 
-1. **PDF print.** Print currently writes paginated PNG sheets. Add a real PDF
-   path (no crate chosen yet; a small writer in our own code keeps the no-new-
-   dependency rule).
-2. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
+1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
    and confirm `veyra-android-<tag>.apk` reaches the tag's release.
-3. **A native file dialog for the extension picker** (folder and `.crx`), and
-   real window ids for `chrome.tabs` across windows.
+2. **Finish the PDF where it is thin:** borders, text decoration, gradients and
+   `border-radius` clipping, and embedded fonts with the engine's own advances
+   (this is the item that removes the base-14 width gap; it needs a font
+   program reader and subsetting in our own code).
+3. **Pagination that moves boxes:** a positioned or floated box crossing a page
+   edge should move to the next page like Chrome, not be clipped, plus
+   widows/orphans.
 
 ## Known gaps, ranked by impact
 

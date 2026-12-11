@@ -90,6 +90,7 @@ fn real_main() -> ExitCode {
         "windows" => second_windows(&args[1..]),
         "dump" => dump(&args[1..]),
         "eval" => eval(&args[1..]),
+        "pdf" => pdf(&args[1..]),
         "boxes" => boxes(&args[1..]),
         "fetch" => fetch(&args[1..]),
         "help" | "--help" | "-h" => {
@@ -165,6 +166,8 @@ struct Flags {
     focus: Option<String>,
     /// `veyra chrome`: open the three-dot menu before the frame is drawn.
     menu: bool,
+    /// `veyra chrome`: open the print dialog before the frame is drawn.
+    print_dialog: bool,
     /// `veyra chrome`: click a settings sidebar section first.
     section: Option<String>,
     /// `veyra chrome`: the URL to show behind the chrome.
@@ -252,6 +255,10 @@ fn parse_flags(args: &[String]) -> Flags {
             }
             "--menu" => {
                 flags.menu = true;
+                i += 1;
+            }
+            "--print-dialog" => {
+                flags.print_dialog = true;
                 i += 1;
             }
             "--section" => {
@@ -461,6 +468,7 @@ fn chrome(args: &[String]) -> ExitCode {
         width: flags.width.unwrap_or(1024.0) as usize,
         height: flags.height.unwrap_or(768.0) as usize,
         menu: flags.menu,
+        print_dialog: flags.print_dialog,
         section: flags.section.clone(),
         find: flags.find.clone(),
         save: flags.save,
@@ -535,6 +543,58 @@ fn eval(args: &[String]) -> ExitCode {
         }
         Err(e) => {
             eprintln!("JavaScript error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `veyra pdf <url> <out.pdf> [--paper a4|letter] [--landscape]`: prints the
+/// page through the same print path the browser uses, then writes the file.
+fn pdf(args: &[String]) -> ExitCode {
+    use veyra_engine::print::{Paper, PaperSize};
+    let mut paper = Paper::a4();
+    let mut filtered: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--paper" => {
+                if let Some(v) = args.get(i + 1) {
+                    paper.size = match v.to_ascii_lowercase().as_str() {
+                        "letter" | "us-letter" => PaperSize::Letter,
+                        _ => PaperSize::A4,
+                    };
+                    i += 1;
+                }
+            }
+            "--landscape" => paper.landscape = true,
+            other => filtered.push(other.to_string()),
+        }
+        i += 1;
+    }
+    let flags = parse_flags(&filtered);
+    if flags.positional.len() < 2 {
+        eprintln!("usage: veyra pdf <url> <out.pdf> [--paper a4|letter] [--landscape] [--width N] [--height N]");
+        return ExitCode::FAILURE;
+    }
+    let out = flags.positional[1].clone();
+    let mut page = load_page(&flags.positional[0], &flags);
+    match page.print_pdf(paper) {
+        Ok(result) => {
+            if let Err(e) = std::fs::write(&out, &result.bytes) {
+                eprintln!("veyra: {e}");
+                return ExitCode::FAILURE;
+            }
+            println!(
+                "wrote {out} · {} pages · {} bytes · paper {} · {} chars outside the base 14 fonts",
+                result.pages,
+                result.bytes.len(),
+                paper.label(),
+                result.dropped
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("veyra: {e}");
             ExitCode::FAILURE
         }
     }

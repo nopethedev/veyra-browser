@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Veyra print proof</title>
+<style>
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #202124; background: #f1f3f4; }
+  header { background: #1a73e8; color: #fff; padding: 24px 32px; }
+  header h1 { margin: 0; font-size: 28px; }
+  header p { margin: 6px 0 0; opacity: .85; }
+  main { padding: 24px 32px; }
+  h2 { font-size: 20px; margin: 28px 0 8px; }
+  .card { background: #fff; border: 1px solid #dadce0; border-radius: 8px; padding: 16px 20px; margin: 12px 0; }
+  .screen-only { color: #b3261e; font-weight: 600; }
+  .print-only { display: none; }
+  .keep { break-inside: avoid; }
+  #second { page-break-before: always; }
+  a { color: #1a73e8; }
+  @media print {
+    body { background: #fff; padding: 0; }
+    header { background: #fff; color: #202124; padding: 0 0 12px; border-bottom: 2px solid #1a73e8; }
+    .screen-only { display: none; }
+    .print-only { display: block; }
+    a { color: #202124; text-decoration: underline; }
+    a[href]::after { content: " (" attr(href) ")"; font-size: 12px; color: #5f6368; }
+    .card { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Veyra print proof</h1>
+  <p>A fixed page that the PDF print tests and the checked-in proof file print.</p>
+</header>
+<main>
+  <p class="screen-only">You see this line on the screen only.</p>
+  <p class="print-only">This line appears on paper only, because it sits inside an <code>@media print</code> rule.</p>
+  <div class="card keep">
+    <h2>1 · Paper geometry</h2>
+    <p>The page is laid out at the paper width in CSS pixels with the print media in
+    effect, then cut into pages at the paper height. A4 and Letter, portrait and
+    landscape, all come from the print dialog.</p>
+  </div>
+  <div class="card keep">
+    <h2>2 · Real text</h2>
+    <p>Every word below is a text showing operator in the PDF content stream, set in
+    the base-14 Helvetica faces with WinAnsi encoding. Search and copy work in the
+    viewer. Links become link annotations.</p>
+  </div>
+  <p>Read <a href="https://example.com/veyra">the Veyra notes</a> for the design rules.</p>
+  <h2 id="second">3 · Forced break</h2>
+  <p>This section starts a new page, because its heading carries
+  <code>page-break-before: always</code>.</p>
+  <div class="card">
+    <p>Ten lines follow so the second page has real content, not a heading alone.</p>
+    <p>The quick brown fox jumps over the lazy dog. 0123456789.</p>
+    <p>The quick brown fox jumps over the lazy dog. 0123456789.</p>
+    <p>The quick brown fox jumps over the lazy dog. 0123456789.</p>
+    <p>The quick brown fox jumps over the lazy dog. 0123456789.</p>
+    <p>The quick brown fox jumps over the lazy dog. 0123456789.</p>
+    <p>The quick brown fox jumps over the lazy dog. 0123456789.</p>
+    <p>The quick brown fox jumps over the lazy dog. 0123456789.</p>
+    <p>The quick brown fox jumps over the lazy dog. 0123456789.</p>
+    <p>The quick brown fox jumps over the lazy dog. 0123456789.</p>
+  </div>
+</main>
+</body>
+</html>
