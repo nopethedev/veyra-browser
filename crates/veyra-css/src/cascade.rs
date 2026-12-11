@@ -1734,6 +1734,14 @@ impl StyleEngine {
         {
             style.display = style.display.blockified();
         }
+        // An absolutely positioned or fixed box is blockified too (CSS Display
+        // 3 §2.7), so `position:absolute; display:inline` lays out as a block.
+        // Debian's download button is such an `<a>`: as an inline it broke into
+        // line fragments that reached past the viewport and widened the whole
+        // document by 82px.
+        if style.position.is_out_of_flow() {
+            style.display = style.display.blockified();
+        }
         if style.display == Display::None {
             style.opacity = 1.0;
         }
@@ -2591,6 +2599,19 @@ mod tests {
         assert_eq!(style.color, Color::rgb(0, 0, 255));
         assert_eq!(style.font_size, 20.0);
         assert_eq!(style.display, Display::Block);
+    }
+
+    #[test]
+    fn absolutely_positioned_inline_is_blockified() {
+        // CSS Display 3 §2.7: an out-of-flow box takes a block-level display.
+        // Debian's `position:absolute` download link stayed inline and its
+        // line fragments widened the document by 82px.
+        let (doc, engine) = styled(
+            "<div style='position:relative'><a id=a style='position:absolute'>x</a></div>",
+            "#a{display:inline}",
+        );
+        let a = doc.query_selector(doc.root, "#a").unwrap();
+        assert_eq!(engine.style(a).display, Display::Block);
     }
 
     #[test]
