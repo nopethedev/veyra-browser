@@ -3328,19 +3328,46 @@ wait; the point here is that the two binaries agree, not the absolute value.
   `scripts/android-apk.sh` builds the APK where JDK 17, SDK 34 and NDK r27c
   exist. The previous release's `.exe` was 24,061,002 B and its APK
   20,048,052 B; those numbers cannot be re-measured on this VM.
-- **TODO (next chunk, not this one):** the Extensions pane takes a typed path.
-  Add a native folder picker (and a file picker for `.crx`) when the shell has
-  one; until then the typed path stays.
+- **Folder picker (added 2026-12-11).** The Extensions pane has a "Browse…"
+  in-app folder browser and keeps the typed path next to it. It starts in the
+  home folder (`$HOME`, or `%USERPROFILE%`), lists folders only, hides names
+  that start with a dot, and marks a folder that holds `manifest.json`. Keys:
+  **↑/↓ move, Enter opens a folder (or loads it when it holds a manifest),
+  Backspace goes up, Esc closes.** Clicking a row does what Enter does, and a
+  marked row also has a "Load" button. Failures show the same loader reason as
+  the typed path. Bridge: `veyra.browseExtensionsFolder(path)` returns
+  `{ ok, path, parent, entries: [{ name, path, manifest }] }`, or
+  `{ ok: false, reason }`. There is still no native file dialog and no picker
+  for `.crx`; that is the next natural step for the typed field.
+
+### CI builds for a release tag
+
+- `.github/workflows/build-alpha.yml` builds Linux, Windows and macOS on a `v*`
+  tag (and on `main`), uploads the archives, and publishes the pre-release. A
+  `windows-x86_64` leg also uploads the bare `veyra.exe`, so the release carries
+  the `.zip` and the single `.exe`; both jobs print the size and SHA-256.
+- `.github/workflows/build-android.yml` builds the signed universal APK with
+  `scripts/android-apk.sh`: Temurin JDK 17, command-line tools with
+  `sdkmanager` (platform 34, build-tools 34.0.0, NDK r27c), both Android Rust
+  targets, cached Gradle home. It checks `apksigner verify`, prints the APK
+  size and SHA-256, uploads `veyra-android-<tag>.apk`, and attaches it to the
+  same release. It can also be started by hand for an existing tag.
+- **The APK job needs one repository secret: `ANDROID_KEYSTORE_BASE64`.** It
+  holds the base64 of the development keystore (`android/veyra-release.keystore`,
+  PKCS12, alias `veyra`, store and key password `veyraandroid`). The keystore is
+  not in the repository, so until the secret exists the job stops and prints
+  that exact name. No other secret is required.
 
 ### Next three items, in order
 
-1. **Extensions folder picker.** A native dialog for "Load folder" and
-   "Install .crx", so a path does not have to be typed.
-2. **Second window.** The shell has one `Window` and one run loop. This needs a
+1. **Second window.** The shell has one `Window` and one run loop. This needs a
    shell window manager: one run loop over several windows, per-window chrome,
    and `Ctrl+N` / the menu row enabled again.
-3. **PDF print.** Print currently writes paginated PNG sheets. Add a real PDF
+2. **PDF print.** Print currently writes paginated PNG sheets. Add a real PDF
    path (documented as the next print step; no crate decision made yet).
+3. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
+   and confirm `veyra-android-<tag>.apk` reaches the tag's release. A native
+   file dialog for the picker (and `.crx`) is the follow-up to that.
 
 ## Known gaps, ranked by impact
 

@@ -8,6 +8,10 @@ on:
     branches: [main]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to rebuild and attach to (empty = build only)"
+        required: false
 
 concurrency:
   group: veyra-alpha-${{ github.ref }}
@@ -55,6 +59,9 @@ jobs:
             archive: veyra-macos-x86_64-alpha.tar.gz
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A manual run can rebuild a tag that already exists.
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - name: Show toolchain
         run: |
@@ -134,11 +141,32 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      # The release also carries the bare Windows .exe, so a tester can download
+      # one file. Its size and SHA-256 go in this job's log.
+      - name: Publish the bare Windows executable
+        if: matrix.name == 'windows-x86_64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe="target/${{ matrix.target }}/release/veyra.exe"
+          test -f "$exe"
+          echo "$exe is $(wc -c < "$exe") bytes"
+          sha256sum "$exe"
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'windows-x86_64'
+        with:
+          name: veyra-windows-exe-${{ github.sha }}
+          path: target/x86_64-pc-windows-msvc/release/veyra.exe
+          if-no-files-found: error
+          retention-days: 90
+
   release:
     name: Publish pre-release
-    # Tags publish their own release; pushes to main publish (or refresh) the
-    # release named after the Cargo.toml version, so no manual tagging is needed.
-    if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main'
+    # Tags publish their own release; a manual run with a tag input refreshes
+    # that tag's release; pushes to main publish (or refresh) the release named
+    # after the Cargo.toml version, so no manual tagging is needed.
+    if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main' || github.event.inputs.tag != ''
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -150,6 +178,12 @@ jobs:
           path: dist
           merge-multiple: true
 
+      - name: List the release files with their size and SHA-256
+        run: |
+          set -euo pipefail
+          ls -l dist
+          ( cd dist && sha256sum * )
+
       - uses: actions/checkout@v4
         with:
           path: src
@@ -158,23 +192,30 @@ jobs:
       # so the binary's `veyra version` agrees with the release it ships in.
       - name: Work out the release tag
         id: tag
+        shell: bash
         run: |
           set -euo pipefail
           want="v$(grep -m1 '^version = ' src/Cargo.toml | cut -d'"' -f2)"
-          # A release tag is either `v<Cargo.toml version>` or that plus the
-          # short commit hash (`v0.1.0-alpha-0597d83`), never another version.
+          ref_name="${{ github.ref_name }}"
           if [ "${{ github.ref_type }}" = "tag" ]; then
-            case "${{ github.ref_name }}" in
+            # A release tag is either `v<Cargo.toml version>` or that plus the
+            # short commit hash (`v0.1.0-alpha-0597d83`), never another version.
+            tag="$ref_name"
+            case "$tag" in
               "$want" | "$want"-*) ;;
               *)
-                echo "::error::Tag ${{ github.ref_name }} does not match Cargo.toml version $want"
+                echo "::error::Tag $tag does not match Cargo.toml version $want"
                 exit 1
                 ;;
             esac
+          else
+            tag="${{ github.event.inputs.tag }}"
           fi
-          echo "tag=$want" >> "$GITHUB_OUTPUT"
+          if [ -z "$tag" ] || [ "$tag" = "" ]; then tag="$want"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Create the alpha release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}

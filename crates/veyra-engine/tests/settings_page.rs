@@ -176,3 +176,119 @@ fn user_scripts_run_before_page_scripts_and_respect_their_match() {
     assert_eq!(eval(browser.active_page_mut().unwrap(), "window.__userScript"), "undefined");
     assert!(dir.join("user-scripts/marker.user.js").exists());
 }
+
+/// Copies the MV3 probe fixture into `dir` so a picker can load it.
+fn copy_fixture(dir: &Path) -> PathBuf {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mv3-probe");
+    std::fs::create_dir_all(dir).unwrap();
+    for name in ["manifest.json", "background.js", "content.js"] {
+        std::fs::copy(src.join(name), dir.join(name)).unwrap();
+    }
+    dir.to_path_buf()
+}
+
+/// Press a key on the focused list the way a keyboard does.
+fn key(page: &mut Page, key: &str) {
+    let js = format!(
+        "document.getElementById('extList').dispatchEvent(new KeyboardEvent('keydown', {{ key: {key:?}, bubbles: true }}))"
+    );
+    let _ = eval(page, &js);
+}
+
+#[test]
+fn the_folder_browser_lists_folders_and_loads_a_folder_with_keys() {
+    let dir = scratch("picker");
+    let home = dir.join("home");
+    std::fs::create_dir_all(home.join("alpha")).unwrap();
+    copy_fixture(&home.join("probe"));
+    std::fs::write(home.join("notes.txt"), "not a folder").unwrap();
+    std::fs::create_dir_all(home.join(".hidden")).unwrap();
+    let start = home.display().to_string();
+
+    let mut browser = Browser::new(Size::new(1000.0, 700.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    browser.load_profile();
+    let mut browser = load(browser, "veyra://settings");
+    let page = browser.active_page_mut().unwrap();
+    eval(page, "document.getElementById('nav-extensions').click()");
+
+    // Folders only, dot folders hidden, sorted, manifest flagged, parent given.
+    let listing = eval(
+        page,
+        &format!(
+            "(function(){{var r=window.veyra.browseExtensionsFolder({start:?});\
+             return r.ok + '|' + r.path + '|' + r.entries.map(function(e){{return e.name + (e.manifest?':1':':0');}}).join(',');}})()"
+        ),
+    );
+    assert_eq!(
+        listing,
+        format!("true|{start}|alpha:0,probe:1"),
+        "listing: {listing}"
+    );
+
+    // An empty path starts at home.
+    let home_start = eval(
+        page,
+        "(function(){var r=window.veyra.browseExtensionsFolder('');return r.ok?r.path:'none';})()",
+    );
+    if let Some(expected) = std::env::var_os("HOME") {
+        assert_eq!(
+            home_start,
+            std::fs::canonicalize(expected).unwrap().display().to_string(),
+            "the picker starts at home"
+        );
+    }
+
+    // A folder that is not there gives the reason the pane shows.
+    let missing = eval(
+        page,
+        &format!(
+            "(function(){{var r=window.veyra.browseExtensionsFolder({:?});return r.ok+'|'+r.reason;}})()",
+            home.join("nope").display().to_string()
+        ),
+    );
+    assert!(missing.starts_with("false|cannot read"), "missing: {missing}");
+    assert!(missing.contains("not there"), "missing: {missing}");
+
+    // The pane's Browse button starts at home, so point HOME at the test tree
+    // for the length of this synchronous sequence and put it back after.
+    let saved_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", &home);
+    eval(page, "document.getElementById('extBrowse').click()");
+    let first = eval(
+        page,
+        "document.getElementById('extBrowser').hidden + '|' + document.querySelectorAll('.britem').length + '|' + document.querySelector('.britem.sel').textContent",
+    );
+    assert!(first.starts_with("false|2|alpha"), "browser: {first}");
+
+    // The first row is "alpha", which has no manifest: Enter opens it.
+    key(page, "Enter");
+    let opened = eval(
+        page,
+        "document.querySelectorAll('.britem').length + '|' + document.querySelector('.brpath').textContent",
+    );
+    assert!(opened.starts_with("0|"), "alpha has no folders: {opened}");
+    assert!(opened.ends_with("alpha"), "opened: {opened}");
+
+    // Backspace goes up, ArrowDown moves to "probe", Enter loads it because
+    // the folder holds a manifest.json.
+    key(page, "Backspace");
+    key(page, "ArrowDown");
+    key(page, "Enter");
+    let loaded = eval(
+        page,
+        "window.veyra.listExtensions().length + '|' + document.getElementById('extBrowser').hidden + '|' + document.getElementById('extMessageText').textContent",
+    );
+    assert!(loaded.starts_with("1|true|Loaded "), "loaded: {loaded}");
+
+    // Esc closes the browser without changing anything.
+    eval(page, "document.getElementById('extBrowse').click()");
+    key(page, "Escape");
+    let closed = eval(page, "String(document.getElementById('extBrowser').hidden)");
+    assert_eq!(closed, "true");
+    match saved_home {
+        Some(value) => std::env::set_var("HOME", value),
+        None => std::env::remove_var("HOME"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

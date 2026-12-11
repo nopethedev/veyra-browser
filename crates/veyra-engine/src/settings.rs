@@ -591,6 +591,85 @@ fn install_failure(it: &Interp, reason: &str) -> Value {
     o
 }
 
+/// The home folder the picker starts in. `HOME` on Unix, `USERPROFILE` on
+/// Windows; `None` when neither is set.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+}
+
+/// One folder the picker shows: its name, full path and whether it holds a
+/// `manifest.json`.
+fn folder_json(it: &Interp, dir: &std::path::Path) -> Value {
+    let o = it.object();
+    if let Some(r) = o.as_object() {
+        define(
+            r,
+            "name",
+            Value::string(
+                dir.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| dir.display().to_string()),
+            ),
+        );
+        define(r, "path", Value::string(dir.display().to_string()));
+        define(r, "manifest", Value::Bool(dir.join("manifest.json").is_file()));
+    }
+    o
+}
+
+/// `{ ok, path, parent, entries: [{ name, path, manifest }] }`, or
+/// `{ ok: false, reason }` when the folder cannot be read. Only directories are
+/// listed, and a leading dot hides one from the picker.
+fn folder_listing(it: &Interp, raw: &str) -> Value {
+    let start = if raw.is_empty() {
+        home_dir()
+    } else {
+        Some(PathBuf::from(raw))
+    };
+    let Some(start) = start else {
+        return install_failure(it, "no home folder is set; type the path instead");
+    };
+    let Ok(dir) = std::fs::canonicalize(&start) else {
+        return install_failure(
+            it,
+            &format!("cannot read {}: the folder is not there", start.display()),
+        );
+    };
+    let Ok(read) = std::fs::read_dir(&dir) else {
+        return install_failure(it, &format!("cannot list {}", dir.display()));
+    };
+    let mut dirs: Vec<PathBuf> = read
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .filter(|path| {
+            path.file_name()
+                .map(|n| !n.to_string_lossy().starts_with('.'))
+                .unwrap_or(false)
+        })
+        .collect();
+    dirs.sort_by_key(|p| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    });
+    let entries: Vec<Value> = dirs.iter().map(|p| folder_json(it, p)).collect();
+    let o = it.object();
+    if let Some(r) = o.as_object() {
+        define(r, "ok", Value::Bool(true));
+        define(r, "path", Value::string(dir.display().to_string()));
+        match dir.parent() {
+            Some(parent) => define(r, "parent", Value::string(parent.display().to_string())),
+            None => define(r, "parent", Value::string(String::new())),
+        }
+        define(r, "entries", it.array_from(entries));
+    }
+    o
+}
+
 pub fn install_bridge(
     it: &mut Interp,
     settings: Rc<RefCell<Settings>>,
@@ -739,6 +818,19 @@ pub fn install_bridge(
                 Ok(Value::Bool(ok))
             }),
         );
+        // extensions.browseFolder(path): folders only, for the in-app picker.
+        define(
+            root,
+            "browseExtensionsFolder",
+            it.native("veyra.browseExtensionsFolder", 1, move |it, _, args| {
+                let raw = args
+                    .first()
+                    .map(|v| it.to_string(v))
+                    .transpose()?
+                    .unwrap_or_default();
+                Ok(folder_listing(it, raw.trim()))
+            }),
+        );
         // extensions.loadUnpacked(path)
         let h = host.clone();
         define(
@@ -868,6 +960,16 @@ button.danger:hover{background:#fdf3f2;}
 .detail{padding:8px 16px 10px;background:#f8f9fa;border-bottom:1px solid #e8eaed;font-size:11.5px;color:#5f6368;}
 .detail div{margin:1px 0;}
 .bad{color:#b3261e;}
+.brhead{display:flex;align-items:center;gap:8px;padding:8px 16px;border-top:1px solid #e8eaed;background:#f8f9fa;}
+.brpath{flex:1;min-width:0;font-family:'DejaVu Sans Mono',monospace;font-size:11.5px;color:#3c4043;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:ltr;}
+.brlist{max-height:228px;overflow:auto;outline:2px solid transparent;}
+.brlist:focus{outline-color:#1a73e8;}
+.britem{display:flex;align-items:center;gap:8px;padding:7px 16px;border-bottom:1px solid #f1f3f4;font-size:12.5px;color:#202124;cursor:pointer;}
+.britem:last-child{border-bottom:0;}
+.britem.sel{background:#e8f0fe;}
+.britem .tag{font-size:10.5px;color:#1e8e3e;border:1px solid #ceead6;border-radius:9px;padding:0 6px;}
+.britem .where{color:#5f6368;font-size:10.5px;margin-left:auto;}
+.brhint{padding:7px 16px;font-size:11px;color:#5f6368;background:#f8f9fa;border-top:1px solid #e8eaed;}
 .empty{padding:14px 16px;font-size:12px;color:#5f6368;}
 @media (max-width:720px){
   .wrap{display:block;}
@@ -951,7 +1053,9 @@ button.danger:hover{background:#fdf3f2;}
 <div class="card">
   <div class="row"><div class="grow"><div class="name">Load a package</div><div class="sub">A folder with a <span class="mono">manifest.json</span> (Manifest V2 or V3), or a signed <span class="mono">.crx</span> file. A CRX2 package is refused with its reason.</div></div></div>
   <div class="row"><input id="extPath" type="text" spellcheck="false" placeholder="/path/to/extension or /path/to/extension.crx"><button class="act" id="loadUnpacked">Load folder</button><button class="act" id="installCrx">Install .crx</button></div>
+  <div class="row"><div class="grow"><div class="sub">Or browse: starts in your home folder. Arrows move, Enter opens (or loads a folder with <span class="mono">manifest.json</span>), Backspace goes up, Esc closes.</div></div><button class="act" id="extBrowse">Browse…</button></div>
   <div class="row" id="extMessage" hidden><div class="grow"><div class="sub" id="extMessageText"></div></div></div>
+  <div id="extBrowser" hidden></div>
 </div>
 <div class="card" id="extensions"><div class="empty">Loading…</div></div>
 <h2>User scripts</h2>
@@ -1191,6 +1295,125 @@ button.danger:hover{background:#fdf3f2;}
   bind('onStartup', 'onStartup', 'value');
   bind('blockScripts', 'blockScripts', 'checked');
   bind('userScripts', 'userScripts', 'checked');
+
+  // A folder browser: home, folders only, keyboard first. Enter loads a folder
+  // that holds manifest.json and opens the rest; Backspace goes up; Esc closes.
+  var browser = { open: false, path: '', parent: null, entries: [], index: 0 };
+
+  function browserRow(entry) {
+    var row = el('div', 'britem');
+    row.appendChild(el('span', '', entry.name));
+    if (entry.manifest) row.appendChild(el('span', 'tag', 'manifest'));
+    row.appendChild(el('span', 'where', entry.manifest ? 'Enter loads' : 'Enter opens'));
+    if (entry.manifest) {
+      var load = el('button', 'act', 'Load');
+      load.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        loadFolderFromBrowser(entry.path);
+      });
+      row.appendChild(load);
+    }
+    row.addEventListener('click', function () {
+      browser.index = entry.index;
+      renderBrowser(true);
+      if (entry.manifest) loadFolderFromBrowser(entry.path);
+      else browseTo(entry.path);
+    });
+    return row;
+  }
+
+  function renderBrowser(focusList) {
+    var host = $('extBrowser');
+    if (!host) return;
+    host.innerHTML = '';
+    var head = el('div', 'brhead');
+    var where = el('div', 'brpath');
+    where.textContent = browser.path || '(home)';
+    head.appendChild(where);
+    var up = el('button', 'act', 'Up');
+    up.disabled = !browser.parent;
+    up.addEventListener('click', function () { browseTo(browser.parent || ''); });
+    head.appendChild(up);
+    var close = el('button', 'act', 'Close');
+    close.addEventListener('click', closeBrowser);
+    head.appendChild(close);
+    host.appendChild(head);
+
+    var list = el('div', 'brlist');
+    list.id = 'extList';
+    list.tabIndex = 0;
+    if (!browser.entries.length) {
+      list.appendChild(el('div', 'empty', 'No folders here.'));
+    }
+    for (var i = 0; i < browser.entries.length; i++) {
+      var entry = browser.entries[i];
+      entry.index = i;
+      var row = browserRow(entry);
+      if (i === browser.index) row.className = 'britem sel';
+      list.appendChild(row);
+    }
+    list.addEventListener('keydown', function (ev) {
+      var key = ev.key;
+      if (key === 'ArrowDown' || key === 'ArrowUp') {
+        ev.preventDefault();
+        if (!browser.entries.length) return;
+        var step = key === 'ArrowDown' ? 1 : -1;
+        browser.index = (browser.index + step + browser.entries.length) % browser.entries.length;
+        renderBrowser(true);
+      } else if (key === 'Enter') {
+        ev.preventDefault();
+        var chosen = browser.entries[browser.index];
+        if (!chosen) return;
+        if (chosen.manifest) loadFolderFromBrowser(chosen.path);
+        else browseTo(chosen.path);
+      } else if (key === 'Backspace') {
+        ev.preventDefault();
+        if (browser.parent) browseTo(browser.parent);
+      } else if (key === 'Escape') {
+        ev.preventDefault();
+        closeBrowser();
+      }
+    });
+    host.appendChild(list);
+    host.appendChild(el('div', 'brhint', 'Arrows move · Enter opens or loads · Backspace up · Esc closes'));
+    host.hidden = false;
+    browser.open = true;
+    if (focusList !== false) list.focus();
+  }
+
+  function browseTo(path) {
+    var result = api.browseExtensionsFolder(path || '');
+    if (!result.ok) {
+      extMessage(result.reason, true);
+      return;
+    }
+    browser.path = result.path;
+    browser.parent = result.parent;
+    browser.entries = result.entries;
+    browser.index = 0;
+    renderBrowser(true);
+  }
+
+  function loadFolderFromBrowser(path) {
+    var result = api.loadUnpackedExtension(path);
+    extMessage(result.ok ? 'Loaded ' + result.id + '.' : result.reason, !result.ok);
+    if (result.ok) {
+      closeBrowser();
+      refreshExtensions();
+    }
+  }
+
+  function closeBrowser() {
+    var host = $('extBrowser');
+    if (host) {
+      host.hidden = true;
+      host.innerHTML = '';
+    }
+    browser.open = false;
+  }
+
+  var browseButton = $('extBrowse');
+  if (browseButton) browseButton.addEventListener('click', function () { browseTo(''); });
 
   var loadButton = $('loadUnpacked');
   if (loadButton) loadButton.addEventListener('click', function () {

@@ -411,6 +411,7 @@ fn chrome(args: &[String]) -> ExitCode {
         save_assets: flags.save_assets,
         open_saved: flags.open_saved,
         extensions: flags.extensions.clone(),
+        script: flags.script.clone(),
         wait: std::time::Duration::from_millis(wait),
     };
     match veyra_shell::snapshot(opts, std::path::Path::new(out)) {

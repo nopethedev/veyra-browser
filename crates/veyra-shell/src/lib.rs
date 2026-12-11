@@ -467,6 +467,8 @@ pub struct Snapshot {
     /// Extension packages to install before the first navigation, so the
     /// Extensions pane can be shown with a real one in it.
     pub extensions: Vec<String>,
+    /// JavaScript to run after the page settles, before the frame is drawn.
+    pub script: Option<String>,
     /// Longest time to wait for the page to finish loading.
     pub wait: Duration,
 }
@@ -485,6 +487,7 @@ impl Default for Snapshot {
             save_assets: false,
             open_saved: false,
             extensions: Vec::new(),
+            script: None,
             wait: Duration::from_secs(20),
         }
     }
@@ -535,6 +538,17 @@ pub fn snapshot(opts: Snapshot, out: &std::path::Path) -> Result<(), String> {
             }
         }
         for _ in 0..4 {
+            browser.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    if let Some(script) = opts.script.as_deref() {
+        if let Some(page) = browser.active_page_mut() {
+            if let Err(e) = page.run_js(script) {
+                eprintln!("veyra: script failed: {e}");
+            }
+        }
+        for _ in 0..6 {
             browser.poll();
             std::thread::sleep(Duration::from_millis(20));
         }
