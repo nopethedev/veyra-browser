@@ -223,6 +223,9 @@ pub struct DomState {
     pub session_storage: HashMap<String, String>,
     pub focused: Option<NodeId>,
     pub navigation: Option<Url>,
+    /// A click on a link whose `target` is `_blank`: the shell opens this in a
+    /// window of its own instead of navigating this document.
+    pub new_window: Option<Url>,
     pub reload: bool,
     pub title: String,
     pub form_values: HashMap<NodeId, String>,
@@ -373,6 +376,7 @@ impl DomState {
             session_storage: HashMap::new(),
             focused: None,
             navigation: None,
+            new_window: None,
             reload: false,
             title,
             form_values: HashMap::new(),

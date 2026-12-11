@@ -54,11 +54,13 @@ impl Tab {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct Bookmark {
     pub title: String,
     pub url: Url,
 }
 
+#[derive(Clone, Debug)]
 pub struct HistoryEntry {
     pub title: String,
     pub url: Url,

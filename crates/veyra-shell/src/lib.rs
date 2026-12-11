@@ -4,6 +4,7 @@
 //! supplies pixels and input events.
 
 mod menu;
+pub mod windows;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -166,7 +167,100 @@ impl InputCallback for TypedChars {
     }
 }
 
-struct Shell {
+/// The state every window of one process shares: the profile file, the
+/// settings (so zoom per site, theme and search engine agree), the extension
+/// runtimes, the downloads list, and the history and bookmarks. What stays per
+/// window is the page, its viewport, its scroll offset, its find bar and the
+/// zoom in effect there.
+pub struct Session {
+    profile: Option<std::path::PathBuf>,
+    settings: Rc<RefCell<veyra_engine::Settings>>,
+    downloads: Rc<RefCell<veyra_engine::Downloads>>,
+    extensions: Rc<RefCell<veyra_engine::extensions::ExtensionHost>>,
+    history: Vec<veyra_engine::HistoryEntry>,
+    bookmarks: Vec<veyra_engine::Bookmark>,
+    /// Device pixels per CSS pixel the desktop asked for, before zoom.
+    base_dpr: f32,
+    /// Desktop colour scheme: 2 not read, 1 dark, 0 light. One thread per
+    /// process keeps it current and every window reads the same value.
+    desktop: Arc<AtomicI32>,
+}
+
+impl Session {
+    /// Takes the shared handles from `browser`, which has already loaded the
+    /// profile, the settings and the downloads list.
+    fn from(browser: &Browser, base_dpr: f32, desktop: Arc<AtomicI32>) -> Session {
+        Session {
+            profile: browser.profile.clone(),
+            settings: Rc::clone(&browser.settings),
+            downloads: Rc::clone(&browser.downloads),
+            extensions: Rc::clone(&browser.extensions),
+            history: browser.history.clone(),
+            bookmarks: browser.bookmarks.clone(),
+            base_dpr,
+            desktop,
+        }
+    }
+
+    /// A session over a throwaway profile, for headless frames and tests: no
+    /// file in the user's home is read or written.
+    pub fn ephemeral(tag: &str) -> Session {
+        let dir = std::env::temp_dir().join(format!("veyra-session-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let mut seed = Browser::new(Size::new(1024.0, 700.0));
+        seed.profile = Some(dir.join("profile.tsv"));
+        seed.history.clear();
+        seed.bookmarks.clear();
+        seed.settings = Rc::new(RefCell::new(veyra_engine::Settings::load(None)));
+        seed.downloads = Rc::new(RefCell::new(veyra_engine::Downloads::new(dir.join("downloads"))));
+        Session::from(&seed, 1.0, Arc::new(AtomicI32::new(2)))
+    }
+
+    /// Hands the shared state to one window's browser, replacing the copies it
+    /// loaded for itself.
+    fn adopt(&self, browser: &mut Browser) {
+        browser.profile = self.profile.clone();
+        browser.settings = Rc::clone(&self.settings);
+        browser.downloads = Rc::clone(&self.downloads);
+        browser.extensions = Rc::clone(&self.extensions);
+        browser.history = self.history.clone();
+        browser.bookmarks = self.bookmarks.clone();
+        browser.apply_settings();
+    }
+
+    /// Folds what one window visited into the shared lists, keeping the first
+    /// entry for a URL another window already recorded.
+    fn merge(&mut self, browser: &Browser) {
+        for entry in &browser.history {
+            if !self.history.iter().any(|h| h.url == entry.url) {
+                self.history.push(entry.clone());
+            }
+        }
+        for bookmark in &browser.bookmarks {
+            if !self.bookmarks.iter().any(|b| b.url == bookmark.url) {
+                self.bookmarks.push(bookmark.clone());
+            }
+        }
+    }
+
+    /// Writes the profile once, through `browser` after its lists were
+    /// replaced with the merged ones.
+    fn write(&self, browser: &mut Browser) {
+        self.adopt(browser);
+        browser.save_profile();
+    }
+}
+
+/// A request from one window to open another: `Ctrl+N`, the menu row, or a
+/// link whose `target` is `_blank`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowRequest {
+    /// The page to open at; `None` opens the start page.
+    pub url: Option<String>,
+}
+
+pub(crate) struct Shell {
     browser: Browser,
     fonts: FontSystem,
     editing: bool,
@@ -219,6 +313,9 @@ struct Shell {
     last_desktop: Option<bool>,
     /// The find bar over the page, when it is open.
     find: Option<FindBar>,
+    /// A window the user asked for while this one had the focus. The run loop
+    /// reads it and opens the window; the shell itself cannot.
+    window_request: Option<WindowRequest>,
 }
 
 pub fn run(home: Option<String>) -> Result<(), String> {
@@ -226,14 +323,18 @@ pub fn run(home: Option<String>) -> Result<(), String> {
 }
 
 pub fn run_with_extensions(home: Option<String>, extensions: &[String]) -> Result<(), String> {
-    let mut browser = Browser::new(Size::new(1280.0, 700.0));
+    // The seed browser loads the profile, the settings, the downloads list and
+    // the extensions. Its shared handles go into `Session`, which every window
+    // adopts, so two windows agree about the profile, the zoom per site, the
+    // lists and the extension runtimes.
+    let mut seed = Browser::new(Size::new(1280.0, 700.0));
     for dir in extensions {
-        match browser.load_extension(dir) {
+        match seed.load_extension(dir) {
             Ok(id) => eprintln!("veyra: loaded extension {id} from {dir}"),
             Err(e) => eprintln!("veyra: extension {dir}: {e}"),
         }
     }
-    for error in browser.extension_errors() {
+    for error in seed.extension_errors() {
         eprintln!("veyra: extension error: {error}");
     }
     // minifb exposes a framebuffer, not a display-density API, so the desktop
@@ -241,40 +342,8 @@ pub fn run_with_extensions(home: Option<String>, extensions: &[String]) -> Resul
     // real display density. Page pixels are rasterised at this ratio and
     // composited down into the logical window.
     if let Ok(dpr) = std::env::var("VEYRA_DPR").unwrap_or_default().parse::<f32>() {
-        browser.set_dpr(dpr);
+        seed.set_dpr(dpr);
     }
-    if let Some(home) = home {
-        if !home.trim().is_empty() {
-            let engine = browser.settings.borrow().search_engine.clone();
-            browser.navigate(&normalize_url(&home, &engine));
-        }
-    }
-    let mut window = Window::new(
-        "Veyra — independent browser",
-        1280,
-        820,
-        WindowOptions {
-            resize: true,
-            ..WindowOptions::default()
-        },
-    )
-    .map_err(|e| format!("cannot open a window: {e}"))?;
-    window.set_target_fps(60);
-    // Frames go to the screen through the GPU unless that is unavailable or
-    // `VEYRA_RENDERER=cpu` asks for the window system's CPU copy. Declared
-    // after `window` so it is dropped first: its surface uses the window.
-    let mut presenter = gpu_presenter(&window);
-    if presenter.is_some() {
-        // The swap chain presents in step with the display; minifb's own
-        // frame limiter would only add a second wait.
-        window.set_target_fps(0);
-    }
-    // Holding a key repeats it after the usual half-second delay.
-    window.set_key_repeat_delay(0.45);
-    window.set_key_repeat_rate(0.035);
-    let typed = Rc::new(RefCell::new(Vec::new()));
-    window.set_input_callback(Box::new(TypedChars(typed.clone())));
-    let extension_label = extension_label(&browser);
     let base_dpr = std::env::var("VEYRA_DPR")
         .unwrap_or_default()
         .parse::<f32>()
@@ -282,141 +351,225 @@ pub fn run_with_extensions(home: Option<String>, extensions: &[String]) -> Resul
         .clamp(0.5, 4.0);
     let desktop = Arc::new(AtomicI32::new(2));
     spawn_desktop_scheme_watcher(desktop.clone());
-    let palette_dark = browser_settings_dark(&browser);
-    let mut shell = Shell {
-        browser,
-        fonts: FontSystem::new(),
-        editing: false,
-        address: TextEdit::default(),
-        typed,
-        clipboard: arboard::Clipboard::new().ok(),
-        local_clipboard: String::new(),
-        overlay: Overlay::None,
-        dev: DevPanel::new(),
-        dev_drag: None,
-        status: String::new(),
-        extension_label,
-        mouse_down: false,
-        last_size: (0, 0),
-        last_tick: Instant::now(),
-        spinner: 0.0,
-        pending_render: true,
-        frame: None,
-        buffer: Vec::new(),
-        p: Palette::of(palette_dark),
-        menu: None,
-        ctx: None,
-        right_down: false,
-        pointer: (-1.0, -1.0),
-        menu_focus_ring: false,
-        base_dpr,
-        zoom_used: 0,
-        desktop,
-        last_desktop: None,
-        find: None,
-    };
-    shell.browser.apply_settings();
-    shell.dev.height = load_dev_height();
-    shell.resize(1280, 820);
-    while window.is_open() {
-        let (w, h) = window.get_size();
-        if w < 360 || h < 240 {
-            std::thread::sleep(Duration::from_millis(16));
-            continue;
-        }
-        if (w, h) != shell.last_size {
-            shell.resize(w, h);
-        }
-        // A panic inside one page (a script, a layout or paint bug) must not
-        // take the whole browser down: the frame's engine work runs under
-        // `catch_unwind`, and a page that panics is replaced by an error page.
-        let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            shell.handle_input(&mut window, w, h);
-            if window.is_open() && shell.browser.poll() {
-                // A page was installed: its first frame must be painted even
-                // if no input arrived on this tick.
-                shell.pending_render = true;
+    let session = Session::from(&seed, base_dpr, desktop);
+    drop(seed);
+
+    // One event loop drives every window. Each pass pumps each window's own
+    // queue, paints it into its own surface and routes its keys to its own
+    // page; the shells live in `Windows`, which owns the shared session.
+    let mut windows = windows::Windows::new(session);
+    let home = home.filter(|h| !h.trim().is_empty());
+    let first = windows.open(home.as_deref(), 1280, 820);
+    if let Some(shell) = windows.get_mut(first) {
+        shell.dev.height = load_dev_height();
+    }
+    let mut screens = vec![Screen::open(&mut windows, first, 0)?];
+    while !windows.quits() {
+        let mut wanted: Vec<Option<String>> = Vec::new();
+        let mut closed: Vec<u64> = Vec::new();
+        for screen in screens.iter_mut() {
+            let id = screen.id;
+            if !screen.window.is_open() {
+                closed.push(id);
+                continue;
             }
-        }));
-        if let Err(payload) = frame {
-            shell.browser.recover_from_panic(&panic_message(&payload));
-        }
-        if !window.is_open() {
-            break;
-        }
-        if shell.browser.is_loading() {
-            shell.spinner = (shell.spinner + 0.02).fract();
-        } else {
-            shell.spinner = 0.0;
-        }
-        if shell.editing {
-            window.set_title("Veyra — type an address");
-        } else if let Some(tab) = shell.browser.active_tab() {
-            window.set_title(&format!("{} — Veyra", tab.title()));
-        }
-        let loading = shell.browser.is_loading();
-        let page_changed = shell.active_page_needs_paint();
-        if shell.pending_render || loading || page_changed {
-            // With a GPU the frame is recorded and painted there; otherwise it
-            // is rasterised on the CPU into `shell.buffer`.
-            let gpu_frame = presenter.is_some();
-            let mut recorded = None;
-            let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if gpu_frame {
-                    recorded = Some(shell.render_list(w, h));
-                } else {
-                    shell.render(w, h);
+            let (w, h) = screen.window.get_size();
+            if w < 360 || h < 240 {
+                std::thread::sleep(Duration::from_millis(16));
+                continue;
+            }
+            // The window the user last clicked or typed into takes the focus,
+            // and with it the decisions that belong to one window (which page
+            // the title bar names, which one the menu would open in).
+            if screen.window.is_active() {
+                windows.focus(id);
+            }
+            let Some(shell) = windows.get_mut(id) else { continue };
+            if (w, h) != shell.last_size {
+                shell.resize(w, h);
+            }
+            // A panic inside one page (a script, a layout or paint bug) must
+            // not take the browser down: the frame's engine work runs under
+            // `catch_unwind`, the page that panicked is replaced by an error
+            // page, and the other windows keep painting.
+            let frame = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                shell.handle_input(&mut screen.window, w, h);
+                if screen.window.is_open() && shell.browser.poll() {
+                    // A page was installed: its first frame must be painted
+                    // even if no input arrived on this tick.
+                    shell.pending_render = true;
                 }
             }));
-            if let Err(payload) = painted {
+            if let Err(payload) = frame {
                 shell.browser.recover_from_panic(&panic_message(&payload));
-                shell.frame = None;
-                recorded = None;
-                shell.render(w, h);
             }
-            if loading {
-                // The progress bar animates even when the page itself is
-                // unchanged, so keep presenting frames until it stops.
-                shell.pending_render = true;
+            if !screen.window.is_open() {
+                closed.push(id);
+                continue;
             }
-            let mut shown = false;
-            if let Some(gpu) = presenter.as_mut() {
-                let result = match &recorded {
-                    Some(list) => gpu.present_list(list),
-                    None => gpu.present(&shell.buffer, w, h),
-                };
-                match result {
-                    Ok(_) => {
-                        window.update();
-                        shown = true;
+            // Ctrl+N, the menu row and a `target="_blank"` link ask for a new
+            // window; the window is created after this pass, so the shells
+            // being walked stay borrowed once.
+            if let Some(request) = shell.take_window_request() {
+                wanted.push(request.url);
+            }
+            if shell.browser.is_loading() {
+                shell.spinner = (shell.spinner + 0.02).fract();
+            } else {
+                shell.spinner = 0.0;
+            }
+            if shell.editing {
+                screen.window.set_title("Veyra — type an address");
+            } else if let Some(tab) = shell.browser.active_tab() {
+                screen.window.set_title(&format!("{} — Veyra", tab.title()));
+            }
+            let loading = shell.browser.is_loading();
+            let page_changed = shell.active_page_needs_paint();
+            if shell.pending_render || loading || page_changed {
+                // With a GPU the frame is recorded and painted there; otherwise
+                // it is rasterised on the CPU into `shell.buffer`.
+                let gpu_frame = screen.presenter.is_some();
+                let mut recorded = None;
+                let painted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if gpu_frame {
+                        recorded = Some(shell.render_list(w, h));
+                    } else {
+                        shell.render(w, h);
                     }
-                    Err(e) => {
-                        eprintln!("veyra: GPU presentation failed ({e}); switching to the CPU path");
-                        presenter = None;
-                        window.set_target_fps(60);
-                    }
-                }
-            }
-            if !shown {
-                if recorded.is_some() {
-                    // The GPU failed on a recorded frame: rasterise it instead.
+                }));
+                if let Err(payload) = painted {
+                    shell.browser.recover_from_panic(&panic_message(&payload));
+                    shell.frame = None;
+                    recorded = None;
                     shell.render(w, h);
                 }
-                if let Err(e) = window.update_with_buffer(&shell.buffer, w, h) {
-                    return Err(format!("framebuffer update failed: {e}"));
+                if loading {
+                    // The progress bar animates even when the page itself is
+                    // unchanged, so keep presenting frames until it stops.
+                    shell.pending_render = true;
+                }
+                let mut shown = false;
+                if let Some(gpu) = screen.presenter.as_mut() {
+                    let result = match &recorded {
+                        Some(list) => gpu.present_list(list),
+                        None => gpu.present(&shell.buffer, w, h),
+                    };
+                    match result {
+                        Ok(_) => {
+                            screen.window.update();
+                            shown = true;
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "veyra: GPU presentation failed ({e}); this window switches to the CPU path"
+                            );
+                            screen.presenter = None;
+                            screen.window.set_target_fps(60);
+                        }
+                    }
+                }
+                if !shown {
+                    if recorded.is_some() {
+                        // The GPU failed on a recorded frame: rasterise it.
+                        shell.render(w, h);
+                    }
+                    if let Err(e) = screen.window.update_with_buffer(&shell.buffer, w, h) {
+                        eprintln!("veyra: framebuffer update failed ({e}); closing this window");
+                        closed.push(id);
+                    }
+                }
+                shell.pending_render = false;
+            } else {
+                // No pixels changed. Pump the window's event queue without
+                // uploading or converting a frame, so an idle page costs
+                // nothing.
+                screen.window.update();
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        }
+
+        // Closing one window leaves the others running; closing the last one
+        // ends the loop below.
+        for id in closed.drain(..) {
+            windows.close(id);
+            if let Some(index) = screens.iter().position(|screen| screen.id == id) {
+                screens.remove(index);
+            }
+        }
+        if windows.quits() {
+            break;
+        }
+        for url in wanted.drain(..) {
+            let index = screens.len();
+            let id = windows.open(url.as_deref(), 1280, 820);
+            match Screen::open(&mut windows, id, index) {
+                Ok(screen) => screens.push(screen),
+                Err(e) => {
+                    eprintln!("veyra: cannot open the second window ({e}); keeping the open ones");
+                    windows.close(id);
                 }
             }
-            shell.pending_render = false;
-        } else {
-            // No pixels changed. Pump the window's event queue without
-            // uploading or converting a frame, so an idle page costs nothing.
-            window.update();
-            std::thread::sleep(Duration::from_millis(4));
         }
     }
-    shell.browser.save_profile();
-    save_dev_height(shell.dev.height);
+    // The profile is written once for the process, from the shared lists after
+    // every window's visits were folded in.
+    let dev_height = windows
+        .focused()
+        .and_then(|id| windows.get_mut(id))
+        .map(|shell| shell.dev.height);
+    windows.save();
+    if let Some(height) = dev_height {
+        save_dev_height(height);
+    }
     Ok(())
+}
+
+/// One on-screen window: its GPU presenter, its minifb window and the id of the
+/// shell that draws into it and routes its input. Field order is drop order,
+/// and a presenter's surface belongs to its window, so the presenter is
+/// declared first and dropped first.
+struct Screen {
+    presenter: Option<gpu::GpuPresenter>,
+    window: Window,
+    id: u64,
+}
+
+impl Screen {
+    /// Creates the window for shell `id` and gives it its own keyboard buffer.
+    /// `index` only sets the starting position, so a second window does not
+    /// land exactly on the first.
+    fn open(windows: &mut windows::Windows, id: u64, index: usize) -> Result<Screen, String> {
+        let mut window = Window::new(
+            "Veyra — independent browser",
+            1280,
+            820,
+            WindowOptions {
+                resize: true,
+                ..WindowOptions::default()
+            },
+        )
+        .map_err(|e| format!("cannot open a window: {e}"))?;
+        window.set_position(64 + 28 * index as isize, 48 + 28 * index as isize);
+        window.set_target_fps(60);
+        // Holding a key repeats it after the usual half-second delay.
+        window.set_key_repeat_delay(0.45);
+        window.set_key_repeat_rate(0.035);
+        if let Some(shell) = windows.get_mut(id) {
+            // Text the OS typed is delivered per window, into that window's
+            // own buffer, so a layout-aware character never reaches the wrong
+            // page.
+            window.set_input_callback(Box::new(TypedChars(shell.typed.clone())));
+        }
+        // Frames go to the screen through the GPU unless that is unavailable
+        // or `VEYRA_RENDERER=cpu` asks for the window system's CPU copy.
+        let presenter = gpu_presenter(&window);
+        if presenter.is_some() {
+            // The swap chain presents in step with the display; minifb's own
+            // frame limiter would only add a second wait.
+            window.set_target_fps(0);
+        }
+        Ok(Screen { presenter, window, id })
+    }
 }
 
 /// The GPU presenter for `window`, or None to present through the window
@@ -611,13 +764,50 @@ impl Shell {
     /// A shell with no window: the same drawing and input code, for snapshots
     /// and for tests of the menus.
     fn headless(browser: Browser) -> Shell {
+        Shell::with_browser(
+            browser,
+            Rc::new(RefCell::new(Vec::new())),
+            1.0,
+            Arc::new(AtomicI32::new(2)),
+        )
+    }
+
+    /// A window's shell on the shared session: the browser it loads into takes
+    /// its settings, extensions, downloads and lists from `session`, so every
+    /// window agrees about them.
+    pub(crate) fn join(session: &Session, url: Option<&str>) -> Shell {
+        let mut browser = Browser::new(Size::new(1280.0, 700.0));
+        session.adopt(&mut browser);
+        let mut shell = Shell::with_browser(
+            browser,
+            Rc::new(RefCell::new(Vec::new())),
+            session.base_dpr,
+            session.desktop.clone(),
+        );
+        shell.extension_label = extension_label(&shell.browser);
+        if let Some(url) = url {
+            if !url.trim().is_empty() {
+                shell.navigate(url);
+            }
+        }
+        shell
+    }
+
+    /// The fields every shell starts with; the input buffer and the shared
+    /// state are passed in because a window owns its own keyboard buffer.
+    fn with_browser(
+        browser: Browser,
+        typed: Rc<RefCell<Vec<char>>>,
+        base_dpr: f32,
+        desktop: Arc<AtomicI32>,
+    ) -> Shell {
         let palette_dark = browser_settings_dark(&browser);
         Shell {
             browser,
             fonts: FontSystem::new(),
             editing: false,
             address: TextEdit::default(),
-            typed: Rc::new(RefCell::new(Vec::new())),
+            typed,
             clipboard: None,
             local_clipboard: String::new(),
             overlay: Overlay::None,
@@ -638,15 +828,41 @@ impl Shell {
             right_down: false,
             pointer: (-1.0, -1.0),
             menu_focus_ring: false,
-            base_dpr: 1.0,
+            base_dpr,
             zoom_used: 0,
-            desktop: Arc::new(AtomicI32::new(2)),
+            desktop,
             last_desktop: None,
             find: None,
+            window_request: None,
         }
     }
 
-    fn resize(&mut self, w: usize, h: usize) {
+    /// The window this shell asked for, if any, leaving the request empty.
+    pub(crate) fn take_window_request(&mut self) -> Option<WindowRequest> {
+        self.window_request.take()
+    }
+
+    /// Asks the run loop for a new window at `url` (`None` is the start page).
+    pub(crate) fn request_window(&mut self, url: Option<String>) {
+        self.window_request = Some(WindowRequest { url });
+    }
+
+    /// The URL the focused tab is showing.
+    pub(crate) fn url(&self) -> String {
+        self.address_text()
+    }
+
+    /// Zoom percent this window has in effect for its page.
+    pub(crate) fn zoom(&self) -> u32 {
+        self.zoom_percent()
+    }
+
+    /// The find bar's query, when the bar is open in this window.
+    pub(crate) fn find_query(&self) -> Option<String> {
+        self.find.as_ref().map(|bar| bar.query.text.clone())
+    }
+
+    pub(crate) fn resize(&mut self, w: usize, h: usize) {
         self.pending_render = true;
         self.last_size = (w, h);
         // The page lays out into the space the chrome and the dock leave. On a
@@ -683,7 +899,7 @@ impl Shell {
     }
 
     /// Steps the zoom ladder, stores the new value for the site and relayouts.
-    fn zoom_by(&mut self, which: i32, w: usize, h: usize) {
+    pub(crate) fn zoom_by(&mut self, which: i32, w: usize, h: usize) {
         let current = self.zoom_percent();
         let next = match which {
             0 => 100,
@@ -744,7 +960,7 @@ impl Shell {
             .unwrap_or_else(|| "veyra://newtab".into())
     }
 
-    fn navigate(&mut self, input: &str) {
+    pub(crate) fn navigate(&mut self, input: &str) {
         let engine = self.browser.settings.borrow().search_engine.clone();
         let url = normalize_url(input, &engine);
         if url.is_empty() {
@@ -868,11 +1084,7 @@ impl Shell {
                 Key::S if ctrl => self.save_page(false),
                 Key::U if ctrl => self.view_source(),
                 Key::J if ctrl => self.navigate("veyra://downloads"),
-                Key::N if ctrl => {
-                    self.status = "Veyra opens one window; a second window is not built yet."
-                        .into();
-                    self.pending_render = true;
-                }
+                Key::N if ctrl => self.request_window(None),
                 Key::Equal if ctrl => self.zoom_by(1, w, h),
                 Key::NumPadPlus if ctrl => self.zoom_by(1, w, h),
                 Key::Minus if ctrl => self.zoom_by(-1, w, h),
@@ -1396,11 +1608,7 @@ impl Shell {
         let bookmarks = self.browser.bookmarks.len();
         vec![
             I::action("new_tab", "New tab", true, "").with_hint("Ctrl+T"),
-            I::off(
-                "new_window",
-                "New window",
-                "Veyra opens one window; a second window is not built yet.",
-            ),
+            I::action("new_window", "New window", true, "").with_hint("Ctrl+N · a window of its own"),
             I::off(
                 "new_incognito",
                 "New incognito window",
@@ -1536,6 +1744,7 @@ impl Shell {
                 self.browser.new_tab("veyra://newtab");
                 self.editing = false;
             }
+            "new_window" => self.request_window(None),
             "history" => self.overlay = Overlay::History,
             "bookmarks" => self.overlay = Overlay::Bookmarks,
             "cut" => self.edit_shortcut('x'),
@@ -1798,7 +2007,7 @@ impl Shell {
         }
     }
 
-    fn click(&mut self, x: f32, y: f32, w: usize, h: usize) {
+    pub(crate) fn click(&mut self, x: f32, y: f32, w: usize, h: usize) {
         // Any press takes the focus away from the three-dot button.
         self.menu_focus_ring = false;
         // A click inside an open menu activates its row; a click anywhere else
@@ -1961,20 +2170,26 @@ impl Shell {
         let cx = x / zoom;
         let cy = (y - CHROME_H) / zoom;
         let mut nav = None;
+        // A `target="_blank"` link opens a window of its own and leaves this
+        // document where it is; every other link navigates in place.
+        let mut blank = None;
         if let Some(page) = self.active_page_mut() {
             nav = page.handle_click(cx, cy);
+            blank = page.take_new_window();
             if page.reload_requested() {
                 self.browser.reload();
             }
         }
-        if let Some(url) = nav {
+        if let Some(url) = blank {
+            self.request_window(Some(url.to_string()));
+        } else if let Some(url) = nav {
             self.navigate(&url.to_string());
         }
         let (_, ch) = (w, h);
         let _ = ch;
     }
 
-    fn render(&mut self, w: usize, h: usize) -> &[u32] {
+    pub(crate) fn render(&mut self, w: usize, h: usize) -> &[u32] {
         let mut canvas = match self.frame.take() {
             Some(canvas) if canvas.width == w && canvas.height == h && !canvas.is_recording() => canvas,
             _ => Canvas::new(w, h),
@@ -1994,7 +2209,7 @@ impl Shell {
         canvas.into_display_list()
     }
 
-    fn compose(&mut self, canvas: &mut Canvas, w: usize, h: usize) {
+    pub(crate) fn compose(&mut self, canvas: &mut Canvas, w: usize, h: usize) {
         let mut canvas = canvas;
         // The theme can change from the settings page, so the palette is taken
         // from the settings on every frame; pages restyle for
@@ -2798,10 +3013,10 @@ mod ui_tests {
             assert!(row.enabled, "{id} must work");
             assert!(row.reason.is_empty(), "{id} has a reason while enabled");
         }
-        // A second window is not built: the row says so instead of doing nothing.
+        // A second window is real: the row is enabled and names its key.
         let new_window = menu_item(&items, "new_window");
-        assert!(!new_window.enabled);
-        assert!(new_window.reason.contains("one window"), "{}", new_window.reason);
+        assert!(new_window.enabled, "New window is a working row");
+        assert!(new_window.hint.contains("Ctrl+N"), "{}", new_window.hint);
         for id in ["new_incognito", "cast", "share"] {
             let row = menu_item(&items, id);
             assert!(!row.enabled, "{id} is still not built");

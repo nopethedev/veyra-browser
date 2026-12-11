@@ -87,6 +87,7 @@ fn real_main() -> ExitCode {
         }
         "shot" | "screenshot" => shot(&args[1..]),
         "chrome" => chrome(&args[1..]),
+        "windows" => second_windows(&args[1..]),
         "dump" => dump(&args[1..]),
         "eval" => eval(&args[1..]),
         "boxes" => boxes(&args[1..]),
@@ -129,6 +130,9 @@ fn print_help() {
                                          shrinks and the raster grows by N%\n\
          veyra chrome <out.png>          Draw the browser's own chrome to a PNG\n\
              --url U --width N --height N --menu --section NAME --wait MS\n\
+         veyra windows <dir>             Two windows headless: frames with two\n\
+             pages, one zoomed, then one closed\n\
+             --width N --height N --left URL --right URL --zoom-right PCT\n\
          veyra dump <url>                Print document/render/JS diagnostics\n\
          --width N --height N --wait MS\n\
          veyra eval <url> <js>           Evaluate JavaScript after the page loads\n\
@@ -167,6 +171,11 @@ struct Flags {
     url: Option<String>,
     /// `--zoom N`: page zoom in percent, as the browser's zoom row sets it.
     zoom: Option<f32>,
+    /// `veyra windows`: the page each of the two windows opens at.
+    left: Option<String>,
+    right: Option<String>,
+    /// `veyra windows`: the zoom percent the right window is set to.
+    zoom_right: Option<u32>,
     /// `veyra chrome`: extension folders or `.crx` files to install first.
     extensions: Vec<String>,
     positional: Vec<String>,
@@ -257,6 +266,18 @@ fn parse_flags(args: &[String]) -> Flags {
                 flags.zoom = args.get(i + 1).and_then(|v| v.parse().ok());
                 i += 2;
             }
+            "--left" => {
+                flags.left = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--right" => {
+                flags.right = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--zoom-right" => {
+                flags.zoom_right = args.get(i + 1).and_then(|v| v.parse().ok());
+                i += 2;
+            }
             "--extension" => {
                 if let Some(path) = args.get(i + 1) {
                     flags.extensions.push(path.clone());
@@ -270,6 +291,42 @@ fn parse_flags(args: &[String]) -> Flags {
         }
     }
     flags
+}
+
+/// Two windows in one process, headless: different pages, a different zoom in
+/// one of them, then the first closes while the second stays alive. Writes the
+/// frames into `dir` and prints the window set as one JSON line.
+fn second_windows(args: &[String]) -> ExitCode {
+    let flags = parse_flags(args);
+    let Some(dir) = flags.positional.first() else {
+        eprintln!(
+            "usage: veyra windows <dir> [--width N] [--height N] \
+             [--left URL] [--right URL] [--zoom-right PCT]"
+        );
+        return ExitCode::FAILURE;
+    };
+    let width = flags.width.unwrap_or(1024.0) as usize;
+    let height = flags.height.unwrap_or(768.0) as usize;
+    let left = flags.left.clone().unwrap_or_else(|| "veyra://newtab".into());
+    let right = flags.right.clone().unwrap_or_else(|| "veyra://about".into());
+    let zoom_right = flags.zoom_right.unwrap_or(150);
+    match veyra_shell::windows::proof(
+        std::path::Path::new(dir),
+        width,
+        height,
+        &left,
+        &right,
+        zoom_right,
+    ) {
+        Ok(summary) => {
+            println!("{summary}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("veyra: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn load_page(url: &str, flags: &Flags) -> Page {

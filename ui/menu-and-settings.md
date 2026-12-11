@@ -72,14 +72,13 @@ Copy, Paste, the **zoom row**, **Print…** (PNG sheets), **Find in page**,
 **Save page as…**, **Save page with assets**, Settings (`veyra://settings`),
 **Help** (the About section of settings) and **About Veyra** (`veyra://about`).
 
-Still off, with the reason on the row: New window (the shell runs one window),
-New incognito window, Cast… and Share….
+Still off, with the reason on the row: New incognito window, Cast… and
+Share….
 
 Disabled, with the reason they show on hover:
 
 | Row | Reason |
 |---|---|
-| New window | Veyra opens one window; a second window is not built yet. |
 | New incognito window | Private browsing is not built into the engine yet. |
 | Cast… | There is no cast target discovery yet. |
 | Share… | There is no share sheet on this platform. |

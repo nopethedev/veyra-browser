@@ -3609,6 +3609,12 @@ impl Page {
         self.state.borrow_mut().navigation.take()
     }
 
+    /// The URL a `target="_blank"` click asked to open in a new window, if any.
+    /// The document itself did not move.
+    pub fn take_new_window(&mut self) -> Option<Url> {
+        self.state.borrow_mut().new_window.take()
+    }
+
     pub fn reload_requested(&mut self) -> bool {
         let r = self.state.borrow().reload;
         if r {

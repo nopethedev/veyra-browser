@@ -581,6 +581,9 @@ fn default_action(
         return Ok(());
     }
     let mut navigation = None;
+    // `target="_blank"` asks for a new window. The shell owns windows, so the
+    // engine reports the request and leaves this document where it is.
+    let mut new_window = None;
     let mut toggle: Option<(NodeId, bool)> = None;
     let mut submit_form: Option<NodeId> = None;
     {
@@ -595,7 +598,17 @@ fn default_action(
                         && !href.to_ascii_lowercase().starts_with("javascript:")
                         && !href.to_ascii_lowercase().starts_with("mailto:")
                     {
-                        navigation = Some(s.resolve(href));
+                        let url = s.resolve(href);
+                        let blank = s
+                            .doc
+                            .attr(n, "target")
+                            .map(|t| t.trim().eq_ignore_ascii_case("_blank"))
+                            .unwrap_or(false);
+                        if blank {
+                            new_window = Some(url);
+                        } else {
+                            navigation = Some(url);
+                        }
                     }
                 }
                 break;
@@ -649,6 +662,9 @@ fn default_action(
     }
     if let Some(url) = navigation {
         state.borrow_mut().navigation = Some(url);
+    }
+    if let Some(url) = new_window {
+        state.borrow_mut().new_window = Some(url);
     }
     Ok(())
 }

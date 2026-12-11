@@ -157,10 +157,9 @@ About opens `veyra://about`, which shows the version, the engine line, the same
 build string the settings About row shows (`settings::build_string`), and the
 platform.
 
-**Second window (Ctrl+N) is not built.** minifb can make more than one window,
-but the shell is one `Window` and one run loop: a second window needs a window
-manager in the shell, which this batch does not start. The row is disabled and
-says so, and Ctrl+N writes the same sentence to the status line.
+**Second window is real (2026-12-11).** One process now runs several windows
+over one event loop; see "Second window (2026-12-11)" further down for the
+split between shared and per-window state, the closing rules and the proof.
 
 **Proof shots** (`perf/menu-live-2026-12-11/`, 1024x768): `find-1024x768.png`
 (the bar over the testsite, "1 of 2", the match tinted), `menu-1024x768.png`
@@ -3363,16 +3362,96 @@ wait; the point here is that the two binaries agree, not the absolute value.
   not in the repository, so until the secret exists the job stops and prints
   that exact name. No other secret is required.
 
+### Second window (2026-12-11)
+
+One process hosts several windows over **one** event loop, with no new
+dependency: `minifb` already makes a window per call, and the rest is our own
+code.
+
+- **Shared state (`crates/veyra-shell/src/lib.rs`, `Session`):** the profile
+  file, the settings handle (so zoom stored per site, theme, search engine and
+  the desktop colour scheme agree), the extension runtimes, the downloads list,
+  and the history and bookmarks. Every window adopts these handles, so a change
+  in one window is the value the next one reads.
+- **Per-window state (`Shell`):** the `Browser` (its tabs, its page, its
+  document state), the viewport and density, the scroll offset, the find bar,
+  the address field, the menus, the dev panel, the keyboard buffer (one
+  `TypedChars` per window, so typed text cannot reach the wrong page) and the
+  zoom in effect for the page it shows.
+- **The set (`crates/veyra-shell/src/windows.rs`, `Windows`):** ids, focus,
+  `open`, `close`, `quits()`, and one `save()` that writes the profile once for
+  the process after folding in every window's visits and bookmarks.
+- **The loop:** each pass pumps each window's own event queue, paints into that
+  window's own presenter (or its CPU buffer), sets that window's title and
+  routes its keys and mouse to its own shell. A window created during a pass is
+  made after the pass, so shell borrows stay simple.
+- **Opening a window:** the three-dot menu's **New window** row (now enabled,
+  hint `Ctrl+N`), **Ctrl+N**, and a link with `target="_blank"`. The engine
+  reports the `_blank` click through `Page::take_new_window()` and does not
+  navigate the document; the shell then opens the window at that URL. Every
+  other link still navigates in place. A new window opens at 1280x820, offset
+  28 px from the last one so both are visible, with the start page or the
+  requested page.
+- **Closing:** closing one window removes it and folds its visits and bookmarks
+  into the shared lists, and the windows that stay see them at once. The last
+  window closing ends the loop, which then saves the profile once. A single
+  window behaves exactly as before.
+- **Crashes:** each window's input and page work runs under `catch_unwind`; a
+  page that panics is replaced by an error page and the other windows keep
+  painting.
+- **Proof frames** (`perf/second-window-2026-12-11/`, headless, from `veyra
+  windows`, no display): at 1024x768 `two-windows-1024x768-a-newtab.png`
+  (`veyra://newtab`, 100%) and `two-windows-1024x768-b-structural-150.png`
+  (`file://…/structural.html`, 150%, the zoom bubble says 150%);
+  `two-windows-1024x768-c-b-after-a-closed.png` is the same second window
+  painted after the first closed. At 412x915 `two-windows-412x915-a-structural.png`,
+  `two-windows-412x915-b-about-125.png` (`veyra://about`, 125%) and
+  `two-windows-412x915-c-b-after-a-closed.png`. The command prints
+  `open_before:2, alive:1, quits_after_one:false, zoom_a:100, zoom_b:150,
+  quits_after_last:true` at 1024x768.
+- **Pixels of the survivor:** at 1024x768 the second window before and after the
+  first closed differ by **one pixel** (`x=1005, y=698`, max channel delta 14,
+  0.0001% of the frame, measured with a decoder of our own, not a screenshot
+  diff tool). At 412x915 the two frames are byte-identical
+  (`392a4c5d29aea4bda49c2cfe25151fa1`). The one pixel is on the scrollbar's
+  edge; nothing on the page moved.
+- **Tests:** `crates/veyra-shell/src/windows.rs` has 7: a second window opens
+  beside the first (ids, focus, pages), closing one of two leaves the other
+  alive (and closing it twice does nothing), closing the last quits, each
+  window keeps its own page, zoom, find bar and keyboard buffer, the windows
+  share one settings/downloads/extension handle, input reaches only the window
+  it was given to (and a window request is taken once), closing a window keeps
+  what it saved, and the headless proof itself (two windows, three frames, one
+  close). `crates/veyra-engine/tests/target_blank.rs` has 1: a `_blank` link
+  reports a window and leaves the document, a plain link navigates in place.
+  The shell crate is at **35 passed** (was 28).
+- **Gates on this tree:** workspace suite **671 passed, 0 failed, 1 ignored**;
+  `--test extensions` **27 passed**; layout conformance **135/135**; testsite
+  **161/161**. Pixel identity: the nine fixed renders are byte-identical to the
+  previous commit's binary (`39497bc7…` structural, `636e8102…` hover-focus
+  plain, `43ed8988…` hover, `6f07ed40…` dom-large, `021834c5…` text-heavy,
+  `3f7b1646…` table-large, `b493f3e6…` paint-heavy, `45842b9d…` script-mutate).
+- **Not seen:** this machine has no display, so no real window was opened here.
+  `Window::new` twice, the two swap chains and the focus hand-off between real
+  windows rest on minifb's API and the code above, not on a live run. The
+  manager, the frames, the closing rules and the routing are the headless proof
+  and the tests. Run `veyra` on a desktop and press Ctrl+N to confirm.
+- **Limits, said plainly:** the extension host is shared, so `chrome.tabs` sees
+  the tabs of the window that synced last (its `window_id` is still 1, no real
+  window ids yet); minifb 0.29 has no `focus_window`, so a new window takes the
+  focus from the window system, not from us; zoom is stored per site, so two
+  windows on the same origin share a zoom (Chrome's rule, not a leak); the GPU
+  presenter is created per window, so two windows hold two swap chains.
+
 ### Next three items, in order
 
-1. **Second window.** The shell has one `Window` and one run loop. This needs a
-   shell window manager: one run loop over several windows, per-window chrome,
-   and `Ctrl+N` / the menu row enabled again.
-2. **PDF print.** Print currently writes paginated PNG sheets. Add a real PDF
-   path (documented as the next print step; no crate decision made yet).
-3. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
-   and confirm `veyra-android-<tag>.apk` reaches the tag's release. A native
-   file dialog for the picker (and `.crx`) is the follow-up to that.
+1. **PDF print.** Print currently writes paginated PNG sheets. Add a real PDF
+   path (no crate chosen yet; a small writer in our own code keeps the no-new-
+   dependency rule).
+2. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
+   and confirm `veyra-android-<tag>.apk` reaches the tag's release.
+3. **A native file dialog for the extension picker** (folder and `.crx`), and
+   real window ids for `chrome.tabs` across windows.
 
 ## Known gaps, ranked by impact
 
