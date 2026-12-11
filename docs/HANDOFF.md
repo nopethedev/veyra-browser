@@ -3550,17 +3550,134 @@ and pagination.
   a dependency the rules do not allow. Open the two PDFs in a viewer to confirm
   the last step.
 
+### Real-site gap sweep (2026-12-11)
+
+I ran a breadth sweep to rank the engine's gaps by how many pages they affect,
+not by the worst single page. The script is `scripts/gap_sweep.mjs`: 36 pages
+(the local testsite, then news, docs, shop, forum, social, video, government,
+table-heavy, static and web-app pages), each in one fresh process
+(`veyra eval --width 1024 --height 768 --wait 15000 --after 5000`), with one
+probe in the page and the engine's own error list read from stderr. Raw data:
+`artifacts/gap-sweep/` (`report.json`, `report.md`, `errors.json`).
+
+Definitions used, so a number means one thing:
+- **parsed**: the probe ran and the page has more than 20 elements.
+- **layout ok**: `documentElement.scrollWidth` is at most 4 px wider than the
+  viewport (no horizontal scroll) and the page is at least 400 px tall.
+- **readable**: at least 100 words of `body.innerText`.
+- **JS errors**: lines the engine printed as its own page errors.
+
+Before the fix, at `6a9e0f2`: **parsed 34/36, layout ok 26/36, readable 33/36,
+11 pages with at least one JS error**.
+
+After this round, at `3d28577` plus the fixes below: **parsed 36/36, layout ok
+35/36, readable 35/36, 9 pages with at least one JS error**. Raw data:
+`artifacts/gap-sweep/after-round/`.
+
+The table is ranked by how many of the 36 pages each gap hits.
+
+| rank | gap | pages | cause in the code | state |
+| --- | --- | ---: | --- | --- |
+| 1 | Horizontal overflow: the document is wider than the viewport | 8/36 → **1/36** | four separate causes, all fixed except the last: (a) `left:auto` absolute box added its containing block's x twice; (b) an out-of-flow inline element was not blockified, so its line fragments hung past the viewport; (c) scrollable overflow used the layout rect, not the transformed rect, so `translateX(-50%)` did not pull a box back inside; (d) two adjacent atomic inlines with no whitespace between them had no soft break point | **fixed** for 7 pages; **open** for `wikipedia` (270 px, see rank 3) |
+| 2 | A table cell lays out wider than its own table | 1/36 (`wikipedia`) | the navbox `<th>` is 1266 px in a 968 px table (height 28 px in both engines, so the text wraps the same; only the cell's width is wrong). Chromium lays the same cell 968 px. The column/`colspan` distribution lets the cell keep its own max-content width instead of the final column width | **open**, measured |
+| 3 | Third-party ad, consent and tracker scripts throw or never load | 6/36 (`bbc-news`, `guardian`, `markdown-guide`, `gridbyexample`, `rust-book`, `usagov`) | not our code: Sourcepoint privacy-mgmt `RangeError: maximum call stack`, a guim atom `TypeError`, ethicalads HTTP 403, a CloudFront `track.js` DNS failure, and GTM hitting the interpreter step limit | **known limit**; the page content still renders |
+| 4 | Cloudflare bot walls | 2/36 (`stackoverflow`, `voidhosting.vip`) | the challenge script does `BigInt(<string>)` and other challenge-platform code; Chromium gets a challenge body too | **known limit**, not a rendering gap |
+| 5 | Shopify "Verify your browser" challenge | 2/36 (`dawn-product`, `dawn-collection`) | Shopify serves a 648-word challenge page to Veyra (`document.title` is "Verify your browser"); Chromium gets the shop | **excluded capture**, not an engine gap |
+| 6 | Slow loads | 4/36 (`usagov` 88 s, `youtube` 71 s, `iana-root` 47 s, `gridbyexample` 35 s) | interpreter speed and third-party scripts; `guardian` no longer appears because the settling window absorbed it this run | **open**, large |
+| 7 | "Thin" pages | 1/36 (`dash-voidhosting`, 81 words) | it is a login form with `body.innerText` of 81 words; the page renders | **not a gap** |
+
+**What I fixed, one cause per commit.**
+
+1. `3d28577` (already pushed when this round started): an out-of-flow box with
+   no `left`/`right` took its static x as the containing block's x *plus* the
+   parent content x, so every such box sat one containing-block offset too far
+   right. GOV.UK's hidden search label landed at x=1882 instead of 931; the same
+   shape widened the document on four more sites. Measured effect (same sweep,
+   same viewport): `gov.uk` 859 → 0, `dawn-product` 843 → 0,
+   `dawn-collection` 843 → 0, `bootstrap-docs` 720 → 0, `rust-lang.org` 728 → 0,
+   `guardian` 859 → 458, `debian` 512 → 82, `wikipedia` 3329 → 3329 (a
+   different cause). Layout-ok pages on those eight rows went 0/8 → 5/8. The
+   regression test is `absolute_static_x_is_not_counted_twice` in
+   `veyra-layout`.
+2. **Adjacent atomic inlines now wrap** (`veyra-layout`, line-break loop). The
+   line breaker only allowed a break where a space token sat, so two adjacent
+   `inline-block`s with no whitespace between them never broke. Wikipedia's
+   `#mw-normal-catlinks ul` is exactly that: 16 `inline-block` `li`s, no
+   spaces. We laid it one 4,323×20 line; Chromium lays 951×149. Now 951×150
+   (the 1 px is line-height rounding) and the document width falls from 3,353
+   to 1,294. Chromium's own `ul` is an `inline` with `inline-block` children,
+   so the break rule is `Atomic` before and after a token, not whitespace
+   only. Test: `adjacent_atomic_inlines_wrap_without_whitespace`.
+3. **An out-of-flow inline element is blockified** (`veyra-css` cascade).
+   CSS Display 3 §2.7: `position:absolute|fixed` turns an inline display into
+   a block one. Debian's `.os-dl-btn` anchor stayed `inline`, broke into line
+   fragments at x=768..1106 and widened the document by 82 px. Test:
+   `absolutely_positioned_inline_is_blockified`.
+4. **Scrollable overflow uses the transformed box** (`veyra-layout`,
+   `overflow_bounds`). Debian's button is also `translateX(-50%)`: layout x=768
+   (right edge 1106), painted x=599 (right edge 937). Chromium measures the
+   transformed box, so the page did not scroll; we measured the layout rect and
+   did. `overflow_bounds` now carries the accumulated transform and uses
+   `transform_rect`. `debian` 1106 → 1024 and `guardian` 1482 → 1024 at
+   1024×768.
+
+**Readability before/after:** 33/36 → 35/36. The fix changes geometry, not
+text. The two rows that became readable are `stackoverflow` and
+`voidhosting.vip`: their Cloudflare challenge now renders its 172–176 words
+instead of 76, so this is bot-wall text, not site content. The one unreadable
+row is the 81-word login form.
+
+**Pixel sweep (same script, fresh Chromium each run).** 31 sites at each
+viewport, `scripts/realpages_shots.mjs --set=wide`. Medians against
+`artifacts/realpages-r17` (the baseline before `3d28577`):
+
+| viewport | before | after | captures |
+| --- | ---: | ---: | ---: |
+| 1024×768 | 10.48% | **8.16%** | 30 / 31 |
+| 1440×900 | 7.12% | **5.99%** | 30 / 31 |
+
+Moves of 0.5 pp or more at 1024, with the cause I can defend:
+- `rust-lang` 19.60 → 6.92: the 728 px hidden search label is gone (fixed by
+  `3d28577`), and Chromium's document was 40 px taller this run (live content).
+- `govuk` 8.92 → 8.04 and `bootstrap-docs` 5.74 → 5.40: the same static-x fix;
+  document heights are identical before and after.
+- `dawn-product` 2.95 → 4.97 and `dawn-collection` 4.54 → 5.25: **higher, and
+  not our code.** Veyra renders Shopify's "Verify your browser" challenge
+  (648 words, page height 768 instead of 3465), while Chromium gets the shop.
+  Treat both rows as excluded captures.
+- `lite-cnn` 20.94 → 9.13, `hackernews` 10.58 → 4.33, `paulgraham` 9.30 →
+  3.50, `openbsd-faq` 14.15 → 11.17, `danluu` 8.83 → 6.52, `rust-blog` 3.91 →
+  2.78, `voidhosting` 10.93 → 6.83: I cannot give these a single measured
+  cause. Each run captures Chromium and Veyra minutes apart, and the heights
+  in the report show the pages changed (for example `hackernews` Chromium
+  1210 → 1214, `lite-cnn` both 3266 → 3304). Read them as live-content and
+  capture drift, not as a claimed win.
+- `wikipedia` and `debian` were not in the r17 report at 1024, so no
+  before/after pixel number exists for them. `debian` moved 10.57 → 10.37 at
+  1024 and 13.43 → 13.34 at 1440; the 82 px overflow lived in the padded
+  canvas, so removing it barely moves a full-page percentage.
+- No page moved up by more than 0.5 pp except the two Shopify-challenge rows.
+
+At 1440 the same pattern holds: `lite-cnn` −7.65, `hackernews` −4.53,
+`paulgraham` −4.12, `usagov` −2.57, `openbsd-faq` −2.43, `voidhosting` −2.35,
+`danluu` −1.63, `rust-blog` −1.31, `rust-lang` −1.03, `iana-root` −0.75,
+`rust-book` −0.76, `govuk` −0.67; `dawn-product` +1.92 and `dawn-collection`
++0.67 are the challenge page.
+
 ### Next three items, in order
 
 1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
    and confirm `veyra-android-<tag>.apk` reaches the tag's release.
-2. **Finish the PDF where it is thin:** borders, text decoration, gradients and
-   `border-radius` clipping, and embedded fonts with the engine's own advances
-   (this is the item that removes the base-14 width gap; it needs a font
-   program reader and subsetting in our own code).
-3. **Pagination that moves boxes:** a positioned or floated box crossing a page
-   edge should move to the next page like Chrome, not be clipped, plus
-   widows/orphans.
+2. **A table cell wider than its table** (rank 2 in the sweep table, the last
+   page with horizontal scroll): Wikipedia's navbox `th.navbox-title` is
+   1266 px wide inside a 968 px table, with the same 28 px height as Chromium.
+   Chromium gives the same cell 968 px, so this is column/`colspan`
+   distribution, not text. Probe: hide `.column-right` / measure
+   `th.navbox-title` on
+   `https://en.wikipedia.org/wiki/Rust_(programming_language)`.
+3. **The slow pages** (rank 6): `usagov` 88 s, `youtube` 71 s,
+   `iana-root` 47 s, `gridbyexample` 35 s are dominated by third-party
+   scripts and interpreter step cost, not layout.
 
 ## Known gaps, ranked by impact
 
@@ -3670,18 +3787,20 @@ Copy the fenced block below into a fresh session:
 
 ```text
 You are taking over Veyra, an independent Rust browser engine. The clean baseline
-is the latest main (parallel-loading round, b61977b and its docs commit); every
-round is described in docs/HANDOFF.md. Do not use uncommitted experiments.
-The last round fetched subresources in parallel (per-host keep-alive lanes,
-preload scanner): total DCL over the 30 pages 38.0 -> 24.9 s, sweep unchanged.
-Its open items (extension filters are thread-local so image workers ignore
-them; HTTP/1.1 only; perf_page frame numbers now include async image decodes)
-are at the top of the Hard parts section. Call a perf regression only from
-alternating paired runs: live pages swing single runs by +-300 ms.
+is the latest main (gap-sweep round, the commits after 3d28577); every round is
+described in docs/HANDOFF.md. Do not use uncommitted experiments.
+The last round fixed real-site layout gaps by page count: four overflow causes
+(static x, out-of-flow blockification, transformed overflow, adjacent atomic
+inline wrapping) took the 36-page sweep from 26/36 to 35/36 pages without
+horizontal scroll. Its open items (a Wikipedia navbox cell 1266 px wide in a
+968 px table; third-party ad/consent scripts; slow pages) are the first three
+items under the sweep section. Call a perf or pixel regression only from
+paired runs: live pages swing single runs by more than one point.
 
-Verified on 2026-12-08: cargo test --workspace 563 passed, 0 failed, 1 ignored;
-layout conformance 132/132 cases; testsite 161/161 checks in Veyra and in
-Chromium. Leave Wikipedia out of sweeps (the user asked; it rate-limits). The round added automatic table columns, SVG markers/filter regions,
+Verified on 2026-12-11: cargo test --workspace 683 passed, 0 failed, 1 ignored;
+layout conformance 135/135 cases; testsite 161/161 checks in Veyra and in
+Chromium. Wikipedia is now part of the sweep again (the user asked in the
+gap-sweep round); it rate-limits, so do not loop over it. The round added automatic table columns, SVG markers/filter regions,
 the remaining Canvas 2D filters/Blob bitmaps and a real WebGL 2 surface with
 explicit refusals; evidence is in the closed-gaps section. Sweep numbers are
 recorded there; compare builds only against the same Chromium captures, and
