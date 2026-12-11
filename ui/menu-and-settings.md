@@ -93,11 +93,14 @@ address stays disabled: there is no link detection under the pointer.
 
 - **Find in page (Ctrl+F):** a bar over the page with the query, `N of M`,
   previous, next and close. Typing searches on every keystroke, Enter and
-  Shift+Enter step with wrap-around, Esc closes and clears the tints.
+  Shift+Enter step with wrap-around, Esc closes and clears the tints. A query
+  may have spaces and may cross an inline element (`hel<b>lo</b>`): it is one
+  match with one tint per fragment.
 - **Print… (Ctrl+P):** one PNG sheet per screenful in the downloads folder.
 - **Save page as… (Ctrl+S):** the source the server sent.
-  **Save page with assets** adds `<page>_files/` with the same-origin images,
-  styles and scripts.
+  **Save page with assets** writes `<page>_files/` with the same-origin images,
+  styles and scripts and rewrites those links so the copy opens offline;
+  cross-origin links are left alone and counted in the row.
 - **View page source** in the page context menu (Ctrl+U): a read-only tab of
   the source.
 - **Downloads (Ctrl+J):** every saved file with its size, state, source and

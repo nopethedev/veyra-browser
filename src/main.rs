@@ -149,6 +149,8 @@ struct Flags {
     find: Option<String>,
     save: bool,
     print: bool,
+    save_assets: bool,
+    open_saved: bool,
     full_page: bool,
     console: bool,
     script: Option<String>,
@@ -223,6 +225,14 @@ fn parse_flags(args: &[String]) -> Flags {
             }
             "--print" => {
                 flags.print = true;
+                i += 1;
+            }
+            "--save-assets" => {
+                flags.save_assets = true;
+                i += 1;
+            }
+            "--open-saved" => {
+                flags.open_saved = true;
                 i += 1;
             }
             "--find" => {
@@ -390,6 +400,8 @@ fn chrome(args: &[String]) -> ExitCode {
         find: flags.find.clone(),
         save: flags.save,
         print: flags.print,
+        save_assets: flags.save_assets,
+        open_saved: flags.open_saved,
         wait: std::time::Duration::from_millis(wait),
     };
     match veyra_shell::snapshot(opts, std::path::Path::new(out)) {

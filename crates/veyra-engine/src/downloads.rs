@@ -212,36 +212,6 @@ pub fn reveal(path: &Path, folder: bool) -> Result<(), String> {
         .map_err(|e| format!("could not open {}: {e}", target.display()))
 }
 
-/// Every `src=`, `href=` and `data-src=` value in a document, in order. A
-/// light scan on purpose: the saved folder only needs the same-origin files,
-/// and a page whose markup is broken often still lists them.
-pub fn asset_urls(html: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let bytes = html.as_bytes();
-    for key in ["src=", "href="] {
-        let mut from = 0;
-        while let Some(at) = html[from..].find(key) {
-            let mut i = from + at + key.len();
-            while bytes.get(i).is_some_and(|b| *b == b' ') {
-                i += 1;
-            }
-            let quote = bytes.get(i).copied();
-            if quote == Some(b'"') || quote == Some(b'\'') {
-                let q = quote.unwrap();
-                let start = i + 1;
-                if let Some(end) = bytes[start..].iter().position(|b| *b == q) {
-                    let value = &html[start..start + end];
-                    if !value.is_empty() && !value.starts_with('#') && !value.starts_with("data:") {
-                        out.push(veyra_common::util::percent_decode(value));
-                    }
-                }
-            }
-            from = i.max(from + at + key.len());
-        }
-    }
-    out
-}
-
 /// Resolve an attribute against the page URL: absolute, protocol-relative,
 /// root-relative or path-relative. `None` for mailto:, javascript: and other
 /// schemes a save cannot fetch.
@@ -270,16 +240,189 @@ pub fn resolve_url(base: &str, raw: &str) -> Option<veyra_common::Url> {
     veyra_common::Url::parse(&joined)
 }
 
-/// A file name for a fetched asset: its last path segment, made safe for a
-/// file system and unique enough to keep query-string variants apart.
-pub fn asset_name(url: &veyra_common::Url) -> String {
-    let last = url.path.rsplit('/').find(|s| !s.is_empty()).unwrap_or("asset");
-    let mut name: String = last
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' })
+/// One reference a saved page points at: a `<img src>`, `<link rel=stylesheet
+/// href>` or `<script src>` in the HTML, or a `url()` in a stylesheet. The byte
+/// range is in the document (or stylesheet) it came from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssetRef {
+    pub start: usize,
+    pub end: usize,
+    pub url: String,
+    /// A stylesheet, so its own `url()` references are collected too.
+    pub css: bool,
+}
+
+fn same_origin(a: &veyra_common::Url, b: &veyra_common::Url) -> bool {
+    a.scheme == b.scheme && a.host == b.host && a.port == b.port
+}
+
+/// The same-origin references in a document, in the order they appear, plus
+/// how many references were left alone because they point at another origin.
+/// Only `<img src>`, `<link rel=stylesheet href>` and `<script src>` are
+/// rewritten; every other attribute is left exactly as it was.
+pub fn html_refs(html: &str, base: &str) -> (Vec<AssetRef>, usize) {
+    let Some(base_url) = veyra_common::Url::parse(base) else {
+        return (Vec::new(), 0);
+    };
+    let mut refs = Vec::new();
+    let mut left = 0usize;
+    let lower = html.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut i = 0;
+    while let Some(at) = lower[i..].find('<') {
+        let tag_start = i + at;
+        let name_end = bytes[tag_start..]
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || *b == b'>')
+            .map(|p| tag_start + p)
+            .unwrap_or(lower.len());
+        let tag = &lower[tag_start + 1..name_end];
+        let (attr, is_css) = match tag {
+            "img" => ("src", false),
+            "script" => ("src", false),
+            "link" => ("href", true),
+            _ => {
+                i = name_end.max(tag_start + 1);
+                continue;
+            }
+        };
+        // The tag body ends at the first `>` outside quotes.
+        let mut j = name_end;
+        let mut quote: Option<u8> = None;
+        while j < bytes.len() {
+            let b = bytes[j];
+            match quote {
+                Some(q) if b == q => quote = None,
+                Some(_) => {}
+                None if b == b'"' || b == b'\'' => quote = Some(b),
+                None if b == b'>' => break,
+                None => {}
+            }
+            j += 1;
+        }
+        if let Some((start, end, value)) = attr_value(&lower, name_end, j, attr) {
+            match resolve_url(base, &value) {
+                Some(url) if same_origin(&base_url, &url) => refs.push(AssetRef {
+                    start,
+                    end,
+                    url: url.to_string(),
+                    css: is_css,
+                }),
+                Some(_) => left += 1,
+                None => {}
+            }
+        }
+        i = j.max(name_end + 1);
+    }
+    (refs, left)
+}
+
+/// The quoted value of `attr` inside `tag`, as a byte range and text.
+fn attr_value(tag: &str, from: usize, to: usize, attr: &str) -> Option<(usize, usize, String)> {
+    let body = &tag[from..to];
+    let mut at = 0;
+    while let Some(found) = body[at..].find(attr) {
+        let key = at + found;
+        // `src` must be the whole attribute name, not the tail of `data-src`.
+        let before_ok = key == 0
+            || body[..key]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_whitespace());
+        let mut k = key + attr.len();
+        while body[k..].starts_with(' ') {
+            k += 1;
+        }
+        if !before_ok || !body[k..].starts_with('=') {
+            at = key + attr.len();
+            continue;
+        }
+        k += 1;
+        while body[k..].starts_with(' ') {
+            k += 1;
+        }
+        let q = body[k..].chars().next()?;
+        if q != '"' && q != '\'' {
+            return None;
+        }
+        let start = from + k + 1;
+        let value = &tag[start..];
+        let end = start + value.find(q)?;
+        return Some((start, end, tag[start..end].to_string()));
+    }
+    None
+}
+
+/// The same-origin `url(...)` references in a stylesheet, plus how many were
+/// left alone for pointing at another origin. `@import` is not followed.
+pub fn css_refs(css: &str, base: &str) -> (Vec<AssetRef>, usize) {
+    let Some(base_url) = veyra_common::Url::parse(base) else {
+        return (Vec::new(), 0);
+    };
+    let mut refs = Vec::new();
+    let mut left = 0usize;
+    let lower = css.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("url(") {
+        let start = from + at + 4;
+        let mut k = start;
+        // Whitespace, then an optional quote.
+        while css.as_bytes().get(k).is_some_and(|b| b.is_ascii_whitespace()) {
+            k += 1;
+        }
+        let quote = css.as_bytes().get(k).copied().filter(|b| *b == b'"' || *b == b'\'');
+        let value_start = if quote.is_some() { k + 1 } else { k };
+        let close = quote.unwrap_or(b')');
+        let Some(len) = css.as_bytes()[value_start..].iter().position(|b| *b == close) else {
+            break;
+        };
+        let value = css[value_start..value_start + len].trim().to_string();
+        match resolve_url(base, &value) {
+            Some(url) if same_origin(&base_url, &url) && !value.starts_with('#') => {
+                refs.push(AssetRef { start: value_start, end: value_start + len, url: url.to_string(), css: false });
+            }
+            Some(_) => left += 1,
+            None => {}
+        }
+        from = value_start + len;
+    }
+    (refs, left)
+}
+
+/// Applies byte-range replacements. Ranges must not overlap; they are applied
+/// from the end so earlier offsets stay valid.
+pub fn rewrite_spans(text: &str, edits: &[(usize, usize, String)]) -> String {
+    let mut sorted: Vec<&(usize, usize, String)> = edits.iter().collect();
+    sorted.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out = text.to_string();
+    for (start, end, with) in sorted {
+        if *start <= *end && *end <= out.len() {
+            out.replace_range(*start..*end, with);
+        }
+    }
+    out
+}
+
+/// The path an asset is saved at under the page's `_files` folder, keeping its
+/// directory so two `logo.png` files in different folders do not collide.
+pub fn asset_rel_path(url: &str) -> String {
+    let Some(url) = veyra_common::Url::parse(url) else {
+        return "asset".into();
+    };
+    let mut segments: Vec<String> = url
+        .path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let cleaned: String = s
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' })
+                .collect();
+            if cleaned.is_empty() { "_".into() } else { cleaned }
+        })
         .collect();
-    if name.is_empty() || name == "." || name == ".." {
-        name = "asset".into();
+    if segments.is_empty() {
+        segments.push("index".into());
     }
     if let Some(q) = &url.query {
         let tag: String = q
@@ -287,14 +430,34 @@ pub fn asset_name(url: &veyra_common::Url) -> String {
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
         if !tag.is_empty() {
-            let (stem, ext) = match name.rsplit_once('.') {
+            let last = segments.last_mut().expect("a segment");
+            let (stem, ext) = match last.rsplit_once('.') {
                 Some((s, e)) => (s.to_string(), format!(".{e}")),
-                None => (name.clone(), String::new()),
+                None => (last.clone(), String::new()),
             };
-            name = format!("{stem}-{}{ext}", &tag[..tag.len().min(16)]);
+            *last = format!("{stem}-{}{ext}", &tag[..tag.len().min(16)]);
         }
     }
-    name
+    segments.join("/")
+}
+
+/// The relative link from one saved file to another, both relative to the
+/// `_files` folder. `css/site.css` to `logo.png` is `../logo.png`.
+pub fn rel_between(from: &str, to: &str) -> String {
+    let from_parts: Vec<&str> = from.split('/').collect();
+    let to_parts: Vec<&str> = to.split('/').collect();
+    let from_dirs = &from_parts[..from_parts.len().saturating_sub(1)];
+    let to_dirs = &to_parts[..to_parts.len().saturating_sub(1)];
+    let mut common = 0;
+    while common < from_dirs.len() && common < to_dirs.len() && from_dirs[common] == to_dirs[common] {
+        common += 1;
+    }
+    let mut out = String::new();
+    for _ in common..from_dirs.len() {
+        out.push_str("../");
+    }
+    out.push_str(&to_parts[common..].join("/"));
+    out
 }
 
 /// Install `window.veyra.downloads` on a `veyra://downloads` document. Only

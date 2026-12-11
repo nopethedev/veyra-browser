@@ -3,7 +3,7 @@
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
 below. **Latest state (2026-12-11, the menu items that now work):**
-workspace tests **647 passed, 0 failed, 1 ignored**, conformance **135/135**,
+workspace tests **654 passed, 0 failed, 1 ignored**, conformance **135/135**,
 testsite **161/161** in Veyra, all nine page goldens byte-identical at 100%;
 see [the menu batch](#find-print-save-and-downloads-batch-2026-12-11). Before
 it (page zoom and the desktop colour scheme): workspace tests
@@ -53,6 +53,53 @@ measure exactly like Chromium and its 1024 capture is the same height (23,203px)
 Several fidelity fixes in this checkpoint are deliberately incomplete; the open
 blockers are listed first, and the ranked engine gaps are in
 [Known gaps](#known-gaps-ranked-by-impact).
+
+## Find across words and the offline save (2026-12-11)
+
+**Find matches a spaced query and a query split by an inline element.** The
+finder no longer looks inside one laid-out fragment at a time. It builds one
+text stream from every fragment in document order and records the char range
+each fragment owns. A space goes into the stream only where the layout had one
+(a gap between fragments on a line) or where a fragment starts a new line, so
+`hel`<b>`lo`</b> joins as `hello` and still matches, while `two</i><u>words`
+joins as `twowords`.
+
+A match is one `FindMatch { rects, node }` however many fragments it covers:
+`N of M` counts it once, every rect is tinted, and `bounds()` gives the union
+the bar scrolls into view. Stepping, wrap-around, the case-insensitive fold
+and the empty-query rule are unchanged. The fold is ASCII-only, and right-to-
+left runs are measured left-to-right in the tint, which is the documented
+limit. **Layout output is untouched:** the finder only reads `layout.texts`, so
+all nine page md5s and the corpus metrics are the same.
+
+**Save page with assets now opens offline.** Same-origin `<img src>`, `<link
+rel=stylesheet href>`, `<script src>` and the `url()` references inside saved
+stylesheets are rewritten to the `<page>_files/` copies. The folder keeps each
+URL's directory (`a/logo.png`, `b/logo.png`), so two files with the same name
+do not collide, and a query variant gets a tag (`logo-v_1.png`). A stylesheet
+points at its neighbours relative to its own folder (`../bg.png`).
+
+Cross-origin references are left exactly as they were and counted. The
+download row says both numbers:
+`page.html + 6 assets · 5 links rewritten · 1 cross-origin left`. In the
+`perf/find-and-save-2026-12-11/` shot the testsite saved 8 assets
+(`style.css`, `tests.js`, `logo.svg`, `img/pixel.png`…) with every same-origin
+reference rewritten and none left.
+
+**What is approximated.** The rewrite covers those three tag attributes and
+CSS `url()`; `srcset`, `@import`, inline `style="url(…)"` and `<iframe>` are
+not rewritten. CSS is followed one level deep. The saved document still
+contains the page's own scripts, which may call the network. A real PDF print
+is not built: PNG sheets stay, and a PDF writer (or a crate) is the later path.
+
+**Tests.** `tests/find_across.rs` (5): a spaced query finding two phrases, a
+query across `hel<b>lo</b>` counted once with two rects in reading order, page
+order and wrap stepping, case folding and the empty query, and a narrow line
+that splits a phrase across two rects. `tests/downloads.rs` (2 more): the
+rewrite with colliding names, a query tag, a cross-origin link kept byte for
+byte, the CSS rewritten relative to its folder and the counts in the row; and
+the offline load, where the saved file is loaded from `file://` through the
+engine and renders its own text and images.
 
 ## Find, print, save and downloads batch (2026-12-11)
 

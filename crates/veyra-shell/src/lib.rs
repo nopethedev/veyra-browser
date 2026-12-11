@@ -460,6 +460,10 @@ pub struct Snapshot {
     pub save: bool,
     /// With `save`, also print the page to PNG sheets first.
     pub print: bool,
+    /// With `save`, save the page with its assets and rewritten links.
+    pub save_assets: bool,
+    /// With `save`, open the saved file from disk instead of Downloads.
+    pub open_saved: bool,
     /// Longest time to wait for the page to finish loading.
     pub wait: Duration,
 }
@@ -475,6 +479,8 @@ impl Default for Snapshot {
             find: None,
             save: false,
             print: false,
+            save_assets: false,
+            open_saved: false,
             wait: Duration::from_secs(20),
         }
     }
@@ -523,7 +529,12 @@ pub fn snapshot(opts: Snapshot, out: &std::path::Path) -> Result<(), String> {
         browser.downloads = std::rc::Rc::new(std::cell::RefCell::new(
             veyra_engine::Downloads::new(dir),
         ));
-        match browser.save_page_source() {
+        let saved = if opts.save_assets {
+            browser.save_page_complete()
+        } else {
+            browser.save_page_source()
+        };
+        match &saved {
             Ok(path) => eprintln!("saved {}", path.display()),
             Err(e) => eprintln!("save failed: {e}"),
         }
@@ -533,7 +544,10 @@ pub fn snapshot(opts: Snapshot, out: &std::path::Path) -> Result<(), String> {
                 Err(e) => eprintln!("print failed: {e}"),
             }
         }
-        browser.navigate("veyra://downloads");
+        match (opts.open_saved, &saved) {
+            (true, Ok(path)) => browser.navigate(&format!("file://{}", path.display())),
+            _ => browser.navigate("veyra://downloads"),
+        }
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(10) {
             browser.poll();
@@ -1223,10 +1237,10 @@ impl Shell {
                 .unwrap_or_default();
             bar.index = 0;
         }
-        let target = bar.matches.get(bar.index).copied();
+        let target = bar.matches.get(bar.index).cloned();
         self.find = Some(bar);
         if let (Some(m), Some(page)) = (target, self.browser.active_page_mut()) {
-            page.scroll_into_view(m.rect);
+            page.scroll_into_view(m.bounds());
         }
         self.pending_render = true;
     }
@@ -1239,10 +1253,10 @@ impl Shell {
             bar.searched.clear();
         }
         bar.step(back);
-        let target = bar.matches.get(bar.index).copied();
+        let target = bar.matches.get(bar.index).cloned();
         self.find = Some(bar);
         if let (Some(m), Some(page)) = (target, self.browser.active_page_mut()) {
-            page.scroll_into_view(m.rect);
+            page.scroll_into_view(m.bounds());
         }
         self.pending_render = true;
     }
@@ -1342,7 +1356,7 @@ impl Shell {
         let css_y = (y - CHROME_H) / zoom + scroll.y;
         bar.matches
             .iter()
-            .position(|m| m.rect.contains(veyra_common::Point::new(css_x, css_y)))
+            .position(|m| m.rects.iter().any(|r| r.contains(veyra_common::Point::new(css_x, css_y))))
     }
 
     fn main_menu_items(&self) -> Vec<menu::MenuItem> {
@@ -2035,18 +2049,22 @@ impl Shell {
                 .map(|t| t.page.scroll())
                 .unwrap_or_default();
             for (i, m) in bar.matches.iter().enumerate() {
-                let screen = Rect::new(
-                    (m.rect.x - scroll.x) * zoom,
-                    CHROME_H + (m.rect.y - scroll.y) * zoom,
-                    (m.rect.w * zoom).max(1.0),
-                    (m.rect.h * zoom).max(1.0),
-                );
                 let color = if i == bar.index {
                     Color::rgba(255, 138, 0, 130)
                 } else {
                     Color::rgba(255, 214, 0, 110)
                 };
-                canvas.fill_rect(screen, color, clip);
+                // Every fragment of the match is tinted, so a match that
+                // wraps or crosses an inline element reads as one hit.
+                for r in &m.rects {
+                    let screen = Rect::new(
+                        (r.x - scroll.x) * zoom,
+                        CHROME_H + (r.y - scroll.y) * zoom,
+                        (r.w * zoom).max(1.0),
+                        (r.h * zoom).max(1.0),
+                    );
+                    canvas.fill_rect(screen, color, clip);
+                }
             }
         }
         self.draw_find_bar(&mut canvas, w);
@@ -2826,7 +2844,7 @@ mod ui_tests {
             bar.query = TextEdit::new("cat");
         }
         shell.find_refresh();
-        let second = shell.find.as_ref().unwrap().matches[1].rect;
+        let second = shell.find.as_ref().unwrap().matches[1].bounds();
         for zoom in [1.0f32, 1.5, 0.67] {
             shell.set_zoom((zoom * 100.0) as u32, 1024, 768);
             let scroll = shell

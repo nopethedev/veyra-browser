@@ -1241,17 +1241,17 @@ impl Browser {
         }
     }
 
-    /// Writes the page and the same-origin images, stylesheets and scripts it
-    /// links into a folder beside it: `page.html` and `page_files/`. Links in
-    /// the HTML are not rewritten, so the saved document still points at the
-    /// network; the assets are there for inspection or for a later rewrite.
+    /// Writes the page and its same-origin assets so it opens offline: the
+    /// HTML references become `<page>_files/...` and each stylesheet's
+    /// `url()`s point at the saved copies. Cross-origin references are left
+    /// exactly as they were, and the count of each goes into the download row.
     pub fn save_page_complete(&mut self) -> Result<PathBuf, String> {
+        use crate::downloads as dl;
         let Some(tab) = self.tabs.get(self.active) else {
             return Err("There is no page to save.".into());
         };
         let name = Browser::page_file_name(&tab.page);
         let source = tab.page.url.to_string();
-        let host = tab.page.url.host.clone();
         let text = tab.page.source.clone();
         let client = tab.page.client.clone();
         let index = self.downloads.borrow().unique(&name);
@@ -1260,7 +1260,8 @@ impl Browser {
             .and_then(|s| s.to_str())
             .unwrap_or("page")
             .to_string();
-        let assets_dir = index.with_file_name(format!("{stem}_files"));
+        let files_dir_name = format!("{stem}_files");
+        let assets_dir = index.with_file_name(&files_dir_name);
         let fail = |browser: &mut Browser, reason: String| {
             browser.downloads.borrow_mut().record(
                 &name,
@@ -1271,42 +1272,112 @@ impl Browser {
             );
             Err(reason)
         };
-        if let Err(e) = std::fs::create_dir_all(&assets_dir) {
-            return fail(self, e.to_string());
-        }
-        if let Err(e) = std::fs::write(&index, text.as_bytes()) {
-            return fail(self, e.to_string());
-        }
-        let mut bytes = text.len() as u64;
-        let mut saved = 0usize;
-        for raw in crate::downloads::asset_urls(&text) {
-            let Some(target) = crate::downloads::resolve_url(&source, &raw) else { continue };
-            if target.scheme != "http" && target.scheme != "https" && target.scheme != "file" {
+        // Discovery: the HTML's own references, then one level inside each
+        // stylesheet. Each URL is fetched once.
+        let (html_refs, html_left) = dl::html_refs(&text, &source);
+        let mut urls: Vec<String> = Vec::new();
+        let mut bodies: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+        let mut css_bodies: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        let mut pending: Vec<(String, bool)> = html_refs.iter().map(|r| (r.url.clone(), r.css)).collect();
+        let mut css_left = 0usize;
+        let mut css_refs: std::collections::HashMap<String, Vec<dl::AssetRef>> = std::collections::HashMap::new();
+        while let Some((url, is_css)) = pending.pop() {
+            if bodies.contains_key(&url) {
                 continue;
             }
-            if target.scheme != "file" && target.host != host {
-                continue;
-            }
+            let Some(target) = veyra_common::Url::parse(&url) else { continue };
             let body = if target.scheme == "file" {
-                veyra_common::Url::parse(&target.to_string())
-                    .and_then(|u| std::fs::read(u.path.clone()).ok())
+                std::fs::read(&target.path).ok()
             } else {
                 client
-                    .fetch(
-                        Request::get(target.to_string())
-                            .kind(ResourceType::Other),
-                    )
+                    .fetch(Request::get(url.clone()).kind(ResourceType::Other))
                     .ok()
                     .map(|r| r.body)
             };
             let Some(body) = body else { continue };
-            let file = assets_dir.join(crate::downloads::asset_name(&target));
+            urls.push(url.clone());
+            if is_css || target.path.ends_with(".css") {
+                let css = String::from_utf8_lossy(&body).to_string();
+                let (refs, left) = dl::css_refs(&css, &url);
+                css_left += left;
+                for r in &refs {
+                    if !bodies.contains_key(&r.url) {
+                        pending.push((r.url.clone(), false));
+                    }
+                }
+                css_refs.insert(url.clone(), refs);
+                css_bodies.insert(url.clone(), css);
+            }
+            bodies.insert(url, body);
+        }
+        // Paths: keep each URL's directory, so same-named files never clash.
+        let mut rel: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for url in &urls {
+            let mut path = dl::asset_rel_path(url);
+            let mut n = 2;
+            while rel.values().any(|p| p == &path) {
+                let (stem_part, ext) = match path.rsplit_once('.') {
+                    Some((s, e)) => (s.to_string(), format!(".{e}")),
+                    None => (path.clone(), String::new()),
+                };
+                path = format!("{stem_part}-{n}{ext}");
+                n += 1;
+            }
+            rel.insert(url.clone(), path);
+        }
+        if let Err(e) = std::fs::create_dir_all(&assets_dir) {
+            return fail(self, e.to_string());
+        }
+        // Write the assets; a stylesheet has its url()s pointed at the saved
+        // copies, relative to the stylesheet's own folder.
+        let mut bytes = text.len() as u64;
+        let mut saved = 0usize;
+        for url in &urls {
+            let Some(path) = rel.get(url) else { continue };
+            let body = if let Some(css) = css_bodies.get(url) {
+                let own = path.clone();
+                let edits: Vec<(usize, usize, String)> = css_refs
+                    .get(url)
+                    .map(|refs| {
+                        refs.iter()
+                            .filter_map(|r| {
+                                rel.get(&r.url).map(|to| {
+                                    (r.start, r.end, dl::rel_between(&own, to))
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                dl::rewrite_spans(css, &edits).into_bytes()
+            } else {
+                bodies.get(url).cloned().unwrap_or_default()
+            };
+            let file = assets_dir.join(path);
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
             if std::fs::write(&file, &body).is_ok() {
                 bytes += body.len() as u64;
                 saved += 1;
             }
         }
-        let label = format!("{name} + {saved} assets");
+        // The document: every same-origin reference now points into the folder.
+        let edits: Vec<(usize, usize, String)> = html_refs
+            .iter()
+            .filter_map(|r| {
+                rel.get(&r.url)
+                    .map(|to| (r.start, r.end, format!("{files_dir_name}/{to}")))
+            })
+            .collect();
+        let rewritten = edits.len();
+        let html = dl::rewrite_spans(&text, &edits);
+        if let Err(e) = std::fs::write(&index, html.as_bytes()) {
+            return fail(self, e.to_string());
+        }
+        let left = html_left + css_left;
+        let label = format!(
+            "{name} + {saved} assets · {rewritten} links rewritten · {left} cross-origin left"
+        );
         self.downloads
             .borrow_mut()
             .record(&label, &source, index.clone(), bytes, "done");

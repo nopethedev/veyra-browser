@@ -27,10 +27,35 @@ use crate::state::WINDOW;
 use crate::state::DomState;
 
 /// One match of [`Page::find`], in page coordinates (scroll not applied).
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// A match can cross inline elements or wrap onto the next line, so it carries
+/// one rect per laid-out fragment it covers, in document order. `N of M`
+/// counts it once, and every rect is highlighted.
+#[derive(Clone, Debug, PartialEq)]
 pub struct FindMatch {
-    pub rect: Rect,
+    pub rects: Vec<Rect>,
+    /// The first element the match starts in, for callers that want a node.
     pub node: Option<NodeId>,
+}
+
+impl FindMatch {
+    /// The rect every fragment of the match fits in: what the bar scrolls
+    /// into view.
+    pub fn bounds(&self) -> Rect {
+        let mut it = self.rects.iter();
+        let Some(first) = it.next() else {
+            return Rect::new(0.0, 0.0, 0.0, 0.0);
+        };
+        let mut out = *first;
+        for r in it {
+            let x = out.x.min(r.x);
+            let y = out.y.min(r.y);
+            let right = out.right().max(r.right());
+            let bottom = out.bottom().max(r.bottom());
+            out = Rect::new(x, y, right - x, bottom - y);
+        }
+        out
+    }
 }
 
 /// Highest device-pixel ratio a page will render at. 8.0 covers 500% zoom on
@@ -2823,10 +2848,16 @@ impl Page {
         self.paint().to_png()
     }
 
-    /// Case-insensitive matches of `query` in the laid-out text, in page
-    /// document order. Each laid-out fragment is a word or a short run, so a
-    /// match never spans two of them: a query with a space between words
-    /// usually finds nothing (documented in HANDOFF).
+    /// Case-insensitive matches of `query` across the whole laid-out text, in
+    /// page document order.
+    ///
+    /// The finder matches in one stream built from every laid-out fragment: a
+    /// space is inserted only where the layout itself had one (a gap between
+    /// fragments) or where a fragment starts a new line. Adjacent inline runs
+    /// such as `hel`<b>`lo`</b> therefore join without a space and match as one
+    /// word. `N of M` counts a match once, however many fragments it covers.
+    /// The fold is ASCII-only, so a non-ASCII capital does not match its lower
+    /// case (documented in HANDOFF).
     pub fn find(&mut self, query: &str) -> Vec<FindMatch> {
         let needle: Vec<char> = query.chars().map(|c| c.to_ascii_lowercase()).collect();
         if needle.is_empty() {
@@ -2834,31 +2865,60 @@ impl Page {
         }
         self.ensure_layout();
         let Some(layout) = self.layout.as_ref() else { return Vec::new() };
-        let mut out = Vec::new();
-        for frag in &layout.texts {
+        // The joined text and, for each fragment, the char range it owns.
+        let mut hay: Vec<char> = Vec::new();
+        let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+        let mut prev: Option<Rect> = None;
+        for (i, frag) in layout.texts.iter().enumerate() {
             if frag.is_marker || frag.text.is_empty() {
                 continue;
             }
-            let hay: Vec<char> = frag.text.chars().map(|c| c.to_ascii_lowercase()).collect();
-            if hay.len() < needle.len() {
-                continue;
-            }
-            let mut i = 0;
-            while i + needle.len() <= hay.len() {
-                if hay[i..i + needle.len()] == needle[..] {
-                    let prefix: String = frag.text.chars().take(i).collect();
-                    let body: String = frag.text.chars().skip(i).take(needle.len()).collect();
-                    let x = TextMeasure::measure(&*self.fonts, &prefix, &frag.font);
-                    let w = TextMeasure::measure(&*self.fonts, &body, &frag.font).max(1.0);
-                    out.push(FindMatch {
-                        rect: Rect::new(frag.rect.x + x, frag.rect.y, w, frag.rect.h),
-                        node: frag.node,
-                    });
-                    i += needle.len();
-                } else {
-                    i += 1;
+            if let Some(p) = prev {
+                let new_line = (frag.rect.y - p.y).abs() > 0.5 || frag.rect.x < p.x;
+                let gap = frag.rect.x > p.right() + 0.5;
+                if new_line || gap {
+                    hay.push(' ');
                 }
             }
+            let start = hay.len();
+            hay.extend(frag.text.chars().map(|c| c.to_ascii_lowercase()));
+            spans.push((start, hay.len(), i));
+            prev = Some(frag.rect);
+        }
+        let n = needle.len();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + n <= hay.len() {
+            if hay[i..i + n] != needle[..] {
+                i += 1;
+                continue;
+            }
+            let end = i + n;
+            let mut rects = Vec::new();
+            let mut node = None;
+            for (start, stop, frag_index) in &spans {
+                if *stop <= i || *start >= end {
+                    continue;
+                }
+                let frag = &layout.texts[*frag_index];
+                let chars: Vec<char> = frag.text.chars().collect();
+                let a = i.max(*start) - start;
+                let b = (end.min(*stop) - start).min(chars.len());
+                if a >= b {
+                    continue;
+                }
+                let prefix: String = chars[..a].iter().collect();
+                let body: String = chars[a..b].iter().collect();
+                let x = TextMeasure::measure(&*self.fonts, &prefix, &frag.font);
+                let w = TextMeasure::measure(&*self.fonts, &body, &frag.font).max(1.0);
+                rects.push(Rect::new(frag.rect.x + x, frag.rect.y, w, frag.rect.h));
+                node = node.or(frag.node);
+            }
+            if !rects.is_empty() {
+                out.push(FindMatch { rects, node });
+            }
+            // Non-overlapping, like Chrome's find: "aa" in "aaa" is one match.
+            i = end;
         }
         out
     }

@@ -18,6 +18,7 @@ const PAGE: &str = "<!doctype html><html><head><link rel=stylesheet href=\"/s.cs
 <body style=\"margin:0\"><h1>Cat pictures</h1>\
 <p>A cat sat on a cat mat. The cat slept.</p>\
 <p>The dog watched the cat.</p>\
+<p>Inline split: hel<b>lo</b> there</p>\
 <img src=\"/logo.png\" width=\"16\" height=\"16\" alt=\"logo\">\
 </body></html>";
 
@@ -80,8 +81,15 @@ fn find_counts_and_orders_the_matches() {
     // "Cat" in the heading, three in the first paragraph, one in the second.
     assert_eq!(hits.len(), 5, "hits: {hits:?}");
     // Case-insensitive: the heading spells it "Cat".
-    assert!(hits.windows(2).all(|w| w[0].rect.y <= w[1].rect.y), "document order");
-    assert!(hits.iter().all(|h| h.rect.w > 0.0 && h.rect.h > 0.0 && h.node.is_some()));
+    assert!(
+        hits.windows(2).all(|w| w[0].bounds().y <= w[1].bounds().y),
+        "document order"
+    );
+    assert!(hits.iter().all(|h| {
+        !h.rects.is_empty()
+            && h.rects.iter().all(|r| r.w > 0.0 && r.h > 0.0)
+            && h.node.is_some()
+    }));
     // A query that no fragment contains gives nothing; so does an empty one.
     assert!(page.find("zebra").is_empty());
     assert!(page.find("").is_empty());
@@ -103,7 +111,7 @@ fn find_steps_through_every_match_and_wraps() {
     assert_eq!(index, 0, "a full lap comes back to the first match");
     index = step(index, true);
     assert_eq!(index, n - 1, "back from the first match wraps to the last");
-    assert_eq!(hits[index].rect.y, hits[n - 1].rect.y);
+    assert_eq!(hits[index].bounds().y, hits[n - 1].bounds().y);
 }
 
 #[test]
@@ -159,6 +167,130 @@ fn a_complete_save_writes_the_page_and_its_assets() {
     let row = browser.downloads.borrow().entries.last().cloned().expect("a row");
     assert!(row.name.contains("2 assets"), "row: {row:?}");
     assert!(row.bytes > 100);
+}
+
+/// A page whose links are all same-origin except one, with two files that
+/// share a name and one that needs a query tag.
+const OFFLINE: &str = "<!doctype html><html><head>\
+<link rel=stylesheet href=\"/css/site.css\"></head>\
+<body style=\"margin:0\"><h1>Offline copy</h1><p>Saved page text.</p>\
+<img src=\"/a/logo.png\"><img src=\"/b/logo.png\"><img src=\"/logo.png?v=1\">\
+<img src=\"https://example.invalid/bad.png\">\
+<script src=\"/js/app.js\"></script></body></html>";
+
+const SITE_CSS: &str = "body{background:url(/bg.png)}h1{background-image:url('/a/logo.png')}";
+
+fn offline_server() -> TestServer {
+    TestServer::start(vec![
+        Route::new("/page2", 200, "text/html", OFFLINE),
+        Route::new("/css/site.css", 200, "text/css", SITE_CSS),
+        Route::new("/js/app.js", 200, "text/javascript", "window.saved = true;"),
+        Route::new("/a/logo.png", 200, "image/png", PNG),
+        Route::new("/b/logo.png", 200, "image/png", PNG),
+        Route::new("/logo.png", 200, "image/png", PNG),
+        Route::new("/bg.png", 200, "image/png", PNG),
+    ])
+}
+
+#[test]
+fn a_complete_save_rewrites_same_origin_links_and_leaves_the_rest() {
+    let dir = temp_dir("offline");
+    let server = offline_server();
+    let mut browser = Browser::new(Size::new(1024.0, 768.0));
+    browser.downloads = Rc::new(RefCell::new(Downloads::new(dir.clone())));
+    browser.navigate(&server.url("/page2"));
+    settle(&mut browser);
+    let index = browser.save_page_complete().expect("saved");
+    let files = format!(
+        "{}_files",
+        index.file_stem().and_then(|s| s.to_str()).expect("a stem")
+    );
+    let html = std::fs::read_to_string(&index).expect("html");
+    // The five same-origin references point into the asset folder.
+    for target in [
+        "css/site.css",
+        "a/logo.png",
+        "b/logo.png",
+        "logo-v_1.png",
+        "js/app.js",
+    ] {
+        let want = format!("{files}/{target}");
+        assert!(html.contains(&want), "{want} missing from:\n{html}");
+    }
+    // The cross-origin image is untouched, byte for byte.
+    assert!(html.contains("https://example.invalid/bad.png"), "cross-origin kept");
+    assert!(!html.contains("page_files/https"), "no rewrite of the foreign URL");
+    // Two files with the same name live in different folders, and the query
+    // variant does not collide with the plain one.
+    for path in [
+        "a/logo.png",
+        "b/logo.png",
+        "logo-v_1.png",
+        "bg.png",
+        "css/site.css",
+        "js/app.js",
+    ] {
+        let want = dir.join(&files).join(path);
+        assert!(want.exists(), "{} was not written", want.display());
+    }
+    // The stylesheet points at its own copies, relative to its folder.
+    let css = std::fs::read_to_string(dir.join(&files).join("css/site.css")).expect("css");
+    assert!(css.contains("url(../bg.png)"), "css: {css}");
+    assert!(css.contains("url('../a/logo.png')"), "css: {css}");
+    // The row says what it did.
+    let row = browser.downloads.borrow().entries.last().cloned().expect("row");
+    assert!(row.name.contains("5 links rewritten"), "row: {}", row.name);
+    assert!(row.name.contains("1 cross-origin left"), "row: {}", row.name);
+    assert!(row.name.contains("6 assets"), "row: {}", row.name);
+}
+
+#[test]
+fn the_saved_page_loads_from_disk_and_renders() {
+    let dir = temp_dir("reload");
+    let server = offline_server();
+    let mut browser = Browser::new(Size::new(1024.0, 768.0));
+    browser.downloads = Rc::new(RefCell::new(Downloads::new(dir.clone())));
+    browser.navigate(&server.url("/page2"));
+    settle(&mut browser);
+    let index = browser.save_page_complete().expect("saved");
+    let files = format!(
+        "{}_files",
+        index.file_stem().and_then(|s| s.to_str()).expect("a stem")
+    );
+    // Load what was written through the engine, from disk only.
+    let mut page = Page::load(
+        &format!("file://{}", index.display()),
+        LoadOptions {
+            viewport: Size::new(1024.0, 768.0),
+            scripts: false,
+            ..LoadOptions::default()
+        },
+    );
+    for _ in 0..60 {
+        page.poll_load();
+        page.run_event_loop_for(20);
+    }
+    let text = page
+        .js
+        .eval_script("document.body.innerText")
+        .ok()
+        .and_then(|v| page.js.to_string(&v).ok())
+        .unwrap_or_default();
+    assert!(text.contains("Offline copy"), "page text: {text:?}");
+    assert!(text.contains("Saved page text."), "page text: {text:?}");
+    // The rewritten images point into the folder, and the folder is there.
+    let srcs = page
+        .js
+        .eval_script("Array.from(document.images).map(i => i.getAttribute('src')).join('|')")
+        .ok()
+        .and_then(|v| page.js.to_string(&v).ok())
+        .unwrap_or_default();
+    let want = format!("{files}/a/logo.png");
+    assert!(srcs.contains(&want), "images: {srcs}");
+    assert!(dir.join(&files).is_dir(), "the asset folder exists");
+    // Non-blank render: the saved document paints something.
+    let canvas = page.paint();
+    assert!(canvas.width > 0 && canvas.height > 0);
 }
 
 #[test]
