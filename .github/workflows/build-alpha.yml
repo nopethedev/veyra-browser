@@ -184,7 +184,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "android: building for tag '${tag:-<none>}' at $(git rev-parse --short HEAD)"
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -199,9 +199,13 @@ jobs:
             -o "$RUNNER_TEMP/cmdline-tools.zip"
           unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$sdk/cmdline-tools"
           mv "$sdk/cmdline-tools/cmdline-tools" "$sdk/cmdline-tools/latest"
+          # `yes` ends with a broken pipe when sdkmanager stops reading, and
+          # `pipefail` would turn that into a failed step.
+          set +o pipefail
           yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" --licenses > /dev/null
+          set -o pipefail
           "$sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" \
-            "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973" > /dev/null
+            "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;27.0.12077973"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$sdk/ndk/27.0.12077973" >> "$GITHUB_ENV"
