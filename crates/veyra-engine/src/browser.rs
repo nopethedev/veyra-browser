@@ -1128,6 +1128,20 @@ impl Browser {
         }
     }
 
+    /// Applies the settings that change rendering to every open tab: the theme
+    /// decides what `prefers-color-scheme` reports, so a page with a dark
+    /// variant restyles on its next paint. Cheap to call every frame; a page
+    /// whose value already matches is left alone.
+    pub fn apply_settings(&mut self) {
+        let dark = self.settings.borrow().theme.prefers_dark();
+        for tab in &mut self.tabs {
+            tab.page.set_media_dark(dark);
+        }
+        if let Some(page) = self.building.as_mut() {
+            page.set_media_dark(dark);
+        }
+    }
+
     pub fn bookmark_current(&mut self) {
         let Some(tab) = self.tabs.get(self.active) else { return };
         let url = tab.page.url.clone();

@@ -86,6 +86,7 @@ fn real_main() -> ExitCode {
             }
         }
         "shot" | "screenshot" => shot(&args[1..]),
+        "chrome" => chrome(&args[1..]),
         "dump" => dump(&args[1..]),
         "eval" => eval(&args[1..]),
         "boxes" => boxes(&args[1..]),
@@ -124,6 +125,8 @@ fn print_help() {
              --load-extension=<path>     Load an unpacked MV2/MV3 dir or signed .crx (repeatable)\n\
          veyra shot <url> <out.png>      Render a page headlessly to a PNG\n\
              --width N --height N --wait MS --scroll Y --script JS --full-page --dpr N\n\
+         veyra chrome <out.png>          Draw the browser's own chrome to a PNG\n\
+             --url U --width N --height N --menu --section NAME --wait MS\n\
          veyra dump <url>                Print document/render/JS diagnostics\n\
          --width N --height N --wait MS\n\
          veyra eval <url> <js>           Evaluate JavaScript after the page loads\n\
@@ -149,6 +152,12 @@ struct Flags {
     hover: Option<String>,
     /// `--focus SELECTOR`: focus the first match, so `:focus` rules apply.
     focus: Option<String>,
+    /// `veyra chrome`: open the three-dot menu before the frame is drawn.
+    menu: bool,
+    /// `veyra chrome`: click a settings sidebar section first.
+    section: Option<String>,
+    /// `veyra chrome`: the URL to show behind the chrome.
+    url: Option<String>,
     positional: Vec<String>,
 }
 
@@ -199,6 +208,18 @@ fn parse_flags(args: &[String]) -> Flags {
             }
             "--focus" => {
                 flags.focus = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--menu" => {
+                flags.menu = true;
+                i += 1;
+            }
+            "--section" => {
+                flags.section = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--url" => {
+                flags.url = args.get(i + 1).cloned();
                 i += 2;
             }
             other => {
@@ -315,6 +336,39 @@ fn shot(args: &[String]) -> ExitCode {
     }
     println!("saved {out} ({} bytes)", png.len());
     ExitCode::SUCCESS
+}
+
+/// `veyra chrome`: the browser's own UI, drawn by the same shell code the
+/// window uses, so the toolbar menu and the settings page can be checked on a
+/// machine with no display.
+fn chrome(args: &[String]) -> ExitCode {
+    let flags = parse_flags(args);
+    let Some(out) = flags.positional.first() else {
+        eprintln!(
+            "usage: veyra chrome <out.png> [--url U] [--width N] [--height N] [--menu] \
+             [--section NAME] [--wait MS]"
+        );
+        return ExitCode::FAILURE;
+    };
+    let wait = if flags.wait > 0 { flags.wait } else { 20_000 };
+    let opts = veyra_shell::Snapshot {
+        url: flags.url.clone().unwrap_or_else(|| "veyra://settings".into()),
+        width: flags.width.unwrap_or(1024.0) as usize,
+        height: flags.height.unwrap_or(768.0) as usize,
+        menu: flags.menu,
+        section: flags.section.clone(),
+        wait: std::time::Duration::from_millis(wait),
+    };
+    match veyra_shell::snapshot(opts, std::path::Path::new(out)) {
+        Ok(()) => {
+            println!("saved {out}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("veyra: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn dump(args: &[String]) -> ExitCode {

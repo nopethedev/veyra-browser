@@ -2,7 +2,11 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. **Latest state (2026-12-10, one shadow path):** workspace tests
+below. **Latest state (2026-12-11, toolbar menu and settings page):** workspace tests
+**623 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite
+**161/161** in Veyra, all nine page goldens byte-identical; see
+[the menu and settings batch](#toolbar-menu-and-settings-page-batch-2026-12-11).
+Before it (2026-12-10, one shadow path): workspace tests
 **599 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
 in Veyra and Chromium, 60-capture sweep `artifacts/realpages-r17` median
 8.84% (comparable 8.795%); see
@@ -41,6 +45,74 @@ measure exactly like Chromium and its 1024 capture is the same height (23,203px)
 Several fidelity fixes in this checkpoint are deliberately incomplete; the open
 blockers are listed first, and the ranked engine gaps are in
 [Known gaps](#known-gaps-ranked-by-impact).
+
+## Toolbar menu and settings page batch (2026-12-11)
+
+The browser's own UI now has a three-dot menu and a real settings page. See
+[`ui/menu-and-settings.md`](../ui/menu-and-settings.md) for the structure.
+
+**Where the shell lives.** `crates/veyra-shell/src/lib.rs` is the desktop
+window in Rust: tabs, address bar, bookmarks bar, history/bookmarks overlays,
+developer panel and the menus, all drawn with `veyra_paint::Canvas` into a
+`minifb` framebuffer. The chrome is **not** HTML; the engine is only used for
+the page area. The shell is built for a desktop window (default 1280x820,
+resizable, refuses to draw below 360x240) and the phone skin is a separate
+file, `android/src/lib.rs`, with its own chrome and inspect sheet — untouched
+by this batch.
+
+**Palette.** `Palette::of(dark)` replaces the old fixed dark constants. Light
+is Chrome's light chrome (white toolbar, `#dee1e6` tab strip, `#f1f3f4`
+address bar, `#dadce0` lines, `#202124`/`#5f6368` text, one blue accent
+`#1a73e8`); dark keeps the same structure with `#8ab4f8`. The mint accent is
+gone from the chrome.
+
+**Menu.** `crates/veyra-shell/src/menu.rs` holds the item model, placement
+(4px under the button, flipped above when there is no room, clamped inside the
+window), hit testing and the keyboard walk. The toolbar menu right-aligns with
+its button, the context menu opens at the pointer. A disabled row always
+carries its reason, the menu shows it in a footer strip on hover and on
+keyboard focus, and `Menu::missing_reasons()` plus tests enforce the rule.
+Working rows: New tab, History, Bookmarks, Cut/Copy/Paste, Settings, About
+Veyra, plus Back/Forward/Reload/Inspect in the context menu. New window,
+incognito, Downloads, the zoom row, Print, Find, Cast, Save, Share and Help
+are listed disabled with their reasons. Escape, an outside click and window
+blur close a menu; `Menu`, `Alt+F` and the button open it; arrows move and
+Enter activates.
+
+**Settings.** `veyra://settings` was already an engine-rendered document with a
+`window.veyra` bridge; it is now a `chrome://settings`-shaped page: 52px header,
+228px sidebar with eight sections, 680px content pane, 40px rows, 1px borders,
+`not built yet` marks on rows that cannot work. `Settings` gained `theme`,
+`search_engine`, `on_startup`, `font_size` and `page_zoom`, all saved to
+`settings.tsv` with defaults and unknown-key tolerance. Wired: theme (chrome
+palette, and `prefers-color-scheme` for pages through `Page::set_media_dark` +
+`Browser::apply_settings`), search engine (address-bar query URLs), JavaScript
+sandbox, user scripts, extension list. Stored but **not** wired: font size,
+page zoom, on startup. Not built at all, and said so on the row: third-party
+cookies, Safe Browsing, downloads, language, spell check, browser update check.
+
+**Pixels.** All nine page renders are byte-identical to the previous chunk:
+`39497bc7…` structural, `636e8102…` hover-focus plain, `43ed8988…` hover,
+`07aabfec…` focus, `6f07ed40…` dom-large, `021834c5…` text-heavy,
+`3f7b1646…` table-large, `b493f3e6…` paint-heavy, `45842b9d…`
+script-mutate. `media_dark` defaults to false, so the new restyle branch never
+runs for a default settings file.
+
+**Proof.** `veyra chrome` draws the shell without a window (same `compose`
+path, `Shell::headless`). Six PNGs in
+[`perf/ui-menu-2026-12-11/`](../perf/ui-menu-2026-12-11/):
+`toolbar-menu-1024x768.png`, `settings-appearance-1024x768.png`,
+`settings-about-1024x768.png` and the three at 412x915
+(`toolbar-menu-phone.png`, `settings-appearance-phone.png`,
+`settings-about-phone.png`). Workspace tests **623 passed, 0 failed, 1
+ignored** (19 in `veyra-shell`, 6 new in `veyra-engine::settings`), conformance
+**135/135**, testsite **161/161**. At 1024x768 the menu opens under the button, fits
+fully in the window, has New tab focused (blue ring), `not built` on nine rows
+and the hint footer showing `Ctrl+T`; the settings page behind it
+shows the grey sidebar to the bottom of the viewport with Appearance selected
+and System / 16 px / 100% selects. At 412x915 the sidebar collapses to a
+wrapped chip row with full-width selects, the address bar keeps 144px, the
+three-dot menu is 304px wide and still fully on screen.
 
 ## Performance round (2026-12-09)
 

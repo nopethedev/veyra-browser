@@ -1501,6 +1501,12 @@ impl Page {
         }
         page.timings.script_ms +=
             user_scripts_started.elapsed().as_millis() as u64;
+        // `prefers-color-scheme` starts from the browser theme, so a page that
+        // ships a dark variant renders it on its first paint.
+        if let Some(settings) = opts.settings.as_ref() {
+            let dark = settings.borrow().theme.prefers_dark();
+            page.state.borrow_mut().media_dark = dark;
+        }
         // `veyra://settings` is the only document with the settings bridge.
         if page.url.scheme == "veyra" && crate::page::veyra_page_name(&page.url) == "settings" {
             let settings = opts.settings.clone().unwrap_or_else(|| {
@@ -1720,6 +1726,23 @@ impl Page {
         self.layout_generation += 1;
     }
 
+    /// Sets the value `prefers-color-scheme` reports. The next paint restyles
+    /// the document, because a media query can change any element's rules.
+    pub fn set_media_dark(&mut self, dark: bool) {
+        if self.state.borrow().media_dark == dark {
+            return;
+        }
+        {
+            let mut s = self.state.borrow_mut();
+            s.media_dark = dark;
+            s.dirty = true;
+        }
+        self.paint_cache = None;
+        self.recorded = None;
+        self.paint_stale = true;
+        self.layout_generation += 1;
+    }
+
     pub fn rebuild(&mut self) {
         let trace = std::env::var_os("VEYRA_DEBUG_LOAD").is_some();
         let t0 = std::time::Instant::now();
@@ -1748,8 +1771,18 @@ impl Page {
             let wanted = Size::new(self.viewport.w.max(1.0), self.viewport.h.max(1.0));
             let viewport_changed = s.styles.media.viewport != wanted;
             s.styles.set_viewport(self.viewport.w, self.viewport.h);
+            // `prefers-color-scheme` follows the browser's theme. A change is a
+            // whole-document restyle like a viewport change, because a media
+            // query can change any element's rules.
+            let dark = s.media_dark;
+            let media_changed = s.styles.media.prefers_dark != dark;
+            s.styles.media.prefers_dark = dark;
             let t_compute = std::time::Instant::now();
-            if viewport_changed || s.style_sources_cache.is_none() || s.styles.styles.is_empty() {
+            if viewport_changed
+                || media_changed
+                || s.style_sources_cache.is_none()
+                || s.styles.styles.is_empty()
+            {
                 if trace {
                     eprintln!(
                         "REBUILD full-restyle viewport_changed={viewport_changed} ({:?} -> {:?}) cache={} styles={}",

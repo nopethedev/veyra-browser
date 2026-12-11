@@ -56,9 +56,16 @@ fn the_settings_page_lists_toggles_and_removes_a_live_extension() {
     let mut browser = load(browser, "veyra://settings");
     let page = browser.active_page_mut().unwrap();
     assert_eq!(eval(page, "document.title"), "Veyra settings");
+    // The header is the chrome://settings shape: the brand and the title.
     assert_eq!(
         eval(page, "document.querySelector('header h1').textContent"),
-        "Veyra settings."
+        "Veyra Settings"
+    );
+    // A sidebar row per section, and only the first pane is shown.
+    assert_eq!(eval(page, "document.querySelectorAll('nav .nav').length"), "8");
+    assert_eq!(
+        eval(page, "document.getElementById('pane-appearance').className"),
+        "pane on"
     );
     // The bridge is the only path to these natives.
     assert_eq!(eval(page, "typeof window.veyra"), "object");

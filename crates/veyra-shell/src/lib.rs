@@ -1,6 +1,9 @@
 //! Veyra's desktop shell: a framebuffer window with tabs, an address bar,
-//! bookmarks, history and a small developer panel. Rendering is entirely
-//! software; the window backend only supplies pixels and input events.
+//! bookmarks, history, a three-dot menu, a page context menu and a small
+//! developer panel. Rendering is entirely software; the window backend only
+//! supplies pixels and input events.
+
+mod menu;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,13 +25,69 @@ const CHROME_H: f32 = TAB_H + TOOL_H + BOOK_H;
 const TAB_W: f32 = 188.0;
 const OVERLAY_W: f32 = 430.0;
 
-const BG: Color = Color::rgb(22, 24, 29);
-const BG2: Color = Color::rgb(30, 33, 40);
-const BG3: Color = Color::rgb(42, 46, 56);
-const FG: Color = Color::rgb(232, 236, 244);
-const DIM: Color = Color::rgb(148, 158, 176);
-const ACCENT: Color = Color::rgb(110, 231, 183);
-const ACCENT_DARK: Color = Color::rgb(24, 62, 52);
+/// Colours of the browser's own surfaces. Light is Chrome's light chrome:
+/// white toolbar, grey tab strip, one blue accent. Dark keeps the same
+/// structure with the palette Chrome uses on a dark desktop.
+#[derive(Clone, Copy, Debug)]
+struct Palette {
+    /// Toolbar, bookmarks bar and menus.
+    surface: Color,
+    /// The tab strip behind the tabs.
+    tabstrip: Color,
+    /// Address bar fill, hover fills, chips.
+    raised: Color,
+    /// 1px separators and borders.
+    line: Color,
+    fg: Color,
+    dim: Color,
+    accent: Color,
+    /// Tinted background behind a focused or selected row.
+    accent_soft: Color,
+    menu_border: Color,
+    /// Flat translucent strips that stand in for a blurred shadow.
+    shadow_soft: Color,
+    shadow_mid: Color,
+    scroll_track: Color,
+    scroll_thumb: Color,
+}
+
+impl Palette {
+    fn of(dark: bool) -> Palette {
+        if dark {
+            Palette {
+                surface: Color::rgb(41, 42, 45),
+                tabstrip: Color::rgb(32, 33, 36),
+                raised: Color::rgb(53, 54, 58),
+                line: Color::rgb(60, 64, 67),
+                fg: Color::rgb(232, 234, 237),
+                dim: Color::rgb(154, 160, 166),
+                accent: Color::rgb(138, 180, 248),
+                accent_soft: Color::rgb(27, 58, 87),
+                menu_border: Color::rgb(60, 64, 67),
+                shadow_soft: Color::rgba(0, 0, 0, 40),
+                shadow_mid: Color::rgba(0, 0, 0, 70),
+                scroll_track: Color::rgba(255, 255, 255, 14),
+                scroll_thumb: Color::rgba(255, 255, 255, 70),
+            }
+        } else {
+            Palette {
+                surface: Color::rgb(255, 255, 255),
+                tabstrip: Color::rgb(222, 225, 230),
+                raised: Color::rgb(241, 243, 244),
+                line: Color::rgb(218, 220, 224),
+                fg: Color::rgb(32, 33, 36),
+                dim: Color::rgb(95, 99, 104),
+                accent: Color::rgb(26, 115, 232),
+                accent_soft: Color::rgb(232, 240, 254),
+                menu_border: Color::rgb(218, 220, 224),
+                shadow_soft: Color::rgba(0, 0, 0, 18),
+                shadow_mid: Color::rgba(0, 0, 0, 30),
+                scroll_track: Color::rgba(0, 0, 0, 18),
+                scroll_thumb: Color::rgba(0, 0, 0, 90),
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Overlay {
@@ -81,6 +140,19 @@ struct Shell {
     /// the same bytes.
     frame: Option<Canvas>,
     buffer: Vec<u32>,
+    /// Colours for the current theme.
+    p: Palette,
+    /// The toolbar's three-dot menu, when it is open.
+    menu: Option<menu::Menu>,
+    /// The page context menu, when it is open.
+    ctx: Option<menu::Menu>,
+    /// Right button state, so one press opens the context menu once.
+    right_down: bool,
+    /// Last pointer position, for button hover states.
+    pointer: (f32, f32),
+    /// The three-dot button keeps a focus ring after Escape closes the menu,
+    /// as the focus returns to the button.
+    menu_focus_ring: bool,
 }
 
 pub fn run(home: Option<String>) -> Result<(), String> {
@@ -107,7 +179,8 @@ pub fn run_with_extensions(home: Option<String>, extensions: &[String]) -> Resul
     }
     if let Some(home) = home {
         if !home.trim().is_empty() {
-            browser.navigate(&normalize_url(&home));
+            let engine = browser.settings.borrow().search_engine.clone();
+            browser.navigate(&normalize_url(&home, &engine));
         }
     }
     let mut window = Window::new(
@@ -136,6 +209,7 @@ pub fn run_with_extensions(home: Option<String>, extensions: &[String]) -> Resul
     let typed = Rc::new(RefCell::new(Vec::new()));
     window.set_input_callback(Box::new(TypedChars(typed.clone())));
     let extension_label = extension_label(&browser);
+    let palette_dark = browser_settings_dark(&browser);
     let mut shell = Shell {
         browser,
         fonts: FontSystem::new(),
@@ -156,7 +230,14 @@ pub fn run_with_extensions(home: Option<String>, extensions: &[String]) -> Resul
         pending_render: true,
         frame: None,
         buffer: Vec::new(),
+        p: Palette::of(palette_dark),
+        menu: None,
+        ctx: None,
+        right_down: false,
+        pointer: (-1.0, -1.0),
+        menu_focus_ring: false,
     };
+    shell.browser.apply_settings();
     shell.dev.height = load_dev_height();
     shell.resize(1280, 820);
     while window.is_open() {
@@ -285,7 +366,112 @@ fn gpu_presenter(window: &Window) -> Option<gpu::GpuPresenter> {
     }
 }
 
+/// One shell frame drawn without a window, for screenshots and tests.
+pub struct Snapshot {
+    pub url: String,
+    pub width: usize,
+    pub height: usize,
+    /// Open the three-dot menu before the frame is drawn.
+    pub menu: bool,
+    /// Click a settings sidebar section before the frame is drawn.
+    pub section: Option<String>,
+    /// Longest time to wait for the page to finish loading.
+    pub wait: Duration,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Snapshot {
+            url: "veyra://newtab".into(),
+            width: 1024,
+            height: 768,
+            menu: false,
+            section: None,
+            wait: Duration::from_secs(20),
+        }
+    }
+}
+
+/// Draws one shell frame (chrome and page) and writes it as a PNG. Nothing in
+/// this path needs a window, so the menu, the settings page and the phone width
+/// can be captured on a machine without a display.
+pub fn snapshot(opts: Snapshot, out: &std::path::Path) -> Result<(), String> {
+    let w = opts.width.max(360);
+    let h = opts.height.max(240);
+    let mut browser = Browser::new(Size::new(w as f32, (h as f32 - CHROME_H).max(1.0)));
+    browser.apply_settings();
+    let engine = browser.settings.borrow().search_engine.clone();
+    let url = normalize_url(&opts.url, &engine);
+    browser.navigate(&url);
+    let started = Instant::now();
+    loop {
+        browser.poll();
+        if !browser.is_loading() || started.elapsed() >= opts.wait {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if let Some(section) = opts.section.as_deref() {
+        if let Some(page) = browser.active_page_mut() {
+            // The settings page switches sections from a click on its sidebar,
+            // so the screenshot path uses the same control a user does.
+            let js = format!(
+                "(function(){{var n=document.getElementById('nav-{section}'); if(n) n.click();}})()"
+            );
+            if let Err(e) = page.run_js(&js) {
+                eprintln!("veyra: section click failed: {e}");
+            }
+        }
+        for _ in 0..4 {
+            browser.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let mut shell = Shell::headless(browser);
+    shell.resize(w, h);
+    if opts.menu {
+        shell.open_main_menu(w, h);
+    }
+    let mut canvas = Canvas::new(w, h);
+    shell.compose(&mut canvas, w, h);
+    canvas.save_png(out).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+    Ok(())
+}
+
 impl Shell {
+    /// A shell with no window: the same drawing and input code, for snapshots
+    /// and for tests of the menus.
+    fn headless(browser: Browser) -> Shell {
+        let palette_dark = browser_settings_dark(&browser);
+        Shell {
+            browser,
+            fonts: FontSystem::new(),
+            editing: false,
+            address: TextEdit::default(),
+            typed: Rc::new(RefCell::new(Vec::new())),
+            clipboard: None,
+            local_clipboard: String::new(),
+            overlay: Overlay::None,
+            dev: DevPanel::new(),
+            dev_drag: None,
+            status: String::new(),
+            extension_label: String::new(),
+            mouse_down: false,
+            last_size: (0, 0),
+            last_tick: Instant::now(),
+            spinner: 0.0,
+            pending_render: true,
+            frame: None,
+            buffer: Vec::new(),
+            p: Palette::of(palette_dark),
+            menu: None,
+            ctx: None,
+            right_down: false,
+            pointer: (-1.0, -1.0),
+            menu_focus_ring: false,
+        }
+    }
+
     fn resize(&mut self, w: usize, h: usize) {
         self.pending_render = true;
         self.last_size = (w, h);
@@ -343,7 +529,8 @@ impl Shell {
     }
 
     fn navigate(&mut self, input: &str) {
-        let url = normalize_url(input);
+        let engine = self.browser.settings.borrow().search_engine.clone();
+        let url = normalize_url(input, &engine);
         if url.is_empty() {
             return;
         }
@@ -367,10 +554,38 @@ impl Shell {
         if std::env::var_os("VEYRA_DEBUG_KEYS").is_some() && !down.is_empty() {
             eprintln!("[keys] down={down:?} typed={:?}", self.typed.borrow());
         }
+        // Losing the window's focus closes an open menu, as in Chrome.
+        if self.menu_open() && !window.is_active() {
+            self.close_menus();
+            activity = true;
+        }
+
         // Shortcuts fire once per press.
         for key in window.get_keys_pressed(KeyRepeat::No) {
             activity = true;
+            // While a menu is open it is modal: arrows move, Enter activates,
+            // Escape closes, and every other key is swallowed.
+            if self.menu_open() {
+                match key {
+                    Key::Down => {
+                        if let Some(m) = self.focused_menu_mut() {
+                            m.move_focus(1);
+                        }
+                    }
+                    Key::Up => {
+                        if let Some(m) = self.focused_menu_mut() {
+                            m.move_focus(-1);
+                        }
+                    }
+                    Key::Enter => self.activate_focused(w, h),
+                    _ => self.close_menus(),
+                }
+                self.pending_render = true;
+                continue;
+            }
             match key {
+                Key::Menu => self.open_main_menu(w, h),
+                Key::F if alt => self.open_main_menu(w, h),
                 Key::F5 => self.browser.reload(),
                 Key::F12 => self.toggle_devtools(w, h),
                 Key::Escape => {
@@ -443,6 +658,9 @@ impl Shell {
 
         // Editing and navigation keys repeat while held.
         for key in window.get_keys_pressed(KeyRepeat::Yes) {
+            if self.menu_open() {
+                continue;
+            }
             let name = match key {
                 Key::Backspace => "Backspace",
                 Key::Delete => "Delete",
@@ -485,7 +703,7 @@ impl Shell {
         if !typed.is_empty() {
             activity = true;
         }
-        if !typed.is_empty() && !ctrl && !alt {
+        if !typed.is_empty() && !ctrl && !alt && !self.menu_open() {
             if self.dev.open && self.dev.console_focus {
                 let Shell { browser, dev, .. } = self;
                 if let Some(page) = browser.active_page_mut() {
@@ -505,10 +723,40 @@ impl Shell {
 
         // Content area clicking and wheel scrolling.
         let (mx, my) = window.get_mouse_pos(MouseMode::Discard).unwrap_or((-1.0, -1.0));
+        self.pointer = (mx, my);
         let down = window.get_mouse_down(MouseButton::Left);
         let pressed = down && !self.mouse_down;
         let released = !down && self.mouse_down;
         if down || pressed {
+            activity = true;
+        }
+        // Pointer hover moves the menu's highlight and its footer note.
+        if self.menu_open() {
+            let before = self
+                .menu
+                .as_ref()
+                .or(self.ctx.as_ref())
+                .map(|m| (m.hover, m.note.clone()));
+            if let Some(m) = self.focused_menu_mut() {
+                if mx >= 0.0 && my >= 0.0 {
+                    m.set_hover(mx, my);
+                }
+            }
+            let after = self
+                .menu
+                .as_ref()
+                .or(self.ctx.as_ref())
+                .map(|m| (m.hover, m.note.clone()));
+            if before != after {
+                activity = true;
+            }
+        }
+        // Right button: the page context menu. One press opens it once.
+        let right = window.get_mouse_down(MouseButton::Right);
+        let right_pressed = right && !self.right_down;
+        self.right_down = right;
+        if right_pressed && mx >= 0.0 && my >= 0.0 && self.dev_drag.is_none() {
+            self.open_context_menu(mx, my, w, h);
             activity = true;
         }
         if self.dev.open {
@@ -563,7 +811,10 @@ impl Shell {
                         dev.wheel(page, wheel_y * 120.0);
                     }
                 }
-                _ if my as f32 >= CHROME_H && self.overlay == Overlay::None => {
+                _ if my as f32 >= CHROME_H
+                    && self.overlay == Overlay::None
+                    && !self.menu_open() =>
+                {
                     if let Some(page) = self.active_page_mut() {
                         // Whole pixels keep the incremental scroll path (shift the
                         // painted bitmap, rasterise only the exposed strip) usable.
@@ -675,7 +926,361 @@ impl Shell {
         self.overlay = if self.overlay == overlay { Overlay::None } else { overlay };
     }
 
+    // ---- menus ----------------------------------------------------------
+
+    /// The three-dot button at the right end of the toolbar.
+    fn menu_button(&self, w: usize) -> Rect {
+        Rect::new(w as f32 - 40.0, TAB_H + 8.0, 32.0, 30.0)
+    }
+
+    fn bookmark_button(&self, w: usize) -> Rect {
+        Rect::new(w as f32 - 76.0, TAB_H + 8.0, 32.0, 30.0)
+    }
+
+    fn history_button(&self, w: usize) -> Rect {
+        Rect::new(w as f32 - 112.0, TAB_H + 8.0, 32.0, 30.0)
+    }
+
+    fn zoom_percent(&self) -> u32 {
+        self.browser.settings.borrow().page_zoom
+    }
+
+    /// Every row the three-dot menu shows. A row that cannot work yet is
+    /// listed with the reason it is off; the menu draws that reason on hover
+    /// and under keyboard focus.
+    fn main_menu_items(&self) -> Vec<menu::MenuItem> {
+        use menu::MenuItem as I;
+        let bookmarks = self.browser.bookmarks.len();
+        vec![
+            I::action("new_tab", "New tab", true, "").with_hint("Ctrl+T"),
+            I::off(
+                "new_window",
+                "New window",
+                "Veyra opens one window; a second window is not built yet.",
+            ),
+            I::off(
+                "new_incognito",
+                "New incognito window",
+                "Private browsing is not built into the engine yet.",
+            ),
+            I::separator(),
+            I::action("history", "History", true, "").with_hint("Ctrl+H · pages you visited"),
+            I::off(
+                "downloads",
+                "Downloads",
+                "No download manager yet, so there is nothing to list.",
+            ),
+            I::action("bookmarks", "Bookmarks", true, "").with_hint(match bookmarks {
+                0 => "No bookmarks yet · Ctrl+D saves one".to_string(),
+                n => format!("{n} saved"),
+            }),
+            I::separator(),
+            I::zoom(
+                self.zoom_percent(),
+                false,
+                "Page zoom is not built into the renderer yet; the value is stored only.",
+            ),
+            I::separator(),
+            I::off("print", "Print…", "Printing is not built yet."),
+            I::off("find", "Find and edit", "Find in page is not built yet."),
+            I::action("cut", "Cut", true, "").with_hint("The address bar or the page selection"),
+            I::action("copy", "Copy", true, "").with_hint("The address bar or the page selection"),
+            I::action("paste", "Paste", true, "").with_hint("The clipboard"),
+            I::separator(),
+            I::off("cast", "Cast…", "There is no cast target discovery yet."),
+            I::off("save", "Save page as…", "Saving a page is not built yet."),
+            I::off("share", "Share…", "There is no share sheet on this platform."),
+            I::separator(),
+            I::action("settings", "Settings", true, "").with_hint("veyra://settings"),
+            I::off("help", "Help", "There is no help centre yet."),
+            I::action("about", "About Veyra", true, "")
+                .with_hint("Version, engine build and update state"),
+        ]
+    }
+
+    /// The page context menu. Rows follow the tab's state: back and forward
+    /// are off, with the reason, when there is nowhere to go.
+    fn context_menu_items(&self) -> Vec<menu::MenuItem> {
+        use menu::MenuItem as I;
+        let (can_back, can_forward) = self
+            .browser
+            .active_tab()
+            .map(|t| (t.can_go_back(), t.can_go_forward()))
+            .unwrap_or((false, false));
+        vec![
+            I::action("back", "Back", can_back, "There is no earlier page in this tab."),
+            I::action("forward", "Forward", can_forward, "There is no later page in this tab."),
+            I::action("reload", "Reload", true, "").with_hint("F5"),
+            I::separator(),
+            I::off("save", "Save page as…", "Saving a page is not built yet."),
+            I::off(
+                "copy_link",
+                "Copy link address",
+                "Link detection under the pointer is not built yet.",
+            ),
+            I::action("inspect", "Inspect", true, "")
+                .with_hint("Opens the panel and picks the element under the pointer"),
+            I::off("view_source", "View page source", "View source is not built yet."),
+        ]
+    }
+
+    fn open_main_menu(&mut self, w: usize, h: usize) {
+        self.overlay = Overlay::None;
+        self.editing = false;
+        let items = self.main_menu_items();
+        let mut opened = menu::Menu::new(items, self.menu_button(w), w as f32, h as f32);
+        opened.focus_first();
+        self.menu = Some(opened);
+        self.ctx = None;
+        self.menu_focus_ring = true;
+        self.pending_render = true;
+    }
+
+    fn open_context_menu(&mut self, x: f32, y: f32, w: usize, h: usize) {
+        self.overlay = Overlay::None;
+        let items = self.context_menu_items();
+        let mut opened = menu::Menu::new(items, Rect::new(x, y, 0.0, 0.0), w as f32, h as f32);
+        opened.align_left = true;
+        opened.place(w as f32, h as f32);
+        opened.focus_first();
+        self.menu = None;
+        self.ctx = Some(opened);
+        self.pending_render = true;
+    }
+
+    fn close_menus(&mut self) {
+        let closed = self.menu.take().is_some() | self.ctx.take().is_some();
+        if closed {
+            self.pending_render = true;
+        }
+    }
+
+    fn menu_open(&self) -> bool {
+        self.menu.is_some() || self.ctx.is_some()
+    }
+
+    /// The menu that owns the keyboard focus: the toolbar menu if it is open,
+    /// else the context menu.
+    fn focused_menu_mut(&mut self) -> Option<&mut menu::Menu> {
+        if self.menu.is_some() {
+            self.menu.as_mut()
+        } else {
+            self.ctx.as_mut()
+        }
+    }
+
+    /// Runs the row the keyboard focus is on.
+    fn activate_focused(&mut self, w: usize, h: usize) {
+        let id = self
+            .menu
+            .as_ref()
+            .and_then(|m| m.focused())
+            .or_else(|| self.ctx.as_ref().and_then(|m| m.focused()))
+            .map(|item| item.id);
+        if let Some(id) = id {
+            self.run_menu_action(id, w, h);
+        }
+    }
+
+    fn run_menu_action(&mut self, id: &str, w: usize, h: usize) {
+        self.menu = None;
+        self.ctx = None;
+        match id {
+            "new_tab" => {
+                self.browser.new_tab("veyra://newtab");
+                self.editing = false;
+            }
+            "history" => self.overlay = Overlay::History,
+            "bookmarks" => self.overlay = Overlay::Bookmarks,
+            "cut" => self.edit_shortcut('x'),
+            "copy" => self.edit_shortcut('c'),
+            "paste" => self.paste(),
+            "settings" => self.navigate("veyra://settings"),
+            "about" => self.navigate("veyra://settings#about"),
+            "back" => self.browser.back(),
+            "forward" => self.browser.forward(),
+            "reload" => self.browser.reload(),
+            "inspect" => {
+                if !self.dev.open {
+                    self.toggle_devtools(w, h);
+                }
+                self.dev.picker = true;
+            }
+            _ => {}
+        }
+        self.resize(w, h);
+        self.pending_render = true;
+    }
+
+    fn draw_menu(&mut self, canvas: &mut Canvas, menu: &menu::Menu, w: usize, h: usize) {
+        let p = self.p;
+        let clip = Rect::new(0.0, 0.0, w as f32, h as f32);
+        let r = menu.rect();
+        // A flat, offset edge instead of a blur: no gradients anywhere.
+        canvas.fill_round_rect(Rect::new(r.x + 1.0, r.y + 3.0, r.w, r.h), 8.0, p.shadow_mid, clip);
+        canvas.fill_round_rect(Rect::new(r.x + 2.0, r.y + 6.0, r.w, r.h), 8.0, p.shadow_soft, clip);
+        canvas.fill_round_rect(r, 8.0, p.surface, clip);
+        canvas.stroke_round_rect(r, 8.0, 1.0, p.menu_border, clip);
+        for (i, item) in menu.items.iter().enumerate() {
+            let row = menu.row_rect(i);
+            if item.divider {
+                canvas.fill_rect(
+                    Rect::new(r.x + 10.0, row.y - menu::SEP_H + 4.0, r.w - 20.0, 1.0),
+                    p.line,
+                    clip,
+                );
+            }
+            match item.kind {
+                menu::ItemKind::Separator => {
+                    canvas.fill_rect(
+                        Rect::new(r.x + 10.0, row.y + row.h / 2.0, r.w - 20.0, 1.0),
+                        p.line,
+                        clip,
+                    );
+                }
+                menu::ItemKind::Action => {
+                    let hot = Rect::new(row.x + 4.0, row.y + 1.0, row.w - 8.0, row.h - 2.0);
+                    if item.enabled && menu.hover == Some(i) {
+                        canvas.fill_round_rect(hot, 4.0, p.raised, clip);
+                    }
+                    if item.enabled && menu.focus == Some(i) {
+                        canvas.fill_round_rect(hot, 4.0, p.accent_soft, clip);
+                        canvas.stroke_round_rect(hot, 4.0, 1.0, p.accent, clip);
+                    }
+                    let color = if item.enabled { p.fg } else { p.dim };
+                    draw_text(
+                        &mut self.fonts,
+                        canvas,
+                        item.label,
+                        row.x + 16.0,
+                        row.y,
+                        row.h,
+                        13.0,
+                        false,
+                        color,
+                        clip,
+                    );
+                    if !item.enabled {
+                        draw_text(
+                            &mut self.fonts,
+                            canvas,
+                            "not built",
+                            row.x + row.w - 74.0,
+                            row.y,
+                            row.h,
+                            10.5,
+                            false,
+                            p.dim,
+                            clip,
+                        );
+                    }
+                }
+                menu::ItemKind::Zoom => {
+                    draw_text(
+                        &mut self.fonts,
+                        canvas,
+                        item.label,
+                        row.x + 16.0,
+                        row.y,
+                        row.h,
+                        13.0,
+                        false,
+                        p.dim,
+                        clip,
+                    );
+                    if let Some([minus, reset, plus]) = menu.zoom_buttons() {
+                        for (button, glyph) in [(minus, "−"), (plus, "+")] {
+                            canvas.fill_round_rect(button, 4.0, p.raised, clip);
+                            draw_text(
+                                &mut self.fonts,
+                                canvas,
+                                glyph,
+                                button.x + 7.0,
+                                button.y,
+                                button.h,
+                                15.0,
+                                true,
+                                p.dim,
+                                clip,
+                            );
+                        }
+                        canvas.fill_round_rect(reset, 4.0, p.raised, clip);
+                        draw_text(
+                            &mut self.fonts,
+                            canvas,
+                            "↺",
+                            reset.x + 6.0,
+                            reset.y,
+                            reset.h,
+                            13.0,
+                            false,
+                            p.dim,
+                            clip,
+                        );
+                        let percent = format!("{}%", self.zoom_percent());
+                        draw_text(
+                            &mut self.fonts,
+                            canvas,
+                            &percent,
+                            minus.x + minus.w + 6.0,
+                            row.y,
+                            row.h,
+                            12.0,
+                            false,
+                            p.dim,
+                            clip,
+                        );
+                    }
+                }
+            }
+        }
+        if menu.has_note() && !menu.note.is_empty() {
+            let note = menu.note_rect();
+            canvas.fill_rect(Rect::new(note.x + 1.0, note.y, note.w - 2.0, 1.0), p.line, clip);
+            let text = truncate(&menu.note, ((note.w - 32.0) / 5.6) as usize);
+            draw_text(
+                &mut self.fonts,
+                canvas,
+                &text,
+                note.x + 16.0,
+                note.y,
+                note.h,
+                11.0,
+                false,
+                p.dim,
+                clip,
+            );
+        }
+    }
+
     fn click(&mut self, x: f32, y: f32, w: usize, h: usize) {
+        // Any press takes the focus away from the three-dot button.
+        self.menu_focus_ring = false;
+        // A click inside an open menu activates its row; a click anywhere else
+        // closes the menu and stops there, so it cannot also navigate.
+        if self.menu_open() {
+            let mut action = None;
+            let mut inside = false;
+            if let Some(m) = self.focused_menu_mut() {
+                inside = m.contains(x, y);
+                if let Some(index) = m.item_at(x, y) {
+                    let item = &m.items[index];
+                    if item.enabled && item.kind != menu::ItemKind::Zoom {
+                        action = Some(item.id);
+                    }
+                }
+                m.set_hover(x, y);
+            }
+            if !inside {
+                self.close_menus();
+                return;
+            }
+            if let Some(id) = action {
+                self.run_menu_action(id, w, h);
+            }
+            self.pending_render = true;
+            return;
+        }
         if self.dev.open {
             let panel = self.dev_panel_rect(w, h);
             if x >= panel.x && y >= panel.y {
@@ -755,14 +1360,16 @@ impl Shell {
                 self.browser.reload();
             } else if x < 152.0 {
                 self.toggle_devtools(w, h);
-            } else if x > w as f32 - 44.0 {
+            } else if x >= w as f32 - 40.0 {
+                self.open_main_menu(w, h);
+            } else if x >= w as f32 - 76.0 {
                 self.browser.bookmark_current();
                 self.status = if self.browser.is_bookmarked() {
                     "Bookmark saved".into()
                 } else {
                     "Bookmark removed".into()
                 };
-            } else if x > w as f32 - 86.0 {
+            } else if w >= 560 && x >= w as f32 - 112.0 {
                 self.toggle_overlay(Overlay::History);
             } else if !self.editing {
                 self.start_editing();
@@ -821,10 +1428,16 @@ impl Shell {
 
     fn compose(&mut self, canvas: &mut Canvas, w: usize, h: usize) {
         let mut canvas = canvas;
-        canvas.fill(BG);
-        canvas.fill_rect(Rect::new(0.0, 0.0, w as f32, TAB_H), BG, Rect::new(0.0, 0.0, w as f32, h as f32));
-        canvas.fill_rect(Rect::new(0.0, TAB_H, w as f32, TOOL_H), BG2, Rect::new(0.0, 0.0, w as f32, h as f32));
-        canvas.fill_rect(Rect::new(0.0, TAB_H + TOOL_H, w as f32, BOOK_H), BG, Rect::new(0.0, 0.0, w as f32, h as f32));
+        // The theme can change from the settings page, so the palette is taken
+        // from the settings on every frame; pages restyle for
+        // `prefers-color-scheme` here too.
+        self.p = Palette::of(browser_settings_dark(&self.browser));
+        self.browser.apply_settings();
+        canvas.fill(self.p.surface);
+        canvas.fill_rect(Rect::new(0.0, 0.0, w as f32, TAB_H), self.p.tabstrip, Rect::new(0.0, 0.0, w as f32, h as f32));
+        canvas.fill_rect(Rect::new(0.0, TAB_H, w as f32, TOOL_H), self.p.surface, Rect::new(0.0, 0.0, w as f32, h as f32));
+        canvas.fill_rect(Rect::new(0.0, TAB_H + TOOL_H, w as f32, BOOK_H), self.p.surface, Rect::new(0.0, 0.0, w as f32, h as f32));
+        canvas.fill_rect(Rect::new(0.0, CHROME_H - 1.0, w as f32, 1.0), self.p.line, Rect::new(0.0, 0.0, w as f32, h as f32));
 
         self.draw_tabs(&mut canvas, w);
         self.draw_toolbar(&mut canvas, w);
@@ -879,7 +1492,7 @@ impl Shell {
             let Shell { browser, dev, fonts, .. } = self;
             match browser.active_page_mut() {
                 Some(page) => dev.paint(page, &mut canvas, fonts, rect),
-                None => canvas.fill_rect(rect, Color::rgb(24, 26, 31), Rect::new(0.0, 0.0, w as f32, h as f32)),
+                None => canvas.fill_rect(rect, self.p.raised, Rect::new(0.0, 0.0, w as f32, h as f32)),
             }
         }
 
@@ -888,23 +1501,35 @@ impl Shell {
             let clip = Rect::new(0.0, 0.0, full, h as f32);
             let bar_w = (full * 0.22).max(60.0);
             let x = (full - bar_w) * self.spinner;
-            canvas.fill_rect(Rect::new(0.0, CHROME_H - 2.0, full, 2.0), BG3, clip);
-            canvas.fill_rect(Rect::new(x, CHROME_H - 2.0, bar_w, 2.0), ACCENT, clip);
+            canvas.fill_rect(Rect::new(0.0, CHROME_H - 2.0, full, 2.0), self.p.line, clip);
+            canvas.fill_rect(Rect::new(x, CHROME_H - 2.0, bar_w, 2.0), self.p.accent, clip);
         }
 
         if self.overlay != Overlay::None {
             self.draw_overlay(&mut canvas, w, h);
         }
 
+        // Menus paint last: they float above the page, the overlays and the
+        // developer panel. Taking them out of the shell keeps the fonts
+        // borrowable while a menu is drawn.
+        if let Some(opened) = self.menu.take() {
+            self.draw_menu(&mut canvas, &opened, w, h);
+            self.menu = Some(opened);
+        }
+        if let Some(opened) = self.ctx.take() {
+            self.draw_menu(&mut canvas, &opened, w, h);
+            self.ctx = Some(opened);
+        }
+
         if !self.extension_label.is_empty() && !self.dev.open {
             let label = self.extension_label.clone();
-            draw_text(&mut self.fonts, &mut canvas, &label, 12.0, h as f32 - 34.0, 24.0, 11.0, false, DIM, Rect::new(0.0, 0.0, w as f32, h as f32));
+            draw_text(&mut self.fonts, &mut canvas, &label, 12.0, h as f32 - 34.0, 24.0, 11.0, false, self.p.dim, Rect::new(0.0, 0.0, w as f32, h as f32));
         }
         if !self.status.is_empty() && !self.dev.open {
             let status = self.status.clone();
             let bg = Rect::new(12.0, h as f32 - 34.0, (status.chars().count() as f32 * 7.4 + 24.0).min(w as f32 - 24.0), 24.0);
-            canvas.fill_round_rect(bg, 8.0, BG3, Rect::new(0.0, 0.0, w as f32, h as f32));
-            draw_text(&mut self.fonts, &mut canvas, &status, bg.x + 12.0, bg.y, bg.h, 12.0, false, FG, Rect::new(0.0, 0.0, w as f32, h as f32));
+            canvas.fill_round_rect(bg, 8.0, self.p.raised, Rect::new(0.0, 0.0, w as f32, h as f32));
+            draw_text(&mut self.fonts, &mut canvas, &status, bg.x + 12.0, bg.y, bg.h, 12.0, false, self.p.fg, Rect::new(0.0, 0.0, w as f32, h as f32));
         }
 
     }
@@ -919,18 +1544,18 @@ impl Shell {
             }
             let active = i == self.browser.active;
             let r = Rect::new(x, 4.0, TAB_W, TAB_H - 4.0);
-            canvas.fill_round_rect(r, 8.0, if active { BG2 } else { BG }, clip);
+            canvas.fill_round_rect(r, 8.0, if active { self.p.surface } else { self.p.tabstrip }, clip);
             if active {
-                canvas.fill_rect(Rect::new(x + 8.0, TAB_H - 2.0, TAB_W - 16.0, 2.0), ACCENT, clip);
+                canvas.fill_rect(Rect::new(x + 8.0, TAB_H - 2.0, TAB_W - 16.0, 2.0), self.p.accent, clip);
             }
             let title = self.browser.tabs[i].title();
             let title = truncate(&title, 22);
-            draw_text(&mut self.fonts, canvas, &title, x + 12.0, r.y, r.h, 12.0, active, if active { FG } else { DIM }, clip);
-            draw_text(&mut self.fonts, canvas, "x", x + TAB_W - 20.0, r.y, r.h, 12.0, false, DIM, clip);
+            draw_text(&mut self.fonts, canvas, &title, x + 12.0, r.y, r.h, 12.0, active, if active { self.p.fg } else { self.p.dim }, clip);
+            draw_text(&mut self.fonts, canvas, "x", x + TAB_W - 20.0, r.y, r.h, 12.0, false, self.p.dim, clip);
         }
         let plus_x = 8.0 + count as f32 * (TAB_W + 4.0);
         if plus_x < w as f32 - 30.0 {
-            draw_text(&mut self.fonts, canvas, "+", plus_x + 8.0, 0.0, TAB_H, 18.0, false, DIM, clip);
+            draw_text(&mut self.fonts, canvas, "+", plus_x + 8.0, 0.0, TAB_H, 18.0, false, self.p.dim, clip);
         }
     }
 
@@ -951,7 +1576,7 @@ impl Shell {
                 TOOL_H,
                 17.0,
                 true,
-                if enabled { FG } else { BG3 },
+                if enabled { self.p.fg } else { self.p.line },
                 clip,
             );
         }
@@ -964,14 +1589,14 @@ impl Shell {
             TOOL_H,
             12.0,
             true,
-            if self.dev.open { ACCENT } else { DIM },
+            if self.dev.open { self.p.accent } else { self.p.dim },
             clip,
         );
         let url_x = 152.0;
-        let url_w = (w as f32 - url_x - 100.0).max(80.0);
+        let url_w = (w as f32 - url_x - 116.0).max(80.0);
         let bar = Rect::new(url_x, y + 8.0, url_w, 30.0);
-        canvas.fill_round_rect(bar, 9.0, BG, clip);
-        canvas.stroke_round_rect(bar, 9.0, 1.0, if self.editing { ACCENT } else { BG3 }, clip);
+        canvas.fill_round_rect(bar, 9.0, self.p.raised, clip);
+        canvas.stroke_round_rect(bar, 9.0, 1.0, if self.editing { self.p.accent } else { self.p.line }, clip);
         if self.editing {
             // Text with selection and caret, scrolled so the caret shows.
             let spec = FontSpec { family: "DejaVu Sans".into(), size: 12.5, weight: 400, italic: false, letter_spacing: 0.0 };
@@ -989,30 +1614,54 @@ impl Shell {
             if self.address.has_selection() {
                 let (a, b) = self.address.selection();
                 let (xa, xb) = (x0 + width(&self.fonts, a), x0 + width(&self.fonts, b));
-                canvas.fill_rect(Rect::new(xa, bar.y + 6.0, xb - xa, 18.0), ACCENT_DARK, fclip);
+                canvas.fill_rect(Rect::new(xa, bar.y + 6.0, xb - xa, 18.0), self.p.accent_soft, fclip);
             }
             let text = self.address.text.clone();
-            draw_text(&mut self.fonts, canvas, &text, x0, bar.y, bar.h, 12.5, false, FG, fclip);
-            canvas.fill_rect(Rect::new((x0 + caret_px).round(), bar.y + 6.0, 1.5, 18.0), ACCENT, fclip);
+            draw_text(&mut self.fonts, canvas, &text, x0, bar.y, bar.h, 12.5, false, self.p.fg, fclip);
+            canvas.fill_rect(Rect::new((x0 + caret_px).round(), bar.y + 6.0, 1.5, 18.0), self.p.accent, fclip);
         } else {
             let shown = self.address_text();
             let chars = (url_w / 6.5) as usize;
             let shown = tail(&shown, chars.saturating_sub(4));
-            draw_text(&mut self.fonts, canvas, &shown, url_x + 12.0, bar.y, bar.h, 12.5, false, DIM, clip);
+            draw_text(&mut self.fonts, canvas, &shown, url_x + 12.0, bar.y, bar.h, 12.5, false, self.p.dim, clip);
         }
         let star = if self.browser.is_bookmarked() { "*" } else { "+" };
-        draw_text(&mut self.fonts, canvas, star, w as f32 - 38.0, y, TOOL_H, 18.0, false, if self.browser.is_bookmarked() { ACCENT } else { DIM }, clip);
-        draw_text(&mut self.fonts, canvas, "H", w as f32 - 76.0, y, TOOL_H, 13.0, true, DIM, clip);
+        let star_color = if self.browser.is_bookmarked() { self.p.accent } else { self.p.dim };
+        draw_text(&mut self.fonts, canvas, star, w as f32 - 68.0, y, TOOL_H, 18.0, false, star_color, clip);
+        if w >= 560 {
+            draw_text(&mut self.fonts, canvas, "H", w as f32 - 104.0, y, TOOL_H, 13.0, true, self.p.dim, clip);
+        }
+        // The three-dot button: hover and open states, and three round dots.
+        let button = self.menu_button(w);
+        let hovered = self.pointer.0 >= button.x
+            && self.pointer.0 <= button.x + button.w
+            && self.pointer.1 >= button.y
+            && self.pointer.1 <= button.y + button.h;
+        if hovered || self.menu.is_some() || self.menu_focus_ring {
+            let fill = if self.menu.is_some() { self.p.accent_soft } else { self.p.raised };
+            canvas.fill_round_rect(button, 4.0, fill, clip);
+        }
+        if self.menu_focus_ring && self.menu.is_none() {
+            canvas.stroke_round_rect(button, 4.0, 1.0, self.p.accent, clip);
+        }
+        for dot in 0..3 {
+            canvas.fill_round_rect(
+                Rect::new(button.x + 14.0, button.y + 11.0 + dot as f32 * 5.0, 4.0, 4.0),
+                2.0,
+                self.p.fg,
+                clip,
+            );
+        }
         if !self.status.is_empty() && !self.dev.open {
             let status = self.status.clone();
-            draw_text(&mut self.fonts, canvas, &status, w as f32 - 330.0, y, TOOL_H, 11.0, false, DIM, clip);
+            draw_text(&mut self.fonts, canvas, &status, w as f32 - 330.0, y, TOOL_H, 11.0, false, self.p.dim, clip);
         }
     }
 
     fn draw_bookmarks(&mut self, canvas: &mut Canvas, w: usize, h: usize) {
         let y = TAB_H + TOOL_H;
         let clip = Rect::new(0.0, y, w as f32, BOOK_H);
-        canvas.fill_rect(Rect::new(0.0, y, w as f32, BOOK_H), BG2, clip);
+        canvas.fill_rect(Rect::new(0.0, y, w as f32, BOOK_H), self.p.surface, clip);
         let mut x = 10.0;
         let bookmarks: Vec<(String, String)> = self
             .browser
@@ -1021,7 +1670,7 @@ impl Shell {
             .map(|b| (b.title.clone(), b.url.to_string()))
             .collect();
         if bookmarks.is_empty() {
-            draw_text(&mut self.fonts, canvas, "No bookmarks yet — press Ctrl+D to save this page", 12.0, y, BOOK_H, 11.0, false, DIM, clip);
+            draw_text(&mut self.fonts, canvas, "No bookmarks yet — press Ctrl+D to save this page", 12.0, y, BOOK_H, 11.0, false, self.p.dim, clip);
             return;
         }
         for (title, _url) in &bookmarks {
@@ -1030,8 +1679,8 @@ impl Shell {
             if x + bw > w as f32 - 8.0 {
                 break;
             }
-            canvas.fill_round_rect(Rect::new(x, y + 4.0, bw, BOOK_H - 8.0), 6.0, BG3, clip);
-            draw_text(&mut self.fonts, canvas, &label, x + 10.0, y + 4.0, BOOK_H - 8.0, 11.0, false, FG, clip);
+            canvas.fill_round_rect(Rect::new(x, y + 4.0, bw, BOOK_H - 8.0), 6.0, self.p.raised, clip);
+            draw_text(&mut self.fonts, canvas, &label, x + 10.0, y + 4.0, BOOK_H - 8.0, 11.0, false, self.p.fg, clip);
             x += bw + 6.0;
         }
         let _ = h;
@@ -1053,27 +1702,27 @@ impl Shell {
             return;
         }
         let track = Rect::new(w as f32 - 7.0, CHROME_H + 2.0, 6.0, content_h - 4.0);
-        canvas.fill_round_rect(track, 3.0, Color::rgba(255, 255, 255, 14), Rect::new(0.0, CHROME_H, w as f32, content_h));
+        canvas.fill_round_rect(track, 3.0, self.p.scroll_track, Rect::new(0.0, CHROME_H, w as f32, content_h));
         let frac = content_h / total;
         let thumb_h = (track.h * frac).max(28.0);
         let max_scroll = (total - content_h).max(1.0);
         let pos = (scroll.y / max_scroll).clamp(0.0, 1.0);
         let thumb = Rect::new(track.x, track.y + (track.h - thumb_h) * pos, track.w, thumb_h);
-        canvas.fill_round_rect(thumb, 3.0, Color::rgba(255, 255, 255, 70), Rect::new(0.0, CHROME_H, w as f32, content_h));
+        canvas.fill_round_rect(thumb, 3.0, self.p.scroll_thumb, Rect::new(0.0, CHROME_H, w as f32, content_h));
     }
 
     fn draw_overlay(&mut self, canvas: &mut Canvas, w: usize, h: usize) {
         let x = w as f32 - OVERLAY_W;
         let clip = Rect::new(x, 0.0, OVERLAY_W, h as f32);
-        canvas.fill_rect(Rect::new(x, 0.0, OVERLAY_W, h as f32), Color::rgb(18, 20, 25), clip);
-        canvas.fill_rect(Rect::new(x, 0.0, 1.0, h as f32), BG3, clip);
+        canvas.fill_rect(Rect::new(x, 0.0, OVERLAY_W, h as f32), self.p.surface, clip);
+        canvas.fill_rect(Rect::new(x, 0.0, 1.0, h as f32), self.p.line, clip);
         let title = match self.overlay {
             Overlay::History => "History",
             Overlay::Bookmarks => "Bookmarks",
             Overlay::None => "",
         };
-        draw_text(&mut self.fonts, canvas, title, x + 20.0, 0.0, 44.0, 14.0, true, FG, clip);
-        draw_text(&mut self.fonts, canvas, "x", w as f32 - 28.0, 0.0, 44.0, 14.0, false, DIM, clip);
+        draw_text(&mut self.fonts, canvas, title, x + 20.0, 0.0, 44.0, 14.0, true, self.p.fg, clip);
+        draw_text(&mut self.fonts, canvas, "x", w as f32 - 28.0, 0.0, 44.0, 14.0, false, self.p.dim, clip);
         match self.overlay {
             Overlay::History => {
                 let mut y = 60.0;
@@ -1086,11 +1735,11 @@ impl Shell {
                     .map(|e| (e.title.clone(), e.url.to_string()))
                     .collect();
                 if entries.is_empty() {
-                    draw_text(&mut self.fonts, canvas, "No history yet.", x + 20.0, y, 18.0, 12.0, false, DIM, clip);
+                    draw_text(&mut self.fonts, canvas, "No history yet.", x + 20.0, y, 18.0, 12.0, false, self.p.dim, clip);
                 }
                 for (title, url) in entries {
-                    draw_text(&mut self.fonts, canvas, &truncate(&title, 46), x + 20.0, y, 18.0, 12.0, false, FG, clip);
-                    draw_text(&mut self.fonts, canvas, &truncate(&url, 58), x + 20.0, y + 18.0, 16.0, 10.5, false, DIM, clip);
+                    draw_text(&mut self.fonts, canvas, &truncate(&title, 46), x + 20.0, y, 18.0, 12.0, false, self.p.fg, clip);
+                    draw_text(&mut self.fonts, canvas, &truncate(&url, 58), x + 20.0, y + 18.0, 16.0, 10.5, false, self.p.dim, clip);
                     y += 38.0;
                     if y > h as f32 - 30.0 {
                         break;
@@ -1106,11 +1755,11 @@ impl Shell {
                     .map(|b| (b.title.clone(), b.url.to_string()))
                     .collect();
                 if entries.is_empty() {
-                    draw_text(&mut self.fonts, canvas, "No bookmarks. Press Ctrl+D on a page.", x + 20.0, y, 18.0, 12.0, false, DIM, clip);
+                    draw_text(&mut self.fonts, canvas, "No bookmarks. Press Ctrl+D on a page.", x + 20.0, y, 18.0, 12.0, false, self.p.dim, clip);
                 }
                 for (title, url) in entries {
-                    draw_text(&mut self.fonts, canvas, &truncate(&title, 46), x + 20.0, y, 18.0, 12.0, false, FG, clip);
-                    draw_text(&mut self.fonts, canvas, &truncate(&url, 58), x + 20.0, y + 18.0, 16.0, 10.5, false, DIM, clip);
+                    draw_text(&mut self.fonts, canvas, &truncate(&title, 46), x + 20.0, y, 18.0, 12.0, false, self.p.fg, clip);
+                    draw_text(&mut self.fonts, canvas, &truncate(&url, 58), x + 20.0, y + 18.0, 16.0, 10.5, false, self.p.dim, clip);
                     y += 38.0;
                     if y > h as f32 - 30.0 {
                         break;
@@ -1259,7 +1908,9 @@ fn tail(s: &str, max: usize) -> String {
 }
 
 
-fn normalize_url(input: &str) -> String {
+/// Turns address-bar text into a URL. Text that is not a URL goes to the
+/// search engine the settings name.
+fn normalize_url(input: &str, search_engine: &str) -> String {
     let input = input.trim();
     if input.is_empty() {
         return "veyra://newtab".into();
@@ -1284,26 +1935,122 @@ fn normalize_url(input: &str) -> String {
     if input.contains('.') && !input.contains(' ') {
         return format!("https://{input}");
     }
-    format!("https://html.duckduckgo.com/html/?q={}", percent_encode(input))
+    veyra_engine::settings::search_url(search_engine, input)
 }
 
-fn percent_encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else if b == b' ' {
-            out.push('+');
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
+/// Whether the browser's settings ask for the dark palette.
+fn browser_settings_dark(browser: &Browser) -> bool {
+    browser.settings.borrow().theme.prefers_dark()
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+
+    fn shell(width: usize, height: usize) -> Shell {
+        let browser = Browser::new(Size::new(width as f32, (height as f32 - CHROME_H).max(1.0)));
+        Shell::headless(browser)
     }
-    out
-}
 
-#[allow(dead_code)]
-fn unused(_: &Shell) {
-    let _ = ACCENT_DARK;
+    fn row_of(shell: &Shell, id: &str) -> Rect {
+        let menu = shell.menu.as_ref().expect("a menu is open");
+        let index = menu
+            .items
+            .iter()
+            .position(|item| item.id == id)
+            .unwrap_or_else(|| panic!("no row {id}"));
+        menu.row_rect(index)
+    }
+
+    #[test]
+    fn the_toolbar_menu_lists_every_chrome_row() {
+        let shell = shell(1024, 768);
+        let items = shell.main_menu_items();
+        let ids: Vec<&str> = items.iter().map(|item| item.id).collect();
+        for wanted in [
+            "new_tab", "new_window", "new_incognito", "history", "downloads", "bookmarks",
+            "zoom", "print", "find", "cut", "copy", "paste", "cast", "save", "share",
+            "settings", "help", "about",
+        ] {
+            assert!(ids.contains(&wanted), "the menu has no {wanted} row");
+        }
+        let menu = menu::Menu::new(items, Rect::new(980.0, 40.0, 32.0, 30.0), 1024.0, 768.0);
+        assert!(menu.missing_reasons().is_empty());
+    }
+
+    #[test]
+    fn the_page_context_menu_lists_the_page_actions() {
+        let shell = shell(1024, 768);
+        let items = shell.context_menu_items();
+        let ids: Vec<&str> = items.iter().map(|item| item.id).collect();
+        for wanted in ["back", "forward", "reload", "save", "copy_link", "inspect", "view_source"] {
+            assert!(ids.contains(&wanted), "the context menu has no {wanted} row");
+        }
+        let menu = menu::Menu::new(items, Rect::new(400.0, 300.0, 0.0, 0.0), 1024.0, 768.0);
+        assert!(menu.missing_reasons().is_empty());
+        let back = menu.items.iter().find(|item| item.id == "back").unwrap();
+        assert!(!back.enabled, "a fresh tab has nowhere to go back to");
+        assert!(!back.reason.is_empty());
+    }
+
+    #[test]
+    fn the_menu_opens_under_the_button_and_closes_again() {
+        let mut shell = shell(1024, 768);
+        shell.open_main_menu(1024, 768);
+        let opened = shell.menu.as_ref().expect("the menu is open");
+        assert!(!opened.flipped, "there is room below the button");
+        assert_eq!(opened.focused().map(|item| item.id), Some("new_tab"));
+        shell.close_menus();
+        assert!(!shell.menu_open());
+    }
+
+    #[test]
+    fn the_menu_flips_when_the_window_is_too_short_for_it_below() {
+        let mut shell = shell(900, 320);
+        shell.open_main_menu(900, 320);
+        let opened = shell.menu.as_ref().expect("the menu is open");
+        assert!(opened.flipped);
+        assert!(opened.y >= menu::EDGE - 0.01);
+        assert!(opened.y + opened.h <= 320.0);
+    }
+
+    #[test]
+    fn a_click_outside_the_menu_closes_it() {
+        let mut shell = shell(1024, 768);
+        shell.open_main_menu(1024, 768);
+        shell.click(200.0, 400.0, 1024, 768);
+        assert!(!shell.menu_open(), "an outside click closes the menu");
+    }
+
+    #[test]
+    fn a_disabled_row_shows_its_reason_and_clicking_it_does_nothing() {
+        let mut shell = shell(1024, 768);
+        shell.open_main_menu(1024, 768);
+        let row = row_of(&shell, "downloads");
+        shell.click(row.x + 20.0, row.y + 6.0, 1024, 768);
+        let opened = shell.menu.as_ref().expect("the menu stays open on a disabled row");
+        assert_eq!(
+            opened.note,
+            "No download manager yet, so there is nothing to list."
+        );
+    }
+
+    #[test]
+    fn escape_returns_the_focus_ring_to_the_button() {
+        let mut shell = shell(1024, 768);
+        shell.open_main_menu(1024, 768);
+        assert!(shell.menu_focus_ring);
+        shell.close_menus();
+        assert!(shell.menu_focus_ring, "focus returns to the three-dot button");
+        shell.click(300.0, 400.0, 1024, 768);
+        assert!(!shell.menu_focus_ring, "a press elsewhere drops the ring");
+    }
+
+    #[test]
+    fn the_palette_follows_the_theme() {
+        assert_ne!(Palette::of(false).surface, Palette::of(true).surface);
+        assert_ne!(Palette::of(false).tabstrip, Palette::of(true).tabstrip);
+    }
 }
 
 #[cfg(test)]
@@ -1312,12 +2059,25 @@ mod tests {
 
     #[test]
     fn addresses_keep_their_scheme_and_paths_open_files() {
-        assert_eq!(normalize_url("file:///tmp/a.html"), "file:///tmp/a.html");
-        assert_eq!(normalize_url("data:text/html,hi"), "data:text/html,hi");
-        assert_eq!(normalize_url("HTTPS://Example.com"), "HTTPS://Example.com");
-        assert_eq!(normalize_url("/home/me/page.html"), "file:///home/me/page.html");
-        assert_eq!(normalize_url("C:\\pages\\a.html"), "file:///C:/pages/a.html");
-        assert_eq!(normalize_url("example.com"), "https://example.com");
-        assert_eq!(normalize_url("rust lang"), "https://html.duckduckgo.com/html/?q=rust+lang");
+        let ddg = "duckduckgo";
+        assert_eq!(normalize_url("file:///tmp/a.html", ddg), "file:///tmp/a.html");
+        assert_eq!(normalize_url("data:text/html,hi", ddg), "data:text/html,hi");
+        assert_eq!(normalize_url("HTTPS://Example.com", ddg), "HTTPS://Example.com");
+        assert_eq!(normalize_url("/home/me/page.html", ddg), "file:///home/me/page.html");
+        assert_eq!(normalize_url("C:\\pages\\a.html", ddg), "file:///C:/pages/a.html");
+        assert_eq!(normalize_url("example.com", ddg), "https://example.com");
+        assert_eq!(
+            normalize_url("rust lang", ddg),
+            "https://html.duckduckgo.com/html/?q=rust+lang"
+        );
+    }
+
+    #[test]
+    fn the_chosen_search_engine_builds_the_query_url() {
+        assert_eq!(
+            normalize_url("rust lang", "google"),
+            "https://www.google.com/search?q=rust+lang"
+        );
+        assert!(normalize_url("a&b", "brave").starts_with("https://search.brave.com/search?q=a%26b"));
     }
 }
