@@ -125,6 +125,8 @@ fn print_help() {
              --load-extension=<path>     Load an unpacked MV2/MV3 dir or signed .crx (repeatable)\n\
          veyra shot <url> <out.png>      Render a page headlessly to a PNG\n\
              --width N --height N --wait MS --scroll Y --script JS --full-page --dpr N\n\
+             --zoom N                    Page zoom in percent: the CSS viewport\n\
+                                         shrinks and the raster grows by N%\n\
          veyra chrome <out.png>          Draw the browser's own chrome to a PNG\n\
              --url U --width N --height N --menu --section NAME --wait MS\n\
          veyra dump <url>                Print document/render/JS diagnostics\n\
@@ -158,6 +160,8 @@ struct Flags {
     section: Option<String>,
     /// `veyra chrome`: the URL to show behind the chrome.
     url: Option<String>,
+    /// `--zoom N`: page zoom in percent, as the browser's zoom row sets it.
+    zoom: Option<f32>,
     positional: Vec<String>,
 }
 
@@ -222,6 +226,10 @@ fn parse_flags(args: &[String]) -> Flags {
                 flags.url = args.get(i + 1).cloned();
                 i += 2;
             }
+            "--zoom" => {
+                flags.zoom = args.get(i + 1).and_then(|v| v.parse().ok());
+                i += 2;
+            }
             other => {
                 flags.positional.push(other.to_string());
                 i += 1;
@@ -234,13 +242,20 @@ fn parse_flags(args: &[String]) -> Flags {
 fn load_page(url: &str, flags: &Flags) -> Page {
     let trace = std::env::var_os("VEYRA_DEBUG_LOAD").is_some();
     let t_load = std::time::Instant::now();
+    // Zoom shrinks the CSS viewport and raises the raster density, exactly as
+    // the shell does, so a shot at 200% is laid out at half the width and
+    // rasterised at twice the pixels per CSS pixel.
+    let zoom = (flags.zoom.unwrap_or(100.0) / 100.0).clamp(0.5, 5.0);
     let mut page = Page::load(
         url,
         LoadOptions {
-            viewport: Size::new(flags.width.unwrap_or(1280.0), flags.height.unwrap_or(900.0)),
+            viewport: Size::new(
+                flags.width.unwrap_or(1280.0) / zoom,
+                flags.height.unwrap_or(900.0) / zoom,
+            ),
             scripts: true,
             max_script_bytes: 64_000_000,
-            dpr: flags.dpr.unwrap_or(1.0),
+            dpr: flags.dpr.unwrap_or(1.0) * zoom,
             storage_dir: std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(|h| std::path::PathBuf::from(h).join(".veyra")),

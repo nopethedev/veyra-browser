@@ -1133,7 +1133,7 @@ impl Browser {
     /// variant restyles on its next paint. Cheap to call every frame; a page
     /// whose value already matches is left alone.
     pub fn apply_settings(&mut self) {
-        let dark = self.settings.borrow().theme.prefers_dark();
+        let dark = self.settings.borrow().prefers_dark();
         for tab in &mut self.tabs {
             tab.page.set_media_dark(dark);
         }

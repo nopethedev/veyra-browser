@@ -7,6 +7,8 @@ mod menu;
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
@@ -153,6 +155,14 @@ struct Shell {
     /// The three-dot button keeps a focus ring after Escape closes the menu,
     /// as the focus returns to the button.
     menu_focus_ring: bool,
+    /// Device pixels per CSS pixel the display asked for, before zoom.
+    base_dpr: f32,
+    /// Zoom percent in effect, so a change of URL or settings is noticed.
+    zoom_used: u32,
+    /// Desktop colour scheme: 2 not read, 1 dark, 0 light. A thread keeps it
+    /// current because minifb has no colour-scheme API.
+    desktop: Arc<AtomicI32>,
+    last_desktop: Option<bool>,
 }
 
 pub fn run(home: Option<String>) -> Result<(), String> {
@@ -209,6 +219,13 @@ pub fn run_with_extensions(home: Option<String>, extensions: &[String]) -> Resul
     let typed = Rc::new(RefCell::new(Vec::new()));
     window.set_input_callback(Box::new(TypedChars(typed.clone())));
     let extension_label = extension_label(&browser);
+    let base_dpr = std::env::var("VEYRA_DPR")
+        .unwrap_or_default()
+        .parse::<f32>()
+        .unwrap_or(1.0)
+        .clamp(0.5, 4.0);
+    let desktop = Arc::new(AtomicI32::new(2));
+    spawn_desktop_scheme_watcher(desktop.clone());
     let palette_dark = browser_settings_dark(&browser);
     let mut shell = Shell {
         browser,
@@ -236,6 +253,10 @@ pub fn run_with_extensions(home: Option<String>, extensions: &[String]) -> Resul
         right_down: false,
         pointer: (-1.0, -1.0),
         menu_focus_ring: false,
+        base_dpr,
+        zoom_used: 0,
+        desktop,
+        last_desktop: None,
     };
     shell.browser.apply_settings();
     shell.dev.height = load_dev_height();
@@ -469,6 +490,10 @@ impl Shell {
             right_down: false,
             pointer: (-1.0, -1.0),
             menu_focus_ring: false,
+            base_dpr: 1.0,
+            zoom_used: 0,
+            desktop: Arc::new(AtomicI32::new(2)),
+            last_desktop: None,
         }
     }
 
@@ -488,7 +513,49 @@ impl Shell {
         } else {
             (h as f32 - CHROME_H).max(1.0)
         };
-        self.browser.set_viewport(Size::new(w as f32, content_h));
+        // Zoom shrinks the CSS viewport, so layout reflows and media queries
+        // see the narrower width, and raises the raster density by the same
+        // factor, so glyphs are rasterised at the zoom instead of scaled. The
+        // painted page is still exactly the size of the window.
+        let zoom = self.zoom_scale();
+        self.zoom_used = self.zoom_percent();
+        self.browser
+            .set_viewport(Size::new((w as f32 / zoom).max(1.0), (content_h / zoom).max(1.0)));
+        self.browser.set_dpr(self.base_dpr * zoom);
+    }
+
+    /// Zoom percent for the page in front of the user.
+    fn zoom_percent(&self) -> u32 {
+        self.browser.settings.borrow().zoom_for(&self.address_text())
+    }
+
+    fn zoom_scale(&self) -> f32 {
+        self.zoom_percent() as f32 / 100.0
+    }
+
+    /// Steps the zoom ladder, stores the new value for the site and relayouts.
+    fn zoom_by(&mut self, which: i32, w: usize, h: usize) {
+        let current = self.zoom_percent();
+        let next = match which {
+            0 => 100,
+            n if n > 0 => veyra_engine::settings::zoom_step(current, 1),
+            _ => veyra_engine::settings::zoom_step(current, -1),
+        };
+        self.set_zoom(next, w, h);
+    }
+
+    fn set_zoom(&mut self, percent: u32, w: usize, h: usize) {
+        let percent = veyra_engine::settings::normalize_zoom(percent);
+        let url = self.address_text();
+        {
+            let mut settings = self.browser.settings.borrow_mut();
+            settings.set_site_zoom(&url, percent);
+            settings.save();
+        }
+        self.zoom_used = percent;
+        self.resize(w, h);
+        self.status = format!("Zoom {percent}%");
+        self.pending_render = true;
     }
 
     fn toggle_devtools(&mut self, w: usize, h: usize) {
@@ -543,6 +610,23 @@ impl Shell {
 
     fn handle_input(&mut self, window: &mut Window, w: usize, h: usize) {
         let mut activity = false;
+        // The desktop colour scheme can change while the window is open; the
+        // watcher thread reads it and the pages restyle on the next frame.
+        let scheme = match self.desktop.load(Ordering::Relaxed) {
+            1 => Some(true),
+            0 => Some(false),
+            _ => None,
+        };
+        if scheme != self.last_desktop {
+            self.last_desktop = scheme;
+            self.browser.settings.borrow_mut().desktop_dark = scheme;
+            self.pending_render = true;
+        }
+        // A tab switch or a navigation can change the site's zoom.
+        if self.zoom_percent() != self.zoom_used {
+            self.resize(w, h);
+            activity = true;
+        }
         let ctrl = window.is_key_down(Key::LeftCtrl) || window.is_key_down(Key::RightCtrl);
         let alt = window.is_key_down(Key::LeftAlt) || window.is_key_down(Key::RightAlt);
         let shift = window.is_key_down(Key::LeftShift) || window.is_key_down(Key::RightShift);
@@ -628,6 +712,11 @@ impl Shell {
                         "Bookmark removed".into()
                     };
                 }
+                Key::Equal if ctrl => self.zoom_by(1, w, h),
+                Key::NumPadPlus if ctrl => self.zoom_by(1, w, h),
+                Key::Minus if ctrl => self.zoom_by(-1, w, h),
+                Key::NumPadMinus if ctrl => self.zoom_by(-1, w, h),
+                Key::Key0 if ctrl => self.zoom_by(0, w, h),
                 Key::Left if alt => self.browser.back(),
                 Key::Right if alt => self.browser.forward(),
                 Key::Enter => {
@@ -780,9 +869,10 @@ impl Shell {
             }
             if self.dev.picker && !down && my >= CHROME_H && (my as f32) < panel.y {
                 let before = self.dev.hover;
+                let zoom = self.zoom_scale();
                 let Shell { browser, dev, .. } = self;
                 if let Some(page) = browser.active_page_mut() {
-                    dev.hover_at(page, mx as f32, my as f32 - CHROME_H);
+                    dev.hover_at(page, mx as f32 / zoom, (my as f32 - CHROME_H) / zoom);
                 }
                 if before != dev.hover {
                     activity = true;
@@ -815,11 +905,14 @@ impl Shell {
                     && self.overlay == Overlay::None
                     && !self.menu_open() =>
                 {
+                    // The wheel arrives in window pixels; the page scrolls in
+                    // CSS pixels, so the deltas divide by the zoom.
+                    let zoom = self.zoom_scale();
                     if let Some(page) = self.active_page_mut() {
                         // Whole pixels keep the incremental scroll path (shift the
                         // painted bitmap, rasterise only the exposed strip) usable.
-                        let dx = (-wheel_x * 120.0).round();
-                        let dy = (-wheel_y * 120.0).round();
+                        let dx = (-wheel_x * 120.0 / zoom).round();
+                        let dy = (-wheel_y * 120.0 / zoom).round();
                         page.scroll_by(dx, dy);
                     }
                 }
@@ -941,9 +1034,6 @@ impl Shell {
         Rect::new(w as f32 - 112.0, TAB_H + 8.0, 32.0, 30.0)
     }
 
-    fn zoom_percent(&self) -> u32 {
-        self.browser.settings.borrow().page_zoom
-    }
 
     /// Every row the three-dot menu shows. A row that cannot work yet is
     /// listed with the reason it is off; the menu draws that reason on hover
@@ -975,11 +1065,10 @@ impl Shell {
                 n => format!("{n} saved"),
             }),
             I::separator(),
-            I::zoom(
-                self.zoom_percent(),
-                false,
-                "Page zoom is not built into the renderer yet; the value is stored only.",
-            ),
+            I::zoom(self.zoom_percent(), true, "").with_hint(format!(
+                "{}% · Ctrl + zooms in, Ctrl − out, Ctrl 0 resets · stored per site",
+                self.zoom_percent()
+            )),
             I::separator(),
             I::off("print", "Print…", "Printing is not built yet."),
             I::off("find", "Find and edit", "Find in page is not built yet."),
@@ -1260,12 +1349,28 @@ impl Shell {
         // closes the menu and stops there, so it cannot also navigate.
         if self.menu_open() {
             let mut action = None;
+            let mut zoom_button = None;
             let mut inside = false;
             if let Some(m) = self.focused_menu_mut() {
                 inside = m.contains(x, y);
                 if let Some(index) = m.item_at(x, y) {
                     let item = &m.items[index];
-                    if item.enabled && item.kind != menu::ItemKind::Zoom {
+                    if item.kind == menu::ItemKind::Zoom {
+                        // −1 the minus, 1 the plus, 0 the reset arrow.
+                        zoom_button = Some(
+                            m.zoom_buttons()
+                                .map(|[minus, _reset, plus]| {
+                                    if x >= minus.x - 6.0 && x <= minus.x + minus.w + 6.0 {
+                                        -1
+                                    } else if x >= plus.x - 6.0 && x <= plus.x + plus.w + 6.0 {
+                                        1
+                                    } else {
+                                        0
+                                    }
+                                })
+                                .unwrap_or(0),
+                        );
+                    } else if item.enabled {
                         action = Some(item.id);
                     }
                 }
@@ -1274,6 +1379,9 @@ impl Shell {
             if !inside {
                 self.close_menus();
                 return;
+            }
+            if let Some(which) = zoom_button {
+                self.zoom_by(which, w, h);
             }
             if let Some(id) = action {
                 self.run_menu_action(id, w, h);
@@ -1295,9 +1403,10 @@ impl Shell {
                 return;
             }
             if self.dev.picker && y >= CHROME_H {
+                let zoom = self.zoom_scale();
                 let Shell { browser, dev, .. } = self;
                 if let Some(page) = browser.active_page_mut() {
-                    dev.pick(page, x, y - CHROME_H);
+                    dev.pick(page, x / zoom, (y - CHROME_H) / zoom);
                 }
                 self.pending_render = true;
                 return;
@@ -1390,8 +1499,11 @@ impl Shell {
             }
             return;
         }
-        let cx = x;
-        let cy = y - CHROME_H;
+        // A pointer offset in window pixels maps to CSS pixels by dividing by
+        // the zoom, so a click lands on the element under it at every level.
+        let zoom = self.zoom_scale();
+        let cx = x / zoom;
+        let cy = (y - CHROME_H) / zoom;
         let mut nav = None;
         if let Some(page) = self.active_page_mut() {
             nav = page.handle_click(cx, cy);
@@ -1445,13 +1557,21 @@ impl Shell {
 
         let mut scroll_state = None;
         let mut highlight = None;
+        let zoom = self.zoom_scale();
         let Shell { browser, dev, .. } = self;
         if let Some(page) = browser.active_page_mut() {
             // `paint` returns a cached bitmap until the page, scroll offset or
             // viewport changes, so idle frames only composite instead of
-            // laying out and rasterizing the whole document again.
-            let viewport_h = page.viewport.h;
-            scroll_state = Some((page.content_size(), page.scroll(), viewport_h));
+            // laying out and rasterizing the whole document again. The canvas
+            // is viewport x dpr = window x zoom, so it fills the window at the
+            // zoom's own resolution.
+            let viewport_h = page.viewport.h * zoom;
+            let content = page.content_size();
+            scroll_state = Some((
+                Size::new(content.w * zoom, content.h * zoom),
+                page.scroll(),
+                viewport_h,
+            ));
             let dst = Rect::new(0.0, CHROME_H, (w as f32).max(1.0), viewport_h.max(1.0));
             let clip = Rect::new(0.0, CHROME_H, w as f32, (h as f32 - CHROME_H).max(1.0));
             if canvas.is_recording() {
@@ -1479,7 +1599,12 @@ impl Shell {
                 ("padding", b.padding),
                 ("content", b.content),
             ] {
-                let screen = Rect::new(r.x - scroll.x, CHROME_H + r.y - scroll.y, r.w, r.h);
+                let screen = Rect::new(
+                    (r.x - scroll.x) * zoom,
+                    CHROME_H + (r.y - scroll.y) * zoom,
+                    r.w * zoom,
+                    r.h * zoom,
+                );
                 canvas.fill_rect(screen, highlight_color(part), clip);
             }
         }
@@ -1938,9 +2063,77 @@ fn normalize_url(input: &str, search_engine: &str) -> String {
     veyra_engine::settings::search_url(search_engine, input)
 }
 
-/// Whether the browser's settings ask for the dark palette.
+/// Whether the browser's settings ask for the dark palette. `system` follows
+/// the value the desktop reported, and is light when that cannot be read.
 fn browser_settings_dark(browser: &Browser) -> bool {
-    browser.settings.borrow().theme.prefers_dark()
+    browser.settings.borrow().prefers_dark()
+}
+
+/// Keeps `slot` at 1 (dark), 0 (light) or 2 (cannot read) by asking the
+/// desktop every two seconds. minifb has no colour-scheme API, so the shell
+/// asks the desktop itself; a thread keeps the window loop from blocking on it.
+fn spawn_desktop_scheme_watcher(slot: Arc<AtomicI32>) {
+    std::thread::spawn(move || loop {
+        let value = match read_desktop_scheme() {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => 2,
+        };
+        slot.store(value, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(2000));
+    });
+}
+
+/// The desktop's colour scheme, or `None` when this platform gives no answer
+/// (a headless machine, no settings daemon, a desktop that has no such key).
+fn read_desktop_scheme() -> Option<bool> {
+    use std::process::Command;
+    if cfg!(target_os = "linux") {
+        let out = Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+        if text.contains("dark") {
+            return Some(true);
+        }
+        if text.contains("light") || text.contains("default") {
+            return Some(false);
+        }
+        return None;
+    }
+    if cfg!(target_os = "macos") {
+        // `defaults read` fails when the light appearance is in use.
+        let out = Command::new("defaults")
+            .args(["read", "-g", "AppleInterfaceStyle"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+        return Some(!out.status.success() || text.contains("dark"));
+    }
+    if cfg!(target_os = "windows") {
+        let out = Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "/v",
+                "AppsUseLightTheme",
+            ])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+        if text.contains("0x0") {
+            return Some(true);
+        }
+        if text.contains("0x1") {
+            return Some(false);
+        }
+        return None;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -2033,6 +2226,47 @@ mod ui_tests {
             opened.note,
             "No download manager yet, so there is nothing to list."
         );
+    }
+
+    #[test]
+    fn the_zoom_row_reports_the_current_value_and_is_enabled() {
+        let mut shell = shell(1024, 768);
+        shell.set_zoom(125, 1024, 768);
+        let items = shell.main_menu_items();
+        let zoom = items
+            .iter()
+            .find(|item| item.kind == menu::ItemKind::Zoom)
+            .expect("a zoom row");
+        assert!(zoom.enabled, "the zoom row works now");
+        assert!(zoom.reason.is_empty());
+        assert!(zoom.hint.contains("125%"), "hint is {:?}", zoom.hint);
+        assert!(!items.iter().any(|i| i.kind == menu::ItemKind::Zoom && i.hint.contains("not built")));
+    }
+
+    #[test]
+    fn zoom_shrinks_the_css_viewport_and_grows_the_raster() {
+        let mut shell = shell(1024, 768);
+        shell.set_zoom(200, 1024, 768);
+        assert_eq!(shell.zoom_percent(), 200);
+        assert_eq!(shell.zoom_scale(), 2.0);
+        let page = shell.browser.active_page_mut().expect("a page");
+        assert!((page.viewport.w - 512.0).abs() < 0.5, "CSS width {}", page.viewport.w);
+        assert!(page.state.borrow().dpr > 1.99, "raster density follows the zoom");
+        shell.set_zoom(67, 1024, 768);
+        let page = shell.browser.active_page_mut().expect("a page");
+        assert!((page.viewport.w - 1024.0 / 0.67).abs() < 1.0, "CSS width {}", page.viewport.w);
+    }
+
+    #[test]
+    fn a_site_keeps_its_own_zoom() {
+        let mut shell = shell(1024, 768);
+        shell.browser.navigate("https://example.com/a");
+        shell.set_zoom(150, 1024, 768);
+        assert_eq!(shell.zoom_percent(), 150);
+        shell.browser.navigate("https://other.test/");
+        assert_eq!(shell.zoom_percent(), 100, "another site starts at the default");
+        shell.browser.navigate("https://example.com/b");
+        assert_eq!(shell.zoom_percent(), 150, "the first site kept its zoom");
     }
 
     #[test]

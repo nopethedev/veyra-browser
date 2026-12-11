@@ -1504,7 +1504,7 @@ impl Page {
         // `prefers-color-scheme` starts from the browser theme, so a page that
         // ships a dark variant renders it on its first paint.
         if let Some(settings) = opts.settings.as_ref() {
-            let dark = settings.borrow().theme.prefers_dark();
+            let dark = settings.borrow().prefers_dark();
             page.state.borrow_mut().media_dark = dark;
         }
         // `veyra://settings` is the only document with the settings bridge.

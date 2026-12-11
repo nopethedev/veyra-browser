@@ -2,9 +2,13 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. **Latest state (2026-12-11, toolbar menu and settings page):** workspace tests
+below. **Latest state (2026-12-11, page zoom and the desktop colour scheme):**
+workspace tests **634 passed, 0 failed, 1 ignored**, conformance **135/135**,
+testsite **161/161** in Veyra, all nine page goldens byte-identical at 100%;
+see [page zoom](#page-zoom-and-the-desktop-colour-scheme-2026-12-11). Before
+it (toolbar menu and settings page): workspace tests
 **623 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite
-**161/161** in Veyra, all nine page goldens byte-identical; see
+**161/161**; see
 [the menu and settings batch](#toolbar-menu-and-settings-page-batch-2026-12-11).
 Before it (2026-12-10, one shadow path): workspace tests
 **599 passed, 0 failed, 1 ignored**, conformance **135/135**, testsite **161/161**
@@ -45,6 +49,112 @@ measure exactly like Chromium and its 1024 capture is the same height (23,203px)
 Several fidelity fixes in this checkpoint are deliberately incomplete; the open
 blockers are listed first, and the ranked engine gaps are in
 [Known gaps](#known-gaps-ranked-by-impact).
+
+## Page zoom and the desktop colour scheme (2026-12-11)
+
+Page zoom is real now: the page is laid out again at the zoomed width and
+rasterised at the zoomed density. Nothing is scaled after painting.
+
+**How it works.** The shell divides the window by the zoom before it sets the
+page viewport, and multiplies the device-pixel ratio by the same factor:
+
+```
+CSS viewport = (window - chrome) / zoom
+devicePixelRatio = base dpr x zoom
+painted canvas = CSS viewport x devicePixelRatio = window pixels
+```
+
+The canvas is still exactly the window size, so compositing does not scale
+anything. Because the CSS width shrinks, layout reflows, `vw` units change and
+media queries match as they would in a narrower window. Pointer clicks, the
+devtools picker and the wheel divide by the zoom before they reach the page, and
+the devtools highlight and scrollbar multiply back so they stay lined up with
+the pixels.
+
+**The ladder** is Chrome's: 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200,
+250, 300, 400, 500. `settings::zoom_step` walks it, `normalize_zoom` snaps a
+value to it, and no other value is offered. The menu's zoom row (−, percent,
+↺, +) is wired, and so are `Ctrl +`, `Ctrl -` and `Ctrl 0`. The settings
+appearance row sets the default for sites without their own value.
+
+**Per-origin storage.** Chrome keeps zoom per site; so does this. The origin is
+`scheme://host[:port]`, and an override is one line in `settings.tsv`:
+
+```
+page_zoom=100
+zoom_site=https://example.com|150
+zoom_site=https://news.test:8443|90
+```
+
+`Settings::zoom_for(url)` returns the site value or the default, and a value
+equal to the default drops the line again. The value is applied on load, when a
+tab is switched, and after each change, and it survives a restart.
+
+**Font size stays separate.** `fontSize` is stored but the renderer still has
+one default text size, so it does not change a page; zoom is the only thing
+that relayouts today. Changing one never changes the other (there is a test).
+
+**System theme follows the desktop.** minifb has no colour-scheme API, so the
+shell asks the desktop itself every two seconds on a thread: `gsettings get
+org.gnome.desktop.interface color-scheme` on Linux, `defaults read -g
+AppleInterfaceStyle` on macOS, the `AppsUseLightTheme` registry value on
+Windows. The window follows a change while it runs, and pages follow through
+`prefers-color-scheme`. When the desktop cannot be read (headless, no settings
+daemon), `system` draws light and the settings row says so.
+
+**Zoom renders** (`perf/ui-menu-2026-12-11/zoom/`, window 1024x768):
+
+| zoom | CSS viewport | device px per CSS px | file |
+|---:|---|---:|---|
+| 50% | 2048 x 1536 | 0.5 | `testsite-50.png` |
+| 67% | 1528.4 x 1146.3 | 0.67 | `testsite-67.png` |
+| 80% | 1280 x 960 | 0.8 | `testsite-80.png` |
+| 100% | 1024 x 768 | 1.0 | `testsite-100.png` |
+| 110% | 930.9 x 698.2 | 1.1 | `testsite-110.png` |
+| 125% | 819.2 x 614.4 | 1.25 | `testsite-125.png` |
+| 150% | 682.7 x 512 | 1.5 | `testsite-150.png` |
+| 200% | 512 x 384 | 2.0 | `testsite-200.png` |
+
+Every file is 1024x768 pixels: the CSS viewport shrank and the density grew by
+the same factor. At 50% the testsite header and the whole 161-test table fit in
+the CSS width; at 200% its nav chips wrap to two rows and its cards stack. That
+is reflow, not a bigger picture.
+
+**Sharpness.** `perf/zoom-pages/fixed-text.html` is one fixed 420x200 CSS box of
+text, so its line breaks are identical at every viewport. The CSS box maps to an
+840x400 pixel region in the 200% render (2 px/CSS) and to 420x200 in the 100%
+render, which is then upscaled 2x with bilinear filtering (what a scaled bitmap
+looks like). `scripts/zoom_sharpness.mjs` counts ink (luma < 235), solid ink
+(luma < 64) and the mid-tone edge pixels between them over that region:
+
+| render of the same glyph run | ink px | solid ink | solid share | edge share | mean ink gradient |
+|---|---:|---:|---:|---:|---:|
+| **zoom 200% re-raster** | 20,627 | 13,547 | **65.7%** | 34.3% | 56.5 |
+| 2x bilinear upscale of the 100% shot | 32,480 | 7,544 | 23.2% | 76.8% | 45.4 |
+| 2x bilinear upscale of a native 512px-CSS render | 32,480 | 7,544 | 23.2% | 76.8% | 45.4 |
+
+The re-raster keeps 2.8x the share of fully dark glyph-core pixels, and three
+quarters of the upscale's ink is smeared mid-tone instead of solid. The two
+upscales agree byte for byte because the fixed box renders identically at both
+viewport widths, which is also a check that only the viewport changed.
+
+**Tests.** `crates/veyra-engine/tests/zoom.rs`: a window point maps back to the
+element under it at 67%, 100% and 150%; a `max-width:900px` rule switches when
+125% takes the CSS width from 1024 to 819 at the same window size and switches
+back; layout uses the zoomed CSS width, the canvas stays window-sized and
+`devicePixelRatio` reports the zoom. `settings_tests`: the ladder and its ends,
+non-ladder values snapping, per-origin round trip through `settings.tsv`, the
+override dropping at the default, font size and zoom staying separate, and
+`system` theme following the desktop with a light fallback. `ui_tests`: the
+zoom row is enabled and shows the value, 200% gives a 512px CSS viewport, 67%
+gives 1528px, and each site keeps its own value.
+
+**What does not zoom correctly yet.** `Page::set_dpr` clamps at 4.0, so above
+400% at a 1.0 display ratio the raster stops growing and the last stretch is a
+scale. Images and shadows re-rasterise at the zoomed density, so a 200% page
+uses four times the pixels. The testsite's own on-page tally depends on the
+viewport (159/161 at 50%, 158 at 200%); the gate still runs at 100% and is
+161/161.
 
 ## Toolbar menu and settings page batch (2026-12-11)
 

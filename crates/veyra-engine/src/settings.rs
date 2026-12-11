@@ -36,8 +36,14 @@ pub struct Settings {
     /// Preferred text size in CSS pixels. Stored for the settings page; the
     /// renderer has one default text size, so this does not change a page yet.
     pub font_size: u32,
-    /// Page zoom in percent. Stored; the renderer has no zoom yet.
+    /// Page zoom in percent, the default for every site without its own value.
     pub page_zoom: u32,
+    /// Per-origin zoom overrides, as `origin|percent`. Chrome keeps zoom per
+    /// site, so this is where a site's own value lives.
+    pub site_zoom: Vec<(String, u32)>,
+    /// What the desktop colour scheme reports, when the shell can read it.
+    /// Runtime only: it is not written to `settings.tsv`.
+    pub desktop_dark: Option<bool>,
     /// Where the settings were read from; `None` keeps them in memory.
     pub file: Option<PathBuf>,
     /// A setting changed and the file is stale.
@@ -127,10 +133,67 @@ impl Default for Settings {
             on_startup: "newtab".into(),
             font_size: 16,
             page_zoom: 100,
+            site_zoom: Vec::new(),
+            desktop_dark: None,
             file: None,
             dirty: false,
         }
     }
+}
+
+/// The zoom levels the menu, the shortcuts and the settings row step through,
+/// in Chrome's order. No other value is offered.
+pub const ZOOM_STEPS: [u32; 15] = [
+    50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500,
+];
+
+/// The ladder step for `percent`, or the nearest step inside the ladder.
+pub fn normalize_zoom(percent: u32) -> u32 {
+    let mut best = ZOOM_STEPS[0];
+    let mut best_gap = u32::MAX;
+    for step in ZOOM_STEPS {
+        let gap = step.abs_diff(percent);
+        if gap < best_gap {
+            best = step;
+            best_gap = gap;
+        }
+    }
+    best
+}
+
+/// The next step up (`dir > 0`) or down from `percent`. Stays on the ends.
+/// A value that is not on the ladder moves to the first real step in that
+/// direction, so one press always lands on a step Chrome offers.
+pub fn zoom_step(percent: u32, dir: i32) -> u32 {
+    if let Some(index) = ZOOM_STEPS.iter().position(|step| *step == percent) {
+        let next = if dir > 0 { index + 1 } else { index.saturating_sub(1) };
+        return ZOOM_STEPS[next.min(ZOOM_STEPS.len() - 1)];
+    }
+    if dir > 0 {
+        ZOOM_STEPS
+            .iter()
+            .copied()
+            .find(|step| *step > percent)
+            .unwrap_or(ZOOM_STEPS[ZOOM_STEPS.len() - 1])
+    } else {
+        ZOOM_STEPS
+            .iter()
+            .copied()
+            .rev()
+            .find(|step| *step < percent)
+            .unwrap_or(ZOOM_STEPS[0])
+    }
+}
+
+/// The scheme, host and port of a URL, which is the key Chrome keeps zoom
+/// under. Empty for text that is not a URL.
+pub fn origin_of(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return String::new();
+    };
+    let rest = &url[scheme_end + 3..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    format!("{}://{}", &url[..scheme_end], &rest[..end])
 }
 
 impl Settings {
@@ -175,7 +238,17 @@ impl Settings {
                 }
                 "page_zoom" => {
                     if let Ok(zoom) = value.trim().parse::<u32>() {
-                        settings.page_zoom = zoom.clamp(50, 200);
+                        settings.page_zoom = normalize_zoom(zoom);
+                    }
+                }
+                "zoom_site" => {
+                    if let Some((origin, percent)) = value.trim().rsplit_once('|') {
+                        if let Ok(zoom) = percent.parse::<u32>() {
+                            let origin = origin.trim();
+                            if !origin.is_empty() {
+                                settings.site_zoom.push((origin.to_string(), normalize_zoom(zoom)));
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -203,6 +276,10 @@ impl Settings {
             self.search_engine,
             self.on_startup
         );
+        let mut text = text;
+        for (origin, percent) in &self.site_zoom {
+            text.push_str(&format!("zoom_site={origin}|{percent}\n"));
+        }
         if std::fs::write(path, text).is_ok() {
             self.dirty = false;
         }
@@ -242,12 +319,53 @@ impl Settings {
         true
     }
 
+    /// The theme actually drawn: `system` follows the desktop value the shell
+    /// read, and falls back to light when the desktop cannot be read.
+    pub fn resolved_theme(&self) -> Theme {
+        match self.theme {
+            Theme::System => match self.desktop_dark {
+                Some(true) => Theme::Dark,
+                _ => Theme::Light,
+            },
+            other => other,
+        }
+    }
+
+    pub fn prefers_dark(&self) -> bool {
+        self.resolved_theme() == Theme::Dark
+    }
+
+    /// Zoom for `url`: the site's own value, else the global default.
+    pub fn zoom_for(&self, url: &str) -> u32 {
+        let origin = origin_of(url);
+        self.site_zoom
+            .iter()
+            .find(|(site, _)| *site == origin)
+            .map(|(_, percent)| *percent)
+            .unwrap_or(self.page_zoom)
+    }
+
+    /// Stores a site's zoom. A value equal to the global default drops the
+    /// entry, so the file only holds real overrides.
+    pub fn set_site_zoom(&mut self, url: &str, percent: u32) {
+        let origin = origin_of(url);
+        if origin.is_empty() {
+            return;
+        }
+        let percent = normalize_zoom(percent);
+        self.site_zoom.retain(|(site, _)| *site != origin);
+        if percent != self.page_zoom {
+            self.site_zoom.push((origin, percent));
+        }
+        self.dirty = true;
+    }
+
     /// Change one numeric setting (`fontSize`, `pageZoom`).
     pub fn set_number(&mut self, key: &str, value: f64) -> bool {
         let value = value.round().max(0.0) as u32;
         match key {
             "fontSize" => self.font_size = value.clamp(9, 32),
-            "pageZoom" => self.page_zoom = value.clamp(50, 200),
+            "pageZoom" => self.page_zoom = normalize_zoom(value.clamp(50, 500)),
             _ => return false,
         }
         self.dirty = true;
@@ -264,9 +382,17 @@ impl Settings {
                 Json::Str(self.user_scripts_dir.display().to_string()),
             ),
             ("theme".into(), Json::Str(self.theme.name().into())),
+            ("prefersDark".into(), Json::Bool(self.prefers_dark())),
             (
-                "prefersDark".into(),
-                Json::Bool(self.theme.resolved() == Theme::Dark),
+                "desktopDark".into(),
+                match self.desktop_dark {
+                    Some(dark) => Json::Bool(dark),
+                    None => Json::Null,
+                },
+            ),
+            (
+                "zoomSteps".into(),
+                Json::Arr(ZOOM_STEPS.iter().map(|z| Json::Num(*z as f64)).collect()),
             ),
             ("fontSize".into(), Json::Num(self.font_size as f64)),
             ("pageZoom".into(), Json::Num(self.page_zoom as f64)),
@@ -660,11 +786,11 @@ button.danger:hover{background:#fdf3f2;}
 <h2>Appearance</h2>
 <p class="lead">Colours for the browser's own chrome and for pages that ask for a colour scheme.</p>
 <div class="card">
-  <div class="row"><div class="grow"><div class="name">Theme</div><div class="sub">Light, dark, or follow the desktop. Applies to the toolbar, menus and this page, and to pages that use prefers-color-scheme. There is no desktop colour-scheme API in the window layer, so "system" draws light.</div></div>
+  <div class="row"><div class="grow"><div class="name">Theme</div><div class="sub">Light, dark, or follow the desktop. Applies to the toolbar, menus and this page, and to pages that use prefers-color-scheme. <span id="systemNote">System follows the desktop when it can be read.</span></div></div>
   <select id="theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
   <div class="row"><div class="grow"><div class="name">Font size<span class="badge">not built yet</span></div><div class="sub">Stored, but the renderer has one default text size, so a page does not reflow yet.</div></div>
   <select id="fontSize"></select></div>
-  <div class="row"><div class="grow"><div class="name">Page zoom<span class="badge">not built yet</span></div><div class="sub">Stored, but zoom is not wired into layout or paint yet, so pages keep their size.</div></div>
+  <div class="row"><div class="grow"><div class="name">Page zoom</div><div class="sub">The default for sites without their own value. A site keeps its own zoom; Ctrl +, Ctrl − and Ctrl 0 change the page you are on.</div></div>
   <select id="pageZoom"></select></div>
 </div>
 </section>
@@ -768,17 +894,17 @@ button.danger:hover{background:#fdf3f2;}
 
   function fillSizes() {
     var sizes = [12, 13, 14, 15, 16, 18, 20];
+    var ladder = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
     var box = $('fontSize');
     for (var i = 0; i < sizes.length; i++) {
       var o = el('option', '', sizes[i] + ' px');
       o.value = String(sizes[i]);
       box.appendChild(o);
     }
-    var zooms = [50, 67, 80, 90, 100, 110, 125, 150, 175, 200];
     var zbox = $('pageZoom');
-    for (var z = 0; z < zooms.length; z++) {
-      var oz = el('option', '', zooms[z] + '%');
-      oz.value = String(zooms[z]);
+    for (var z = 0; z < ladder.length; z++) {
+      var oz = el('option', '', ladder[z] + '%');
+      oz.value = String(ladder[z]);
       zbox.appendChild(oz);
     }
     var engines = [['duckduckgo', 'DuckDuckGo'], ['google', 'Google'], ['bing', 'Bing'], ['brave', 'Brave Search']];
@@ -790,9 +916,23 @@ button.danger:hover{background:#fdf3f2;}
     }
   }
 
+  // The desktop colour scheme can change while this page is open.
+  function renderDesktopNote() {
+    var s = state.settings || {};
+    var note = $('systemNote');
+    if (!note) return;
+    var text = s.desktopDark === true
+      ? 'System: dark, read from the desktop.'
+      : s.desktopDark === false
+        ? 'System: light, read from the desktop.'
+        : 'System: the desktop colour scheme could not be read here, so system draws light.';
+    if (note.textContent !== text) note.textContent = text;
+  }
+
   function renderSettings() {
     var s = state.settings || {};
     $('theme').value = s.theme || 'system';
+    renderDesktopNote();
     $('fontSize').value = String(s.fontSize || 16);
     $('pageZoom').value = String(s.pageZoom || 100);
     $('searchEngine').value = s.searchEngine || 'duckduckgo';
@@ -870,12 +1010,12 @@ button.danger:hover{background:#fdf3f2;}
     renderUserScripts();
   }
 
-  function bind(key, id, property) {
+  function bind(key, id, property, numeric) {
     var node = $(id);
     if (!node) return;
     node.addEventListener('change', function () {
       var value = property ? node[property] : node.value;
-      state.settings = api.setSetting(key, value);
+      state.settings = api.setSetting(key, numeric ? value * 1 : value);
       renderSettings();
     });
   }
@@ -889,8 +1029,8 @@ button.danger:hover{background:#fdf3f2;}
 
   fillSizes();
   bind('theme', 'theme', 'value');
-  bind('fontSize', 'fontSize', 'value');
-  bind('pageZoom', 'pageZoom', 'value');
+  bind('fontSize', 'fontSize', 'value', true);
+  bind('pageZoom', 'pageZoom', 'value', true);
   bind('searchEngine', 'searchEngine', 'value');
   bind('onStartup', 'onStartup', 'value');
   bind('blockScripts', 'blockScripts', 'checked');
@@ -899,6 +1039,12 @@ button.danger:hover{background:#fdf3f2;}
   var initial = (window.location && window.location.hash ? window.location.hash : '').replace('#', '');
   show(initial);
   refresh();
+  // Follow the desktop scheme while the page is open.
+  setInterval(function () {
+    if (!api) return;
+    state.settings = api.getSettings();
+    renderDesktopNote();
+  }, 1500);
 })();
 </script>
 </body></html>"##
@@ -963,7 +1109,9 @@ mod settings_tests {
         assert!(!settings.set_number("nonsense", 3.0));
         assert_eq!(settings.search_engine, "duckduckgo");
         settings.set_number("pageZoom", 1000.0);
-        assert_eq!(settings.page_zoom, 200);
+        assert_eq!(settings.page_zoom, 500, "the ladder tops out at 500");
+        settings.set_number("pageZoom", 137.0);
+        assert_eq!(settings.page_zoom, 125, "odd values snap to a ladder step");
         settings.set_number("fontSize", 1.0);
         assert_eq!(settings.font_size, 9);
     }
@@ -977,6 +1125,88 @@ mod settings_tests {
         assert!(!settings.user_scripts);
         assert_eq!(settings.theme, Theme::System);
         assert_eq!(settings.page_zoom, 100);
+    }
+
+    #[test]
+    fn the_zoom_ladder_is_chrome_and_steps_stay_on_it() {
+        assert_eq!(
+            ZOOM_STEPS,
+            [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500]
+        );
+        for step in ZOOM_STEPS {
+            assert_eq!(normalize_zoom(step), step, "{step} is already a step");
+        }
+        assert_eq!(zoom_step(100, 1), 110);
+        assert_eq!(zoom_step(100, -1), 90);
+        assert_eq!(zoom_step(50, -1), 50, "the ladder stops at 50");
+        assert_eq!(zoom_step(500, 1), 500, "the ladder stops at 500");
+        assert_eq!(zoom_step(200, 1), 250);
+        assert_eq!(zoom_step(200, -1), 175);
+        // A value that is not on the ladder moves to a real step.
+        assert_eq!(normalize_zoom(137), 125);
+        assert_eq!(zoom_step(137, 1), 150);
+        assert_eq!(zoom_step(137, -1), 125);
+        assert_eq!(normalize_zoom(3), 50);
+        assert_eq!(normalize_zoom(999), 500);
+    }
+
+    #[test]
+    fn site_zoom_is_kept_per_origin_and_survives_a_restart() {
+        let path = temp_path("zoom.tsv");
+        let _ = std::fs::remove_file(&path);
+        let mut settings = Settings::load(Some(path.clone()));
+        settings.set_site_zoom("https://example.com/a/b?x=1", 150);
+        settings.set_site_zoom("https://other.test:8080/x", 90);
+        assert_eq!(settings.zoom_for("https://example.com/other"), 150);
+        assert_eq!(settings.zoom_for("https://other.test:8080/y"), 90);
+        assert_eq!(settings.zoom_for("https://other.test/y"), 100, "the port is part of the key");
+        assert_eq!(settings.zoom_for("https://third.test/"), 100);
+        settings.save();
+        let back = Settings::load(Some(path));
+        assert_eq!(back.zoom_for("https://example.com/"), 150);
+        assert_eq!(back.zoom_for("https://other.test:8080/"), 90);
+        assert_eq!(back.page_zoom, 100);
+    }
+
+    #[test]
+    fn a_site_zoom_equal_to_the_default_drops_the_override() {
+        let mut settings = Settings::default();
+        settings.set_site_zoom("https://example.com/", 150);
+        assert_eq!(settings.zoom_for("https://example.com/"), 150);
+        settings.set_site_zoom("https://example.com/", 100);
+        assert!(settings.site_zoom.is_empty());
+        assert_eq!(settings.zoom_for("https://example.com/"), 100);
+    }
+
+    #[test]
+    fn font_size_and_zoom_are_separate_settings() {
+        let mut settings = Settings::default();
+        settings.set_number("fontSize", 18.0);
+        settings.set_number("pageZoom", 150.0);
+        assert_eq!(settings.font_size, 18);
+        assert_eq!(settings.page_zoom, 150);
+        assert_eq!(settings.zoom_for("https://example.com/"), 150);
+        // Changing the font size does not move the zoom and the other way round.
+        settings.set_number("fontSize", 13.0);
+        assert_eq!(settings.page_zoom, 150);
+        settings.set_number("pageZoom", 90.0);
+        assert_eq!(settings.font_size, 13);
+    }
+
+    #[test]
+    fn system_theme_follows_the_desktop_and_falls_back_to_light() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.theme, Theme::System);
+        assert_eq!(settings.desktop_dark, None);
+        assert_eq!(settings.resolved_theme(), Theme::Light, "no desktop value: light");
+        settings.desktop_dark = Some(true);
+        assert_eq!(settings.resolved_theme(), Theme::Dark);
+        settings.desktop_dark = Some(false);
+        assert_eq!(settings.resolved_theme(), Theme::Light);
+        // An explicit theme ignores the desktop.
+        settings.theme = Theme::Dark;
+        settings.desktop_dark = Some(false);
+        assert_eq!(settings.resolved_theme(), Theme::Dark);
     }
 
     #[test]

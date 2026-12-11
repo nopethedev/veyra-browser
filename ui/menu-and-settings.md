@@ -67,8 +67,9 @@ mark.
 
 ### Rows
 
-Working: New tab, History, Bookmarks, Cut, Copy, Paste, Settings (opens
-`veyra://settings`), About Veyra (opens `veyra://settings#about`).
+Working: New tab, History, Bookmarks, Cut, Copy, Paste, the **zoom row**,
+Settings (opens `veyra://settings`), About Veyra (opens
+`veyra://settings#about`).
 
 Disabled, with the reason they show on hover:
 
@@ -77,7 +78,6 @@ Disabled, with the reason they show on hover:
 | New window | Veyra opens one window; a second window is not built yet. |
 | New incognito window | Private browsing is not built into the engine yet. |
 | Downloads | No download manager yet, so there is nothing to list. |
-| Zoom (−, %, +, reset) | Page zoom is not built into the renderer yet; the value is stored only. |
 | Print… | Printing is not built yet. |
 | Find and edit | Find in page is not built yet. |
 | Cast… | There is no cast target discovery yet. |
@@ -89,6 +89,19 @@ Context menu: Back and Forward work and say why they are off when the tab has
 no history in that direction; Reload works; Inspect opens the developer panel
 with the element picker. Save page as…, Copy link address (no link detection
 under the pointer) and View page source are listed disabled with reasons.
+
+### The zoom row
+
+The row shows the current percent and three buttons: −, ↺ (reset to 100%) and
++. It steps Chrome's ladder only — 50, 67, 75, 80, 90, 100, 110, 125, 150, 175,
+200, 250, 300, 400, 500 — and the footer shows the value with the shortcuts.
+`Ctrl +`, `Ctrl -` and `Ctrl 0` do the same from the keyboard.
+
+The value is stored **per origin** (`scheme://host[:port]`) in `settings.tsv` as
+`zoom_site=origin|percent`, and the appearance row sets the default for sites
+without their own value. Zoom shrinks the CSS viewport and raises the raster
+density, so the page reflows and re-rasterises; see
+[page zoom](../docs/HANDOFF.md#page-zoom-and-the-desktop-colour-scheme-2026-12-11).
 
 ## The settings page (engine HTML)
 
@@ -112,12 +125,12 @@ under the pointer) and View page source are listed disabled with reasons.
 
 | Setting | Stored | Takes effect |
 |---|---|---|
-| Theme (system / light / dark) | yes | chrome palette, and `prefers-color-scheme` for pages (`Page::set_media_dark`, applied by `Browser::apply_settings`). `system` draws light: the window layer has no colour-scheme API. |
+| Theme (system / light / dark) | yes | chrome palette, and `prefers-color-scheme` for pages (`Page::set_media_dark`, applied by `Browser::apply_settings`). `system` follows the desktop scheme the shell reads every two seconds (`gsettings`, `defaults`, the Windows registry), and draws light when the desktop cannot be read; the row says which it is. |
 | Search engine | yes | the address bar builds its query URL with it (`settings::search_url`) |
 | JavaScript sandbox, user scripts | yes | the next page load (existing behaviour) |
 | Extensions | from the extension host | enable/disable and remove work |
-| Font size | yes | **not yet** — the renderer has one default text size |
-| Page zoom | yes | **not yet** — no zoom in layout or paint |
+| Font size | yes | **not yet** — the renderer has one default text size, and it is separate from zoom |
+| Page zoom | yes, per origin plus a default | the next layout: CSS viewport / zoom, raster density x zoom, pointer and wheel divided by zoom |
 | On startup | yes | **not yet** — the window always opens the New Tab page |
 
 Rows that cannot work at all say so on the row instead of offering a dead
