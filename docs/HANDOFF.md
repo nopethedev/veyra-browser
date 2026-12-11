@@ -3296,6 +3296,52 @@ is `86156eb52abfca674f290cdfefb33a94` from both, `dom-large` is
 older table above because that table was captured with a different viewport and
 wait; the point here is that the two binaries agree, not the absolute value.
 
+## Alpha release `0.1.0-alpha.3` (2026-12-11)
+
+- **Branch:** `freebuff/fbeb3cb74dd602662765f8ca`, the branch head that the
+  tag `v0.1.0-alpha-<short hash>` points at. `git describe --tags` names it,
+  and `veyra version` prints `0.1.0-alpha.3`.
+- **Version bump:** the workspace version went from `0.1.0-alpha.2` to
+  `0.1.0-alpha.3`. The Android module carries the same string
+  (`versionName = "0.1.0-alpha.3"`, `versionCode = 3`). There is no Windows
+  VERSIONINFO resource in the tree, so the `.exe`'s version comes from
+  `veyra version` only; adding a resource file would be a new build dependency.
+- **Gates on the shipped tree:** workspace suite **661 passed, 0 failed,
+  1 ignored**; `--test extensions` **27 passed**; layout conformance
+  **135/135**; testsite **161/161**.
+- **Shipped:** the Chrome-style menu and `veyra://settings`, reflowing page
+  zoom, find in page, the downloads manager, offline save with assets (including
+  `srcset`, inline `style` URLs, `<iframe src>` and `@import` chains to depth
+  8), Gaussian shadows, and the extension support described under Phase 7
+  above (unpacked MV2/MV3, verified CRX3 installs, CRX2 refused, content scripts
+  at `run_at`, `web_accessible_resources`, the enable toggle).
+- **Approximated in this release** (do not oversell these): the MV3 background
+  is a cooperative event-loop emulation, not a Worker; `document_start` runs
+  after parse and before `DOMContentLoaded`; `all_frames` and
+  `use_dynamic_url` are parsed and do nothing; `@import` stops at depth 8; find
+  uses an ASCII-only fold. There is no live display in this environment, so the
+  menu, keys and settings are proved by unit tests and headless frames only.
+- **Artifacts:** this machine has no Windows toolchain and no JDK / Android SDK
+  / NDK, so the `.exe` and `.apk` were not built here. CI builds the Windows
+  binary from the same commit (`build-windows.yml` uploads a bare
+  `veyra.exe`; `build-alpha.yml` ships `veyra-windows-x86_64-alpha.zip`), and
+  `scripts/android-apk.sh` builds the APK where JDK 17, SDK 34 and NDK r27c
+  exist. The previous release's `.exe` was 24,061,002 B and its APK
+  20,048,052 B; those numbers cannot be re-measured on this VM.
+- **TODO (next chunk, not this one):** the Extensions pane takes a typed path.
+  Add a native folder picker (and a file picker for `.crx`) when the shell has
+  one; until then the typed path stays.
+
+### Next three items, in order
+
+1. **Extensions folder picker.** A native dialog for "Load folder" and
+   "Install .crx", so a path does not have to be typed.
+2. **Second window.** The shell has one `Window` and one run loop. This needs a
+   shell window manager: one run loop over several windows, per-window chrome,
+   and `Ctrl+N` / the menu row enabled again.
+3. **PDF print.** Print currently writes paginated PNG sheets. Add a real PDF
+   path (documented as the next print step; no crate decision made yet).
+
 ## Known gaps, ranked by impact
 
 Ranked by how many of the 31 sweep pages each one visibly affects.

@@ -161,9 +161,16 @@ jobs:
         run: |
           set -euo pipefail
           want="v$(grep -m1 '^version = ' src/Cargo.toml | cut -d'"' -f2)"
-          if [ "${{ github.ref_type }}" = "tag" ] && [ "$want" != "${{ github.ref_name }}" ]; then
-            echo "::error::Tag ${{ github.ref_name }} does not match Cargo.toml version $want"
-            exit 1
+          # A release tag is either `v<Cargo.toml version>` or that plus the
+          # short commit hash (`v0.1.0-alpha-0597d83`), never another version.
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            case "${{ github.ref_name }}" in
+              "$want" | "$want"-*) ;;
+              *)
+                echo "::error::Tag ${{ github.ref_name }} does not match Cargo.toml version $want"
+                exit 1
+                ;;
+            esac
           fi
           echo "tag=$want" >> "$GITHUB_OUTPUT"
 

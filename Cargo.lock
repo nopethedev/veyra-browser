@@ -1843,7 +1843,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "veyra"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "png 0.17.16",
  "veyra-common",
@@ -1860,11 +1860,11 @@ dependencies = [
 
 [[package]]
 name = "veyra-common"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 
 [[package]]
 name = "veyra-css"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "veyra-common",
  "veyra-dom",
@@ -1873,14 +1873,14 @@ dependencies = [
 
 [[package]]
 name = "veyra-dom"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "veyra-common",
 ]
 
 [[package]]
 name = "veyra-engine"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "serde_json",
  "veyra-common",
@@ -1897,7 +1897,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-ext"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "miniz_oxide 0.9.1",
  "rsa",
@@ -1907,7 +1907,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-gpu"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "naga",
  "pollster",
@@ -1920,7 +1920,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-html"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "veyra-common",
  "veyra-dom",
@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-js"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "indexmap",
  "regress",
@@ -1939,7 +1939,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-layout"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "veyra-common",
  "veyra-css",
@@ -1949,7 +1949,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-net"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "flate2",
  "rustls",
@@ -1959,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-paint"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "fontdue",
  "image",
@@ -1975,7 +1975,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-shell"
-version = "0.1.0-alpha.2"
+version = "0.1.0-alpha.3"
 dependencies = [
  "arboard",
  "minifb",
