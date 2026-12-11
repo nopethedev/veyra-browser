@@ -67,9 +67,13 @@ mark.
 
 ### Rows
 
-Working: New tab, History, Bookmarks, Cut, Copy, Paste, the **zoom row**,
-Settings (opens `veyra://settings`), About Veyra (opens
-`veyra://settings#about`).
+Working: New tab, History, **Downloads** (`veyra://downloads`), Bookmarks, Cut,
+Copy, Paste, the **zoom row**, **Print…** (PNG sheets), **Find in page**,
+**Save page as…**, **Save page with assets**, Settings (`veyra://settings`),
+**Help** (the About section of settings) and **About Veyra** (`veyra://about`).
+
+Still off, with the reason on the row: New window (the shell runs one window),
+New incognito window, Cast… and Share….
 
 Disabled, with the reason they show on hover:
 
@@ -77,18 +81,29 @@ Disabled, with the reason they show on hover:
 |---|---|
 | New window | Veyra opens one window; a second window is not built yet. |
 | New incognito window | Private browsing is not built into the engine yet. |
-| Downloads | No download manager yet, so there is nothing to list. |
-| Print… | Printing is not built yet. |
-| Find and edit | Find in page is not built yet. |
 | Cast… | There is no cast target discovery yet. |
-| Save page as… | Saving a page is not built yet. |
 | Share… | There is no share sheet on this platform. |
-| Help | There is no help centre yet. |
 
 Context menu: Back and Forward work and say why they are off when the tab has
 no history in that direction; Reload works; Inspect opens the developer panel
-with the element picker. Save page as…, Copy link address (no link detection
-under the pointer) and View page source are listed disabled with reasons.
+with the element picker; Save page as… and View page source work. Copy link
+address stays disabled: there is no link detection under the pointer.
+
+### Find, save, print and downloads
+
+- **Find in page (Ctrl+F):** a bar over the page with the query, `N of M`,
+  previous, next and close. Typing searches on every keystroke, Enter and
+  Shift+Enter step with wrap-around, Esc closes and clears the tints.
+- **Print… (Ctrl+P):** one PNG sheet per screenful in the downloads folder.
+- **Save page as… (Ctrl+S):** the source the server sent.
+  **Save page with assets** adds `<page>_files/` with the same-origin images,
+  styles and scripts.
+- **View page source** in the page context menu (Ctrl+U): a read-only tab of
+  the source.
+- **Downloads (Ctrl+J):** every saved file with its size, state, source and
+  Open/Reveal actions; the list survives a restart.
+
+The zoom row is below; the sections are unchanged.
 
 ### The zoom row
 

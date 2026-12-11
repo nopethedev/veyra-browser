@@ -113,7 +113,10 @@ pub fn page_background(tree: &LayoutTree, fallback: Color) -> Color {
 }
 
 pub fn paint_page(cfg: &PaintConfig) -> Canvas {
-    let scale = cfg.scale.clamp(0.25, 4.0);
+    // 8.0 is the engine's density ceiling (`page::MAX_DPR`): 500% zoom on a
+    // 1.0 display and 400% on a 2.0 one still rasterise at the zoom instead of
+    // scaling their last stretch.
+    let scale = cfg.scale.clamp(0.25, 8.0);
     let width = (cfg.viewport.w * scale).round().max(1.0) as usize;
     let height = (cfg.viewport.h * scale).round().max(1.0) as usize;
     let mut canvas = Canvas::new(width, height);
@@ -128,7 +131,7 @@ pub fn paint_page(cfg: &PaintConfig) -> Canvas {
 /// Records the page as a display list for a GPU renderer: the same walk as
 /// `paint_page`, with drawing operations collected instead of rasterised.
 pub fn record_page(cfg: &PaintConfig) -> crate::DisplayList {
-    let scale = cfg.scale.clamp(0.25, 4.0);
+    let scale = cfg.scale.clamp(0.25, 8.0);
     let width = (cfg.viewport.w * scale).round().max(1.0) as usize;
     let height = (cfg.viewport.h * scale).round().max(1.0) as usize;
     let mut canvas = Canvas::recording(width, height, true);
@@ -143,7 +146,7 @@ pub fn record_page(cfg: &PaintConfig) -> crate::DisplayList {
 /// band that scrolled into view, so the painter must be able to draw into a
 /// region instead of a fresh canvas.
 pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMode) -> Canvas {
-    let scale = cfg.scale.clamp(0.25, 4.0);
+    let scale = cfg.scale.clamp(0.25, 8.0);
     let t0 = std::time::Instant::now();
     let mut texts: HashMap<Option<NodeId>, Vec<&TextFragment>> = HashMap::new();
     // (`VEYRA_DEBUG_PAINT_TIME` prints this region's setup and walk time.)

@@ -1,17 +1,19 @@
 // Sharpness of text in a zoomed render, compared with scaled bitmaps.
 //
-//   node scripts/zoom_sharpness.mjs <native-200.png> <shot-100.png> <native-512.png>
-//        [--x 40] [--y 40] [--w 420] [--h 200]
+//   node scripts/zoom_sharpness.mjs <zoomed.png> <shot-100.png> [native-small.png]
+//        [--scale-a 2] [--target 2] [--x 40] [--y 40] [--w 420] [--h 200]
 //
-// The first image is the page rasterised with zoom 200% (2 device pixels per
-// CSS pixel). The second is the same page at 100%, so its CSS box is at half
-// the size; the script crops that box and upscales it 2x with bilinear
-// filtering, which is what "a scaled-up bitmap" means. The third is the page
-// laid out natively at the 512px CSS viewport with 1 device pixel per CSS
-// pixel, also upscaled 2x.
+// The first image is the page rasterised at some zoom; `--scale-a` is its
+// device pixels per CSS pixel (2 for a 200% render, 5 for 500%). The second is
+// the same page at 100%, so its CSS box is smaller; the script crops that box
+// and scales it to the comparison region with bilinear filtering, which is
+// what "a scaled-up bitmap" means. The optional third image is a native small
+// viewport render, scaled the same way.
 //
-// For each, it counts ink pixels (luma < 235), solid ink (luma < 64) and the
-// mid-tone edge pixels between them, over the same 840x400 window region. A
+// The comparison region is `box * target` pixels (840x400 by default). Each
+// image is scaled from its own crop into that region, so the same glyph run is
+// measured at the same size in every case. The script counts ink pixels (luma
+// < 235), solid ink (luma < 64) and the mid-tone edge pixels between them. A
 // re-raster keeps glyph cores solid; an upscale smears them into mid-tones, so
 // the solid share of the ink is the number to compare.
 import { createRequire } from 'node:module';
@@ -21,7 +23,15 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 const args = process.argv.slice(2);
-const files = args.filter((a) => !a.startsWith('--'));
+const FLAGS = new Set(['x', 'y', 'w', 'h', 'scale-a', 'target']);
+const files = [];
+for (let i = 0; i < args.length; i++) {
+  if (!args[i].startsWith('--')) {
+    files.push(args[i]);
+    continue;
+  }
+  if (FLAGS.has(args[i].slice(2))) i++;
+}
 const flag = (name, fallback) => {
   const i = args.indexOf(`--${name}`);
   return i >= 0 ? Number(args[i + 1]) : fallback;
@@ -31,12 +41,14 @@ if (files.length < 2) {
   process.exit(2);
 }
 const box = { x: flag('x', 40), y: flag('y', 40), w: flag('w', 420), h: flag('h', 200) };
+const scaleA = flag('scale-a', 2);
+const target = flag('target', 2);
 
 const dataUrl = (p) => `data:image/png;base64,${fs.readFileSync(p).toString('base64')}`;
 
 const browser = await chromium.launch();
 const page = await browser.newPage();
-const result = await page.evaluate(async ({ urls, box }) => {
+const result = await page.evaluate(async ({ urls, box, scaleA, target }) => {
   const load = async (src) => {
     const img = new Image();
     img.src = src;
@@ -49,15 +61,14 @@ const result = await page.evaluate(async ({ urls, box }) => {
     return { ctx, w: canvas.width, h: canvas.height };
   };
 
-  // Crop a box and scale it to 2x its CSS size (the region every image is
-  // measured in: box.w * 2 by box.h * 2).
-  // `scale` is device pixels per CSS pixel in the source image: 2 for the
-  // zoom-200 render, 1 for a 100% render. The CSS box is the same in all of
-  // them, so this maps it to one 840x400 comparison region.
+  // Crop a box and scale it to the comparison region (box.w * target by
+  // box.h * target). `scale` is device pixels per CSS pixel in the source
+  // image: 2 for a 200% render, 1 for a 100% render. The CSS box is the same
+  // in all of them, so this maps it to one region.
   const scaled = (img, scale) => {
     const canvas = document.createElement('canvas');
-    canvas.width = box.w * 2;
-    canvas.height = box.h * 2;
+    canvas.width = Math.round(box.w * target);
+    canvas.height = Math.round(box.h * target);
     const ctx = canvas.getContext('2d');
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
@@ -122,16 +133,16 @@ const result = await page.evaluate(async ({ urls, box }) => {
     if (!url) continue;
     images.push(await load(url));
   }
-  const zoom200 = scaled(images[0], 2);
+  const zoom200 = scaled(images[0], scaleA);
   const upscaled100 = scaled(images[1], 1);
   const upscaledNative = images[2] ? scaled(images[2], 1) : null;
   return {
-    region: { ...box, measured: `${box.w * 2}x${box.h * 2}` },
+    region: { ...box, measured: `${Math.round(box.w * target)}x${Math.round(box.h * target)}` },
     reRaster: metrics(zoom200),
     upscaleOf100: metrics(upscaled100),
     upscaleOfNativeSmall: upscaledNative ? metrics(upscaledNative) : null,
   };
-}, { urls: files.map(dataUrl), box });
+}, { urls: files.map(dataUrl), box, scaleA, target });
 
 console.log(JSON.stringify(result, null, 2));
 await browser.close();

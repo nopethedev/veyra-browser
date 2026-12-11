@@ -2,8 +2,12 @@
 
 This is a **work-in-progress checkpoint**, not a finished release. The tree builds,
 the workspace tests and testsite pass, and the last real-page sweep is recorded
-below. **Latest state (2026-12-11, page zoom and the desktop colour scheme):**
-workspace tests **634 passed, 0 failed, 1 ignored**, conformance **135/135**,
+below. **Latest state (2026-12-11, the menu items that now work):**
+workspace tests **647 passed, 0 failed, 1 ignored**, conformance **135/135**,
+testsite **161/161** in Veyra, all nine page goldens byte-identical at 100%;
+see [the menu batch](#find-print-save-and-downloads-batch-2026-12-11). Before
+it (page zoom and the desktop colour scheme): workspace tests
+**634 passed, 0 failed, 1 ignored**, conformance **135/135**,
 testsite **161/161** in Veyra, all nine page goldens byte-identical at 100%;
 see [page zoom](#page-zoom-and-the-desktop-colour-scheme-2026-12-11). Before
 it (toolbar menu and settings page): workspace tests
@@ -49,6 +53,82 @@ measure exactly like Chromium and its 1024 capture is the same height (23,203px)
 Several fidelity fixes in this checkpoint are deliberately incomplete; the open
 blockers are listed first, and the ranked engine gaps are in
 [Known gaps](#known-gaps-ranked-by-impact).
+
+## Find, print, save and downloads batch (2026-12-11)
+
+Five Chrome menu items now work for real. The rows that still do not are
+still listed disabled with the reason, never silently dead.
+
+**Find in page (Ctrl+F).** A bar at the top right of the page area: a typed
+query, `N of M`, previous, next and close. Typing re-runs the search on every
+keystroke, Enter and Shift+Enter step forward and back with wrap-around, and
+Esc closes the bar and drops the highlights. Matches are tinted on the page
+(window coordinates = `(rect - scroll) * zoom`), and a click on a highlight
+stands on that match through the same arithmetic.
+
+`Page::find(query)` walks the laid-out text fragments in order and matches
+case-insensitively inside each one, returning `FindMatch { rect, node }` in
+page coordinates. **Approximation:** each fragment is a word or a short run, so
+a match never spans two fragments and a query with a space between words
+finds nothing. Scrolling to a match uses `Page::scroll_into_view`.
+
+**Print (Ctrl+P).** `Page::print_pages` scrolls the viewport one screenful at a
+
+time and writes a PNG per sheet into the downloads folder:
+`<page>-print-page-1.png`… No PDF and no new native dependency: the sheets are
+plain PNGs of the viewport, `viewport height` tall. `fixed` headers repeat on
+every sheet, as in a print preview, and CSS `@media print` is not applied, so
+this is a paginated screenshot rather than a print layout.
+
+**Save page as (Ctrl+S).** Writes `page.source`: the bytes the server sent,
+kept on the page from the load, so later DOM mutations do not leak in. A
+second row, **Save page with assets**, writes `<page>.html` plus `<page>_files/`
+with the same-origin images, stylesheets and scripts it can fetch.
+**Approximation:** links inside the saved HTML are not rewritten, so the file
+still points at the network; the asset folder is for inspection or a later
+rewrite. Names come from the URL's last path segment (`/page` → `page.html`),
+and a second save of the same name gets `-2`, `-3`.
+
+**View source (Ctrl+U).** Opens `veyra://source?url=<encoded>` in a new tab:
+the target fetched again and shown as escaped text in a read-only `<pre>`. For
+a `veyra://` page it says that browser chrome has no source.
+
+**Downloads (Ctrl+J).** `veyra://downloads` lists name, path, size, state,
+source and an Open and Reveal action per row, plus the folder and an Open
+folder button. It is fed only by the three save paths above. The list is
+`downloads.tsv` next to `settings.tsv`:
+
+```
+id \t state \t bytes \t name \t source \t path
+```
+
+and it survives a restart. Open and Reveal spawn `xdg-open`/`open`/`explorer`
+through `window.veyra.downloads`, which exists only on that document.
+
+**About and Help.** Help opens the About section of `veyra://settings`.
+About opens `veyra://about`, which shows the version, the engine line, the same
+build string the settings About row shows (`settings::build_string`), and the
+platform.
+
+**Second window (Ctrl+N) is not built.** minifb can make more than one window,
+but the shell is one `Window` and one run loop: a second window needs a window
+manager in the shell, which this batch does not start. The row is disabled and
+says so, and Ctrl+N writes the same sentence to the status line.
+
+**Proof shots** (`perf/menu-live-2026-12-11/`, 1024x768): `find-1024x768.png`
+(the bar over the testsite, "1 of 2", the match tinted), `menu-1024x768.png`
+(the new rows enabled, the rest "not built"), `downloads-1024x768.png` (a real
+save row and a print row from the same run), `print-sheet-1-1024x768.png` (the
+first printed sheet), `source-1024x768.png`, `about-1024x768.png` and
+`settings-downloads-1024x768.png`.
+
+**Tests.** `tests/downloads.rs` (8): find counting and document order, find
+stepping and wrap, the list round trip through `downloads.tsv`, source save
+bytes and names, complete save with both assets, print sheets are PNGs and the
+scroll is restored, the downloads page lists a real row, the about and source
+pages say what they are. `ui_tests` (3 more): every wired menu row enabled and
+the rest with a reason, find counting and stepping, and a highlight hit-tested
+at 67%, 100% and 150% zoom.
 
 ## Page zoom and the desktop colour scheme (2026-12-11)
 
@@ -149,12 +229,45 @@ override dropping at the default, font size and zoom staying separate, and
 zoom row is enabled and shows the value, 200% gives a 512px CSS viewport, 67%
 gives 1528px, and each site keeps its own value.
 
-**What does not zoom correctly yet.** `Page::set_dpr` clamps at 4.0, so above
-400% at a 1.0 display ratio the raster stops growing and the last stretch is a
-scale. Images and shadows re-rasterise at the zoomed density, so a 200% page
-uses four times the pixels. The testsite's own on-page tally depends on the
-viewport (159/161 at 50%, 158 at 200%); the gate still runs at 100% and is
-161/161.
+**The whole ladder rasterises.** `page::MAX_DPR` is 8.0, and the painter and
+`devicePixelRatio` clamp to the same number, so 500% on a 1.0 display (5.0) and
+400% on a 2.0 one (8.0) paint real pixels. The shell then caps the framebuffer
+at 32 MP (`MAX_FRAMEBUFFER_PIXELS`): the page canvas is `CSS viewport x
+density`, so above that the density stops growing and the composite scales what
+is left.
+
+Where the cap bites: the canvas is always the window's own pixels (`CSS = window
+/ zoom`, `density = base x zoom`), so at 1024x768 a 500% page still paints
+1024x768 and the cap never bites on any ladder step. It bites on a big window
+with a high display ratio: a 3840x2400 CSS page at 2x density would be 36.9 MP,
+so the density drops to 1.91 and the last 4% is scaled.
+
+Memory at 500% on a 1024x768 window: the page canvas is 1024x662 = 2.7 MB, the
+same as at 100%, because the viewport shrank exactly as the density grew. What
+grows is image bitmaps: a 1024 CSS px wide image is rasterised 5120 px wide,
+about 25 times the pixels of its 100% bitmap.
+
+400% and 500% are sharp by the same glyph-run measure (`fixed-text-400.png` and
+`fixed-text-500.png` against 4x and 5x upscales of the 100% shot, region 150x120
+CSS px):
+
+| render | ink px | solid ink | solid share |
+|---|---:|---:|---:|
+| 400% re-raster | 30,799 | 24,757 | **80.4%** |
+| 4x upscale of the 100% shot | 54,452 | 12,320 | 22.6% |
+| 500% re-raster | 71,178 | 62,385 | **87.7%** |
+| 5x upscale of the 100% shot | 84,466 | 19,452 | 23.0% |
+
+Both re-rasters are 1024x768, the window's own size, so neither is a scaled
+bitmap. Run them with
+`node scripts/zoom_sharpness.mjs fixed-text-400.png fixed-text-100.png --scale-a 4 --target 4 --x 40 --y 40 --w 150 --h 120`
+(and `--scale-a 5 --target 5` for 500%).
+
+**What does not zoom correctly yet.** The framebuffer cap above, which only
+matters on very large windows. Images and shadows re-rasterise at the zoomed
+density, so a 500% page spends about 25 times the image memory of 100%. The
+testsite's own on-page tally depends on the viewport (159/161 at 50%, 158 at
+200%); the gate still runs at 100% and is 161/161.
 
 ## Toolbar menu and settings page batch (2026-12-11)
 

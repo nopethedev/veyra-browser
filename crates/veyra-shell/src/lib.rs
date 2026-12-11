@@ -27,6 +27,60 @@ const CHROME_H: f32 = TAB_H + TOOL_H + BOOK_H;
 const TAB_W: f32 = 188.0;
 const OVERLAY_W: f32 = 430.0;
 
+/// The page paints at `CSS viewport x density` pixels, and the zoom divides
+/// the viewport while it multiplies the density, so a zoom change does not
+/// change the canvas size. This cap only bites on a very large window or a
+/// big display ratio: above it the density stops growing and the composite
+/// scales the rest of the way.
+const MAX_FRAMEBUFFER_PIXELS: f64 = 32.0 * 1024.0 * 1024.0;
+
+/// Highest density the page is asked for. 8.0 is 500% on a 1.0 display and
+/// 400% on a 2.0 one; `Page::set_dpr` clamps to the same number.
+const MAX_DENSITY: f32 = 8.0;
+
+/// Find in page state: the query being typed, the matches it produced and the
+/// one the user is standing on. `None` when the bar is closed.
+struct FindBar {
+    query: TextEdit,
+    /// The text the matches were computed for, so typing recomputes only when
+    /// the query actually changed.
+    searched: String,
+    matches: Vec<veyra_engine::FindMatch>,
+    index: usize,
+}
+
+impl FindBar {
+    fn new() -> FindBar {
+        FindBar { query: TextEdit::default(), searched: String::new(), matches: Vec::new(), index: 0 }
+    }
+
+    fn count(&self) -> usize {
+        self.matches.len()
+    }
+
+    /// Steps the active match, wrapping at both ends. Returns the new index.
+    fn step(&mut self, back: bool) {
+        if self.matches.is_empty() {
+            self.index = 0;
+            return;
+        }
+        let n = self.matches.len();
+        self.index = if back { (self.index + n - 1) % n } else { (self.index + 1) % n };
+    }
+}
+
+/// Device pixels per CSS pixel for the page: `base * zoom`, cut down to keep
+/// the canvas under [`MAX_FRAMEBUFFER_PIXELS`].
+fn page_density(base: f32, zoom: f32, css: Size) -> f32 {
+    let wanted = (base * zoom).clamp(0.5, MAX_DENSITY);
+    let area = css.w as f64 * css.h as f64;
+    if !(area > 0.0) {
+        return wanted;
+    }
+    let allowed = (MAX_FRAMEBUFFER_PIXELS / area).sqrt() as f32;
+    wanted.min(allowed).max(0.5)
+}
+
 /// Colours of the browser's own surfaces. Light is Chrome's light chrome:
 /// white toolbar, grey tab strip, one blue accent. Dark keeps the same
 /// structure with the palette Chrome uses on a dark desktop.
@@ -163,6 +217,8 @@ struct Shell {
     /// current because minifb has no colour-scheme API.
     desktop: Arc<AtomicI32>,
     last_desktop: Option<bool>,
+    /// The find bar over the page, when it is open.
+    find: Option<FindBar>,
 }
 
 pub fn run(home: Option<String>) -> Result<(), String> {
@@ -257,6 +313,7 @@ pub fn run_with_extensions(home: Option<String>, extensions: &[String]) -> Resul
         zoom_used: 0,
         desktop,
         last_desktop: None,
+        find: None,
     };
     shell.browser.apply_settings();
     shell.dev.height = load_dev_height();
@@ -396,6 +453,13 @@ pub struct Snapshot {
     pub menu: bool,
     /// Click a settings sidebar section before the frame is drawn.
     pub section: Option<String>,
+    /// Open the find bar with this query before the frame is drawn.
+    pub find: Option<String>,
+    /// Save the loaded page into a temporary downloads folder, then show
+    /// `veyra://downloads`, so a shot can prove the list has a real row.
+    pub save: bool,
+    /// With `save`, also print the page to PNG sheets first.
+    pub print: bool,
     /// Longest time to wait for the page to finish loading.
     pub wait: Duration,
 }
@@ -408,6 +472,9 @@ impl Default for Snapshot {
             height: 768,
             menu: false,
             section: None,
+            find: None,
+            save: false,
+            print: false,
             wait: Duration::from_secs(20),
         }
     }
@@ -448,10 +515,45 @@ pub fn snapshot(opts: Snapshot, out: &std::path::Path) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+    if opts.save {
+        // A throwaway folder: the shot must not write into the user's
+        // downloads, and the page has to show the same list the save wrote.
+        let dir = std::env::temp_dir().join(format!("veyra-snapshot-dl-{w}x{h}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        browser.downloads = std::rc::Rc::new(std::cell::RefCell::new(
+            veyra_engine::Downloads::new(dir),
+        ));
+        match browser.save_page_source() {
+            Ok(path) => eprintln!("saved {}", path.display()),
+            Err(e) => eprintln!("save failed: {e}"),
+        }
+        if opts.print {
+            match browser.print_current() {
+                Ok(folder) => eprintln!("printed to {}", folder.display()),
+                Err(e) => eprintln!("print failed: {e}"),
+            }
+        }
+        browser.navigate("veyra://downloads");
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
+            browser.poll();
+            if !browser.is_loading() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
     let mut shell = Shell::headless(browser);
     shell.resize(w, h);
     if opts.menu {
         shell.open_main_menu(w, h);
+    }
+    if let Some(query) = opts.find.clone() {
+        shell.open_find();
+        if let Some(bar) = shell.find.as_mut() {
+            bar.query = TextEdit::new(&query);
+        }
+        shell.find_refresh();
     }
     let mut canvas = Canvas::new(w, h);
     shell.compose(&mut canvas, w, h);
@@ -494,6 +596,7 @@ impl Shell {
             zoom_used: 0,
             desktop: Arc::new(AtomicI32::new(2)),
             last_desktop: None,
+            find: None,
         }
     }
 
@@ -519,9 +622,9 @@ impl Shell {
         // painted page is still exactly the size of the window.
         let zoom = self.zoom_scale();
         self.zoom_used = self.zoom_percent();
-        self.browser
-            .set_viewport(Size::new((w as f32 / zoom).max(1.0), (content_h / zoom).max(1.0)));
-        self.browser.set_dpr(self.base_dpr * zoom);
+        let css = Size::new((w as f32 / zoom).max(1.0), (content_h / zoom).max(1.0));
+        self.browser.set_viewport(css);
+        self.browser.set_dpr(page_density(self.base_dpr, zoom, css));
     }
 
     /// Zoom percent for the page in front of the user.
@@ -681,6 +784,8 @@ impl Shell {
                         } else {
                             self.toggle_devtools(w, h);
                         }
+                    } else if self.find.is_some() {
+                        self.close_find();
                     } else if self.editing {
                         self.editing = false;
                         self.address = TextEdit::default();
@@ -712,6 +817,16 @@ impl Shell {
                         "Bookmark removed".into()
                     };
                 }
+                Key::F if ctrl => self.open_find(),
+                Key::P if ctrl => self.print_page(),
+                Key::S if ctrl => self.save_page(false),
+                Key::U if ctrl => self.view_source(),
+                Key::J if ctrl => self.navigate("veyra://downloads"),
+                Key::N if ctrl => {
+                    self.status = "Veyra opens one window; a second window is not built yet."
+                        .into();
+                    self.pending_render = true;
+                }
                 Key::Equal if ctrl => self.zoom_by(1, w, h),
                 Key::NumPadPlus if ctrl => self.zoom_by(1, w, h),
                 Key::Minus if ctrl => self.zoom_by(-1, w, h),
@@ -725,6 +840,8 @@ impl Shell {
                         if let Some(page) = browser.active_page_mut() {
                             dev.submit_console(page);
                         }
+                    } else if self.find.is_some() {
+                        self.find_step(shift);
                     } else if self.editing {
                         let value = self.address.text.clone();
                         self.navigate(&value);
@@ -769,6 +886,22 @@ impl Shell {
                 }
                 continue;
             }
+            if self.find.is_some() {
+                let cmd = match name {
+                    "Backspace" => Some(EditCommand::Backspace { word: ctrl }),
+                    "Delete" => Some(EditCommand::Delete { word: ctrl }),
+                    "ArrowLeft" | "Home" => Some(EditCommand::Home { select: false }),
+                    "ArrowRight" | "End" => Some(EditCommand::End { select: false }),
+                    _ => None,
+                };
+                if let Some(cmd) = cmd {
+                    if let Some(bar) = self.find.as_mut() {
+                        bar.query.apply(cmd);
+                    }
+                    self.find_refresh();
+                }
+                continue;
+            }
             if self.editing {
                 let cmd = match name {
                     "Backspace" => Some(EditCommand::Backspace { word: ctrl }),
@@ -800,6 +933,11 @@ impl Shell {
                         dev.console_key(page, "", Some(c));
                     }
                 }
+            } else if self.find.is_some() {
+                if let Some(bar) = self.find.as_mut() {
+                    bar.query.insert(&typed);
+                }
+                self.find_refresh();
             } else if self.editing {
                 self.address.insert(&typed);
             } else if let Some(page) = self.active_page_mut() {
@@ -881,7 +1019,21 @@ impl Shell {
         }
         self.mouse_down = down;
         if pressed && mx >= 0.0 && my >= 0.0 && self.dev_drag.is_none() {
-            self.click(mx as f32, my as f32, w, h);
+            let (x, y) = (mx as f32, my as f32);
+            // The bar is on top of the page: a press inside it never reaches
+            // the document. A press on a highlight stands on that match.
+            if !self.find_bar_click(x, y, w) {
+                if let Some(i) = self.find_match_at(x, y) {
+                    if let Some(bar) = self.find.as_mut() {
+                        bar.index = i;
+                    }
+                    self.pending_render = true;
+                    activity = true;
+                }
+                self.click(x, y, w, h);
+            } else {
+                activity = true;
+            }
         }
         // Each axis scrolls its own direction. Feeding the vertical wheel into
         // the horizontal offset as well dragged the page sideways on every
@@ -1038,6 +1190,161 @@ impl Shell {
     /// Every row the three-dot menu shows. A row that cannot work yet is
     /// listed with the reason it is off; the menu draws that reason on hover
     /// and under keyboard focus.
+    /// Opens the find bar and clears the previous query: Ctrl+F starts a new
+    /// search, as it does in Chrome.
+    fn open_find(&mut self) {
+        self.find = Some(FindBar::new());
+        self.editing = false;
+        self.overlay = Overlay::None;
+        self.menu = None;
+        self.status.clear();
+        self.pending_render = true;
+    }
+
+    /// Closes the bar and drops the highlights: nothing stays tinted on the
+    /// page once the bar is gone.
+    fn close_find(&mut self) {
+        if self.find.take().is_some() {
+            self.pending_render = true;
+        }
+    }
+
+    /// Recomputes the matches when the query changed, and jumps to the first
+    /// one. A query with no matches keeps the page where it is.
+    fn find_refresh(&mut self) {
+        let Some(mut bar) = self.find.take() else { return };
+        let query = bar.query.text.clone();
+        if query != bar.searched {
+            bar.searched = query.clone();
+            bar.matches = self
+                .browser
+                .active_page_mut()
+                .map(|p| p.find(&query))
+                .unwrap_or_default();
+            bar.index = 0;
+        }
+        let target = bar.matches.get(bar.index).copied();
+        self.find = Some(bar);
+        if let (Some(m), Some(page)) = (target, self.browser.active_page_mut()) {
+            page.scroll_into_view(m.rect);
+        }
+        self.pending_render = true;
+    }
+
+    /// Moves to the previous or next match, wrapping, and scrolls it into
+    /// view.
+    fn find_step(&mut self, back: bool) {
+        let Some(mut bar) = self.find.take() else { return };
+        if bar.matches.is_empty() && !bar.query.text.trim().is_empty() {
+            bar.searched.clear();
+        }
+        bar.step(back);
+        let target = bar.matches.get(bar.index).copied();
+        self.find = Some(bar);
+        if let (Some(m), Some(page)) = (target, self.browser.active_page_mut()) {
+            page.scroll_into_view(m.rect);
+        }
+        self.pending_render = true;
+    }
+
+    /// Saves the page's source, or the page plus its assets, into the
+    /// downloads folder and says where it went.
+    fn save_page(&mut self, with_assets: bool) {
+        let result = if with_assets {
+            self.browser.save_page_complete()
+        } else {
+            self.browser.save_page_source()
+        };
+        self.status = match result {
+            Ok(path) => format!("Saved to {}", path.display()),
+            Err(e) => format!("Could not save: {e}"),
+        };
+        self.pending_render = true;
+    }
+
+    /// Prints to PNG sheets in the downloads folder.
+    fn print_page(&mut self) {
+        self.status = match self.browser.print_current() {
+            Ok(folder) => format!("Printed to {} · open Downloads to see it", folder.display()),
+            Err(e) => format!("Could not print: {e}"),
+        };
+        self.pending_render = true;
+    }
+
+    /// Opens the page's source in a new tab as read-only text.
+    fn view_source(&mut self) {
+        let Some(url) = self
+            .browser
+            .tabs
+            .get(self.browser.active)
+            .map(|t| t.page.url.to_string())
+        else {
+            return;
+        };
+        if url.starts_with("veyra://") || url.starts_with("about:") {
+            self.status = "This page is browser chrome, not a document, so it has no source.".into();
+            return;
+        }
+        let encoded = veyra_common::util::percent_encode(&url, b"");
+        self.browser.new_tab(&format!("veyra://source?url={encoded}"));
+        self.editing = false;
+        self.pending_render = true;
+    }
+
+    /// Handles a press on the find bar. Returns true when the press was the
+    /// bar's, so the page does not also see it.
+    fn find_bar_click(&mut self, x: f32, y: f32, w: usize) -> bool {
+        if self.find.is_none() {
+            return false;
+        }
+        let point = veyra_common::Point::new(x, y);
+        if !self.find_bar_rect(w).contains(point) {
+            return false;
+        }
+        let [prev, next, close] = self.find_buttons(w);
+        if close.contains(point) {
+            self.close_find();
+        } else if prev.contains(point) {
+            self.find_step(true);
+        } else if next.contains(point) {
+            self.find_step(false);
+        }
+        true
+    }
+
+    /// The find bar's box in window coordinates: top right of the page area.
+    fn find_bar_rect(&self, w: usize) -> Rect {
+        let width = 348.0f32.min(w as f32 - 24.0).max(200.0);
+        Rect::new(w as f32 - width - 16.0, CHROME_H + 8.0, width, 38.0)
+    }
+
+    /// The bar's three buttons: previous, next, close.
+    fn find_buttons(&self, w: usize) -> [Rect; 3] {
+        let bar = self.find_bar_rect(w);
+        let size = 26.0;
+        let y = bar.y + (bar.h - size) / 2.0;
+        [
+            Rect::new(bar.right() - 3.0 * (size + 2.0) - 6.0, y, size, size),
+            Rect::new(bar.right() - 2.0 * (size + 2.0) - 6.0, y, size, size),
+            Rect::new(bar.right() - (size + 2.0) - 6.0, y, size, size),
+        ]
+    }
+
+    /// Which match, if any, is under a window point. The same zoom and scroll
+    /// arithmetic as every other pointer path, so a click and a highlight
+    /// always agree.
+    fn find_match_at(&self, x: f32, y: f32) -> Option<usize> {
+        let bar = self.find.as_ref()?;
+        let page = &self.browser.tabs.get(self.browser.active)?.page;
+        let zoom = self.zoom_scale();
+        let scroll = page.scroll();
+        let css_x = x / zoom + scroll.x;
+        let css_y = (y - CHROME_H) / zoom + scroll.y;
+        bar.matches
+            .iter()
+            .position(|m| m.rect.contains(veyra_common::Point::new(css_x, css_y)))
+    }
+
     fn main_menu_items(&self) -> Vec<menu::MenuItem> {
         use menu::MenuItem as I;
         let bookmarks = self.browser.bookmarks.len();
@@ -1055,11 +1362,8 @@ impl Shell {
             ),
             I::separator(),
             I::action("history", "History", true, "").with_hint("Ctrl+H · pages you visited"),
-            I::off(
-                "downloads",
-                "Downloads",
-                "No download manager yet, so there is nothing to list.",
-            ),
+            I::action("downloads", "Downloads", true, "")
+                .with_hint("Ctrl+J · saved files, with open and reveal"),
             I::action("bookmarks", "Bookmarks", true, "").with_hint(match bookmarks {
                 0 => "No bookmarks yet · Ctrl+D saves one".to_string(),
                 n => format!("{n} saved"),
@@ -1070,20 +1374,25 @@ impl Shell {
                 self.zoom_percent()
             )),
             I::separator(),
-            I::off("print", "Print…", "Printing is not built yet."),
-            I::off("find", "Find and edit", "Find in page is not built yet."),
+            I::action("print", "Print…", true, "")
+                .with_hint("Ctrl+P · one PNG sheet per screenful in the downloads folder"),
+            I::action("find", "Find in page", true, "")
+                .with_hint("Ctrl+F · Enter goes to the next match, Esc closes"),
             I::action("cut", "Cut", true, "").with_hint("The address bar or the page selection"),
             I::action("copy", "Copy", true, "").with_hint("The address bar or the page selection"),
             I::action("paste", "Paste", true, "").with_hint("The clipboard"),
             I::separator(),
             I::off("cast", "Cast…", "There is no cast target discovery yet."),
-            I::off("save", "Save page as…", "Saving a page is not built yet."),
+            I::action("save", "Save page as…", true, "")
+                .with_hint("Ctrl+S · the source the server sent, into the downloads folder"),
+            I::action("save_all", "Save page with assets", true, "")
+                .with_hint("The page plus its same-origin images, styles and scripts"),
             I::off("share", "Share…", "There is no share sheet on this platform."),
             I::separator(),
             I::action("settings", "Settings", true, "").with_hint("veyra://settings"),
-            I::off("help", "Help", "There is no help centre yet."),
+            I::action("help", "Help", true, "").with_hint("Opens the About section of settings"),
             I::action("about", "About Veyra", true, "")
-                .with_hint("Version, engine build and update state"),
+                .with_hint("Version, engine build and platform"),
         ]
     }
 
@@ -1101,7 +1410,8 @@ impl Shell {
             I::action("forward", "Forward", can_forward, "There is no later page in this tab."),
             I::action("reload", "Reload", true, "").with_hint("F5"),
             I::separator(),
-            I::off("save", "Save page as…", "Saving a page is not built yet."),
+            I::action("save", "Save page as…", true, "")
+                .with_hint("Ctrl+S · the source the server sent"),
             I::off(
                 "copy_link",
                 "Copy link address",
@@ -1109,7 +1419,8 @@ impl Shell {
             ),
             I::action("inspect", "Inspect", true, "")
                 .with_hint("Opens the panel and picks the element under the pointer"),
-            I::off("view_source", "View page source", "View source is not built yet."),
+            I::action("view_source", "View page source", true, "")
+                .with_hint("Ctrl+U · read-only source in a new tab"),
         ]
     }
 
@@ -1185,7 +1496,14 @@ impl Shell {
             "copy" => self.edit_shortcut('c'),
             "paste" => self.paste(),
             "settings" => self.navigate("veyra://settings"),
-            "about" => self.navigate("veyra://settings#about"),
+            "help" => self.navigate("veyra://settings#about"),
+            "about" => self.navigate("veyra://about"),
+            "downloads" => self.navigate("veyra://downloads"),
+            "find" => self.open_find(),
+            "print" => self.print_page(),
+            "save" => self.save_page(false),
+            "save_all" => self.save_page(true),
+            "view_source" => self.view_source(),
             "back" => self.browser.back(),
             "forward" => self.browser.forward(),
             "reload" => self.browser.reload(),
@@ -1199,6 +1517,98 @@ impl Shell {
         }
         self.resize(w, h);
         self.pending_render = true;
+    }
+
+    /// The find bar: a query field, the match count, previous, next and close.
+    fn draw_find_bar(&mut self, canvas: &mut Canvas, w: usize) {
+        let Some(bar) = self.find.as_ref() else { return };
+        let rect = self.find_bar_rect(w);
+        let buttons = self.find_buttons(w);
+        let query = bar.query.text.clone();
+        let count = bar.count();
+        let index = bar.index;
+        let p = self.p;
+        let clip = Rect::new(0.0, 0.0, w as f32, 4000.0);
+        canvas.fill_rect(
+            Rect::new(rect.x + 1.0, rect.y + 2.0, rect.w, rect.h),
+            p.shadow_soft,
+            clip,
+        );
+        canvas.fill_round_rect(rect, 8.0, p.surface, clip);
+        canvas.stroke_round_rect(rect, 8.0, 1.0, p.line, clip);
+        let text_x = rect.x + 12.0;
+        let text_w = (buttons[0].x - text_x - 8.0).max(20.0);
+        if query.is_empty() {
+            draw_text(
+                &mut self.fonts,
+                canvas,
+                "Find in page",
+                text_x,
+                rect.y,
+                rect.h,
+                13.0,
+                false,
+                p.dim,
+                clip,
+            );
+        } else {
+            draw_text(
+                &mut self.fonts,
+                canvas,
+                &query,
+                text_x,
+                rect.y,
+                rect.h,
+                13.0,
+                false,
+                p.fg,
+                clip,
+            );
+        }
+        if !query.is_empty() {
+            let label = if count == 0 {
+                "No results".to_string()
+            } else {
+                format!("{} of {}", index + 1, count)
+            };
+            draw_text(
+                &mut self.fonts,
+                canvas,
+                &label,
+                text_x + text_w - 62.0,
+                rect.y,
+                rect.h,
+                11.5,
+                false,
+                if count == 0 { p.dim } else { p.fg },
+                clip,
+            );
+        }
+        for (button, glyph, size) in [
+            (buttons[0], "▲", 10.0f32),
+            (buttons[1], "▼", 10.0),
+            (buttons[2], "×", 15.0),
+        ] {
+            let hover = self.pointer.0 >= button.x
+                && self.pointer.0 <= button.right()
+                && self.pointer.1 >= button.y
+                && self.pointer.1 <= button.y + button.h;
+            if hover {
+                canvas.fill_round_rect(button, 5.0, p.raised, clip);
+            }
+            draw_text(
+                &mut self.fonts,
+                canvas,
+                glyph,
+                button.x + size * 0.45,
+                button.y,
+                button.h,
+                size + 3.0,
+                true,
+                if count == 0 && glyph != "×" { p.dim } else { p.fg },
+                clip,
+            );
+        }
     }
 
     fn draw_menu(&mut self, canvas: &mut Canvas, menu: &menu::Menu, w: usize, h: usize) {
@@ -1611,6 +2021,35 @@ impl Shell {
         if let Some((content_size, scroll, viewport_h)) = scroll_state {
             self.draw_scrollbar(&mut canvas, content_size, scroll, w, h, viewport_h);
         }
+
+        // Find in page: every match is tinted on the page and the current one
+        // is stronger. The tint goes through the same zoom and scroll maths as
+        // a click, so a highlight and a hit test agree.
+        if let Some(bar) = self.find.as_ref() {
+            let clip = Rect::new(0.0, CHROME_H, w as f32, (h as f32 - CHROME_H).max(1.0));
+            let zoom = self.zoom_scale();
+            let scroll = self
+                .browser
+                .tabs
+                .get(self.browser.active)
+                .map(|t| t.page.scroll())
+                .unwrap_or_default();
+            for (i, m) in bar.matches.iter().enumerate() {
+                let screen = Rect::new(
+                    (m.rect.x - scroll.x) * zoom,
+                    CHROME_H + (m.rect.y - scroll.y) * zoom,
+                    (m.rect.w * zoom).max(1.0),
+                    (m.rect.h * zoom).max(1.0),
+                );
+                let color = if i == bar.index {
+                    Color::rgba(255, 138, 0, 130)
+                } else {
+                    Color::rgba(255, 214, 0, 110)
+                };
+                canvas.fill_rect(screen, color, clip);
+            }
+        }
+        self.draw_find_bar(&mut canvas, w);
 
         if self.dev.open {
             let rect = self.dev_panel_rect(w, h);
@@ -2219,13 +2658,10 @@ mod ui_tests {
     fn a_disabled_row_shows_its_reason_and_clicking_it_does_nothing() {
         let mut shell = shell(1024, 768);
         shell.open_main_menu(1024, 768);
-        let row = row_of(&shell, "downloads");
+        let row = row_of(&shell, "cast");
         shell.click(row.x + 20.0, row.y + 6.0, 1024, 768);
         let opened = shell.menu.as_ref().expect("the menu stays open on a disabled row");
-        assert_eq!(
-            opened.note,
-            "No download manager yet, so there is nothing to list."
-        );
+        assert_eq!(opened.note, "There is no cast target discovery yet.");
     }
 
     #[test]
@@ -2258,6 +2694,36 @@ mod ui_tests {
     }
 
     #[test]
+    fn five_hundred_percent_rasters_instead_of_scaling() {
+        let mut shell = shell(1024, 768);
+        shell.set_zoom(500, 1024, 768);
+        let page = shell.browser.active_page_mut().expect("a page");
+        assert!((page.viewport.w - 204.8).abs() < 0.5, "CSS width {}", page.viewport.w);
+        let state = page.state.borrow();
+        assert!((state.dpr - 5.0).abs() < 0.01, "density {}", state.dpr);
+        drop(state);
+        // The canvas is the window, so the 5x density is real pixels, not an
+        // upscale.
+        let canvas = page.viewport.w * 5.0;
+        assert!((canvas - 1024.0).abs() < 2.0, "canvas width {canvas}");
+    }
+
+    #[test]
+    fn the_framebuffer_cap_stops_the_density_on_a_huge_window() {
+        // 1024x768 at 500% still paints 1024x662: the cap does not bite.
+        let css = Size::new(1024.0 / 5.0, 662.0 / 5.0);
+        assert!((page_density(1.0, 5.0, css) - 5.0).abs() < 0.01);
+        assert!((page_density(2.0, 4.0, Size::new(1024.0 / 4.0, 662.0 / 4.0)) - 8.0).abs() < 0.01);
+        // A 3840x2400 CSS page at 2x would paint 36.9 MP, so the density
+        // drops and the last stretch is scaled.
+        let big = Size::new(3840.0, 2400.0);
+        let d = page_density(1.0, 2.0, big);
+        assert!(d < 2.0, "density {d}");
+        let pixels = (big.w as f64 * d as f64) * (big.h as f64 * d as f64);
+        assert!(pixels <= MAX_FRAMEBUFFER_PIXELS + 1.0, "{pixels}");
+    }
+
+    #[test]
     fn a_site_keeps_its_own_zoom() {
         let mut shell = shell(1024, 768);
         shell.browser.navigate("https://example.com/a");
@@ -2267,6 +2733,117 @@ mod ui_tests {
         assert_eq!(shell.zoom_percent(), 100, "another site starts at the default");
         shell.browser.navigate("https://example.com/b");
         assert_eq!(shell.zoom_percent(), 150, "the first site kept its zoom");
+    }
+
+    fn menu_item<'a>(items: &'a [menu::MenuItem], id: &str) -> &'a menu::MenuItem {
+        items.iter().find(|i| i.id == id).unwrap_or_else(|| panic!("no {id} row"))
+    }
+
+    #[test]
+    fn every_wired_menu_row_is_enabled_and_the_rest_say_why() {
+        let shell = shell(1024, 768);
+        let items = shell.main_menu_items();
+        for id in ["downloads", "find", "print", "save", "save_all", "help", "about", "settings"] {
+            let row = menu_item(&items, id);
+            assert!(row.enabled, "{id} must work");
+            assert!(row.reason.is_empty(), "{id} has a reason while enabled");
+        }
+        // A second window is not built: the row says so instead of doing nothing.
+        let new_window = menu_item(&items, "new_window");
+        assert!(!new_window.enabled);
+        assert!(new_window.reason.contains("one window"), "{}", new_window.reason);
+        for id in ["new_incognito", "cast", "share"] {
+            let row = menu_item(&items, id);
+            assert!(!row.enabled, "{id} is still not built");
+            assert!(!row.reason.is_empty());
+        }
+        let ctx = shell.context_menu_items();
+        assert!(menu_item(&ctx, "view_source").enabled);
+        assert!(menu_item(&ctx, "save").enabled);
+    }
+
+    /// A shell with a small local document of known words open.
+    fn shell_with_page(text: &str) -> Shell {
+        let dir = std::env::temp_dir().join(format!(
+            "veyra-shell-find-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("find.html");
+        std::fs::write(
+            &path,
+            format!("<!doctype html><body style=\"margin:8px;font-size:16px\">{text}</body>"),
+        )
+        .unwrap();
+        let mut shell = shell(1024, 768);
+        shell.browser.navigate(&format!("file://{}", path.display()));
+        for _ in 0..400 {
+            if !shell.browser.is_loading() {
+                break;
+            }
+            shell.browser.poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if let Some(page) = shell.browser.active_page_mut() {
+            page.run_event_loop_for(100);
+        }
+        shell
+    }
+
+    #[test]
+    fn the_find_bar_counts_and_steps_through_the_matches() {
+        let mut shell = shell_with_page("cat one<br>two cat<br>three cat four");
+        shell.open_find();
+        if let Some(bar) = shell.find.as_mut() {
+            bar.query = TextEdit::new("cat");
+        }
+        shell.find_refresh();
+        let bar = shell.find.as_ref().expect("bar open");
+        assert_eq!(bar.count(), 3, "three matches");
+        assert_eq!(bar.index, 0);
+        shell.find_step(false);
+        assert_eq!(shell.find.as_ref().unwrap().index, 1);
+        shell.find_step(true);
+        shell.find_step(true);
+        assert_eq!(shell.find.as_ref().unwrap().index, 2, "back from the first wraps");
+        // A query with no matches says so and does not move.
+        if let Some(bar) = shell.find.as_mut() {
+            bar.query = TextEdit::new("zebra");
+        }
+        shell.find_refresh();
+        assert_eq!(shell.find.as_ref().unwrap().count(), 0);
+        // Closing drops the highlights.
+        shell.close_find();
+        assert!(shell.find.is_none());
+    }
+
+    #[test]
+    fn a_highlight_is_hit_tested_through_the_zoom() {
+        let mut shell = shell_with_page("cat one<br>two cat<br>three cat four");
+        shell.open_find();
+        if let Some(bar) = shell.find.as_mut() {
+            bar.query = TextEdit::new("cat");
+        }
+        shell.find_refresh();
+        let second = shell.find.as_ref().unwrap().matches[1].rect;
+        for zoom in [1.0f32, 1.5, 0.67] {
+            shell.set_zoom((zoom * 100.0) as u32, 1024, 768);
+            let scroll = shell
+                .browser
+                .tabs
+                .get(shell.browser.active)
+                .map(|t| t.page.scroll())
+                .unwrap_or_default();
+            let x = (second.x + second.w / 2.0 - scroll.x) * zoom;
+            let y = CHROME_H + (second.y + second.h / 2.0 - scroll.y) * zoom;
+            assert_eq!(
+                shell.find_match_at(x, y),
+                Some(1),
+                "zoom {zoom}: the middle of the second match is match 1"
+            );
+            assert_ne!(shell.find_match_at(x, y - 40.0), Some(1), "a point above misses it");
+        }
     }
 
     #[test]

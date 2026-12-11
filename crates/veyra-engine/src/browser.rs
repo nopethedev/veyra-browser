@@ -94,7 +94,9 @@ pub struct Browser {
     /// Preferences behind `veyra://settings`, saved to `settings.tsv` next to
     /// the profile file. The page and the navigation path share this handle.
     pub settings: Rc<RefCell<crate::settings::Settings>>,
-    pub downloads: Vec<String>,
+    /// Saved files behind `veyra://downloads`, persisted to `downloads.tsv`
+    /// next to the profile file.
+    pub downloads: Rc<RefCell<crate::downloads::Downloads>>,
     /// Waiting for bytes, and then for the page to finish building.
     pending: Option<PendingNavigation>,
     building: Option<Page>,
@@ -116,7 +118,9 @@ impl Browser {
             profile: default_profile(),
             extensions: ExtensionHost::new(None),
             settings: Rc::new(RefCell::new(crate::settings::Settings::default())),
-            downloads: Vec::new(),
+            downloads: Rc::new(RefCell::new(crate::downloads::Downloads::new(
+                crate::downloads::Downloads::default_dir(),
+            ))),
             pending: None,
             building: None,
             build_nav: None,
@@ -411,6 +415,7 @@ impl Browser {
             settings: Some(self.settings.clone()),
             extension_host: Some(self.extensions.clone()),
             user_scripts,
+            downloads: Some(self.downloads.clone()),
         }
     }
 
@@ -1119,7 +1124,7 @@ impl Browser {
     /// Changes the device-pixel ratio for new and existing pages. CSS layout
     /// and the viewport are untouched; the next paint is at the new density.
     pub fn set_dpr(&mut self, dpr: f32) {
-        self.dpr = dpr.clamp(0.5, 4.0);
+        self.dpr = dpr.clamp(0.5, crate::page::MAX_DPR);
         for tab in &mut self.tabs {
             tab.page.set_dpr(self.dpr);
         }
@@ -1191,12 +1196,170 @@ impl Browser {
         self.history.iter().find(|h| h.url.to_string() == url)
     }
 
+    /// The file a save of this page uses: the last path segment, with `.html`
+    /// added when it has no extension.
+    fn page_file_name(page: &Page) -> String {
+        let last = page.url.path.rsplit('/').find(|s| !s.is_empty()).unwrap_or("");
+        let name = if last.is_empty() { "page".to_string() } else { last.to_string() };
+        if name.contains('.') {
+            name
+        } else {
+            format!("{name}.html")
+        }
+    }
+
+    /// Writes the current page's source into the downloads folder and lists
+    /// it. This is the Ctrl+S path: one file, exactly the bytes the server
+    /// sent.
+    pub fn save_page_source(&mut self) -> Result<PathBuf, String> {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return Err("There is no page to save.".into());
+        };
+        let name = Browser::page_file_name(&tab.page);
+        let source = tab.page.url.to_string();
+        let text = tab.page.source.clone();
+        let path = self.downloads.borrow().unique(&name);
+        match std::fs::write(&path, text.as_bytes()) {
+            Ok(()) => {
+                let bytes = text.len() as u64;
+                self.downloads
+                    .borrow_mut()
+                    .record(&name, &source, path.clone(), bytes, "done");
+                Ok(path)
+            }
+            Err(e) => {
+                let reason = format!("failed: {e}");
+                self.downloads.borrow_mut().record(
+                    &name,
+                    &source,
+                    path.clone(),
+                    0,
+                    &reason,
+                );
+                Err(reason)
+            }
+        }
+    }
+
+    /// Writes the page and the same-origin images, stylesheets and scripts it
+    /// links into a folder beside it: `page.html` and `page_files/`. Links in
+    /// the HTML are not rewritten, so the saved document still points at the
+    /// network; the assets are there for inspection or for a later rewrite.
+    pub fn save_page_complete(&mut self) -> Result<PathBuf, String> {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return Err("There is no page to save.".into());
+        };
+        let name = Browser::page_file_name(&tab.page);
+        let source = tab.page.url.to_string();
+        let host = tab.page.url.host.clone();
+        let text = tab.page.source.clone();
+        let client = tab.page.client.clone();
+        let index = self.downloads.borrow().unique(&name);
+        let stem = index
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("page")
+            .to_string();
+        let assets_dir = index.with_file_name(format!("{stem}_files"));
+        let fail = |browser: &mut Browser, reason: String| {
+            browser.downloads.borrow_mut().record(
+                &name,
+                &source,
+                index.clone(),
+                0,
+                &format!("failed: {reason}"),
+            );
+            Err(reason)
+        };
+        if let Err(e) = std::fs::create_dir_all(&assets_dir) {
+            return fail(self, e.to_string());
+        }
+        if let Err(e) = std::fs::write(&index, text.as_bytes()) {
+            return fail(self, e.to_string());
+        }
+        let mut bytes = text.len() as u64;
+        let mut saved = 0usize;
+        for raw in crate::downloads::asset_urls(&text) {
+            let Some(target) = crate::downloads::resolve_url(&source, &raw) else { continue };
+            if target.scheme != "http" && target.scheme != "https" && target.scheme != "file" {
+                continue;
+            }
+            if target.scheme != "file" && target.host != host {
+                continue;
+            }
+            let body = if target.scheme == "file" {
+                veyra_common::Url::parse(&target.to_string())
+                    .and_then(|u| std::fs::read(u.path.clone()).ok())
+            } else {
+                client
+                    .fetch(
+                        Request::get(target.to_string())
+                            .kind(ResourceType::Other),
+                    )
+                    .ok()
+                    .map(|r| r.body)
+            };
+            let Some(body) = body else { continue };
+            let file = assets_dir.join(crate::downloads::asset_name(&target));
+            if std::fs::write(&file, &body).is_ok() {
+                bytes += body.len() as u64;
+                saved += 1;
+            }
+        }
+        let label = format!("{name} + {saved} assets");
+        self.downloads
+            .borrow_mut()
+            .record(&label, &source, index.clone(), bytes, "done");
+        Ok(index)
+    }
+
+    /// Prints the current page to PNG sheets in the downloads folder and
+    /// lists the run. Returns the folder it wrote into.
+    pub fn print_current(&mut self) -> Result<PathBuf, String> {
+        let folder = self.downloads.borrow().dir.clone();
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return Err("There is no page to print.".into());
+        };
+        let source = tab.page.url.to_string();
+        let name = Browser::page_file_name(&tab.page);
+        let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&name).to_string();
+        match tab.page.print_pages(&folder, &format!("{stem}-print")) {
+            Ok(files) => {
+                let bytes: u64 = files
+                    .iter()
+                    .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+                    .sum();
+                let label = format!("{stem}-print ({}) sheets", files.len());
+                self.downloads
+                    .borrow_mut()
+                    .record(&label, &source, folder.clone(), bytes, "done");
+                Ok(folder)
+            }
+            Err(e) => {
+                let reason = format!("failed: {e}");
+                self.downloads.borrow_mut().record(
+                    &format!("{stem}-print"),
+                    &source,
+                    folder,
+                    0,
+                    &reason,
+                );
+                Err(reason)
+            }
+        }
+    }
+
     pub fn load_profile(&mut self) {
         let Some(path) = self.profile.clone() else { return };
         // Settings sit next to the profile file and load even when the profile
         // itself does not exist yet.
         let settings_file = path.parent().map(|d| d.join("settings.tsv"));
         self.settings = Rc::new(RefCell::new(crate::settings::Settings::load(settings_file)));
+        let downloads_file = path.parent().map(|d| d.join("downloads.tsv"));
+        self.downloads = Rc::new(RefCell::new(crate::downloads::Downloads::load(
+            downloads_file,
+            crate::downloads::Downloads::default_dir(),
+        )));
         let Ok(text) = std::fs::read_to_string(path) else { return };
         for line in text.lines() {
             let mut parts = line.split('\t');
@@ -1300,6 +1463,7 @@ mod tests {
                 settings: None,
                 extension_host: None,
                 user_scripts: Vec::new(),
+                downloads: None,
             },
         );
         browser.building = Some(page);

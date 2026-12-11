@@ -7,6 +7,7 @@ pub mod browser_compat;
 pub mod canvas_api;
 pub mod devtools;
 pub mod dom_api;
+pub mod downloads;
 pub mod event_api;
 pub mod extensions;
 pub mod page;
@@ -17,7 +18,8 @@ pub mod webgl_api;
 mod webgl_constants;
 
 pub use browser::{Bookmark, Browser, HistoryEntry, Tab};
-pub use page::{fetch_document, key_code_for, live_pages, KeyInput, LoadOptions, LoadStep, LoadedDocument, Page};
+pub use downloads::{Download, Downloads};
+pub use page::{fetch_document, key_code_for, live_pages, FindMatch, KeyInput, LoadOptions, LoadStep, LoadedDocument, Page, MAX_DPR};
 pub use devtools::{dock_height, panel_rect, DevConsoleEntry, DevPanel, DevSelection, DevTab};
 pub use state::DomState;
 pub use settings::{load_user_scripts, applies as user_script_applies, Settings, UserScript};

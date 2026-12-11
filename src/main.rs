@@ -146,6 +146,9 @@ struct Flags {
     wait: u64,
     scroll: f32,
     dpr: Option<f32>,
+    find: Option<String>,
+    save: bool,
+    print: bool,
     full_page: bool,
     console: bool,
     script: Option<String>,
@@ -212,6 +215,18 @@ fn parse_flags(args: &[String]) -> Flags {
             }
             "--focus" => {
                 flags.focus = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--save" => {
+                flags.save = true;
+                i += 1;
+            }
+            "--print" => {
+                flags.print = true;
+                i += 1;
+            }
+            "--find" => {
+                flags.find = args.get(i + 1).cloned();
                 i += 2;
             }
             "--menu" => {
@@ -372,6 +387,9 @@ fn chrome(args: &[String]) -> ExitCode {
         height: flags.height.unwrap_or(768.0) as usize,
         menu: flags.menu,
         section: flags.section.clone(),
+        find: flags.find.clone(),
+        save: flags.save,
+        print: flags.print,
         wait: std::time::Duration::from_millis(wait),
     };
     match veyra_shell::snapshot(opts, std::path::Path::new(out)) {

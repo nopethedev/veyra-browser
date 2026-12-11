@@ -405,17 +405,19 @@ impl Settings {
                 "version".into(),
                 Json::Str(env!("CARGO_PKG_VERSION").into()),
             ),
-            (
-                "engineBuild".into(),
-                Json::Str(format!(
-                    "veyra-engine {} · {} · {}",
-                    env!("CARGO_PKG_VERSION"),
-                    std::env::consts::OS,
-                    std::env::consts::ARCH
-                )),
-            ),
+            ("engineBuild".into(), Json::Str(build_string())),
         ])
     }
+}
+
+/// The build string the About row and `veyra://about` both show.
+pub fn build_string() -> String {
+    format!(
+        "veyra-engine {} · {} · {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
 }
 
 /// One `*.user.js` file and the metadata header it declares.
@@ -828,8 +830,9 @@ button.danger:hover{background:#fdf3f2;}
 <section class="pane" id="pane-downloads">
 <h2>Downloads</h2>
 <div class="card">
-  <div class="row"><div class="grow"><div class="name">Location<span class="badge">not built yet</span></div><div class="sub">The engine has no download manager, so no file is saved yet and there is no folder to pick.</div></div></div>
-  <div class="row"><div class="grow"><div class="name">Ask where to save each file<span class="badge">not built yet</span></div><div class="sub">Needs the download manager above.</div></div></div>
+  <div class="row"><div class="grow"><div class="name">Location</div><div class="sub">Saved pages and printed sheets go to <span class="mono">~/Downloads</span>. The full list, with open and reveal, is on <a href="veyra://downloads">veyra://downloads</a> (Ctrl+J).</div></div></div>
+  <div class="row"><div class="grow"><div class="name">Ask where to save each file<span class="badge">not built yet</span></div><div class="sub">Every save goes straight to the folder above; there is no picker yet.</div></div></div>
+  <div class="row"><div class="grow"><div class="name">Streaming downloads<span class="badge">not built yet</span></div><div class="sub">The list is fed by Save page as, Save page with assets and Print. A link that downloads a file is not handled yet.</div></div></div>
 </div>
 </section>
 

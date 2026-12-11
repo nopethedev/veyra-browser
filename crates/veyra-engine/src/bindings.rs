@@ -1038,7 +1038,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     {
         let st = state.clone();
         let dpr = it.native("devicePixelRatio", 0, move |_, _, _| {
-            Ok(Value::Number(st.borrow().dpr.clamp(0.5, 4.0) as f64))
+            Ok(Value::Number(st.borrow().dpr.clamp(0.5, crate::page::MAX_DPR) as f64))
         });
         define_accessor(&g, "devicePixelRatio", Some(dpr), None, false);
     }

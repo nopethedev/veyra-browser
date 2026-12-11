@@ -26,6 +26,18 @@ use crate::event_api::{dispatch_event, dispatch_event_object, fire_event, report
 use crate::state::WINDOW;
 use crate::state::DomState;
 
+/// One match of [`Page::find`], in page coordinates (scroll not applied).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FindMatch {
+    pub rect: Rect,
+    pub node: Option<NodeId>,
+}
+
+/// Highest device-pixel ratio a page will render at. 8.0 covers 500% zoom on
+/// a 1.0 display and 400% on a 2.0 one; the shell caps the framebuffer area on
+/// top of this and scales whatever is left over.
+pub const MAX_DPR: f32 = 8.0;
+
 #[derive(Clone)]
 pub struct LoadOptions {
     pub viewport: Size,
@@ -49,6 +61,9 @@ pub struct LoadOptions {
     /// User scripts that apply to the next load, already read from disk.
     /// `start_load` filters them by URL and runs them before page scripts.
     pub user_scripts: Vec<crate::settings::UserScript>,
+    /// The download list. A `veyra://downloads` document gets
+    /// `window.veyra.downloads` wired to this handle.
+    pub downloads: Option<Rc<RefCell<crate::downloads::Downloads>>>,
 }
 
 impl Default for LoadOptions {
@@ -63,6 +78,7 @@ impl Default for LoadOptions {
             settings: None,
             extension_host: None,
             user_scripts: Vec::new(),
+            downloads: None,
         }
     }
 }
@@ -652,6 +668,10 @@ pub struct ExtensionWorld {
 }
 
 pub struct Page {
+    /// The document bytes as they arrived, before any script touched the DOM.
+    /// Save-page-as and view-source read this, so they show what the server
+    /// sent rather than a serialised mutation of it.
+    pub source: String,
     /// Caret state the paint cache was drawn with; a caret move repaints
     /// without relayout.
     painted_caret: Option<(veyra_dom::NodeId, usize, usize)>,
@@ -953,12 +973,13 @@ pub fn fetch_document(client: &Client, url: &str, extensions: &[(String, PathBuf
             status: 200,
             reason: "OK".into(),
             headers: vec![("content-type".into(), "text/html; charset=utf-8".into())],
-            body: if crate::page::veyra_page_name(&target) == "crashed" {
-                crashed_html(&target)
-            } else if crate::page::veyra_page_name(&target) == "settings" {
-                crate::settings::settings_html()
-            } else {
-                newtab_html()
+            body: match crate::page::veyra_page_name(&target) {
+                "crashed" => crashed_html(&target),
+                "settings" => crate::settings::settings_html(),
+                "downloads" => crate::downloads::downloads_html(),
+                "about" => crate::downloads::about_html(),
+                "source" => source_document(client, &target),
+                _ => newtab_html(),
             }
             .into_bytes(),
             from_cache: false,
@@ -1341,6 +1362,9 @@ impl Page {
             .map(|(_, value)| value.split(';').next().unwrap_or(value).trim().to_ascii_lowercase())
             .unwrap_or_default();
         let raw = String::from_utf8_lossy(&response.body).to_string();
+        // Kept before `raw` is consumed below: save-page-as and view-source
+        // both show the bytes the server sent.
+        let source = raw.clone();
         // Chromium does not parse a JSON or plain-text response as HTML: it
         // puts the escaped text in one `<pre>` (with pre-wrap). Content scripts
         // such as JSON Viewer look for exactly that element and replace it.
@@ -1357,7 +1381,7 @@ impl Page {
             doc.content_type = ctype;
         }
         let state = Rc::new(RefCell::new(DomState::new(doc, opts.viewport)));
-        state.borrow_mut().dpr = opts.dpr.clamp(0.5, 4.0);
+        state.borrow_mut().dpr = opts.dpr.clamp(0.5, MAX_DPR);
         state.borrow_mut().client = Some(client.clone());
         let fonts = Rc::new(FontSystem::new());
         state.borrow_mut().canvas_fonts = Some(fonts.clone());
@@ -1422,10 +1446,11 @@ impl Page {
 
         let mut page = Page {
             url: url.clone(),
+            source,
             extensions_attached: false,
             status,
             viewport: opts.viewport,
-            dpr: opts.dpr.clamp(0.5, 4.0),
+            dpr: opts.dpr.clamp(0.5, MAX_DPR),
             state,
             js,
             extension_worlds: Vec::new(),
@@ -1456,7 +1481,8 @@ impl Page {
             // The settings page is browser chrome: its controls must work even
             // when the JavaScript sandbox blocks scripts for the page.
             scripts_enabled: opts.scripts
-                || (url.scheme == "veyra" && crate::page::veyra_page_name(&url) == "settings"),
+                || (url.scheme == "veyra"
+                    && matches!(crate::page::veyra_page_name(&url), "settings" | "downloads")),
             max_script_bytes: opts.max_script_bytes,
             module_cache: HashMap::new(),
             module_namespaces: HashMap::new(),
@@ -1506,6 +1532,12 @@ impl Page {
         if let Some(settings) = opts.settings.as_ref() {
             let dark = settings.borrow().prefers_dark();
             page.state.borrow_mut().media_dark = dark;
+        }
+        // `veyra://downloads` gets its own bridge over the download list.
+        if page.url.scheme == "veyra" && crate::page::veyra_page_name(&page.url) == "downloads" {
+            if let Some(list) = opts.downloads.clone() {
+                crate::downloads::install_bridge(&mut page.js, list);
+            }
         }
         // `veyra://settings` is the only document with the settings bridge.
         if page.url.scheme == "veyra" && crate::page::veyra_page_name(&page.url) == "settings" {
@@ -1714,7 +1746,7 @@ impl Page {
     /// and the page's `devicePixelRatio` read use the new value; images and
     /// text are re-rasterised at the new density.
     pub fn set_dpr(&mut self, dpr: f32) {
-        let dpr = dpr.clamp(0.5, 4.0);
+        let dpr = dpr.clamp(0.5, MAX_DPR);
         if (dpr - self.dpr).abs() < 0.001 {
             return;
         }
@@ -2789,6 +2821,83 @@ impl Page {
 
     pub fn screenshot_png(&mut self) -> Vec<u8> {
         self.paint().to_png()
+    }
+
+    /// Case-insensitive matches of `query` in the laid-out text, in page
+    /// document order. Each laid-out fragment is a word or a short run, so a
+    /// match never spans two of them: a query with a space between words
+    /// usually finds nothing (documented in HANDOFF).
+    pub fn find(&mut self, query: &str) -> Vec<FindMatch> {
+        let needle: Vec<char> = query.chars().map(|c| c.to_ascii_lowercase()).collect();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        self.ensure_layout();
+        let Some(layout) = self.layout.as_ref() else { return Vec::new() };
+        let mut out = Vec::new();
+        for frag in &layout.texts {
+            if frag.is_marker || frag.text.is_empty() {
+                continue;
+            }
+            let hay: Vec<char> = frag.text.chars().map(|c| c.to_ascii_lowercase()).collect();
+            if hay.len() < needle.len() {
+                continue;
+            }
+            let mut i = 0;
+            while i + needle.len() <= hay.len() {
+                if hay[i..i + needle.len()] == needle[..] {
+                    let prefix: String = frag.text.chars().take(i).collect();
+                    let body: String = frag.text.chars().skip(i).take(needle.len()).collect();
+                    let x = TextMeasure::measure(&*self.fonts, &prefix, &frag.font);
+                    let w = TextMeasure::measure(&*self.fonts, &body, &frag.font).max(1.0);
+                    out.push(FindMatch {
+                        rect: Rect::new(frag.rect.x + x, frag.rect.y, w, frag.rect.h),
+                        node: frag.node,
+                    });
+                    i += needle.len();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        out
+    }
+
+    /// Scrolls the page so `rect` (page coordinates) sits inside the viewport
+    /// with a small margin, and returns the new scroll position.
+    pub fn scroll_into_view(&mut self, rect: Rect) -> Point {
+        let scroll = self.state.borrow().scroll;
+        let mut y = scroll.y;
+        if rect.y < scroll.y + 8.0 {
+            y = (rect.y - 24.0).max(0.0);
+        } else if rect.bottom() > scroll.y + self.viewport.h - 8.0 {
+            y = (rect.bottom() - self.viewport.h + 24.0).max(0.0);
+        }
+        let content = self.content_size();
+        let y = y.min((content.h - self.viewport.h).max(0.0));
+        let point = Point::new(scroll.x, y);
+        self.set_scroll(point);
+        point
+    }
+
+    /// Prints the page as one PNG sheet per viewport height into `folder`, so
+    /// the output is a real file a viewer can open and step through. Fixed
+    /// headers repeat on every sheet, as they do in a print preview.
+    pub fn print_pages(&mut self, folder: &std::path::Path, name: &str) -> std::io::Result<Vec<PathBuf>> {
+        std::fs::create_dir_all(folder)?;
+        let before = self.state.borrow().scroll;
+        let content = self.content_size();
+        let sheet = self.viewport.h.max(1.0);
+        let count = ((content.h / sheet).ceil() as usize).clamp(1, 400);
+        let mut out = Vec::new();
+        for i in 0..count {
+            self.set_scroll(Point::new(0.0, i as f32 * sheet));
+            let path = folder.join(format!("{name}-page-{}.png", i + 1));
+            std::fs::write(&path, self.screenshot_png())?;
+            out.push(path);
+        }
+        self.set_scroll(before);
+        Ok(out)
     }
 
     /// Rasterise the whole document, not just the viewport. Layout keeps the
@@ -5305,6 +5414,33 @@ fn count_boxes(b: &Option<veyra_layout::LayoutBox>) -> usize {
 }
 
 /// The page a tab shows after its document panicked the engine:
+/// `veyra://source?url=<page>`: fetch the target and show its bytes as
+/// escaped plain text in a read-only `<pre>`. A failed fetch still gives a
+/// document that says why, because the tab has to show something.
+pub(crate) fn source_document(client: &Client, target: &Url) -> String {
+    // A non-special scheme keeps `?url=…` in the opaque path, so the query can
+    // arrive in `query` or in the tail of `path`.
+    let query = target.query.clone().or_else(|| {
+        target.path.split_once('?').map(|(_, q)| q.to_string())
+    });
+    let raw = query
+        .as_deref()
+        .and_then(|q| q.split('&').find_map(|pair| pair.strip_prefix("url=")))
+        .map(veyra_common::util::percent_decode)
+        .unwrap_or_else(|| "about:blank".into());
+    let body = match veyra_common::Url::parse(&raw) {
+        Some(url) if url.scheme == "veyra" || url.scheme == "about" => {
+            format!("Source of {raw} is browser chrome, not a document.")
+        }
+        Some(url) => match client.fetch(Request::get(url.to_string()).kind(ResourceType::Document)) {
+            Ok(r) => String::from_utf8_lossy(&r.body).to_string(),
+            Err(e) => format!("Could not load {raw}: {e}"),
+        },
+        None => format!("Not a URL: {raw}"),
+    };
+    crate::downloads::source_html(&body, &raw)
+}
+
 /// `veyra://crashed?url=<page>&reason=<message>`.
 fn crashed_html(target: &Url) -> String {
     let mut url = String::new();
