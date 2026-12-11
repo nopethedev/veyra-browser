@@ -340,7 +340,12 @@ pub fn layout_document(
 fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     // Relatively positioned or overflowing content extends the scrollable
     // area even though it does not affect flow (Chromium's scrollWidth).
-    fn overflow_bounds(b: &LayoutBox, right: &mut f32, bottom: &mut f32) {
+    fn overflow_bounds(
+        b: &LayoutBox,
+        right: &mut f32,
+        bottom: &mut f32,
+        xf: Option<veyra_css::style::Transform2D>,
+    ) {
         // A fixed-position box is positioned against the viewport, not the
         // document: it must not extend the page's scrollable area (a fixed
         // backdrop at `top: 3000px` used to make a 2000px page scroll to
@@ -348,8 +353,21 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         if b.style.position == Position::Fixed {
             return;
         }
-        *right = right.max(b.rect.right() + b.margin.right);
-        *bottom = bottom.max(b.rect.bottom() + b.margin.bottom);
+        // Chromium measures scrollable overflow on the transformed box, so a
+        // button pushed back inside the viewport by `translateX(-50%)` does
+        // not widen the page. Debian's download button sat at x=768 and came
+        // back to x=599 only when painted; counting the layout rect left the
+        // document 82px too wide.
+        let xf = match (xf, box_transform(b)) {
+            (Some(p), Some(l)) => Some(p.multiply(&l)),
+            (p, l) => l.or(p),
+        };
+        let rect = match &xf {
+            Some(t) => transform_rect(b.rect, t),
+            None => b.rect,
+        };
+        *right = right.max(rect.right() + b.margin.right);
+        *bottom = bottom.max(rect.bottom() + b.margin.bottom);
         // A box that clips (overflow hidden/auto/scroll/clip) keeps its
         // overflow to itself: Tailwind's docs sidebar scrolls a 7,400px
         // nav inside a 711px box, which made the page 7,465px tall instead
@@ -358,13 +376,13 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
             return;
         }
         for c in &b.children {
-            overflow_bounds(c, right, bottom);
+            overflow_bounds(c, right, bottom, xf);
         }
     }
     let Some(root) = &tree.root else { return };
     let mut content_w = root.rect.right();
     let mut content_h = root.rect.bottom();
-    overflow_bounds(root, &mut content_w, &mut content_h);
+    overflow_bounds(root, &mut content_w, &mut content_h, None);
     tree.content_size = Size::new(content_w.max(tree.viewport.w), content_h.max(tree.viewport.h));
     // Text produces fragments, not boxes, so a line that overflows its block
     // (`height: 10px` with 19px text) is invisible to the box tree. Record the
