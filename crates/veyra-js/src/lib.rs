@@ -9,6 +9,7 @@ pub mod host;
 pub mod lexer;
 pub mod parser;
 pub mod runtime;
+mod scan;
 pub mod typed;
 pub mod value;
 

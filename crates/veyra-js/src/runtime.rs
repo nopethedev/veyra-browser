@@ -188,6 +188,10 @@ pub struct Interp {
     /// weak reference means a reused address is only trusted while that exact
     /// node is still alive, and the cache never keeps an AST alive.
     pub(crate) bytecode_cache: HashMap<usize, (std::rc::Weak<crate::ast::FnNode>, Rc<crate::bytecode::Chunk>)>,
+    /// Per function node: does its body read `arguments`? Decided once by
+    /// `crate::scan`, because building the binding on every call cost 60 % of
+    /// a call (see `bind_env`).
+    arguments_needed_cache: HashMap<usize, (std::rc::Weak<crate::ast::FnNode>, bool)>,
     /// Bodies the VM refused once, so a hot function that uses `try`, a
     /// computed key or `for…of` is not re-walked on every call. Same weak
     /// guard as the chunk cache: a reused address is only trusted while that
@@ -380,6 +384,7 @@ impl Interp {
                 .unwrap_or(300_000),
             regex_cache: HashMap::new(),
             bytecode_cache: HashMap::new(),
+            arguments_needed_cache: HashMap::new(),
             bytecode_failed: HashMap::new(),
             bytecode_compile_attempts: 0,
             bytecode_compile_failures: 0,
@@ -1723,6 +1728,24 @@ impl Interp {
         }
     }
 
+    /// `true` when the body of `node` can read its own `arguments`. Decided
+    /// once per function node and cached; a weak reference guards the cache
+    /// against a freed node whose address a later node reuses.
+    fn arguments_needed(&mut self, node: &Rc<crate::ast::FnNode>) -> bool {
+        let key = Rc::as_ptr(node) as usize;
+        if let Some((weak, decided)) = self.arguments_needed_cache.get(&key) {
+            if weak.as_ptr() as usize == key {
+                return *decided;
+            }
+        }
+        let decided = crate::scan::needs_arguments(node);
+        if self.arguments_needed_cache.len() < 8192 {
+            self.arguments_needed_cache
+                .insert(key, (Rc::downgrade(node), decided));
+        }
+        decided
+    }
+
     fn bind_env(
         &mut self,
         f: &Rc<UserFunction>,
@@ -1771,15 +1794,21 @@ impl Interp {
             arg_i += 1;
             self.bind_pattern(p, val, &env, true)?;
         }
-        let arguments = new_array_like(args.clone(), self.intrinsics.object_proto.clone());
-        define(&arguments, "callee", Value::Undefined);
-        // `arguments` is iterable (`[...arguments]`, `Array.from(arguments)`).
-        if let Some(values) = own_prop(&self.intrinsics.array_proto, "values") {
-            define_with(&arguments, "@@symbol:Symbol.iterator", values.value, true, false, true);
+        // Most functions never read `arguments`. Building the array-like object
+        // (two `define`s plus an iterator property) was 60 % of the cost of a
+        // call, so it is only built when `crate::scan` finds the identifier in
+        // the body (or a direct `eval`/`Function` that could reach it).
+        if self.arguments_needed(&f.node) {
+            let arguments = new_array_like(args.clone(), self.intrinsics.object_proto.clone());
+            define(&arguments, "callee", Value::Undefined);
+            // `arguments` is iterable (`[...arguments]`, `Array.from(arguments)`).
+            if let Some(values) = own_prop(&self.intrinsics.array_proto, "values") {
+                define_with(&arguments, "@@symbol:Symbol.iterator", values.value, true, false, true);
+            }
+            env.borrow_mut()
+                .vars
+                .insert("arguments".into(), Binding { value: Value::Object(arguments), mutable: false });
         }
-        env.borrow_mut()
-            .vars
-            .insert("arguments".into(), Binding { value: Value::Object(arguments), mutable: false });
 
         // Class fields and implicit parent construction.
         if f.is_class_ctor {
