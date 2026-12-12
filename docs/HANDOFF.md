@@ -4083,6 +4083,86 @@ rounds), which is its own live content.
 **136/136**, testsite **161/161 in Veyra and 161/161 in Chromium**; no database
 driver is used by any check.
 
+### Round 23: a fixed benchmark set, and `arguments` built only when read (2026-12-12)
+
+**1. The benchmarks live in the repo now.** `benches/js/*.js` holds five cases
+as `__N__`-parameterised scripts, and `node scripts/js_bench.mjs` times each one
+as (median wall time at N) - (median wall time at N=0) / N, with N = 2,000,000
+and five runs. `--bin=` points it at another build, `--profile` also prints
+instructions per iteration. Run it with the same binary twice before believing
+a change: cross-session drift on this machine is up to 20 %.
+
+| case | before (ns/iteration) | after | change |
+| --- | ---: | ---: | ---: |
+| (a) `numeric_loop` | 359.8 | 318.8 | -11 %, inside variance |
+| (b) `calls` | 2637.6 | **1150.2** | **-56 % (-1487 ns)** |
+| (c) `props` | 715.6 | 606.9 | -15 %, inside variance |
+| (d) `strings` | 477.8 | 464.3 | -3 %, inside variance |
+| (e) `dom_writes` | 977.2 | 990.4 | +1 %, unchanged |
+
+The two columns are the same machine, back to back, five runs each, the
+`before` binary built from `1c7f887` in a worktree. Spread was +40 to +420 ns
+per case depending on case; only `calls` moved by more than its spread.
+
+**2. What was slow in a call: the `arguments` object.** `bind_env` built an
+array-like object on every call: `new_array_like(args.clone(), …)`, a `callee`
+property, a `Symbol.iterator` property and an environment insert. Skipping it
+dropped a call from 2845 ns to 1135 ns in the first measurement, so
+`crates/veyra-js/src/scan.rs` now decides once per function node whether the
+body can read `arguments`, and `bind_env` builds the binding only then.
+
+Why that is safe:
+- the scan is conservative: any mention of the identifier counts, including
+  inside nested *arrow* functions (which see the enclosing `arguments`), in
+  parameter defaults, in patterns and in class fields;
+- a direct `eval` or `Function` call in the body forces the binding (dynamic
+  code can read it without naming it);
+- nested non-arrow functions are skipped: they have their own `arguments`;
+- the walk is exhaustive over `Stmt`/`Expr`/`Pattern`/`ClassNode`, so a new AST
+  variant is a compile error, not a silent miss;
+- the per-node answer is cached with a `Weak<FnNode>`, and the cache entry is
+  only used when the weak pointer still equals the key;
+- four unit tests cover the plain function, direct reads, the arrow rule and
+  dynamic code.
+
+**3. Page times that moved, `r22` -> `r23`** (same script and flags):
+
+| page | r22 | r23 | note |
+| --- | ---: | ---: | --- |
+| `usagov` | 53,978 | **42,040** | GTM makes millions of calls; still hits the step cap |
+| `youtube` | 40,175 | **34,661** | 188k calls in its inline script |
+| `iana-root` | 32,045 | 30,348 | -5 %, near its variance |
+| `gridbyexample` | 24,202 | 24,176 | flat |
+| `testsite` | 20,251 | 20,200 | flat |
+| `guardian` | 51,189 | 59,682 | live page, 3,447 words vs 3,299: not a claim |
+
+**36-page sweep, `r22` -> `r23`:**
+
+| measure | r22 | r23 |
+| --- | ---: | ---: |
+| parsed | 34/36 | **35/36** |
+| layout ok | 33/36 | **34/36** |
+| readable | 33/36 | **34/36** |
+| pages with a JS error | 9 | **8** |
+
+`dawn-product` loaded cleanly this round (it was the Shopify challenge in r22)
+and `voidhosting` was back on its challenge page, which is why the counts moved
+by one rather than by the engine.
+
+**Pixel sweep, `r22` -> `r23`** (31/31 captures at both viewports):
+
+| viewport | r22 | r23 |
+| --- | ---: | ---: |
+| 1024x768 | 8.16 % | 8.16 % |
+| 1440x900 | 5.99 % | 5.99 % |
+
+`usagov` moved 38.20 -> 42.77 at 1440 and Wikipedia -0.89 at 1440; both pages
+oscillate between rounds at that size, and the medians did not move.
+
+**Gate:** workspace **693 passed, 0 failed, 1 ignored**, conformance
+**136/136**, testsite **161/161 in Veyra and 161/161 in Chromium**; no database
+driver is used by any check.
+
 ### Next three items, in order
 
 1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
