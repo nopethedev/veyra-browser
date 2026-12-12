@@ -1,0 +1,93 @@
+[
+  {
+    "key": "script error [https://cdn.privacy-mgmt.com/unified/wrapperMessagingWithoutDetection.js] RangeError: maximum call stack s",
+    "pages": 1,
+    "names": [
+      "bbc-news"
+    ]
+  },
+  {
+    "key": "script error [https://interactive.guim.co.uk/atoms/N/N/N-naza-doc/naza-launch-premiere/v/N/app.js] TypeError: cannot rea",
+    "pages": 1,
+    "names": [
+      "guardian"
+    ]
+  },
+  {
+    "key": "script error [https://sourcepoint.theguardian.com/unified/wrapperMessagingWithoutDetection.js] RangeError: maximum call ",
+    "pages": 1,
+    "names": [
+      "guardian"
+    ]
+  },
+  {
+    "key": "script error [https://stackoverflow.com/cdn-cgi/challenge-platform/h/b/orchestrate/precursor_interstitial/vN?ray=aNaNdNa",
+    "pages": 1,
+    "names": [
+      "stackoverflow"
+    ]
+  },
+  {
+    "key": "script error [https://theme-dawn-demo.myshopify.com/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/vN?ray=aNaNeNcNd",
+    "pages": 1,
+    "names": [
+      "dawn-product"
+    ]
+  },
+  {
+    "key": "script error [https://voidhosting.vip/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/vN?ray=aNaNdddeNbe] SyntaxErro",
+    "pages": 1,
+    "names": [
+      "voidhosting"
+    ]
+  },
+  {
+    "key": "script https://dNeeNfcipN.cloudfront.net/track.js: network error: failed to lookup address information: No address assoc",
+    "pages": 1,
+    "names": [
+      "gridbyexample"
+    ]
+  },
+  {
+    "key": "script https://server.ethicalads.io/api/vN/decision/?publisher=markdownguide&ad_types=image-vN&div_ids=ad_N_N&callback=a",
+    "pages": 1,
+    "names": [
+      "markdown-guide"
+    ]
+  },
+  {
+    "key": "uncaught timer: RangeError: script exceeded its step limit [line N] [stack: at anonymous:N[https://www.googletagmanager.",
+    "pages": 1,
+    "names": [
+      "usagov"
+    ]
+  },
+  {
+    "key": "uncaught timer: TypeError: Function.prototype.call called on non-function [line N] [stack: at anonymous:N[https://theme-",
+    "pages": 1,
+    "names": [
+      "dawn-product"
+    ]
+  },
+  {
+    "key": "uncaught timer: TypeError: Function.prototype.call called on non-function [line N] [stack: at anonymous:N[https://voidho",
+    "pages": 1,
+    "names": [
+      "voidhosting"
+    ]
+  },
+  {
+    "key": "uncaught timer: Uncaught Error: boom-test [line N] [stack: at anonymous:N[]]",
+    "pages": 1,
+    "names": [
+      "testsite"
+    ]
+  },
+  {
+    "key": "uncaught timer: Uncaught Error: invalid count value [line N] [stack: at mbb:N[https://stackoverflow.com/cdn-cgi/challeng",
+    "pages": 1,
+    "names": [
+      "stackoverflow"
+    ]
+  }
+]

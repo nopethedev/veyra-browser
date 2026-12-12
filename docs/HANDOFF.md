@@ -3974,6 +3974,115 @@ Moves of 0.5 pp or more are live content, not code: `hackernews` 7.15 -> 4.10 at
 **Gate:** workspace **689 passed, 0 failed, 1 ignored**, conformance **136/136**, testsite **161/161 in
 Veyra and 161/161 in Chromium**; no database driver is used by any check.
 
+### Round 22: where the slow pages' time goes, measured (2026-12-12)
+
+**1. The interpreter now has a profiler, and the profile says the slow pages
+are not slow in dispatch.** `VEYRA_PROFILE_JS=1 veyra eval …` prints a report
+at the end: exact per-opcode counts (one relaxed `fetch_add` per dispatch) plus
+time windows every 64 instructions charged to the instruction and function
+that were current. Overhead is under a nanosecond per instruction (same script
+with the switch on and off: 6.45-6.60 s either way). Same machine, same flags
+as the sweep (`--width 1024 --height 768 --wait 15000 --after 5000`):
+
+| page | bytecode instructions | time inside the VM | wall | what it is |
+| --- | ---: | ---: | ---: | --- |
+| `usagov` | 206.5 M | 32.8 s | 54.6 s | GTM's own loop, 60 % of the page |
+| `youtube` | 5.1 M | 20.5 s | 41.8 s | DOM-touching statements in one inline script |
+| `iana-root` | 12.6 k | 0.23 s | 32.1 s | not JavaScript at all |
+| `gridbyexample` | 10.7 k | 0.11 s | 24.2 s | not JavaScript at all |
+
+`usagov`, opcode mix for those 206.5 M instructions: `Load` 33.0 M, `Binary`
+32.9 M, `Line` 26.6 M, `Const` 26.4 M, `Pop` 19.9 M, `LoadSlot` 13.5 M,
+`Store` 13.2 M, `Call` 6.6 M, `DeclareVar` 6.6 M. Function time: `Df` 69.6 %,
+`(anonymous)` 27.4 %, everything else under 1.5 %.
+
+`youtube`, 5.1 M instructions but 20.5 s: the cost is in the few opcodes that
+call into the DOM — `Set` 49,548 ops worth 2.06 s, `LoadThis` 105,484 worth
+1.93 s, `Call` 188,168 worth 1.09 s, `Get` 324,363 worth 0.64 s. Arithmetic
+(`Binary`, 316,841 ops) is 0.42 s. 78.5 % of it is the page's inline
+`(anonymous)` script (lit-html/Polymer rendering), not a library function.
+
+Calibration on the same machine, so the numbers mean something: a 20 M
+iteration `s=s+1` loop runs in 6.5 s here (405 ns per iteration, 40 ns per
+bytecode instruction). Python does the equivalent loop in 1.34 s and V8 in
+0.08 s. So the dispatcher is 3-5x CPython's bytecode cost per instruction, and
+the tree-walker is only 1.3x slower than the VM (535 vs 405 ns per iteration).
+
+**2. Two generic fixes, both measured.**
+
+- **`element.style` was rebuilt on every access.** `make_style` defined a
+getter and a setter for each of the 60 entries in `STYLE_PROPS` and allocated
+a kebab-case `String` for each, every time a script read `el.style`. Chromium
+returns the same object, so the object is now cached per node in
+`DomState::style_objects`; every accessor still reads the live `style`
+attribute. 20,000 `el.style.height = …` writes: **1.07 s before, 0.20 s
+after** (0.15 s of that is process start), i.e. 44 µs down to about 1 µs per
+write.
+- **`Line` instructions are deduplicated.** `Stmt::Located` pushed one
+`Op::Line` per statement even when the line had not changed; minified bundles
+put a whole hot loop on one line. Consecutive statements on one line now share
+one instruction: `usagov` **206.5 M -> 180.1 M instructions (-12.8 %)**.
+
+The second one does not shorten `usagov`'s wall time, and that is worth
+knowing: the per-turn budget is counted in instructions, so fewer instructions
+per loop iteration just means more iterations before the cap. It does mean
+less work per instruction executed everywhere else.
+
+**3. The GTM step guard is right — GTM's loop does not end here.** With the
+default 50 M steps per turn, `usagov` reports two `script exceeded its step
+limit` errors from `gtm.js` and `gtag.js`. Raising the cap does not let the
+work finish: at 2,000,000,000 steps the run was still going after 250 s (killed
+by `timeout`). `VEYRA_DEBUG_SAMPLE=1` shows why — the sampled stack is the same
+call chain every second (`Df` -> `Ff` -> `Su` -> `anonymous`), depth 28,
+against a rising step count. That is a spin, not slow progress, so the guard
+is protecting the browser from an unbounded loop rather than cutting off valid
+code, and it stays at 50 M.
+
+**36-page sweep, `r21` -> `r22`** (same script and flags, `FONTCONFIG_FILE`
+set):
+
+| measure | r21 | r22 |
+| --- | ---: | ---: |
+| parsed | 34/36 | 34/36 |
+| layout ok | 33/36 | 33/36 |
+| readable | 33/36 | 33/36 |
+| pages with a JS error | 8 | 9 |
+
+The ninth row is `dawn-product`, which came back as the Shopify challenge this
+run (BigInt `SyntaxError` in `challenge-platform/.../chl_page+v1`); the same
+binary loaded the same product page with **0 errors** on a re-run minute later.
+Live-content flux, not a change.
+
+**Wall time per slow page, same machine, same flags** (`ms` from the sweep):
+
+| page | r21 | r22 |
+| --- | ---: | ---: |
+| `usagov` | 53,371 | 53,978 |
+| `youtube` | 41,810 | 40,175 |
+| `iana-root` | 32,115 | 32,045 |
+| `gridbyexample` | 24,226 | 24,202 |
+
+None of these moves is outside run-to-run variance on live pages, and none of
+them is claimed as a win: two of the four pages run almost no JavaScript, and
+`usagov`'s time is a capped loop, so interpreter speed cannot show up there.
+The `style` win is a microbenchmark result (44 µs -> ~1 µs per write) that the
+sweep pages do not happen to exercise at scale.
+
+**Pixel sweep, `r21` -> `r22`** (one viewport per process, `FONTCONFIG_FILE`
+set, 31/31 captures at both):
+
+| viewport | r21 | r22 |
+| --- | ---: | ---: |
+| 1024x768 | 8.16 % | 8.16 % |
+| 1440x900 | 5.99 % | 5.99 % |
+
+Only Wikipedia moved by 0.5 pp or more (-1.02 at 1024, +0.89 at 1440 across
+rounds), which is its own live content.
+
+**Gate:** workspace **689 passed, 0 failed, 1 ignored**, conformance
+**136/136**, testsite **161/161 in Veyra and 161/161 in Chromium**; no database
+driver is used by any check.
+
 ### Next three items, in order
 
 1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
@@ -3982,7 +4091,12 @@ Veyra and 161/161 in Chromium**; no database driver is used by any check.
    `margin: auto` icon is fixed (round 20), so this is a different box. Probe
    boxes whose margin box passes 1024 with `VEYRA_CONTENT_DEBUG`-style reach
    dumps (the `span.mw-tmh-play-icon` was found that way) and fix the cause.
-3. **Sourcepoint's consent script recurses without end in our engine**
+3. **GTM's unbounded loop in `usagov`** (round 22): the guard stops it, but the
+   page would render more if the loop ended. The sampled stack sits in
+   `Df`/`Ff`/`Su` of `gtm.js` at depth 28; find the DOM read that makes GTM
+   spin. The `document.scrollingElement` lesson applies again: a missing or
+   wrong property can turn a loop into a runaway.
+4. **Sourcepoint's consent script recurses without end in our engine**
    (`bbc-news`, `guardian`): a `RangeError: maximum call stack size exceeded`
    that persists at 40,000 JS frames, so it is not a depth limit. Find the DOM
    read that makes it diverge (Chromium runs the same bundle fine) — round 20's
