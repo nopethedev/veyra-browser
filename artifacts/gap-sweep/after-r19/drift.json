@@ -1,0 +1,42 @@
+{
+  "note": "Evidence for the two sweep rows that lost their pass marks between after-round and after-r19: both are Cloudflare interstitial pages, served to Veyra instead of the site. Probes: `veyra eval <url> <probe> --wait 15000 --after 5000 --width 1024 --height 768`, engine commit f24e528+.",
+  "measured": "2026-12-12",
+  "engineCommit": "b5c7ba1",
+  "pages": [
+    {
+      "name": "stackoverflow",
+      "url": "https://stackoverflow.com/questions",
+      "before": { "sweep": "after-round", "parsed": true, "words": 176, "elements": 53, "readable": true, "layoutOk": true, "errors": 2 },
+      "after": { "sweep": "after-r19", "parsed": false, "words": 76, "elements": 16, "readable": false, "layoutOk": false, "errors": 1 },
+      "probe": {
+        "title": "Just a moment...",
+        "finalUrl": "https://stackoverflow.com/questions",
+        "words": 76,
+        "elements": 16,
+        "firstWords": "<div class=\"h2\"><span id=\"challenge-error-text\">Enable JavaScript and cookies to continue</span></div>(function(){window._cf_chl_opt = {cFPWv: 'b',cH: 'CghlJ3Sy",
+        "cfScripts": 1,
+        "cfScriptSample": ["https://stackoverflow.com/cdn-cgi/challenge-platform/h/b/orchestrate/precursor_interstitial/v1?ray=a6891e0a89541747"],
+        "cfMarkers": true
+      },
+      "verdict": "Cloudflare challenge body, not site content. `window._cf_chl_opt` is set, one /cdn-cgi/challenge-platform/ script is present and the only text is the challenge's own 'Enable JavaScript and cookies to continue'. The element count and word count differ from after-round because Cloudflare served a different variant of the interstitial (53 -> 16 elements), not because the engine rendered less."
+    },
+    {
+      "name": "voidhosting",
+      "url": "https://voidhosting.vip/",
+      "before": { "sweep": "after-round", "parsed": true, "words": 172, "elements": 54, "readable": true, "layoutOk": true, "errors": 1 },
+      "after": { "sweep": "after-r19", "parsed": false, "words": 72, "elements": 16, "readable": false, "layoutOk": false, "errors": 1 },
+      "probe": {
+        "title": "Just a moment...",
+        "finalUrl": "https://voidhosting.vip/",
+        "words": 72,
+        "elements": 16,
+        "firstWords": "<div class=\"h2\"><span id=\"challenge-error-text\">Enable JavaScript and cookies to continue</span></div>(function(){window._cf_chl_opt = {cFPWv: 'b',cH: 'CiX0rdJh",
+        "cfScripts": 1,
+        "cfScriptSample": ["https://voidhosting.vip/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=a6891e8abff9d660"],
+        "cfMarkers": true
+      },
+      "verdict": "Cloudflare challenge body, not site content. Same markers as stackoverflow; the challenge page itself changed shape between the two sweeps (54 -> 16 elements), which is what moved the row."
+    }
+  ],
+  "conclusion": "Both lost rows are the Cloudflare interstitial, so the drop from 36/36 parsed to 34/36 (and 35/36 layout-ok to 33/36) is live bot-wall drift, not an engine change in b5c7ba1."
+}

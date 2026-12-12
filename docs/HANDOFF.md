@@ -3763,22 +3763,122 @@ page overflow 270 → 100 px) and −1.0 pp at 1440; the bytecode fix cuts the f
 slow rows by 24–44 % of wall time; the pixel medians do not move (8.16 % and
 5.99 %, both unchanged).
 
+### Round 20: the abspos auto margin, and two things proved (2026-12-12)
+
+**1. The WebGL row is not ours.** `26e5fcc` (v0.2.0) was built from a
+worktree and run against the same testsite with the same environment
+(`FONTCONFIG_FILE` set, `LD_LIBRARY_PATH` to the sysroot, `--after 60000`):
+
+| build | result |
+| --- | --- |
+| `26e5fcc` (v0.2.0) | 160/161, `Graphics / WebGL context: FAIL (no WebGL)` |
+| `b5c7ba1` (before this round) | 160/161, same failure |
+| `b5c7ba1` + this round | 160/161, same failure |
+| Chromium, same run | 161/161 |
+
+So it is pre-existing, not a regression from `f24e528` or `3e9ee22`. What it
+is: `crates/veyra-engine/tests/webgl.rs`
+(`webgl_context_and_readpixels`) **passes**, so the software renderer works,
+while page JavaScript finds no context: on a plain `file://` page, a detached
+and an attached canvas all return null from `getContext('webgl2')` and
+`getContext('webgl')`. The gap is in the page path (`DomState::canvas_contexts`)
+or a limit of this VM, not in GL libraries: the VM has no `libEGL`/`libGL` at
+all and adding `LD_LIBRARY_PATH` changes nothing. I did not fix it: nothing in
+this round touches canvas code, and the cause needs a separate investigation.
+
+**2. The two lost sweep rows are the Cloudflare interstitial.** Evidence is in
+`artifacts/gap-sweep/after-r19/drift.json`. Both pages, probed again at
+1024x768:
+
+| page | title | words | elements | `_cf_chl_opt` | challenge script |
+| --- | --- | ---: | ---: | --- | --- |
+| stackoverflow.com/questions | `Just a moment...` | 76 | 16 | present | `/cdn-cgi/challenge-platform/h/b/orchestrate/precursor_interstitial/v1?ray=...` |
+| voidhosting.vip | `Just a moment...` | 72 | 16 | present | `/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1?ray=...` |
+
+The only text is the challenge's own "Enable JavaScript and cookies to
+continue". The after-round runs caught a *different variant* of the same
+interstitial (53 and 54 elements, 176 and 172 words), which is why the row
+moved, not because the engine rendered less. In the r20 sweep `voidhosting`
+came back at 54 elements with no engine change, which is the same fact from the
+other side.
+
+**3. The margin-`auto` overflow (the last horizontal scrollbar).** The box is
+Wikipedia's TimedMediaHandler play icon: `position:absolute; left:50%; top:50%;
+width:auto; height:min(50px,70%); aspect-ratio:1/1; margin:auto;
+transform:translate(-50%,-50%)` inside a 250px video frame. Two engine bugs
+stacked:
+- the `@supports (aspect-ratio:1/1)` rule sets `width:auto`, and our abspos
+  path gave that 0 width because shrink-to-fit ran before the aspect-ratio
+  transfer (Chromium: 50px from a 50px height at ratio 1);
+- `margin:auto` on an out-of-flow box then took the free space, 125px a side,
+  though CSS Position 3 / CSS 2.1 10.3.7 resolve those margins to **0** unless
+  `left`, `width` and `right` are all definite. Chromium reports `margin: 0`
+  and the box's margin box stops inside the frame.
+
+What Chromium does with the used margin of a zero-width abspos box was measured
+directly, both ways: with `left:0; right:0; width:0; margin:0 auto` in a 250px
+block it gives 125px a side and `scrollWidth` **1124**, so `overflow_bounds`
+counting the margin box is right and stays. The fix is in the margin
+resolution, not the overflow walk: `layout_absolute` now suppresses the block
+centring pass unless all three of `left`/`width`/`right` are definite, and
+`aspect-ratio` supplies an `auto` width when the height is definite. Tests:
+`abspos_auto_margin_centres_only_when_offsets_and_width_are_definite` and
+`abspos_auto_margin_centres_when_all_three_are_definite`; conformance case
+`position/abspos-auto-margin-250px` (135/135 -> **136/136**).
+
+Wikipedia's document width, same page and viewport: **1124 px** before the
+round, **1124 px** with only the table fix, **100 px** in `r19`, **16 px** now
+(Chromium 1024). The remaining 16 px is a different box, not this one.
+
+**36-page sweep, `r19` -> `r20`** (same script and flags):
+
+| measure | r19 | r20 |
+| --- | ---: | ---: |
+| parsed | 34/36 | **35/36** |
+| layout ok | 33/36 | **34/36** |
+| readable | 33/36 | **34/36** |
+| pages with a JS error | 9 | 9 |
+| `wikipedia` overflow | 100 px | **16 px** |
+
+`voidhosting` returns to passing on its own (54-element challenge variant, see
+above). Nothing else moved by more than rounding: `youtube` 39.5 -> 35.0 s and
+`usagov` 54.8 -> 52.9 s are run-to-run variance on the same build.
+
+**Pixel sweep, `r19` -> `r20`** (one `--only` per process, `FONTCONFIG_FILE`
+set, 31/31 captures at both viewports):
+
+| viewport | r19 | r20 |
+| --- | ---: | ---: |
+| 1024x768 | 8.16 % | 8.16 % |
+| 1440x900 | 5.99 % | 5.99 % |
+
+Moves of 0.5 pp or more: `hackernews` 4.23 -> 7.15 at 1024 and 3.00 -> 5.07 at
+1440 (live front-page feed, heights unchanged in the report), `dawn-product`
+2.95 -> 4.97 at 1024 (the Shopify challenge row again). The wikipedia icon is
+an 8 px strip on a 30,000 px page, so its fix does not move the percentage.
+
+**Gate:** workspace **687 passed, 0 failed, 1 ignored**; conformance
+**136/136**; testsite **161/161 in Chromium** and **160/161 in Veyra** (the
+WebGL row above).
+
 ### Next three items, in order
 
 1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
    and confirm `veyra-android-<tag>.apk` reaches the tag's release.
-2. **The 100 px left on Wikipedia** (last page with horizontal scroll): an
-   absolutely positioned zero-width `span` with used `margin: auto` of 125 px a
-   side inside a 250 px containing block. Its margin box ends at 1124 while
-   every border box stops at 1040. Chromium does not count that margin; stop
-   counting an absolutely positioned box's margin box when the box has no
-   in-flow content, then re-run the sweep.
-3. **The slow pages** (rank 6, now 31 s / 30 s / 16 s CPU after `3e9ee22`):
+2. **The 16 px left on Wikipedia** (last page with horizontal scroll): the
+   `margin: auto` icon is fixed (round 20), so this is a different box. Probe
+   boxes whose margin box passes 1024 with `VEYRA_CONTENT_DEBUG`-style reach
+   dumps (the `span.mw-tmh-play-icon` was found that way) and fix the cause.
+3. **The WebGL row in the testsite** (`160/161`, pre-existing): the software
+   renderer passes `crates/veyra-engine/tests/webgl.rs`, but page JavaScript
+   gets `null` from `getContext('webgl')` even for an attached canvas. Trace
+   that path in `DomState::canvas_contexts` before touching the renderer.
+4. **The slow pages** (rank 6, now 31 s / 30 s / 16 s CPU after `3e9ee22`):
    `usagov`, `youtube` and `iana-root` are page JavaScript now, not wasted engine
    work. Measure the next lever with `perf_page` before touching anything:
    `youtube` spends 7 s of style over 371 full restyles, `iana-root` waits on
    4,816 images, `usagov` runs GTM to the interpreter step limit.
-4. **Keep `FONTCONFIG_FILE` in every Chromium command.** Without it Chromium
+5. **Keep `FONTCONFIG_FILE` in every Chromium command.** Without it Chromium
    has no fonts in this container: conformance drops to 15/135 with the
    reference side collapsing (a table measures 4×2 px) and every pixel sweep
    reads 3–5 pp worse. The scripts do not set it themselves; the caller must.
