@@ -188,6 +188,16 @@ pub struct Interp {
     /// weak reference means a reused address is only trusted while that exact
     /// node is still alive, and the cache never keeps an AST alive.
     pub(crate) bytecode_cache: HashMap<usize, (std::rc::Weak<crate::ast::FnNode>, Rc<crate::bytecode::Chunk>)>,
+    /// Bodies the VM refused once, so a hot function that uses `try`, a
+    /// computed key or `for…of` is not re-walked on every call. Same weak
+    /// guard as the chunk cache: a reused address is only trusted while that
+    /// exact node is alive.
+    pub(crate) bytecode_failed: HashMap<usize, std::rc::Weak<crate::ast::FnNode>>,
+    /// How many `compile_function` calls ran, and how many returned nothing.
+    /// A failing body used to be re-compiled on every call; these two numbers
+    /// are the measurement for that fix.
+    pub bytecode_compile_attempts: u64,
+    pub bytecode_compile_failures: u64,
     /// Whether scripts and function bodies may run as bytecode. The VM is the
     /// default path now that it wins the member, call and method benchmarks;
     /// `VEYRA_NO_BYTECODE=1` turns it off without a rebuild, for bisecting a
@@ -370,6 +380,9 @@ impl Interp {
                 .unwrap_or(300_000),
             regex_cache: HashMap::new(),
             bytecode_cache: HashMap::new(),
+            bytecode_failed: HashMap::new(),
+            bytecode_compile_attempts: 0,
+            bytecode_compile_failures: 0,
             // Default on: the VM now beats the tree-walker on method and call
             // as well as arithmetic and member reads. A script or function it
             // cannot compile falls back to the tree-walker automatically.
@@ -1347,7 +1360,27 @@ impl Interp {
                 return Some(chunk.clone());
             }
         }
-        let chunk = crate::bytecode::compile_function(node)?;
+        // A body the VM cannot compile is remembered too. Without this, a
+        // function with one `try` block (every GTM/gtag bundle entry is full
+        // of them) walked its whole AST again on every call, which is pure
+        // work: the answer never changes while the node lives.
+        if let Some(weak) = self.bytecode_failed.get(&key) {
+            if weak.strong_count() > 0 && std::ptr::eq(weak.as_ptr(), Rc::as_ptr(node)) {
+                return None;
+            }
+        }
+        self.bytecode_compile_attempts += 1;
+        let chunk = match crate::bytecode::compile_function(node) {
+            Some(chunk) => chunk,
+            None => {
+                self.bytecode_compile_failures += 1;
+                if self.bytecode_failed.len() >= 2048 {
+                    self.bytecode_failed.clear();
+                }
+                self.bytecode_failed.insert(key, Rc::downgrade(node));
+                return None;
+            }
+        };
         if self.bytecode_cache.len() >= 2048 {
             self.bytecode_cache.clear();
         }

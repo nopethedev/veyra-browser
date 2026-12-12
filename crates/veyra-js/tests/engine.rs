@@ -428,6 +428,27 @@ fn accessors_keep_receiver_on_every_path() {
     assert_eq!(out, "42,7,9,11");
 }
 
+#[test]
+fn an_uncompilable_body_is_not_recompiled_on_every_call() {
+    // A body with one unsupported node (here a `try`) runs on the tree-walker.
+    // It must be remembered as such: GTM's hot functions live in such bodies
+    // and re-walking the whole AST on every call was pure waste.
+    let mut it = Interp::new(Box::new(NullHost::default()));
+    it.eval_script(
+        r#"
+        function f(n) { try { return n + 1; } catch (e) { return 0; } }
+        let total = 0;
+        for (let i = 0; i < 50; i++) total = f(total);
+        result = total;
+    "#,
+    )
+    .unwrap();
+    let out = it.get_global("result").and_then(|v| it.to_string(&v).ok()).unwrap_or_default();
+    assert_eq!(out, "50");
+    assert_eq!(it.bytecode_compile_attempts, 1, "the body was re-walked per call");
+    assert_eq!(it.bytecode_compile_failures, 1);
+}
+
 fn eval_with_timers(src: &str) -> String {
     let mut it = Interp::new(Box::new(NullHost::default()));
     it.eval_script(src)
