@@ -7510,6 +7510,33 @@ impl<'a> Engine<'a> {
                     col_w[*i] = (max_w[*i] - cut).max(min_w[*i]);
                 }
             }
+            // A percentage column is a share of the table's cell grid, but a
+            // table can ask for more than it has: Wikipedia's navbox has a
+            // 298 px group column plus a `width:100%` list column, so the
+            // columns added up to 1266 px inside a 968 px table. Browsers keep
+            // the table's width and shrink the percentage columns into what is
+            // left, never below their min-content width. Without this the
+            // 968 px table laid its row out 1266 px wide and the page grew a
+            // 270 px horizontal scrollbar.
+            let total: f32 = col_w.iter().sum();
+            if total > avail + 0.01 {
+                let slack: f32 = (0..ncols)
+                    .filter(|i| pct[*i].is_some())
+                    .map(|i| (col_w[i] - min_w[i]).max(0.0))
+                    .sum();
+                if slack > 0.0 {
+                    let mut excess = total - avail;
+                    for i in 0..ncols {
+                        if pct[i].is_none() {
+                            continue;
+                        }
+                        let room = (col_w[i] - min_w[i]).max(0.0);
+                        let cut = (excess * room / slack).min(room);
+                        col_w[i] -= cut;
+                        excess -= cut;
+                    }
+                }
+            }
             if std::env::var_os("VEYRA_TABLE_DEBUG").is_some() {
                 eprintln!(
                     "VEYRA-TABLE id={:?} avail={avail:.1} min={min_w:?} max={max_w:?} w={col_w:?}",
@@ -10120,6 +10147,31 @@ mod tests {
         assert_eq!(b.y, 0.0, "two 40px boxes fit in the 100px line");
         assert_eq!(c.y, 20.0, "the third box wraps to a second line");
         assert_eq!(c.x, 0.0, "the wrapped line starts at the content edge");
+    }
+
+    #[test]
+    fn percentage_column_shrinks_into_the_space_left_by_a_fixed_column() {
+        // Wikipedia's navbox is a 298 px group column plus a `width:100%` list
+        // column: the columns summed to 1266 px inside a 968 px table and the
+        // cell overflowed by 298 px. Chromium keeps the table's width.
+        let (doc, tree) = build(
+            "<table id=t style='width:200px;border-collapse:collapse'><tr>\
+                 <th id=h style='width:100px'>group</th>\
+                 <td id=d style='width:100%'>list</td></tr></table>",
+            "body{margin:0}",
+            400.0,
+        );
+        let t = tree.boxes[&doc.get_element_by_id("t").unwrap()];
+        let h = tree.boxes[&doc.get_element_by_id("h").unwrap()];
+        let d = tree.boxes[&doc.get_element_by_id("d").unwrap()];
+        assert!((t.w - 200.0).abs() < 1.0, "table width {}", t.w);
+        assert!(
+            (h.w + d.w - t.w).abs() < 2.0,
+            "cells {} + {} must fill the table {}",
+            h.w,
+            d.w,
+            t.w
+        );
     }
 
     #[test]
