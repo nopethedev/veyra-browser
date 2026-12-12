@@ -3861,6 +3861,119 @@ an 8 px strip on a 30,000 px page, so its fix does not move the percentage.
 **136/136**; testsite **161/161 in Chromium** and **160/161 in Veyra** (the
 WebGL row above).
 
+### Round 21: the WebGL null explained, and `document.scrollingElement` (2026-12-12)
+
+**1. `getContext('webgl')` returned null because this VM has no Vulkan
+driver on the loader path — not because of the canvas path.** The page path was
+never the problem: the same call works on a detached canvas, an attached canvas
+and a plain `file://` page as soon as an adapter exists. The engine's own
+tests passed because `cargo test` inherits whatever the shell has. The exact
+chain, with `VEYRA_DEBUG_GL=1`:
+
+1. `DomState::canvas_contexts` -> `WebGLState::new` ->
+   `veyra_gpu::headless_device()`;
+2. `wgpu::Instance::request_adapter` fails, and the message it returns is
+   `no usable GPU adapter: No suitable graphics adapter found; noop not
+   requested, vulkan drivers/libraries could not be loaded, metal support not
+   compiled in, dx12 support not compiled in, gl drivers/libraries could not be
+   loaded, webgpu support not compiled in`;
+3. `make_webgl_context` turns that `Err` into `Value::Null`, which is what the
+   page sees.
+
+The VM ships no `/usr/share/vulkan/icd.d` and no `libvulkan*` at all. The
+repository already carries the fix: the gitignored `artifacts/gpu-sysroot`
+holds Mesa's lavapipe (`libvulkan.so.1`, `libvulkan_lvp.so`,
+`usr/share/vulkan/icd.d/lvp_icd.x86_64.json`). Put those two on the loader
+path and the row passes:
+
+```
+export VK_ICD_FILENAMES=$PWD/artifacts/gpu-sysroot/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+export LD_LIBRARY_PATH=$PWD/artifacts/gpu-sysroot/usr/lib/x86_64-linux-gnu:$PWD/artifacts/sysroot/usr/lib/x86_64-linux-gnu
+node scripts/testsite_check.mjs      # veyra 161/161, chromium 161/161
+```
+
+What changed in the code so this cannot hide again:
+- `veyra-gpu` keeps the last device error (`last_device_error()`) and prints it
+  under `VEYRA_DEBUG_GL=1` instead of discarding the `wgpu` text;
+- every page-level WebGL test now goes through a `no_gpu()` helper that prints
+  the loader message and the lavapipe hint, and **panics with that text when
+  `VEYRA_REQUIRE_GL=1` is set** — a missing driver is loud, never a silent skip;
+- new test `page_webgl2_context_attributes_and_readback` (webgl2 context,
+  `getContextAttributes()`, one clear, `readPixels` of the cleared pixel, the
+  same context on a second `getContext` call, `createVertexArray`, and a second
+  canvas with `{alpha:false}`);
+- `scripts/testsite_check.mjs` sets `FONTCONFIG_FILE`, `VK_ICD_FILENAMES` and
+  both `LD_LIBRARY_PATH` entries itself, starts the testsite if needed, and
+  prints both counts, so the gate no longer depends on remembering exports.
+
+With `VEYRA_REQUIRE_GL=1` and lavapipe: **24 passed, 0 failed, 0 ignored** in
+`crates/veyra-engine/tests/webgl.rs` (nothing skipped). Without the ICD the
+same run fails with the message above, which is the proof that the check is
+real.
+
+**2. JS errors, ranked by pages hit** (r20 sweep, 9 pages / 12 lines):
+
+| cause | pages | whose | action |
+| --- | ---: | --- | --- |
+| `document.scrollingElement` missing -> `TypeError: cannot read properties of undefined (reading 'scrollTop')` | 1 (`rust-book`) | **ours** | fixed |
+| Sourcepoint CMP `RangeError: maximum call stack size exceeded` | 2 (`bbc-news`, `guardian`) | third party (consent) | left |
+| Cloudflare challenge `SyntaxError: Cannot convert the string to a BigInt` | 2 (`stackoverflow`, `voidhosting`) | third party (bot wall) | left |
+| GTM `RangeError: script exceeded its step limit` | 1 (`usagov`, 2 lines) | our guard, page script loops | left |
+| ethicalads HTTP 403 | 1 (`markdown-guide`) | third party (ad) | left |
+| `track.js` DNS failure | 1 (`gridbyexample`) | third party / network | left |
+| deliberate `boom-test` | 1 (`testsite`) | our fixture | expected |
+
+The fix: `document.scrollingElement` (CSSOM View) was never defined. mdBook's
+`controllPosition` reads `document.scrollingElement.scrollTop` on load, so
+every mdBook site threw and never set up its sticky menu. It now returns the
+root element in standards mode and `<body>` in quirks mode. Test:
+`scrolling_element_is_the_root_and_has_scroll_top` in
+`crates/veyra-engine/tests/dom_contracts.rs` (root identity, `tagName`,
+`scrollTop` is a number). `rust-book` now loads with **0 JS errors** (was 1),
+words unchanged at 1607.
+
+Why the Sourcepoint group is left: it is not a depth limit. Raising the JS call
+limit changed nothing on `bbc.com/news` — 10,000 (default), 20,000 and 40,000
+frames all produced the same `RangeError` and the same 131 elements, with peak
+RSS 451 MB and 578 MB at the higher limits, so the page's own code recurses
+without end. Deepening our stack would only cost memory. (The limit is now
+`VEYRA_JS_MAX_DEPTH`-tunable in `perf_page` so this can be re-measured without
+a rebuild.) `usagov`'s GTM loop hits our interpreter step guard, which exists to
+stop a page from hanging the browser; raising it would hide the cost, not fix
+it.
+
+**36-page sweep, `r20` -> `r21`** (same script and flags, `FONTCONFIG_FILE`
+set):
+
+| measure | r20 | r21 |
+| --- | ---: | ---: |
+| parsed | 35/36 | 34/36 |
+| layout ok | 34/36 | 33/36 |
+| readable | 34/36 | 33/36 |
+| pages with a JS error | 9 | **8** |
+| `wikipedia` overflow | 16 px | 16 px |
+
+The one-page drop is `voidhosting`, which came back as the Cloudflare
+`Just a moment...` variant this round (72 words, unparsed) after passing at 172
+words in r20 — the same interstitial that flipped between r19 and r20 the other
+way, with no engine involvement. Excluding that page the two rounds are
+identical page for page; `rust-book` is the only real change (1 error -> 0).
+
+**Pixel sweep, `r20` -> `r21`** (`--set=wide`, one viewport per process,
+`FONTCONFIG_FILE` set, 31/31 captures at both viewports):
+
+| viewport | r20 | r21 |
+| --- | ---: | ---: |
+| 1024x768 | 8.16 % | 8.16 % |
+| 1440x900 | 5.99 % | 5.99 % |
+
+Moves of 0.5 pp or more are live content, not code: `hackernews` 7.15 -> 4.10 at
+1024 and 5.07 -> 2.91 at 1440, `usagov` 42.77 -> 38.20 at 1440 (GTM timing),
+`wikipedia` 17.25 -> 18.16 at 1024. Nothing in this round touches paint.
+
+**Gate:** workspace **689 passed, 0 failed, 1 ignored**, conformance **136/136**, testsite **161/161 in
+Veyra and 161/161 in Chromium**; no database driver is used by any check.
+
 ### Next three items, in order
 
 1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
@@ -3869,10 +3982,12 @@ WebGL row above).
    `margin: auto` icon is fixed (round 20), so this is a different box. Probe
    boxes whose margin box passes 1024 with `VEYRA_CONTENT_DEBUG`-style reach
    dumps (the `span.mw-tmh-play-icon` was found that way) and fix the cause.
-3. **The WebGL row in the testsite** (`160/161`, pre-existing): the software
-   renderer passes `crates/veyra-engine/tests/webgl.rs`, but page JavaScript
-   gets `null` from `getContext('webgl')` even for an attached canvas. Trace
-   that path in `DomState::canvas_contexts` before touching the renderer.
+3. **Sourcepoint's consent script recurses without end in our engine**
+   (`bbc-news`, `guardian`): a `RangeError: maximum call stack size exceeded`
+   that persists at 40,000 JS frames, so it is not a depth limit. Find the DOM
+   read that makes it diverge (Chromium runs the same bundle fine) — round 20's
+   `document.scrollingElement` lesson applies: a missing property can turn a
+   loop into a runaway.
 4. **The slow pages** (rank 6, now 31 s / 30 s / 16 s CPU after `3e9ee22`):
    `usagov`, `youtube` and `iana-root` are page JavaScript now, not wasted engine
    work. Measure the next lever with `perf_page` before touching anything:
