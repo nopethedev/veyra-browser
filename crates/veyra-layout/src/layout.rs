@@ -3109,11 +3109,26 @@ impl<'a> Engine<'a> {
         let right = style.right.resolve(cb.w);
         let top = style.top.resolve(cb.h);
         let bottom = style.bottom.resolve(cb.h);
+        let height = style.height.resolve(cb.h);
         let width = style
             .width
             .resolve(cb.w)
+            // `aspect-ratio` with a definite height gives an `auto` width
+            // (CSS sizing 4.1), and it comes before shrink-to-fit: Wikipedia's
+            // play icon is `width:auto; height:min(50px,70%);
+            // aspect-ratio:1/1` with no content, so shrink-to-fit is 0 while
+            // Chromium lays it at 50. The 0-width box then let `margin:auto`
+            // push 125px of empty margin past the video frame.
+            .or_else(|| {
+                let (rw, rh) = style.aspect_ratio?;
+                let h = height.filter(|h| *h > 0.0)?;
+                if rw > 0.0 && rh > 0.0 {
+                    Some(h * rw / rh)
+                } else {
+                    None
+                }
+            })
             .or_else(|| self.intrinsic_content_width(node, style, cb.w));
-        let height = style.height.resolve(cb.h);
         // An absolutely positioned box with `width: auto` is shrink-to-fit,
         // not stretch-to-fill (CSS 2.1 §10.3.7).
         let natural_w = self.shrink_to_fit(node, style, cb.w);
@@ -3164,6 +3179,15 @@ impl<'a> Engine<'a> {
                 (y, height)
             }
         };
+        // Auto horizontal margins on an absolutely positioned box resolve to
+        // 0 unless `left`, `width` and `right` are all definite, in which case
+        // they take the free space between them (CSS Position 3 / CSS 2.1
+        // 10.3.7). The generic block pass assumes the second case; here the
+        // first would move the box by a margin it never had. Chromium keeps
+        // Wikipedia's icon at left:50% + 0 margin, and keeps 125px margins on
+        // a `left:0; right:0; width:0` box.
+        let all_offsets_definite = left.is_some() && right.is_some() && width.is_some();
+        self.suppress_auto_margins = !all_offsets_definite;
         self.cb_stack.push(Rect::new(cb.x, cb.y, cb.w, cb.h));
         let mut b = self.layout_element(
             node, pseudo, mx, my, cb.w, Some(cb.h), forced_w, forced_h,
@@ -10289,6 +10313,41 @@ mod tests {
         );
         let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
         assert!(b.w > 50.0, "item shrank below its min-content width: {}", b.w);
+    }
+
+    #[test]
+    fn abspos_auto_margin_centres_only_when_offsets_and_width_are_definite() {
+        // Wikipedia's TimedMediaHandler play icon: the parent is the video
+        // frame (250x147 here), the icon is `position:absolute; left:50%;
+        // top:50%; width:auto; height:min(50px,70%); aspect-ratio:1/1;
+        // margin:auto; transform:translate(-50%,-50%)`.
+        let (doc, tree) = build(
+            "<div id=cb><a id=p><span id=s></span></a></div>",
+            "html,body{margin:0} \
+             #cb{position:relative;margin-left:774px;width:250px;height:147px} \
+             #p{position:absolute;left:0;right:0;top:0;bottom:0;display:block} \
+             #s{display:block;position:absolute;left:50%;top:50%;width:auto;height:min(50px,70%);aspect-ratio:1/1;margin:auto;transform:translate(-50%,-50%)}",
+            1024.0,
+        );
+        let s = tree.boxes[&doc.get_element_by_id("s").unwrap()];
+        assert!((s.w - 50.0).abs() < 0.5, "icon width {} (Chromium 50)", s.w);
+        assert!((s.h - 50.0).abs() < 0.5, "icon height {}", s.h);
+        assert!((s.x - 874.0).abs() < 1.0, "icon x {} (Chromium 874)", s.x);
+        assert!(tree.content_size.w <= 1024.0 + 0.5, "page width {} (Chromium 1024)", tree.content_size.w);
+    }
+
+    #[test]
+    fn abspos_auto_margin_centres_when_all_three_are_definite() {
+        // left:0; right:0; width:0 -> the used margins share the free space,
+        // and Chromium counts them in the scrollable area (scrollWidth 1124).
+        let (_doc, tree) = build(
+            "<div id=cb><span id=s></span></div>",
+            "html,body{margin:0} \
+             #cb{position:relative;margin-left:874px;width:250px;height:60px} \
+             #s{position:absolute;left:0;right:0;width:0;height:50px;margin:0 auto}",
+            1024.0,
+        );
+        assert!((tree.content_size.w - 1124.0).abs() < 1.0, "page width {} (Chromium 1124)", tree.content_size.w);
     }
 
     #[test]

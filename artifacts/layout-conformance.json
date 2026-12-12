@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-12T01:26:03.173Z",
+  "generatedAt": "2026-12-12T02:55:51.475Z",
   "viewport": "1280x800",
   "tolerance": 1.5,
   "cases": [
@@ -9827,6 +9827,111 @@
             "ch": 19,
             "sw": 71,
             "sh": 19
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "diffs": [],
+      "error": null
+    },
+    {
+      "name": "abspos-auto-margin-250px",
+      "group": "position",
+      "file": "tests/conformance/position--abspos-auto-margin-250px.html",
+      "chrome": {
+        "nodes": {
+          "cb1": {
+            "x": 0,
+            "y": 0,
+            "w": 250,
+            "h": 147,
+            "cw": 250,
+            "ch": 147,
+            "sw": 250,
+            "sh": 147
+          },
+          "i1": {
+            "x": 100,
+            "y": 48.5,
+            "w": 50,
+            "h": 50,
+            "cw": 50,
+            "ch": 50,
+            "sw": 50,
+            "sh": 50
+          },
+          "cb2": {
+            "x": 874,
+            "y": 147,
+            "w": 250,
+            "h": 60,
+            "cw": 250,
+            "ch": 60,
+            "sw": 250,
+            "sh": 60
+          },
+          "s2": {
+            "x": 999,
+            "y": 147,
+            "w": 0,
+            "h": 50,
+            "cw": 0,
+            "ch": 50,
+            "sw": 0,
+            "sh": 50
+          }
+        },
+        "doc": {
+          "clientWidth": 1280,
+          "scrollWidth": 1280,
+          "scrollHeight": 800
+        }
+      },
+      "veyra": {
+        "nodes": {
+          "cb1": {
+            "x": 0,
+            "y": 0,
+            "w": 250,
+            "h": 147,
+            "cw": 250,
+            "ch": 147,
+            "sw": 250,
+            "sh": 147
+          },
+          "i1": {
+            "x": 100,
+            "y": 48.5,
+            "w": 50,
+            "h": 50,
+            "cw": 50,
+            "ch": 50,
+            "sw": 50,
+            "sh": 50
+          },
+          "cb2": {
+            "x": 874,
+            "y": 147,
+            "w": 250,
+            "h": 60,
+            "cw": 250,
+            "ch": 60,
+            "sw": 250,
+            "sh": 60
+          },
+          "s2": {
+            "x": 999,
+            "y": 147,
+            "w": 0,
+            "h": 50,
+            "cw": 0,
+            "ch": 50,
+            "sw": 0,
+            "sh": 50
           }
         },
         "doc": {

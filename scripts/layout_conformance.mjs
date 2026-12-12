@@ -857,6 +857,24 @@ x</pre></div>`),
       <div data-t=a style="position:absolute;white-space:nowrap">Hello shrink to fit</div>
       <div data-t=b style="position:absolute;left:20px;white-space:nowrap">Hello left</div></div>`),
   },
+  // Wikipedia's TimedMediaHandler play icon and the other half of CSS 10.3.7:
+  // a 250px containing block, an abspos child with `margin: auto`. With
+  // `left: 50%` and an `aspect-ratio` width the margins are 0 and the icon is
+  // 50x50; with `left: 0; right: 0; width: 0` they take 125px a side.
+  {
+    name: 'abspos-auto-margin-250px', group: 'position',
+    html: page(`
+      #cb1 { position: relative; width: 250px; height: 147px; background: #eee }
+      #p1 { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: block }
+      #i1 { display: block; position: absolute; left: 50%; top: 50%;
+            width: auto; height: min(50px, 70%); aspect-ratio: 1 / 1;
+            margin: auto; transform: translate(-50%, -50%); background: rgba(255,0,0,.4) }
+      #cb2 { position: relative; width: 250px; height: 60px; margin-left: 874px; background: #eee }
+      #s2 { position: absolute; left: 0; right: 0; width: 0; height: 50px;
+            margin: 0 auto; background: rgba(0,0,255,.4) }`, `
+      <div id=cb1 data-t=cb1><a id=p1><span id=i1 data-t=i1></span></a></div>
+      <div id=cb2 data-t=cb2><span id=s2 data-t=s2></span></div>`),
+  },
   {
     name: 'media-range-height', group: 'media',
     html: page('@media (height >= 500px) { #a { width: 60px; height: 12px } }',
