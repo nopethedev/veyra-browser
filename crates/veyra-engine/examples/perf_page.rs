@@ -425,8 +425,14 @@ fn main() {
         .name("perf_page".into())
         .stack_size(512 * 1024 * 1024)
         .spawn(move || {
-            veyra_js::runtime::MAX_CALL_DEPTH
-                .store(10_000, std::sync::atomic::Ordering::Relaxed);
+            // `VEYRA_JS_MAX_DEPTH` lets a run test a different limit without
+            // a rebuild: the browser's own limit is a trade between deep page
+            // recursion and the native stack this thread reserved.
+            let depth = std::env::var("VEYRA_JS_MAX_DEPTH")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(10_000);
+            veyra_js::runtime::MAX_CALL_DEPTH.store(depth, std::sync::atomic::Ordering::Relaxed);
             probe(&url, viewport, wait_ms, frames)
         })
         .expect("spawn engine thread");

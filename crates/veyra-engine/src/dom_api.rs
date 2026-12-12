@@ -2168,6 +2168,19 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
         let n = st.borrow().doc.document_element();
         Ok(n.map(|n| wrap(it, st, n)).unwrap_or(Value::Null))
     });
+    // The element the viewport scrolls: the root in standards mode, `<body>` in
+    // quirks mode (CSSOM View). mdBook's `controllPosition` runs on load and
+    // reads `document.scrollingElement.scrollTop`; the property was missing, so
+    // every mdBook site (the Rust Book among them) threw a TypeError and its
+    // sticky menu and sidebar never initialised.
+    getter(it, obj, "scrollingElement", state, root, |it, st, _| {
+        let (quirks, body, root_el) = {
+            let s = st.borrow();
+            (s.doc.quirks_mode, s.doc.body(), s.doc.document_element())
+        };
+        let n = if quirks { body.or(root_el) } else { root_el.or(body) };
+        Ok(n.map(|n| wrap(it, st, n)).unwrap_or(Value::Null))
+    });
     let implementation = it.object();
     if let Some(imp) = implementation.as_object().cloned() {
         let st = state.clone();

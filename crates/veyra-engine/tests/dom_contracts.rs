@@ -458,3 +458,32 @@ fn prepend_keeps_order_and_is_a_no_op_for_the_first_child() {
         r##"{"before":["a","b","c"],"unchanged":["a","b","c"],"withText":["z","a","b","c"],"nodes":["c","z","#text","a","b"]}"##
     );
 }
+
+#[test]
+fn scrolling_element_is_the_root_and_has_scroll_top() {
+    // mdBook's `controllPosition` runs on load and reads
+    // `document.scrollingElement.scrollTop`. The property did not exist, so
+    // every mdBook site threw a TypeError and never set up its sticky menu.
+    let mut page = load_page();
+    let out = page
+        .js
+        .eval_script(
+            r#"
+            (function () {
+                const se = document.scrollingElement;
+                return JSON.stringify({
+                    isRoot: se === document.documentElement,
+                    tag: se && se.tagName,
+                    scrollTop: typeof (se && se.scrollTop),
+                    compat: document.compatMode,
+                });
+            })();
+        "#,
+        )
+        .expect("script failed");
+    let text = page.js.to_string(&out).expect("string result");
+    let v: serde_json::Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(v["isRoot"], serde_json::json!(true), "{text}");
+    assert_eq!(v["tag"], serde_json::json!("HTML"), "{text}");
+    assert_eq!(v["scrollTop"], serde_json::json!("number"), "{text}");
+}

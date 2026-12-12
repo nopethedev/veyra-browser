@@ -8,6 +8,26 @@ fn eval(page: &mut Page, script: &str) -> String {
     page.js.to_string(&value).expect("string result")
 }
 
+/// A page that answers `no-gpu` means the loader found no Vulkan adapter: the
+/// context is null because `wgpu` has no device, not because a draw failed.
+/// Print the loader's own message, and fail the test when `VEYRA_REQUIRE_GL`
+/// is set so a missing ICD cannot turn into a silent pass.
+fn no_gpu(eval_out: &str) -> bool {
+    if eval_out.trim().trim_matches('"') != "no-gpu" {
+        return false;
+    }
+    let why = veyra_gpu::last_device_error().unwrap_or_else(|| "no Vulkan adapter".to_string());
+    eprintln!("skipped: page WebGL got no context: {why}");
+    eprintln!(
+        "hint: set VK_ICD_FILENAMES=$PWD/artifacts/gpu-sysroot/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+         and LD_LIBRARY_PATH=$PWD/artifacts/gpu-sysroot/usr/lib/x86_64-linux-gnu (lavapipe)"
+    );
+    if std::env::var_os("VEYRA_REQUIRE_GL").is_some() {
+        panic!("page WebGL got no context while VEYRA_REQUIRE_GL is set: {why}");
+    }
+    true
+}
+
 #[test]
 fn webgl_context_and_readpixels() {
     let mut page = Page::load("veyra://newtab", LoadOptions::default());
@@ -35,12 +55,48 @@ fn webgl_context_and_readpixels() {
       return JSON.stringify([px[center], px[center+1], px[center+2], px[center+3], px[bottom+3], err, url.length > 100]);
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" {
-        eprintln!("skipped: no usable GPU adapter");
-        return;
-    }
+    if no_gpu(&out) { return; }
     // [red, green, blue, alpha, cleared corner alpha, error, data URL exists]
     assert_eq!(out, "[0,255,0,255,0,0,true]", "WebGL draw/readback");
+}
+
+#[test]
+fn page_webgl2_context_attributes_and_readback() {
+    // What a page sees: a webgl2 context with its attributes echoed, one clear,
+    // one pixel read back, and the same context on a second getContext call.
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(&mut page, r#"
+    (function(){
+      var c = document.createElement('canvas'); c.width = 32; c.height = 32;
+      var gl2 = c.getContext('webgl2');
+      if (!gl2) return 'no-gpu';
+      var again = c.getContext('webgl2') === gl2;
+      var a = gl2.getContextAttributes() || {};
+      gl2.clearColor(1, 0, 0, 1); gl2.clear(gl2.COLOR_BUFFER_BIT);
+      var px = new Uint8Array(4); gl2.readPixels(1, 1, 1, 1, gl2.RGBA, gl2.UNSIGNED_BYTE, px);
+      var err = gl2.getError();
+      var vao = typeof gl2.createVertexArray === 'function';
+      var d = document.createElement('canvas');
+      var gl1 = d.getContext('webgl', {alpha: false});
+      return JSON.stringify([a.alpha === false ? 0 : 1, px[0], px[1], px[2], px[3], err, again, vao, gl1 ? 1 : 0,
+                             gl1 && gl1.getContextAttributes && gl1.getContextAttributes().alpha === false ? 1 : 0]);
+    })();
+    "#);
+    if no_gpu(&out) { return; }
+    let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+    let empty: Vec<Value> = Vec::new();
+    let arr = v.as_array().cloned().unwrap_or(empty);
+    assert_eq!(arr.len(), 10, "probe shape {out}");
+    assert_eq!(arr[0].as_u64().unwrap(), 1, "webgl2 default alpha {out}");
+    assert_eq!(arr[1].as_u64().unwrap(), 255, "clear red {out}");
+    assert_eq!(arr[2].as_u64().unwrap(), 0, "clear green {out}");
+    assert_eq!(arr[3].as_u64().unwrap(), 0, "clear blue {out}");
+    assert_eq!(arr[4].as_u64().unwrap(), 255, "alpha {out}");
+    assert_eq!(arr[5].as_u64().unwrap(), 0, "GL error {out}");
+    assert_eq!(arr[6].as_bool().unwrap(), true, "second getContext('webgl2') must return the same context {out}");
+    assert_eq!(arr[7].as_bool().unwrap(), true, "webgl2 must expose createVertexArray {out}");
+    assert_eq!(arr[8].as_u64().unwrap(), 1, "a second canvas must get a webgl1 context {out}");
+    assert_eq!(arr[9].as_u64().unwrap(), 1, "getContext('webgl', {{alpha:false}}) must be honoured {out}");
 }
 
 #[test]
@@ -135,7 +191,7 @@ fn texture_matrix_elements_and_framebuffer() {
       return JSON.stringify([px[0],px[1],px[2],px[3],err,complete,fpx[0],fpx[2]]);
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
     let arr = v.as_array().unwrap();
     assert!(arr[0].as_u64().unwrap() > 40, "texture sampled a colour {out}");
@@ -181,7 +237,7 @@ fn packed_byte_attributes_stride_offset_and_viewport_readback() {
       return JSON.stringify([bottom[0], bottom[1], bottom[2], top[0], top[1], gl.getError()]);
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
     let arr = v.as_array().unwrap();
     assert_eq!(arr[0].as_u64().unwrap(), 0, "outside viewport is still clear blue: {out}");
@@ -209,7 +265,7 @@ fn webgl_canvas_composites_with_alpha_and_css_size() {
       return 'ok';
     })();
     "#);
-    if ready.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&ready) { return; }
     page.invalidate_paint();
     let canvas = page.paint();
     let px = canvas.get(10, 10);
@@ -228,7 +284,7 @@ fn to_data_url_contains_the_drawn_frame() {
       return c.toDataURL('image/png');
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     let url = out.trim().trim_matches('"').to_string();
     let data = veyra_common::util::parse_data_url(&url).expect("parse data URL");
     assert_eq!(data.mime, "image/png");
@@ -263,7 +319,7 @@ fn renderbuffer_framebuffer_and_npot_error_codes() {
       return JSON.stringify([complete, px[2], npotError]);
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
     let arr = v.as_array().unwrap();
     assert_eq!(arr[0].as_bool().unwrap(), true, "renderbuffer FBO complete: {out}");
@@ -289,7 +345,7 @@ fn scissor_clear_only_touches_the_box() {
       return JSON.stringify([bottom[0], top[0], gl.getError()]);
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     assert_eq!(out, "[0,255,0]", "scissor clear: {out}");
 }
 
@@ -319,7 +375,7 @@ fn blend_func_draws_translucent_over_the_clear_colour() {
       return JSON.stringify([px[0], px[1], px[2], px[3], gl.getError()]);
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
     let a = v.as_array().unwrap();
     assert_eq!(a[0].as_u64().unwrap(), 255, "red stays saturated: {out}");
@@ -355,7 +411,7 @@ fn depth_test_keeps_the_nearer_quad() {
       return JSON.stringify([px[0], px[1], gl.getError()]);
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     assert_eq!(out, "[255,0,0]", "nearer red quad wins: {out}");
 }
 
@@ -387,7 +443,7 @@ fn tex_image_2d_accepts_a_canvas_source() {
       return JSON.stringify([px[0], px[1], gl.getError()]);
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     assert_eq!(out, "[255,0,0]", "canvas texture source: {out}");
 }
 
@@ -413,7 +469,7 @@ fn integer_uniform_reaches_the_shader_as_an_int() {
       return JSON.stringify([px[0], px[1], gl.getError()]);
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     assert_eq!(out, "[255,0,0]", "integer uniform: {out}");
 }
 
@@ -455,7 +511,7 @@ fn programmable_point_size_and_point_coord() {
       });
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     let v: Value = serde_json::from_str(&out).expect("json");
     assert_eq!(v["linked"], true, "shader/program: {out}");
     assert_eq!(v["err"], 0, "GL error: {out}");
@@ -508,7 +564,7 @@ fn vertex_array_objects_keep_attribute_state() {
       return JSON.stringify([aLeft,aRight,bLeft,bRight,bound,is,deleted,gl.getError()]);
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     assert_eq!(out, "[255,0,0,255,true,true,false,0]", "VAO attribute state: {out}");
 }
 
@@ -555,7 +611,7 @@ fn cube_map_faces_are_sampled_by_direction() {
       return JSON.stringify({linked: linked, plog: plog, got: got, mipErr: mipErr, err: gl.getError()});
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     let v: Value = serde_json::from_str(&out).expect("json");
     assert_eq!(v["linked"], true, "cube shader/program: {out}");
     assert_eq!(v["err"], 0, "GL error: {out}");
@@ -591,7 +647,7 @@ fn frag_coord_uses_the_gl_bottom_left_origin() {
       return JSON.stringify([red(32,8), red(32,56), gl.getError()]);
     })();
     "#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     let v: Value = serde_json::from_str(&out).expect("json");
     let low = v[0].as_u64().unwrap();
     let high = v[1].as_u64().unwrap();
@@ -753,7 +809,7 @@ gl.blitFramebuffer(0,0,8,8,0,0,8,8,gl.COLOR_BUFFER_BIT,gl.NEAREST);out.push('bli
 const ft=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,ft);gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA16F,4,4);out.push('floatstorage:'+err());
 const ffb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,ffb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,ft,0);out.push('floatrt:'+err());
 return JSON.stringify(out);})();"#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     // 3D storage is real; the sampling/update paths and the other refused
     // capabilities raise INVALID_OPERATION (0x502).
     assert_eq!(out, "[\"storage3d:0\",\"image3d:0\",\"bind3d:0\",\"sub3d:1282\",\"compressed:1282\",\"beginquery:1282\",\"queryparam:1282\",\"bindtf:1282\",\"begintf:1282\",\"ubo:1282\",\"msaa:1282\",\"drawbuffers:1282\",\"backbuffer:0\",\"texlayer:1282\",\"blit:1282\",\"floatstorage:0\",\"floatrt:1282\"]");
@@ -774,7 +830,7 @@ const s=gl.createSampler();const isBefore=gl.isSampler(s);gl.samplerParameteri(s
 function draw(){gl.clearColor(0,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);const px=new Uint8Array(4);gl.readPixels(4,4,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);return Array.from(px).join('/');}
 const repeat=draw();gl.bindSampler(0,s);const clamp=draw();gl.samplerParameteri(s,gl.TEXTURE_WRAP_S,gl.REPEAT);const repeatAgain=draw();gl.bindSampler(0,null);const deleted=[isBefore,gl.isSampler(s)];gl.deleteSampler(s);deleted.push(gl.isSampler(s));
 return JSON.stringify([repeat,clamp,repeatAgain,deleted,gl.getError()]);})();"#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     assert_eq!(out, "[\"255/0/0/255\",\"0/255/0/255\",\"255/0/0/255\",[true,true,false],0]", "sampler object wrap override");
 }
 
@@ -795,6 +851,6 @@ const nonOverlap=gl.getError();
 const dst2=new Uint8Array(10);gl.getBufferSubData(gl.ARRAY_BUFFER,0,dst2,1,8);
 const overlapBefore=gl.getError();gl.copyBufferSubData(gl.ARRAY_BUFFER,gl.ARRAY_BUFFER,1,2,4);const overlap=gl.getError();
 return JSON.stringify([Array.from(dst),crossType,Array.from(dst2),nonOverlap,overlapBefore,overlap]);})();"#);
-    if out.trim().trim_matches('"') == "no-gpu" { eprintln!("skipped: no usable GPU adapter"); return; }
+    if no_gpu(&out) { return; }
     assert_eq!(out, "[[0,1,2,3,4,5],1282,[0,1,2,3,4,1,2,3,4,0],0,0,1281]", "buffer copy/read, cross-type refusal and overlap refusal");
 }

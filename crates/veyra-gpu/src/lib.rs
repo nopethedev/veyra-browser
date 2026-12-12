@@ -8,6 +8,26 @@ pub mod renderer;
 pub use presenter::{GpuPresenter, Presented};
 pub use renderer::{render_to_rgba, Renderer, TARGET_FORMAT};
 
+/// Why the last `headless_device` call failed, if it did. `getContext` returns
+/// null when no adapter is found, and that null used to be the only sign: the
+/// loader message (`no Vulkan adapter`, a missing ICD) is what tells someone
+/// that the machine has no driver, so it is kept here for tests and logs.
+static LAST_DEVICE_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn last_device_error() -> Option<String> {
+    LAST_DEVICE_ERROR.lock().ok().and_then(|e| e.clone())
+}
+
+fn remember_device_error(message: String) -> String {
+    if std::env::var_os("VEYRA_DEBUG_GL").is_some() {
+        eprintln!("[gl] {message}");
+    }
+    if let Ok(mut slot) = LAST_DEVICE_ERROR.lock() {
+        *slot = Some(message.clone());
+    }
+    message
+}
+
 /// A headless device (no window), for offscreen rendering and comparisons.
 pub fn headless_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
@@ -21,7 +41,7 @@ pub fn headless_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> 
         compatible_surface: None,
         ..Default::default()
     }))
-    .map_err(|e| format!("no usable GPU adapter: {e}"))?;
+    .map_err(|e| remember_device_error(format!("no usable GPU adapter: {e}")))?;
     let info = adapter.get_info();
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("veyra headless"),
@@ -40,6 +60,6 @@ pub fn headless_device() -> Result<(wgpu::Device, wgpu::Queue, String), String> 
         },
         ..Default::default()
     }))
-    .map_err(|e| format!("cannot open the GPU device: {e}"))?;
+    .map_err(|e| remember_device_error(format!("cannot open the GPU device: {e}")))?;
     Ok((device, queue, format!("{} ({:?})", info.name, info.backend)))
 }
