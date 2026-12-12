@@ -191,6 +191,14 @@ const STYLE_PROPS: &[&str] = &[
 ];
 
 pub fn make_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) -> Value {
+    // `el.style` is the same object on every access (as in Chromium), and this
+    // builds one setter and one getter per entry in `STYLE_PROPS`: rebuilding
+    // it made a single `el.style.width = …` assignment cost tens of
+    // microseconds. Every accessor reads the live `style` attribute, so a
+    // cached object always reports current values.
+    if let Some(cached) = state.borrow().style_objects.get(&node) {
+        return cached.clone();
+    }
     let obj = it.object();
     let o = obj.as_object().unwrap().clone();
     let st = state.clone();
@@ -255,6 +263,7 @@ pub fn make_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) 
             },
         );
     }
+    state.borrow_mut().style_objects.insert(node, obj.clone());
     obj
 }
 

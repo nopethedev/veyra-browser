@@ -35,6 +35,8 @@ pub(crate) struct Chunk {
     /// Unique id for this compiled chunk, used to give every `Get`/`Set`
     /// instruction its own inline-cache site.
     cache_id: u64,
+    /// Function name (or `(script)`), only read by the profiler.
+    name: String,
     ops: Vec<Op>,
     consts: Vec<Value>,
     fns: Vec<Rc<FnNode>>,
@@ -105,8 +107,12 @@ pub(crate) fn compile_function(node: &Rc<FnNode>) -> Option<Rc<Chunk>> {
     if node.is_async || node.is_generator {
         return None;
     }
-    let mut c = Compiler::new();
-    c.plan_slots(node);
+            let mut c = Compiler::new();
+        c.name = match &node.name {
+            Some(n) => n.clone(),
+            None => "(anonymous)".to_string(),
+        };
+        c.plan_slots(node);
     match &node.body {
         FnBody::Block(stmts) => {
             for stmt in stmts {
@@ -126,6 +132,8 @@ pub(crate) fn compile_function(node: &Rc<FnNode>) -> Option<Rc<Chunk>> {
 }
 
 struct Compiler {
+    /// Name of the function being compiled, for the profiler only.
+    name: String,
     ops: Vec<Op>,
     consts: Vec<Value>,
     fns: Vec<Rc<FnNode>>,
@@ -136,11 +144,17 @@ struct Compiler {
     /// Names resolved to VM slots, and their names in slot order.
     slot_ids: HashMap<String, u32>,
     slot_names: Vec<String>,
+    /// Last source line emitted as an `Op::Line`, so a run of statements on
+    /// one line costs one dispatch instead of one per statement. Minified
+    /// bundles put a whole hot loop on one line, where the duplicate `Line`
+    /// instructions were 13 % of all instructions executed.
+    last_line: u32,
 }
 
 impl Compiler {
     fn new() -> Compiler {
         Compiler {
+            name: "(script)".to_string(),
             ops: Vec::new(),
             consts: Vec::new(),
             fns: Vec::new(),
@@ -149,6 +163,7 @@ impl Compiler {
             loops: Vec::new(),
             slot_ids: HashMap::new(),
             slot_names: Vec::new(),
+            last_line: 0,
         }
     }
 
@@ -194,6 +209,7 @@ impl Compiler {
         static NEXT_CACHE_ID: AtomicU64 = AtomicU64::new(1);
         Chunk {
             cache_id: NEXT_CACHE_ID.fetch_add(1, Ordering::Relaxed),
+            name: self.name,
             ops: self.ops,
             consts: self.consts,
             fns: self.fns,
@@ -281,7 +297,10 @@ impl Compiler {
     fn stmt(&mut self, stmt: &Stmt, keep: bool) -> Result<(), ()> {
         match stmt {
             Stmt::Located { line, stmt } => {
-                self.ops.push(Op::Line(*line));
+                if *line != self.last_line {
+                    self.last_line = *line;
+                    self.ops.push(Op::Line(*line));
+                }
                 self.stmt(stmt, keep)
             }
             Stmt::Empty | Stmt::Debugger => Ok(()),
@@ -776,6 +795,7 @@ pub(crate) fn run(
     keep_last: bool,
 ) -> Result<Option<Value>, JsError> {
     it.bytecode_runs += 1;
+    let _prof = ProfScope(profile::enter(&chunk.name));
     let mut stack: Vec<Value> = Vec::with_capacity(16);
     // Seed slots from the environment once: parameters and hoisted `var`s are
     // already bound there before the body starts.
@@ -793,6 +813,9 @@ pub(crate) fn run(
         let op = &chunk.ops[pc];
         let op_index = pc as u64;
         pc += 1;
+        if profile::on() {
+            profile::note(op);
+        }
         match op {
             Op::Const(id) => stack.push(chunk.consts[*id as usize].clone()),
             Op::Undefined => stack.push(Value::Undefined),
@@ -1034,4 +1057,305 @@ fn unary(it: &mut Interp, op: UnOp, value: Value) -> Result<Value, JsError> {
             )))
         }
     })
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in profiler. `VEYRA_PROFILE_JS=1` makes `veyra eval` print a report at
+// the end of the run. It measures the bytecode VM only: tree-walked bodies,
+// the DOM, style and layout are outside it.
+// ---------------------------------------------------------------------------
+mod profile {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    use super::Op;
+
+    /// Instructions per time sample. 64 keeps the attribution local (a window
+    /// is a couple of microseconds) and costs one `Instant::now()` per 64
+    /// instructions, well under a nanosecond per op.
+    const WINDOW: u64 = 64;
+
+    const NAMES: [&str; 33] = [
+        "Const",
+        "Undefined",
+        "LoadThis",
+        "Load",
+        "Store",
+        "LoadSlot",
+        "StoreSlot",
+        "DeclareSlot",
+        "UpdateSlot",
+        "TypeOfName",
+        "DeclareVar",
+        "DeclareLexical",
+        "Get",
+        "Set",
+        "Call",
+        "CallMethod",
+        "Binary",
+        "Unary",
+        "ToString",
+        "Jump",
+        "JumpIfFalse",
+        "JumpIfFalsePeek",
+        "JumpIfTruePeek",
+        "Dup",
+        "Pop",
+        "Array",
+        "ObjectStart",
+        "Closure",
+        "Update",
+        "LoadBinaryStore",
+        "JumpIfNameConstFalse",
+        "Line",
+        "Return",
+    ];
+
+    fn idx(op: &Op) -> usize {
+        match op {
+            Op::Const(_) => 0,
+            Op::Undefined => 1,
+            Op::LoadThis => 2,
+            Op::Load(_) => 3,
+            Op::Store(_) => 4,
+            Op::LoadSlot(_) => 5,
+            Op::StoreSlot(_) => 6,
+            Op::DeclareSlot(_) => 7,
+            Op::UpdateSlot(..) => 8,
+            Op::TypeOfName(_) => 9,
+            Op::DeclareVar(_) => 10,
+            Op::DeclareLexical(..) => 11,
+            Op::Get(_) => 12,
+            Op::Set(_) => 13,
+            Op::Call(_) => 14,
+            Op::CallMethod(..) => 15,
+            Op::Binary(_) => 16,
+            Op::Unary(_) => 17,
+            Op::ToString => 18,
+            Op::Jump(_) => 19,
+            Op::JumpIfFalse(_) => 20,
+            Op::JumpIfFalsePeek(_) => 21,
+            Op::JumpIfTruePeek(_) => 22,
+            Op::Dup => 23,
+            Op::Pop => 24,
+            Op::Array(_) => 25,
+            Op::ObjectStart => 26,
+            Op::Closure(_) => 27,
+            Op::Update(..) => 28,
+            Op::LoadBinaryStore(..) => 29,
+            Op::JumpIfNameConstFalse(..) => 30,
+            Op::Line(_) => 31,
+            Op::Return => 32,
+        }
+    }
+
+    struct Prof {
+        times: [Duration; 33],
+        funcs: HashMap<String, (u64, Duration)>,
+        cur: String,
+        /// Nesting of `run` calls; a timer or a script is depth 1.
+        depth: u32,
+        ops: u64,
+        /// Instructions since the last time window closed.
+        win: u64,
+        ticks: u64,
+        /// All time spent inside the VM (outermost `run` entry to exit).
+        span: Duration,
+        /// Start of the current outermost `run`, kept apart from the window
+        /// clock so the windows cannot steal it.
+        span_start: Option<Instant>,
+        last_idx: usize,
+        last: Option<Instant>,
+    }
+
+    impl Default for Prof {
+        fn default() -> Prof {
+            Prof {
+                times: [Duration::ZERO; 33],
+                funcs: HashMap::new(),
+                cur: String::new(),
+                depth: 0,
+                ops: 0,
+                win: 0,
+                ticks: 0,
+                span: Duration::ZERO,
+                span_start: None,
+                last_idx: 0,
+                last: None,
+            }
+        }
+    }
+
+    thread_local! {
+        static PROF: RefCell<Prof> = RefCell::new(Prof::default());
+    }
+
+    /// Per-opcode counters. One relaxed `fetch_add` per dispatch keeps the
+    /// counting under a few nanoseconds; the slower window bookkeeping runs
+    /// once every `WINDOW` instructions.
+    static COUNTS: [AtomicU64; 33] = [const { AtomicU64::new(0) }; 33];
+    static OPS: AtomicU64 = AtomicU64::new(0);
+    static ON: AtomicBool = AtomicBool::new(false);
+    static CHECKED: AtomicBool = AtomicBool::new(false);
+
+    /// Reads `VEYRA_PROFILE_JS` once, then a single relaxed load per check.
+    #[inline]
+    pub(super) fn on() -> bool {
+        if !CHECKED.load(Ordering::Relaxed) && !CHECKED.swap(true, Ordering::Relaxed) {
+            if std::env::var_os("VEYRA_PROFILE_JS").is_some() {
+                ON.store(true, Ordering::Relaxed);
+            }
+        }
+        ON.load(Ordering::Relaxed)
+    }
+
+    /// Count one dispatch, and close the current time window every `WINDOW`
+    /// instructions.
+    #[inline]
+    pub(super) fn note(op: &Op) {
+        let i = idx(op);
+        COUNTS[i].fetch_add(1, Ordering::Relaxed);
+        let n = OPS.fetch_add(1, Ordering::Relaxed) + 1;
+        if n & (WINDOW - 1) == 0 {
+            window(i);
+        }
+    }
+
+    fn window(i: usize) {
+        let now = Instant::now();
+        let _ = PROF.try_with(|cell| {
+            let mut p = cell.borrow_mut();
+            let dt = p
+                .last
+                .map(|last| now.saturating_duration_since(last))
+                .unwrap_or_default();
+            if p.last.is_some() {
+                let at = p.last_idx;
+                p.times[at] += dt;
+                p.ticks += 1;
+                let cur = p.cur.clone();
+                match p.funcs.get_mut(&cur) {
+                    Some(e) => e.1 += dt,
+                    None => {
+                        p.funcs.insert(cur, (0, dt));
+                    }
+                }
+            }
+            p.last = Some(now);
+            p.last_idx = i;
+        });
+    }
+
+    /// Enter a chunk. Returns the name to restore when it exits.
+    pub(super) fn enter(name: &str) -> Option<String> {
+        if !on() {
+            return None;
+        }
+        let mut prev = None;
+        let _ = PROF.try_with(|cell| {
+            let mut p = cell.borrow_mut();
+            prev = Some(p.cur.clone());
+            p.cur = name.to_string();
+            p.depth += 1;
+            // One clock pair per outermost entry measures all VM time; the
+            // event loop, image decoding and layout sit outside it.
+            if p.depth == 1 {
+                let now = Instant::now();
+                p.span_start = Some(now);
+                p.last = Some(now);
+                p.win = 0;
+            }
+        });
+        prev
+    }
+
+    pub(super) fn leave(prev: Option<String>) {
+        if let Some(prev) = prev {
+            let _ = PROF.try_with(|cell| {
+                let mut p = cell.borrow_mut();
+                p.cur = prev;
+                p.depth = p.depth.saturating_sub(1);
+                if p.depth == 0 {
+                    if let Some(start) = p.span_start.take() {
+                        p.span += Instant::now().saturating_duration_since(start);
+                    }
+                    p.last = None;
+                }
+            });
+        }
+    }
+
+    /// `None` when profiling was off. Sorted by time, then by count.
+    pub fn report() -> Option<String> {
+        if !on() {
+            return None;
+        }
+        let ops = OPS.load(Ordering::Relaxed);
+        if ops == 0 {
+            return None;
+        }
+        let counts: Vec<u64> = (0..33).map(|i| COUNTS[i].load(Ordering::Relaxed)).collect();
+        PROF.try_with(|cell| {
+            let p = cell.borrow();
+            let total = p.span.max(Duration::from_nanos(1));
+            let attributed: Duration = p.times.iter().sum();
+            let mut out = String::new();
+            out.push_str(&format!(
+                "[js-profile] {} instructions, {:.2} s inside the VM ({:.1} ns/op), {} time windows worth {:.2} s ({:.0}% attributed)\n",
+                ops,
+                total.as_secs_f64(),
+                total.as_secs_f64() * 1e9 / ops as f64,
+                p.ticks,
+                attributed.as_secs_f64(),
+                attributed.as_secs_f64() * 100.0 / total.as_secs_f64(),
+            ));
+            out.push_str("@opcode time (self, sampled)\n");
+            let mut rows: Vec<(usize, u64, Duration)> =
+                (0..33).map(|i| (i, counts[i], p.times[i])).collect();
+            rows.sort_by(|a, b| b.2.cmp(&a.2));
+            for (i, count, time) in rows.iter().take(12) {
+                if *count == 0 {
+                    continue;
+                }
+                out.push_str(&format!(
+                    "  {:<20} {:>13} ops  {:>6.1}% count  {:>8.3} s  {:>6.1}% time  {:>7.1} ns/op\n",
+                    NAMES[*i],
+                    count,
+                    *count as f64 * 100.0 / ops as f64,
+                    time.as_secs_f64(),
+                    time.as_secs_f64() * 100.0 / attributed.as_secs_f64().max(1e-9),
+                    time.as_secs_f64() * 1e9 / *count as f64,
+                ));
+            }
+            out.push_str("@function time (sampled)\n");
+            let mut fns: Vec<(&String, &(u64, Duration))> = p.funcs.iter().collect();
+            fns.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+            for (name, (_ops, time)) in fns.iter().take(20) {
+                out.push_str(&format!(
+                    "  {:>8.3} s  {:>6.1}%\t{}\n",
+                    time.as_secs_f64(),
+                    time.as_secs_f64() * 100.0 / attributed.as_secs_f64().max(1e-9),
+                    name
+                ));
+            }
+            Some(out)
+        })
+        .ok()
+        .flatten()
+    }
+}
+
+/// Print the VM profile collected so far, when `VEYRA_PROFILE_JS` is set.
+pub fn profile_report() -> Option<String> {
+    profile::report()
+}
+
+struct ProfScope(Option<String>);
+
+impl Drop for ProfScope {
+    fn drop(&mut self) {
+        profile::leave(self.0.take());
+    }
 }

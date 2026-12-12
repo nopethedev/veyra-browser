@@ -126,6 +126,10 @@ pub struct DomState {
     /// Constructed sheets adopted on the document (`None`) or a shadow root.
     pub adopted_sheets: Vec<(Option<NodeId>, String)>,
     pub wrappers: HashMap<NodeId, Value>,
+    /// `element.style` objects. Chromium returns the same object on every
+    /// access; rebuilding it cost 60 property accessors per read, which is
+    /// tens of microseconds — the top cost in renderer-driven pages.
+    pub style_objects: HashMap<NodeId, Value>,
     /// WebGL contexts by canvas, and the canvases drawn to since their
     /// pixels were last copied out. Reading a frame back stalls on the GPU,
     /// so it happens when something needs the pixels (painting, toDataURL,
@@ -354,6 +358,7 @@ impl DomState {
             paint_patch: HashSet::new(),
             layout_dirty: HashSet::new(),
             layout_full: false,
+            style_objects: HashMap::new(),
             full_restyle: true,
             sheets_dirty: false,
             carets: HashMap::new(),

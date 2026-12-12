@@ -539,6 +539,9 @@ fn eval(args: &[String]) -> ExitCode {
                     eprintln!("console: {line}");
                 }
             }
+            if let Some(report) = veyra_js::profile_report() {
+                eprintln!("{report}");
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
