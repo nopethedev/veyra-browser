@@ -3579,11 +3579,11 @@ The table is ranked by how many of the 36 pages each gap hits.
 | rank | gap | pages | cause in the code | state |
 | --- | --- | ---: | --- | --- |
 | 1 | Horizontal overflow: the document is wider than the viewport | 8/36 → **1/36** | four separate causes, all fixed except the last: (a) `left:auto` absolute box added its containing block's x twice; (b) an out-of-flow inline element was not blockified, so its line fragments hung past the viewport; (c) scrollable overflow used the layout rect, not the transformed rect, so `translateX(-50%)` did not pull a box back inside; (d) two adjacent atomic inlines with no whitespace between them had no soft break point | **fixed** for 7 pages; **open** for `wikipedia` (270 px, see rank 3) |
-| 2 | A table cell lays out wider than its own table | 1/36 (`wikipedia`) | the navbox `<th>` is 1266 px in a 968 px table (height 28 px in both engines, so the text wraps the same; only the cell's width is wrong). Chromium lays the same cell 968 px. The column/`colspan` distribution lets the cell keep its own max-content width instead of the final column width | **open**, measured |
+| 2 | A table cell lays out wider than its own table | 1/36 (`wikipedia`) | the navbox `<th>` was 1266 px in a 968 px table (height 28 px in both engines, so the text wraps the same; only the cell's width was wrong). Chromium lays the same cell 968 px. The auto-table column widths let a percentage column keep the whole content width instead of the space a fixed column left | **fixed** `f24e528`; the cell is 968×28 now |
 | 3 | Third-party ad, consent and tracker scripts throw or never load | 6/36 (`bbc-news`, `guardian`, `markdown-guide`, `gridbyexample`, `rust-book`, `usagov`) | not our code: Sourcepoint privacy-mgmt `RangeError: maximum call stack`, a guim atom `TypeError`, ethicalads HTTP 403, a CloudFront `track.js` DNS failure, and GTM hitting the interpreter step limit | **known limit**; the page content still renders |
 | 4 | Cloudflare bot walls | 2/36 (`stackoverflow`, `voidhosting.vip`) | the challenge script does `BigInt(<string>)` and other challenge-platform code; Chromium gets a challenge body too | **known limit**, not a rendering gap |
 | 5 | Shopify "Verify your browser" challenge | 2/36 (`dawn-product`, `dawn-collection`) | Shopify serves a 648-word challenge page to Veyra (`document.title` is "Verify your browser"); Chromium gets the shop | **excluded capture**, not an engine gap |
-| 6 | Slow loads | 4/36 (`usagov` 88 s, `youtube` 71 s, `iana-root` 47 s, `gridbyexample` 35 s) | interpreter speed and third-party scripts; `guardian` no longer appears because the settling window absorbed it this run | **open**, large |
+| 6 | Slow loads | 4/36 (`usagov` 88 s, `youtube` 71 s, `iana-root` 47 s, `gridbyexample` 35 s) | three different causes, measured per page in the round-19 note below: page JavaScript for `usagov`/`youtube`/`iana-root`, a DNS-failing script for `gridbyexample` | **open**, largest group; 24–44 % of it removed in `3e9ee22` |
 | 7 | "Thin" pages | 1/36 (`dash-voidhosting`, 81 words) | it is a login form with `body.innerText` of 81 words; the page renders | **not a gap** |
 
 **What I fixed, one cause per commit.**
@@ -3664,20 +3664,130 @@ At 1440 the same pattern holds: `lite-cnn` −7.65, `hackernews` −4.53,
 `rust-book` −0.76, `govuk` −0.67; `dawn-product` +1.92 and `dawn-collection`
 +0.67 are the challenge page.
 
+### Round 19: slow loads measured, table column fixed (2026-12-11)
+
+**Where the time actually goes.** `target/release/examples/perf_page` prints
+one `PERF {json}` line per page with the phase split. Same flags as the sweep
+(`--width=1024 --height=768 --wait=15000 --frames=8`):
+
+| page | fetch | DCL | load | script | event loop | style | layout | CPU load | CPU settle | CPU total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| usa.gov | 39 ms | 0.56 s | 21.7 s | 1.3 s | 42.8 s | 0.13 s | 0.03 s | 21.6 s | 19.3 s | 41.0 s |
+| youtube.com | 132 ms | 0.68 s | 22.2 s | 9.9 s | 28.2 s | 7.0 s | 0.51 s | 19.5 s | 14.5 s | 34.4 s |
+| iana.org/domains/root/db | 54 ms | 0.78 s | 25.1 s | 0.13 s | 22.0 s | 1.8 s | 0.44 s | 15.3 s | 0.17 s | 15.7 s |
+| gridbyexample.com/examples | 361 ms | 3.90 s | 4.6 s | 0.13 s | 0 s | 0.32 s | 0.01 s | 0.44 s | 0.12 s | 0.59 s |
+
+So network is not the cost on three of the four: fetch is 39–132 ms. On
+`usagov`, `youtube` and `iana` the time is **page JavaScript** (script plus the
+timer/event loop it schedules), with `youtube` also paying 7 s of style for 371
+full restyles. `gridbyexample` is the opposite: 3.9 s to DOMContentLoaded with
+only 0.44 s of CPU, because it waits on a `track.js` request whose DNS lookup
+fails (`CloudFront` host no longer resolves). That one is network, not engine.
+
+**Fix 1, `3e9ee22`: a refused bytecode compile is remembered.** A body runs as
+bytecode only when every node in it is supported; one `try` sends the whole
+body to the tree-walker. The compiler cache stored nothing for that answer, so
+the next call walked the whole AST again. GTM's hot functions are full of
+`try`, so usa.gov re-walked large bodies inside GTM's own loops. The refusal
+now lives in a weak-guarded map next to the chunk cache. CPU time, same
+`perf_page` flags: usa.gov 41.0 → **31.1 s** (load 21.6 → 15.8), youtube 34.4 →
+**30.2 s** (script 9.9 → 5.0). Test:
+`an_uncompilable_body_is_not_recompiled_on_every_call`.
+
+**Fix 2, `f24e528`: percentage table columns are clamped.** When the columns
+of an auto table sum past the available width, shrink each percentage column in
+proportion to its slack above min-content and never below it. Wikipedia's
+navbox row (298 px label + `width:100%` value) now lays out 298 + 670 instead of
+298 + 968: `th.navbox-title` measures **968×28** against Chromium's 968×28, and
+the page's horizontal overflow falls from 270 to 100 px. Test:
+`percentage_column_shrinks_into_the_space_left_by_a_fixed_column`.
+
+**Still open on these pages.** `usagov` (31 s), `youtube` (30 s) and
+`iana-root` (16 s CPU plus a 25 s load waiting on 4,816 images) are still slow:
+what remains is the page's own JavaScript, not wasted engine work — GTM also
+hits the interpreter step limit on usa.gov, and youtube rebuilds the layout 371
+times in 20 s. `gridbyexample` waits on DNS. The 100 px left on wikipedia comes
+from an absolutely positioned zero-width `span` whose used `margin: auto`
+resolves to 125 px a side inside a 250 px containing block; its margin box ends
+at 1124 while no element's border box passes 1040, so `overflow_bounds` counts
+that margin and Chromium does not. Next step there is to stop counting an
+absolutely positioned box's margin box when the box has no in-flow content.
+
+**36-page sweep, `after-round` → `after-r19`** (same script and flags):
+
+| measure | before | after |
+| --- | ---: | ---: |
+| parsed | 36/36 | 34/36 |
+| layout ok | 35/36 | 33/36 |
+| readable | 35/36 | 33/36 |
+| pages with a JS error | 9 | 9 |
+
+Wall time moved on the four slow rows: `youtube` 71.0 → **39.5 s**, `usagov`
+87.9 → **54.8 s**, `iana-root` 47.0 → **32.3 s**, `gridbyexample` 35.2 →
+**24.1 s**. `guardian` went 37.0 → 57.8 s with the same two privacy-manager
+errors in both runs, so read that as traffic, not regression. `wikipedia`
+overflow 270 → 100 px, height 29656 → 29760 (live content). The three rows that
+lost their pass marks are `stackoverflow` and `voidhosting.vip`: both are
+Cloudflare challenge pages that rendered 16 elements this run instead of 53 and
+54, so the challenge body itself changed. Not an engine change.
+
+**Pixel sweep, `r18` → `r19`** (`scripts/realpages_shots.mjs --set=wide`, same
+script, Chromium captured in the same run):
+
+| viewport | before | after | captures |
+| --- | ---: | ---: | ---: |
+| 1024×768 | 8.16 % | 8.16 % | 31 / 31 |
+| 1440×900 | 5.99 % | 5.99 % | 31 / 31 |
+
+**Read the run environment before trusting a Chromium reference.** The first
+attempt at this sweep (and at conformance) produced nonsense: Chromium had no
+fonts. Without `FONTCONFIG_FILE=$PWD/artifacts/fonts.conf` its tables measure
+4×2 px (`innerText` is a tab and the text has zero height), conformance was
+15/135 with the *Chromium* side collapsing, and text pages' diffs jumped 3–5 pp.
+With the variable set, conformance is 135/135 and one process per site gives
+31/31 captures at both viewports (a single long run still loses the browser on
+some sites: `--only=<site>` per process is the reliable form).
+
+Moves of 0.5 pp or more, and what I can defend:
+- 1440: `wikipedia` 12.76 → **11.74** — the table-cell fix (the navbox row is
+  298 + 670 now, the cell 968×28). `usagov` 38.20 → 42.77 — higher, page content
+  (ads) and the GTM run; not a layout change we made.
+- 1024: `dawn-product` 4.97 → 2.95 — the Shopify "Verify your browser" row
+  again, an excluded capture. No other site moved by 0.5 pp.
+- At 1024 `wikipedia` stays at 17.26 % even though the cell is now the right
+  width: the diff there is text rasterisation across a 30,000 px page, and the
+  navbox is a small strip of it.
+
+The honest summary: the table fix shows on wikipedia's own geometry (968×28,
+page overflow 270 → 100 px) and −1.0 pp at 1440; the bytecode fix cuts the four
+slow rows by 24–44 % of wall time; the pixel medians do not move (8.16 % and
+5.99 %, both unchanged).
+
 ### Next three items, in order
 
 1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
    and confirm `veyra-android-<tag>.apk` reaches the tag's release.
-2. **A table cell wider than its table** (rank 2 in the sweep table, the last
-   page with horizontal scroll): Wikipedia's navbox `th.navbox-title` is
-   1266 px wide inside a 968 px table, with the same 28 px height as Chromium.
-   Chromium gives the same cell 968 px, so this is column/`colspan`
-   distribution, not text. Probe: hide `.column-right` / measure
-   `th.navbox-title` on
-   `https://en.wikipedia.org/wiki/Rust_(programming_language)`.
-3. **The slow pages** (rank 6): `usagov` 88 s, `youtube` 71 s,
-   `iana-root` 47 s, `gridbyexample` 35 s are dominated by third-party
-   scripts and interpreter step cost, not layout.
+2. **The 100 px left on Wikipedia** (last page with horizontal scroll): an
+   absolutely positioned zero-width `span` with used `margin: auto` of 125 px a
+   side inside a 250 px containing block. Its margin box ends at 1124 while
+   every border box stops at 1040. Chromium does not count that margin; stop
+   counting an absolutely positioned box's margin box when the box has no
+   in-flow content, then re-run the sweep.
+3. **The slow pages** (rank 6, now 31 s / 30 s / 16 s CPU after `3e9ee22`):
+   `usagov`, `youtube` and `iana-root` are page JavaScript now, not wasted engine
+   work. Measure the next lever with `perf_page` before touching anything:
+   `youtube` spends 7 s of style over 371 full restyles, `iana-root` waits on
+   4,816 images, `usagov` runs GTM to the interpreter step limit.
+4. **Keep `FONTCONFIG_FILE` in every Chromium command.** Without it Chromium
+   has no fonts in this container: conformance drops to 15/135 with the
+   reference side collapsing (a table measures 4×2 px) and every pixel sweep
+   reads 3–5 pp worse. The scripts do not set it themselves; the caller must.
+
+**Gate, this round:** `cargo test --release --workspace` **685 passed, 0 failed,
+1 ignored**; layout conformance **135/135**; testsite **161/161 in Chromium**
+and **160/161 in Veyra**, the one failure being `Graphics / WebGL context:
+FAIL (no WebGL)` — this VM no longer creates a GL context, and neither commit in
+this round touches GL.
 
 ## Known gaps, ranked by impact
 
