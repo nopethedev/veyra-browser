@@ -1457,10 +1457,22 @@ impl Page {
         if !ctype.is_empty() {
             doc.content_type = ctype;
         }
+        // `VEYRA_DEBUG_STARTUP=1` splits the fixed cost of building a page:
+        // parsing, the font database, the bindings and the prelude. It prints
+        // to stderr and nothing else.
+        let startup_started = Instant::now();
+        let debug_startup = std::env::var_os("VEYRA_DEBUG_STARTUP").is_some();
+        let startup = |phase: &str| {
+            if debug_startup {
+                eprintln!("STARTUP {phase} ms={}", startup_started.elapsed().as_millis());
+            }
+        };
+        startup("parse");
         let state = Rc::new(RefCell::new(DomState::new(doc, opts.viewport)));
         state.borrow_mut().dpr = opts.dpr.clamp(0.5, MAX_DPR);
         state.borrow_mut().client = Some(client.clone());
         let fonts = Rc::new(FontSystem::new());
+        startup("fonts");
         state.borrow_mut().canvas_fonts = Some(fonts.clone());
         {
             // `ch`/`ex` in a declaration are advances in the element's own font
@@ -1515,6 +1527,7 @@ impl Page {
             let _registry = js.enter_registry();
             bindings::install(&mut js, state.clone());
         }
+        startup("bindings");
         {
             let st = state.clone();
             js.checkpoint_hook = Some(Rc::new(move |it: &mut Interp| crate::event_api::deliver_mutation_records(it, &st)));
@@ -1532,6 +1545,7 @@ impl Page {
             }
         }
         let prelude_error = js.eval_script(PRELUDE_JS).err().map(|e| format!("prelude: {e}"));
+        startup("prelude");
 
         let mut page = Page {
             url: url.clone(),

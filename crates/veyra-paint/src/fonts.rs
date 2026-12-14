@@ -116,7 +116,36 @@ fn base_fonts() -> Vec<Arc<Font>> {
                     .expect("embedded font must parse"),
             )
         };
-        let fonts = vec![load(REGULAR), load(BOLD), load(OBLIQUE), load(SERIF), load(MONO)];
+        // Five DejaVu faces take about 115 ms to parse in series, which was
+        // three quarters of the cost of loading a one-line page. The parses
+        // are independent, so they run on the free cores and the page waits
+        // for the slowest one instead of the sum.
+        let bytes = [REGULAR, BOLD, OBLIQUE, SERIF, MONO];
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .min(bytes.len());
+        let fonts = if workers > 1 {
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let slots: Vec<std::sync::Mutex<Option<Arc<Font>>>> =
+                (0..bytes.len()).map(|_| std::sync::Mutex::new(None)).collect();
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(|| loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&face) = bytes.get(i) else { break };
+                        let font = load(face);
+                        *slots[i].lock().unwrap() = Some(font);
+                    });
+                }
+            });
+            slots
+                .into_iter()
+                .map(|slot| slot.into_inner().unwrap().expect("embedded font must load"))
+                .collect::<Vec<_>>()
+        } else {
+            bytes.iter().map(|bytes| load(bytes)).collect::<Vec<_>>()
+        };
         *cell.borrow_mut() = Some(fonts.clone());
         fonts
     })
