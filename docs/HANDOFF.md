@@ -4399,6 +4399,107 @@ needs `cargo build --release -p veyra-paint --example shotdiff` first):
 0 failed, 1 ignored**, conformance **136/136**, testsite **161/161 in Veyra and
 161/161 in Chromium**; no database driver is used by any check.
 
+### Round 26: the consent recursion traced, a recursion cut, and a `toString` gap (2026-12-14)
+
+**1. Tracing first.** `VEYRA_TRACE_RECURSION=1` prints one line per JavaScript
+function body: depth, name, the caller's line, the argument count, the first
+argument and the last native API called. `VEYRA_TRACE_FROM=<depth>` sets where
+printing starts (default 120), because a page's first 100 frames are setup.
+Off by default; when off it costs one atomic load per call. Code:
+`crates/veyra-js/src/trace.rs`, hook in `Interp::run_user_body`, last-API hook in
+the `Func::Native` arm of `call_function`.
+
+```
+VEYRA_TRACE_RECURSION=1 VEYRA_TRACE_FROM=120 target/release/veyra eval \
+  https://www.bbc.com/news 1 --wait 12000 | grep '^\[trace\]'
+```
+
+**2. The cycle, named.** Five frames repeat, forever:
+
+| # | name | call-site line | args | last native |
+| --- | --- | ---: | --- | --- |
+| 1 | `(anonymous)` | 1 | 4, first object | `call` |
+| 2 | `(anonymous)` | 1 | 2, first string `"String#trim"` | `call` |
+| 3 | `(anonymous)` | 2848 (inline script) | 2, first object | `String` |
+| 4 | `(anonymous)` | 1 | 1, first string `"String#trim"` | `String` |
+| 5 | `(anonymous)` | 1 | 2, first string `"String#trim"` | `call` |
+
+The names are the engine's native names (`Function.prototype.call`, the `String`
+constructor), and the argument `"String#trim"` is a method name passed to a
+*patching* helper. So the loop is a wrapper chain over `String.prototype.trim`
+that keeps invoking itself through `call`, growing by one round per pass.
+
+**3. The concrete API difference.** `Function.prototype.toString` returns
+`"function f() { [native code] }"` for a **user** function; Chromium returns
+the function's source text.
+
+```
+target/release/veyra eval about:blank 'function f(){ return 1; } Function.prototype.toString.call(f)'
+# function f() { [native code] }        (Chromium: function f(){ return 1; })
+```
+
+That is precisely the test a wrapper uses to decide "is this method already
+wrapped?": a source-text check never sees the wrapper, so the helper wraps
+again, and each wrap adds one round of calls. `FnNode` keeps no source text
+(`crates/veyra-js/src/ast.rs`), so a faithful answer needs the parser to keep a
+span per function - that is the next round's job. **This is a real spec
+deviation and a candidate cause; it is not yet proven to be the cause**, because
+reproducing the cycle without the vendor bundle needs that source text first.
+
+Ruled out on the way (all measured, not assumed): `window.postMessage` is queued
+a timer; `MessageChannel`/`MessagePort` delivers to both `onmessage` and
+`addEventListener` (checked in a real page, not with `eval`, where timers do not
+run); `addEventListener` deduplicates by (type, listener, capture) on window,
+document and elements; one `dispatchEvent` reaches a listener once; nested
+dispatch works; a self-scheduling `setTimeout(f, 0)` runs 20,000 times without
+growing the stack.
+
+**4. The cut, on by default.** `call_function` now counts, for depth > 200 (one
+compare below that), how many frames of the *same* function are already on the
+stack; past **400** it logs one line and returns `undefined` instead of adding
+another frame. `MAX_CALL_DEPTH` is 500, so the cut always trips before the
+RangeError a runaway would otherwise raise, and a page never dies from it.
+`VEYRA_RECURSION_CAP=0` turns it off.
+
+```
+# with the cut (default)
+[veyra] recursion cut: (anonymous) is 401 frames deep (after -); returning undefined
+# with VEYRA_RECURSION_CAP=0
+error: script error [...wrapperMessagingWithoutDetection.js] RangeError: maximum call stack size exceeded ...
+```
+
+Same line on `bbc-news` and `theguardian.com`; the page keeps running in both.
+The cut changes no passing test (full gate below), and a legitimate recursion
+that would have reached 400 frames of the same function already failed at 500.
+
+**5. Sweeps, `r25` -> `r26`** (36 pages, `testsite` on 7088 plus both voidhosting
+sites; `node scripts/gap_sweep.mjs --out=artifacts/gap-sweep/after-rNN`):
+
+| measure | r25 | r26 |
+| --- | ---: | ---: |
+| parsed | 35/36 | 35/36 |
+| layout ok | 34/36 | 34/36 |
+| readable | 34/36 | 34/36 |
+| pages with a JS error | 10 | 10 |
+
+Total page time 844,257 -> **803,733 ms**, and most of it is the two pages this
+round targets: **`guardian` 58,319 -> 28,877 ms** and `youtube` 35,316 ->
+29,587; `dawn-product` 24,869 -> 22,028. `debian`, `govuk` and `mdn-table` moved
+up 1-2 s, inside their usual spread.
+
+The consent pages still report 1-2 JS errors: the cut stops the runaway, so the
+bundle now continues with the `undefined` the cut returned and fails somewhere
+later, instead of dying at the first overflow. That is the expected shape until
+the `toString` gap is fixed, and it no longer costs the page 30 seconds.
+
+**Pixel sweep, `r25` -> `r26`** (31/31 captures at both viewports): 1024x768
+**8.16 %** and 1440x900 **5.99 %**, unchanged.
+
+**Gate:** workspace **693 passed, 0 failed, 1 ignored**, conformance
+**136/136**, testsite **161/161 in Veyra and 161/161 in Chromium**. The cut adds
+one compare per call below the gate: `calls` measures 1014.9 -> 1063.1 ns with a
+spread of ±110, i.e. no measurable cost. No database driver is used by any check.
+
 ### Next three items, in order
 
 1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
