@@ -28,7 +28,7 @@ pub fn parse_program(src: &str) -> Result<Vec<Stmt>, ParseError> {
 /// evaluation when it is not a module.
 pub fn parse_module(src: &str) -> Result<ModuleAst, ParseError> {
     let tokens = tokenize(src).map_err(|e| ParseError { message: e.message, line: e.line, offset: e.offset })?;
-    let mut p = Parser { toks: tokens, pos: 0, no_in: false };
+    let mut p = Parser { toks: tokens, pos: 0, no_in: false, src: Some(std::rc::Rc::from(src)) };
     let mut module = ModuleAst::default();
     while !p.at_eof() {
         // Module-level statements carry their line too, so a runtime error in a
@@ -75,7 +75,7 @@ fn pattern_names(pat: &Pattern) -> Vec<String> {
 
 pub fn parse_expression(src: &str) -> Result<Expr, ParseError> {
     let tokens = tokenize(src).map_err(|e| ParseError { message: e.message, line: e.line, offset: e.offset })?;
-    let mut p = Parser { toks: tokens, pos: 0, no_in: false };
+    let mut p = Parser { toks: tokens, pos: 0, no_in: false, src: Some(std::rc::Rc::from(src)) };
     let e = p.parse_expr()?;
     if !p.at_eof() {
         return p.err(format!("unexpected {} after expression", p.peek().describe()));
@@ -95,9 +95,42 @@ pub struct Parser {
     toks: Vec<Token>,
     pos: usize,
     no_in: bool,
+    /// The text these tokens came from, shared by every function node so
+    /// `Function.prototype.toString` can slice it. `None` when the text is
+    /// not kept (nothing depends on it).
+    src: Option<std::rc::Rc<str>>,
 }
 
 impl Parser {
+    /// Byte offset of the next token, for a source span that starts here.
+    fn peek_offset(&self) -> usize {
+        self.toks.get(self.pos).map(|t| t.offset).unwrap_or(0)
+    }
+
+    /// Where a `function`-keyword construct starts. An `async` prefix is part
+    /// of the source text Chromium prints, and the caller has consumed it
+    /// already, so step back over it when it is adjacent.
+    fn keyword_start(&self, is_async: bool) -> usize {
+        let here = self.peek_offset();
+        if is_async && self.pos > 0 {
+            let prev = &self.toks[self.pos - 1];
+            if matches!(&prev.kind, Tok::Ident(s) if s == "async") && prev.end <= here {
+                return prev.offset;
+            }
+        }
+        here
+    }
+
+    /// A span from `start` to the end of the token just consumed.
+    fn span_from(&self, start: usize) -> Option<SourceSpan> {
+        let src = self.src.clone()?;
+        let end = self.toks.get(self.pos.saturating_sub(1))?.end;
+        if end <= start {
+            return None;
+        }
+        Some(SourceSpan { src, start: start as u32, end: end as u32 })
+    }
+
     fn peek(&self) -> &Tok {
         &self.toks.get(self.pos).unwrap_or(&self.toks[self.toks.len() - 1]).kind
     }
@@ -626,6 +659,7 @@ impl Parser {
 
     fn parse_function_decl(&mut self, is_async: bool) -> Result<Stmt, ParseError> {
         let line = self.line();
+        let start = self.keyword_start(is_async);
         self.expect_kw("function")?;
         let is_generator = self.eat_punct("*");
         let name = if matches!(self.peek(), Tok::Ident(_)) {
@@ -634,8 +668,10 @@ impl Parser {
             None
         };
         let (params, body) = self.parse_function_rest()?;
+        let span = self.span_from(start);
         Ok(Stmt::FuncDecl(Rc::new(FnNode {
             name,
+            span,
             params,
             body,
             is_arrow: false,
@@ -695,6 +731,8 @@ impl Parser {
             if self.eat_punct(";") {
                 continue;
             }
+            // A method's printed text starts at its own first token.
+            let member_start = self.peek_offset();
             let mut is_static = false;
             if matches!(self.peek(), Tok::Ident(s) if s == "static")
                 && !self.peek_at(1).is_punct("(")
@@ -710,6 +748,7 @@ impl Parser {
                 let body = self.parse_block_body()?;
                 let value = Expr::Function(Rc::new(FnNode {
                     name: None,
+                    span: self.span_from(member_start),
                     params: Vec::new(),
                     body: FnBody::Block(body),
                     is_arrow: false,
@@ -758,6 +797,7 @@ impl Parser {
                 };
                 let value = Expr::Function(Rc::new(FnNode {
                     name,
+                    span: self.span_from(member_start),
                     params,
                     body,
                     is_arrow: false,
@@ -1409,7 +1449,7 @@ impl Parser {
             for t in toks.iter_mut() {
                 t.offset += base;
             }
-            let mut sub = Parser { toks, pos: 0, no_in: false };
+            let mut sub = Parser { toks, pos: 0, no_in: false, src: self.src.clone() };
             let expr = sub.parse_expr()?;
             if !sub.at_eof() {
                 return sub.err("unexpected token in template expression");
@@ -1563,6 +1603,7 @@ impl Parser {
         self.expect_punct("{")?;
         let mut props = Vec::new();
         while !self.peek().is_punct("}") {
+            let member_start = self.peek_offset();
             if self.eat_punct("...") {
                 let value = self.parse_assign()?;
                 props.push(ObjProp { key: PropKey::Static(String::new()), value: Some(value), kind: PropKind::Spread });
@@ -1602,6 +1643,7 @@ impl Parser {
                 };
                 let value = Expr::Function(Rc::new(FnNode {
                     name,
+                    span: self.span_from(member_start),
                     params,
                     body,
                     is_arrow: false,
@@ -1637,6 +1679,7 @@ impl Parser {
 
     fn parse_function_expr(&mut self, is_async: bool) -> Result<Expr, ParseError> {
         let line = self.line();
+        let start = self.keyword_start(is_async);
         self.expect_kw("function")?;
         let is_generator = self.eat_punct("*");
         let name = if matches!(self.peek(), Tok::Ident(_)) {
@@ -1645,8 +1688,10 @@ impl Parser {
             None
         };
         let (params, body) = self.parse_function_rest()?;
+        let span = self.span_from(start);
         Ok(Expr::Function(Rc::new(FnNode {
             name,
+            span,
             params,
             body,
             is_arrow: false,
@@ -1710,6 +1755,8 @@ impl Parser {
 
     fn parse_arrow(&mut self) -> Result<Expr, ParseError> {
         let line = self.line();
+        // An arrow's printed text starts at its parameters, `async` included.
+        let start = self.peek_offset();
         let mut is_async = false;
         if matches!(self.peek(), Tok::Ident(s) if s == "async")
             && (self.peek_at(1).is_punct("(") || matches!(self.peek_at(1), Tok::Ident(_)))
@@ -1740,8 +1787,10 @@ impl Parser {
         } else {
             FnBody::Expr(self.parse_assign()?)
         };
+        let span = self.span_from(start);
         Ok(Expr::Function(Rc::new(FnNode {
             name: None,
+            span,
             params,
             body,
             is_arrow: true,

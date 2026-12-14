@@ -3796,10 +3796,24 @@ impl Interp {
                         }
                     }
                     "function" => {
-                        let name = match &o.borrow().kind {
+                        // `String(fn)` answers with the function's source text,
+                        // as it does in Chromium; only a function without
+                        // source text falls back to the native form.
+                        let borrowed = o.borrow();
+                        if let ObjKind::Function(Func::User(u)) = &borrowed.kind {
+                            if let Some(span) = &u.node.span {
+                                return Ok(span.text().to_string());
+                            }
+                        }
+                        let name = match &borrowed.kind {
                             ObjKind::Function(f) => f.name(),
                             _ => String::new(),
                         };
+                        // Chromium prints a bound function with no name; only
+                        // its `.name` property says `bound target`.
+                        if name.starts_with("bound ") {
+                            return Ok("function () { [native code] }".to_string());
+                        }
                         return Ok(format!("function {name}() {{ [native code] }}"));
                     }
                     "map" => return Ok("[object Map]".into()),
@@ -6686,6 +6700,8 @@ fn callee_label(e: &Expr) -> String {
 fn empty_fn(name: Option<String>) -> FnNode {
     FnNode {
         name,
+        // A synthesised body has no source text to print.
+        span: None,
         params: Vec::new(),
         body: FnBody::Block(Vec::new()),
         is_arrow: false,

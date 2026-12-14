@@ -903,3 +903,87 @@ fn block_function_declarations_close_over_the_block() {
     "#);
     assert_eq!(out, "5|undefined,7|012");
 }
+
+/// `Function.prototype.toString` and `String(fn)` return the exact source text
+/// a user function was parsed from, which is how Chromium answers too. Every
+/// expected string below was read from Chromium 1255 (the browser this project
+/// diffs against) for the same source, so a change here is a real drift.
+#[test]
+fn function_to_string_matches_chromium() {
+    let out = eval(r#"
+        function decl(a, b) { return a + b; }
+        var fexpr = function namedExpr(x) { return x; };
+        var anon = function (y) { return y; };
+        var arrow = (x) => x * 2;
+        var arrowBody = x => { return x; };
+        var asyncFn = async function af() { return 1; };
+        var gen = function* g() { yield 1; };
+        var obj = { m(a) { return a; }, get p() { return 1; }, set p(v) {}, async am() {}, *gm() {} };
+        class C { foo() { return 1; } static bar() {} get baz() { return 1; } constructor() {} }
+        result = [
+            String(decl),
+            String(fexpr),
+            String(anon),
+            String(arrow),
+            String(arrowBody),
+            String(asyncFn),
+            String(gen),
+            String(obj.m),
+            String(obj.gm),
+            String(obj.am),
+            String(Array.prototype.push),
+            String(decl.bind(null)),
+            decl.bind(null).name,
+            String(C.prototype.foo),
+            Function.prototype.toString.call(decl)
+        ].join('\n');
+    "#);
+    assert_eq!(
+        out,
+        "function decl(a, b) { return a + b; }\n\
+         function namedExpr(x) { return x; }\n\
+         function (y) { return y; }\n\
+         (x) => x * 2\n\
+         x => { return x; }\n\
+         async function af() { return 1; }\n\
+         function* g() { yield 1; }\n\
+         m(a) { return a; }\n\
+         *gm() {}\n\
+         async am() {}\n\
+         function push() { [native code] }\n\
+         function () { [native code] }\n\
+         bound decl\n\
+         foo() { return 1; }\n\
+         function decl(a, b) { return a + b; }"
+    );
+}
+
+/// A span is an offset into the text the function was parsed from, so a body
+/// that contains the text of another function must print its own copy of it
+/// and not the inner function's slice.
+#[test]
+fn function_source_span_keeps_nested_text() {
+    let out = eval(r#"
+        var outer = function out() {
+            var inner = function inn() { return 'inner-text'; };
+            return String(inner);
+        };
+        result = String(outer) + '\n---\n' + outer();
+    "#);
+    assert_eq!(
+        out,
+        "function out() {\n            var inner = function inn() { return 'inner-text'; };\n            return String(inner);\n        }\n---\nfunction inn() { return 'inner-text'; }"
+    );
+}
+
+/// A class constructor prints its constructor method's text; Chromium prints
+/// the whole class. Recorded here so the difference is deliberate, not a
+/// surprise (see round 27 in `docs/HANDOFF.md`).
+#[test]
+fn class_constructor_to_string_is_documented_difference() {
+    let out = eval(r#"
+        class C { constructor(x) { this.x = x; } }
+        result = String(C);
+    "#);
+    assert_eq!(out, "constructor(x) { this.x = x; }");
+}

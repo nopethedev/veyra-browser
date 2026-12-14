@@ -95,9 +95,32 @@ pub struct ObjProp {
     pub kind: PropKind,
 }
 
+/// The exact source text a function was parsed from.
+///
+/// `src` is shared by every function in one script (`Rc`, one allocation),
+/// and `start`/`end` are byte offsets into it, so a function node costs two
+/// integers, not a copy of its text. `None` means the text is not available
+/// (a synthesised function, or source we never kept).
+#[derive(Clone, Debug)]
+pub struct SourceSpan {
+    pub src: std::rc::Rc<str>,
+    pub start: u32,
+    pub end: u32,
+}
+
+impl SourceSpan {
+    pub fn text(&self) -> &str {
+        self.src
+            .get(self.start as usize..self.end as usize)
+            .unwrap_or("")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FnNode {
     pub name: Option<String>,
+    /// Source text of this function, for `Function.prototype.toString`.
+    pub span: Option<SourceSpan>,
     pub params: Vec<Pattern>,
     pub body: FnBody,
     pub is_arrow: bool,

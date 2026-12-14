@@ -4500,6 +4500,95 @@ the `toString` gap is fixed, and it no longer costs the page 30 seconds.
 one compare per call below the gate: `calls` measures 1014.9 -> 1063.1 ns with a
 spread of ±110, i.e. no measurable cost. No database driver is used by any check.
 
+### Round 27: function source spans, a spec `toString`, and the verdict on that candidate (2026-12-14)
+
+**1. Source spans without copying.** `Token` gained `end: usize` (the byte just
+past the token), and `FnNode` gained `span: Option<SourceSpan>` where
+
+```rust
+pub struct SourceSpan { pub src: Rc<str>, pub start: u32, pub end: u32 }
+```
+
+`src` is the whole script's text, shared by every function in it (one allocation
+per script, not per function); `start`/`end` are byte offsets. `Parser::span_from`
+builds it from the offset where the construct began to the end of the last token
+consumed, so the text is sliced on demand. Nothing is copied and nothing runs
+when the span is unused.
+
+**2. `Function.prototype.toString` matches Chromium, with one known gap.** The
+rules, all verified against Chromium 1255 with the same source:
+
+| value | printed text |
+| --- | --- |
+| function declaration / expression | its exact source text |
+| anonymous function expression | its source, starting at `function` |
+| arrow, block or expression body | its source, starting at the parameters (`async` included) |
+| object and class method | its source, starting at the key (`m(a) { return a; }`) |
+| generator method / async method | source with `*` / `async` (`*gm() {}`, `async am() {}`) |
+| native | `function push() { [native code] }` |
+| bound function | `function () { [native code] }`, while `.name` stays `bound decl` |
+| class constructor | **differs**: we print `constructor(x) { ... }`, Chromium prints the whole class |
+
+`String(fn)` uses the same text: the `"function"` branch of
+`Interp::to_string` had its own `[native code]` formatting and now checks the
+span first.
+
+**3. The `toString` candidate is dead.** With the fix in place and the safety cap
+off (`VEYRA_RECURSION_CAP=0`), both pages still overflow with the identical
+five-frame cycle:
+
+```
+VEYRA_RECURSION_CAP=0 target/release/veyra eval https://www.bbc.com/news 1 --wait 12000
+error: script error [.../wrapperMessagingWithoutDetection.js] RangeError: maximum call stack size exceeded ...
+```
+
+`theguardian.com` the same, from `sourcepoint.theguardian.com`. So the wrapper
+is not looping because it cannot recognise its own source. Keep the `toString`
+fix: it is correct, it is tested, and code that wraps methods by name checks it.
+With the cap on, both pages log the cut and report **0** RangeErrors.
+
+**4. Next narrowing step** (what is already ruled out: `postMessage` delivery,
+`MessageChannel`, listener dedupe, double dispatch, nested timers, and now
+`toString`). The trace names the five-frame round exactly - four frames of
+`wrapperMessagingWithoutDetection.js:1` and one of an inline script at line
+2848 - and the last natives before re-entry are `call` and `String` (the
+constructor), with the argument `"String#trim"` every round. Next:
+
+1. fetch the page and print the inline script line 2848, so the frame has real
+   code instead of a number;
+2. log the arguments of the native `String` call at that depth (is it
+   `String(fn)` on a wrapper, i.e. `ToPrimitive` -> `toString` again?);
+3. if that does not name it, serve a local copy of the bundle and bisect it by
+   stubbing one API at a time.
+
+**5. Tests that keep it.** In `crates/veyra-js/tests/engine.rs`:
+`function_to_string_matches_chromium` (15 strings, expected values read from
+Chromium 1255), `function_source_span_keeps_nested_text` (a function whose body
+contains another function's text, so a wrong offset is caught),
+`class_constructor_to_string_is_documented_difference` (records the gap above),
+and the pre-existing `to_string_honours_page_overrides`.
+
+```
+cargo test --release -p veyra-js --test engine to_string
+cargo test --release -p veyra-js --test engine span
+```
+
+**6. Gate and sweep (round 27, all real runs).**
+
+```
+cargo test --release --workspace   696 passed, 0 failed (693 before + the 3 new tests)
+layout conformance                 136/136 cases match Chromium (1.5px)
+testsite                           veyra 161/161, chromium 161/161
+cargo build --release -p veyra     ok
+sweep (36 pages)                   34 readable, 2 THIN (voidhosting, dash-voidhosting),
+                                   0 overflow, same as round 26
+```
+
+Gaps to watch: the class-constructor text above, and frames still print as
+`anonymous:1[url]` without a function name, which is what made this cycle hard
+to read - the next round should carry the parser's `FnNode.span`/name into stack
+frames so a trace names functions, not files.
+
 ### Next three items, in order
 
 1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret

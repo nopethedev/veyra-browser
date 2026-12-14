@@ -43,6 +43,9 @@ pub struct Token {
     pub kind: Tok,
     pub line: u32,
     pub offset: usize,
+    /// Byte offset just past this token in the source, so a function's exact
+    /// source text can be sliced without scanning whitespace (`toString`).
+    pub end: usize,
     /// True when a line break occurred before this token.
     pub newline_before: bool,
 }
@@ -153,7 +156,7 @@ impl<'a> Lexer<'a> {
         loop {
             let c = self.peek();
             if c == 0 {
-                self.tokens.push(Token { kind: Tok::Eof, line: self.line, offset: self.pos, newline_before: newline });
+                self.tokens.push(Token { kind: Tok::Eof, line: self.line, offset: self.pos, end: self.pos, newline_before: newline });
                 return Ok(());
             }
             if c == b'\n' {
@@ -290,7 +293,7 @@ impl<'a> Lexer<'a> {
                     self.last_brace_block = false;
                 }
             }
-            self.tokens.push(Token { kind, line, offset: token_start, newline_before: newline });
+            self.tokens.push(Token { kind, line, offset: token_start, end: self.pos, newline_before: newline });
             newline = false;
         }
     }

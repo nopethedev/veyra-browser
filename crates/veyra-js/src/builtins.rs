@@ -475,11 +475,17 @@ pub fn install(it: &mut Interp) {
         let target = this.clone();
         let bound_this = arg(&args, 0);
         let bound_args: Vec<Value> = args.iter().skip(1).cloned().collect();
-        Ok(it.native("bound", 0, move |it, _this, call_args| {
+        // Chromium prints a bound function as `function () { [native code] }`
+        // and gives it the name `bound <target>`, so the native itself stays
+        // unnamed and only the `name` property carries the prefix.
+        let target_name = it.get_member(target.clone(), "name")?;
+        let target_name = it.to_string(&target_name)?;
+        let bound = it.native(&format!("bound {target_name}"), 0, move |it, _this, call_args| {
             let mut all = bound_args.clone();
             all.extend(call_args);
             it.call_value(&target, bound_this.clone(), all)
-        }))
+        });
+        Ok(bound)
     });
     method!(function_proto, "toString", 0, |it, this, _| {
         // `Function.prototype.toString` must reveal whether a value is an ES
@@ -495,6 +501,12 @@ pub fn install(it: &mut Interp) {
                     } else {
                         format!("class {name} {{}}")
                     }));
+                }
+                // A user function prints the exact text it was parsed from,
+                // which is what V8, SpiderMonkey and JavaScriptCore all do and
+                // what code that detects wrappers (`/native code/`) relies on.
+                if let Some(span) = &u.node.span {
+                    return Ok(Value::string(span.text()));
                 }
                 return Ok(Value::string(if name.is_empty() {
                     "function () { [native code] }".to_string()
@@ -512,6 +524,11 @@ pub fn install(it: &mut Interp) {
                 // list must stay empty: engines print builtins as
                 // `function Map() { [native code] }`, and lodash's
                 // native-detection regex only accepts the empty form.
+                // A bound function is the exception: Chromium prints it
+                // without a name at all, and only `.name` says `bound x`.
+                if n.name.starts_with("bound ") {
+                    return Ok(Value::string("function () { [native code] }"));
+                }
                 return Ok(Value::string(if n.name.is_empty() {
                     "function () { [native code] }".to_string()
                 } else {
