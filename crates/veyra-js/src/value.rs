@@ -981,6 +981,14 @@ pub fn own_prop_in(o: &Object, key: &str) -> Option<Prop> {
             return s.chars().nth(i).map(|c| Prop::data(Value::string(c.to_string()), true));
         }
     }
+    // A function answers `length` and `name` from its payload, but a real
+    // property wins: `Object.defineProperty(fn, 'name', …)` and the name a
+    // computed method gets from its key are ordinary own properties.
+    if let ObjKind::Function(_) = &o.kind {
+        if let Some(p) = o.props.get(key) {
+            return Some(p.clone());
+        }
+    }
     if let ObjKind::Function(f) = &o.kind {
         if key == "length" {
             return Some(Prop::ro(Value::Number(match f {
@@ -1214,6 +1222,14 @@ pub fn delete_prop(obj: &ObjRef, key: &str) -> bool {
 pub fn own_keys(obj: &ObjRef) -> Vec<String> {
     let o = obj.borrow();
     let mut keys = Vec::new();
+    // A function answers `length` and `name` from its `ObjKind::Function`
+    // payload, so they are not in `props`; every own-key listing must still
+    // show them, in Chromium's order, or a library that copies properties off
+    // a method (`Object.getOwnPropertyNames(fn)`) sees a different function.
+    if let ObjKind::Function(_) = &o.kind {
+        keys.push("length".to_string());
+        keys.push("name".to_string());
+    }
     if let ObjKind::Array(values) = &o.kind {
         for i in 0..values.len() {
             keys.push(i.to_string());

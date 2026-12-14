@@ -682,6 +682,7 @@ impl Parser {
             is_async,
             is_generator,
             self_bind: false,
+            is_method: false,
             line,
         })))
     }
@@ -759,6 +760,7 @@ impl Parser {
                     is_async: false,
                     is_generator: false,
                     self_bind: false,
+                    is_method: false,
                     line,
                 }));
                 members.push(ClassMember {
@@ -808,6 +810,13 @@ impl Parser {
                     is_async,
                     is_generator,
                     self_bind: false,
+                    // `constructor(...) {}` is the one class method that *is*
+                    // constructable in Chromium; `new B()` must keep working.
+                    is_method: !(kind == MemberKind::Method
+                        && !is_static
+                        && !is_async
+                        && !is_generator
+                        && matches!(&key, PropKey::Static(k) if k == "constructor")),
                     line,
                 }));
                 members.push(ClassMember { key, value: Some(value), kind, is_static });
@@ -1674,6 +1683,7 @@ impl Parser {
                     is_async,
                     is_generator,
                     self_bind: false,
+                    is_method: true,
                     line: self.line()
                 }));
                 props.push(ObjProp { key, value: Some(value), kind });
@@ -1732,6 +1742,7 @@ impl Parser {
             is_async,
             is_generator,
             self_bind,
+            is_method: false,
             line,
         })))
     }
@@ -1831,6 +1842,7 @@ impl Parser {
             is_async,
             is_generator: false,
             self_bind: false,
+            is_method: false,
             line,
         })))
     }

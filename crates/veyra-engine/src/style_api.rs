@@ -1165,6 +1165,9 @@ fn length_css(l: Length) -> String {
         Length::Px(px) => format!("{}px", css_num(px)),
         Length::Percent(p) => format!("{}%", css_num(p)),
         Length::Calc { px, pct } => format!("calc({}px + {}%)", css_num(px), css_num(pct)),
+        Length::ClampPct { lo, hi, px } => {
+            format!("clamp({}%, {}px, {}%)", css_num(lo), css_num(px), css_num(hi))
+        }
         Length::Clamped { min, max, px, pct } => {
             let preferred = if pct == 0.0 {
                 format!("{}px", css_num(px))

@@ -1464,7 +1464,14 @@ impl Interp {
             derived: false,
         });
         let value = self.function_object(Func::User(uf.clone()));
-        if !is_arrow {
+        // Only a constructable function owns a `prototype`: a plain function
+        // declaration or expression, or a generator (Chromium keeps a
+        // generator's `prototype` even though `new` rejects it). Arrows, async
+        // functions and methods (`{ m() {} }`, `class { m() {} }`, getters and
+        // setters) have none, so `Object.getOwnPropertyNames` on them lists
+        // only `length,name`, as it does in Chromium.
+        let constructable = !is_arrow && !uf.node.is_async && !uf.node.is_method;
+        if constructable {
             // Neither is enumerable: `Object.keys(fn)` is empty (webpack's
             // runtime calls every key of `__webpack_require__.O`).
             let proto = new_object(Some(self.intrinsics.object_proto.clone()));
@@ -2937,6 +2944,13 @@ impl Interp {
                 if u.node.is_arrow {
                     return Err(JsError::type_error("arrow functions are not constructors"));
                 }
+                // A method and an async function are not constructors either.
+                // "not a constructor" is rewritten by the `new` expression with
+                // the callee's own text, giving Chromium's message
+                // (`obj.m is not a constructor`).
+                if u.node.is_method || u.node.is_async || u.node.is_generator {
+                    return Err(JsError::type_error("not a constructor"));
+                }
                 let instance = new_object(Some(proto.clone()));
                 if find_prop(&proto, "__data").is_some() && data_prop(&instance, "__data").is_none() {
                     define(&instance, "__data", Value::Object(new_object(None)));
@@ -3584,8 +3598,14 @@ impl Interp {
     pub fn enumerable_own_keys(&mut self, obj: &ObjRef) -> Result<Vec<String>, JsError> {
         let proxy = obj.borrow().proxy.clone();
         let Some((target, handler)) = proxy else {
-            // Symbol-keyed properties are not string keys.
-            return Ok(own_keys(obj).into_iter().filter(|k| !k.starts_with("@@symbol:")).collect());
+            // Symbol-keyed properties are not string keys, and a function's
+            // virtual `length`/`name` are non-enumerable in Chromium, so
+            // `Object.keys` and `for...in` must not list them.
+            return Ok(own_keys(obj)
+                .into_iter()
+                .filter(|k| !k.starts_with("@@symbol:"))
+                .filter(|k| own_prop(obj, k).map(|p| p.enumerable).unwrap_or(false))
+                .collect());
         };
         let Some(trap) = self.proxy_trap(&handler, "ownKeys")? else {
             return self.enumerable_own_keys(&target);
@@ -3948,7 +3968,11 @@ impl Interp {
         // for-in visits inherited enumerable keys too (`P.prototype.x = 1`
         // shows up on instances), skipping names an object nearer the start
         // already had, enumerable or not.
-        let mut keys: Vec<String> = own_keys(&obj).into_iter().filter(|k| !k.starts_with("@@symbol:")).collect();
+        let enumerable = |o: &ObjRef, k: &str| own_prop(o, k).map(|p| p.enumerable).unwrap_or(false);
+        let mut keys: Vec<String> = own_keys(&obj)
+            .into_iter()
+            .filter(|k| !k.starts_with("@@symbol:") && enumerable(&obj, k))
+            .collect();
         let mut seen: std::collections::HashSet<String> = obj.borrow().props.keys().cloned().collect();
         seen.extend(keys.iter().cloned());
         let mut cur = obj.borrow().proto.clone();
@@ -3958,7 +3982,7 @@ impl Interp {
                 break;
             }
             for k in own_keys(&p) {
-                if !seen.contains(&k) && !k.starts_with("@@symbol:") {
+                if !seen.contains(&k) && !k.starts_with("@@symbol:") && enumerable(&p, &k) {
                     keys.push(k);
                 }
             }
@@ -5253,6 +5277,17 @@ impl Interp {
                         // constructor" into something a page author can act on
                         // (`Option`, `a.Foo`, ...), matching V8's message.
                         let label = describe_expr(callee);
+                        // A function that exists but cannot be constructed (a
+                        // method, an async function, a bound function) gets
+                        // Chromium's plain wording; the shape dump belongs to
+                        // values that are not functions at all.
+                        if f.is_callable() {
+                            e.message = format!("{label} is not a constructor");
+                            if e.line == 0 {
+                                e.line = self.current_line;
+                            }
+                            return Err(e);
+                        }
                         let kind = match &f {
                             Value::Undefined => "undefined".to_string(),
                             Value::Null => "null".to_string(),
@@ -6728,6 +6763,7 @@ fn empty_fn(name: Option<String>) -> FnNode {
         is_async: false,
         is_generator: false,
         self_bind: false,
+        is_method: false,
         line: 0,
     }
 }
@@ -6862,7 +6898,13 @@ fn describe_expr(e: &Expr) -> String {
                 if *computed {
                     format!("{obj}[{}]", walk(property, depth + 1))
                 } else {
-                    format!("{obj}.{}", walk(property, depth + 1))
+                    // A dotted member keeps its key as a string literal; print
+                    // the key, not the quotes, so the message reads
+                    // `o.sh is not a constructor` as Chromium does.
+                    match property.as_ref() {
+                        Expr::String(key) | Expr::Ident(key) => format!("{obj}.{key}"),
+                        other => format!("{obj}.{}", walk(other, depth + 1)),
+                    }
                 }
             }
             Expr::Call { callee, .. } => format!("{}()", walk(callee, depth + 1)),
@@ -6873,6 +6915,10 @@ fn describe_expr(e: &Expr) -> String {
             Expr::Logical(_, a, b) => format!("({}||{})", walk(a, depth + 1), walk(b, depth + 1)),
             Expr::Conditional(a, _, _) => walk(a, depth + 1),
             Expr::New { callee, .. } => format!("new {}", walk(callee, depth + 1)),
+            // Chromium names an expression it cannot print
+            // `(intermediate value)`; a function literal is the common case
+            // (`new (function* () {})`).
+            Expr::Function(_) => "(intermediate value)".into(),
             _ => "…".into(),
         }
     }

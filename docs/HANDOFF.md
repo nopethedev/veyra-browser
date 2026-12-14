@@ -4760,6 +4760,108 @@ Only the PNG-heavy output stays out of git: `artifacts/realpages-r29-1024`,
 Commit the two `report.json`/`report.md` files if a round wants the pixel record
 in the tree, as earlier rounds did for `realpages-r26-*`.
 
+### Round 30: `clamp(50%, 450px, 100%)` was dropped, and built-ins lost `prototype` (2026-12-14)
+
+**1. Upstream.** `git pull --ff-only` on `main` reported no change: `main` is
+still `798fa22`. Nothing was reverted; this round's work sits on top of round 29.
+
+**2. `usagov` at 1024: our bug, found element by element.** Round 29 left it at
+45.03 % and its document at 3907 px (Chromium) vs 3754 px (Veyra). The probe
+walked the hero chain in both engines at 1024x768:
+
+| element | Veyra before | Chromium | rule that sizes it |
+| --- | --- | --- | --- |
+| `.welcome-box` | 751.29 px wide | **487 px** | `@media (min-width:40em) { .welcome-box { width: clamp(50%, 450px, 100%) } }` |
+| `.welcome-box h1` | h 35.88 (1 line) | h 71.75 (2 lines) | `.main-grid h1 { font: 31.2px Merriweather/35.88px }` |
+| `.welcome-box p` | h 27.11 (1 line) | h 54.22 (2 lines) | same block, `18.08px/27.12px` |
+
+The font is the same (`normal 700 31.2px "Merriweather Web", Georgia, …`) and the
+text measures 662 px in Veyra vs 671 px in Chromium, so the wrapping was not a
+font-metrics difference: the box was **264 px too wide**, because
+`.welcome-box-wrapper` is `display:flex; justify-content:flex-end` and the item
+filled the 974 px line instead of being clamped to half of it. The cause is the
+declaration itself: `Length::ClampPct` did not exist, `clamp()` returned `None`
+when either bound was a percentage, so `style` **dropped the whole `width`
+declaration** and the item fell back to `auto`. Proven with a two-line page:
+`.b{width:50%}` gave 487 px in both engines, `.c{width:clamp(50%,450px,100%)}`
+gave **9 px** in Veyra (declaration dropped, shrink-to-fit) and 487 px in
+Chromium.
+
+Fix: new `Length::ClampPct { lo, hi, px }` in `veyra-css/src/values.rs`, resolved
+late in `Length::resolve(base)` (`px.min(hi).max(lo)`), `needs_block_base()`
+true, formatted back as `clamp(lo%, px, hi%)` in `style_api`. Test:
+`values::tests::clamp_with_percentage_bounds_resolves_late` (487 at 974, 450 at
+500, 600 at 1200). After it, at 1024: `.welcome-box` 487x206.97,
+`h1` 429x71.75, `p` 429x54.22 — **identical to Chromium to the hundredth**;
+`body` 3754.6 -> 3817.58 (Chromium 3907.34) and `main-grid` 737.4 -> 800.38
+(838.98). The 8 px left in `header` (274.34 vs 282.67) is a separate item.
+
+**3. Built-in functions now match Chromium's own properties.** Non-constructable
+functions (methods, accessors, arrows, async, generators' *methods* — a bare
+generator still keeps Chromium's `prototype`) own no `prototype`:
+`FnNode.is_method` is set at the class/object method parse sites,
+`make_user_function` gives `prototype` only to `!is_arrow && !is_async &&
+!is_method`, and `construct()` refuses `is_method || is_async || is_generator`
+with `TypeError: {label} is not a constructor` (`(intermediate value)` for a
+literal callee). A class `constructor` is the one exception and stays
+constructable; the testsite caught that (`Class extends super static`:
+`TypeError: B is not a constructor`) and the parser now clears `is_method` for a
+non-static, non-async, non-generator method keyed `constructor`.
+`class_constructors_stay_constructable` in the same test file pins it against
+Chromium's `length,name,prototype | 9 | s | true | 2`. `own_keys` lists `length`,`name` for every function, and a real
+own property of that name wins. Because those two are virtual, **enumeration had
+to learn about them**: `enumerable_own_keys` and the `for...in` walk now filter
+each key through `own_prop`'s `enumerable` flag (round 29 had them listing every
+`own_keys` entry), so `Object.keys(String.prototype.match)` is `[]` and no
+`for...in` sees `length`/`name`, as in Chromium. That leak was caught by the
+round-29 `protocol_marker_hidden` test, which now passes unchanged. The
+`prelude.js` shims are method shorthand with `name`/`length` set through
+`Object.defineProperty`. Checked against Chromium by
+CLI: `String.prototype.match` → `length,name`, `Symbol.match` → `length,name`,
+`new (String.prototype.match)` → `String.prototype.match is not a constructor`,
+`new (o.sh)` (shorthand) → `o.sh is not a constructor`. Test:
+`crates/veyra-engine/tests/function_own_properties.rs` (3 tests).
+
+**4. Pixels, both widths, full sweep** (`artifacts/realpages-r30-1024`, `-1440`;
+focus runs in `-r30-focus-*`):
+
+| width | captures | mean | round 29 | usagov | hackernews |
+| --- | --- | --- | --- | --- | --- |
+| 1024x768 | 31/31 | **9.30 %** | 9.79 % | 45.03 -> **32.26** | 5.42 -> 4.16 |
+| 1440x900 | 31/31 | **7.82 %** | 8.14 % | 42.23 -> **31.53** | 3.00 -> 2.98 |
+
+Both widths come from the final binary, in `artifacts/realpages-r30c-1024` and
+`-r30c-1440` (31 captures each). The focused runs in `-r30-focus-*` (page alone,
+earlier binary of the same round) gave `usagov` 32.26 at 1024 and 31.53 at 1440,
+and `hackernews` 4.11 and 2.91, so both pages are stable across runs.
+
+Five page-width pairs moved up by more than 0.05: at 1024 `bootstrap-docs`
+5.41 -> 5.60 and `mdn-table` 9.27 -> 9.43; at 1440 `gridbyexample` 19.29 ->
+19.36, `wikipedia` 11.74 -> 12.71 and `mdn-table` 7.04 -> 7.26. Five pairs moved
+down by more than 0.5: at 1024 `usagov` 45.03 -> 32.26, `hackernews` 5.42 ->
+4.16, `lobsters` 15.22 -> 14.57 and `wikipedia` 18.16 -> 17.25; at 1440 `usagov`
+42.23 -> 31.53. Live pages swing by more than a point between runs (wikipedia
+moved 1.0 in the opposite direction at the other width), so the sub-0.3 moves are
+noise until a paired run repeats them.
+
+**5. Gate and sweep (round 30, real runs).**
+
+```
+cargo test --release --workspace   705 passed, 0 failed
+layout conformance                 136/136 cases
+testsite (port 7088)              161/161 Veyra, 161/161 Chromium
+cargo build --release -p veyra     ok
+sweep (36 pages, cap on)           36/36 captured, 34 readable, 2 THIN, 0 overflow
+```
+
+The two THIN pages are `stackoverflow` (76 words: Cloudflare's challenge page;
+round 29 captured 176 words of the same challenge, so the site answered less
+today) and `dash-voidhosting` (81 words). Both are live-page captures, not a
+change in the engine: the pre-fix run of this round gave the identical 76/81.
+Wikipedia still reports `overflow=16` (present since round 26 and unchanged).
+The cap stays on: nothing in this round's 36 pages, testsite or 31 pixel pages
+logged a cut.
+
 ### Next three items, in order
 
 1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret

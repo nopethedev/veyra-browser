@@ -2857,7 +2857,7 @@
       var key = Symbol[name];
       if (!key || typeof RP[key] === 'function') return;
       var nativeString = SP[name];
-      var shim = { [name]: function (string, extra) {
+      var shim = { [name] (string, extra) {
         // Only our own wrapper is safe to call back: it hands a real RegExp to
         // the native method. A library's replacement would re-enter this shim,
         // so anything that is not ours goes to the native captured here.
@@ -2865,6 +2865,10 @@
         if (typeof m !== 'function') m = nativeString;
         return m.call(String(string), this, extra);
       } }[name];
+      // Chromium's shim is `[Symbol.match]` with one parameter; a computed
+      // method has no name of its own, so give it both, as an own property.
+      Object.defineProperty(shim, 'name', { value: '[Symbol.' + name + ']', configurable: true });
+      Object.defineProperty(shim, 'length', { value: name === 'replace' ? 2 : 1, configurable: true });
       protocolShims.add(shim);
       Object.defineProperty(RP, key, {
         value: shim, writable: true, configurable: true, enumerable: false
@@ -2879,7 +2883,7 @@
      ['search', 'search'], ['split', 'split']].forEach(function (pair) {
       var name = pair[0], key = Symbol[pair[1]], native = SP[name];
       if (!key || typeof native !== 'function') return;
-      var wrapped = { [name]: function (pattern, extra) {
+      var wrapped = { [name] (pattern, extra) {
         if (pattern !== null && pattern !== undefined && (typeof pattern === 'object' || typeof pattern === 'function')) {
           var fn = pattern[key];
           // A protocol shim of ours is the native path, and a shim left behind
@@ -2891,6 +2895,10 @@
         }
         return arguments.length > 1 ? native.call(this, pattern, extra) : native.call(this, pattern);
       } }[name];
+      // Same for the String wrapper: its name is the method's name and its
+      // length is the native's (match/search 1, replace/replaceAll/split 2).
+      Object.defineProperty(wrapped, 'name', { value: name, configurable: true });
+      Object.defineProperty(wrapped, 'length', { value: native.length, configurable: true });
       wrapperNatives.set(wrapped, native);
       Object.defineProperty(SP, name, { value: wrapped, writable: true, configurable: true, enumerable: false });
     });

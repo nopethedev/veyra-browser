@@ -128,6 +128,11 @@ pub struct FnNode {
     pub is_generator: bool,
     /// A named function expression binds its own name inside its body.
     pub self_bind: bool,
+    /// Written as a method (object or class shorthand, getter, setter). A
+    /// method has no `prototype` and is not a constructor; a plain function
+    /// expression or declaration is. Generators keep their `prototype` even
+    /// though `new` rejects them, as Chromium does.
+    pub is_method: bool,
     pub line: u32,
 }
 

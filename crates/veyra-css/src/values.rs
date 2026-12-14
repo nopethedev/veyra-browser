@@ -14,6 +14,11 @@ pub enum Length {
     /// preferred value usable (`clamp(100px, 50%, 300px)` depends on the
     /// containing block, not on the viewport).
     Clamped { min: f32, max: f32, px: f32, pct: f32 },
+    /// `clamp(lo%, vpx, hi%)`: the bounds are percentages of the containing
+    /// block and the value between them is absolute, so the result depends on
+    /// the basis and cannot be reduced at parse time (usagov's
+    /// `width: clamp(50%, 450px, 100%)` is the case that found this).
+    ClampPct { lo: f32, hi: f32, px: f32 },
     /// `max-content` / `min-content` / `fit-content`. These have no length
     /// value: layout measures the box's contents instead. Dropping them made
     /// `width: max-content` fall back to `auto`, so a dropdown sized to its
@@ -57,6 +62,10 @@ impl Length {
             Length::Clamped { min, max, px, pct } => {
                 Some((px + pct * base / 100.0).min(max).max(min))
             }
+            Length::ClampPct { lo, hi, px } => {
+                let (lo, hi) = (lo * base / 100.0, hi * base / 100.0);
+                Some(px.min(hi.max(lo)).max(lo.min(hi)))
+            }
         }
     }
     pub fn resolve_or(&self, base: f32, fallback: f32) -> f32 {
@@ -73,6 +82,7 @@ impl Length {
         match *self {
             Length::Percent(_) => true,
             Length::Calc { pct, .. } | Length::Clamped { pct, .. } => pct != 0.0,
+            Length::ClampPct { .. } => true,
             _ => false,
         }
     }
@@ -91,6 +101,7 @@ impl Length {
                 px: px * factor,
                 pct,
             },
+            Length::ClampPct { lo, hi, px } => Length::ClampPct { lo, hi, px: px * factor },
         }
     }
 }
@@ -949,6 +960,7 @@ fn length_affine(arg: &str, font_size: f32, root_size: f32, viewport: Size) -> O
             }
             Some(((px).min(max).max(min), 0.0))
         }
+        Length::ClampPct { .. } => None,
         Length::Auto | Length::MaxContent | Length::MinContent | Length::FitContent => None,
     }
 }
@@ -1059,6 +1071,11 @@ fn eval_length_function(
         "clamp" if args.len() == 3 => {
             let (lo, hi) = (affine(args[0]), affine(args[2]));
             if lo.pct != 0.0 || hi.pct != 0.0 {
+                // `clamp(50%, 450px, 100%)`: percentage bounds around an
+                // absolute value have to wait for the containing block.
+                if args[1].1 == 0.0 && args[0].0 == 0.0 && args[2].0 == 0.0 {
+                    return Some(Length::ClampPct { lo: lo.pct, hi: hi.pct, px: args[1].0 });
+                }
                 return None;
             }
             let mut acc = affine(args[1]);
@@ -1712,6 +1729,21 @@ mod tests {
         let edges = parse_four_lengths("calc(4px * 8) 2px", 16.0, 16.0, vp).unwrap();
         assert_eq!(edges.top, Length::Px(32.0));
         assert_eq!(edges.left, Length::Px(2.0));
+    }
+
+    #[test]
+    fn clamp_with_percentage_bounds_resolves_late() {
+        // usagov: `.welcome-box { width: clamp(50%, 450px, 100%) }` inside a
+        // 974px wrapper is 487px in Chromium. The declaration used to be
+        // dropped, so the flex item filled the line (751px) and the hero text
+        // stayed on one line instead of two.
+        let vp = Size { w: 1024.0, h: 768.0 };
+        let l = parse_length("clamp(50%, 450px, 100%)", 16.0, 16.0, vp).unwrap();
+        assert_eq!(l.resolve(974.0), Some(487.0));
+        // Below 900px the middle value wins, above it the 50% bound does.
+        assert_eq!(l.resolve(500.0), Some(450.0));
+        assert_eq!(l.resolve(1200.0), Some(600.0));
+        assert!(l.needs_block_base());
     }
 
     #[test]
