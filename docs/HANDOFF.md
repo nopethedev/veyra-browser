@@ -4266,6 +4266,139 @@ other way: `usagov` **42,040 -> 37,579** and `iana-root` **30,348 -> 28,065**;
 edited), conformance **136/136**, testsite **161/161 in Veyra and 161/161 in
 Chromium**; no database driver is used by any check.
 
+### Round 25: a one-borrow name fast path, and why script slots were not shipped (2026-12-14)
+
+**1. What shipped: `load_name`/`store_name` answer the common case in one
+borrow.** Almost every hot load finds its binding in the scope it starts from,
+and no chain contains a `with`. The old path borrowed the environment once for
+the `has_with` check, then walked the chain (cloning the `Rc` at each step) and
+borrowed again. The new path takes **one** `borrow()` and reads the map in the
+same borrow; `store_name` does the same with one `borrow_mut()`, and copies the
+value to the global object exactly as `assign_env` does. Anything else (a
+`with`, a binding in a parent scope, a writable-check failure) falls through to
+the old code unchanged.
+
+Runtime switch: **`VEYRA_ENV_FAST=0`** turns both fast paths off; the default
+is on. Read once per process.
+
+Measured on the five fixed cases, pinned to one CPU with `taskset -c 3`, both
+binaries interleaved inside one script (min of 7 runs, N = 2,000,000; the
+`before` binary is `c53eeea`):
+
+| case | before | after | delta | spread |
+| --- | ---: | ---: | ---: | ---: |
+| `numeric_loop` | 286.8 | **244.0** | **-15 %** | ±25 |
+| `props` | 539.8 | **480.8** | **-11 %** | ±43 |
+| `strings` | 371.7 | **326.7** | **-12 %** | ±15 |
+| `dom_writes` | 827.7 | 774.4 | -6 %, inside spread | ±41 |
+| `calls` | 1051.3 | 1053.1 | unchanged (no name access in the loop) | ±92 |
+
+Three of the four name-bound cases beat their own spread. A repeat run and a
+**swapped-order** run (the old binary measured second) both kept the sign:
+`numeric_loop` -14/-23/-37 and -50/-58/-59 ns in three interleaved runs, and
+the swapped run put the old binary 28.9 ns behind on the same case, so this is
+not a position effect. Instruction counts are unchanged by this change (it is
+less work per name access, not fewer instructions).
+
+**2. Script-level slots: measured, and not shipped.** This was the agreed next
+lever, so it was measured before writing it. Two cases with the same 4-op loop
+body, one in a function (all three names in slots) and one at script scope (all
+three in the environment):
+
+| shape | ns/iteration |
+| --- | ---: |
+| `for (...) t = s;` in a function, slots | 138-154 |
+| `for (...) s;` / `s = s + 1;` at script scope, environment | 172-195 |
+
+So slots are worth **25-40 ns per iteration (15-20 %)**. They are not shipped
+because a sound version needs an invalidation rule, and every cheap rule is
+unsound: another `<script>`, an inline handler, a timer callback or plain page
+code can write `window.x` at any time, and a slot that is not reloaded would
+return a stale value. `set_member_at` already mirrors `window.x = v` into the
+environment, so the binding itself stays correct - it is the slot copy that
+would not. The safe design is a write counter on the global scope, bumped by
+every foreign write for a name that has a slot, with slots reloaded at loop
+back-edges when it changes. That touches every write path to the global object
+(`set_member_at`, `define`, `define_with`, `delete_prop`,
+`Object.defineProperty`, `Reflect.set`, DOM setters) and is not a change to
+land without its own full gate, so it is the next round's job: **do not add
+script slots without the counter.**
+
+**3. A/B proof for the name fast path.** 15 one-liners plus a two-`<script>`
+page, each run on the old binary, the new binary and the new binary with
+`VEYRA_ENV_FAST=0`; all three agree byte for byte (output and exit code).
+The cases: `delete window.x` then read `x`; `window.x = 5` then read `x`;
+`with({})`; `eval("x = 7")`; `Object.keys(window)`; `for (var k in window)`;
+a getter defined on `window`; a nested function writing a global; `x++`;
+`window.y = 4; y`; `Object.defineProperty(window, "x", {value: 9})`; the
+`ReferenceError` after `delete`; and a `with(o){ x = a }` copy. The page test
+(`/tmp/ab/two-scripts.html`, recreate it from this list) proves the cross-script
+case: script 1 declares globals, defines a getter and bumps one; script 2 reads,
+writes, deletes, enumerates, `eval`s and reads through `window`, then prints one
+line. All three binaries print the same line.
+
+**4. `dash.voidhosting.vip`: signed-in app, not a render bug. Proven.**
+
+```
+curl -s -o /dev/null -w "%{http_code} %{redirect_url}" https://dash.voidhosting.vip/
+# 302 https://dash.voidhosting.vip/login      (no cookie)
+curl -s -o /dev/null -w "%{http_code}" -H "Cookie: session=x" https://dash.voidhosting.vip/
+# 200                                          (any non-empty session cookie)
+```
+
+Served to Veyra, the login page renders correctly: `document.body.innerText`
+is 826 characters starting "Sign in / Your Void Hosting account / Email /
+Password", with 3 forms and 2 scripts. The sweep's 81 words are that login
+screen, not a blank page. It stays in every sweep because the redirect and the
+login render are both worth watching.
+
+**5. The Sourcepoint/Prebid consent recursion: diagnosed, not fixed.** The
+stack repeats `wrapperMessagingWithoutDetection.js:1` four times then an inline
+frame at line 2848, again and again - a fan-out of 4 into one callback, which
+doubles every round and overflows at ~40k frames. Ruled out on the way:
+`window.postMessage` is queued as a timer (not re-entered), `addEventListener`
+deduplicates by (type, listener, capture) on window, document and elements, one
+`dispatchEvent` reaches a listener exactly once, nested dispatch works, and a
+self-scheduling `setTimeout(f, 0)` runs 20,000 times without growing the stack.
+What is left is a DOM read or a body in that bundle that we service slightly
+differently (the round-20 `document.scrollingElement` lesson), or a listener
+that is live only during dispatch in Chromium. Needs a debugger, not a guess.
+
+**6. Sweeps, `r24` -> `r25`** (`node scripts/gap_sweep.mjs --out=artifacts/gap-sweep/after-rNN
+--local=http://127.0.0.1:7088`; start the testsite first with
+`SERVER_PORT=7088 node testsite/server.js` and set `FONTCONFIG_FILE`):
+
+| measure | r24 | r25 |
+| --- | ---: | ---: |
+| parsed | 35/36 | 35/36 |
+| layout ok | 34/36 | 34/36 |
+| readable | 34/36 | 34/36 |
+| pages with a JS error | 10 | 10 |
+
+Same error list as `r24` (the challenges on `dawn-*`, `stackoverflow` and
+`voidhosting`, the two consent recursions, GTM on `usagov`, the tracker on
+`gridbyexample`, `markdown-guide`'s ad request, and the testsite's own
+`boom-test`). `dash-voidhosting` now reports `title` "Void Hosting - Login" and
+81 words, which is the proof in item 4 spelled out by the page itself. This
+sweep ran next to the two pixel sweeps, so its page times are inflated: do not
+compare them with `r24`. Total 844,257 ms against `r24`'s 877,121 ms anyway.
+
+**Pixel sweep, `r24` -> `r25`** (31/31 captures at both viewports,
+`node scripts/realpages_shots.mjs --set=wide --viewports=1024,1440` with
+`FONTCONFIG_FILE`, `PLAYWRIGHT_BROWSERS_PATH=.pw-browsers`,
+`PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1`, the two sysroot
+`LD_LIBRARY_PATH` entries, `VK_ICD_FILENAMES` and `VEYRA_REQUIRE_GL=1`; it
+needs `cargo build --release -p veyra-paint --example shotdiff` first):
+
+| viewport | r24 | r25 |
+| --- | ---: | ---: |
+| 1024x768 | 8.16 % | 8.16 % |
+| 1440x900 | 5.99 % | 5.99 % |
+
+**Gate (with `VEYRA_ENV_FAST` at its default, on):** workspace **693 passed,
+0 failed, 1 ignored**, conformance **136/136**, testsite **161/161 in Veyra and
+161/161 in Chromium**; no database driver is used by any check.
+
 ### Next three items, in order
 
 1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
