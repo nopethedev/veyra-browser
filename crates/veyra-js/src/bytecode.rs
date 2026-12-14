@@ -83,6 +83,15 @@ enum Op {
     LoadBinaryStore(u32, u32, BinOp),
     /// `if !(name op const) jump`, fused for the loop test.
     JumpIfNameConstFalse(u32, u32, BinOp, usize),
+    /// `name = name op const` (or `const op name`) as a statement. The shape
+    /// a numeric loop repeats; it otherwise costs five dispatches.
+    LoadNameConstBinaryStore(u32, u32, BinOp, bool),
+    /// `name++` / `name--` as a statement: the old value is not needed.
+    UpdatePop(u32, bool),
+    /// `target = object.key` as a statement, static key, identifier target.
+    LoadMemberStore(u32, u32, u32),
+    /// `object.key = value` as a statement, static key, identifier value.
+    StoreMemberFromName(u32, u32, u32),
     Line(u32),
     Return,
 }
@@ -268,6 +277,121 @@ impl Compiler {
         Err(())
     }
 
+    /// A name that can be read and written through the environment. Slotted
+    /// locals and `arguments` have their own rules.
+    fn env_name(&mut self, name: &str) -> Option<u32> {
+        if name == "arguments" && !self.slot_names.is_empty() {
+            return None;
+        }
+        if self.slot(name).is_some() {
+            return None;
+        }
+        Some(self.name(name))
+    }
+
+    /// A literal that can live in the constant pool, interned on demand.
+    fn literal_id(&mut self, expr: &Expr) -> Option<u32> {
+        let value = match expr {
+            Expr::Number(n) => Value::Number(*n),
+            Expr::String(s) => Value::string(s.clone()),
+            Expr::Bool(b) => Value::Bool(*b),
+            Expr::Null => Value::Null,
+            _ => return None,
+        };
+        Some(self.constant(value))
+    }
+
+    /// Compile an expression whose value is thrown away as one instruction,
+    /// for the shapes a loop body repeats. Each fused instruction runs the
+    /// same operations in the same order as the sequence it replaces; this
+    /// only removes the stack round trip and the dispatches between them.
+    fn try_fuse_discard(&mut self, expr: &Expr) -> bool {
+        if let Expr::Update { inc, target, .. } = expr {
+            let Expr::Ident(name) = target.as_ref() else {
+                return false;
+            };
+            let Some(id) = self.env_name(name) else {
+                return false;
+            };
+            self.ops.push(Op::UpdatePop(id, *inc));
+            return true;
+        }
+        let Expr::Assign(crate::ast::AssignOp::Assign, target, value) = expr else {
+            return false;
+        };
+        if let Expr::Ident(target) = target.as_ref() {
+            // `x = x op <literal>;` — the increment every numeric loop is
+            // built from.
+            if let Expr::Binary(op, left, right) = value.as_ref() {
+                if matches!(op, BinOp::In | BinOp::Instanceof) {
+                    return false;
+                }
+                let target_left = matches!(left.as_ref(), Expr::Ident(n) if n == target);
+                let target_right = matches!(right.as_ref(), Expr::Ident(n) if n == target);
+                if target_left == target_right {
+                    return false;
+                }
+                let literal = if target_left { right } else { left };
+                let Some(konst) = self.literal_id(literal) else {
+                    return false;
+                };
+                let Some(id) = self.env_name(target) else {
+                    return false;
+                };
+                self.ops
+                    .push(Op::LoadNameConstBinaryStore(id, konst, *op, target_right));
+                return true;
+            }
+            // `x = o.k;`
+            if let Expr::Member { object, property, computed: false, optional: false, .. } =
+                value.as_ref()
+            {
+                let Expr::Ident(object) = object.as_ref() else {
+                    return false;
+                };
+                let Some(key) = static_key(property) else {
+                    return false;
+                };
+                let Some(object_id) = self.env_name(object) else {
+                    return false;
+                };
+                let Some(target_id) = self.env_name(target) else {
+                    return false;
+                };
+                let key_id = self.name(&key);
+                self.ops
+                    .push(Op::LoadMemberStore(object_id, key_id, target_id));
+                return true;
+            }
+            return false;
+        }
+        // `o.k = x;`
+        let Expr::Member { object, property, computed: false, optional: false, .. } =
+            target.as_ref()
+        else {
+            return false;
+        };
+        let Expr::Ident(value) = value.as_ref() else {
+            return false;
+        };
+        let Expr::Ident(object) = object.as_ref() else {
+            return false;
+        };
+        let Some(key) = static_key(property) else {
+            return false;
+        };
+        let Some(object_id) = self.env_name(object) else {
+            return false;
+        };
+        let Some(value_id) = self.env_name(value) else {
+            return false;
+        };
+        let key_id = self.name(&key);
+        self.ops
+            .push(Op::StoreMemberFromName(object_id, key_id, value_id));
+        true
+    }
+
     // ---- statements ------------------------------------------------------
 
     /// `name < const` and friends as one instruction: a `for` test otherwise
@@ -305,8 +429,10 @@ impl Compiler {
             }
             Stmt::Empty | Stmt::Debugger => Ok(()),
             Stmt::Expr(expr) => {
-                self.expr(expr)?;
-                if !keep {
+                if keep {
+                    self.expr(expr)?;
+                } else if !self.try_fuse_discard(expr) {
+                    self.expr(expr)?;
                     self.ops.push(Op::Pop);
                 }
                 Ok(())
@@ -424,8 +550,10 @@ impl Compiler {
                     self.patch(jump, here);
                 }
                 if let Some(update) = update {
-                    self.expr(update)?;
-                    self.ops.push(Op::Pop);
+                    if !self.try_fuse_discard(update) {
+                        self.expr(update)?;
+                        self.ops.push(Op::Pop);
+                    }
                 }
                 self.ops.push(Op::Jump(start));
                 let end = self.ops.len();
@@ -968,6 +1096,42 @@ pub(crate) fn run(
                     pc = *target;
                 }
             }
+            Op::LoadNameConstBinaryStore(target, constant, op, const_first) => {
+                let name = &chunk.names[*target as usize];
+                let left = load_name(it, env, name)?;
+                let right = chunk.consts[*constant as usize].clone();
+                let value = if *const_first {
+                    it.apply_binary(*op, right, left)?
+                } else {
+                    it.apply_binary(*op, left, right)?
+                };
+                store_name(it, env, name, value)?;
+            }
+            Op::UpdatePop(id, inc) => {
+                let name = &chunk.names[*id as usize];
+                let old = load_name(it, env, name)?;
+                let new = if let Value::BigInt(n) = &old {
+                    let value = if *inc { n.checked_add(1) } else { n.checked_sub(1) }
+                        .ok_or_else(|| JsError::range_error("BigInt overflow"))?;
+                    Value::BigInt(value)
+                } else {
+                    let number = it.to_number_value(&old)?;
+                    Value::Number(if *inc { number + 1.0 } else { number - 1.0 })
+                };
+                store_name(it, env, name, new)?;
+            }
+            Op::LoadMemberStore(object, key, target) => {
+                let base = load_name(it, env, &chunk.names[*object as usize])?;
+                let site = (chunk.cache_id << 32) | op_index;
+                let value = it.get_member_site(base, &chunk.names[*key as usize], site)?;
+                store_name(it, env, &chunk.names[*target as usize], value)?;
+            }
+            Op::StoreMemberFromName(object, key, value) => {
+                let base = load_name(it, env, &chunk.names[*object as usize])?;
+                let held = load_name(it, env, &chunk.names[*value as usize])?;
+                let site = (chunk.cache_id << 32) | op_index;
+                it.set_member_at(base, &chunk.names[*key as usize], held, Some(site))?;
+            }
             Op::LoadSlot(id) => stack.push(
                 locals
                     .get(*id as usize)
@@ -1077,7 +1241,7 @@ mod profile {
     /// instructions, well under a nanosecond per op.
     const WINDOW: u64 = 64;
 
-    const NAMES: [&str; 33] = [
+    const NAMES: [&str; 37] = [
         "Const",
         "Undefined",
         "LoadThis",
@@ -1109,6 +1273,10 @@ mod profile {
         "Update",
         "LoadBinaryStore",
         "JumpIfNameConstFalse",
+        "LoadNameConstBinaryStore",
+        "UpdatePop",
+        "LoadMemberStore",
+        "StoreMemberFromName",
         "Line",
         "Return",
     ];
@@ -1146,13 +1314,17 @@ mod profile {
             Op::Update(..) => 28,
             Op::LoadBinaryStore(..) => 29,
             Op::JumpIfNameConstFalse(..) => 30,
-            Op::Line(_) => 31,
-            Op::Return => 32,
+            Op::LoadNameConstBinaryStore(..) => 31,
+            Op::UpdatePop(..) => 32,
+            Op::LoadMemberStore(..) => 33,
+            Op::StoreMemberFromName(..) => 34,
+            Op::Line(_) => 35,
+            Op::Return => 36,
         }
     }
 
     struct Prof {
-        times: [Duration; 33],
+        times: [Duration; 37],
         funcs: HashMap<String, (u64, Duration)>,
         cur: String,
         /// Nesting of `run` calls; a timer or a script is depth 1.
@@ -1173,7 +1345,7 @@ mod profile {
     impl Default for Prof {
         fn default() -> Prof {
             Prof {
-                times: [Duration::ZERO; 33],
+                times: [Duration::ZERO; 37],
                 funcs: HashMap::new(),
                 cur: String::new(),
                 depth: 0,
@@ -1195,7 +1367,7 @@ mod profile {
     /// Per-opcode counters. One relaxed `fetch_add` per dispatch keeps the
     /// counting under a few nanoseconds; the slower window bookkeeping runs
     /// once every `WINDOW` instructions.
-    static COUNTS: [AtomicU64; 33] = [const { AtomicU64::new(0) }; 33];
+    static COUNTS: [AtomicU64; 37] = [const { AtomicU64::new(0) }; 37];
     static OPS: AtomicU64 = AtomicU64::new(0);
     static ON: AtomicBool = AtomicBool::new(false);
     static CHECKED: AtomicBool = AtomicBool::new(false);
@@ -1296,7 +1468,7 @@ mod profile {
         if ops == 0 {
             return None;
         }
-        let counts: Vec<u64> = (0..33).map(|i| COUNTS[i].load(Ordering::Relaxed)).collect();
+        let counts: Vec<u64> = (0..37).map(|i| COUNTS[i].load(Ordering::Relaxed)).collect();
         PROF.try_with(|cell| {
             let p = cell.borrow();
             let total = p.span.max(Duration::from_nanos(1));
@@ -1313,7 +1485,7 @@ mod profile {
             ));
             out.push_str("@opcode time (self, sampled)\n");
             let mut rows: Vec<(usize, u64, Duration)> =
-                (0..33).map(|i| (i, counts[i], p.times[i])).collect();
+                (0..37).map(|i| (i, counts[i], p.times[i])).collect();
             rows.sort_by(|a, b| b.2.cmp(&a.2));
             for (i, count, time) in rows.iter().take(12) {
                 if *count == 0 {
