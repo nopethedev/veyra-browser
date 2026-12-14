@@ -1,0 +1,898 @@
+{
+  "generatedAt": "2026-12-14T11:38:33.875Z",
+  "method": "Full-page screenshots at each viewport. Veyra keeps the requested layout viewport and paints its whole layout content height; Chromium uses Playwright fullPage. shotdiff --pad compares the larger canvas.",
+  "waitMs": 6000,
+  "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+  "sites": [
+    {
+      "name": "usagov",
+      "label": "USA.gov — home",
+      "category": "government",
+      "url": "https://www.usa.gov/",
+      "viewport": "1024x768",
+      "causes": [],
+      "chrome": {
+        "screenshot": "artifacts/r29-check-usagov/chrome-usagov-1024x768.png",
+        "errors": [],
+        "pageErrors": [],
+        "consoleErrors": [],
+        "failedRequests": [],
+        "httpErrors": [],
+        "metrics": {
+          "title": "Making government services easier to find | USAGov",
+          "documentHeight": 3907,
+          "bodyHeight": 3907,
+          "documentWidth": 1024
+        },
+        "ms": 6823,
+        "size": {
+          "width": 1024,
+          "height": 3907,
+          "bytes": 462971
+        }
+      },
+      "veyra": {
+        "screenshot": "artifacts/r29-check-usagov/veyra-usagov-1024x768.png",
+        "errors": [
+          "uncaught timer: RangeError: script exceeded its step limit [line 987] [stack: at pF:986[https://www.googletagmanager.com/gtm.js?id=GTM-W8LW6DB]; at qF:990[https://www.googletagmanager.com/gtm.js?id=GTM-W8LW6DB]; at sF:995[https://www.googletagmanager.com/gtm.js?id=GTM-W8LW6DB]]",
+          "uncaught timer: RangeError: script exceeded its step limit [line 755] [stack: at pF:754[https://www.googletagmanager.com/gtag/js?id=G-CSLL4ZEK4L]; at push:760[https://www.googletagmanager.com/gtag/js?id=G-CSLL4ZEK4L]; at anonymous:993[https://www.googletagmanager.com/gtm.js?id=GTM-W8LW6DB]]"
+        ],
+        "consoles": [],
+        "stdout": "url: https://www.usa.gov/\nstatus: 200\ntitle: Making government services easier to find | USAGov\nviewport: 1024x768\nelements: 535\nlayout boxes: 377\nscripts: 24 run, 0 modules skipped\nstylesheets: 4 network, 0 inserted\nimages: 14 cached\nerrors: 2\n\nsaved artifacts/r29-check-usagov/veyra-usagov-1024x768.png (1431998 bytes)\n",
+        "stderr": "error: uncaught timer: RangeError: script exceeded its step limit [line 987] [stack: at pF:986[https://www.googletagmanager.com/gtm.js?id=GTM-W8LW6DB]; at qF:990[https://www.googletagmanager.com/gtm.js?id=GTM-W8LW6DB]; at sF:995[https://www.googletagmanager.com/gtm.js?id=GTM-W8LW6DB]]\nerror: uncaught timer: RangeError: script exceeded its step limit [line 755] [stack: at pF:754[https://www.googletagmanager.com/gtag/js?id=G-CSLL4ZEK4L]; at push:760[https://www.googletagmanager.com/gtag/js?id=G-CSLL4ZEK4L]; at anonymous:993[https://www.googletagmanager.com/gtm.js?id=GTM-W8LW6DB]]\n",
+        "exitStatus": 0,
+        "reportedErrorCount": 2,
+        "ms": 31235,
+        "size": {
+          "width": 1024,
+          "height": 3755,
+          "bytes": 1431998
+        },
+        "failureKinds": {
+          "js": 2
+        }
+      },
+      "diff": {
+        "diffPct": 45.03,
+        "regions": [
+          {
+            "rank": 1,
+            "x": 0,
+            "y": 32,
+            "width": 1024,
+            "height": 3875,
+            "differingPixels": 1791013,
+            "worstDelta": 255
+          },
+          {
+            "rank": 2,
+            "x": 32,
+            "y": 0,
+            "width": 448,
+            "height": 32,
+            "differingPixels": 2340,
+            "worstDelta": 222
+          }
+        ],
+        "text": "artifacts/r29-check-usagov/chrome-usagov-1024x768.png vs artifacts/r29-check-usagov/veyra-usagov-1024x768.png: 1024x3907, 45.03% of pixels differ by more than 24\n  #1  x=0     y=32    w=1024 h=3875 pixels=1791013 worst_delta=255\n  #2  x=32    y=0     w=448  h=32   pixels=2340   worst_delta=222"
+      },
+      "error": null,
+      "classes": {
+        "width": 1024,
+        "height": 3907,
+        "totalDiff": 1801434,
+        "classes": {
+          "advance-width": {
+            "pixels": 345985,
+            "bands": 24,
+            "rows": [
+              [
+                0,
+                24
+              ],
+              [
+                24,
+                48
+              ],
+              [
+                48,
+                72
+              ],
+              [
+                72,
+                96
+              ],
+              [
+                96,
+                120
+              ],
+              [
+                192,
+                216
+              ],
+              [
+                240,
+                264
+              ],
+              [
+                288,
+                312
+              ],
+              [
+                312,
+                336
+              ],
+              [
+                336,
+                360
+              ],
+              [
+                384,
+                408
+              ],
+              [
+                408,
+                432
+              ],
+              [
+                432,
+                456
+              ],
+              [
+                480,
+                504
+              ],
+              [
+                504,
+                528
+              ],
+              [
+                528,
+                552
+              ],
+              [
+                936,
+                960
+              ],
+              [
+                1080,
+                1104
+              ],
+              [
+                1824,
+                1848
+              ],
+              [
+                2640,
+                2664
+              ],
+              [
+                2784,
+                2808
+              ],
+              [
+                2808,
+                2832
+              ],
+              [
+                2832,
+                2856
+              ],
+              [
+                3456,
+                3480
+              ]
+            ]
+          },
+          "extra-content": {
+            "pixels": 10751,
+            "bands": 1,
+            "rows": [
+              [
+                696,
+                720
+              ]
+            ]
+          },
+          "extra-text": {
+            "pixels": 415303,
+            "bands": 39,
+            "rows": [
+              [
+                216,
+                240
+              ],
+              [
+                552,
+                576
+              ],
+              [
+                768,
+                792
+              ],
+              [
+                792,
+                816
+              ],
+              [
+                816,
+                840
+              ],
+              [
+                1032,
+                1056
+              ],
+              [
+                1104,
+                1128
+              ],
+              [
+                1128,
+                1152
+              ],
+              [
+                1152,
+                1176
+              ],
+              [
+                1176,
+                1200
+              ],
+              [
+                1416,
+                1440
+              ],
+              [
+                1440,
+                1464
+              ],
+              [
+                1464,
+                1488
+              ],
+              [
+                1704,
+                1728
+              ],
+              [
+                1728,
+                1752
+              ],
+              [
+                1752,
+                1776
+              ],
+              [
+                1992,
+                2016
+              ],
+              [
+                2016,
+                2040
+              ],
+              [
+                2040,
+                2064
+              ],
+              [
+                2280,
+                2304
+              ],
+              [
+                2304,
+                2328
+              ],
+              [
+                2328,
+                2352
+              ],
+              [
+                2544,
+                2568
+              ],
+              [
+                2568,
+                2592
+              ],
+              [
+                2592,
+                2616
+              ],
+              [
+                2856,
+                2880
+              ],
+              [
+                2880,
+                2904
+              ],
+              [
+                3072,
+                3096
+              ],
+              [
+                3120,
+                3144
+              ],
+              [
+                3144,
+                3168
+              ],
+              [
+                3168,
+                3192
+              ],
+              [
+                3192,
+                3216
+              ],
+              [
+                3216,
+                3240
+              ],
+              [
+                3264,
+                3288
+              ],
+              [
+                3288,
+                3312
+              ],
+              [
+                3480,
+                3504
+              ],
+              [
+                3648,
+                3672
+              ],
+              [
+                3672,
+                3696
+              ],
+              [
+                3696,
+                3720
+              ]
+            ]
+          },
+          "genuine-size-mismatch": {
+            "pixels": 141503,
+            "bands": 9,
+            "rows": [
+              [
+                576,
+                600
+              ],
+              [
+                648,
+                672
+              ],
+              [
+                840,
+                864
+              ],
+              [
+                1056,
+                1080
+              ],
+              [
+                3048,
+                3072
+              ],
+              [
+                3240,
+                3264
+              ],
+              [
+                3408,
+                3432
+              ],
+              [
+                3576,
+                3600
+              ],
+              [
+                3600,
+                3624
+              ]
+            ]
+          },
+          "line-wrap-breakpoint": {
+            "pixels": 24558,
+            "bands": 1,
+            "rows": [
+              [
+                3624,
+                3648
+              ]
+            ]
+          },
+          "missing-content": {
+            "pixels": 16600,
+            "bands": 1,
+            "rows": [
+              [
+                744,
+                768
+              ]
+            ]
+          },
+          "missing-text": {
+            "pixels": 542805,
+            "bands": 45,
+            "rows": [
+              [
+                264,
+                288
+              ],
+              [
+                360,
+                384
+              ],
+              [
+                456,
+                480
+              ],
+              [
+                624,
+                648
+              ],
+              [
+                720,
+                744
+              ],
+              [
+                864,
+                888
+              ],
+              [
+                888,
+                912
+              ],
+              [
+                912,
+                936
+              ],
+              [
+                960,
+                984
+              ],
+              [
+                1272,
+                1296
+              ],
+              [
+                1296,
+                1320
+              ],
+              [
+                1320,
+                1344
+              ],
+              [
+                1560,
+                1584
+              ],
+              [
+                1584,
+                1608
+              ],
+              [
+                1608,
+                1632
+              ],
+              [
+                1848,
+                1872
+              ],
+              [
+                1872,
+                1896
+              ],
+              [
+                1896,
+                1920
+              ],
+              [
+                2136,
+                2160
+              ],
+              [
+                2160,
+                2184
+              ],
+              [
+                2184,
+                2208
+              ],
+              [
+                2400,
+                2424
+              ],
+              [
+                2424,
+                2448
+              ],
+              [
+                2448,
+                2472
+              ],
+              [
+                2664,
+                2688
+              ],
+              [
+                2688,
+                2712
+              ],
+              [
+                2712,
+                2736
+              ],
+              [
+                2736,
+                2760
+              ],
+              [
+                2760,
+                2784
+              ],
+              [
+                2928,
+                2952
+              ],
+              [
+                2952,
+                2976
+              ],
+              [
+                2976,
+                3000
+              ],
+              [
+                3000,
+                3024
+              ],
+              [
+                3024,
+                3048
+              ],
+              [
+                3312,
+                3336
+              ],
+              [
+                3360,
+                3384
+              ],
+              [
+                3384,
+                3408
+              ],
+              [
+                3552,
+                3576
+              ],
+              [
+                3720,
+                3744
+              ],
+              [
+                3744,
+                3768
+              ],
+              [
+                3768,
+                3792
+              ],
+              [
+                3792,
+                3816
+              ],
+              [
+                3816,
+                3840
+              ],
+              [
+                3840,
+                3864
+              ],
+              [
+                3864,
+                3888
+              ]
+            ]
+          },
+          "text-rasterisation": {
+            "pixels": 124232,
+            "bands": 32,
+            "rows": [
+              [
+                144,
+                168
+              ],
+              [
+                168,
+                192
+              ],
+              [
+                1200,
+                1224
+              ],
+              [
+                1224,
+                1248
+              ],
+              [
+                1248,
+                1272
+              ],
+              [
+                1344,
+                1368
+              ],
+              [
+                1368,
+                1392
+              ],
+              [
+                1392,
+                1416
+              ],
+              [
+                1488,
+                1512
+              ],
+              [
+                1512,
+                1536
+              ],
+              [
+                1536,
+                1560
+              ],
+              [
+                1632,
+                1656
+              ],
+              [
+                1656,
+                1680
+              ],
+              [
+                1680,
+                1704
+              ],
+              [
+                1776,
+                1800
+              ],
+              [
+                1800,
+                1824
+              ],
+              [
+                1920,
+                1944
+              ],
+              [
+                1944,
+                1968
+              ],
+              [
+                1968,
+                1992
+              ],
+              [
+                2064,
+                2088
+              ],
+              [
+                2088,
+                2112
+              ],
+              [
+                2112,
+                2136
+              ],
+              [
+                2208,
+                2232
+              ],
+              [
+                2232,
+                2256
+              ],
+              [
+                2256,
+                2280
+              ],
+              [
+                2352,
+                2376
+              ],
+              [
+                2376,
+                2400
+              ],
+              [
+                2472,
+                2496
+              ],
+              [
+                2496,
+                2520
+              ],
+              [
+                2520,
+                2544
+              ],
+              [
+                2616,
+                2640
+              ],
+              [
+                2904,
+                2928
+              ]
+            ]
+          },
+          "wrong-image-icon": {
+            "pixels": 179697,
+            "bands": 10,
+            "rows": [
+              [
+                120,
+                144
+              ],
+              [
+                600,
+                624
+              ],
+              [
+                672,
+                696
+              ],
+              [
+                984,
+                1008
+              ],
+              [
+                1008,
+                1032
+              ],
+              [
+                3096,
+                3120
+              ],
+              [
+                3432,
+                3456
+              ],
+              [
+                3504,
+                3528
+              ],
+              [
+                3528,
+                3552
+              ],
+              [
+                3888,
+                3907
+              ]
+            ]
+          }
+        }
+      },
+      "textClass": "advance-width",
+      "textClassPixels": 345985
+    }
+  ],
+  "causeRanking": [
+    {
+      "name": "missing-text",
+      "pages": 1,
+      "pixels": 542805,
+      "pagesHit": [
+        "usagov@1024"
+      ]
+    },
+    {
+      "name": "extra-text",
+      "pages": 1,
+      "pixels": 415303,
+      "pagesHit": [
+        "usagov@1024"
+      ]
+    },
+    {
+      "name": "advance-width",
+      "pages": 1,
+      "pixels": 345985,
+      "pagesHit": [
+        "usagov@1024"
+      ]
+    },
+    {
+      "name": "wrong-image-icon",
+      "pages": 1,
+      "pixels": 179697,
+      "pagesHit": [
+        "usagov@1024"
+      ]
+    },
+    {
+      "name": "genuine-size-mismatch",
+      "pages": 1,
+      "pixels": 141503,
+      "pagesHit": [
+        "usagov@1024"
+      ]
+    },
+    {
+      "name": "text-rasterisation",
+      "pages": 1,
+      "pixels": 124232,
+      "pagesHit": [
+        "usagov@1024"
+      ]
+    },
+    {
+      "name": "line-wrap-breakpoint",
+      "pages": 1,
+      "pixels": 24558,
+      "pagesHit": [
+        "usagov@1024"
+      ]
+    },
+    {
+      "name": "missing-content",
+      "pages": 1,
+      "pixels": 16600,
+      "pagesHit": [
+        "usagov@1024"
+      ]
+    },
+    {
+      "name": "extra-content",
+      "pages": 1,
+      "pixels": 10751,
+      "pagesHit": [
+        "usagov@1024"
+      ]
+    }
+  ],
+  "causeMethod": "24-row bands; local ±10px shift matching, ink-gap and colour-only tests. Each band is assigned whole to its dominant cause, so areas are approximate. Ranking uses the 60 captures with stable content (lite-cnn excluded).",
+  "textClassRanking": [
+    {
+      "name": "advance-width",
+      "pages": 1,
+      "pagesHit": [
+        "usagov@1024"
+      ]
+    },
+    {
+      "name": "font-fallback",
+      "pages": 0,
+      "pagesHit": []
+    },
+    {
+      "name": "genuine-size-mismatch",
+      "pages": 0,
+      "pagesHit": []
+    },
+    {
+      "name": "line-wrap-breakpoint",
+      "pages": 0,
+      "pagesHit": []
+    },
+    {
+      "name": "text-rasterisation",
+      "pages": 0,
+      "pagesHit": []
+    }
+  ],
+  "textClassMethod": "For each stable capture, the text sub-class with the largest differing area wins; a page is counted once. font-fallback is only emitted when the two sides have glyph geometry but no comparable horizontal extent; a missing face cannot be distinguished from FreeType/fontdue rasterisation by pixels alone."
+}
