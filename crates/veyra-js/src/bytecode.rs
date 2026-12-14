@@ -882,7 +882,34 @@ fn static_key(expr: &Expr) -> Option<String> {
     }
 }
 
+/// The interpreter's own fast paths for name access can be turned off with
+/// `VEYRA_ENV_FAST=0`, so a page that disagrees can be retested without a
+/// rebuild. Read once; the value cannot change under a running page.
+fn env_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("VEYRA_ENV_FAST") {
+        Ok(v) => !(v == "0" || v.eq_ignore_ascii_case("false")),
+        Err(_) => true,
+    })
+}
+
 fn load_name(it: &mut Interp, env: &EnvRef, name: &str) -> Result<Value, JsError> {
+    // Common case: no `with` anywhere in the chain and the binding sits in
+    // this very scope. One borrow answers both questions, and the answer is
+    // the same one `lookup` would give on its first step.
+    if env_fast() {
+        let hit = {
+            let e = env.borrow();
+            if !e.has_with {
+                e.vars.get(name).map(|b| b.value.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(value) = hit {
+            return Ok(value);
+        }
+    }
     if env.borrow().has_with {
         if let Some(obj) = it.with_object_for(env, name) {
             return it.get_member(Value::Object(obj), name);
@@ -900,6 +927,24 @@ fn load_name(it: &mut Interp, env: &EnvRef, name: &str) -> Result<Value, JsError
 }
 
 fn store_name(it: &mut Interp, env: &EnvRef, name: &str, value: Value) -> Result<(), JsError> {
+    // Mirrors the first step of `assign_env` exactly, including the global
+    // object copy that keeps `window.name` in step with the binding.
+    if env_fast() {
+        let mut e = env.borrow_mut();
+        if !e.has_with {
+            if let Some(binding) = e.vars.get_mut(name) {
+                if binding.mutable {
+                    binding.value = value.clone();
+                    if let Some(g) = &e.global {
+                        if let Some(p) = g.borrow_mut().props.get_mut(name) {
+                            p.value = value.clone();
+                        }
+                    }
+                }
+                return Ok(());
+            }
+        }
+    }
     if env.borrow().has_with {
         if let Some(obj) = it.with_object_for(env, name) {
             return it.set_member(Value::Object(obj), name, value);
