@@ -603,12 +603,13 @@ impl<'a> Painter<'a> {
                 let shape = self.map(base);
                 // Timed from here, so a cache miss shows its build cost too.
                 let t = std::time::Instant::now();
-                let raster = crate::shadows::cached(
+                let raster = crate::shadows::cached_clipped(
                     shape,
                     radius,
                     blur / 2.0,
                     self.map(b.rect),
                     b.style.border_radius * self.scale,
+                    clip,
                 );
                 let (rx, ry) = raster.origin(shape.x, shape.y);
                 self.canvas
@@ -1945,9 +1946,11 @@ mod tests {
         crate::shadows::reset_stats();
         let first = paint_scrolled(SHADOW_HTML, SHADOW_CSS, 0.0);
         let (builds, hits) = crate::shadows::stats();
-        // Three boxes, one shape: the first builds the raster, the other two
-        // are exact hits.
-        assert_eq!((builds, hits), (1, 2));
+        // Three boxes, one shape. The two that fit inside the viewport share
+        // one raster; the third runs past the bottom of it, so its raster is
+        // built for the visible window only (round 34: a shadow taller than
+        // the viewport used to blur every pixel of itself).
+        assert_eq!((builds, hits), (2, 1));
 
         // The same viewport again: nothing changed, so nothing is re-blurred.
         let second = paint_scrolled(SHADOW_HTML, SHADOW_CSS, 0.0);
@@ -1960,8 +1963,11 @@ mod tests {
         // rasters still apply: no reopen, no re-blur, same alpha per shadow.
         let scrolled = paint_scrolled(SHADOW_HTML, SHADOW_CSS, 40.0);
         let (builds3, hits3) = crate::shadows::stats();
-        assert_eq!(builds3, builds, "a scroll must not rebuild an unchanged shadow");
-        assert_eq!(hits3, hits2 + 3);
+        // The two whole shadows still come from the cache. The clipped one
+        // shows a different window after the scroll, so it is built again:
+        // that is the trade for not blurring the part below the fold.
+        assert_eq!(builds3, builds + 1, "only the clipped shadow rebuilds on a scroll");
+        assert_eq!(hits3, hits2 + 2);
         assert_ne!(scrolled.pixels, first.pixels, "the shadows moved on the canvas");
     }
 

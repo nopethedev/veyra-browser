@@ -74,6 +74,13 @@ pub struct Key {
     cut_w: i32,
     cut_h: i32,
     cut_radius: i32,
+    /// The clip the raster was built for, relative to the shape; a width of
+    /// zero means the whole shadow. A shadow taller than the viewport only
+    /// blurs the part the clip can show, so the window is part of the key.
+    clip_x: i32,
+    clip_y: i32,
+    clip_w: i32,
+    clip_h: i32,
 }
 
 fn q(v: f32) -> i32 {
@@ -145,13 +152,11 @@ fn pad_for(sigma: f32) -> i32 {
     (3.0 * sigma.max(0.05)).ceil() as i32 + 2
 }
 
-/// The shape's coverage, one f32 per pixel, with `pad` empty pixels around it.
-/// Pixel (0, 0) sits at `(floor(shape.x) - pad, floor(shape.y) - pad)`.
-fn coverage(shape: Rect, radius: f32, pad: i32) -> (Vec<f32>, usize, usize) {
-    let x0 = shape.x.floor() as i32 - pad;
-    let y0 = shape.y.floor() as i32 - pad;
-    let x1 = shape.right().ceil() as i32 + pad;
-    let y1 = shape.bottom().ceil() as i32 + pad;
+/// The shape's coverage over one window, one f32 per pixel, against the true
+/// shape (so a window that stops inside the shape still sees the real edge).
+/// Pixel (0, 0) of the result sits at `(x0, y0)` on the canvas.
+fn coverage_window(shape: Rect, radius: f32, window: (i32, i32, i32, i32)) -> (Vec<f32>, usize, usize) {
+    let (x0, y0, x1, y1) = window;
     let w = (x1 - x0).max(1) as usize;
     let h = (y1 - y0).max(1) as usize;
     let s = Rect::new(shape.x - x0 as f32, shape.y - y0 as f32, shape.w, shape.h);
@@ -183,16 +188,31 @@ fn coverage(shape: Rect, radius: f32, pad: i32) -> (Vec<f32>, usize, usize) {
 }
 
 /// Rasterises the shape, blurs it and cuts the border box out of it.
-fn build(shape: Rect, radius: f32, sigma: f32, cut: Rect, cut_radius: f32) -> Raster {
+fn build(shape: Rect, radius: f32, sigma: f32, cut: Rect, cut_radius: f32, clip: Option<Rect>) -> Raster {
     let sigma = sigma.max(0.05);
     let pad = pad_for(sigma);
-    let x0 = shape.x.floor() as i32 - pad;
-    let y0 = shape.y.floor() as i32 - pad;
-    let x1 = shape.right().ceil() as i32 + pad;
-    let y1 = shape.bottom().ceil() as i32 + pad;
+    let fx0 = shape.x.floor() as i32 - pad;
+    let fy0 = shape.y.floor() as i32 - pad;
+    let fx1 = shape.right().ceil() as i32 + pad;
+    let fy1 = shape.bottom().ceil() as i32 + pad;
+    // A shadow taller than the viewport only needs the pixels the clip can
+    // show; `cached_clipped` works out that window.
+    let (x0, y0, x1, y1) = match clip {
+        Some(c) => {
+            let x0 = (c.x.floor() as i32).max(fx0);
+            let y0 = (c.y.floor() as i32).max(fy0);
+            let x1 = (c.right().ceil() as i32).min(fx1);
+            let y1 = (c.bottom().ceil() as i32).min(fy1);
+            if x1 - x0 < 1 || y1 - y0 < 1 {
+                return Raster { dx: 0, dy: 0, w: 0, h: 0, alpha: Vec::new() };
+            }
+            (x0, y0, x1, y1)
+        }
+        None => (fx0, fy0, fx1, fy1),
+    };
     let w = (x1 - x0).max(1) as usize;
     let h = (y1 - y0).max(1) as usize;
-    let (mut plane, _, _) = coverage(shape, radius, pad);
+    let (mut plane, _, _) = coverage_window(shape, radius, (x0, y0, x1, y1));
 
     // The blur, with zero padding: the plane is three sigma wide of the shape,
     // so the edge it cannot see is empty. A small sigma uses the exact kernel
@@ -253,6 +273,62 @@ fn cache_off() -> bool {
 /// built. `shape` is the shadow box in device pixels (offset and spread
 /// included), `cut` the border box it is cut out of.
 pub fn cached(shape: Rect, radius: f32, sigma: f32, cut: Rect, cut_radius: f32) -> Rc<Raster> {
+    cached_impl(shape, radius, sigma, cut, cut_radius, None)
+}
+
+/// The raster for this shadow, built only for the part of it `clip` can show.
+/// A box taller than the viewport would otherwise blur millions of pixels that
+/// are never drawn (a 984x4616 shadow took 84 ms on the testsite).
+pub fn cached_clipped(
+    shape: Rect,
+    radius: f32,
+    sigma: f32,
+    cut: Rect,
+    cut_radius: f32,
+    clip: Rect,
+) -> Rc<Raster> {
+    // A clip that already holds the whole shape shows every pixel of it, so
+    // the shadow is built whole and stays one cache entry wherever it sits.
+    let whole = Rect::new(shape.x.floor(), shape.y.floor(), shape.w.ceil(), shape.h.ceil());
+    let covers = clip.x <= whole.x
+        && clip.y <= whole.y
+        && clip.right() >= whole.right()
+        && clip.bottom() >= whole.bottom();
+    if covers {
+        return cached_impl(shape, radius, sigma, cut, cut_radius, None);
+    }
+    // The window is the clip grown by the blur's reach, so every visible pixel
+    // sees the true shape instead of the window's edge. A one-screen band (a
+    // 1024 px snap) was measured too: it reused the raster across some scroll
+    // frames, but each rebuild was large enough to make scrolling worse than
+    // this tight window, which stays small.
+    let pad = pad_for(sigma.max(0.05)) as f32;
+    let window = Rect::new(
+        clip.x - pad,
+        clip.y - pad,
+        clip.w + 2.0 * pad,
+        clip.h + 2.0 * pad,
+    );
+    cached_impl(shape, radius, sigma, cut, cut_radius, Some(window))
+}
+
+fn cached_impl(
+    shape: Rect,
+    radius: f32,
+    sigma: f32,
+    cut: Rect,
+    cut_radius: f32,
+    clip: Option<Rect>,
+) -> Rc<Raster> {
+    let (clip_x, clip_y, clip_w, clip_h) = match clip {
+        Some(c) => (
+            q(c.x - shape.x.floor()),
+            q(c.y - shape.y.floor()),
+            q(c.w),
+            q(c.h),
+        ),
+        None => (0, 0, 0, 0),
+    };
     let key = Key {
         w: q(shape.w),
         h: q(shape.h),
@@ -265,8 +341,12 @@ pub fn cached(shape: Rect, radius: f32, sigma: f32, cut: Rect, cut_radius: f32) 
         cut_w: q(cut.w),
         cut_h: q(cut.h),
         cut_radius: q(cut_radius),
+        clip_x,
+        clip_y,
+        clip_w,
+        clip_h,
     };
-    cached_with_key(key, shape, radius, sigma, cut, cut_radius)
+    cached_with_key(key, shape, radius, sigma, cut, cut_radius, clip)
 }
 
 fn cached_with_key(
@@ -276,9 +356,10 @@ fn cached_with_key(
     sigma: f32,
     cut: Rect,
     cut_radius: f32,
+    clip: Option<Rect>,
 ) -> Rc<Raster> {
     if cache_off() {
-        let r = Rc::new(build(shape, radius, sigma, cut, cut_radius));
+        let r = Rc::new(build(shape, radius, sigma, cut, cut_radius, clip));
         CACHE.with(|c| c.borrow_mut().builds += 1);
         return r;
     }
@@ -286,7 +367,7 @@ fn cached_with_key(
         CACHE.with(|c| c.borrow_mut().hits += 1);
         return hit;
     }
-    let raster = Rc::new(build(shape, radius, sigma, cut, cut_radius));
+    let raster = Rc::new(build(shape, radius, sigma, cut, cut_radius, clip));
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         c.builds += 1;
@@ -367,7 +448,13 @@ mod tests {
     /// sampling as error, which at sigma 0.5 is most of it.
     fn gaussian_reference(shape: Rect, radius: f32, sigma: f32) -> Vec<f32> {
         let pad = pad_for(sigma);
-        let (cov, w, h) = coverage(shape, radius, pad);
+        let window = (
+            shape.x.floor() as i32 - pad,
+            shape.y.floor() as i32 - pad,
+            shape.right().ceil() as i32 + pad,
+            shape.bottom().ceil() as i32 + pad,
+        );
+        let (cov, w, h) = coverage_window(shape, radius, window);
         let reach = (3.0 * sigma).ceil() as i32 + 1;
         let q = |d: f32| {
             0.5 * (erf((d + 0.5) / (sigma * std::f32::consts::SQRT_2))
@@ -467,6 +554,34 @@ mod tests {
     /// 1 px blur is sigma 0.5 and a whole-pixel radius is either nothing or a
     /// three-pixel smear. The passes go fractional there, and this pins that
     /// the result still follows a real Gaussian.
+    /// A raster built for the visible window must agree with the whole one
+    /// everywhere the window is used: the blur sees the true shape, not the
+    /// window's edge.
+    #[test]
+    fn a_clipped_raster_matches_the_whole_one_where_it_is_visible() {
+        let shape = Rect::new(10.0, 10.0, 200.0, 400.0);
+        let cut = Rect::new(10.0, 10.0, 200.0, 400.0);
+        let clip = Rect::new(0.0, 0.0, 300.0, 200.0);
+        let whole = cached(shape, 8.0, 6.0, cut, 8.0);
+        let part = cached_clipped(shape, 8.0, 6.0, cut, 8.0, clip);
+        let (ox, oy) = whole.origin(shape.x, shape.y);
+        let (px, py) = part.origin(shape.x, shape.y);
+        let mut compared = 0;
+        for y in 0..clip.h as i32 {
+            for x in 0..clip.w as i32 {
+                let cx = clip.x as i32 + x;
+                let cy = clip.y as i32 + y;
+                let a = whole.at(shape.x, shape.y, cx, cy);
+                let b = part.at(shape.x, shape.y, cx, cy);
+                assert_eq!(a, b, "pixel ({cx}, {cy}) differs: whole {a}, window {b}");
+                compared += 1;
+            }
+        }
+        assert!(compared > 0);
+        // The origins still place both rasters on the same canvas pixels.
+        assert!(px >= ox && py >= oy);
+    }
+
     #[test]
     fn small_blurs_match_a_gaussian_at_1x_and_2x() {
         let s = Rect::new(0.0, 0.0, 40.0, 40.0);
