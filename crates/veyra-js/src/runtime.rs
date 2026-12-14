@@ -815,10 +815,6 @@ impl Interp {
     }
 
     fn eval_script_inner(&mut self, src: &str) -> Result<Value, JsError> {
-        let _registry_guard = self.enter_registry();
-        // Every script is its own turn, so `begin_turn` hands it a fresh step
-        // budget as well as a fresh wall-clock budget.
-        self.begin_turn();
         let parse_start = std::time::Instant::now();
         let stmts = crate::parser::parse_program(src).map_err(|e| {
             let mut err = JsError::syntax_error(e.message);
@@ -834,17 +830,36 @@ impl Interp {
                 parse_start.elapsed().as_millis()
             );
         }
+        self.eval_stmts_inner(&stmts)
+    }
+
+    /// Runs statements that were parsed earlier. The prelude is the same
+    /// 175 KB of source on every page, so the embedder parses it once and
+    /// replays the statements into each new global scope.
+    pub fn eval_parsed(&mut self, stmts: &[Stmt]) -> Result<Value, JsError> {
+        let previous = self.current_site_base;
+        self.current_site_base = next_shape_id();
+        let result = self.eval_stmts_inner(stmts);
+        self.current_site_base = previous;
+        result
+    }
+
+    fn eval_stmts_inner(&mut self, stmts: &[Stmt]) -> Result<Value, JsError> {
+        let _registry_guard = self.enter_registry();
+        // Every script is its own turn, so `begin_turn` hands it a fresh step
+        // budget as well as a fresh wall-clock budget.
+        self.begin_turn();
         let env = self.global_env.clone();
-        self.hoist(&stmts, &env);
+        self.hoist(stmts, &env);
         if self.bytecode_enabled {
-            if let Some(chunk) = crate::bytecode::compile_program(&stmts) {
+            if let Some(chunk) = crate::bytecode::compile_program(stmts) {
                 if let Some(value) = crate::bytecode::run(self, &chunk, &env, true)? {
                     return Ok(value);
                 }
             }
         }
         let mut last = Value::Undefined;
-        for stmt in &stmts {
+        for stmt in stmts {
             // A statement wrapped with its line number still has to produce a
             // completion value for `eval`.
             let inner = match stmt {

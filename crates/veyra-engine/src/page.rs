@@ -700,6 +700,36 @@ impl ImageInfo for EngineImages<'_> {
 /// Web and ECMAScript APIs implemented in JavaScript on top of the bindings.
 const PRELUDE_JS: &str = include_str!("prelude.js");
 
+thread_local! {
+    /// The prelude is the same 175 KB of source on every page, and parsing it
+    /// costs about 17 ms of every load. The statements are parsed once per
+    /// thread and replayed into each new page's global scope, because running
+    /// them is what has to happen again (they build objects, not tables).
+    static PRELUDE_AST: RefCell<Option<Rc<Vec<veyra_js::ast::Stmt>>>> = const { RefCell::new(None) };
+}
+
+fn run_prelude(js: &mut Interp) -> Result<Value, veyra_js::JsError> {
+    // `VEYRA_NO_PRELUDE_CACHE=1` parses the source again for every page, so one
+    // binary can be timed with and without the replay.
+    if std::env::var_os("VEYRA_NO_PRELUDE_CACHE").is_some() {
+        return js.eval_script(PRELUDE_JS);
+    }
+    if let Some(stmts) = PRELUDE_AST.with(|cell| cell.borrow().clone()) {
+        return js.eval_parsed(&stmts);
+    }
+    match veyra_js::parser::parse_program(PRELUDE_JS) {
+        Ok(stmts) => {
+            let stmts = Rc::new(stmts);
+            PRELUDE_AST.with(|cell| *cell.borrow_mut() = Some(stmts.clone()));
+            js.eval_parsed(&stmts)
+        }
+        // A prelude that does not parse is a build error, not a page error, so
+        // the message is worth exactly as much as a normal script's: report it
+        // and let the page load without the shims.
+        Err(_) => js.eval_script(PRELUDE_JS),
+    }
+}
+
 pub struct ExtensionWorld {
     pub name: String,
     pub js: Interp,
@@ -1544,7 +1574,7 @@ impl Page {
                 let _ = js.eval_script(&format!("globalThis.{global} = true"));
             }
         }
-        let prelude_error = js.eval_script(PRELUDE_JS).err().map(|e| format!("prelude: {e}"));
+        let prelude_error = run_prelude(&mut js).err().map(|e| format!("prelude: {e}"));
         startup("prelude");
 
         let mut page = Page {
