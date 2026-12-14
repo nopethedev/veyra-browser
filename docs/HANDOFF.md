@@ -4682,6 +4682,84 @@ callback passed straight to a native, a computed-key method). The trace now
 prints source text, so those are readable anyway; if a frame still confuses
 the next round, add the source snippet to the stack trace too.
 
+### Round 29: the shim proved on 36 pages, pixels, and the marker hidden (2026-12-14)
+
+**1. Cap-off sweep, every page.** The full 36-page sweep ran with
+`VEYRA_RECURSION_CAP=0` (`/tmp/sweep29.sh`, artifacts in
+`artifacts/gap-sweep/after-r29/`). Result: **35 readable, 1 THIN
+(`dash-voidhosting`, 81 words), 0 pages with a stack overflow**. Per page, in
+the report: words, JS errors and horizontal overflow. Against round 26:
+unchanged everywhere except
+
+| page | round 26 (words / JS errors / overflow) | round 29 |
+| --- | --- | --- |
+| bbc-news | 2840 / 1 / 0 | 2768 / 0 / 0 |
+| guardian | 3176 / 2 / 0 | 3266 / 6 / 0 |
+| voidhosting | 72 / 2 / 0 | 172 / 2 / 0 |
+
+`guardian` shows 6 because one script error became five **HTTP 403** network
+refusals for `assets.guim.co.uk/commercial/*.js`: the consent flow now gets
+further and asks for commercial bundles the server refuses. No new script
+error, and the page renders more text. `bbc-news` is now clean. `wikipedia`
+reports `overflow=16` in both rounds, so that is not new.
+
+**2. Pixel diff is back** (`artifacts/realpages-r29-1024`, `-1440`, 31 captures
+each, `shotdiff --pad`):
+
+| width | captures | mean diff | round 26 mean | worst page vs r26 |
+| --- | --- | --- | --- | --- |
+| 1024x768 | 31/31 | 9.79 % | 9.61 % | usagov +4.92, hackernews +1.02 |
+| 1440x900 | 31/31 | 8.14 % | 8.15 % | bootstrap-docs +0.03 |
+
+1440 is flat. At 1024 `usagov` is 40.11 % → 45.03 % and its document is 3830 px
+→ 3907 px tall; it reports the same two `RangeError: script exceeded its step
+limit` errors in both rounds, so the difference is layout and lazy-loading, not
+a new failure. A repeat run of that page alone reproduced 45.03 %, so it is not
+load noise from the parallel jobs. The cause is not proven; it is the first
+thing to look at next.
+
+**3. Frames with no name now show their source.** `trace::snippet(node, width)`
+returns the first line of a function's own source text. `make_user_function`
+appends it to a frame whose name is still `anonymous` **only while
+`VEYRA_TRACE_RECURSION` is on**, so with tracing off the stack a page sees is
+unchanged, and the cost when off is one flag test per closure. Example frame:
+`at anonymous@5 "function (x) { throw new Error('boom' + x); }"`. Test:
+`crates/veyra-engine/tests/anonymous_frame_source.rs`.
+
+**4. The markers did leak, and are now hidden.** Round 28 stored them as plain
+properties (`shim.__veyraProtocol = true`, `wrapped.__veyraNative = native`).
+That made them **enumerable**: `Object.keys(fn).length` was 1 and a `for...in`
+over the function listed `__veyraNative`, and `getOwnPropertyNames` showed both.
+They now live in a `WeakMap` (wrapper → native) and a `WeakSet` (protocol shims)
+inside one IIFE in `prelude.js`, so nothing shows in `Object.keys`, `for...in`,
+`getOwnPropertyNames`, `JSON.stringify` or either `toString`. Test:
+`crates/veyra-engine/tests/protocol_marker_hidden.rs`. Known wider difference
+recorded there: every non-arrow function in this engine owns a `prototype`, so a
+built-in method lists `length,name,prototype` where Chromium lists
+`length,name`.
+
+**5. Cap decision: keep it on, and it should never fire.** Round 29 sent all 36
+sweep pages, both consent pages, the testsite and the 31 pixel-diff pages
+through the engine with the cap **off**: no page hit a stack overflow, and with
+the cap on nothing logs a cut. The cap stays as the safety net for a page we
+have not met yet; if it ever fires again, the trace now names the frame, prints
+its arguments and shows its source, so the next round starts from the code.
+
+**Gate and sweep (round 29, real runs).**
+
+```
+cargo test --release --workspace   700 passed, 0 failed (698 + the 2 new tests)
+layout conformance                 136/136 cases match Chromium (1.5px)
+testsite                           veyra 161/161, chromium 161/161
+cargo build --release -p veyra     ok
+cap-off sweep (36 pages)           35 readable, 1 THIN, 0 stack overflows
+```
+
+Only the PNG-heavy output stays out of git: `artifacts/realpages-r29-1024`,
+`-1440` and `artifacts/r29-check-usagov` hold screenshots (161–165 MB each).
+Commit the two `report.json`/`report.md` files if a round wants the pixel record
+in the tree, as earlier rounds did for `realpages-r26-*`.
+
 ### Next three items, in order
 
 1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret

@@ -80,13 +80,23 @@ pub fn on() -> bool {
     })
 }
 
-/// The first part of the function's own source text, which is the only way to
-/// see what a minified frame actually does: a bundle puts every function on
-/// line 1, so a line number alone does not name the code.
-fn source_snippet(node: &FnNode) -> String {
+/// The first line of a function's own source text, cut to `width` characters.
+/// This is the only way to see what a minified frame does: a bundle puts every
+/// function on line 1, so a line number alone does not name the code.
+pub fn snippet(node: &FnNode, width: usize) -> String {
     let Some(span) = &node.span else { return String::new() };
-    let text: String = span.text().chars().take(110).collect();
-    format!(" src {text:?}")
+    let text = span.text();
+    let first = text.split('\n').next().unwrap_or(text).trim();
+    first.chars().take(width).collect()
+}
+
+fn source_snippet(node: &FnNode) -> String {
+    let text = snippet(node, 110);
+    if text.is_empty() {
+        String::new()
+    } else {
+        format!(" src {text:?}")
+    }
 }
 
 /// A human name for the function, or `(anonymous)` for a closure.

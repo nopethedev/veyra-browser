@@ -1436,9 +1436,19 @@ impl Interp {
         // The debug frame is constant for a closure, so build it once here
         // instead of formatting it on every call.
         let name = node.name.clone().unwrap_or_else(|| "anonymous".to_string());
+        // While tracing is on, a frame with no name carries the first line of
+        // its own source text: a minified bundle puts everything on line 1, so
+        // the text is what names the frame. With tracing off this costs one
+        // flag test per closure, and the stack a page sees stays as before.
+        let extra = if node.name.is_none() && crate::trace::on() {
+            let text = crate::trace::snippet(&node, 48);
+            if text.is_empty() { String::new() } else { format!(" {text:?}") }
+        } else {
+            String::new()
+        };
         let frame: Rc<str> = match &source {
-            Some(src) => format!("{name}@{}[{src}]", node.line).into(),
-            None => format!("{name}@{}", node.line).into(),
+            Some(src) => format!("{name}@{}[{src}]{extra}", node.line).into(),
+            None => format!("{name}@{}{extra}", node.line).into(),
         };
         let uf = Rc::new(UserFunction {
             node,
