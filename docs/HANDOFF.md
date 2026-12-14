@@ -4163,6 +4163,109 @@ oscillate between rounds at that size, and the medians did not move.
 **136/136**, testsite **161/161 in Veyra and 161/161 in Chromium**; no database
 driver is used by any check.
 
+### Round 24: what one instruction costs, and fused loop bodies (2026-12-12)
+
+**1. The fixed cost of a dispatch is small; the work inside it is not.** Six
+micro cases in `/tmp/micro` (they are throwaway; the shapes are copied into
+`benches/js` when they earn their place) isolated one cost at a time, timed as
+(min user CPU at N) - (min at N=0) / N, N = 20,000,000, pinned with
+`taskset -c 3`:
+
+| shape | ops per iteration | ns per iteration | what it measures |
+| --- | ---: | ---: | --- |
+| `for (var i=0;i<N;i++);` | 3 | 145-172 | test, update, back-edge |
+| `+ s;` in the body | 5 | 177-205 | one environment load (+pop) |
+| `+ s = s + 1;` | 9 -> 4 | 294-313 | one add and one store |
+| `+ s = o.b;` | 11 -> 5 | 274-297 | one property get |
+| `+ o.a = 1;` | 10 -> 5 | 276-310 | one property set |
+
+So a dispatch (fetch, match, stack push/pop) is about **10-12 ns**: fusing four
+of them into one saved ~49 ns per iteration. A **name read from the
+environment is ~28-33 ns** and a **property get or set is ~45-70 ns**; both
+dwarf the dispatch. That is where the remaining time is, and it is why the
+fusion below lowers instruction counts by half without moving wall clock much.
+
+**2. Four fusions for a discarded expression.** `Op::LoadNameConstBinaryStore`
+(`x = x op <literal>`), `Op::UpdatePop` (`x++` as a statement),
+`Op::LoadMemberStore` (`t = o.k`) and `Op::StoreMemberFromName` (`o.k = v`).
+Each runs the same operations, in the same order, as the sequence it replaces;
+it only drops the stack round trip and the dispatches between them. The
+compiler emits one only when every operand is a plain identifier or a literal,
+so no expression is reordered and nothing gains a second evaluation.
+
+Measured, `c71117f` vs this round, with the engine's own `VEYRA_PROFILE_JS`
+counters (deterministic, 200,000 iterations):
+
+| case | instructions before | after | change |
+| --- | ---: | ---: | ---: |
+| `numeric_loop` | 1,806,182 | **806,182** | **-55 %** |
+| `props` | 2,406,193 | **1,006,193** | **-58 %** |
+| `strings` | 1,806,183 | **806,183** | **-55 %** |
+| `dom_writes` | 1,606,196 | **806,196** | **-50 %** |
+| `calls` | 1,406,173 | 1,406,173 | unchanged |
+
+The loop is now 4 instructions per iteration and the property loop 5. Wall
+clock on this VM does **not** show that: the same five cases, five runs each,
+back to back, give `numeric_loop` 333.7 vs 307.7, `props` 691.9 vs 660.9,
+`calls` 1206.5 vs 1292.5, `dom_writes` 1052.0 vs 1031.8, `strings` 509.6 vs
+466.2 (new vs base). Every one of those is inside its own spread, which was
++74 to +304 ns, and `calls` did not change at all — so the sign of those deltas
+is noise, not a regression or a win. Keep the fusion for the proven reason (half
+the instructions on four of five cases), not for a wall-clock claim.
+
+**3. Property get/set: one attempt, measured, dropped.** The get cache carried
+a copy of the value and a value-version guard, so any write to a sibling
+property (`o.a = i` before `s = o.b`) evicted the site and sent the next read
+down the prototype walk. Reading the value live from the owner instead (shape
+checks make that correct, and a getter is caught and sent to the slow path)
+measured **worse**: `s = o.b` went 274.4 -> 282.3 ns and the whole `props` case
+660.9 -> 691.9 (both inside noise, but in the wrong direction). Reverted; the
+version-guarded cache stays. The breakdown above says why a smaller change
+cannot win here: a get costs about 45 ns of which the cache check is a small
+part, and the rest is the borrow, the property map probe and the `Value` clone.
+
+**4. Real-site breakage, ranked by pages fixed.** The `r23` error list has no
+multi-page bug: every one of the ten errors hits exactly one page. Ranked:
+builder challenges (`stackoverflow`, `voidhosting`), the Sourcepoint and
+Prebid consent bundles recursing in `bbc-news` and `guardian`, GTM hitting the
+step limit on `usagov`, tracker and ad requests failing to resolve, and the
+testsite's own deliberate `boom-test`. None of them is a one-line engine fix,
+so this round spent its time on the interpreter instead.
+
+**5. Sweeps, `r23` -> `r24`** (`node scripts/gap_sweep.mjs --out=artifacts/gap-sweep/after-rNN`;
+the set includes `testsite` at `127.0.0.1:7088`, `voidhosting` and
+`dash.voidhosting.vip`):
+
+| measure | r23 | r24 |
+| --- | ---: | ---: |
+| parsed | 35/36 | 35/36 |
+| layout ok | 34/36 | 34/36 |
+| readable | 34/36 | 34/36 |
+| pages with a JS error | 8 | 10 |
+
+The two extra error pages are `dawn-product` and `dawn-collection`: the Shopify
+bot challenge served this time, which is a site-side change, not an engine one.
+`dash.voidhosting.vip` parses, throws no script error and stays THIN (81 words):
+it is an app that needs a signed-in session, so its content count says nothing
+about the engine.
+
+Total page time went 843,131 -> 877,121 ms, almost all of it `guardian`
+(+16.5 s, live page, consent script) and `gridbyexample` (+5.2 s, a tracker
+request that failed to resolve). The two pages this round targets moved the
+other way: `usagov` **42,040 -> 37,579** and `iana-root` **30,348 -> 28,065**;
+`youtube` 34,661 -> 37,811 is inside its usual range.
+
+**Pixel sweep, `r23` -> `r24`** (31/31 captures at both viewports):
+
+| viewport | r23 | r24 |
+| --- | ---: | ---: |
+| 1024x768 | 8.16 % | 8.16 % |
+| 1440x900 | 5.99 % | 5.99 % |
+
+**Gate:** workspace **693 passed, 0 failed, 1 ignored** (unchanged: no test was
+edited), conformance **136/136**, testsite **161/161 in Veyra and 161/161 in
+Chromium**; no database driver is used by any check.
+
 ### Next three items, in order
 
 1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret
