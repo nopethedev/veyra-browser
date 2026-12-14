@@ -10,6 +10,7 @@ pub mod lexer;
 pub mod parser;
 pub mod runtime;
 mod scan;
+pub mod trace;
 pub mod typed;
 pub mod value;
 

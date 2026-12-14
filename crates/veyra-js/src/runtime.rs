@@ -25,6 +25,23 @@ use crate::value::*;
 /// visiting heavy pages did.
 pub static MAX_CALL_DEPTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(500);
 
+/// Depth at which the runaway-recursion safety net starts counting. Below it
+/// the check costs one compare, and no page reaches it except a real loop.
+const REENTRY_GATE: usize = 200;
+/// How many frames of the *same* function are allowed above the gate. The
+/// browser's frame limit is `MAX_CALL_DEPTH` (500), so this always trips first
+/// and turns a stack death into a cut.
+const REENTRY_CAP: usize = 400;
+
+/// `VEYRA_RECURSION_CAP=0` disables the cut.
+fn recursion_cap_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("VEYRA_RECURSION_CAP") {
+        Ok(v) => !(v == "0" || v.eq_ignore_ascii_case("false")),
+        Err(_) => true,
+    })
+}
+
 pub type Job = Box<dyn FnOnce(&mut Interp) -> Result<(), JsError>>;
 
 pub struct Timer {
@@ -164,6 +181,12 @@ pub struct Interp {
     pub timers: Vec<Timer>,
     pub next_timer: f64,
     pub depth: usize,
+    /// Name of the most recent native (host) call, kept only for
+    /// `VEYRA_TRACE_RECURSION` so a trace line can say which API the engine
+    /// was inside just before it re-entered JavaScript.
+    pub trace_last_native: String,
+    /// True once the recursion safety net has logged its one line.
+    pub reentry_logged: bool,
     pub constructing: bool,
     /// Custom-element upgrades invoke a class constructor with an existing
     /// wrapper as `this`; ordinary calls must not be able to do that.
@@ -353,6 +376,8 @@ impl Interp {
             timers: Vec::new(),
             next_timer: 1.0,
             depth: 0,
+            trace_last_native: String::new(),
+            reentry_logged: false,
             constructing: false,
             allow_class_call: false,
             now: 0.0,
@@ -1473,12 +1498,45 @@ impl Interp {
         }
         match func {
             Func::Native(n) => {
+                if crate::trace::on() {
+                    self.trace_last_native = n.name.clone();
+                }
                 self.depth += 1;
                 let result = (n.f)(self, this, args);
                 self.depth -= 1;
                 result
             }
             Func::User(u) => {
+                // Safety net for a runaway wrapper chain (a library that keeps
+                // re-wrapping the same method because it cannot tell that it
+                // already did). Past this depth, a function already on the
+                // stack this many times can only be looping: cut it and keep
+                // the page alive instead of letting the process run out of
+                // stack. `VEYRA_RECURSION_CAP=0` turns the cut off.
+                if self.depth > REENTRY_GATE && recursion_cap_on() {
+                    let id = Rc::as_ptr(&u.node);
+                    let mut same = 0usize;
+                    for running in &self.running_functions {
+                        if Rc::as_ptr(&running.node) == id {
+                            same += 1;
+                            if same > REENTRY_CAP {
+                                if !self.reentry_logged {
+                                    self.reentry_logged = true;
+                                    let after = if self.trace_last_native.is_empty() {
+                                        "-".to_string()
+                                    } else {
+                                        self.trace_last_native.clone()
+                                    };
+                                    eprintln!(
+                                        "[veyra] recursion cut: {} is {same} frames deep (after {after}); returning undefined",
+                                        u.node.name.clone().unwrap_or_else(|| "(anonymous)".into())
+                                    );
+                                }
+                                return Ok(Value::Undefined);
+                            }
+                        }
+                    }
+                }
                 self.depth += 1;
                 self.stack.push(u.frame.clone());
                 let new_target = if u.node.is_arrow {
@@ -1858,6 +1916,30 @@ impl Interp {
     }
 
     fn run_user_body(
+        &mut self,
+        f: &Rc<UserFunction>,
+        this_arg: Value,
+        args: Vec<Value>,
+        self_value: Value,
+    ) -> Result<Value, JsError> {
+        // `VEYRA_TRACE_RECURSION=1` prints one line per frame for the first
+        // frames of the outermost call, to make a runaway cycle visible.
+        let traced = crate::trace::on()
+            && crate::trace::enter(
+                &f.node,
+                self.current_line,
+                args.len(),
+                args.first(),
+                &self.trace_last_native,
+            );
+        let result = self.run_user_body_impl(f, this_arg, args, self_value);
+        if traced {
+            crate::trace::exit();
+        }
+        result
+    }
+
+    fn run_user_body_impl(
         &mut self,
         f: &Rc<UserFunction>,
         this_arg: Value,
