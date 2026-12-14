@@ -4589,6 +4589,99 @@ Gaps to watch: the class-constructor text above, and frames still print as
 to read - the next round should carry the parser's `FnNode.span`/name into stack
 frames so a trace names functions, not files.
 
+### Round 28: frames carry names, and the loop is named and fixed (2026-12-14)
+
+**1. Function names in frames.** The parser now infers a name for an unnamed
+function expression or arrow from where it is bound (`var f = function () {}`,
+`f = () => {}`, `{ m: function () {} }`, `obj.m = function () {}`, a class
+field), the way engines do, via `infer_function_name` in `parser.rs`. The name
+is the one the node already carries, so frames read `wrapperMessaging:1` and not
+`anonymous:1`, the trace reads `[trace] 251 Ge line 1`, and the stack of an
+error reads `at normalize:1[url]`, `at a:1[url]`. No per-call allocation; the
+frame string is built once per closure in `make_user_function`.
+
+**This exposed a bug, and the bug was the loop's real shape.** An unnamed
+function expression used to set `self_bind: true` with `name: None`, so no
+self-binding was made. With an inferred name it did make one, so
+`var v = function () { v = 1 }` wrote a dead local and the call kept the old
+function. `self_bind` is now `name.is_some()` **at parse time**, so only a name
+written in the source creates the inner binding (that is the spec rule, and
+Chromium behaves the same: `var f = function vf(){ vf = other }` writes the
+outer `f`, not `vf`).
+
+**2. Line 2848 was our own prelude, not the page.** `VEYRA_TRACE_NATIVES=1`
+(new) prints every native call with all its arguments from `VEYRA_TRACE_FROM`
+upward, and the trace now prints the first 110 characters of each frame's own
+source text from its span (the tool that round 27 made possible). A minified
+bundle puts every function on line 1, so the source text, not the line number,
+is what names a frame. The five-frame cycle was:
+
+1. core-js `regexpExec` fast path,
+2. `crates/veyra-engine/src/prelude.js` `RegExp.prototype[Symbol.match]`:
+   `return String(string)[name](this, extra);`,
+3. core-js `fixRegexpWellKnownSymbolLogic`,
+4. core-js `requireObjectCoercible`,
+5. core-js `functionCall`.
+
+The recurring `String#trim` argument was a page value passed through this path,
+not the cause: `String("String#trim")[name](...)` is just how the shim's first
+argument looks. `String.prototype.trim` was never replaced (its source is the
+native form).
+
+**3. Cause: two prelude wrappers called each other.** The prelude installs
+`RegExp.prototype[Symbol.*]` shims and `String.prototype.*` wrappers that hand a
+call to `pattern[Symbol.*]`. The wrapper skipped that hand-off only when
+`pattern[key]` was the identical `RegExp.prototype[key]`. core-js replaces
+`String.prototype.replace` and `split` after the prelude runs, so the shim's
+`String(string)[name](...)` landed in core-js's replacement, which routed back
+into the shim: one round per turn, forever. The shim also lost its identity
+once core-js replaced `RegExp.prototype[key]`.
+
+Fix, in `prelude.js`: the shim is marked `__veyraProtocol`, the wrapper captures
+its native as `__veyraNative`, the shim calls **only our own wrapper** (falling
+back to the native it captured at load time) and never `String.prototype[name]`
+as a library left it, and the wrapper treats a `__veyraProtocol` function as the
+native path. Round 28 also added `VEYRA_STUB_STRWRAP=1` and
+`VEYRA_STUB_REWRAP=1`, which switch each wrapper off at page start: with either
+one set the recursion stops, which is how the pair was proven to be the cause
+without a rebuild.
+
+**4. Result with the safety cap off** (`VEYRA_RECURSION_CAP=0`):
+
+```
+bbc.com/news            RangeError count 0
+ theguardian.com        RangeError count 0
+```
+
+Before this round both pages reported one `RangeError: maximum call stack size
+exceeded` with the same five frames. The cap stays on as the safety net; it no
+longer fires on either page.
+
+**5. Tests.** `crates/veyra-js/tests/engine.rs`
+`trace_names_each_function_in_a_chain` (inferred names for a var, a member, an
+object property, a class field, and the frame order `inner, middle, outer`);
+`crates/veyra-engine/tests/regexp_protocol_cycle.rs`
+`regexp_protocol_survives_a_replaced_string_method` (replaces
+`String.prototype.replace`/`split` the way core-js does, then checks replace,
+split, `Symbol.replace`, search and match still answer, with Chromium's
+strings).
+
+**6. Gate and sweep (round 28, real runs).**
+
+```
+cargo test --release --workspace   698 passed, 0 failed (696 + the 2 new tests)
+layout conformance                 136/136 cases match Chromium (1.5px)
+testsite                           veyra 161/161, chromium 161/161
+cargo build --release -p veyra     ok
+sweep (36 pages)                   35 readable, 1 THIN (dash-voidhosting),
+                                   0 overflow; voidhosting is readable again (172 words, was 72)
+```
+
+Next: `anonymous` still appears in frames whose name no rule can infer (a
+callback passed straight to a native, a computed-key method). The trace now
+prints source text, so those are readable anyway; if a frame still confuses
+the next round, add the source snippet to the stack trace too.
+
 ### Next three items, in order
 
 1. **Make the Android CI job green.** Add the `ANDROID_KEYSTORE_BASE64` secret

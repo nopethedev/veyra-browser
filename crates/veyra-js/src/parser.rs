@@ -121,7 +121,7 @@ impl Parser {
         here
     }
 
-    /// A span from `start` to the end of the token just consumed.
+/// A span from `start` to the end of the token just consumed.
     fn span_from(&self, start: usize) -> Option<SourceSpan> {
         let src = self.src.clone()?;
         let end = self.toks.get(self.pos.saturating_sub(1))?.end;
@@ -644,11 +644,15 @@ impl Parser {
         let mut decls = Vec::new();
         loop {
             let pat = self.parse_pattern_top()?;
-            let init = if self.eat_punct("=") {
+            let mut init = if self.eat_punct("=") {
                 Some(self.parse_assign()?)
             } else {
                 None
             };
+            // `var f = function () {}` names the closure `f`, as engines do.
+            if let (Pattern::Ident(name), Some(value)) = (&pat, init.as_mut()) {
+                infer_function_name(value, name);
+            }
             decls.push((pat, init));
             if !self.eat_punct(",") {
                 break;
@@ -808,11 +812,15 @@ impl Parser {
                 }));
                 members.push(ClassMember { key, value: Some(value), kind, is_static });
             } else {
-                let value = if self.eat_punct("=") {
+                let mut value = if self.eat_punct("=") {
                     Some(self.parse_assign()?)
                 } else {
                     None
                 };
+                // `f = () => {}` inside a class body names the closure `f`.
+                if let (PropKey::Static(name), Some(value)) = (&key, value.as_mut()) {
+                    infer_function_name(value, name);
+                }
                 members.push(ClassMember { key, value, kind: MemberKind::Field, is_static });
                 self.semicolon();
             }
@@ -1134,7 +1142,23 @@ impl Parser {
         };
         if let Some(op) = op {
             self.bump();
-            let right = self.parse_assign()?;
+            let mut right = self.parse_assign()?;
+            // `f = function () {}` and `o.m = function () {}` name the closure.
+            match &left {
+                Expr::Ident(name) => infer_function_name(&mut right, name),
+                Expr::Member { property, computed: false, .. } => {
+                    // A dotted member keeps its key as a string, a computed one
+                    // has no static name to use.
+                    let name = match property.as_ref() {
+                        Expr::Ident(n) | Expr::String(n) => Some(n.clone()),
+                        _ => None,
+                    };
+                    if let Some(name) = name {
+                        infer_function_name(&mut right, &name);
+                    }
+                }
+                _ => {}
+            }
             return Ok(Expr::Assign(op, Box::new(left), Box::new(right)));
         }
         Ok(left)
@@ -1654,7 +1678,11 @@ impl Parser {
                 }));
                 props.push(ObjProp { key, value: Some(value), kind });
             } else if self.eat_punct(":") {
-                let value = self.parse_assign()?;
+                let mut value = self.parse_assign()?;
+                // `{ m: function () {} }` names the closure `m`.
+                if let PropKey::Static(name) = &key {
+                    infer_function_name(&mut value, name);
+                }
                 props.push(ObjProp { key, value: Some(value), kind });
             } else if matches!(kind, PropKind::Get | PropKind::Set) {
                 return self.err("accessors require a body");
@@ -1689,6 +1717,12 @@ impl Parser {
         };
         let (params, body) = self.parse_function_rest()?;
         let span = self.span_from(start);
+        // Only a name written in the source makes the function's own name a
+        // binding inside its body. A name *inferred* from the assignment
+        // (`var f = function () {}`) names the function object but must not
+        // shadow the outer variable, or `f = other` inside the body would
+        // write a dead local and the call would keep the old function.
+        let self_bind = name.is_some();
         Ok(Expr::Function(Rc::new(FnNode {
             name,
             span,
@@ -1697,7 +1731,7 @@ impl Parser {
             is_arrow: false,
             is_async,
             is_generator,
-            self_bind: true,
+            self_bind,
             line,
         })))
     }
@@ -1942,5 +1976,20 @@ mod tests {
         assert!(matches!(e, Expr::Logical(LogOp::Nullish, _, _)));
         let e = parse_expression("async (x) => await x").unwrap();
         assert!(matches!(e, Expr::Function(_)));
+    }
+}
+
+/// Gives an unnamed function expression or arrow the name it was assigned to,
+/// the way engines do (`var f = function () {}` has the name `f`). Functions
+/// with their own name keep it. The name feeds `.name`, stack frames and the
+/// recursion trace, so a frame reads `wrapperMessaging:1` and not `anonymous:1`.
+fn infer_function_name(e: &mut Expr, name: &str) {
+    if name.is_empty() {
+        return;
+    }
+    if let Expr::Function(f) = e {
+        if f.name.is_none() {
+            Rc::make_mut(f).name = Some(name.to_string());
+        }
     }
 }

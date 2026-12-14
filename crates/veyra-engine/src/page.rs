@@ -1520,6 +1520,17 @@ impl Page {
             js.checkpoint_hook = Some(Rc::new(move |it: &mut Interp| crate::event_api::deliver_mutation_records(it, &st)));
         }
         // Standard APIs written in JS over the native bindings (see the file).
+        // The two protocol wrappers can be switched off from the shell so a
+        // runaway page can be bisected without a rebuild:
+        // `VEYRA_STUB_STRWRAP=1` and `VEYRA_STUB_REWRAP=1`.
+        for (flag, global) in [
+            ("VEYRA_STUB_STRWRAP", "__VEYRA_STUB_STRWRAP"),
+            ("VEYRA_STUB_REWRAP", "__VEYRA_STUB_REWRAP"),
+        ] {
+            if std::env::var_os(flag).is_some() {
+                let _ = js.eval_script(&format!("globalThis.{global} = true"));
+            }
+        }
         let prelude_error = js.eval_script(PRELUDE_JS).err().map(|e| format!("prelude: {e}"));
 
         let mut page = Page {

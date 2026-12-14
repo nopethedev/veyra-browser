@@ -20,6 +20,42 @@ use std::cell::Cell;
 const LIMIT: u32 = 80;
 const DEFAULT_FROM: u32 = 120;
 
+fn limit() -> u32 {
+    static LIMIT_OVERRIDE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *LIMIT_OVERRIDE.get_or_init(|| {
+        std::env::var("VEYRA_TRACE_LIMIT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(LIMIT)
+    })
+}
+
+/// Depth of the frame being entered, so native tracing can start at the same
+/// place the body trace does.
+pub fn depth() -> u32 {
+    DEPTH.with(|d| d.get())
+}
+
+/// Prints one native call with every argument, from `VEYRA_TRACE_FROM` upward.
+/// This is how a wrapped builtin (`String.prototype.trim` called with a
+/// `"String#trim"` marker) gets named: the arguments say who the caller is.
+pub fn native(name: &str, this: &Value, args: &[Value]) {
+    if !on() {
+        return;
+    }
+    let depth = depth();
+    if depth < from() {
+        return;
+    }
+    let shown: Vec<String> = args.iter().take(6).map(|a| describe(Some(a))).collect();
+    eprintln!(
+        "[native] {depth:>3} {name} this {} args [{}]{}",
+        describe(Some(this)),
+        shown.join(", "),
+        if args.len() > 6 { format!(", +{} more", args.len() - 6) } else { String::new() }
+    );
+}
+
 fn from() -> u32 {
     static FROM: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *FROM.get_or_init(|| {
@@ -42,6 +78,15 @@ pub fn on() -> bool {
             .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
             .unwrap_or(false)
     })
+}
+
+/// The first part of the function's own source text, which is the only way to
+/// see what a minified frame actually does: a bundle puts every function on
+/// line 1, so a line number alone does not name the code.
+fn source_snippet(node: &FnNode) -> String {
+    let Some(span) = &node.span else { return String::new() };
+    let text: String = span.text().chars().take(110).collect();
+    format!(" src {text:?}")
 }
 
 /// A human name for the function, or `(anonymous)` for a closure.
@@ -91,17 +136,19 @@ pub fn enter(
         return true;
     }
     let printed = PRINTED.with(|p| p.get());
-    if printed < LIMIT {
+    let cap = limit();
+    if printed < cap {
         PRINTED.with(|p| p.set(printed + 1));
         eprintln!(
-            "[trace] {depth:>3} {} line {line} args {argc} first {} after {}",
+            "[trace] {depth:>3} {} line {line} args {argc} first {} after {}{}",
             fn_name(node),
             describe(first_arg),
-            if last_native.is_empty() { "-" } else { last_native }
+            if last_native.is_empty() { "-" } else { last_native },
+            source_snippet(node)
         );
-    } else if printed == LIMIT {
+    } else if printed == cap {
         PRINTED.with(|p| p.set(printed + 1));
-        eprintln!("[trace] ... frames beyond {LIMIT} not printed ...");
+        eprintln!("[trace] ... frames beyond {cap} not printed ...");
     }
     true
 }

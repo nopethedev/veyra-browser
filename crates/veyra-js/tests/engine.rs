@@ -987,3 +987,40 @@ fn class_constructor_to_string_is_documented_difference() {
     "#);
     assert_eq!(out, "constructor(x) { this.x = x; }");
 }
+
+/// A closure takes the name it is assigned to, the way engines infer it, and
+/// stack frames print that name: a trace of a chain reads `outer`, `middle`,
+/// `inner` instead of `anonymous` for every frame.
+#[test]
+fn trace_names_each_function_in_a_chain() {
+    let out = eval(r#"
+        var outer = function () {
+            var middle = () => inner();
+            var inner = function () { throw new Error('boom'); };
+            return middle();
+        };
+        var names = [outer.name, outer.__middle || ''];
+        var order = [];
+        try {
+            (function first() { (function second() { (function third() { throw new Error('deep'); })(); })(); })();
+        } catch (e) {
+            order = e.stack.split('\n').slice(1, 4);
+        }
+        var assigned = {};
+        assigned.handler = function () {};
+        var obj = { method: () => 1 };
+        var field = class { run = () => 1; };
+        var stack = [];
+        try { outer(); } catch (e) { stack = e.stack.split('\n').slice(1, 3); }
+        result = [
+            assigned.handler.name,
+            obj.method.name,
+            new field().run.name,
+            order[0].replace(/\s+at |[@:]\d+.*$/g, ''),
+            order[1].replace(/\s+at |[@:]\d+.*$/g, ''),
+            order[2].replace(/\s+at |[@:]\d+.*$/g, ''),
+            stack[0].replace(/\s+at |[@:]\d+.*$/g, '')
+        ].join(',');
+    "#);
+    assert_eq!(out, "handler,method,run,third,second,first,inner");
+}

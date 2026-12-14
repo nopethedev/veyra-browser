@@ -185,6 +185,10 @@ pub struct Interp {
     /// `VEYRA_TRACE_RECURSION` so a trace line can say which API the engine
     /// was inside just before it re-entered JavaScript.
     pub trace_last_native: String,
+    /// Set by `VEYRA_TRACE_NATIVES=1`: print every native call and its arguments
+    /// once the recursion trace is active. Off by default; one flag test per
+    /// native call while tracing.
+    pub trace_natives: bool,
     /// True once the recursion safety net has logged its one line.
     pub reentry_logged: bool,
     pub constructing: bool,
@@ -377,6 +381,9 @@ impl Interp {
             next_timer: 1.0,
             depth: 0,
             trace_last_native: String::new(),
+            trace_natives: std::env::var_os("VEYRA_TRACE_NATIVES")
+                .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+                .unwrap_or(false),
             reentry_logged: false,
             constructing: false,
             allow_class_call: false,
@@ -1500,6 +1507,9 @@ impl Interp {
             Func::Native(n) => {
                 if crate::trace::on() {
                     self.trace_last_native = n.name.clone();
+                    if self.trace_natives {
+                        crate::trace::native(&n.name, &this, &args);
+                    }
                 }
                 self.depth += 1;
                 let result = (n.f)(self, this, args);

@@ -2841,11 +2841,31 @@
 (function () {
   'use strict';
   var RP = RegExp.prototype;
+  if (globalThis.__VEYRA_STUB_REWRAP) return;
+  // The shim below runs `String(string)[name](…)`, which goes through the
+  // String method of the same name, which hands the call back to `this[name]`
+  // on the pattern. When a library replaces `RegExp.prototype[key]` after this
+  // file runs (core-js does), that hand-off no longer recognizes the shim and
+  // the two call each other forever. Mark the shim, and have it call the
+  // native String method directly, so a wrap can never re-enter itself.
   ['match', 'matchAll', 'replace', 'search', 'split'].forEach(function (name) {
     var key = Symbol[name];
     if (!key || typeof RP[key] === 'function') return;
+    var nativeString = String.prototype[name];
+    var shim = { [name]: function (string, extra) {
+      // Only our own wrapper is safe to call back: it hands a real RegExp to
+      // the native method. A library's replacement (core-js installs its own
+      // `String.prototype.replace`) would route straight back into this shim,
+      // so anything that is not ours goes to the native captured here.
+      var m = String.prototype[name];
+      if (m && m.__veyraNative) m = m.__veyraNative;
+      else m = nativeString;
+      if (typeof m !== 'function') return nativeString.call(String(string), this, extra);
+      return m.call(String(string), this, extra);
+    } }[name];
+    shim.__veyraProtocol = true;
     Object.defineProperty(RP, key, {
-      value: { [name]: function (string, extra) { return String(string)[name](this, extra); } }[name],
+      value: shim,
       writable: true, configurable: true, enumerable: false
     });
   });
@@ -2855,6 +2875,7 @@
   // String methods hand off to the pattern's own Symbol.* method when it has
   // one (custom matchers, polyfilled RegExp subclasses); plain RegExps keep
   // the native fast path.
+  if (globalThis.__VEYRA_STUB_STRWRAP) return;
   var SP = String.prototype, RP = RegExp.prototype;
   [['match', 'match'], ['matchAll', 'matchAll'], ['replace', 'replace'], ['replaceAll', 'replace'],
    ['search', 'search'], ['split', 'split']].forEach(function (pair) {
@@ -2863,12 +2884,16 @@
     var wrapped = { [name]: function (pattern, extra) {
       if (pattern !== null && pattern !== undefined && (typeof pattern === 'object' || typeof pattern === 'function')) {
         var fn = pattern[key];
-        if (typeof fn === 'function' && fn !== RP[key]) {
+        // A protocol shim of ours is the native path, and a shim left behind
+        // after a library replaced `RegExp.prototype[key]` must not be called
+        // back into this wrapper: that pair is an endless loop.
+        if (typeof fn === 'function' && fn !== RP[key] && !fn.__veyraProtocol) {
           return arguments.length > 1 ? fn.call(pattern, this, extra) : fn.call(pattern, this);
         }
       }
       return arguments.length > 1 ? native.call(this, pattern, extra) : native.call(this, pattern);
     } }[name];
+    wrapped.__veyraNative = native;
     Object.defineProperty(SP, name, { value: wrapped, writable: true, configurable: true, enumerable: false });
   });
 })();
