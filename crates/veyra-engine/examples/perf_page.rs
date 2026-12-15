@@ -193,6 +193,23 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     if arg("boxcheck", 0.0) > 0.0 {
         eprintln!("ROWCHECK stage=settle {}", page.box_check());
     }
+    // Optional bottom check: scroll to the end, compare the held frame with a
+    // full repaint, and read the document scroll height and last row position.
+    if arg("bottomcheck", 0.0) > 0.0 {
+        let max = page.max_scroll();
+        page.set_scroll(Point::new(0.0, max.y));
+        page.paint();
+        let cached = page.paint().pixels.clone();
+        page.invalidate_paint();
+        let full = page.paint().pixels.clone();
+        let diff = cached.iter().zip(&full).filter(|(a, b)| a != b).count();
+        let js = "(()=>{const r=document.querySelector('footer')||document.body.lastElementChild;const b=r?r.getBoundingClientRect():null;return JSON.stringify({scrollH:document.documentElement.scrollHeight,innerH:window.innerHeight,scrollY:window.scrollY,lastTag:r?r.tagName:null,lastBottom:b?Math.round(b.bottom):null,lastTop:b?Math.round(b.top):null,rootH:Math.round(document.documentElement.getBoundingClientRect().height)})})()";
+        let info = page.run_js(js).unwrap_or_else(|e| format!("js error {e}"));
+        eprintln!(
+            "BOTTOMCHECK max_scroll_y={:.2} differing_bytes={} info={}",
+            max.y, diff, info
+        );
+    }
     let scroll_max = page.max_scroll();
     let frames = frames.max(1);
     let mut frame_times = Vec::with_capacity(frames);

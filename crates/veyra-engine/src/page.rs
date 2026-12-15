@@ -2456,7 +2456,7 @@ impl Page {
             eprintln!("BOXCHECK first_diff: {first}");
         }
         format!(
-            "boxes={} boxes_diff={} table_boxes={} table_diff={} metrics_diff={} text_diff={} image_diff={} content_diff={} max_delta={:.4}",
+            "boxes={} boxes_diff={} table_boxes={} table_diff={} metrics_diff={} text_diff={} image_diff={} content_diff={} content={:.2}x{:.2} full_content={:.2}x{:.2} max_delta={:.4}",
             tree.boxes.len(),
             boxes_diff,
             table_boxes,
@@ -2465,6 +2465,10 @@ impl Page {
             text_diff,
             image_diff,
             content_diff,
+            tree.content_size.w,
+            tree.content_size.h,
+            full.content_size.w,
+            full.content_size.h,
             max_delta
         )
     }

@@ -410,6 +410,36 @@ fn translate_box_all(b: &mut LayoutBox, dx: f32, dy: f32) {
     }
 }
 
+/// Height an auto-height root element gets from its normal-flow children,
+/// clamped up to the viewport the way `layout_document` does. Returns `None`
+/// when the root has an explicit height or its content cannot be measured
+/// from child boxes (for example, inline content directly under `<html>`).
+fn auto_root_height(root: &LayoutBox, viewport_h: f32) -> Option<f32> {
+    if !root.style.height.is_auto() {
+        return None;
+    }
+    let mut bottom = root.content.y;
+    let mut saw_block = false;
+    for c in &root.children {
+        if matches!(c.style.position, Position::Absolute | Position::Fixed)
+            || c.style.float != Float::None
+        {
+            continue;
+        }
+        if c.kind != LayoutKind::Block && c.kind != LayoutKind::Table && c.kind != LayoutKind::Flex && c.kind != LayoutKind::Grid {
+            continue;
+        }
+        saw_block = true;
+        bottom = bottom.max(c.rect.bottom() + c.margin.bottom);
+    }
+    if !saw_block {
+        return None;
+    }
+    let content_h = (bottom - root.content.y).max(0.0);
+    let h = content_h + root.padding.vertical() + root.border.vertical();
+    Some(h.max(viewport_h))
+}
+
 /// Width of the classic scrollbar Chromium reserves on Linux.
 pub const SCROLLBAR_WIDTH: f32 = 15.0;
 
@@ -1214,6 +1244,19 @@ pub fn relayout_subtree(
     for p in &shifted {
         if let Some(b) = box_at_mut(root, p) {
             shift_box_down(b, delta, &movers, &grown);
+        }
+    }
+    // A subtree swap can change the document height. The ancestor loop above
+    // deliberately skips the root (its box is the initial containing block),
+    // so an auto-height root is refreshed here from its moved children and
+    // clamped to the viewport, matching `layout_document`.
+    if let Some(root) = tree.root.as_mut() {
+        if let Some(h) = auto_root_height(root, viewport.h) {
+            let ch = (h - root.padding.vertical() - root.border.vertical()).max(0.0);
+            if (root.rect.h - h).abs() > 0.005 {
+                root.rect.h = h;
+                root.content.h = ch;
+            }
         }
     }
     // Replace the old subtree's text and image runs in place, so paint order
