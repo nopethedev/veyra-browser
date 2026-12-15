@@ -172,7 +172,7 @@ pub struct FontSystem {
     /// Measured widths. Layout measures the same words many times per pass
     /// (intrinsic sizes, then the real layout, then every re-layout a script
     /// forces); on IANA's TLD table measuring was 30% of the load.
-    widths: Mutex<HashMap<(String, String, u32, u16, bool, u32), f32>>,
+    widths: Mutex<HashMap<u64, Vec<WidthEntry>>>,
     /// Parsed rustybuzz faces with their variation coordinates set, per
     /// (face index, weight, size in quarter pixels). Parsing walks the
     /// font's GSUB/GPOS lookups; doing it per shaped run was 7% of a load.
@@ -191,6 +191,50 @@ struct ShapeFace {
 }
 
 const WIDTH_CACHE_LIMIT: usize = 200_000;
+
+/// One measured width. The map is keyed by a hash and these entries are
+/// compared against it, so a cache hit costs no allocation at all: layout
+/// measures the same word several times per pass and the old key built two
+/// `String`s for every one of those lookups.
+struct WidthEntry {
+    text: String,
+    family: String,
+    size_bits: u32,
+    weight: u16,
+    italic: bool,
+    ls_bits: u32,
+    width: f32,
+}
+
+impl WidthEntry {
+    fn matches(&self, text: &str, spec: &FontSpec) -> bool {
+        self.size_bits == spec.size.to_bits()
+            && self.weight == spec.weight
+            && self.italic == spec.italic
+            && self.ls_bits == spec.letter_spacing.to_bits()
+            && self.family == spec.family
+            && self.text == text
+    }
+}
+
+/// FNV-1a over the text, the family and the numbers that pick a face.
+fn width_hash(text: &str, spec: &FontSpec) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bytes: &[u8]| {
+        for b in bytes {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+    };
+    eat(text.as_bytes());
+    eat(b"\0");
+    eat(spec.family.as_bytes());
+    eat(&spec.size.to_bits().to_le_bytes());
+    eat(&spec.weight.to_le_bytes());
+    eat(&[spec.italic as u8]);
+    eat(&spec.letter_spacing.to_bits().to_le_bytes());
+    h
+}
 
 /// (face index, weight, size in quarter pixels, direction, script tag, language).
 type PlanKey = (usize, u16, u32, u8, u32, String);
@@ -998,23 +1042,31 @@ mod hinted_advance_tests {
 
 impl TextMeasure for FontSystem {
     fn measure(&self, text: &str, spec: &FontSpec) -> f32 {
-        let key = (
-            text.to_string(),
-            spec.family.clone(),
-            spec.size.to_bits(),
-            spec.weight,
-            spec.italic,
-            spec.letter_spacing.to_bits(),
-        );
-        if let Some(w) = self.widths.lock().unwrap().get(&key) {
-            return *w;
+        let hash = width_hash(text, spec);
+        {
+            let widths = self.widths.lock().unwrap();
+            if let Some(bucket) = widths.get(&hash) {
+                for entry in bucket {
+                    if entry.matches(text, spec) {
+                        return entry.width;
+                    }
+                }
+            }
         }
         let w = self.measure_uncached(text, spec);
         let mut widths = self.widths.lock().unwrap();
         if widths.len() >= WIDTH_CACHE_LIMIT {
             widths.clear();
         }
-        widths.insert(key, w);
+        widths.entry(hash).or_default().push(WidthEntry {
+            text: text.to_string(),
+            family: spec.family.clone(),
+            size_bits: spec.size.to_bits(),
+            weight: spec.weight,
+            italic: spec.italic,
+            ls_bits: spec.letter_spacing.to_bits(),
+            width: w,
+        });
         w
     }
 
