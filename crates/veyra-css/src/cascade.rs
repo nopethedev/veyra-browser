@@ -1398,6 +1398,13 @@ impl StyleEngine {
             if wanted & mask_of(pe) == 0 {
                 continue;
             }
+            // The stylesheet has some rule for this pseudo-element, but this
+            // element is not a candidate for any of them: skip the whole
+            // cascade. Without this, one `::after` rule anywhere made every
+            // restyled element build an inherited style just to drop it.
+            if self.rule_index.candidates(doc, node, Some(pe.css_name())).is_empty() {
+                continue;
+            }
             let (mut style, _, _, _, _) = self.compute_style(doc, node, parent_style, Some(pe));
             if let Some(raw) = style.content.clone() {
                 style.content = Some(resolve_content(&raw, doc, node));
@@ -1418,7 +1425,6 @@ impl StyleEngine {
         // key holds. One rule that reads live state makes the whole element
         // uncacheable, which is the conservative answer.
         let mut cacheable = true;
-        let mut style = ComputedStyle::inherit_base(parent);
         // (declaration, specificity, origin, source order, layer priority).
         let mut matched: Vec<(Declaration, Specificity, Origin, u32, u32)> = Vec::new();
         let mut ctx = MatchContext {
@@ -1596,6 +1602,13 @@ impl StyleEngine {
         }
         let _ = seq;
 
+        // A pseudo-element with no matching declarations generates no box:
+        // build no inherited style for it. For normal elements the inherited
+        // base is still needed even when no rule matched.
+        if pseudo.is_some() && matched.is_empty() {
+            return (ComputedStyle::initial(), 0, 0, candidates.len(), cacheable);
+        }
+        let mut style = ComputedStyle::inherit_base(parent);
         matched.sort_by_key(|(d, spec, origin, order, layer)| {
             rank_key(*origin, d.important, *layer, *spec, *order)
         });
