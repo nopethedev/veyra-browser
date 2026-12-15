@@ -21,13 +21,13 @@
 //   frame_p95_ms           48 scroll frames: timers + 120 px wheel + repaint
 //   peak_rss_mb            peak resident set size
 //
-// The comparison keeps the minimum of each metric over the repeats: for CPU
-// time the minimum is the least noisy estimator. A row is only called faster
-// or slower when the change is larger than the run-to-run spread recorded in
-// `spread` (max-min over the repeats of that metric).
+// Each metric reports the minimum, the median and the spread (max-min) over
+// the kept runs. The minimum is the least noise-contaminated number on a
+// shared machine; the median plus the spread decides a win.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 
 const args = process.argv.slice(2);
@@ -40,8 +40,12 @@ const has = (name) => args.includes(`--${name}`);
 // Runs per page. The first WARMUP runs are thrown away: the first process of
 // a page pays for the file cache and for the engine's own startup writes, and
 // on this shared VM one run can land while another tenant is busy.
-const RUNS = Math.max(1, Number(flag('runs', flag('repeat', 5))));
+const RUNS = Math.max(1, Number(flag('runs', flag('repeat', 9))));
 const WARMUP = Math.max(0, Number(flag('warmup', 1)));
+// Pause between builds in an A/B page, so the next build starts from a
+// quieter machine. Milliseconds; 0 disables it.
+const COOLDOWN = Math.max(0, Number(flag('cooldown', 400)));
+const load1 = () => Math.round(os.loadavg()[0] * 100) / 100;
 // Two builds, run alternately, so machine noise hits both equally:
 //   --ab=target/release/examples/perf_page,/tmp/old/perf_page
 const AB = flag('ab', '')
@@ -321,12 +325,18 @@ function summarise(all) {
   for (const key of [...METRICS, ...DIAG]) {
     const values = ok.map((r) => r[key]).filter((v) => typeof v === 'number');
     if (!values.length) continue;
-    // The median is the number to compare: one slow run cannot move it, and
-    // the spread says how far the kept runs were from each other.
+    // The median is the number to compare: one slow run cannot move it, the
+    // spread says how far the kept runs were from each other, and the minimum
+    // is the least noise-contaminated value.
     row[key] = round(median(values));
     row[`${key}_min`] = round(Math.min(...values));
     row[`${key}_max`] = round(Math.max(...values));
     row.spread[key] = round(Math.max(...values) - Math.min(...values));
+  }
+  const loads = ok.map((r) => r.loadavg).filter((v) => typeof v === 'number');
+  if (loads.length) {
+    row.load_median = Math.round(median(loads) * 100) / 100;
+    row.load_max = Math.round(Math.max(...loads) * 100) / 100;
   }
   // One CPU number for the whole page: load + settle + scroll frames.
   if (typeof row.cpu_total_ms === 'number') row.cpu_cost_ms = row.cpu_total_ms;
@@ -386,6 +396,7 @@ const report = {
   settings: {
     runs: RUNS,
     warmup: WARMUP,
+    cooldown_ms: COOLDOWN,
     ab: AB,
     wait_ms: WAIT,
     frames: FRAMES,
@@ -416,10 +427,12 @@ for (const page of corpus) {
   for (let i = 0; i < total; i++) {
     if (abRuns) {
       // Alternate the two builds run by run so both see the same machine.
-      abRuns[0].push(await runOnce(page.url, AB[0]));
-      abRuns[1].push(await runOnce(page.url, AB[1]));
+      abRuns[0].push({ ...(await runOnce(page.url, AB[0])), loadavg: load1() });
+      if (COOLDOWN) await new Promise((r) => setTimeout(r, COOLDOWN));
+      abRuns[1].push({ ...(await runOnce(page.url, AB[1])), loadavg: load1() });
+      if (COOLDOWN) await new Promise((r) => setTimeout(r, COOLDOWN));
     } else {
-      runs.push(await runOnce(page.url));
+      runs.push({ ...(await runOnce(page.url)), loadavg: load1() });
     }
   }
   if (abRuns) {
@@ -428,8 +441,13 @@ for (const page of corpus) {
     report.ab = report.ab || { a: AB[0], b: AB[1], rows: [] };
     report.ab.rows.push({ name: page.name, a, b });
     const line = (row) =>
-      `${row.cpu_load_ms} / ${row.first_paint_ms} / ${row.frame_p95_ms} (±${row.spread.cpu_load_ms}/${row.spread.first_paint_ms}/${row.spread.frame_p95_ms})`;
-    console.log(`cpu_load/first_paint/frame_p95  A ${line(a)}  B ${line(b)}`);
+      `${row.cpu_load_ms_min}/${row.cpu_load_ms}±${row.spread.cpu_load_ms} / ` +
+      `${row.first_paint_ms_min}/${row.first_paint_ms}±${row.spread.first_paint_ms} / ` +
+      `${row.frame_p95_ms_min}/${row.frame_p95_ms}±${row.spread.frame_p95_ms}`;
+    console.log(
+      `cpu_load/first_paint/frame_p95 (min/median±spread)  A ${line(a)} (load ${a.load_median ?? '?'})  ` +
+        `B ${line(b)} (load ${b.load_median ?? '?'})`,
+    );
     fs.writeFileSync(path.join(OUT, 'bench.json'), JSON.stringify(report, null, 2));
     continue;
   }
@@ -461,7 +479,7 @@ function loadBaseline() {
 const lines = [];
 lines.push('# Veyra performance benchmark', '');
 lines.push(`Generated ${report.generatedAt} from build \`${report.build}\`, viewport ${report.viewport}.`);
-lines.push(`Settings: ${RUNS} run(s) per page plus ${WARMUP} warmup (median kept, spread shown), wait ${WAIT} ms, ${FRAMES} scroll frames.`);
+lines.push(`Settings: ${RUNS} run(s) per page plus ${WARMUP} warmup (min / median / spread shown), ${COOLDOWN} ms cooldown between A/B builds, wait ${WAIT} ms, ${FRAMES} scroll frames.`);
 if (Object.keys(report.settings.env).length) {
   lines.push(`Engine environment: ${Object.entries(report.settings.env).map(([k, v]) => `\`${k}=${v}\``).join(', ')}.`);
 }
@@ -515,9 +533,11 @@ if (report.ab) {
   // Two builds, alternating: a win needs the medians to separate by more than
   // the larger spread of the two.
   lines.push('', '## A/B over two builds', '');
-  lines.push(`A \`${report.ab.a}\`, B \`${report.ab.b}\`, alternating run by run.`);
-  lines.push('', '| page | metric | A median | A spread | B median | B spread | verdict |');
-  lines.push('|---|---|---:|---:|---:|---:|---|');
+  lines.push(`A \`${report.ab.a}\`, B \`${report.ab.b}\`, alternating run by run, ${report.settings.cooldown_ms} ms cooldown between builds.`);
+  lines.push(`Machine load average (1 min) during each page: ` +
+    report.ab.rows.map((r) => `${r.name} A ${r.a.load_median ?? '?'} / B ${r.b.load_median ?? '?'}`).join('; ') + '.');
+  lines.push('', '| page | metric | A min | A median | A spread | B min | B median | B spread | verdict |');
+  lines.push('|---|---|---:|---:|---:|---:|---:|---:|---|');
   for (const r of report.ab.rows) {
     if (r.a.error || r.b.error) continue;
     for (const m of ['cpu_cost_ms', 'cpu_load_ms', 'cpu_scroll_ms', 'nav_to_first_paint_ms', 'first_paint_ms', 'layout_ms', 'style_ms', 'frame_p95_ms']) {
@@ -525,7 +545,10 @@ if (report.ab) {
       const spread = Math.max(r.a.spread[m] ?? 0, r.b.spread[m] ?? 0);
       const delta = r.b[m] - r.a[m];
       const verdict = Math.abs(delta) > spread ? (delta < 0 ? 'B faster' : 'A faster') : 'same';
-      lines.push(`| ${r.name} | ${m} | ${r.a[m]} | ${r.a.spread[m] ?? 0} | ${r.b[m]} | ${r.b.spread[m] ?? 0} | ${verdict} |`);
+      lines.push(
+        `| ${r.name} | ${m} | ${r.a[`${m}_min`] ?? r.a[m]} | ${r.a[m]} | ${r.a.spread[m] ?? 0} | ` +
+          `${r.b[`${m}_min`] ?? r.b[m]} | ${r.b[m]} | ${r.b.spread[m] ?? 0} | ${verdict} |`,
+      );
     }
   }
 }
