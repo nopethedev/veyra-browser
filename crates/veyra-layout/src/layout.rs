@@ -7990,10 +7990,18 @@ impl<'a> Engine<'a> {
         let row_count = rows.len();
         let mut row_heights: Vec<f32>;
         let mut row_tops: Vec<f32>;
-        // The row cache only handles rows with no rowspan cells: a rowspan
-        // cell's height and alignment depend on its neighbours, so those
-        // tables keep the original whole-grid path. The debug flag turns the
-        // cache off so the same build can be compared with and without it.
+        // The row cache is off for the whole table when any cell has
+        // rowspan > 1. A rowspan="0" cell is clamped to the remaining rows, so
+        // it also lands here unless it starts on the last row. A spanning
+        // cell's used height is the max of its content and the rows it covers,
+        // and its vertical-align is resolved against that combined box. The
+        // row cache stores one row's cells and height in isolation, keyed
+        // without the heights or alignment of the rows above and below.
+        // Replaying such a row would use a stale row height and put the
+        // spanning cell's content at the wrong y. Tables whose cells all have
+        // rowspan=1 keep the cache; the whole-grid path below is the fallback
+        // for the rowspan case. VEYRA_NO_ROW_CACHE turns the cache off so the
+        // same build can be compared with and without it.
         let row_cache_on = row_count > 0
             && cells.iter().all(|c| c.rowspan == 1)
             && std::env::var_os("VEYRA_NO_ROW_CACHE").is_none();
