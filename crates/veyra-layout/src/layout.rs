@@ -209,6 +209,66 @@ pub struct LayoutTree {
     /// entry stores the row's final cell boxes and text/image runs relative
     /// to the table's content origin and the row's top edge.
     pub row_layouts: HashMap<u64, RowLayoutEntry>,
+    /// Line-break plans for plain single-text-node paragraphs, kept across
+    /// incremental reflows. Keyed by the paragraph text, the text style and
+    /// the available width; the plan stores only token placement relative to
+    /// the line start, so content origin and line height are applied freshly.
+    line_cache: HashMap<LinePlanKey, LinePlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct LinePlanKey {
+    text: String,
+    font_family: String,
+    font_size: u32,
+    font_weight: u16,
+    italic: bool,
+    letter_spacing: u32,
+    word_spacing: u32,
+    line_height: u32,
+    white_space: u8,
+    text_transform: u8,
+    word_break: u8,
+    overflow_wrap: u8,
+    direction: u8,
+    max_w: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PlannedToken {
+    token: usize,
+    x: f32,
+    w: f32,
+    space_before: f32,
+}
+
+#[derive(Debug, Clone)]
+struct LinePlan {
+    lines: Vec<Vec<PlannedToken>>,
+    /// Token widths in the group when the plan was built. The key carries the
+    /// text and style, but a web font can arrive later and change widths
+    /// without changing either, so a hit also checks these.
+    widths: Vec<u32>,
+}
+
+fn white_space_tag(ws: WhiteSpace) -> u8 {
+    match ws {
+        WhiteSpace::Normal => 0,
+        WhiteSpace::Nowrap => 1,
+        WhiteSpace::Pre => 2,
+        WhiteSpace::PreWrap => 3,
+        WhiteSpace::PreLine => 4,
+        WhiteSpace::BreakSpaces => 5,
+    }
+}
+
+fn text_transform_tag(t: TextTransform) -> u8 {
+    match t {
+        TextTransform::None => 0,
+        TextTransform::Uppercase => 1,
+        TextTransform::Lowercase => 2,
+        TextTransform::Capitalize => 3,
+    }
 }
 
 /// One cached row: its final cell boxes, text and image runs relative to
@@ -452,6 +512,7 @@ pub fn layout_document(
 ) -> LayoutTree {
     let mut cell_widths: HashMap<u64, CellWidthEntry> = HashMap::new();
     let mut row_layouts: HashMap<u64, RowLayoutEntry> = HashMap::new();
+    let mut line_cache: HashMap<LinePlanKey, LinePlan> = HashMap::new();
     let mut engine = Engine {
         doc,
         styles,
@@ -483,6 +544,8 @@ pub fn layout_document(
         row_layouts: &mut row_layouts,
         row_hits: 0,
         row_misses: 0,
+        line_cache: &mut line_cache,
+        line_cache_on: std::env::var_os("VEYRA_NO_LINE_CACHE").is_none(),
         table_rows_cache: std::cell::RefCell::new(HashMap::new()),
         table_cache_epoch: std::cell::Cell::new(u64::MAX),
         marker_index_cache: std::cell::RefCell::new(HashMap::new()),
@@ -529,6 +592,8 @@ pub fn layout_document(
     finish_tree(&mut tree, doc);
     tree.cell_widths = cell_widths;
     tree.row_layouts = row_layouts;
+    tree.line_cache = line_cache;
+    debug_print_line_cache();
     tree
 }
 
@@ -1020,6 +1085,7 @@ pub fn relayout_subtree(
     subtree_nodes(candidate, &mut old_nodes);
     let mut cell_widths = std::mem::take(&mut tree.cell_widths);
     let mut row_layouts = std::mem::take(&mut tree.row_layouts);
+    let mut line_cache = std::mem::take(&mut tree.line_cache);
     let mut engine = Engine {
         doc,
         styles,
@@ -1051,6 +1117,8 @@ pub fn relayout_subtree(
         row_layouts: &mut row_layouts,
         row_hits: 0,
         row_misses: 0,
+        line_cache: &mut line_cache,
+        line_cache_on: std::env::var_os("VEYRA_NO_LINE_CACHE").is_none(),
         table_rows_cache: std::cell::RefCell::new(HashMap::new()),
         table_cache_epoch: std::cell::Cell::new(u64::MAX),
         marker_index_cache: std::cell::RefCell::new(HashMap::new()),
@@ -1320,6 +1388,7 @@ pub fn relayout_subtree(
     row_layouts.retain(|_, e| tree.boxes.contains_key(&e.node));
     let row_evicted = row_before - row_layouts.len();
     tree.row_layouts = row_layouts;
+    tree.line_cache = line_cache;
     if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() && row_hits + row_misses > 0 {
         eprintln!(
             "[row-cache] hits={} misses={} evicted={} kept={}",
@@ -1349,6 +1418,7 @@ pub fn relayout_subtree(
             delta
         );
     }
+    debug_print_line_cache();
     true
 }
 
@@ -1672,6 +1742,9 @@ struct Engine<'a> {
     row_layouts: &'a mut HashMap<u64, RowLayoutEntry>,
     row_hits: u64,
     row_misses: u64,
+    /// Plain-paragraph line-break plans reused across reflows.
+    line_cache: &'a mut HashMap<LinePlanKey, LinePlan>,
+    line_cache_on: bool,
     /// Table rows and captions already collected during this layout pass.
     /// Keyed by table node and guarded by the document's child epoch; the
     /// style engine is immutably borrowed for the whole pass, so a pass
@@ -1685,6 +1758,21 @@ struct Engine<'a> {
     /// few items. Read once, because the lock behind `env::var_os` is orders of
     /// magnitude slower than the check it guards.
     debug_grid: bool,
+}
+
+static DBG_LINE_ELIGIBLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DBG_LINE_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DBG_LINE_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn debug_print_line_cache() {
+    if std::env::var_os("VEYRA_DEBUG_LINES").is_some() {
+        eprintln!(
+            "[line-cache] eligible={} hits={} rebreaks={}",
+            DBG_LINE_ELIGIBLE.load(std::sync::atomic::Ordering::Relaxed),
+            DBG_LINE_HITS.load(std::sync::atomic::Ordering::Relaxed),
+            DBG_LINE_MISSES.load(std::sync::atomic::Ordering::Relaxed)
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1823,6 +1911,68 @@ fn layout_children<'a>(
 struct CachedTableRows {
     rows: Vec<(Option<NodeId>, Vec<NodeId>)>,
     captions: Vec<NodeId>,
+}
+
+/// Key for a cacheable plain paragraph: one text node directly in the
+/// block, no inline boxes or pseudos, no floats, no wrapping overrides and no
+/// bidi runs. Everything that can change the break positions is in the key.
+/// Rejected because the key does not cover them: ancestor inline boxes (their
+/// unions depend on glyph positions), generated content, atomic/box/newline
+/// tokens, floats (line insets vary per line), RTL or mixed bidirectional
+/// levels, `pre`/`pre-wrap`/`break-spaces`, `overflow-wrap`/`word-break`
+/// chunking, and groups with more than one child. A hit also compares the
+/// token widths recorded with the plan, so a later-loaded web font misses.
+fn line_plan_key(
+    items: &[NodeId],
+    doc: &Document,
+    style: &ComputedStyle,
+    tokens: &[InlineToken],
+    max_w: f32,
+    no_floats: bool,
+    base_level: u8,
+) -> Option<LinePlanKey> {
+    if !no_floats || base_level != 0 || style.direction != Direction::Ltr {
+        return None;
+    }
+    if !matches!(style.white_space, WhiteSpace::Normal | WhiteSpace::Nowrap)
+        || style.word_break != WordBreak::Normal
+        || style.overflow_wrap != OverflowWrap::Normal
+    {
+        return None;
+    }
+    if items.len() != 1 {
+        return None;
+    }
+    let text_node = items[0];
+    let text = match doc.node(text_node).map(|n| &n.node_type) {
+        Some(NodeType::Text(t)) => t,
+        _ => return None,
+    };
+    if !tokens.iter().all(|t| {
+        matches!(&t.kind, TokenKind::Text { .. } | TokenKind::Space { .. })
+            && t.node == Some(text_node)
+            && t.ancestors.is_empty()
+            && t.level == 0
+            && t.style.as_ref() == style
+    }) {
+        return None;
+    }
+    Some(LinePlanKey {
+        text: text.clone(),
+        font_family: style.font_family.clone(),
+        font_size: style.font_size_px().to_bits(),
+        font_weight: style.font_weight,
+        italic: style.font_style != FontStyle::Normal,
+        letter_spacing: style.letter_spacing.to_bits(),
+        word_spacing: style.word_spacing.to_bits(),
+        line_height: style.line_height.to_bits(),
+        white_space: white_space_tag(style.white_space),
+        text_transform: text_transform_tag(style.text_transform),
+        word_break: 0,
+        overflow_wrap: 0,
+        direction: 0,
+        max_w: max_w.to_bits(),
+    })
 }
 
 impl<'a> Engine<'a> {
@@ -3800,7 +3950,8 @@ impl<'a> Engine<'a> {
         if tokens.is_empty() {
             return (Vec::new(), 0.0);
         }
-        assign_levels(&mut tokens, crate::bidi::base_level(parent_style.direction));
+        let base_level = crate::bidi::base_level(parent_style.direction);
+        assign_levels(&mut tokens, base_level);
 
         // The line box is exactly `line-height` tall, even when that is
         // smaller than the font: clamping it up to the font size made a 56px
@@ -3814,6 +3965,61 @@ impl<'a> Engine<'a> {
         let mut line_insets: Vec<(f32, f32)> = Vec::new();
         let mut line_top = start_y;
         let mut cur_inset = float_insets(&self.active_floats, line_top, line_height, content);
+
+        let plain_key = line_plan_key(
+            items,
+            self.doc,
+            parent_style,
+            &tokens,
+            max_w,
+            self.active_floats.is_empty(),
+            base_level,
+        );
+        let hit_widths: Vec<u32> = if plain_key.is_some() {
+            tokens.iter().map(|t| t.width.to_bits()).collect()
+        } else {
+            Vec::new()
+        };
+        let mut hit_cached = false;
+        if let Some(key) = &plain_key {
+            DBG_LINE_ELIGIBLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if self.line_cache_on {
+                if let Some(plan) = self.line_cache.get(key) {
+                    let widths_match = plan.widths.len() == hit_widths.len()
+                        && plan.widths.iter().zip(hit_widths.iter()).all(|(a, b)| a == b);
+                    if widths_match {
+                        let mut cached = Vec::with_capacity(plan.lines.len());
+                        let mut valid = true;
+                        for plan_line in &plan.lines {
+                            let mut line = Vec::with_capacity(plan_line.len());
+                            for p in plan_line {
+                                if let Some(tok) = tokens.get(p.token) {
+                                    line.push(PlacedToken {
+                                        token: tok.clone(),
+                                        x: p.x,
+                                        w: p.w,
+                                        space_before: p.space_before,
+                                        src_index: Some(p.token),
+                                    });
+                                } else {
+                                    valid = false;
+                                    break;
+                                }
+                            }
+                            if !valid {
+                                break;
+                            }
+                            cached.push(line);
+                        }
+                        if valid {
+                            DBG_LINE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            lines = cached;
+                            hit_cached = true;
+                        }
+                    }
+                }
+            }
+        }
 
         let flush = |current: &mut Vec<PlacedToken>, lines: &mut Vec<Vec<PlacedToken>>, x: &mut f32| {
             if !current.is_empty() {
@@ -3830,7 +4036,11 @@ impl<'a> Engine<'a> {
         // descent + bottom padding/border (see `inline_extent`).
         let mut extents: HashMap<NodeId, (f32, f32)> = HashMap::new();
 
-        for token in tokens {
+        if !hit_cached {
+        if plain_key.is_some() {
+            DBG_LINE_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        for (token_index, token) in tokens.into_iter().enumerate() {
             match &token.kind {
                 TokenKind::Newline => {
                     // A `<br>` still has a box: a zero-width inline box on the
@@ -3999,7 +4209,7 @@ impl<'a> Engine<'a> {
                                     if current.is_empty() {
                                         line_insets.push(cur_inset);
                                     }
-                                    current.push(PlacedToken { token: t, x, w: cw, space_before: extra_space });
+                                    current.push(PlacedToken { token: t, x, w: cw, space_before: extra_space, src_index: Some(token_index) });
                                     x += cw;
                                     flush(&mut current, &mut lines, &mut x);
                                     line_top += line_height;
@@ -4021,7 +4231,7 @@ impl<'a> Engine<'a> {
                                 if current.is_empty() {
                                     line_insets.push(cur_inset);
                                 }
-                                current.push(PlacedToken { token: t, x: x + extra_space, w: tw, space_before: extra_space });
+                                current.push(PlacedToken { token: t, x: x + extra_space, w: tw, space_before: extra_space, src_index: Some(token_index) });
                                 x += extra_space + tw;
                             }
                             continue;
@@ -4031,13 +4241,14 @@ impl<'a> Engine<'a> {
                     if current.is_empty() {
                         line_insets.push(cur_inset);
                     }
-                    current.push(PlacedToken { token, x: tx, w: tw, space_before: extra_space });
+                    current.push(PlacedToken { token, x: tx, w: tw, space_before: extra_space, src_index: Some(token_index) });
                     x = tx + tw;
                     let _ = th;
                 }
             }
         }
         flush(&mut current, &mut lines, &mut x);
+        }
 
         // Rule L2 of the bidirectional algorithm: a line is laid out in visual
         // order. A run of one level is reversed when its level is odd, and the
@@ -4045,6 +4256,31 @@ impl<'a> Engine<'a> {
         // edge while an embedded Latin word keeps its own order.
         for line in lines.iter_mut() {
             reorder_visual(line);
+        }
+        if let Some(key) = plain_key {
+            if !hit_cached && self.line_cache_on {
+                let mut plan: Vec<Vec<PlannedToken>> = Vec::with_capacity(lines.len());
+                let mut ok = true;
+                for line in &lines {
+                    let mut planned_line = Vec::with_capacity(line.len());
+                    for p in line {
+                        match p.src_index {
+                            Some(index) => planned_line.push(PlannedToken { token: index, x: p.x, w: p.w, space_before: p.space_before }),
+                            None => { ok = false; break; }
+                        }
+                    }
+                    if !ok {
+                        break;
+                    }
+                    plan.push(planned_line);
+                }
+                if ok {
+                    if self.line_cache.len() >= 4096 {
+                        self.line_cache.clear();
+                    }
+                    self.line_cache.insert(key, LinePlan { lines: plan, widths: hit_widths });
+                }
+            }
         }
 
         let mut y = start_y;
@@ -9257,6 +9493,8 @@ struct PlacedToken {
     x: f32,
     w: f32,
     space_before: f32,
+    /// Which token of the group's token vector produced this placement.
+    src_index: Option<usize>,
 }
 
 /// ASCII whitespace as CSS collapsible whitespace. Notably NBSP is not here:
