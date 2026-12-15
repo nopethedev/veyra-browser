@@ -2289,6 +2289,186 @@ impl Page {
         self.layout_generation += 1;
     }
 
+    /// Debug check for the row layout cache: builds a fresh full layout of
+    /// the current document (its cache starts empty, so every row is laid
+    /// out uncached) and compares every box, metric, text run and image
+    /// against the tree this page is holding. Returns a one-line summary.
+    pub fn box_check(&self) -> String {
+        let s = self.state.borrow();
+        let Some(tree) = &self.layout else {
+            return "BOXCHECK no_layout".to_string();
+        };
+        let Some(fonts) = &s.fonts else {
+            return "BOXCHECK no_fonts".to_string();
+        };
+        let full = layout_document(
+            &s.doc,
+            &s.styles,
+            &**fonts,
+            &EngineImages(&s.images),
+            self.viewport,
+        );
+        let mut boxes_diff = 0usize;
+        let mut max_delta = 0.0f32;
+        let mut first = String::new();
+        let mut keys: HashSet<veyra_dom::NodeId> = tree.boxes.keys().copied().collect();
+        keys.extend(full.boxes.keys().copied());
+        for n in keys {
+            match (tree.boxes.get(&n), full.boxes.get(&n)) {
+                (Some(a), Some(b)) => {
+                    let d = (a.x - b.x)
+                        .abs()
+                        .max((a.y - b.y).abs())
+                        .max((a.w - b.w).abs())
+                        .max((a.h - b.h).abs());
+                    max_delta = max_delta.max(d);
+                    if d > 0.01 {
+                        boxes_diff += 1;
+                        if first.is_empty() {
+                            first = format!("box node={:?} inc={:?} full={:?}", n, a, b);
+                        }
+                    }
+                }
+                (a, b) => {
+                    boxes_diff += 1;
+                    if first.is_empty() {
+                        first = format!("box node={:?} inc={:?} full={:?}", n, a, b);
+                    }
+                }
+            }
+        }
+        let mut metrics_diff = 0usize;
+        let mut mkeys: HashSet<veyra_dom::NodeId> = tree.metrics.keys().copied().collect();
+        mkeys.extend(full.metrics.keys().copied());
+        for n in mkeys {
+            let same = match (tree.metrics.get(&n), full.metrics.get(&n)) {
+                (Some(a), Some(b)) => {
+                    let r = (a.border_box.x - b.border_box.x)
+                        .abs()
+                        .max((a.border_box.y - b.border_box.y).abs())
+                        .max((a.border_box.w - b.border_box.w).abs())
+                        .max((a.border_box.h - b.border_box.h).abs());
+                    let sc = (a.scroll.w - b.scroll.w).abs().max((a.scroll.h - b.scroll.h).abs());
+                    max_delta = max_delta.max(r).max(sc);
+                    r <= 0.01 && sc <= 0.01
+                }
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                metrics_diff += 1;
+            }
+        }
+        let mut text_diff = 0usize;
+        if tree.texts.len() != full.texts.len() {
+            text_diff += 1;
+            if first.is_empty() {
+                first = format!("text count inc={} full={}", tree.texts.len(), full.texts.len());
+            }
+        }
+        for (a, b) in tree.texts.iter().zip(full.texts.iter()) {
+            let d = (a.rect.x - b.rect.x)
+                .abs()
+                .max((a.rect.y - b.rect.y).abs())
+                .max((a.rect.w - b.rect.w).abs())
+                .max((a.rect.h - b.rect.h).abs())
+                .max((a.baseline - b.baseline).abs());
+            max_delta = max_delta.max(d);
+            if a.node != b.node || a.text != b.text || d > 0.01 {
+                text_diff += 1;
+                if first.is_empty() {
+                    first = format!(
+                        "text node={:?}/{:?} text={:?}/{:?} inc={:?} full={:?}",
+                        a.node, b.node, a.text, b.text, a.rect, b.rect
+                    );
+                }
+            }
+        }
+        let mut image_diff = 0usize;
+        if tree.images.len() != full.images.len() {
+            image_diff += 1;
+            if first.is_empty() {
+                first = format!("image count inc={} full={}", tree.images.len(), full.images.len());
+            }
+        }
+        for (a, b) in tree.images.iter().zip(full.images.iter()) {
+            let d = (a.rect.x - b.rect.x)
+                .abs()
+                .max((a.rect.y - b.rect.y).abs())
+                .max((a.rect.w - b.rect.w).abs())
+                .max((a.rect.h - b.rect.h).abs());
+            max_delta = max_delta.max(d);
+            if a.node != b.node || d > 0.01 {
+                image_diff += 1;
+            }
+        }
+        // Whole-table comparison: every box in the `#results` table, the
+        // rows, cells and their descendants, incremental against full.
+        let mut table_boxes = 0usize;
+        let mut table_diff = 0usize;
+        if let Some(tbl) = s
+            .doc
+            .elements_in_document_order()
+            .into_iter()
+            .find(|n| s.doc.tag_name(*n) == "table" && s.doc.attr(*n, "id") == Some("results"))
+        {
+            fn walk_dom(doc: &veyra_dom::Document, n: veyra_dom::NodeId, out: &mut Vec<veyra_dom::NodeId>) {
+                out.push(n);
+                for c in doc.children(n) {
+                    walk_dom(doc, *c, out);
+                }
+            }
+            let mut tns = Vec::new();
+            walk_dom(&s.doc, tbl, &mut tns);
+            for n in tns {
+                if tree.boxes.contains_key(&n) || full.boxes.contains_key(&n) {
+                    table_boxes += 1;
+                }
+                let same = match (tree.boxes.get(&n), full.boxes.get(&n)) {
+                    (Some(a), Some(b)) => {
+                        (a.x - b.x).abs() <= 0.01
+                            && (a.y - b.y).abs() <= 0.01
+                            && (a.w - b.w).abs() <= 0.01
+                            && (a.h - b.h).abs() <= 0.01
+                    }
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same {
+                    table_diff += 1;
+                }
+            }
+        }
+        let content_diff = if (tree.content_size.w - full.content_size.w).abs() > 0.01
+            || (tree.content_size.h - full.content_size.h).abs() > 0.01
+        {
+            max_delta = max_delta.max(
+                (tree.content_size.w - full.content_size.w)
+                    .abs()
+                    .max((tree.content_size.h - full.content_size.h).abs()),
+            );
+            1
+        } else {
+            0
+        };
+        let total = boxes_diff + metrics_diff + text_diff + image_diff + content_diff;
+        if total > 0 && !first.is_empty() {
+            eprintln!("BOXCHECK first_diff: {first}");
+        }
+        format!(
+            "boxes={} boxes_diff={} table_boxes={} table_diff={} metrics_diff={} text_diff={} image_diff={} content_diff={} max_delta={:.4}",
+            tree.boxes.len(),
+            boxes_diff,
+            table_boxes,
+            table_diff,
+            metrics_diff,
+            text_diff,
+            image_diff,
+            content_diff,
+            max_delta
+        )
+    }
+
     pub fn ensure_layout(&mut self) {
         if self.layout.is_none() {
             self.rebuild();

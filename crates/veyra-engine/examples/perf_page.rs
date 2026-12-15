@@ -160,6 +160,39 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     let nav_to_first_paint_ms = load_only_ms + first_paint_ms;
     let cpu_after_paint_ns = cpu_ns();
 
+    // Optional row-cache geometry check: compare the whole held layout tree
+    // against a fresh full layout of the same document (empty row cache).
+    // `--rowmut=1` also inserts a row in the middle of testsite's table and
+    // removes a later row, checking the boxes after each change.
+    if arg("rowmut", 0.0) > 0.0 {
+        let js_insert = "(()=>{const tb=document.querySelector('#results tbody');if(!tb)return 'no tbody';const rows=tb.children;const mid=Math.max(2,Math.floor(rows.length/2));const src=rows[mid];const c=src.cloneNode(true);const th=c.querySelector('th');if(th)th.textContent='Inserted middle';tb.insertBefore(c,src);return rows.length})()";
+        let t0 = (page.timings.subtree_layouts, page.timings.full_layouts);
+        if let Err(e) = page.run_js(js_insert) {
+            eprintln!("ROWCHECK insert js error {e}");
+        }
+        page.paint();
+        eprintln!(
+            "ROWCHECK stage=insert subtree_added={} full_added={} {}",
+            page.timings.subtree_layouts - t0.0,
+            page.timings.full_layouts - t0.1,
+            page.box_check()
+        );
+        let js_remove = "(()=>{const tb=document.querySelector('#results tbody');if(!tb)return 'no tbody';const rows=tb.children;const i=Math.min(rows.length-1,Math.floor(rows.length/2)+7);rows[i].remove();return rows.length})()";
+        let t1 = (page.timings.subtree_layouts, page.timings.full_layouts);
+        if let Err(e) = page.run_js(js_remove) {
+            eprintln!("ROWCHECK remove js error {e}");
+        }
+        page.paint();
+        eprintln!(
+            "ROWCHECK stage=remove subtree_added={} full_added={} {}",
+            page.timings.subtree_layouts - t1.0,
+            page.timings.full_layouts - t1.1,
+            page.box_check()
+        );
+    }
+    if arg("boxcheck", 0.0) > 0.0 {
+        eprintln!("ROWCHECK stage=settle {}", page.box_check());
+    }
     let scroll_max = page.max_scroll();
     let frames = frames.max(1);
     let mut frame_times = Vec::with_capacity(frames);
