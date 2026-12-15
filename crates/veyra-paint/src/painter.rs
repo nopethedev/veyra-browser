@@ -2,6 +2,7 @@
 //! shadows, images, text, form controls, clipping, scrolling, opacity and
 //! 2D transforms.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -75,6 +76,10 @@ pub struct PaintKey {
 pub struct PaintSnapshot {
     texts: HashMap<Option<NodeId>, Vec<u32>>,
     hidden: HashSet<NodeId>,
+    /// Layered descendants per stacking context, keyed by the context box's
+    /// address. The snapshot is tied to one layout tree, so the paths and
+    /// clips stay valid across this tree's paint regions.
+    layers: RefCell<HashMap<usize, Rc<Vec<CachedHoist>>>>,
 }
 
 impl PaintSnapshot {
@@ -94,8 +99,42 @@ impl PaintSnapshot {
         if dbg_paint() {
             DBG_HID.fetch_add(tree_count_boxes(tree) as u64, std::sync::atomic::Ordering::Relaxed);
         }
-        Rc::new(PaintSnapshot { texts, hidden })
+        Rc::new(PaintSnapshot { texts, hidden, layers: RefCell::new(HashMap::new()) })
     }
+
+    fn layers_for(&self, key: usize, context: &LayoutBox) -> Rc<Vec<CachedHoist>> {
+        if let Some(cached) = self.layers.borrow().get(&key) {
+            if dbg_paint() { DBG_LAYER_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+            return cached.clone();
+        }
+        let mut out = Vec::new();
+        let mut visited = 0u64;
+        collect_layers_cached(context, &mut Vec::new(), &mut Vec::new(), &mut out, &mut visited);
+        if dbg_paint() {
+            DBG_LAYER_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            DBG_LAYER_BOXES.fetch_add(visited, std::sync::atomic::Ordering::Relaxed);
+            DBG_LAYER_ITEMS.fetch_add(out.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            DBG_LAYER_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let cached = Rc::new(out);
+        self.layers.borrow_mut().insert(key, cached.clone());
+        cached
+    }
+}
+
+/// One layered descendant of a stacking context: its child-index path from
+/// the context and the overflow clips between them.
+#[derive(Debug, Clone)]
+struct CachedHoist {
+    path: Vec<usize>,
+    clips: Vec<Rect>,
+}
+
+fn resolve_layer_path<'b>(mut b: &'b LayoutBox, path: &[usize]) -> Option<&'b LayoutBox> {
+    for &i in path {
+        b = b.children.get(i)?;
+    }
+    Some(b)
 }
 
 fn tree_count_boxes(tree: &LayoutTree) -> usize {
@@ -218,14 +257,24 @@ static DBG_SNAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 static DBG_FRAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DBG_HID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DBG_REG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DBG_LAYER_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DBG_LAYER_BOXES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DBG_LAYER_ITEMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DBG_LAYER_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DBG_LAYER_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn dbg_paint() -> bool { std::env::var_os("VEYRA_DEBUG_PC").is_some() }
 fn dbg_paint_print() {
     if !dbg_paint() { return; }
-    eprintln!("PC reg={} snap={} frag={} hid={}",
+    eprintln!("PC reg={} snap={} frag={} hid={} lscan={} lbox={} litem={} lhit={} lmiss={}",
         DBG_REG.load(std::sync::atomic::Ordering::Relaxed),
         DBG_SNAP.load(std::sync::atomic::Ordering::Relaxed),
         DBG_FRAG.load(std::sync::atomic::Ordering::Relaxed),
-        DBG_HID.load(std::sync::atomic::Ordering::Relaxed));
+        DBG_HID.load(std::sync::atomic::Ordering::Relaxed),
+        DBG_LAYER_SCANS.load(std::sync::atomic::Ordering::Relaxed),
+        DBG_LAYER_BOXES.load(std::sync::atomic::Ordering::Relaxed),
+        DBG_LAYER_ITEMS.load(std::sync::atomic::Ordering::Relaxed),
+        DBG_LAYER_HITS.load(std::sync::atomic::Ordering::Relaxed),
+        DBG_LAYER_MISSES.load(std::sync::atomic::Ordering::Relaxed));
 }
 
 pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMode) -> Canvas {
@@ -250,6 +299,7 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
         layer_budget: 6,
         svg_cache: HashMap::new(),
         fixed_mode: mode,
+        layer_cache: std::env::var_os("VEYRA_NO_LAYER_CACHE").is_none(),
         cull: std::env::var_os("VEYRA_PAINT_NO_CULL").is_none(),
         caret: cfg.caret,
         root: cfg.tree.root.as_ref().map(|r| r as *const LayoutBox).unwrap_or(std::ptr::null()),
@@ -319,6 +369,7 @@ struct Painter<'a> {
     /// colour, so a repeated icon is only drawn once.
     svg_cache: HashMap<(usize, u32, u32, u32), Arc<Image>>,
     fixed_mode: FixedMode,
+    layer_cache: bool,
     cull: bool,
     caret: Option<(NodeId, usize, usize)>,
     /// The root box, which is always a stacking context.
@@ -329,11 +380,6 @@ struct Painter<'a> {
 /// A box painted in its stacking context's positioned layers rather than
 /// where it sits in the tree, with the overflow clips of its ancestors
 /// between that stacking context and itself (page coordinates).
-struct Hoisted<'b> {
-    b: &'b LayoutBox,
-    clips: Vec<Rect>,
-}
-
 /// Painted in a positioned layer: positioned boxes, and boxes that paint
 /// as if positioned (opacity below 1, transforms).
 fn is_layered(b: &LayoutBox) -> bool {
@@ -617,29 +663,55 @@ impl<'a> Painter<'a> {
     /// siblings, so a `z-index: 3` search box nested in an early wrapper
     /// still paints over a later `position: fixed` photo.
     fn paint_stacking_context(&mut self, b: &LayoutBox) {
-        let mut layers = Vec::new();
-        collect_layers(b, &mut Vec::new(), &mut layers);
-        let (mut negative, rest): (Vec<_>, Vec<_>) = layers.into_iter().partition(|h| layer_z(h.b) < 0);
-        let (zero, mut positive): (Vec<_>, Vec<_>) = rest.into_iter().partition(|h| layer_z(h.b) == 0);
-        negative.sort_by_key(|h| layer_z(h.b));
-        positive.sort_by_key(|h| layer_z(h.b));
-        for h in &negative {
-            self.paint_hoisted(h);
+        let key = b as *const LayoutBox as usize;
+        let cached: Rc<Vec<CachedHoist>> = if self.layer_cache {
+            self.snapshot.layers_for(key, b)
+        } else {
+            // Diagnostic path for counting what the scan does: build the same
+            // list without storing it.
+            let mut out = Vec::new();
+            let mut visited = 0u64;
+            collect_layers_cached(b, &mut Vec::new(), &mut Vec::new(), &mut out, &mut visited);
+            if dbg_paint() {
+                DBG_LAYER_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                DBG_LAYER_BOXES.fetch_add(visited, std::sync::atomic::Ordering::Relaxed);
+                DBG_LAYER_ITEMS.fetch_add(out.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+            Rc::new(out)
+        };
+        let mut negative: Vec<(&LayoutBox, &CachedHoist)> = Vec::new();
+        let mut zero: Vec<(&LayoutBox, &CachedHoist)> = Vec::new();
+        let mut positive: Vec<(&LayoutBox, &CachedHoist)> = Vec::new();
+        for h in cached.iter() {
+            let layer_b = resolve_layer_path(b, &h.path).expect("cached layer path is in this tree");
+            let z = layer_z(layer_b);
+            if z < 0 {
+                negative.push((layer_b, h));
+            } else if z == 0 {
+                zero.push((layer_b, h));
+            } else {
+                positive.push((layer_b, h));
+            }
+        }
+        negative.sort_by_key(|(layer_b, _)| layer_z(layer_b));
+        positive.sort_by_key(|(layer_b, _)| layer_z(layer_b));
+        for (layer_b, h) in &negative {
+            self.paint_hoisted(layer_b, &h.clips);
         }
         self.paint_flow_children(b);
         self.paint_own_text(b);
-        for h in zero.iter().chain(positive.iter()) {
-            self.paint_hoisted(h);
+        for (layer_b, h) in zero.iter().chain(positive.iter()) {
+            self.paint_hoisted(layer_b, &h.clips);
         }
     }
 
-    fn paint_hoisted(&mut self, h: &Hoisted) {
+    fn paint_hoisted(&mut self, layer_b: &LayoutBox, clips: &[Rect]) {
         let depth = self.clip.len();
-        for r in &h.clips {
+        for r in clips {
             let mapped = self.map(*r).intersection(&self.clip_rect());
             self.clip.push(mapped);
         }
-        self.paint_box(h.b, false);
+        self.paint_box(layer_b, false);
         self.clip.truncate(depth);
     }
 
@@ -2320,16 +2392,26 @@ fn collect_hidden_nodes(b: &LayoutBox, inherited: bool, out: &mut HashSet<NodeId
 
 /// Layered descendants of a stacking context in tree order, not looking
 /// inside nested stacking contexts (they paint their own), each with the
-/// overflow clips between the context and itself.
-fn collect_layers<'b>(b: &'b LayoutBox, clips: &mut Vec<Rect>, out: &mut Vec<Hoisted<'b>>) {
-    for c in &b.children {
+/// overflow clips between the context and itself. Paths are child indices
+/// from the context so the result can be cached in the layout-tied snapshot.
+fn collect_layers_cached(
+    b: &LayoutBox,
+    clips: &mut Vec<Rect>,
+    path: &mut Vec<usize>,
+    out: &mut Vec<CachedHoist>,
+    visited: &mut u64,
+) {
+    for (i, c) in b.children.iter().enumerate() {
+        *visited += 1;
+        path.push(i);
         if is_layered(c) {
-            out.push(Hoisted { b: c, clips: clips.clone() });
+            out.push(CachedHoist { path: path.clone(), clips: clips.clone() });
             let nested_context = matches!(c.style.position, Position::Fixed | Position::Sticky)
                 || (c.style.position != Position::Static && !c.style.z_index_auto)
                 || c.style.opacity < 0.999
                 || c.style.transform.is_some();
             if nested_context {
+                path.pop();
                 continue;
             }
         }
@@ -2337,11 +2419,12 @@ fn collect_layers<'b>(b: &'b LayoutBox, clips: &mut Vec<Rect>, out: &mut Vec<Hoi
         // positioned descendants still belong to this one.
         if c.clip {
             clips.push(c.padding_box());
-            collect_layers(c, clips, out);
+            collect_layers_cached(c, clips, path, out, visited);
             clips.pop();
         } else {
-            collect_layers(c, clips, out);
+            collect_layers_cached(c, clips, path, out, visited);
         }
+        path.pop();
     }
 }
 
