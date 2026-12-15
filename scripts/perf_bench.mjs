@@ -37,7 +37,17 @@ const flag = (name, fallback) => {
 };
 const has = (name) => args.includes(`--${name}`);
 
-const REPEAT = Math.max(1, Number(flag('repeat', 3)));
+// Runs per page. The first WARMUP runs are thrown away: the first process of
+// a page pays for the file cache and for the engine's own startup writes, and
+// on this shared VM one run can land while another tenant is busy.
+const RUNS = Math.max(1, Number(flag('runs', flag('repeat', 5))));
+const WARMUP = Math.max(0, Number(flag('warmup', 1)));
+// Two builds, run alternately, so machine noise hits both equally:
+//   --ab=target/release/examples/perf_page,/tmp/old/perf_page
+const AB = flag('ab', '')
+  .split(',')
+  .map((v) => v.trim())
+  .filter(Boolean);
 const VIEWPORT = flag('viewport', '1024x768');
 const [WIDTH, HEIGHT] = VIEWPORT.split('x').map(Number);
 const WAIT = Number(flag('wait', 4000));
@@ -266,10 +276,10 @@ async function waitFor(url, tries = 40) {
 // Async on purpose: the benchmark's own page server runs inside this Node
 // process, and a synchronous spawn would block the event loop so the engine's
 // request could never be answered (it timed out after 25 s instead).
-function runOnce(url) {
+function runOnce(url, bin = BIN) {
   return new Promise((resolve) => {
     const child = spawn(
-      BIN,
+      bin,
       [url, `--width=${WIDTH}`, `--height=${HEIGHT}`, `--wait=${WAIT}`, `--frames=${FRAMES}`],
       { stdio: ['ignore', 'pipe', 'pipe'] },
     );
@@ -302,7 +312,8 @@ const median = (v) => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 
-function summarise(runs) {
+function summarise(all) {
+  const runs = all.slice(Math.min(WARMUP, Math.max(0, all.length - 1)));
   const ok = runs.filter((r) => !r.error);
   if (!ok.length) return { error: runs[runs.length - 1]?.error || 'no run' };
   const row = { runs: ok.length, elements: ok[0].elements, document_height: ok[0].document_height };
@@ -310,8 +321,11 @@ function summarise(runs) {
   for (const key of [...METRICS, ...DIAG]) {
     const values = ok.map((r) => r[key]).filter((v) => typeof v === 'number');
     if (!values.length) continue;
-    row[key] = round(Math.min(...values));
-    row[`${key}_median`] = round(median(values));
+    // The median is the number to compare: one slow run cannot move it, and
+    // the spread says how far the kept runs were from each other.
+    row[key] = round(median(values));
+    row[`${key}_min`] = round(Math.min(...values));
+    row[`${key}_max`] = round(Math.max(...values));
     row.spread[key] = round(Math.max(...values) - Math.min(...values));
   }
   // One CPU number for the whole page: load + settle + scroll frames.
@@ -370,7 +384,9 @@ const report = {
   build: sha,
   viewport: `${WIDTH}x${HEIGHT}`,
   settings: {
-    repeat: REPEAT,
+    runs: RUNS,
+    warmup: WARMUP,
+    ab: AB,
     wait_ms: WAIT,
     frames: FRAMES,
     env: Object.fromEntries(
@@ -379,7 +395,8 @@ const report = {
   },
   method:
     'Local deterministic pages (plus the testsite) through examples/perf_page, one fresh process per run, ' +
-    'minimum of each timing over the repeats. nav_to_first_paint_ms = navigation start to load finish plus ' +
+    'median of each timing over the runs kept (the first warmup run of each page is dropped, and a delta ' +
+    'counts only when it is larger than the spread of the kept runs). nav_to_first_paint_ms = navigation start to load finish plus ' +
     'first raster; parse_ms = HTML parse; style_ms/layout_ms = cumulative across rebuilds; script_ms = script ' +
     'evaluation + DOMContentLoaded + event pump; frame_p95_ms = 48 scroll frames of timers + one 120 px wheel ' +
     'notch + repaint; peak_rss_mb = VmHWM.',
@@ -394,7 +411,28 @@ for (const page of corpus) {
     continue;
   }
   const runs = [];
-  for (let i = 0; i < REPEAT; i++) runs.push(await runOnce(page.url));
+  const abRuns = AB.length === 2 ? [[], []] : null;
+  const total = RUNS + WARMUP;
+  for (let i = 0; i < total; i++) {
+    if (abRuns) {
+      // Alternate the two builds run by run so both see the same machine.
+      abRuns[0].push(await runOnce(page.url, AB[0]));
+      abRuns[1].push(await runOnce(page.url, AB[1]));
+    } else {
+      runs.push(await runOnce(page.url));
+    }
+  }
+  if (abRuns) {
+    const [a, b] = abRuns.map((r) => summarise(r));
+    report.rows.push({ name: page.name, url: page.url, ...a });
+    report.ab = report.ab || { a: AB[0], b: AB[1], rows: [] };
+    report.ab.rows.push({ name: page.name, a, b });
+    const line = (row) =>
+      `${row.cpu_load_ms} / ${row.first_paint_ms} / ${row.frame_p95_ms} (±${row.spread.cpu_load_ms}/${row.spread.first_paint_ms}/${row.spread.frame_p95_ms})`;
+    console.log(`cpu_load/first_paint/frame_p95  A ${line(a)}  B ${line(b)}`);
+    fs.writeFileSync(path.join(OUT, 'bench.json'), JSON.stringify(report, null, 2));
+    continue;
+  }
   const row = { name: page.name, url: page.url, ...summarise(runs) };
   report.rows.push(row);
   if (row.error) console.log(`FAILED: ${row.error}`);
@@ -423,7 +461,7 @@ function loadBaseline() {
 const lines = [];
 lines.push('# Veyra performance benchmark', '');
 lines.push(`Generated ${report.generatedAt} from build \`${report.build}\`, viewport ${report.viewport}.`);
-lines.push(`Settings: ${REPEAT} run(s) per page (minimum kept), wait ${WAIT} ms, ${FRAMES} scroll frames.`);
+lines.push(`Settings: ${RUNS} run(s) per page plus ${WARMUP} warmup (median kept, spread shown), wait ${WAIT} ms, ${FRAMES} scroll frames.`);
 if (Object.keys(report.settings.env).length) {
   lines.push(`Engine environment: ${Object.entries(report.settings.env).map(([k, v]) => `\`${k}=${v}\``).join(', ')}.`);
 }
@@ -454,7 +492,7 @@ if (base) {
   const b = new Map(base.rows.filter((r) => !r.error).map((r) => [r.name, r]));
   lines.push('', '## Change against the baseline', '');
   lines.push(`Baseline build \`${base.build}\` from ${base.generatedAt}.`);
-  lines.push('', 'A delta is called a change only when it is larger than the spread of that metric over the repeats.');
+  lines.push('', 'Values are medians. A delta is called a change only when it is larger than the spread of that metric over the kept runs.');
   lines.push('', `| page | metric | baseline | now | delta | spread |`, `|---|---|---:|---:|---:|---:|`);
   for (const row of sorted) {
     const old = b.get(row.name);
@@ -469,6 +507,25 @@ if (base) {
         `| ${row.name} | ${m} | ${old[m]} | ${row[m]} | ${significant ? '' : '~'}` +
           `${delta > 0 ? '+' : ''}${round(delta)} (${pct > 0 ? '+' : ''}${round(pct)}%) | ${round(spread)} |`,
       );
+    }
+  }
+}
+
+if (report.ab) {
+  // Two builds, alternating: a win needs the medians to separate by more than
+  // the larger spread of the two.
+  lines.push('', '## A/B over two builds', '');
+  lines.push(`A \`${report.ab.a}\`, B \`${report.ab.b}\`, alternating run by run.`);
+  lines.push('', '| page | metric | A median | A spread | B median | B spread | verdict |');
+  lines.push('|---|---|---:|---:|---:|---:|---|');
+  for (const r of report.ab.rows) {
+    if (r.a.error || r.b.error) continue;
+    for (const m of ['cpu_cost_ms', 'cpu_load_ms', 'cpu_scroll_ms', 'nav_to_first_paint_ms', 'first_paint_ms', 'layout_ms', 'style_ms', 'frame_p95_ms']) {
+      if (typeof r.a[m] !== 'number' || typeof r.b[m] !== 'number') continue;
+      const spread = Math.max(r.a.spread[m] ?? 0, r.b.spread[m] ?? 0);
+      const delta = r.b[m] - r.a[m];
+      const verdict = Math.abs(delta) > spread ? (delta < 0 ? 'B faster' : 'A faster') : 'same';
+      lines.push(`| ${r.name} | ${m} | ${r.a[m]} | ${r.a.spread[m] ?? 0} | ${r.b[m]} | ${r.b.spread[m] ?? 0} | ${verdict} |`);
     }
   }
 }
