@@ -484,6 +484,10 @@ pub struct StyleEngine {
     /// `::after`, as in `RuleIndex::entries`. When no rule targets one, its
     /// cascade per element cannot produce `content` and is skipped.
     pseudo_masks: u8,
+    /// Whether any declaration that won a cascade so far uses a `ch` or `ex`
+    /// unit, the only lengths the document-wide font ratios can move. A page
+    /// with none of them needs no restyle when the ratios change.
+    font_units_used: std::cell::Cell<bool>,
 }
 
 /// Everything the cascade can read about one element that a key can hold:
@@ -638,6 +642,7 @@ impl StyleEngine {
             struct_tests: Vec::new(),
             cache_pass: false,
             pseudo_masks: 0xFF,
+            font_units_used: std::cell::Cell::new(false),
         }
     }
 
@@ -955,6 +960,13 @@ impl StyleEngine {
         out.into_iter().map(|(_, d)| d).collect()
     }
 
+    /// True when some winning declaration uses `ch` or `ex`, so a change of
+    /// the document-wide font ratios can change a length. When false nothing
+    /// the ratios feed was ever asked for, and a restyle changes no style.
+    pub fn uses_font_units(&self) -> bool {
+        self.font_units_used.get()
+    }
+
     pub fn style(&self, node: NodeId) -> &ComputedStyle {
         self.styles.get(&node).map(|s| s.as_ref()).unwrap_or(&self.fallback)
     }
@@ -982,6 +994,7 @@ impl StyleEngine {
         // A style pass is a stable snapshot of the DOM, so `:has()` answers
         // can be reused within it and must not survive into the next one.
         veyra_dom::selector::clear_has_cache();
+        self.font_units_used.set(false);
         // A document without a doctype renders in quirks mode, which adds
         // Chromium's quirks UA rules (tables reset font inheritance, forms
         // get a bottom margin).
@@ -1674,6 +1687,7 @@ impl StyleEngine {
         // size:16ch}` then `.hero{font-family:Mona Sans}`). Reapply the length
         // declarations that use those units now that the font is known.
         if matched.iter().any(|(d, ..)| uses_font_units(&d.name, &d.value)) {
+            self.font_units_used.set(true);
             for (d, ..) in &matched {
                 if !uses_font_units(&d.name, &d.value) {
                     continue;

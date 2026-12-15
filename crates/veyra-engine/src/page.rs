@@ -2055,7 +2055,11 @@ impl Page {
                 if x > 0.0 { x / 16.0 } else { 0.5 },
             )
         };
-        if veyra_css::values::set_font_ratios(ch_ratio, ex_ratio) {
+        // With no `ch`/`ex` length in any winning declaration, the ratios feed
+        // nothing, and a restyle over the whole document would change no style.
+        // dom-large paid 42 ms for that on every load.
+        let ratios_moved = veyra_css::values::set_font_ratios(ch_ratio, ex_ratio);
+        if ratios_moved && self.state.borrow().styles.uses_font_units() {
             let t_ratio = std::time::Instant::now();
             let mut s = self.state.borrow_mut();
             s.styles.set_viewport(self.viewport.w, self.viewport.h);
