@@ -97,6 +97,20 @@ fn cpu_ns() -> u64 {
     total
 }
 
+/// User and system CPU ticks for this process from `/proc/self/stat` (fields
+/// 14 and 15). This is the user+system time the harness reports beside wall
+/// time; Linux counts it in 100 Hz ticks (10 ms).
+fn proc_cpu_ticks() -> (u64, u64) {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return (0, 0);
+    };
+    let fields: Vec<&str> = rest.split_whitespace().collect();
+    let user = fields.get(11).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let sys = fields.get(12).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    (user, sys)
+}
+
 fn rss_kb(field: &str) -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     for line in status.lines() {
@@ -120,6 +134,7 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     COUNTING.store(std::env::args().any(|a| a == "--alloc"), Ordering::Relaxed);
     let cpu_started = cpu_ns();
+    let (proc_user_start, proc_sys_start) = proc_cpu_ticks();
     let load_started = Instant::now();
     let mut page = Page::load(
         url,
@@ -380,6 +395,9 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     // Style/layout/paint counters keep accumulating during the scroll loop,
     // so read the final values, not the snapshot taken when the load ended.
     let (allocs_end, bytes_end) = alloc_counts();
+    let (proc_user_end, proc_sys_end) = proc_cpu_ticks();
+    let proc_user_ms = proc_user_end.saturating_sub(proc_user_start) as f64 * 10.0;
+    let proc_sys_ms = proc_sys_end.saturating_sub(proc_sys_start) as f64 * 10.0;
     let cpu_end_ns = cpu_ns();
     timings = page.timings;
     frame_times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -421,6 +439,9 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "cpu_total_ms": ((cpu_end_ns.saturating_sub(cpu_started)) as f64 / 1_000_000.0 * 10.0)
             .round()
             / 10.0,
+        "proc_user_ms": (proc_user_ms * 10.0).round() / 10.0,
+        "proc_sys_ms": (proc_sys_ms * 10.0).round() / 10.0,
+        "proc_cpu_ms": ((proc_user_ms + proc_sys_ms) * 10.0).round() / 10.0,
         "cpu_settle_ms": ((cpu_settle_ns.saturating_sub(cpu_load_ns + cpu_started)) as f64
             / 1_000_000.0
             * 10.0)

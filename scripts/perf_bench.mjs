@@ -67,12 +67,15 @@ const SERVE_LOG = process.env.PERF_SERVE_LOG === '1';
 // Kept in the report for diagnosis, not compared in the table.
 const DIAG = [
   'rebuilds', 'paints', 'damage_paints', 'dcl_ms', 'fetch_ms', 'load_ms', 'evloop_ms',
-  'cpu_load_ms', 'cpu_scroll_ms', 'cpu_total_ms',
+  'cpu_load_ms', 'cpu_scroll_ms', 'cpu_total_ms', 'proc_user_ms', 'proc_sys_ms',
 ];
 
 const METRICS = [
-  // CPU time is the comparison metric: this VM is shared, and wall clock moves
-  // with the other tenants while CPU time does not.
+  // Process CPU time (user+system from /proc/self/stat) is the comparison
+  // metric: this VM is shared, and wall clock moves with the other tenants
+  // while CPU time does not. wall_ms is the outer time around one run.
+  'proc_cpu_ms',
+  'wall_ms',
   'cpu_cost_ms',
   'nav_to_first_paint_ms',
   'parse_ms',
@@ -132,6 +135,35 @@ const PAGES = {
   a { color: #0645ad; }
   h2 { font-size: 22px; margin: 24px 0 12px; }
 </style></head><body><main>${body.join('\n')}</main></body></html>`;
+  },
+
+  // A long article: many paragraphs with inline runs, fixed text width and no
+  // script. Scrolling changes only the viewport, so paint and layout caches
+  // get a fair chance to reuse their work here.
+  'article': () => {
+    const r = rng(41);
+    const parts = [];
+    for (let i = 0; i < 320; i++) {
+      if (i % 20 === 0) parts.push(`<h2 id="s${i}">Section ${i / 20 + 1}: ${sentence(r, 4)}</h2>`);
+      parts.push(
+        `<p>${sentence(r, 18)} <em>${sentence(r, 7)}</em> ${sentence(r, 13)} ` +
+          `<a href="#note-${i}">${sentence(r, 5)}</a> ${sentence(r, 12)} ` +
+          `<strong>${sentence(r, 6)}</strong> ${sentence(r, 11)}</p>`,
+      );
+      if (i % 31 === 0) parts.push(`<blockquote><p>${sentence(r, 12)} <em>${sentence(r, 5)}</em>.</p></blockquote>`);
+    }
+    return `<!doctype html><html><head><meta charset="utf-8"><title>article</title>
+<style>
+  body { margin: 0; font: 17px/1.55 sans-serif; color: #222; background: #fff; }
+  article { width: 720px; margin: 0 auto; padding: 32px 0 96px; }
+  h2 { font-size: 24px; margin: 28px 0 12px; }
+  p { margin: 0 0 14px; }
+  em { font-style: italic; }
+  strong { font-weight: 700; }
+  a { color: #0645ad; text-decoration: underline; }
+  blockquote { margin: 16px 0; padding: 4px 16px; border-left: 3px solid #ccc; color: #444; }
+  blockquote p { margin: 0; }
+</style></head><body><article>${parts.join('\n')}</article></body></html>`;
   },
 
   // Table layout: automatic columns over a wide grid, the slowest layout path.
@@ -282,6 +314,7 @@ async function waitFor(url, tries = 40) {
 // request could never be answered (it timed out after 25 s instead).
 function runOnce(url, bin = BIN) {
   return new Promise((resolve) => {
+    const started = process.hrtime.bigint();
     const child = spawn(
       bin,
       [url, `--width=${WIDTH}`, `--height=${HEIGHT}`, `--wait=${WAIT}`, `--frames=${FRAMES}`],
@@ -294,15 +327,16 @@ function runOnce(url, bin = BIN) {
     child.stderr.on('data', (d) => (stderr += d));
     child.on('close', (code) => {
       clearTimeout(timer);
+      const wall_ms = Math.round(Number(process.hrtime.bigint() - started) / 1e6 * 10) / 10;
       const line = stdout.split('\n').find((l) => l.startsWith('PERF '));
       if (!line) {
-        resolve({ error: stderr.split('\n').filter(Boolean).slice(-1)[0] || `exit ${code}` });
+        resolve({ error: stderr.split('\n').filter(Boolean).slice(-1)[0] || `exit ${code}`, wall_ms });
         return;
       }
       try {
-        resolve(JSON.parse(line.slice(5)));
+        resolve({ ...JSON.parse(line.slice(5)), wall_ms });
       } catch (e) {
-        resolve({ error: `bad json: ${e}` });
+        resolve({ error: `bad json: ${e}`, wall_ms });
       }
     });
   });
@@ -338,13 +372,18 @@ function summarise(all) {
     row.load_median = Math.round(median(loads) * 100) / 100;
     row.load_max = Math.round(Math.max(...loads) * 100) / 100;
   }
-  // One CPU number for the whole page: load + settle + scroll frames.
-  // Copy its min/max/spread too, so the A/B table has data for this alias.
-  if (typeof row.cpu_total_ms === 'number') {
-    row.cpu_cost_ms = row.cpu_total_ms;
-    row.cpu_cost_ms_min = row.cpu_total_ms_min;
-    row.cpu_cost_ms_max = row.cpu_total_ms_max;
-    row.spread.cpu_cost_ms = row.spread.cpu_total_ms;
+  // One whole-page CPU number: user+system time from /proc/self/stat when the
+  // child reports it, otherwise the older schedstat reading. Copy min/spread
+  // so the A/B table has data for this alias too.
+  for (const [alias, src] of [['cpu_cost_ms', 'proc_cpu_ms'], ['cpu_cost_ms', 'cpu_total_ms']]) {
+    if (typeof row[alias] === 'number') break;
+    if (typeof row[src] === 'number') {
+      row[alias] = row[src];
+      row[`${alias}_min`] = row[`${src}_min`];
+      row[`${alias}_max`] = row[`${src}_max`];
+      row.spread[alias] = row.spread[src];
+      break;
+    }
   }
   return row;
 }
@@ -413,7 +452,9 @@ const report = {
   method:
     'Local deterministic pages (plus the testsite) through examples/perf_page, one fresh process per run, ' +
     'median of each timing over the runs kept (the first warmup run of each page is dropped, and a delta ' +
-    'counts only when it is larger than the spread of the kept runs). nav_to_first_paint_ms = navigation start to load finish plus ' +
+    'counts only when it is larger than the spread of the kept runs). proc_cpu_ms = process user+system CPU time ' +
+    'from /proc/self/stat around the measured section; wall_ms = outer wall time around one run; ' +
+    'nav_to_first_paint_ms = navigation start to load finish plus ' +
     'first raster; parse_ms = HTML parse; style_ms/layout_ms = cumulative across rebuilds; script_ms = script ' +
     'evaluation + DOMContentLoaded + event pump; frame_p95_ms = 48 scroll frames of timers + one 120 px wheel ' +
     'notch + repaint; peak_rss_mb = VmHWM.',
@@ -447,11 +488,12 @@ for (const page of corpus) {
     report.ab = report.ab || { a: AB[0], b: AB[1], rows: [] };
     report.ab.rows.push({ name: page.name, a, b });
     const line = (row) =>
-      `${row.cpu_load_ms_min}/${row.cpu_load_ms}±${row.spread.cpu_load_ms} / ` +
-      `${row.first_paint_ms_min}/${row.first_paint_ms}±${row.spread.first_paint_ms} / ` +
-      `${row.frame_p95_ms_min}/${row.frame_p95_ms}±${row.spread.frame_p95_ms}`;
+      `wall ${row.wall_ms_min}/${row.wall_ms}±${row.spread.wall_ms} / ` +
+      `cpu ${row.proc_cpu_ms_min}/${row.proc_cpu_ms}±${row.spread.proc_cpu_ms} / ` +
+      `paint ${row.first_paint_ms_min}/${row.first_paint_ms}±${row.spread.first_paint_ms} / ` +
+      `frame_p95 ${row.frame_p95_ms_min}/${row.frame_p95_ms}±${row.spread.frame_p95_ms}`;
     console.log(
-      `cpu_load/first_paint/frame_p95 (min/median±spread)  A ${line(a)} (load ${a.load_median ?? '?'})  ` +
+      `wall/cpu/first_paint/frame_p95 (min/median±spread)  A ${line(a)} (load ${a.load_median ?? '?'})  ` +
         `B ${line(b)} (load ${b.load_median ?? '?'})`,
     );
     fs.writeFileSync(path.join(OUT, 'bench.json'), JSON.stringify(report, null, 2));
@@ -462,7 +504,7 @@ for (const page of corpus) {
   if (row.error) console.log(`FAILED: ${row.error}`);
   else {
     console.log(
-      `cpu ${row.cpu_cost_ms}ms (load ${row.cpu_load_ms}, scroll ${row.cpu_scroll_ms}), ` +
+      `wall ${row.wall_ms}ms, proc_cpu ${row.proc_cpu_ms}ms (load ${row.cpu_load_ms}, scroll ${row.cpu_scroll_ms}), ` +
         `paint ${row.nav_to_first_paint_ms}ms (parse ${row.parse_ms}, style ${row.style_ms}, ` +
         `layout ${row.layout_ms}, raster ${row.first_paint_ms}, script ${row.script_ms}), ` +
         `frame p95 ${row.frame_p95_ms}ms, ${row.peak_rss_mb}MB, ${row.elements} elements`,
@@ -548,7 +590,7 @@ if (report.ab) {
   lines.push('|---|---|---:|---:|---:|---:|---:|---:|---|');
   for (const r of report.ab.rows) {
     if (r.a.error || r.b.error) continue;
-    for (const m of ['cpu_cost_ms', 'cpu_load_ms', 'cpu_scroll_ms', 'nav_to_first_paint_ms', 'first_paint_ms', 'layout_ms', 'style_ms', 'frame_p95_ms']) {
+    for (const m of ['proc_cpu_ms', 'wall_ms', 'cpu_cost_ms', 'cpu_load_ms', 'cpu_scroll_ms', 'nav_to_first_paint_ms', 'first_paint_ms', 'layout_ms', 'style_ms', 'frame_p95_ms']) {
       if (typeof r.a[m] !== 'number' || typeof r.b[m] !== 'number') continue;
       const hasSpread =
         typeof r.a.spread?.[m] === 'number' && typeof r.b.spread?.[m] === 'number';
