@@ -526,13 +526,14 @@ pub struct StyleEngine {
     /// an element (see `StyleKey`). It survives between passes: a restyle after
     /// a DOM change hits it for every element the change did not touch. See
     /// `clear_style_memo` for what throws it away.
-    style_cache: HashMap<StyleKey, (Rc<ComputedStyle>, u32)>,
+    style_cache: HashMap<u64, Vec<MemoEntry>, FxBuild>,
+    memo_entries: usize,
     next_style_key: u32,
     /// Memo key id of every element, kept so a restyle can read its parent's
     /// key instead of rebuilding the ancestor chain from the DOM each time.
     /// Exact because it is dropped whenever the facts a key holds change (see
     /// `invalidate_keys`), not verified on read.
-    node_keys: HashMap<NodeId, u32>,
+    node_keys: HashMap<NodeId, u32, FxBuild>,
     /// The document base a cached style may have resolved a URL against.
     memo_base: Option<String>,
     /// Set when the document uses a query container: `cq` units resolve
@@ -556,12 +557,75 @@ pub struct StyleEngine {
     font_units_used: std::cell::Cell<bool>,
 }
 
+/// Fast hasher for memo lookups. The memo keys are already compared in full
+/// on every hit, so the hash only has to spread them; this avoids paying for
+/// SipHash on every tag and attribute string of every element in a restyle.
+#[derive(Default)]
+struct FxHasher {
+    h: u64,
+}
+const FX_K: u64 = 0x517cc1b727220a95;
+
+#[inline]
+fn fx_add(mut h: u64, v: u64) -> u64 {
+    h = (h.rotate_left(5) ^ v).wrapping_mul(FX_K);
+    h
+}
+
+#[inline]
+fn fx_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    h = fx_add(h, bytes.len() as u64);
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        let mut v = 0u64;
+        for (i, b) in chunk.iter().enumerate() {
+            v |= (*b as u64) << (8 * i);
+        }
+        h = fx_add(h, v);
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut v = 0u64;
+        for (i, b) in rem.iter().enumerate() {
+            v |= (*b as u64) << (8 * i);
+        }
+        h = fx_add(h, v);
+    }
+    h
+}
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.h
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        self.h = fx_bytes(self.h, bytes);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.h = fx_add(self.h, i as u64);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.h = fx_add(self.h, i);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.h = fx_add(self.h, i as u64);
+    }
+}
+
+type FxBuild = std::hash::BuildHasherDefault<FxHasher>;
+
 /// Everything the cascade can read about one element that a key can hold:
 /// its tag and full attribute set, the answers of the structural tests its
 /// candidate rules use, and its parent's key. Anything else a selector could
 /// read makes its rule uncacheable (`selector_cache_tests`), so an element
 /// whose candidates include such a rule never reaches this map.
-#[derive(PartialEq, Eq, Hash)]
+///
+/// Only stored on a miss: a lookup hashes the facts straight from the DOM and
+/// compares them against stored entries without allocating.
 struct StyleKey {
     tag: String,
     attrs: Vec<(String, String)>,
@@ -574,23 +638,63 @@ impl StyleKey {
         doc: &Document,
         node: NodeId,
         parent: Option<u32>,
-        tests: &[StructuralTest],
-        pos: SiblingPosition,
+        bits: &[u64],
     ) -> StyleKey {
-        let mut struct_bits = vec![0u64; tests.len().div_ceil(64)];
-        for (i, t) in tests.iter().enumerate() {
-            if t.matches(pos) {
-                struct_bits[i / 64] |= 1 << (i % 64);
-            }
-        }
         StyleKey {
             tag: doc.tag_name(node).to_string(),
             attrs: doc.attrs(node).to_vec(),
-            struct_bits,
+            struct_bits: bits.to_vec(),
             parent,
         }
     }
+
+    /// Compares this stored key with the current DOM facts for `node` without
+    /// cloning anything.
+    fn matches(
+        &self,
+        doc: &Document,
+        node: NodeId,
+        parent: Option<u32>,
+        bits: &[u64],
+    ) -> bool {
+        self.parent == parent
+            && self.tag.as_str() == doc.tag_name(node)
+            && self.struct_bits.as_slice() == bits
+            && self.attrs.as_slice() == doc.attrs(node)
+    }
 }
+
+/// Hash of the facts a key holds, from the DOM, without building a key.
+/// `bits` are the structural test answers for this element, at most 8 words
+/// (the memo is off above 512 tests).
+fn style_key_hash(
+    doc: &Document,
+    node: NodeId,
+    parent: Option<u32>,
+    bits: &[u64],
+) -> u64 {
+    let mut h = 0x9e37_79b9_7f4a_7c15u64;
+    h = fx_bytes(h, doc.tag_name(node).as_bytes());
+    let attrs = doc.attrs(node);
+    h = fx_add(h, attrs.len() as u64);
+    for (k, v) in attrs {
+        h = fx_bytes(h, k.as_bytes());
+        h = fx_bytes(h, v.as_bytes());
+    }
+    h = fx_add(h, bits.len() as u64);
+    for w in bits {
+        h = fx_add(h, *w);
+    }
+    h = fx_add(h, parent.map(|p| p as u64 + 1).unwrap_or(0));
+    h
+}
+
+struct MemoEntry {
+    key: StyleKey,
+    style: Rc<ComputedStyle>,
+    id: u32,
+}
+
 
 impl StyleEngine {
     /// How far adding or removing `class` on an element can change styles.
@@ -699,9 +803,10 @@ impl StyleEngine {
             stats: StyleStats::default(),
             fallback: ComputedStyle::initial(),
             class_reach: Default::default(),
-            style_cache: HashMap::new(),
+            style_cache: HashMap::default(),
+            memo_entries: 0,
             next_style_key: 0,
-            node_keys: HashMap::new(),
+            node_keys: HashMap::default(),
             memo_base: None,
             memo_unsafe: false,
             memo_resets: 0,
@@ -718,13 +823,14 @@ impl StyleEngine {
     /// Class, id and attribute changes need no call: they change the key, so
     /// the old entry is simply never hit again.
     pub fn clear_style_memo(&mut self, why: &str) {
-        if self.style_cache.is_empty() {
+        if self.memo_entries == 0 && self.style_cache.is_empty() {
             return;
         }
         if std::env::var_os("VEYRA_DEBUG_STYLE_CACHE").is_some() {
-            eprintln!("[style-cache] cleared ({}): {} entries", why, self.style_cache.len());
+            eprintln!("[style-cache] cleared ({}): {} entries", why, self.memo_entries);
         }
         self.style_cache.clear();
+        self.memo_entries = 0;
         self.node_keys.clear();
         self.next_style_key = 0;
         self.memo_resets += 1;
@@ -914,7 +1020,7 @@ impl StyleEngine {
         for s in &self.author {
             stats.css_bytes += s.bytes;
         }
-        stats.style_cache_entries = self.style_cache.len();
+        stats.style_cache_entries = self.memo_entries;
         stats.style_cache_resets = self.memo_resets;
         stats
     }
@@ -1249,16 +1355,28 @@ impl StyleEngine {
         may_cache: bool,
         pos: SiblingPosition,
     ) -> (Rc<ComputedStyle>, Option<u32>) {
-        let key = if may_cache && self.cache_pass {
-            Some(StyleKey::of(doc, node, parent_key, &self.struct_tests, pos))
-        } else {
-            None
-        };
-        if let Some(k) = &key {
-            if let Some((style, id)) = self.style_cache.get(k).map(|(s, id)| (s.clone(), *id)) {
-                self.stats.style_cache_hits += 1;
-                self.node_keys.insert(node, id);
-                return (style, Some(id));
+        let key_on = may_cache && self.cache_pass;
+        let mut key_hash = 0u64;
+        let mut bits = [0u64; 8];
+        let mut words = 0usize;
+        if key_on {
+            for (i, t) in self.struct_tests.iter().enumerate() {
+                if t.matches(pos) {
+                    bits[i / 64] |= 1 << (i % 64);
+                }
+            }
+            words = self.struct_tests.len().div_ceil(64);
+            key_hash = style_key_hash(doc, node, parent_key, &bits[..words]);
+            if let Some(bucket) = self.style_cache.get(&key_hash) {
+                if let Some(e) = bucket
+                    .iter()
+                    .find(|e| e.key.matches(doc, node, parent_key, &bits[..words]))
+                {
+                    let (style, id) = (e.style.clone(), e.id);
+                    self.stats.style_cache_hits += 1;
+                    self.node_keys.insert(node, id);
+                    return (style, Some(id));
+                }
             }
         }
         let (style, matched, decls, candidates, cacheable) =
@@ -1275,20 +1393,25 @@ impl StyleEngine {
             self.cache_pass = false;
             self.clear_style_memo("query container in use");
         }
-        let key_id = match key {
-            Some(k) if cacheable => {
-                let id = self.next_style_key;
-                self.next_style_key += 1;
-                self.style_cache.insert(k, (style.clone(), id));
-                self.node_keys.insert(node, id);
-                // The memo now outlives the pass, so it needs a ceiling: drop
-                // it rather than grow with every class a script ever sets.
-                if self.style_cache.len() > MEMO_CAP {
-                    self.clear_style_memo("memo cap reached");
-                }
-                Some(id)
+        let key_id = if key_on && cacheable && self.cache_pass {
+            let id = self.next_style_key;
+            self.next_style_key += 1;
+            let k = StyleKey::of(doc, node, parent_key, &bits[..words]);
+            self.style_cache.entry(key_hash).or_default().push(MemoEntry {
+                key: k,
+                style: style.clone(),
+                id,
+            });
+            self.memo_entries += 1;
+            self.node_keys.insert(node, id);
+            // The memo now outlives the pass, so it needs a ceiling: drop
+            // it rather than grow with every class a script ever sets.
+            if self.memo_entries > MEMO_CAP {
+                self.clear_style_memo("memo cap reached");
             }
-            _ => None,
+            Some(id)
+        } else {
+            None
         };
         (style, key_id)
     }
@@ -1878,7 +2001,7 @@ fn mask_of(pe: PseudoElement) -> u8 {
 }
 
 /// Removes `node` and its DOM descendants from the stored key map.
-fn drop_subtree_keys(doc: &Document, node: NodeId, keys: &mut HashMap<NodeId, u32>) {
+fn drop_subtree_keys(doc: &Document, node: NodeId, keys: &mut HashMap<NodeId, u32, FxBuild>) {
     keys.remove(&node);
     for c in doc.children(node) {
         drop_subtree_keys(doc, *c, keys);
