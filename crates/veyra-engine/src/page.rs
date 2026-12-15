@@ -837,6 +837,9 @@ pub struct Page {
     paint_cache: Option<Canvas>,
     /// Bumped whenever the painted pixels may change (with `paint_cache`).
     layout_generation: u64,
+    /// Whole-tree paint index (text buckets + hidden nodes), reused across
+    /// damage regions while layout, style and DOM epochs are unchanged.
+    paint_snapshot_cache: std::cell::RefCell<veyra_paint::PaintCache>,
     /// The last recorded display list and what it was recorded for.
     #[allow(clippy::type_complexity)]
     recorded: Option<((u32, u32, u32, u32, u32, u64), Option<(veyra_dom::NodeId, usize, usize)>, Arc<veyra_paint::DisplayList>)>,
@@ -1630,6 +1633,7 @@ impl Page {
             import_map: HashMap::new(),
             paint_cache: None,
             layout_generation: 0,
+            paint_snapshot_cache: std::cell::RefCell::new(veyra_paint::PaintCache::default()),
             recorded: None,
             paint_scroll: Point::new(-1.0, -1.0),
             paint_viewport: Size::new(0.0, 0.0),
@@ -2831,6 +2835,12 @@ impl Page {
                 background: veyra_common::Color::WHITE,
                 caret: caret_now,
                 canvases: Some(&state.canvas_images),
+                cache: Some(&self.paint_snapshot_cache),
+                paint_key: Some(veyra_paint::PaintKey {
+                    layout: self.layout_generation,
+                    styles: state.styles_seq,
+                    mutation: state.mutation_seq,
+                }),
             };
             Arc::new(veyra_paint::record_page(&config))
         };
@@ -2959,6 +2969,12 @@ impl Page {
                 background: veyra_common::Color::WHITE,
                 caret: caret_now,
                 canvases: Some(&state.canvas_images),
+                cache: Some(&self.paint_snapshot_cache),
+                paint_key: Some(veyra_paint::PaintKey {
+                    layout: self.layout_generation,
+                    styles: state.styles_seq,
+                    mutation: state.mutation_seq,
+                }),
             };
             (
                 paint_page(&config),
@@ -3126,6 +3142,12 @@ impl Page {
             background: veyra_common::Color::WHITE,
             caret: caret_now,
             canvases: Some(&state.canvas_images),
+            cache: Some(&self.paint_snapshot_cache),
+            paint_key: Some(veyra_paint::PaintKey {
+                layout: self.layout_generation,
+                styles: state.styles_seq,
+                mutation: state.mutation_seq,
+            }),
         };
         // Content first, fixed boxes last: a full repaint paints them in that
         // order too, so doing it per region instead would let a later region's
@@ -3315,6 +3337,12 @@ impl Page {
             background: veyra_common::Color::WHITE,
             caret: None,
             canvases: Some(&state.canvas_images),
+            cache: Some(&self.paint_snapshot_cache),
+            paint_key: Some(veyra_paint::PaintKey {
+                layout: self.layout_generation,
+                styles: state.styles_seq,
+                mutation: state.mutation_seq,
+            }),
         };
         veyra_paint::paint_page(&config).to_png()
     }

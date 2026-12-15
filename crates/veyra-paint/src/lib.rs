@@ -16,4 +16,4 @@ pub use canvas::Canvas;
 pub use display_list::{DisplayList, DrawOp, LayerSource};
 pub use fonts::{FontSystem, Glyph};
 pub use images::{Image, ImageCache};
-pub use painter::{page_background, paint_page, paint_region, record_page, FixedMode, PaintConfig};
+pub use painter::{page_background, paint_page, paint_region, record_page, FixedMode, PaintCache, PaintConfig, PaintKey};

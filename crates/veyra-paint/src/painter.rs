@@ -31,6 +31,11 @@ pub struct PaintConfig<'a> {
     pub caret: Option<(NodeId, usize, usize)>,
     /// Backing pixels for script-drawn `<canvas>` elements, keyed by DOM node.
     pub canvases: Option<&'a HashMap<NodeId, Arc<Image>>>,
+    /// Reusable whole-tree paint index. The key carries the layout epoch and
+    /// the DOM/style epochs; the damage clip is not in the key because the
+    /// index is whole-tree and clipping only decides which entries are read.
+    pub cache: Option<&'a std::cell::RefCell<PaintCache>>,
+    pub paint_key: Option<PaintKey>,
 }
 
 impl<'a> PaintConfig<'a> {
@@ -50,7 +55,71 @@ impl<'a> PaintConfig<'a> {
             background: Color::rgb(255, 255, 255),
             caret: None,
             canvases: None,
+            cache: None,
+            paint_key: None,
         }
+    }
+}
+
+/// Identifies the layout tree and style/mutation state a paint index was
+/// built from. A change in any field forces a fresh index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaintKey {
+    pub layout: u64,
+    pub styles: u64,
+    pub mutation: u64,
+}
+
+/// Whole-tree paint inputs that do not depend on the clip or damage region:
+/// text fragments bucketed by owner, and nodes hidden by `clip: rect(0 0 0 0)`.
+pub struct PaintSnapshot {
+    texts: HashMap<Option<NodeId>, Vec<u32>>,
+    hidden: HashSet<NodeId>,
+}
+
+impl PaintSnapshot {
+    fn build(tree: &LayoutTree) -> Rc<PaintSnapshot> {
+        if dbg_paint() {
+            DBG_SNAP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            DBG_FRAG.fetch_add(tree.texts.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        let mut texts: HashMap<Option<NodeId>, Vec<u32>> = HashMap::new();
+        for (i, t) in tree.texts.iter().enumerate() {
+            texts.entry(t.owner).or_default().push(i as u32);
+        }
+        let mut hidden = HashSet::new();
+        if let Some(root) = &tree.root {
+            collect_hidden_nodes(root, false, &mut hidden);
+        }
+        if dbg_paint() {
+            DBG_HID.fetch_add(tree_count_boxes(tree) as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        Rc::new(PaintSnapshot { texts, hidden })
+    }
+}
+
+fn tree_count_boxes(tree: &LayoutTree) -> usize {
+    fn walk(b: &LayoutBox) -> usize {
+        1 + b.children.iter().map(walk).sum::<usize>()
+    }
+    tree.root.as_ref().map(walk).unwrap_or(0)
+}
+
+#[derive(Default)]
+pub struct PaintCache {
+    key: Option<PaintKey>,
+    snapshot: Option<Rc<PaintSnapshot>>,
+}
+
+impl PaintCache {
+    /// Returns the index for `key`, rebuilding it only when the layout,
+    /// style or mutation epoch changed.
+    pub fn snapshot(&mut self, key: PaintKey, tree: &LayoutTree) -> Rc<PaintSnapshot> {
+        if self.key != Some(key) || self.snapshot.is_none() {
+            self.snapshot = Some(PaintSnapshot::build(tree));
+            self.key = Some(key);
+        }
+        self.snapshot.as_ref().expect("snapshot").clone()
     }
 }
 
@@ -145,18 +214,29 @@ pub fn record_page(cfg: &PaintConfig) -> crate::DisplayList {
 /// Scrolling reuses the previously painted pixels and has to repaint only the
 /// band that scrolled into view, so the painter must be able to draw into a
 /// region instead of a fresh canvas.
+static DBG_SNAP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DBG_FRAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DBG_HID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DBG_REG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn dbg_paint() -> bool { std::env::var_os("VEYRA_DEBUG_PC").is_some() }
+fn dbg_paint_print() {
+    if !dbg_paint() { return; }
+    eprintln!("PC reg={} snap={} frag={} hid={}",
+        DBG_REG.load(std::sync::atomic::Ordering::Relaxed),
+        DBG_SNAP.load(std::sync::atomic::Ordering::Relaxed),
+        DBG_FRAG.load(std::sync::atomic::Ordering::Relaxed),
+        DBG_HID.load(std::sync::atomic::Ordering::Relaxed));
+}
+
 pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMode) -> Canvas {
     let scale = cfg.scale.clamp(0.25, 8.0);
     let t0 = std::time::Instant::now();
-    let mut texts: HashMap<Option<NodeId>, Vec<&TextFragment>> = HashMap::new();
+    if dbg_paint() { DBG_REG.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
     // (`VEYRA_DEBUG_PAINT_TIME` prints this region's setup and walk time.)
-    for t in &cfg.tree.texts {
-        texts.entry(t.owner).or_default().push(t);
-    }
-    let mut hidden = HashSet::new();
-    if let Some(root) = &cfg.tree.root {
-        collect_hidden_nodes(root, false, &mut hidden);
-    }
+    let snapshot = match (cfg.cache, cfg.paint_key) {
+        (Some(cache), Some(key)) => cache.borrow_mut().snapshot(key, cfg.tree),
+        _ => PaintSnapshot::build(cfg.tree),
+    };
     let mut painter = Painter {
         canvas,
         fonts: cfg.fonts,
@@ -165,9 +245,8 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
         scroll: cfg.scroll,
         offset: Point::ZERO,
         clip: vec![clip],
-        texts,
+        snapshot,
         all_texts: &cfg.tree.texts,
-        hidden,
         layer_budget: 6,
         svg_cache: HashMap::new(),
         fixed_mode: mode,
@@ -184,6 +263,7 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
     if std::env::var_os("VEYRA_DEBUG_PAINT_TIME").is_some() {
         eprintln!("PAINTTIME setup={:?} walk={:?} clip={clip:?}", t1 - t0, t1.elapsed());
     }
+    dbg_paint_print();
     painter.canvas
 }
 
@@ -232,12 +312,8 @@ struct Painter<'a> {
     scroll: Point,
     offset: Point,
     clip: Vec<Rect>,
-    texts: HashMap<Option<NodeId>, Vec<&'a TextFragment>>,
+    snapshot: Rc<PaintSnapshot>,
     all_texts: &'a [TextFragment],
-    /// Nodes inside a `clip: rect(0 0 0 0)` subtree. Layout can contain more
-    /// than one box for such a node; consulting the node set keeps every copy
-    /// (and the text fragments it owns) out of painting.
-    hidden: HashSet<NodeId>,
     layer_budget: u32,
     /// Rasterised inline SVG artwork keyed by source identity, pixel size and
     /// colour, so a repeated icon is only drawn once.
@@ -309,7 +385,7 @@ impl<'a> Painter<'a> {
     fn paint_box_inner(&mut self, b: &LayoutBox, skip_layer: bool) {
         // `clip: rect(0,0,0,0)` takes the box and its subtree out of painting
         // while leaving it in the DOM (and readable to assistive tech).
-        if b.style.clip_hidden || b.node.is_some_and(|n| self.hidden.contains(&n)) {
+        if b.style.clip_hidden || b.node.is_some_and(|n| self.snapshot.hidden.contains(&n)) {
             return;
         }
         // Opacity applies to the whole subtree, so nothing under a fully
@@ -364,7 +440,7 @@ impl<'a> Painter<'a> {
         let mapped = self.map(b.rect);
         let own_texts = b
             .node
-            .and_then(|n| self.texts.get(&Some(n)))
+            .and_then(|n| self.snapshot.texts.get(&Some(n)))
             .is_some_and(|v| !v.is_empty());
         if !mapped.intersects(&clip)
             && b.children.is_empty()
@@ -490,12 +566,26 @@ impl<'a> Painter<'a> {
 
     fn paint_own_text(&mut self, b: &LayoutBox) {
         if let Some(node) = b.node {
-            let frags = self.texts.get(&Some(node)).cloned().unwrap_or_default();
+            let all = self.all_texts;
+            let n = self.snapshot.texts.get(&Some(node)).map_or(0, |v| v.len());
+            if n == 0 {
+                return;
+            }
             if b.style.background_clip == BackgroundClip::Text && has_background(b) {
+                let frags: Vec<&TextFragment> = self
+                    .snapshot
+                    .texts
+                    .get(&Some(node))
+                    .map(|v| v.iter().map(|&i| &all[i as usize]).collect())
+                    .unwrap_or_default();
                 self.paint_clipped_text(b, &frags);
             } else {
-                for t in frags {
-                    self.paint_text(t);
+                for k in 0..n {
+                    let idx = match self.snapshot.texts.get(&Some(node)).and_then(|v| v.get(k)) {
+                        Some(&i) => i as usize,
+                        None => break,
+                    };
+                    self.paint_text(&all[idx]);
                 }
             }
         }
@@ -1904,6 +1994,8 @@ mod tests {
             background: Color::rgb(255, 255, 255),
             caret: None,
             canvases: None,
+            cache: None,
+            paint_key: None,
         };
         paint_page(&cfg)
     }
@@ -1930,6 +2022,8 @@ mod tests {
             background: Color::rgb(255, 255, 255),
             caret: None,
             canvases: None,
+            cache: None,
+            paint_key: None,
         };
         paint_page(&cfg)
     }
@@ -2188,6 +2282,8 @@ mod tests {
             background: Color::rgb(255, 255, 255),
             caret: None,
             canvases: None,
+            cache: None,
+            paint_key: None,
         };
         let c = paint_page(&cfg);
         let mut red = 0;
