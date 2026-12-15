@@ -732,7 +732,10 @@ pub fn relayout_subtree(
                     styles.style(*n).display
                 );
             }
-            if connected || doc.is_in_shadow(*n) {
+            // A shadow root never has a box of its own (its children lay out
+            // under the host); skipping it is not a gap. A node inside a
+            // shadow tree with no box may be slotted elsewhere, so it declines.
+            if connected || (doc.is_in_shadow(*n) && !doc.is_shadow_root(*n)) {
                 decline!("a connected node has no box in the layout tree");
             }
             continue;
@@ -836,19 +839,57 @@ pub fn relayout_subtree(
         kind,
         0,
     );
-    new_box.rect.x = old_x;
-    new_box.rect.y = old_y;
-    new_box.rect.w = old_w;
+    // `layout_element` takes the containing block's origin and adds the box's
+    // own margins; the candidate's old border-box origin is already past its
+    // margins. Translate the whole new subtree so its border box sits exactly
+    // where the old one did (the default `ul` margin moved every line 14 px
+    // down when this was not done).
+    let dx = old_x - new_box.rect.x;
+    let dy = old_y - new_box.rect.y;
+    let mut shift = |b: &mut LayoutBox, dx: f32, dy: f32| {
+        fn go(b: &mut LayoutBox, dx: f32, dy: f32) {
+            b.rect.x += dx;
+            b.rect.y += dy;
+            b.content.x += dx;
+            b.content.y += dy;
+            if b.paint_bounds.w > 0.0 || b.paint_bounds.h > 0.0 {
+                b.paint_bounds.x += dx;
+                b.paint_bounds.y += dy;
+            }
+            if let Some(cb) = b.abs_cb.as_mut() {
+                cb.x += dx;
+                cb.y += dy;
+            }
+            for c in &mut b.children {
+                go(c, dx, dy);
+            }
+        }
+        go(b, dx, dy);
+    };
+    shift(&mut new_box, dx, dy);
+    if (new_box.rect.w - old_w).abs() >= 0.5 {
+        decline!("the reflowed width changed");
+    }
+    for t in engine.texts.iter_mut() {
+        t.rect.x += dx;
+        t.rect.y += dy;
+        t.baseline += dy;
+    }
+    for im in engine.images_out.iter_mut() {
+        im.rect.x += dx;
+        im.rect.y += dy;
+    }
     let delta = new_box.rect.h - old_h;
     let same_box = delta.abs() < 0.5
         && (new_box.rect.y - old_y).abs() < 0.5
         && (new_box.rect.w - old_w).abs() < 0.5;
-    if same_box {
-        // The reflow found nothing new. Taking it adds no speed and swaps a
-        // subtree the paint pass already knows about, so leave the tree alone.
-        decline!("the reflow changed nothing");
-    }
-    if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() && !same_box {
+    // A reflow with the same box still replaces the subtree: the text or
+    // content inside it can differ (testsite's `#frames` counter changes
+    // "10" to "18": same box, new glyphs). The swap below only needs a height
+    // change to propagate; with delta 0 no following sibling moves and no
+    // ancestor grows, so the path handles it as is. Declining here forced a
+    // full document layout for every same-size text change.
+    if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
         eprintln!(
             "[incremental] candidate <{}> id={:?} h {:.1}->{:.1} delta={:.1}",
             doc.tag_name(node),
