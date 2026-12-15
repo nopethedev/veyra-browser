@@ -2586,11 +2586,23 @@ impl Page {
                 && dx.abs() < self.viewport.w
                 && dy.abs() < self.viewport.h
             {
-                let t = Instant::now();
-                self.paint_scrolled(dx as i32, dy as i32);
-                self.timings.paint_ms += t.elapsed().as_millis() as u64;
-                self.timings.paints += 1;
-                return self.paint_cache.as_ref().expect("paint cache");
+                // A frame can scroll and also carry a bounded rebuild (testsite
+                // logs a line on each scroll event). Bring the layout up to
+                // date first: when the rebuild has damage rectangles,
+                // paint_scrolled shifts the cached bitmap and repairs only
+                // those regions. A paint-only patch or an unbounded rebuild
+                // leaves the cache cleared or damage None, and paint_scrolled
+                // falls back to a full repaint for that.
+                if self.state.borrow().dirty || self.paint_stale {
+                    self.ensure_layout();
+                }
+                if self.paint_cache.is_some() {
+                    let t = Instant::now();
+                    self.paint_scrolled(dx as i32, dy as i32);
+                    self.timings.paint_ms += t.elapsed().as_millis() as u64;
+                    self.timings.paints += 1;
+                    return self.paint_cache.as_ref().expect("paint cache");
+                }
             }
         }
         let t = Instant::now();
@@ -2798,6 +2810,16 @@ impl Page {
         let mut damage = Vec::new();
         let stale = self.paint_stale;
         let d = self.dpr;
+        // The blit and the region backdrop assume the page background did not
+        // change since the cached frame was painted. A rebuild that changed it
+        // needs a full repaint.
+        if let Some(layout) = &self.layout {
+            if page_background(layout, veyra_common::Color::WHITE) != self.paint_background {
+                self.paint_cache = Some(canvas);
+                self.paint_full();
+                return;
+            }
+        }
         if self.paint_stale && std::env::var_os("VEYRA_NO_DAMAGE").is_some() {
             self.paint_cache = Some(canvas);
             self.paint_full();

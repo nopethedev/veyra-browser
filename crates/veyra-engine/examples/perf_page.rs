@@ -199,19 +199,37 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         page.set_scroll(Point::new(0.0, 0.0));
         page.paint();
         let mut y = 0.0f32;
+        let mut down = true;
+        let mut checked = 0usize;
         for _ in 0..check_steps {
             if scroll_max.y <= 0.0 {
                 break;
             }
-            y = (y + 120.0).min(scroll_max.y.floor());
-            if y >= scroll_max.y.floor() {
-                y = 0.0;
+            // Move one wheel notch the way a window frame does, so scroll
+            // handlers (testsite's log line) run between the two frames, then
+            // compare the incremental frame at this position with a full
+            // repaint.
+            if down {
+                y = (y + 120.0).min(scroll_max.y.floor());
+                if y >= scroll_max.y.floor() {
+                    down = false;
+                }
+            } else {
+                y = (y - 120.0).max(0.0);
+                if y <= 0.0 {
+                    down = true;
+                }
             }
             page.set_scroll(Point::new(0.0, y));
+            page.run_timers_once();
             let incremental = page.paint().pixels.clone();
             page.invalidate_paint();
             let full = page.paint().pixels.clone();
             let differing = incremental.iter().zip(full.iter()).filter(|(a, b)| a != b).count();
+            checked += 1;
+            if std::env::var_os("VEYRA_DEBUG_SCROLLCHECK").is_some() {
+                eprintln!("SCROLLCHECK step={checked} y={y} differing_bytes={differing}");
+            }
             if differing > 0 && std::env::var_os("VEYRA_DEBUG_SCROLLCHECK").is_some() {
                 let coords: Vec<String> = incremental
                     .chunks_exact(4)
@@ -224,6 +242,9 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
                 eprintln!("SCROLLCHECK y={y} differing_bytes={differing} first={coords:?}");
             }
             scroll_check_maxdiff = scroll_check_maxdiff.max(differing);
+        }
+        if std::env::var_os("VEYRA_DEBUG_SCROLLCHECK").is_some() {
+            eprintln!("SCROLLCHECK done positions={checked} maxdiff={scroll_check_maxdiff}");
         }
     }
     if let Some(at) = std::env::args().find_map(|a| a.strip_prefix("--at=").map(|s| s.to_string())) {
