@@ -528,6 +528,9 @@ pub struct StyleEngine {
     /// `clear_style_memo` for what throws it away.
     style_cache: HashMap<u64, Vec<MemoEntry>, FxBuild>,
     memo_entries: usize,
+    /// Per-node hash of its tag and attribute set, with the document attribute
+    /// epoch it was built at. A restyle reuses it while the epoch matches.
+    fact_hashes: HashMap<NodeId, (u64, u64), FxBuild>,
     next_style_key: u32,
     /// Memo key id of every element, kept so a restyle can read its parent's
     /// key instead of rebuilding the ancestor chain from the DOM each time.
@@ -667,12 +670,7 @@ impl StyleKey {
 /// Hash of the facts a key holds, from the DOM, without building a key.
 /// `bits` are the structural test answers for this element, at most 8 words
 /// (the memo is off above 512 tests).
-fn style_key_hash(
-    doc: &Document,
-    node: NodeId,
-    parent: Option<u32>,
-    bits: &[u64],
-) -> u64 {
+fn fact_hash(doc: &Document, node: NodeId) -> u64 {
     let mut h = 0x9e37_79b9_7f4a_7c15u64;
     h = fx_bytes(h, doc.tag_name(node).as_bytes());
     let attrs = doc.attrs(node);
@@ -681,12 +679,15 @@ fn style_key_hash(
         h = fx_bytes(h, k.as_bytes());
         h = fx_bytes(h, v.as_bytes());
     }
-    h = fx_add(h, bits.len() as u64);
+    h
+}
+
+fn key_hash_from_fact(fact: u64, parent: Option<u32>, bits: &[u64]) -> u64 {
+    let mut h = fx_add(fact, bits.len() as u64);
     for w in bits {
         h = fx_add(h, *w);
     }
-    h = fx_add(h, parent.map(|p| p as u64 + 1).unwrap_or(0));
-    h
+    fx_add(h, parent.map(|p| p as u64 + 1).unwrap_or(0))
 }
 
 struct MemoEntry {
@@ -818,6 +819,7 @@ impl StyleEngine {
             class_reach: Default::default(),
             style_cache: HashMap::default(),
             memo_entries: 0,
+            fact_hashes: HashMap::default(),
             next_style_key: 0,
             node_keys: HashMap::default(),
             memo_base: None,
@@ -844,6 +846,7 @@ impl StyleEngine {
         }
         self.style_cache.clear();
         self.memo_entries = 0;
+        self.fact_hashes.clear();
         self.node_keys.clear();
         self.next_style_key = 0;
         self.memo_resets += 1;
@@ -856,6 +859,7 @@ impl StyleEngine {
             return;
         }
         drop_subtree_keys(doc, node, &mut self.node_keys);
+        drop_subtree_facts(doc, node, &mut self.fact_hashes);
     }
 
     /// A child list change can move each child's structural position, which is
@@ -1379,7 +1383,16 @@ impl StyleEngine {
                 }
             }
             words = self.struct_tests.len().div_ceil(64);
-            key_hash = style_key_hash(doc, node, parent_key, &bits[..words]);
+            let epoch = doc.attr_epoch(node);
+            let fact = match self.fact_hashes.get(&node) {
+                Some(&(e, h)) if e == epoch => h,
+                _ => {
+                    let h = fact_hash(doc, node);
+                    self.fact_hashes.insert(node, (epoch, h));
+                    h
+                }
+            };
+            key_hash = key_hash_from_fact(fact, parent_key, &bits[..words]);
             if let Some(bucket) = self.style_cache.get(&key_hash) {
                 if let Some(e) = bucket
                     .iter()
@@ -2052,6 +2065,13 @@ fn drop_subtree_keys(doc: &Document, node: NodeId, keys: &mut HashMap<NodeId, u3
     keys.remove(&node);
     for c in doc.children(node) {
         drop_subtree_keys(doc, *c, keys);
+    }
+}
+
+fn drop_subtree_facts(doc: &Document, node: NodeId, facts: &mut HashMap<NodeId, (u64, u64), FxBuild>) {
+    facts.remove(&node);
+    for c in doc.children(node) {
+        drop_subtree_facts(doc, *c, facts);
     }
 }
 

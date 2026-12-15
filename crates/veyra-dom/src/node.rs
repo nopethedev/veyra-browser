@@ -117,6 +117,11 @@ pub struct Document {
     /// no children of its own: what the parser reads between its tags
     /// lives in this inert fragment, out of reach of queries and scripts.
     pub template_contents: HashMap<NodeId, NodeId>,
+    /// Per-element version of its tag and attribute set. Every `set_attr` and
+    /// `remove_attr` bumps it, so a style memo can keep a fact hash for a node
+    /// and know when it is stale without re-reading the strings.
+    attr_epochs: NodeMap<u64>,
+    next_attr_epoch: u64,
 }
 
 impl Document {
@@ -138,6 +143,8 @@ impl Document {
             template_contents: Default::default(),
             slot_assignments: Default::default(),
             assigned_slot: Default::default(),
+            attr_epochs: Default::default(),
+            next_attr_epoch: 0,
         };
         let root = doc.alloc(NodeType::Document);
         doc.root = root;
@@ -600,12 +607,22 @@ impl Document {
                 n.attrs.push((lower, value.to_string()));
             }
         }
+        self.next_attr_epoch = self.next_attr_epoch.wrapping_add(1);
+        self.attr_epochs.insert(node, self.next_attr_epoch);
     }
 
     pub fn remove_attr(&mut self, node: NodeId, name: &str) {
         if let Some(n) = self.node_mut(node) {
             n.attrs.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
         }
+        self.next_attr_epoch = self.next_attr_epoch.wrapping_add(1);
+        self.attr_epochs.insert(node, self.next_attr_epoch);
+    }
+
+    /// Version of `node`'s tag and attribute set. Changes on every attribute
+    /// write, so a cached hash of those facts can be trusted while it matches.
+    pub fn attr_epoch(&self, node: NodeId) -> u64 {
+        self.attr_epochs.get(&node).copied().unwrap_or(0)
     }
 
     pub fn has_class(&self, node: NodeId, class: &str) -> bool {
