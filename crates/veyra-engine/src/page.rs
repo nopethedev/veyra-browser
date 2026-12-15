@@ -852,6 +852,9 @@ pub struct Page {
     /// Page-space rectangles a rebuild invalidated, or `None` when the change
     /// cannot be described as rectangles. Only meaningful while `paint_stale`.
     rebuild_damage: Option<Vec<Rect>>,
+    /// `mutation_seq` of the DOM when the custom-element connection walk last
+    /// ran (u64::MAX = never).
+    lifecycle_scan: u64,
     /// The cached bitmap predates the document. `paint_full` may repair only
     /// `rebuild_damage` instead of rasterising the whole viewport.
     paint_stale: bool,
@@ -1634,6 +1637,7 @@ impl Page {
             paint_background: veyra_common::Color::WHITE,
             paint_margin: 12.0,
             rebuild_damage: None,
+            lifecycle_scan: u64::MAX,
             paint_stale: false,
             image_attempts: HashSet::new(),
             painted_caret: None,
@@ -3948,10 +3952,23 @@ impl Page {
             }
             // Template stamping can attach a shadow tree after its host was
             // already connected; settle any custom elements that appeared in
-            // a tree without a connected insertion path.
-            let root = self.state.borrow().doc.root;
-            crate::bindings::connect_subtree(&mut self.js, &self.state, root);
-            crate::bindings::run_custom_element_lifecycle(&mut self.js, &self.state);
+            // a tree without a connected insertion path. Both calls walk the
+            // whole document, and pages with one defined custom element paid
+            // that walk on every pump turn (about 1,000 ms over testsite's 4 s
+            // settle). DOM insertions already call connect_subtree themselves,
+            // so the walk only runs after a rendering mutation, a queued
+            // attribute callback, or a new element definition.
+            let (seq, pending_attrs, defined) = {
+                let s = self.state.borrow();
+                (s.mutation_seq, !s.attribute_changes.is_empty(), s.lifecycle_dirty)
+            };
+            if seq != self.lifecycle_scan || pending_attrs || defined {
+                self.lifecycle_scan = seq;
+                self.state.borrow_mut().lifecycle_dirty = false;
+                let root = self.state.borrow().doc.root;
+                crate::bindings::connect_subtree(&mut self.js, &self.state, root);
+                crate::bindings::run_custom_element_lifecycle(&mut self.js, &self.state);
+            }
             let mutated = self.flush_observers();
             if ran == 0 && !mutated && !scripts_ran {
                 break;
@@ -4026,7 +4043,7 @@ impl Page {
             let keep = self.errors.len() - 200;
             self.errors.drain(..keep);
         }
-            if std::env::var_os("VEYRA_DEBUG_PUMP").is_some() && pt0.elapsed() > Duration::from_millis(20) {
+            if std::env::var_os("VEYRA_DEBUG_PUMP").is_some() && (pt0.elapsed() > Duration::from_millis(20) || std::env::var_os("VEYRA_DEBUG_PUMP_ALL").is_some()) {
             eprintln!(
                 "PUMP total={:?} drain={:?} js={:?} links={:?} images={:?} scroll_ev={:?} refresh={:?}",
                 pt0.elapsed(), pt_drain, pt_js - pt_drain, pt_links - pt_js, pt_images - pt_links,
@@ -5612,8 +5629,15 @@ impl Page {
     /// bootstrap that needs more than one of them.
     pub fn run_event_loop_for(&mut self, duration_ms: u64) {
         let deadline = std::time::Instant::now() + Duration::from_millis(duration_ms);
+        let dbg_loop = std::env::var_os("VEYRA_DEBUG_LOOP").is_some();
+        let mut loop_work = Duration::ZERO;
+        let mut loop_sleep = Duration::ZERO;
+        let mut loop_pumps = 0u64;
         loop {
+            let wt = std::time::Instant::now();
             self.run_timers_once();
+            loop_work += wt.elapsed();
+            loop_pumps += 1;
             let now = std::time::Instant::now();
             if now >= deadline {
                 if std::env::var_os("VEYRA_DEBUG_LOOP").is_some() {
@@ -5636,7 +5660,12 @@ impl Page {
                 break;
             }
             let remaining = deadline.saturating_duration_since(now);
+            let st = std::time::Instant::now();
             std::thread::sleep(remaining.min(Duration::from_millis(2)));
+            loop_sleep += st.elapsed();
+        }
+        if dbg_loop {
+            eprintln!("[loop] pumps={loop_pumps} work_ms={} sleep_ms={}", loop_work.as_millis(), loop_sleep.as_millis());
         }
         self.pump();
     }

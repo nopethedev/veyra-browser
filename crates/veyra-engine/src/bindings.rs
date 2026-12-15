@@ -1659,6 +1659,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
                 return Err(JsError::throw(it.make_error("NotSupportedError", &msg)));
             }
             st.borrow_mut().custom_elements.insert(name.clone(), ctor.clone());
+            st.borrow_mut().lifecycle_dirty = true;
             // `whenDefined` promises created before this call settle now, with
             // the constructor as their value (spec: resolve, never early).
             let waiters = st.borrow_mut().custom_element_waiters.remove(&name).unwrap_or_default();
@@ -1698,6 +1699,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         let st = state.clone();
         define(&ce, "upgrade", it.native("upgrade", 1, move |it, _, args| {
             if let Ok(node) = node_of(it, &arg(&args, 0)) {
+                st.borrow_mut().lifecycle_dirty = true;
                 upgrade_element(it, &st, node);
             }
             Ok(Value::Undefined)

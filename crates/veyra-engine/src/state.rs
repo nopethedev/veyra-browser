@@ -154,6 +154,9 @@ pub struct DomState {
     /// turn is visible immediately (as browsers guarantee).
     pub mutation_seq: u64,
     pub styles_seq: u64,
+    /// Set when a custom element is defined or upgraded, so the next pump
+    /// turn runs the connection walk even without a DOM mutation.
+    pub lifecycle_dirty: bool,
     /// Last author style sources the cascade was built from.
     pub style_sources_cache: Option<(Vec<String>, Vec<(String, NodeId)>)>,
     /// Nodes whose style is stale after a DOM change, and whether the change
@@ -348,6 +351,7 @@ impl DomState {
             next_observer: 1,
             dirty: true,
             mutation_seq: 1,
+            lifecycle_dirty: false,
             styles_seq: 0,
             style_sources_cache: None,
             dirty_nodes: std::collections::HashSet::new(),
