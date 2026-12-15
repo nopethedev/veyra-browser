@@ -77,26 +77,6 @@ fn arg(name: &str, fallback: f64) -> f64 {
         .unwrap_or(fallback)
 }
 
-/// CPU nanoseconds burned by every thread in this process, summed from
-/// `/proc/self/task/*/schedstat`. Wall-clock time on this VM moves with the
-/// other tenants (a shared 4-core box), while CPU time does not, so CPU time
-/// is the number to compare two engine builds with. Linux only, like the RSS
-/// reader beside it.
-fn cpu_ns() -> u64 {
-    let mut total = 0u64;
-    let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
-        return 0;
-    };
-    for entry in dir.flatten() {
-        if let Ok(text) = std::fs::read_to_string(entry.path().join("schedstat")) {
-            if let Some(ns) = text.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()) {
-                total += ns;
-            }
-        }
-    }
-    total
-}
-
 /// User and system CPU ticks for this process from `/proc/self/stat` (fields
 /// 14 and 15). This is the user+system time the harness reports beside wall
 /// time; Linux counts it in 100 Hz ticks (10 ms).
@@ -109,6 +89,36 @@ fn proc_cpu_ticks() -> (u64, u64) {
     let user = fields.get(11).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
     let sys = fields.get(12).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
     (user, sys)
+}
+
+/// CPU nanoseconds used by the current engine thread, excluding sleep. This
+/// is the clock the phase counters use; CLOCK_THREAD_CPUTIME_ID is 3 on Linux.
+fn thread_cpu_ns() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        #[repr(C)]
+        struct Timespec {
+            tv_sec: i64,
+            tv_nsec: i64,
+        }
+        extern "C" {
+            fn clock_gettime(clockid: i32, tp: *mut Timespec) -> i32;
+        }
+        let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+        if unsafe { clock_gettime(3, &mut ts) } == 0 {
+            (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
+        } else {
+            0
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
+    }
+}
+
+fn ns_ms(ns: u64) -> f64 {
+    (ns as f64 / 1_000_000.0 * 10.0).round() / 10.0
 }
 
 fn rss_kb(field: &str) -> u64 {
@@ -133,8 +143,8 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 
 fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     COUNTING.store(std::env::args().any(|a| a == "--alloc"), Ordering::Relaxed);
-    let cpu_started = cpu_ns();
     let (proc_user_start, proc_sys_start) = proc_cpu_ticks();
+    let thread_load_start = thread_cpu_ns();
     let load_started = Instant::now();
     let mut page = Page::load(
         url,
@@ -148,18 +158,28 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     // Load finished. Paint before the settle window so "navigation to first
     // paint" is the page's own boot cost, not the fixed wait.
     let load_only_ms = load_started.elapsed().as_secs_f64() * 1000.0;
+    let load_cpu_ms = ns_ms(thread_cpu_ns().saturating_sub(thread_load_start));
     let (allocs_load, bytes_load) = alloc_counts();
-    let cpu_load_ns = cpu_ns().saturating_sub(cpu_started);
+    let (proc_user_before_wait, proc_sys_before_wait) = proc_cpu_ticks();
     // `Page::load` has already pumped the document to completion; the wait is
     // the same settling window the screenshot sweep uses, so timers, modules
-    // and late layout see the same amount of page time.
+    // and late layout see the same amount of page time. Keep its sleep and
+    // CPU out of the active work figures and report them on their own.
+    let wait_started = Instant::now();
+    let wait_thread_cpu_start = thread_cpu_ns();
+    let mut settle_work_wall_ms = 0.0;
+    let mut wait_sleep_wall_ms = 0.0;
+    let mut settle_work_cpu_ms = 0.0;
     if wait_ms > 0 {
-        page.run_event_loop_for(wait_ms);
+        let (work_wall, sleep_wall, work_cpu) = page.run_event_loop_for_timed(wait_ms);
+        settle_work_wall_ms = work_wall;
+        wait_sleep_wall_ms = sleep_wall;
+        settle_work_cpu_ms = work_cpu;
     }
-    let load_wall_ms = load_started.elapsed().as_secs_f64() * 1000.0;
-    let mut timings = page.timings;
+    let wait_wall_ms = wait_started.elapsed().as_secs_f64() * 1000.0;
+    let wait_cpu_ms = ns_ms(thread_cpu_ns().saturating_sub(wait_thread_cpu_start));
+    let (proc_user_after_wait, proc_sys_after_wait) = proc_cpu_ticks();
     let (allocs_settle, _) = alloc_counts();
-    let cpu_settle_ns = cpu_ns();
     // Scroll the way the browser window does: with its frame budget set,
     // images that scroll into view are fetched on worker threads and decoded
     // when they arrive. Without it every lazy image was downloaded inside the
@@ -170,10 +190,13 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     }
 
     let t = Instant::now();
+    let first_thread_start = thread_cpu_ns();
+    let paint_cpu_before_first = page.timings.paint_cpu_ns;
     page.paint();
     let first_paint_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let first_paint_cpu_ms = ns_ms(page.timings.paint_cpu_ns.saturating_sub(paint_cpu_before_first));
+    let first_paint_thread_cpu_ms = ns_ms(thread_cpu_ns().saturating_sub(first_thread_start));
     let nav_to_first_paint_ms = load_only_ms + first_paint_ms;
-    let cpu_after_paint_ns = cpu_ns();
 
     // Optional row-cache geometry check: compare the whole held layout tree
     // against a fresh full layout of the same document (empty row cache).
@@ -232,6 +255,9 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     let mut paint_times = Vec::with_capacity(frames);
     let mut y = 0.0f32;
     let mut down = true;
+    let scroll_started = Instant::now();
+    let scroll_thread_start = thread_cpu_ns();
+    let scroll_paint_cpu_start = page.timings.paint_cpu_ns;
     for _ in 0..frames {
         let t = Instant::now();
         page.run_timers_once();
@@ -255,6 +281,10 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         paint_times.push(p.elapsed().as_secs_f64() * 1000.0);
         frame_times.push(t.elapsed().as_secs_f64() * 1000.0);
     }
+    let scroll_wall_ms = scroll_started.elapsed().as_secs_f64() * 1000.0;
+    let scroll_cpu_ms = ns_ms(thread_cpu_ns().saturating_sub(scroll_thread_start));
+    let scroll_paint_cpu_ms = ns_ms(page.timings.paint_cpu_ns.saturating_sub(scroll_paint_cpu_start));
+    let measured_timings = page.timings;
     // Optional scroll-damage check: after each incremental scroll frame the
     // frame must be byte-identical to a full repaint at the same offset.
     // `--scrollcheck=N` reports the worst differing-pixel count over N steps.
@@ -396,10 +426,20 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     // so read the final values, not the snapshot taken when the load ended.
     let (allocs_end, bytes_end) = alloc_counts();
     let (proc_user_end, proc_sys_end) = proc_cpu_ticks();
-    let proc_user_ms = proc_user_end.saturating_sub(proc_user_start) as f64 * 10.0;
-    let proc_sys_ms = proc_sys_end.saturating_sub(proc_sys_start) as f64 * 10.0;
-    let cpu_end_ns = cpu_ns();
-    timings = page.timings;
+    // Process CPU of active work only: the wait window is measured and
+    // reported on its own, so its ticks are subtracted from the active total.
+    let active_user_ticks = proc_user_before_wait.saturating_sub(proc_user_start)
+        + proc_user_end.saturating_sub(proc_user_after_wait);
+    let active_sys_ticks = proc_sys_before_wait.saturating_sub(proc_sys_start)
+        + proc_sys_end.saturating_sub(proc_sys_after_wait);
+    let wait_user_ticks = proc_user_after_wait.saturating_sub(proc_user_before_wait);
+    let wait_sys_ticks = proc_sys_after_wait.saturating_sub(proc_sys_before_wait);
+    let proc_user_ms = active_user_ticks as f64 * 10.0;
+    let proc_sys_ms = active_sys_ticks as f64 * 10.0;
+    let wait_proc_cpu_ms = (wait_user_ticks + wait_sys_ticks) as f64 * 10.0;
+    let timings = measured_timings;
+    let work_wall_ms = load_only_ms + settle_work_wall_ms + first_paint_ms + scroll_wall_ms;
+    let work_cpu_ms = load_cpu_ms + settle_work_cpu_ms + first_paint_thread_cpu_ms + scroll_cpu_ms;
     frame_times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     timer_times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     paint_times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -432,21 +472,35 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "dcl_ms": timings.dcl_ms,
         "dcl_total_ms": timings.fetch_ms + timings.dcl_ms,
         "nav_to_first_paint_ms": (nav_to_first_paint_ms * 10.0).round() / 10.0,
-        "cpu_load_ms": (cpu_load_ns as f64 / 1_000_000.0 * 10.0).round() / 10.0,
-        "cpu_scroll_ms": ((cpu_end_ns.saturating_sub(cpu_after_paint_ns)) as f64 / 1_000_000.0 * 10.0)
-            .round()
-            / 10.0,
-        "cpu_total_ms": ((cpu_end_ns.saturating_sub(cpu_started)) as f64 / 1_000_000.0 * 10.0)
-            .round()
-            / 10.0,
+        // Active work wall: load + active settle work + first paint + timed
+        // scroll/paint sequence. Fixed sleeps are excluded.
+        "wall_ms": (work_wall_ms * 10.0).round() / 10.0,
+        "work_wall_ms": (work_wall_ms * 10.0).round() / 10.0,
+        "load_wall_ms": (load_only_ms * 10.0).round() / 10.0,
+        "settle_work_wall_ms": (settle_work_wall_ms * 10.0).round() / 10.0,
+        "scroll_wall_ms": (scroll_wall_ms * 10.0).round() / 10.0,
+        "wait_wall_ms": (wait_wall_ms * 10.0).round() / 10.0,
+        "wait_sleep_ms": (wait_sleep_wall_ms * 10.0).round() / 10.0,
+        // Thread CPU for active work and each phase, plus the process CPU of
+        // active work. Wait CPU is reported separately and never added.
+        "work_cpu_ms": (work_cpu_ms * 10.0).round() / 10.0,
+        "load_cpu_ms": (load_cpu_ms * 10.0).round() / 10.0,
+        "settle_work_cpu_ms": (settle_work_cpu_ms * 10.0).round() / 10.0,
+        "scroll_cpu_ms": (scroll_cpu_ms * 10.0).round() / 10.0,
+        "waited_cpu_ms": (wait_cpu_ms * 10.0).round() / 10.0,
+        "waited_proc_cpu_ms": (wait_proc_cpu_ms * 10.0).round() / 10.0,
+        "style_cpu_ms": ns_ms(timings.style_cpu_ns),
+        "layout_cpu_ms": ns_ms(timings.layout_cpu_ns),
+        "paint_cpu_ms": ns_ms(timings.paint_cpu_ns),
+        "first_paint_cpu_ms": first_paint_cpu_ms,
+        "scroll_paint_cpu_ms": scroll_paint_cpu_ms,
+        "cpu_load_ms": load_cpu_ms,
+        "cpu_scroll_ms": scroll_cpu_ms,
+        "cpu_total_ms": (work_cpu_ms * 10.0).round() / 10.0,
         "proc_user_ms": (proc_user_ms * 10.0).round() / 10.0,
         "proc_sys_ms": (proc_sys_ms * 10.0).round() / 10.0,
         "proc_cpu_ms": ((proc_user_ms + proc_sys_ms) * 10.0).round() / 10.0,
-        "cpu_settle_ms": ((cpu_settle_ns.saturating_sub(cpu_load_ns + cpu_started)) as f64
-            / 1_000_000.0
-            * 10.0)
-            .round()
-            / 10.0,
+        "cpu_settle_ms": (wait_cpu_ms * 10.0).round() / 10.0,
         "parse_ms": timings.parse_ms,
         "script_ms": timings.script_ms,
         "evloop_ms": timings.evloop_ms,
@@ -456,7 +510,6 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "allocs_scroll": allocs_end.saturating_sub(allocs_settle),
         "alloc_kb_scroll": (bytes_end / 1024).saturating_sub(bytes_load / 1024),
         "load_ms": timings.load_ms,
-        "load_wall_ms": (load_wall_ms * 10.0).round() / 10.0,
         "style_ms": timings.style_ms,
         // Elements served from the per-pass style memo instead of the cascade.
         "style_cache_hits": style_cache_hits,

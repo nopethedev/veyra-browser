@@ -11,7 +11,12 @@
 //   node scripts/perf_bench.mjs --write-baseline         # replace the baseline
 //
 // Metrics per page (all from the engine's own timings, one fresh process):
-//   cpu_cost_ms            CPU time for the load plus the scroll frames
+//   wall_ms                active work: load + settle work + first paint + scroll
+//   wait_wall_ms           the settle wait window (fixed sleep), reported apart
+//   work_cpu_ms            engine-thread CPU of active work
+//   style/layout_cpu_ms    CPU of style and layout phases
+//   paint_cpu_ms           CPU of rasterisation, first_paint_cpu_ms and scroll_paint_cpu_ms split
+//   cpu_cost_ms            alias of work_cpu_ms
 //   nav_to_first_paint_ms  navigation start -> load finish -> first raster
 //   parse_ms               HTML tokenizer + tree builder ("DOM build")
 //   style_ms               cumulative cascade/computed style across rebuilds
@@ -40,7 +45,7 @@ const has = (name) => args.includes(`--${name}`);
 // Runs per page. The first WARMUP runs are thrown away: the first process of
 // a page pays for the file cache and for the engine's own startup writes, and
 // on this shared VM one run can land while another tenant is busy.
-const RUNS = Math.max(1, Number(flag('runs', flag('repeat', 9))));
+const RUNS = Math.max(1, Number(flag('runs', flag('repeat', 15))));
 const WARMUP = Math.max(0, Number(flag('warmup', 1)));
 // Pause between builds in an A/B page, so the next build starts from a
 // quieter machine. Milliseconds; 0 disables it.
@@ -67,15 +72,27 @@ const SERVE_LOG = process.env.PERF_SERVE_LOG === '1';
 // Kept in the report for diagnosis, not compared in the table.
 const DIAG = [
   'rebuilds', 'paints', 'damage_paints', 'dcl_ms', 'fetch_ms', 'load_ms', 'evloop_ms',
-  'cpu_load_ms', 'cpu_scroll_ms', 'cpu_total_ms', 'proc_user_ms', 'proc_sys_ms',
+  'process_wall_ms', 'load_wall_ms', 'settle_work_wall_ms', 'scroll_wall_ms',
+  'wait_sleep_ms', 'waited_cpu_ms', 'waited_proc_cpu_ms', 'load_cpu_ms',
+  'settle_work_cpu_ms', 'scroll_cpu_ms', 'cpu_load_ms', 'cpu_scroll_ms',
+  'cpu_total_ms', 'proc_user_ms', 'proc_sys_ms', 'paint_ms',
 ];
 
 const METRICS = [
-  // Process CPU time (user+system from /proc/self/stat) is the comparison
-  // metric: this VM is shared, and wall clock moves with the other tenants
-  // while CPU time does not. wall_ms is the outer time around one run.
+  // wall_ms is active work: load + active settle work + first paint + the
+  // timed scroll/paint sequence. The fixed settling sleep is wait_wall_ms.
+  // work_cpu_ms is the engine-thread CPU of that active work; proc_cpu_ms is
+  // process user+system CPU with the wait window subtracted. Per-phase CPU
+  // (style, layout, first paint, scroll paint) is what isolates a cache.
+  'work_wall_ms',
+  'wait_wall_ms',
+  'work_cpu_ms',
   'proc_cpu_ms',
-  'wall_ms',
+  'style_cpu_ms',
+  'layout_cpu_ms',
+  'first_paint_cpu_ms',
+  'scroll_paint_cpu_ms',
+  'paint_cpu_ms',
   'cpu_cost_ms',
   'nav_to_first_paint_ms',
   'parse_ms',
@@ -85,6 +102,13 @@ const METRICS = [
   'script_ms',
   'frame_p95_ms',
   'peak_rss_mb',
+];
+
+const AB_METRICS = [
+  'work_wall_ms', 'wait_wall_ms', 'work_cpu_ms', 'proc_cpu_ms',
+  'style_cpu_ms', 'layout_cpu_ms', 'first_paint_cpu_ms', 'scroll_paint_cpu_ms',
+  'paint_cpu_ms', 'cpu_cost_ms', 'nav_to_first_paint_ms', 'first_paint_ms',
+  'style_ms', 'layout_ms', 'frame_p95_ms',
 ];
 
 // --- deterministic page generator ------------------------------------------
@@ -327,16 +351,18 @@ function runOnce(url, bin = BIN) {
     child.stderr.on('data', (d) => (stderr += d));
     child.on('close', (code) => {
       clearTimeout(timer);
-      const wall_ms = Math.round(Number(process.hrtime.bigint() - started) / 1e6 * 10) / 10;
+      const process_wall_ms = Math.round(Number(process.hrtime.bigint() - started) / 1e6 * 10) / 10;
       const line = stdout.split('\n').find((l) => l.startsWith('PERF '));
       if (!line) {
-        resolve({ error: stderr.split('\n').filter(Boolean).slice(-1)[0] || `exit ${code}`, wall_ms });
+        resolve({ error: stderr.split('\n').filter(Boolean).slice(-1)[0] || `exit ${code}`, process_wall_ms });
         return;
       }
       try {
-        resolve({ ...JSON.parse(line.slice(5)), wall_ms });
+        // Keep the child's wall_ms (active work); the outer spawn time,
+        // including startup and the wait, is recorded separately.
+        resolve({ ...JSON.parse(line.slice(5)), process_wall_ms });
       } catch (e) {
-        resolve({ error: `bad json: ${e}`, wall_ms });
+        resolve({ error: `bad json: ${e}`, process_wall_ms });
       }
     });
   });
@@ -375,7 +401,7 @@ function summarise(all) {
   // One whole-page CPU number: user+system time from /proc/self/stat when the
   // child reports it, otherwise the older schedstat reading. Copy min/spread
   // so the A/B table has data for this alias too.
-  for (const [alias, src] of [['cpu_cost_ms', 'proc_cpu_ms'], ['cpu_cost_ms', 'cpu_total_ms']]) {
+  for (const [alias, src] of [['cpu_cost_ms', 'work_cpu_ms'], ['cpu_cost_ms', 'proc_cpu_ms'], ['cpu_cost_ms', 'cpu_total_ms']]) {
     if (typeof row[alias] === 'number') break;
     if (typeof row[src] === 'number') {
       row[alias] = row[src];
@@ -451,13 +477,17 @@ const report = {
   },
   method:
     'Local deterministic pages (plus the testsite) through examples/perf_page, one fresh process per run, ' +
-    'median of each timing over the runs kept (the first warmup run of each page is dropped, and a delta ' +
-    'counts only when it is larger than the spread of the kept runs). proc_cpu_ms = process user+system CPU time ' +
-    'from /proc/self/stat around the measured section; wall_ms = outer wall time around one run; ' +
-    'nav_to_first_paint_ms = navigation start to load finish plus ' +
-    'first raster; parse_ms = HTML parse; style_ms/layout_ms = cumulative across rebuilds; script_ms = script ' +
-    'evaluation + DOMContentLoaded + event pump; frame_p95_ms = 48 scroll frames of timers + one 120 px wheel ' +
-    'notch + repaint; peak_rss_mb = VmHWM.',
+    'minimum of each timing over the runs kept with median and spread beside it (the first warmup run of ' +
+    'each page is dropped, and a delta counts only when the medians separate by more than the larger spread). ' +
+    'wall_ms (work) = load + active settle work + first paint + timed scroll/paint sequence, excluding the ' +
+    'fixed settling sleep; wait_wall_ms = the settle wait window reported on its own. work_cpu_ms = ' +
+    'CLOCK_THREAD_CPUTIME_ID CPU of active work; style_cpu_ms/layout_cpu_ms = CPU of those phases across ' +
+    'rebuilds; paint_cpu_ms = all rasterisation CPU, split into first_paint_cpu_ms and scroll_paint_cpu_ms; ' +
+    'proc_cpu_ms = process user+system CPU from /proc/self/stat with the wait window subtracted; ' +
+    'process_wall_ms = outer spawn wall time including startup; nav_to_first_paint_ms = navigation start to ' +
+    'load finish plus first raster; parse_ms = HTML parse; style_ms/layout_ms = cumulative across rebuilds; ' +
+    'script_ms = script evaluation + DOMContentLoaded + event pump; frame_p95_ms = 48 scroll frames of ' +
+    'timers + one 120 px wheel notch + repaint; peak_rss_mb = VmHWM.',
   rows: [],
 };
 
@@ -487,13 +517,17 @@ for (const page of corpus) {
     report.rows.push({ name: page.name, url: page.url, ...a });
     report.ab = report.ab || { a: AB[0], b: AB[1], rows: [] };
     report.ab.rows.push({ name: page.name, a, b });
+    const stat = (row, key) => (typeof row[key] === 'number'
+      ? `${row[`${key}_min`] ?? row[key]}/${row[key]}±${row.spread?.[key] ?? '?'}`
+      : '—');
     const line = (row) =>
-      `wall ${row.wall_ms_min}/${row.wall_ms}±${row.spread.wall_ms} / ` +
-      `cpu ${row.proc_cpu_ms_min}/${row.proc_cpu_ms}±${row.spread.proc_cpu_ms} / ` +
-      `paint ${row.first_paint_ms_min}/${row.first_paint_ms}±${row.spread.first_paint_ms} / ` +
-      `frame_p95 ${row.frame_p95_ms_min}/${row.frame_p95_ms}±${row.spread.frame_p95_ms}`;
+      `wall ${stat(row, 'work_wall_ms')} / wait ${stat(row, 'wait_wall_ms')} / ` +
+      `cpu ${stat(row, 'work_cpu_ms')} (proc ${stat(row, 'proc_cpu_ms')}) / ` +
+      `style ${stat(row, 'style_cpu_ms')} / layout ${stat(row, 'layout_cpu_ms')} / ` +
+      `paint ${stat(row, 'paint_cpu_ms')} (first ${stat(row, 'first_paint_cpu_ms')}, ` +
+      `scroll ${stat(row, 'scroll_paint_cpu_ms')})`;
     console.log(
-      `wall/cpu/first_paint/frame_p95 (min/median±spread)  A ${line(a)} (load ${a.load_median ?? '?'})  ` +
+      `min/median±spread  A ${line(a)} (load ${a.load_median ?? '?'})  ` +
         `B ${line(b)} (load ${b.load_median ?? '?'})`,
     );
     fs.writeFileSync(path.join(OUT, 'bench.json'), JSON.stringify(report, null, 2));
@@ -504,9 +538,9 @@ for (const page of corpus) {
   if (row.error) console.log(`FAILED: ${row.error}`);
   else {
     console.log(
-      `wall ${row.wall_ms}ms, proc_cpu ${row.proc_cpu_ms}ms (load ${row.cpu_load_ms}, scroll ${row.cpu_scroll_ms}), ` +
-        `paint ${row.nav_to_first_paint_ms}ms (parse ${row.parse_ms}, style ${row.style_ms}, ` +
-        `layout ${row.layout_ms}, raster ${row.first_paint_ms}, script ${row.script_ms}), ` +
+      `work wall ${row.work_wall_ms}ms (wait ${row.wait_wall_ms}ms), work_cpu ${row.work_cpu_ms}ms ` +
+        `(proc ${row.proc_cpu_ms}ms), style_cpu ${row.style_cpu_ms}ms, layout_cpu ${row.layout_cpu_ms}ms, ` +
+        `paint_cpu ${row.paint_cpu_ms}ms (first ${row.first_paint_cpu_ms}, scroll ${row.scroll_paint_cpu_ms}), ` +
         `frame p95 ${row.frame_p95_ms}ms, ${row.peak_rss_mb}MB, ${row.elements} elements`,
     );
   }
@@ -535,7 +569,9 @@ lines.push('', report.method, '');
 
 const byName = new Map(report.rows.filter((r) => !r.error).map((r) => [r.name, r]));
 const base = loadBaseline();
-const header = ['page', ...METRICS.map((m) => m.replace('_ms', '').replace('_mb', ''))];
+const header = ['page', ...METRICS.map((m) => m
+  .replace('work_wall_ms', 'work_wall').replace('wait_wall_ms', 'wait')
+  .replace('_ms', '').replace('_mb', ''))];
 lines.push(`| ${header.join(' | ')} |`, `|${header.map(() => '---').join('|')}|`);
 const sorted = [...byName.values()].sort((a, b) => b.nav_to_first_paint_ms - a.nav_to_first_paint_ms);
 for (const row of sorted) {
@@ -544,12 +580,13 @@ for (const row of sorted) {
 
 lines.push(
   '', '## Diagnostics', '',
-  '| page | cpu load | cpu scroll | rebuilds | paints | damage paints | DCL | event loop |',
-  '|---|---:|---:|---:|---:|---:|---:|---:|',
+  '| page | wait wall | wait CPU | load wall | scroll wall | rebuilds | paints | damage paints | DCL | event loop |',
+  '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
 );
 for (const row of sorted) {
   lines.push(
-    `| ${row.name} | ${row.cpu_load_ms ?? '—'} | ${row.cpu_scroll_ms ?? '—'} | ${row.rebuilds ?? '—'} | ` +
+    `| ${row.name} | ${row.wait_wall_ms ?? '—'} | ${row.waited_cpu_ms ?? '—'} | ` +
+      `${row.load_wall_ms ?? '—'} | ${row.scroll_wall_ms ?? '—'} | ${row.rebuilds ?? '—'} | ` +
       `${row.paints ?? '—'} | ${row.damage_paints ?? '—'} | ${row.dcl_ms ?? '—'} | ${row.evloop_ms ?? '—'} |`,
   );
 }
@@ -583,14 +620,14 @@ if (report.ab) {
   // Two builds, alternating: a win needs the medians to separate by more than
   // the larger spread of the two.
   lines.push('', '## A/B over two builds', '');
-  lines.push(`A \`${report.ab.a}\`, B \`${report.ab.b}\`, alternating run by run, ${report.settings.cooldown_ms} ms cooldown between builds.`);
+  lines.push(`A \`${report.ab.a}\`, B \`${report.ab.b}\`, alternating run by run, ${report.settings.cooldown_ms} ms cooldown between builds. Each cell shows min / median / spread; the minimum is the headline and a verdict needs the medians to separate by more than the larger spread.`);
   lines.push(`Machine load average (1 min) during each page: ` +
     report.ab.rows.map((r) => `${r.name} A ${r.a.load_median ?? '?'} / B ${r.b.load_median ?? '?'}`).join('; ') + '.');
   lines.push('', '| page | metric | A min | A median | A spread | B min | B median | B spread | verdict |');
   lines.push('|---|---|---:|---:|---:|---:|---:|---:|---|');
   for (const r of report.ab.rows) {
     if (r.a.error || r.b.error) continue;
-    for (const m of ['proc_cpu_ms', 'wall_ms', 'cpu_cost_ms', 'cpu_load_ms', 'cpu_scroll_ms', 'nav_to_first_paint_ms', 'first_paint_ms', 'layout_ms', 'style_ms', 'frame_p95_ms']) {
+    for (const m of AB_METRICS) {
       if (typeof r.a[m] !== 'number' || typeof r.b[m] !== 'number') continue;
       const hasSpread =
         typeof r.a.spread?.[m] === 'number' && typeof r.b.spread?.[m] === 'number';

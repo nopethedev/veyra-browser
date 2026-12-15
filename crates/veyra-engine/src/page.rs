@@ -143,6 +143,11 @@ pub struct PageTimings {
     pub evloop_ms: u64,
     /// Cumulative rasterisation from `Page::paint`; cache hits are free.
     pub paint_ms: u64,
+    /// Per-phase CPU nanoseconds for the current engine thread, measured with
+    /// CLOCK_THREAD_CPUTIME_ID so waiting and other threads do not leak in.
+    pub style_cpu_ns: u64,
+    pub layout_cpu_ns: u64,
+    pub paint_cpu_ns: u64,
     pub rebuilds: u64,
     /// Rebuilds that re-laid out the whole document, and rebuilds that only
     /// reflowed the dirty subtrees.
@@ -154,6 +159,33 @@ pub struct PageTimings {
     /// Paints that repaired only a rebuild's damage rectangles instead of
     /// rasterising the whole viewport.
     pub damage_paints: u64,
+}
+
+/// CPU nanoseconds used by the current thread, excluding time spent sleeping.
+/// Linux; other platforms report zero and leave the phase CPU fields empty.
+fn thread_cpu_ns() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        #[repr(C)]
+        struct Timespec {
+            tv_sec: i64,
+            tv_nsec: i64,
+        }
+        extern "C" {
+            fn clock_gettime(clockid: i32, tp: *mut Timespec) -> i32;
+        }
+        let mut ts = Timespec { tv_sec: 0, tv_nsec: 0 };
+        // CLOCK_THREAD_CPUTIME_ID is 3 on Linux.
+        if unsafe { clock_gettime(3, &mut ts) } == 0 {
+            (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
+        } else {
+            0
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
+    }
 }
 
 /// Resolves a possibly relative request URL against the document base URL.
@@ -1923,6 +1955,7 @@ impl Page {
     pub fn rebuild(&mut self) {
         let trace = std::env::var_os("VEYRA_DEBUG_LOAD").is_some();
         let t0 = std::time::Instant::now();
+        let cpu_style_start = thread_cpu_ns();
         // What the last painted frame covered, so the new layout can be
         // compared box by box and only the moved ones repainted. Keeping the
         // bitmap when there is no old layout (a load) or the viewport changed
@@ -2080,6 +2113,7 @@ impl Page {
             let mut s = self.state.borrow_mut();
             resolve_normal_line_heights(&mut s.styles, &*self.fonts);
         }
+        let cpu_style_end = thread_cpu_ns();
         let t1 = std::time::Instant::now();
         // A restyle that only moved one subtree can reflow that subtree in
         // place. The layout crate decides whether the dirty roots share a
@@ -2157,9 +2191,12 @@ impl Page {
             }
             tree
         };
+        let cpu_layout_end = thread_cpu_ns();
         let layout_ms = t1.elapsed().as_millis() as u64;
         self.timings.style_ms += (t1 - t0).as_millis() as u64;
         self.timings.layout_ms += layout_ms;
+        self.timings.style_cpu_ns += cpu_style_end.saturating_sub(cpu_style_start);
+        self.timings.layout_cpu_ns += cpu_layout_end.saturating_sub(cpu_style_end);
         self.timings.rebuilds += 1;
         if incremental {
             self.timings.subtree_layouts += 1;
@@ -2790,16 +2827,20 @@ impl Page {
                 }
                 if self.paint_cache.is_some() {
                     let t = Instant::now();
+                    let cpu = thread_cpu_ns();
                     self.paint_scrolled(dx as i32, dy as i32);
                     self.timings.paint_ms += t.elapsed().as_millis() as u64;
+                    self.timings.paint_cpu_ns += thread_cpu_ns().saturating_sub(cpu);
                     self.timings.paints += 1;
                     return self.paint_cache.as_ref().expect("paint cache");
                 }
             }
         }
         let t = Instant::now();
+        let cpu = thread_cpu_ns();
         self.paint_full();
         self.timings.paint_ms += t.elapsed().as_millis() as u64;
+        self.timings.paint_cpu_ns += thread_cpu_ns().saturating_sub(cpu);
         self.timings.paints += 1;
         self.paint_cache.as_ref().expect("paint cache")
     }
@@ -5840,15 +5881,25 @@ impl Page {
     /// is open; sleeping would freeze every scheduled turn and stall any
     /// bootstrap that needs more than one of them.
     pub fn run_event_loop_for(&mut self, duration_ms: u64) {
+        let _ = self.run_event_loop_for_timed(duration_ms);
+    }
+
+    /// Like `run_event_loop_for`, and also returns the wall and CPU time the
+    /// wait spent on event-loop work versus sleeping. The benchmark uses this
+    /// to keep fixed settling sleeps out of the active-work numbers.
+    pub fn run_event_loop_for_timed(&mut self, duration_ms: u64) -> (f64, f64, f64) {
         let deadline = std::time::Instant::now() + Duration::from_millis(duration_ms);
         let dbg_loop = std::env::var_os("VEYRA_DEBUG_LOOP").is_some();
         let mut loop_work = Duration::ZERO;
         let mut loop_sleep = Duration::ZERO;
+        let mut loop_work_cpu_ns = 0u64;
         let mut loop_pumps = 0u64;
         loop {
             let wt = std::time::Instant::now();
+            let wc = thread_cpu_ns();
             self.run_timers_once();
             loop_work += wt.elapsed();
+            loop_work_cpu_ns += thread_cpu_ns().saturating_sub(wc);
             loop_pumps += 1;
             let now = std::time::Instant::now();
             if now >= deadline {
@@ -5879,7 +5930,16 @@ impl Page {
         if dbg_loop {
             eprintln!("[loop] pumps={loop_pumps} work_ms={} sleep_ms={}", loop_work.as_millis(), loop_sleep.as_millis());
         }
+        let pt = std::time::Instant::now();
+        let pc = thread_cpu_ns();
         self.pump();
+        loop_work += pt.elapsed();
+        loop_work_cpu_ns += thread_cpu_ns().saturating_sub(pc);
+        (
+            loop_work.as_secs_f64() * 1000.0,
+            loop_sleep.as_secs_f64() * 1000.0,
+            loop_work_cpu_ns as f64 / 1_000_000.0,
+        )
     }
 
     pub fn sleep(&self, d: Duration) {
