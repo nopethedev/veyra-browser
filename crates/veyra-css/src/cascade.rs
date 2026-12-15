@@ -1058,7 +1058,7 @@ impl StyleEngine {
         // two renders can be compared pixel for pixel.
         self.cache_pass = std::env::var_os("VEYRA_NO_STYLE_CACHE").is_none()
             && !self.memo_unsafe
-            && doc.shadow_roots.is_empty()
+            && !doc.shadow_roots.keys().any(|host| doc.is_in_document(*host))
             && self.author_scopes.iter().all(|s| s.is_none())
             && self.struct_tests.len() <= 512;
         // Without a query container, `cq` units resolve against the viewport.
