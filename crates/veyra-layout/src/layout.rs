@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use veyra_common::{Edges, Point, Rect, Size, Url};
 use veyra_css::style::{
@@ -191,6 +192,24 @@ pub struct ElementMetrics {
     pub scroll: Size,
 }
 
+/// One text/hidden splice applied by `relayout_subtree`. A paint snapshot
+/// tied to this tree applies these in order instead of rescanning every
+/// fragment and box, and falls back to a full rebuild when the tree identity
+/// or splice validation does not match.
+#[derive(Clone, Debug, Default)]
+pub struct PaintTextEdit {
+    pub at: usize,
+    pub removed_owners: Vec<Option<NodeId>>,
+    pub inserted_owners: Vec<Option<NodeId>>,
+    pub hidden_removed: Vec<NodeId>,
+    pub hidden_added: Vec<NodeId>,
+}
+
+static NEXT_PAINT_TREE_ID: AtomicU64 = AtomicU64::new(1);
+fn next_paint_tree_id() -> u64 {
+    NEXT_PAINT_TREE_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LayoutTree {
     pub root: Option<LayoutBox>,
@@ -214,6 +233,11 @@ pub struct LayoutTree {
     /// the available width; the plan stores only token placement relative to
     /// the line start, so content origin and line height are applied freshly.
     line_cache: HashMap<LinePlanKey, LinePlan>,
+    /// Layout-tree identity for the paint snapshot guard: a full layout gets
+    /// a fresh id, while in-place subtree reflows append edits below.
+    pub paint_tree_id: u64,
+    /// Bounded log of subtree text/hidden splices since the tree was built.
+    pub paint_edits: Vec<PaintTextEdit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -589,6 +613,8 @@ pub fn layout_document(
     tree.texts = engine.texts;
     tree.images = engine.images_out;
     tree.root = Some(root);
+    tree.paint_tree_id = next_paint_tree_id();
+    tree.paint_edits.clear();
     finish_tree(&mut tree, doc);
     tree.cell_widths = cell_widths;
     tree.row_layouts = row_layouts;
@@ -924,6 +950,18 @@ fn collect_dom_subtree(doc: &Document, n: NodeId, out: &mut HashSet<NodeId>) {
     }
 }
 
+fn collect_hidden_box_nodes(b: &LayoutBox, inherited: bool, out: &mut Vec<NodeId>) {
+    let hidden = inherited || b.style.clip_hidden;
+    if hidden {
+        if let Some(n) = b.node {
+            out.push(n);
+        }
+    }
+    for c in &b.children {
+        collect_hidden_box_nodes(c, hidden, out);
+    }
+}
+
 fn subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
     if let Some(n) = b.node {
         out.insert(n);
@@ -1081,6 +1119,16 @@ pub fn relayout_subtree(
     let old_w = candidate.rect.w;
     let kind = candidate.kind;
     let pseudo = candidate.pseudo;
+    let mut inherited_clip = false;
+    {
+        let mut cur = root;
+        for &i in &candidate_path {
+            inherited_clip |= cur.style.clip_hidden;
+            cur = &cur.children[i];
+        }
+    }
+    let mut hidden_removed = Vec::new();
+    collect_hidden_box_nodes(candidate, inherited_clip, &mut hidden_removed);
     let mut old_nodes = HashSet::new();
     subtree_nodes(candidate, &mut old_nodes);
     let mut cell_widths = std::mem::take(&mut tree.cell_widths);
@@ -1138,6 +1186,8 @@ pub fn relayout_subtree(
         kind,
         0,
     );
+    let mut hidden_added = Vec::new();
+    collect_hidden_box_nodes(&new_box, inherited_clip, &mut hidden_added);
     // `layout_element` takes the containing block's origin and adds the box's
     // own margins; the candidate's old border-box origin is already past its
     // margins. Translate the whole new subtree so its border box sits exactly
@@ -1338,16 +1388,19 @@ pub fn relayout_subtree(
     // Replace the old subtree's text and image runs in place, so paint order
     // among the remaining runs is unchanged.
     let mut first_text = tree.texts.len();
+    let mut removed_owners = Vec::new();
     let mut kept = Vec::with_capacity(tree.texts.len());
     for t in tree.texts.drain(..) {
         let inside = t.node.is_some_and(|n| old_nodes.contains(&n))
             || t.owner.is_some_and(|n| old_nodes.contains(&n));
         if inside {
             first_text = first_text.min(kept.len());
+            removed_owners.push(t.owner);
         } else {
             kept.push(t);
         }
     }
+    let inserted_owners: Vec<Option<NodeId>> = engine.texts.iter().map(|t| t.owner).collect();
     kept.splice(first_text..first_text, engine.texts);
     // Text fragments of the boxes that rode down with the growth move too.
     for t in kept.iter_mut() {
@@ -1361,6 +1414,20 @@ pub fn relayout_subtree(
         }
     }
     tree.texts = kept;
+    if tree.paint_tree_id == 0 {
+        tree.paint_tree_id = next_paint_tree_id();
+    }
+    if tree.paint_edits.len() >= 512 {
+        tree.paint_edits.clear();
+        tree.paint_tree_id = next_paint_tree_id();
+    }
+    tree.paint_edits.push(PaintTextEdit {
+        at: first_text,
+        removed_owners,
+        inserted_owners,
+        hidden_removed,
+        hidden_added,
+    });
     let mut first_image = tree.images.len();
     let mut kept = Vec::with_capacity(tree.images.len());
     for im in tree.images.drain(..) {

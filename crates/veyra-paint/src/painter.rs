@@ -76,6 +76,10 @@ pub struct PaintKey {
 pub struct PaintSnapshot {
     texts: HashMap<Option<NodeId>, Vec<u32>>,
     hidden: HashSet<NodeId>,
+    /// The layout-tree identity and splice count this snapshot represents.
+    tree_id: u64,
+    edits_applied: usize,
+    n_texts: usize,
     /// Layered descendants per stacking context, keyed by the context box's
     /// address. The snapshot is tied to one layout tree, so the paths and
     /// clips stay valid across this tree's paint regions.
@@ -99,7 +103,102 @@ impl PaintSnapshot {
         if dbg_paint() {
             DBG_HID.fetch_add(tree_count_boxes(tree) as u64, std::sync::atomic::Ordering::Relaxed);
         }
-        Rc::new(PaintSnapshot { texts, hidden, layers: RefCell::new(HashMap::new()) })
+        Rc::new(PaintSnapshot {
+            texts,
+            hidden,
+            tree_id: tree.paint_tree_id,
+            edits_applied: tree.paint_edits.len(),
+            n_texts: tree.texts.len(),
+            layers: RefCell::new(HashMap::new()),
+        })
+    }
+
+    /// Updates this layout-tied snapshot from the tree's recorded subtree
+    /// splices. Returns false when the tree was replaced, the edit log was
+    /// reset, or a splice does not match the snapshot's fragment buckets; the
+    /// caller then does a full rebuild.
+    fn sync_tree(&mut self, tree: &LayoutTree) -> bool {
+        if self.tree_id == 0 || tree.paint_tree_id != self.tree_id {
+            return false;
+        }
+        if self.edits_applied > tree.paint_edits.len() {
+            return false;
+        }
+        if self.edits_applied == tree.paint_edits.len() {
+            return true;
+        }
+        let edits = &tree.paint_edits[self.edits_applied..];
+        for edit in edits {
+            if !self.apply_edit(edit) {
+                return false;
+            }
+        }
+        self.edits_applied = tree.paint_edits.len();
+        self.layers.borrow_mut().clear();
+        if dbg_paint() {
+            DBG_SYNC_EDITS.fetch_add(edits.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        true
+    }
+
+    fn apply_edit(&mut self, edit: &veyra_layout::PaintTextEdit) -> bool {
+        if edit.hidden_removed.len() + edit.hidden_added.len() > 0 {
+            for n in &edit.hidden_removed { self.hidden.remove(n); }
+            for n in &edit.hidden_added { self.hidden.insert(*n); }
+        }
+        let removed = edit.removed_owners.len();
+        let inserted = edit.inserted_owners.len();
+        if removed == 0 && inserted == 0 {
+            return true;
+        }
+        let Some(old_end) = edit.at.checked_add(removed) else { return false };
+        if old_end > self.n_texts {
+            return false;
+        }
+        // Prove the removed range matches the owners recorded by layout before
+        // changing anything: every bucket's entries in [at, old_end) must
+        // match that owner's count in removed_owners, and no other owner may
+        // appear there.
+        let mut expected: HashMap<Option<NodeId>, usize> = HashMap::new();
+        for owner in &edit.removed_owners {
+            *expected.entry(*owner).or_insert(0) += 1;
+        }
+        for (owner, v) in &self.texts {
+            let a = v.partition_point(|&x| (x as usize) < edit.at);
+            let b = v.partition_point(|&x| (x as usize) < old_end);
+            let got = b - a;
+            if got > 0 {
+                match expected.get_mut(owner) {
+                    Some(exp) if *exp == got => *exp = 0,
+                    _ => return false,
+                }
+            }
+        }
+        if expected.values().any(|&n| n != 0) {
+            return false;
+        }
+        let delta = inserted as isize - removed as isize;
+        for v in self.texts.values_mut() {
+            let a = v.partition_point(|&x| (x as usize) < edit.at);
+            let b = v.partition_point(|&x| (x as usize) < old_end);
+            if a < b {
+                v.drain(a..b);
+            }
+            if delta != 0 {
+                for x in v.iter_mut().skip(a) {
+                    *x = (*x as isize + delta) as u32;
+                }
+            }
+        }
+        for (k, owner) in edit.inserted_owners.iter().enumerate() {
+            let idx = (edit.at + k) as u32;
+            let v = self.texts.entry(*owner).or_default();
+            let pos = v.partition_point(|&x| x < idx);
+            v.insert(pos, idx);
+        }
+        self.texts.retain(|_, v| !v.is_empty());
+        self.n_texts = self.n_texts - removed + inserted;
+        true
     }
 
     fn layers_for(&self, key: usize, context: &LayoutBox) -> Rc<Vec<CachedHoist>> {
@@ -144,17 +243,40 @@ fn tree_count_boxes(tree: &LayoutTree) -> usize {
     tree.root.as_ref().map(walk).unwrap_or(0)
 }
 
-#[derive(Default)]
 pub struct PaintCache {
     key: Option<PaintKey>,
     snapshot: Option<Rc<PaintSnapshot>>,
+    /// Reuse a snapshot across in-place subtree reflows; the env switch
+    /// gives the before count for the cache guard proof.
+    reuse: bool,
+}
+
+impl Default for PaintCache {
+    fn default() -> Self {
+        PaintCache {
+            key: None,
+            snapshot: None,
+            reuse: std::env::var_os("VEYRA_NO_SNAPSHOT_REUSE").is_none(),
+        }
+    }
 }
 
 impl PaintCache {
     /// Returns the index for `key`, rebuilding it only when the layout,
-    /// style or mutation epoch changed.
+    /// style or mutation epoch changed. When the layout tree kept its identity
+    /// and recorded splices, update the existing snapshot in place instead.
     pub fn snapshot(&mut self, key: PaintKey, tree: &LayoutTree) -> Rc<PaintSnapshot> {
         if self.key != Some(key) || self.snapshot.is_none() {
+            if self.reuse {
+                if let Some(rc) = self.snapshot.as_mut() {
+                    if let Some(snap) = Rc::get_mut(rc) {
+                        if snap.sync_tree(tree) {
+                            self.key = Some(key);
+                            return rc.clone();
+                        }
+                    }
+                }
+            }
             self.snapshot = Some(PaintSnapshot::build(tree));
             self.key = Some(key);
         }
@@ -262,14 +384,16 @@ static DBG_LAYER_BOXES: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 static DBG_LAYER_ITEMS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DBG_LAYER_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DBG_LAYER_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static DBG_SYNC_EDITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn dbg_paint() -> bool { std::env::var_os("VEYRA_DEBUG_PC").is_some() }
 fn dbg_paint_print() {
     if !dbg_paint() { return; }
-    eprintln!("PC reg={} snap={} frag={} hid={} lscan={} lbox={} litem={} lhit={} lmiss={}",
+    eprintln!("PC reg={} snap={} frag={} hid={} supd={} lscan={} lbox={} litem={} lhit={} lmiss={}",
         DBG_REG.load(std::sync::atomic::Ordering::Relaxed),
         DBG_SNAP.load(std::sync::atomic::Ordering::Relaxed),
         DBG_FRAG.load(std::sync::atomic::Ordering::Relaxed),
         DBG_HID.load(std::sync::atomic::Ordering::Relaxed),
+        DBG_SYNC_EDITS.load(std::sync::atomic::Ordering::Relaxed),
         DBG_LAYER_SCANS.load(std::sync::atomic::Ordering::Relaxed),
         DBG_LAYER_BOXES.load(std::sync::atomic::Ordering::Relaxed),
         DBG_LAYER_ITEMS.load(std::sync::atomic::Ordering::Relaxed),
