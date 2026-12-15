@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use veyra_common::{Color, Url};
-use veyra_dom::selector::{SiblingPosition, SimpleSelector, StructuralTest};
+use veyra_dom::selector::{PseudoClass, SiblingPosition, SimpleSelector, StructuralTest};
 use veyra_dom::{matcher, Combinator, Document, MatchContext, NodeId, Selector, Specificity};
 use veyra_common::Size;
 
@@ -254,6 +254,11 @@ struct RuleIndex {
     /// cascades on a 12,007-element page.
     pseudo_any: u8,
     pseudo_by_tag: HashMap<String, u8>,
+    /// Subject tags that `:*-of-type` rules ask about; empty with
+    /// `of_type_any` false means no of-type rule exists. `of_type_any` is set
+    /// when a rule uses an of-type pseudo-class without a type tag.
+    of_type_tags: std::collections::HashSet<String>,
+    of_type_any: bool,
 }
 
 /// Hash of an ancestor feature: kind byte (`#` id, `.` class, ` ` tag)
@@ -307,6 +312,49 @@ impl AncestorFilter {
     }
 }
 
+fn pseudo_has_of_type(pc: &PseudoClass) -> bool {
+    match pc {
+        PseudoClass::FirstOfType
+        | PseudoClass::LastOfType
+        | PseudoClass::OnlyOfType
+        | PseudoClass::NthOfType(..)
+        | PseudoClass::NthLastOfType(..) => true,
+        PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => list.iter().any(|sel| {
+            sel.compounds.last().is_some_and(|c| {
+                c.simples
+                    .iter()
+                    .any(|s| matches!(s, SimpleSelector::PseudoClass(p) if pseudo_has_of_type(p)))
+            })
+        }),
+        _ => false,
+    }
+}
+
+/// Counts the asked-of-type tags among `kids`, in first-seen order. Only tags
+/// some `:*-of-type` selector names get an entry.
+fn of_type_counts<'a>(
+    doc: &'a Document,
+    kids: &[NodeId],
+    tags: &std::collections::HashSet<String>,
+) -> Vec<(&'a str, usize)> {
+    let mut counts: Vec<(&'a str, usize)> = Vec::with_capacity(tags.len().min(kids.len()));
+    if tags.is_empty() {
+        return counts;
+    }
+    for k in kids {
+        let tag = doc.tag_name(*k);
+        if !tags.contains(tag) {
+            continue;
+        }
+        if let Some(e) = counts.iter_mut().find(|(t, _)| *t == tag) {
+            e.1 += 1;
+        } else {
+            counts.push((tag, 1));
+        }
+    }
+    counts
+}
+
 impl RuleIndex {
     fn add(&mut self, sheet: usize, rule: usize, selectors: &[Selector], plain: bool) {
         let eid = self.entries.len() as u32;
@@ -352,6 +400,28 @@ impl RuleIndex {
             match tag {
                 Some(t) => *self.pseudo_by_tag.entry(t.to_ascii_lowercase()).or_default() |= bit,
                 None => self.pseudo_any |= bit,
+            }
+        }
+        // Which subject tags an `:*-of-type` test can apply to. Only those
+        // tags need a type index and count in the key's SiblingPosition.
+        for sel in selectors {
+            let Some(compound) = sel.compounds.last() else { continue };
+            let has_of_type = compound
+                .simples
+                .iter()
+                .any(|s| matches!(s, SimpleSelector::PseudoClass(pc) if pseudo_has_of_type(pc)));
+            if !has_of_type {
+                continue;
+            }
+            let tag = compound.simples.iter().find_map(|simple| match simple {
+                SimpleSelector::Type(t) if t != "*" => Some(t.to_ascii_lowercase()),
+                _ => None,
+            });
+            match tag {
+                Some(t) => {
+                    self.of_type_tags.insert(t);
+                }
+                None => self.of_type_any = true,
             }
         }
         // Compound i must match a strict ancestor of the subject exactly when
@@ -1482,6 +1552,34 @@ impl StyleEngine {
             }
             return SiblingPosition { index, count, type_index: 0, type_count: 0 };
         }
+        if !self.rule_index.of_type_any {
+            let tag = doc.tag_name(node);
+            let asked = self.rule_index.of_type_tags.contains(tag);
+            let (mut index, mut count, mut type_total, mut node_ti) = (0usize, 0usize, 0usize, 0usize);
+            for c in doc.children(parent) {
+                if doc.is_element(*c) {
+                    count += 1;
+                    if asked && doc.tag_name(*c) == tag {
+                        type_total += 1;
+                        if *c == node {
+                            node_ti = type_total;
+                        }
+                    }
+                    if *c == node {
+                        index = count;
+                    }
+                }
+            }
+            if index == 0 {
+                return SiblingPosition::default();
+            }
+            return SiblingPosition {
+                index,
+                count,
+                type_index: if asked { node_ti } else { 0 },
+                type_count: if asked { type_total } else { 0 },
+            };
+        }
         let kids: Vec<NodeId> = doc
             .children(parent)
             .iter()
@@ -1519,11 +1617,18 @@ impl StyleEngine {
         // `:*-of-type` test only needs the index and the count, which the loop
         // already has, so no per-parent vector or tag map is built.
         let need_type = tests_need_type_counts(&self.struct_tests);
-        let positions = if self.cache_pass && !self.struct_tests.is_empty() && need_type {
+        let use_specific = need_type && !self.rule_index.of_type_any;
+        let positions = if self.cache_pass && !self.struct_tests.is_empty() && need_type && !use_specific {
             sibling_positions(doc, kids)
         } else {
             Vec::new()
         };
+        let type_totals = if self.cache_pass && !self.struct_tests.is_empty() && use_specific {
+            of_type_counts(doc, kids, &self.rule_index.of_type_tags)
+        } else {
+            Vec::new()
+        };
+        let mut seen_types: Vec<(&str, usize)> = Vec::new();
         for (i, child) in kids.iter().copied().enumerate() {
             let pos = if self.struct_tests.is_empty() || !self.cache_pass {
                 SiblingPosition::default()
@@ -1533,6 +1638,33 @@ impl StyleEngine {
                     count: kids.len(),
                     type_index: 0,
                     type_count: 0,
+                }
+            } else if use_specific {
+                let tag = doc.tag_name(child);
+                if let Some((_, total)) = type_totals.iter().find(|(t, _)| *t == tag) {
+                    let seen = match seen_types.iter_mut().find(|(t, _)| *t == tag) {
+                        Some(e) => {
+                            e.1 += 1;
+                            e.1
+                        }
+                        None => {
+                            seen_types.push((tag, 1));
+                            1
+                        }
+                    };
+                    SiblingPosition {
+                        index: i + 1,
+                        count: kids.len(),
+                        type_index: seen,
+                        type_count: *total,
+                    }
+                } else {
+                    SiblingPosition {
+                        index: i + 1,
+                        count: kids.len(),
+                        type_index: 0,
+                        type_count: 0,
+                    }
                 }
             } else {
                 positions.get(i).copied().unwrap_or_default()
