@@ -125,16 +125,29 @@ fn base_fonts() -> Vec<Arc<Font>> {
             .map(|n| n.get())
             .unwrap_or(1)
             .min(bytes.len());
+        // Hand the faces out largest first: the wall clock is the makespan, so
+        // the biggest parse must not be the one that starts last.
+        let mut order: Vec<usize> = (0..bytes.len()).collect();
+        order.sort_by_key(|i| std::cmp::Reverse(bytes[*i].len()));
+        let debug = std::env::var_os("VEYRA_DEBUG_STARTUP").is_some();
+        let started = std::time::Instant::now();
         let fonts = if workers > 1 {
             let next = std::sync::atomic::AtomicUsize::new(0);
             let slots: Vec<std::sync::Mutex<Option<Arc<Font>>>> =
                 (0..bytes.len()).map(|_| std::sync::Mutex::new(None)).collect();
             std::thread::scope(|scope| {
                 for _ in 0..workers {
-                    scope.spawn(|| loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&face) = bytes.get(i) else { break };
-                        let font = load(face);
+                    let order = &order;
+                    let next = &next;
+                    let slots = &slots;
+                    scope.spawn(move || loop {
+                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&i) = order.get(k) else { break };
+                        let t = std::time::Instant::now();
+                        let font = load(bytes[i]);
+                        if debug {
+                            eprintln!("FONT face={i} bytes={} ms={}", bytes[i].len(), t.elapsed().as_millis());
+                        }
                         *slots[i].lock().unwrap() = Some(font);
                     });
                 }
@@ -146,6 +159,9 @@ fn base_fonts() -> Vec<Arc<Font>> {
         } else {
             bytes.iter().map(|bytes| load(bytes)).collect::<Vec<_>>()
         };
+        if debug {
+            eprintln!("FONT all faces ready ms={}", started.elapsed().as_millis());
+        }
         *cell.borrow_mut() = Some(fonts.clone());
         fonts
     })
