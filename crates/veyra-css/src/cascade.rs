@@ -246,6 +246,14 @@ struct RuleIndex {
     /// records which of them an element passes, so a page's `:nth-child` rules
     /// do not force a key per position.
     struct_tests: Vec<StructuralTest>,
+    /// Pseudo-element bits (as in `entries`) of rules whose subject could be
+    /// any element, and those of rules whose subject is a named tag. An
+    /// element outside both sets has no pseudo-element cascade to run: the
+    /// only pseudo rules in the UA sheet are `q::before` and `q::after`, and
+    /// running a cascade for them on every other element cost half of all
+    /// cascades on a 12,007-element page.
+    pseudo_any: u8,
+    pseudo_by_tag: HashMap<String, u8>,
 }
 
 /// Hash of an ancestor feature: kind byte (`#` id, `.` class, ` ` tag)
@@ -328,6 +336,24 @@ impl RuleIndex {
             };
         }
         self.entries.push((sheet, rule, mask));
+        for sel in selectors {
+            let Some(name) = sel.pseudo_element.as_deref() else { continue };
+            let bit = match name {
+                "before" => 2u8,
+                "after" => 4,
+                _ => 8,
+            };
+            let tag = sel.compounds.last().and_then(|c| {
+                c.simples.iter().find_map(|simple| match simple {
+                    SimpleSelector::Type(t) if t != "*" => Some(t.clone()),
+                    _ => None,
+                })
+            });
+            match tag {
+                Some(t) => *self.pseudo_by_tag.entry(t.to_ascii_lowercase()).or_default() |= bit,
+                None => self.pseudo_any |= bit,
+            }
+        }
         // Compound i must match a strict ancestor of the subject exactly when
         // the combinator to its right is a descendant or child combinator: an
         // ancestor of a sibling (or of an ancestor) is still an ancestor.
@@ -1355,11 +1381,21 @@ impl StyleEngine {
     }
 
     fn compute_pseudos(&mut self, doc: &Document, node: NodeId, parent_style: &Rc<ComputedStyle>) {
+        // Which pseudo-elements a rule could target on this element: any rule
+        // without a tag, plus the rules whose subject tag matches this one.
+        let mut wanted = self.rule_index.pseudo_any;
+        if !self.rule_index.pseudo_by_tag.is_empty() {
+            let tag = doc.tag_name(node);
+            for (want, bits) in &self.rule_index.pseudo_by_tag {
+                if want.eq_ignore_ascii_case(tag) {
+                    wanted |= *bits;
+                }
+            }
+        }
         for pe in [PseudoElement::Before, PseudoElement::After] {
-            // No rule targets this pseudo-element, so its cascade cannot set
-            // `content`: the two cascades per element would find nothing. This
-            // skipped 24,014 cascades on a 12,007-element page.
-            if self.pseudo_masks & mask_of(pe) == 0 {
+            // No rule targets this pseudo-element on this element, so its
+            // cascade cannot set `content` and would find nothing else.
+            if wanted & mask_of(pe) == 0 {
                 continue;
             }
             let (mut style, _, _, _, _) = self.compute_style(doc, node, parent_style, Some(pe));
