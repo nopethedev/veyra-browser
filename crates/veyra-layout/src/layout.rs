@@ -483,6 +483,10 @@ pub fn layout_document(
         row_layouts: &mut row_layouts,
         row_hits: 0,
         row_misses: 0,
+        table_rows_cache: std::cell::RefCell::new(HashMap::new()),
+        table_cache_epoch: std::cell::Cell::new(u64::MAX),
+        marker_index_cache: std::cell::RefCell::new(HashMap::new()),
+        marker_cache_epoch: std::cell::Cell::new(u64::MAX),
         icb_w: viewport.w,
         debug_grid: std::env::var_os("VEYRA_DEBUG_GRID").is_some(),
     };
@@ -1047,6 +1051,10 @@ pub fn relayout_subtree(
         row_layouts: &mut row_layouts,
         row_hits: 0,
         row_misses: 0,
+        table_rows_cache: std::cell::RefCell::new(HashMap::new()),
+        table_cache_epoch: std::cell::Cell::new(u64::MAX),
+        marker_index_cache: std::cell::RefCell::new(HashMap::new()),
+        marker_cache_epoch: std::cell::Cell::new(u64::MAX),
         icb_w: viewport.w,
         debug_grid: false,
     };
@@ -1664,6 +1672,15 @@ struct Engine<'a> {
     row_layouts: &'a mut HashMap<u64, RowLayoutEntry>,
     row_hits: u64,
     row_misses: u64,
+    /// Table rows and captions already collected during this layout pass.
+    /// Keyed by table node and guarded by the document's child epoch; the
+    /// style engine is immutably borrowed for the whole pass, so a pass
+    /// cannot change any display or child list under the cache.
+    table_rows_cache: std::cell::RefCell<HashMap<NodeId, Rc<CachedTableRows>>>,
+    table_cache_epoch: std::cell::Cell<u64>,
+    /// List marker indices per parent, built once per parent per pass.
+    marker_index_cache: std::cell::RefCell<HashMap<NodeId, Rc<HashMap<NodeId, usize>>>>,
+    marker_cache_epoch: std::cell::Cell<u64>,
     /// `VEYRA_DEBUG_GRID`: trace the placement of every grid with more than a
     /// few items. Read once, because the lock behind `env::var_os` is orders of
     /// magnitude slower than the check it guards.
@@ -1791,6 +1808,21 @@ pub(crate) fn text_extents(m: &FontMetrics, line_height: f32) -> (f32, f32) {
     let leading = line_height - (ascent + descent);
     let top = (leading / 2.0).floor();
     (ascent + top, descent + leading - top)
+}
+
+/// Borrowed rendered children of `node`, as a value iterator so loops that
+/// mutate the layout engine do not keep it borrowed.
+fn layout_children<'a>(
+    doc: &'a Document,
+    node: NodeId,
+) -> impl Iterator<Item = NodeId> + 'a {
+    doc.rendered_children_slice(node).iter().copied()
+}
+
+/// One table's rows and captions for the current layout pass.
+struct CachedTableRows {
+    rows: Vec<(Option<NodeId>, Vec<NodeId>)>,
+    captions: Vec<NodeId>,
 }
 
 impl<'a> Engine<'a> {
@@ -2266,7 +2298,7 @@ impl<'a> Engine<'a> {
 
         let rect = Rect::new(border_x, border_y, content_w + inner_extra, content_h + vertical_extra);
         let content = Rect::new(content_x, content_y, content_w, content_h);
-        if !self.doc.rendered_children(node).is_empty() {
+        if !self.doc.rendered_children_slice(node).is_empty() {
             scroll_size.h = scroll_size.h.max(content_h);
         }
         let clip = style.clips_children();
@@ -2324,7 +2356,7 @@ impl<'a> Engine<'a> {
                     ) {
                         return;
                     }
-                    for child in engine.doc.rendered_children(node) {
+                    for child in layout_children(engine.doc, node) {
                         walk(engine, child, out);
                     }
                 }
@@ -2847,6 +2879,32 @@ impl<'a> Engine<'a> {
         (fw, fh)
     }
 
+    /// 0-based index of `node` among its parent's list items, built once per
+    /// parent per layout pass. Guarded by the document's child epoch; the
+    /// style engine is immutable for the pass, so a cached map cannot be stale.
+    fn marker_index(&self, parent: NodeId, node: NodeId) -> usize {
+        let epoch = self.doc.child_epoch();
+        if self.marker_cache_epoch.get() != epoch {
+            self.marker_index_cache.borrow_mut().clear();
+            self.marker_cache_epoch.set(epoch);
+        }
+        if let Some(map) = self.marker_index_cache.borrow().get(&parent) {
+            return map.get(&node).copied().unwrap_or(0);
+        }
+        let mut map: HashMap<NodeId, usize> = HashMap::new();
+        let mut index = 0usize;
+        for s in self.doc.children(parent) {
+            if self.doc.is_element(*s) && self.style_of(*s).display == Display::ListItem {
+                map.insert(*s, index);
+                index += 1;
+            }
+        }
+        let map = Rc::new(map);
+        let out = map.get(&node).copied().unwrap_or(0);
+        self.marker_index_cache.borrow_mut().insert(parent, map);
+        out
+    }
+
     fn add_marker(&mut self, box_: &mut LayoutBox) {
         let style = box_.style.clone();
         if style.list_style_type == ListStyleType::None {
@@ -2856,12 +2914,7 @@ impl<'a> Engine<'a> {
             .doc
             .parent(box_.node.unwrap())
             .map(|p| {
-                let siblings = self.doc.element_children(p);
-                siblings
-                    .iter()
-                    .filter(|s| matches!(self.style_of(**s).display, Display::ListItem))
-                    .position(|s| Some(*s) == box_.node)
-                    .unwrap_or(0)
+                self.marker_index(p, box_.node.unwrap())
             })
             .unwrap_or(0);
         let text = style.list_style_type.marker(index);
@@ -2958,23 +3011,39 @@ impl<'a> Engine<'a> {
         // children take their place in this formatting context. Without this
         // they got an empty box and their contents collapsed to zero (MDN's
         // `mdn-dropdown` menu buttons never rendered).
-        let mut kids: Vec<NodeId> = Vec::new();
-        self.flatten_contents(node, &mut kids, 0);
+        let doc = self.doc;
+        let rendered = doc.rendered_children_slice(node);
+        let mut flat_buf: Vec<NodeId> = Vec::new();
+        let kids: &[NodeId] = if rendered
+            .iter()
+            .any(|c| doc.is_element(*c) && self.style_of(*c).display == Display::Contents)
+        {
+            self.flatten_contents(node, &mut flat_buf, 0);
+            &flat_buf
+        } else {
+            rendered
+        };
         // A closed `<details>` shows only its first summary. Chromium keeps
         // laying out the hidden children but excludes them from the details'
         // height; laying them out in flow made Dawn's closed accordion 34px
         // too tall and pushed everything below it down.
-        if self.doc.tag_name(node) == "details" && self.doc.attr(node, "open").is_none() {
-            let summary = kids
-                .iter()
-                .copied()
-                .find(|k| self.doc.tag_name(*k) == "summary");
-            kids.retain(|k| Some(*k) == summary);
-        }
+        let mut summary_buf = [NodeId(0); 1];
+        let kids: &[NodeId] = if self.doc.tag_name(node) == "details"
+            && self.doc.attr(node, "open").is_none()
+        {
+            if let Some(summary) = kids.iter().copied().find(|k| self.doc.tag_name(*k) == "summary") {
+                summary_buf[0] = summary;
+                &summary_buf[..1]
+            } else {
+                &[]
+            }
+        } else {
+            kids
+        };
         // Whether any child contributes to the flow. An element with none but
         // with generated content (an icon-only button) still has a line box.
         let mut has_in_flow = false;
-        for c in &kids {
+        for c in kids.iter() {
             match self.doc.node(*c).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(t)) => {
                     if !t.trim().is_empty() {
@@ -2990,7 +3059,7 @@ impl<'a> Engine<'a> {
                 _ => {}
             }
         }
-        for child in kids {
+        for child in kids.iter().copied() {
             match self.doc.node(child).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(_)) => inline_items.push(child),
                 Some(NodeType::Element(_)) => {
@@ -4445,7 +4514,7 @@ impl<'a> Engine<'a> {
                     }
                     ancestors.push(node);
                     let child_style = style.clone();
-                    for child in self.doc.rendered_children(node) {
+                    for child in layout_children(self.doc, node) {
                         self.collect_inline(child, ancestors, &child_style, out);
                     }
                     ancestors.pop();
@@ -4869,7 +4938,7 @@ impl<'a> Engine<'a> {
         if is_replaced_tag(tag) {
             return false;
         }
-        self.doc.rendered_children(node).into_iter().any(|c| match self.doc.node(c).map(|n| &n.node_type) {
+        layout_children(self.doc, node).any(|c| match self.doc.node(c).map(|n| &n.node_type) {
             Some(NodeType::Text(t)) => !t.trim().is_empty(),
             Some(NodeType::Element(_)) => {
                 let st = self.style_of(c);
@@ -4883,7 +4952,7 @@ impl<'a> Engine<'a> {
     /// Browsers split the inline around such a child; Veyra treats the inline
     /// as a block container so the child still spans the enclosing width.
     fn inline_holds_block(&self, node: NodeId) -> bool {
-        self.doc.rendered_children(node).into_iter().any(|child| {
+        layout_children(self.doc, node).any(|child| {
             let cs = self.style_of(child);
             cs.display.generates_box()
                 && cs.display.is_block_level()
@@ -4990,7 +5059,7 @@ impl<'a> Engine<'a> {
             let mut total = 0.0f32;
             let mut widest = 0.0f32;
             let mut count = 0usize;
-            for child in self.doc.rendered_children(node) {
+            for child in layout_children(self.doc, node) {
                 // Bare text in a flex container is an anonymous item, so it
                 // contributes its own width; skipping non-elements measured a
                 // text+icon row as wide as the icon alone (GitHub's nav items
@@ -5102,7 +5171,7 @@ impl<'a> Engine<'a> {
                 GridAutoFlow::Column | GridAutoFlow::ColumnDense
             );
             let mut auto_pos = 0usize;
-            for child in self.doc.rendered_children(node) {
+            for child in layout_children(self.doc, node) {
                 let Some(NodeType::Text(t)) = self.doc.node(child).map(|n| n.node_type.clone())
                 else {
                     if !self.doc.is_element(child) {
@@ -5233,7 +5302,7 @@ impl<'a> Engine<'a> {
         self.max_content_pseudo(node, PseudoElement::Before, line);
         let font = FontSpec::from_style(style);
         let space_w = self.fonts.measure(" ", &font) + style.word_spacing;
-        for child in self.doc.rendered_children(node) {
+        for child in layout_children(self.doc, node) {
             match self.doc.node(child).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(t)) => match style.white_space {
                     WhiteSpace::Normal | WhiteSpace::Nowrap => {
@@ -5435,7 +5504,7 @@ impl<'a> Engine<'a> {
                 + style.border_edges_width().horizontal();
         }
         let mut best = 0.0f32;
-        for child in self.doc.rendered_children(node) {
+        for child in layout_children(self.doc, node) {
             if !self.doc.is_element(child) {
                 continue;
             }
@@ -5529,7 +5598,7 @@ impl<'a> Engine<'a> {
         }
         let font = FontSpec::from_style(style);
         let mut widest = 0.0f32;
-        for child in self.doc.rendered_children(node) {
+        for child in layout_children(self.doc, node) {
             match self.doc.node(child).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(t)) => {
                     let text = apply_text_transform(&t, style.text_transform);
@@ -5733,7 +5802,7 @@ impl<'a> Engine<'a> {
         if depth > 16 {
             return;
         }
-        for child in self.doc.rendered_children(node) {
+        for child in layout_children(self.doc, node) {
             if self.doc.is_element(child) && self.style_of(child).display == Display::Contents {
                 self.flatten_contents(child, out, depth + 1);
             } else {
@@ -5801,7 +5870,7 @@ impl<'a> Engine<'a> {
             return;
         }
         let mut items: Vec<FlexItem> = Vec::new();
-        for child in self.doc.rendered_children(node) {
+        for child in layout_children(self.doc, node) {
             match self.doc.node(child).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(t)) => {
                     if !t.trim().is_empty() {
@@ -6614,8 +6683,8 @@ impl<'a> Engine<'a> {
                 return (ascent, token.height - ascent);
             }
         }
-        let has_content = self.doc.rendered_children(node).iter().any(|c| {
-            match self.doc.node(*c).map(|n| n.node_type.clone()) {
+        let has_content = layout_children(self.doc, node).any(|c| {
+            match self.doc.node(c).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(t)) => !t.trim().is_empty(),
                 Some(NodeType::Element(_)) => true,
                 _ => false,
@@ -7716,9 +7785,19 @@ impl<'a> Engine<'a> {
         depth: u32,
         children: &mut Vec<LayoutBox>,
     ) {
-        let mut flow_kids: Vec<NodeId> = Vec::new();
-        self.flatten_contents(node, &mut flow_kids, 0);
-        for child in flow_kids {
+        let doc = self.doc;
+        let rendered = doc.rendered_children_slice(node);
+        let mut flat_buf: Vec<NodeId> = Vec::new();
+        let flow_kids: &[NodeId] = if rendered
+            .iter()
+            .any(|c| doc.is_element(*c) && self.style_of(*c).display == Display::Contents)
+        {
+            self.flatten_contents(node, &mut flat_buf, 0);
+            &flat_buf
+        } else {
+            rendered
+        };
+        for child in flow_kids.iter().copied() {
             if !self.doc.is_element(child) {
                 continue;
             }
@@ -7753,7 +7832,9 @@ impl<'a> Engine<'a> {
         depth: u32,
     ) -> (Vec<LayoutBox>, f32, Vec<CollapsedEdge>) {
         let spacing = if style.border_collapse { 0.0 } else { style.border_spacing };
-        let (rows, captions) = self.table_rows(node);
+        let table_rows = self.table_rows(node);
+        let rows: &[(Option<NodeId>, Vec<NodeId>)] = &table_rows.rows;
+        let captions: &[NodeId] = &table_rows.captions;
         if rows.is_empty() {
             // `display: table` is used for non-table markup too (MediaWiki
             // thumbnails wrap images in a `<figure>`), so fall back to normal
@@ -7896,7 +7977,7 @@ impl<'a> Engine<'a> {
             content.y + spacing
         };
         let mut caption_h = 0.0;
-        for cap in captions {
+        for cap in captions.iter().copied() {
             let b = self.layout_element(
                 cap, None, content.x, y, content.w, None, None, None,
                 LayoutKind::TableCaption, depth + 1,
@@ -8289,7 +8370,8 @@ impl<'a> Engine<'a> {
             }
             row_children[start].push(b);
         }
-        for (ri, (row_node, _)) in rows.into_iter().enumerate() {
+        for (ri, (row_node, _)) in rows.iter().enumerate() {
+            let row_node = *row_node;
             let rs = match row_node {
                 Some(n) => self.style_of(n),
                 None => Rc::new(ComputedStyle::initial()),
@@ -8606,7 +8688,21 @@ impl<'a> Engine<'a> {
         grid
     }
 
-    fn table_rows(&self, node: NodeId) -> (Vec<(Option<NodeId>, Vec<NodeId>)>, Vec<NodeId>) {
+    fn table_rows(&self, node: NodeId) -> Rc<CachedTableRows> {
+        let epoch = self.doc.child_epoch();
+        if self.table_cache_epoch.get() != epoch {
+            self.table_rows_cache.borrow_mut().clear();
+            self.table_cache_epoch.set(epoch);
+        }
+        if let Some(rows) = self.table_rows_cache.borrow().get(&node) {
+            return rows.clone();
+        }
+        let rows = Rc::new(self.build_table_rows(node));
+        self.table_rows_cache.borrow_mut().insert(node, rows.clone());
+        rows
+    }
+
+    fn build_table_rows(&self, node: NodeId) -> CachedTableRows {
         let mut rows: Vec<(Option<NodeId>, Vec<NodeId>)> = Vec::new();
         let mut captions = Vec::new();
         let mut loose: Vec<NodeId> = Vec::new();
@@ -8615,7 +8711,7 @@ impl<'a> Engine<'a> {
                 rows.push((None, std::mem::take(loose)));
             }
         }
-        for child in self.doc.rendered_children(node) {
+        for child in layout_children(self.doc, node) {
             if !self.doc.is_element(child) {
                 continue;
             }
@@ -8629,7 +8725,7 @@ impl<'a> Engine<'a> {
                 }
                 Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup => {
                     flush(&mut loose, &mut rows);
-                    for tr in self.doc.element_children(child) {
+                    for tr in self.doc.children(child).iter().copied().filter(|c| self.doc.is_element(*c)) {
                         match self.style_of(tr).display {
                             Display::TableRow => {
                                 flush(&mut loose, &mut rows);
@@ -8646,7 +8742,7 @@ impl<'a> Engine<'a> {
             }
         }
         flush(&mut loose, &mut rows);
-        (rows, captions)
+        CachedTableRows { rows, captions }
     }
 
     /// Column widths for `table-layout: fixed`: the first row and `<col>`
@@ -8682,11 +8778,11 @@ impl<'a> Engine<'a> {
             }
             *idx += span;
         };
-        for child in self.doc.rendered_children(node) {
+        for child in layout_children(self.doc, node) {
             match self.style_of(child).display {
                 Display::TableColumn => add(child, &mut widths, &mut idx),
                 Display::TableColumnGroup => {
-                    for col in self.doc.element_children(child) {
+                    for col in self.doc.children(child).iter().copied().filter(|c| self.doc.is_element(*c)) {
                         if self.style_of(col).display == Display::TableColumn {
                             add(col, &mut widths, &mut idx);
                         }
@@ -8880,7 +8976,8 @@ impl<'a> Engine<'a> {
         style: &ComputedStyle,
         available: f32,
     ) -> f32 {
-        let (rows, _) = self.table_rows(node);
+        let table_rows = self.table_rows(node);
+        let rows = &table_rows.rows[..];
         if rows.is_empty() {
             return 0.0;
         }
@@ -8919,7 +9016,8 @@ impl<'a> Engine<'a> {
     }
 
     fn table_ideal_width(&mut self, node: NodeId, style: &ComputedStyle, available: f32) -> f32 {
-        let (rows, _) = self.table_rows(node);
+        let table_rows = self.table_rows(node);
+        let rows = &table_rows.rows[..];
         let ncols = rows
             .iter()
             .map(|(_, cells)| cells.iter().map(|c| self.colspan(*c)).sum::<usize>())
@@ -9045,11 +9143,13 @@ impl<'a> Engine<'a> {
     }
 
     fn cells_of(&self, row: NodeId) -> Vec<NodeId> {
-        self.doc
-            .element_children(row)
-            .into_iter()
-            .filter(|c| self.style_of(*c).display == Display::TableCell)
-            .collect()
+        let mut cells = Vec::new();
+        for c in self.doc.children(row) {
+            if self.doc.is_element(*c) && self.style_of(*c).display == Display::TableCell {
+                cells.push(*c);
+            }
+        }
+        cells
     }
 
     fn colspan(&self, cell: NodeId) -> usize {

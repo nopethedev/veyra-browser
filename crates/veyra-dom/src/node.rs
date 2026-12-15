@@ -122,6 +122,10 @@ pub struct Document {
     /// and know when it is stale without re-reading the strings.
     attr_epochs: NodeMap<u64>,
     next_attr_epoch: u64,
+    /// Bumped on every change to a child list, shadow tree or slot
+    /// assignment. Layout caches keyed by child lists store this value and
+    /// drop their entries when it changes.
+    child_epoch: u64,
 }
 
 impl Document {
@@ -145,6 +149,7 @@ impl Document {
             assigned_slot: Default::default(),
             attr_epochs: Default::default(),
             next_attr_epoch: 0,
+            child_epoch: 0,
         };
         let root = doc.alloc(NodeType::Document);
         doc.root = root;
@@ -194,6 +199,17 @@ impl Document {
 
     // ---- tree mutation ---------------------------------------------------
 
+    fn bump_child_epoch(&mut self) {
+        self.child_epoch = self.child_epoch.wrapping_add(1);
+    }
+
+    /// Changes whenever any node's child list, shadow tree or slot assignment
+    /// changes. A cache of child-derived lists stores this and invalidates on
+    /// a mismatch.
+    pub fn child_epoch(&self) -> u64 {
+        self.child_epoch
+    }
+
     pub fn append(&mut self, parent: NodeId, child: NodeId) {
         if parent == child || self.is_ancestor(child, parent) {
             return;
@@ -205,6 +221,7 @@ impl Document {
         if let Some(p) = self.node_mut(parent) {
             p.children.push(child);
         }
+        self.bump_child_epoch();
         self.refresh_caches();
     }
 
@@ -225,6 +242,7 @@ impl Document {
                 None => p.children.push(child),
             }
         }
+        self.bump_child_epoch();
         self.refresh_caches();
     }
 
@@ -237,6 +255,7 @@ impl Document {
             if let Some(n) = self.node_mut(node) {
                 n.parent = None;
             }
+            self.bump_child_epoch();
         }
     }
 
@@ -259,6 +278,7 @@ impl Document {
                 }
             }
         }
+        self.bump_child_epoch();
         self.refresh_caches();
     }
 
@@ -291,6 +311,7 @@ impl Document {
         self.head = None;
         self.body = None;
         self.title.clear();
+        self.bump_child_epoch();
     }
 
     pub fn is_in_document(&self, node: NodeId) -> bool {
@@ -312,6 +333,7 @@ impl Document {
     /// (the ShadyDOM compatibility layer builds its own fragment).
     pub fn set_shadow_host(&mut self, root: NodeId, host: NodeId) {
         self.shadow_hosts.insert(root, host);
+        self.bump_child_epoch();
     }
 
     /// Attaches a shadow root to `host`, or returns the existing one.
@@ -322,6 +344,7 @@ impl Document {
         let root = self.create_element("#shadow-root");
         self.shadow_roots.insert(host, root);
         self.shadow_hosts.insert(root, host);
+        self.bump_child_epoch();
         root
     }
 
@@ -379,6 +402,7 @@ impl Document {
     pub fn distribute_slots(&mut self) {
         self.slot_assignments.clear();
         self.assigned_slot.clear();
+        self.bump_child_epoch();
         let hosts: Vec<(NodeId, NodeId)> = self.shadow_roots.iter().map(|(h, r)| (*h, *r)).collect();
         for (host, root) in hosts {
             let light: Vec<NodeId> = self.children(host).to_vec();
@@ -419,18 +443,25 @@ impl Document {
         }
     }
 
-    /// Children used for layout/painting. A shadow host renders its shadow
-    /// tree; a slot renders its assigned light children (or its fallback).
-    pub fn rendered_children(&self, node: NodeId) -> Vec<NodeId> {
+    /// Children used for layout/painting, borrowed in place. A shadow host
+    /// renders its shadow tree; a slot renders its assigned light children (or
+    /// its fallback). Layout uses this slice instead of cloning the list.
+    pub fn rendered_children_slice(&self, node: NodeId) -> &[NodeId] {
         if let Some(assigned) = self.slot_assignments.get(&node) {
             if !assigned.is_empty() {
-                return assigned.clone();
+                return assigned.as_slice();
             }
         }
         if let Some(root) = self.shadow_roots.get(&node) {
-            return self.children(*root).to_vec();
+            return self.children(*root);
         }
-        self.children(node).to_vec()
+        self.children(node)
+    }
+
+    /// Children used for layout/painting. A shadow host renders its shadow
+    /// tree; a slot renders its assigned light children (or its fallback).
+    pub fn rendered_children(&self, node: NodeId) -> Vec<NodeId> {
+        self.rendered_children_slice(node).to_vec()
     }
 
     fn refresh_caches(&mut self) {
