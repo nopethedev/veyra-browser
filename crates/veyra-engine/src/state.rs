@@ -756,6 +756,19 @@ impl DomState {
         let (mut t_snap, mut t_restyle, mut t_cmp) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
         let mut restyled_elements = 0usize;
         for node in nodes {
+            // A text node has no style of its own: its characters are laid out
+            // in its parent element, so that element is the dirty root for
+            // layout. Without this a text edit (`textContent = ...`) or an
+            // added text node marked only the text node, the restyle found
+            // nothing to do and the rebuild fell back to a full document
+            // layout: most of testsite's remaining full layouts.
+            if !self.doc.is_element(node) {
+                if let Some(parent) = self.doc.parent(node) {
+                    if self.doc.is_element(parent) {
+                        self.layout_dirty.insert(parent);
+                    }
+                }
+            }
             let ts = std::time::Instant::now();
             let snapshot = self.style_snapshot(node);
             t_snap += ts.elapsed();
@@ -996,10 +1009,27 @@ impl DomState {
                     return false;
                 }
             }
-            if !same(&snap.before, self.styles.pseudo.get(&(snap.node, PseudoElement::Before)))
-                || !same(&snap.after, self.styles.pseudo.get(&(snap.node, PseudoElement::After)))
-                || !same(&snap.marker, self.styles.pseudo.get(&(snap.node, PseudoElement::Marker)))
-            {
+            let before_changed = !same(&snap.before, self.styles.pseudo.get(&(snap.node, PseudoElement::Before)));
+            let after_changed = !same(&snap.after, self.styles.pseudo.get(&(snap.node, PseudoElement::After)));
+            let marker_changed = !same(&snap.marker, self.styles.pseudo.get(&(snap.node, PseudoElement::Marker)));
+            if before_changed || after_changed || marker_changed {
+                // A pseudo-element box belongs to this element's subtree, so
+                // the element is dirty for layout. Without this push the batch
+                // had no dirty root at all and the rebuild fell back to a
+                // full-document layout: 18 of testsite's 178 rebuilds in a
+                // 4 s wait (its generated-content / counter changes).
+                if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
+                    eprintln!(
+                        "[damage] pseudo changed on <{}> id={:?} class={:?} before={} after={} marker={}",
+                        self.doc.tag_name(snap.node),
+                        self.doc.attr(snap.node, "id"),
+                        self.doc.attr(snap.node, "class"),
+                        before_changed,
+                        after_changed,
+                        marker_changed,
+                    );
+                }
+                changed.push(snap.node);
                 return false;
             }
         }
@@ -1283,6 +1313,26 @@ impl DomState {
             self.dirty_nodes.insert(m.target);
             for n in m.added.iter().chain(m.removed.iter()) {
                 self.dirty_nodes.insert(*n);
+            }
+            // A text node has no style of its own, so the restyle cannot see
+            // changed text by comparing styles, and a queued text node is
+            // dropped from the restyle when its parent is queued too. Mark the
+            // parent element dirty for layout here: a text edit or a
+            // textContent swap then reflows the block that holds the text
+            // instead of the whole document. This was 17 of testsite's 22
+            // full layouts in a 4 s wait (`#frames` text every 10 frames).
+            for n in std::iter::once(m.target)
+                .chain(m.added.iter().copied())
+                .chain(m.removed.iter().copied())
+            {
+                if self.doc.is_element(n) {
+                    continue;
+                }
+                if let Some(parent) = self.doc.parent(n) {
+                    if self.doc.is_element(parent) {
+                        self.layout_dirty.insert(parent);
+                    }
+                }
             }
         } else {
             self.full_restyle = true;
