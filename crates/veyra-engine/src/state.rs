@@ -740,7 +740,17 @@ impl DomState {
         // layout in full. Left as it was rather than carrying an unmeasured
         // branch.)
         let mut geom = false;
-        let mut full = !self.doc.shadow_roots.is_empty();
+        // Only a shadow tree that is still in the document needs the full
+        // layout: its content is styled through the host in ways this walk
+        // does not follow. `shadow_roots` keeps an entry after its host leaves
+        // the document (testsite's Shadow DOM test removes the host it built),
+        // and counting that entry forced every later restyle on the page into
+        // a full-document layout: 84 of 175 rebuilds in a 4 s wait.
+        let mut full = self
+            .doc
+            .shadow_roots
+            .keys()
+            .any(|host| self.doc.is_in_document(*host));
         let mut patched: Vec<NodeId> = Vec::new();
         let dbg_t = std::env::var_os("VEYRA_DEBUG_PUMP").is_some().then(std::time::Instant::now);
         let (mut t_snap, mut t_restyle, mut t_cmp) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
@@ -774,6 +784,17 @@ impl DomState {
                     _ => false,
                 };
                 if !(old.0.is_some() && same_rc(&old.0, &new.0) && same_rc(&old.1, &new.1) && same_rc(&old.2, &new.2)) {
+                    if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
+                        eprintln!(
+                            "[damage] full: element-only changed <{}> id={:?} class={:?} style={} before={} after={}",
+                            self.doc.tag_name(node),
+                            self.doc.attr(node, "id"),
+                            self.doc.attr(node, "class"),
+                            !same_rc(&old.0, &new.0),
+                            !same_rc(&old.1, &new.1),
+                            !same_rc(&old.2, &new.2)
+                        );
+                    }
                     geom = true;
                     full = true;
                 }
@@ -834,7 +855,21 @@ impl DomState {
                                     || old.visibility != new.visibility)
                             {
                                 if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
-                                    eprintln!("[damage] full: {node:?} z/transform/position changed");
+                                    let mut which: Vec<&str> = Vec::new();
+                                    if old.z_index != new.z_index { which.push("z-index"); }
+                                    if old.transform != new.transform { which.push("transform"); }
+                                    if old.position != new.position { which.push("position"); }
+                                    if old.overflow_x != new.overflow_x || old.overflow_y != new.overflow_y { which.push("overflow"); }
+                                    if old.clip_hidden != new.clip_hidden { which.push("clip"); }
+                                    if old.opacity != new.opacity { which.push("opacity"); }
+                                    if old.visibility != new.visibility { which.push("visibility"); }
+                                    eprintln!(
+                                        "[damage] full: {} changed on <{}> id={:?} class={:?} (root {node:?})",
+                                        which.join(","),
+                                        self.doc.tag_name(snap.node),
+                                        self.doc.attr(snap.node, "id"),
+                                        self.doc.attr(snap.node, "class"),
+                                    );
                                 }
                                 full = true;
                             }
@@ -849,7 +884,15 @@ impl DomState {
                             || !same(&snap.marker, self.styles.pseudo.get(&(snap.node, PseudoElement::Marker)))
                         {
                             if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
-                                eprintln!("[damage] full: {node:?} pseudo box changed");
+                                eprintln!(
+                                    "[damage] full: pseudo box changed on <{}> id={:?} class={:?} before={} after={} marker={} (root {node:?})",
+                                    self.doc.tag_name(snap.node),
+                                    self.doc.attr(snap.node, "id"),
+                                    self.doc.attr(snap.node, "class"),
+                                    !same(&snap.before, self.styles.pseudo.get(&(snap.node, PseudoElement::Before))),
+                                    !same(&snap.after, self.styles.pseudo.get(&(snap.node, PseudoElement::After))),
+                                    !same(&snap.marker, self.styles.pseudo.get(&(snap.node, PseudoElement::Marker))),
+                                );
                             }
                             full = true;
                         }
