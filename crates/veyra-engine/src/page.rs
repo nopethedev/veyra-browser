@@ -2083,6 +2083,7 @@ impl Page {
         // document below. This must not run after a full-restyle/DOM change,
         // whose new boxes can be anywhere.
         let mut incremental = false;
+        let subtree_layout_started = Instant::now();
         {
             let mut s = self.state.borrow_mut();
             let dirty: Vec<NodeId> = s.layout_dirty.drain().collect();
@@ -2110,7 +2111,6 @@ impl Page {
                 );
             }
         }
-        let subtree_layout_started = Instant::now();
         let mut tree = if incremental {
             self.layout.take().unwrap()
         } else {

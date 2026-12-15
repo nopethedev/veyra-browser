@@ -200,6 +200,20 @@ pub struct LayoutTree {
     pub metrics: HashMap<NodeId, ElementMetrics>,
     pub content_size: Size,
     pub viewport: Size,
+    /// Table cell intrinsic widths kept across incremental reflows: keyed by
+    /// the cell's node, tag, attributes and text; each entry stores the
+    /// computed styles it was measured with, so a restyled cell misses.
+    pub cell_widths: HashMap<u64, CellWidthEntry>,
+}
+
+/// One cached table cell intrinsic width pair, with the element styles under
+/// which it was measured (compared by value when the key matches).
+#[derive(Debug, Clone)]
+pub struct CellWidthEntry {
+    node: NodeId,
+    min: f32,
+    max: f32,
+    styles: Vec<(NodeId, std::rc::Rc<veyra_css::ComputedStyle>)>,
 }
 
 impl LayoutTree {
@@ -255,6 +269,51 @@ impl LayoutTree {
     }
 }
 
+/// Content key for a table cell's intrinsic widths: the cell node, every
+/// element's tag and attributes and every text node's text in its subtree.
+/// The computed styles of those elements are collected separately and
+/// compared by value on a hit, because a restyle makes fresh `Rc`s with the
+/// same content and a pointer in the key would miss every unchanged row.
+fn cell_width_key(
+    doc: &Document,
+    styles: &StyleEngine,
+    node: NodeId,
+    out_styles: &mut Vec<(NodeId, std::rc::Rc<veyra_css::ComputedStyle>)>,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn walk(
+        doc: &Document,
+        styles: &StyleEngine,
+        n: NodeId,
+        h: &mut impl Hasher,
+        out: &mut Vec<(NodeId, std::rc::Rc<veyra_css::ComputedStyle>)>,
+    ) {
+        if doc.is_element(n) {
+            (0u8, n.0).hash(h);
+            doc.tag_name(n).hash(h);
+            for (k, v) in doc.attr_pairs(n) {
+                k.hash(h);
+                v.hash(h);
+            }
+            out.push((n, styles.style_rc(n)));
+            if let Some(sr) = doc.shadow_root(n) {
+                for c in doc.children(sr) {
+                    walk(doc, styles, *c, h, out);
+                }
+            }
+            for c in doc.children(n) {
+                walk(doc, styles, *c, h, out);
+            }
+        } else if doc.tag_name(n) == "#text" {
+            (1u8, doc.text_content(n)).hash(h);
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    0xce11_ce11_u64.hash(&mut h);
+    walk(doc, styles, node, &mut h, out_styles);
+    h.finish()
+}
+
 /// Width of the classic scrollbar Chromium reserves on Linux.
 pub const SCROLLBAR_WIDTH: f32 = 15.0;
 
@@ -265,6 +324,7 @@ pub fn layout_document(
     images: &dyn ImageInfo,
     viewport: Size,
 ) -> LayoutTree {
+    let mut cell_widths: HashMap<u64, CellWidthEntry> = HashMap::new();
     let mut engine = Engine {
         doc,
         styles,
@@ -290,6 +350,9 @@ pub fn layout_document(
         inline_cb_w: None,
         max_content_cache: HashMap::new(),
         min_content_cache: HashMap::new(),
+        cell_widths: &mut cell_widths,
+        cell_hits: 0,
+        cell_misses: 0,
         icb_w: viewport.w,
         debug_grid: std::env::var_os("VEYRA_DEBUG_GRID").is_some(),
     };
@@ -330,6 +393,7 @@ pub fn layout_document(
     tree.images = engine.images_out;
     tree.root = Some(root);
     finish_tree(&mut tree, doc);
+    tree.cell_widths = cell_widths;
     tree
 }
 
@@ -819,6 +883,7 @@ pub fn relayout_subtree(
     let pseudo = candidate.pseudo;
     let mut old_nodes = HashSet::new();
     subtree_nodes(candidate, &mut old_nodes);
+    let mut cell_widths = std::mem::take(&mut tree.cell_widths);
     let mut engine = Engine {
         doc,
         styles,
@@ -844,6 +909,9 @@ pub fn relayout_subtree(
         inline_cb_w: None,
         max_content_cache: HashMap::new(),
         min_content_cache: HashMap::new(),
+        cell_widths: &mut cell_widths,
+        cell_hits: 0,
+        cell_misses: 0,
         icb_w: viewport.w,
         debug_grid: false,
     };
@@ -899,6 +967,8 @@ pub fn relayout_subtree(
         im.rect.x += dx;
         im.rect.y += dy;
     }
+    let cell_hits = engine.cell_hits;
+    let cell_misses = engine.cell_misses;
     let delta = new_box.rect.h - old_h;
     let same_box = delta.abs() < 0.5
         && (new_box.rect.y - old_y).abs() < 0.5
@@ -1082,6 +1152,21 @@ pub fn relayout_subtree(
     kept.splice(first_image..first_image, engine.images_out);
     tree.images = kept;
     finish_tree(tree, doc);
+    // Drop entries for nodes that are no longer in the layout tree (removed
+    // from the page or replaced), so the cache stays bounded by the page.
+    let before = cell_widths.len();
+    cell_widths.retain(|_, e| tree.boxes.contains_key(&e.node));
+    let evicted = before - cell_widths.len();
+    tree.cell_widths = cell_widths;
+    if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() && cell_hits + cell_misses > 0 {
+        eprintln!(
+            "[table-cache] hits={} misses={} evicted={} kept={}",
+            cell_hits,
+            cell_misses,
+            evicted,
+            tree.cell_widths.len()
+        );
+    }
     if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
         eprintln!(
             "[incremental] accepted: <{}> id={:?} nodes={} h {:.1}->{:.1} delta={:.1}",
@@ -1408,6 +1493,11 @@ struct Engine<'a> {
     inline_cb_w: Option<f32>,
     max_content_cache: HashMap<NodeId, f32>,
     min_content_cache: HashMap<NodeId, f32>,
+    /// Per-page cell intrinsic widths (`LayoutTree::cell_widths`), borrowed
+    /// for the duration of one pass; hits and misses count reads of it.
+    cell_widths: &'a mut HashMap<u64, CellWidthEntry>,
+    cell_hits: u64,
+    cell_misses: u64,
     /// `VEYRA_DEBUG_GRID`: trace the placement of every grid with more than a
     /// few items. Read once, because the lock behind `env::var_os` is orders of
     /// magnitude slower than the check it guards.
@@ -8260,13 +8350,33 @@ impl<'a> Engine<'a> {
                 // `min_content_width`/`max_content_width` return the content
                 // size; the cell's border box is what occupies the column. A
                 // collapsed table owns only the half of each shared edge that
-                // lies inside this cell.
-                let min_c = (self.min_content_width(*cell, &bare, 0) - full_border
-                    + collapsed_border)
-                    .max(0.0);
-                let max_c = (self.max_content_width(*cell, &bare, 0) - full_border
-                    + collapsed_border)
-                    .max(min_c);
+                // lies inside this cell. The raw pair is cached across reflows
+                // by the cell's content key, so an appended row does not
+                // re-measure every unchanged row's cells.
+                let mut cur_styles = Vec::new();
+                let key = cell_width_key(self.doc, self.styles, *cell, &mut cur_styles);
+                let cached = self.cell_widths.get(&key).and_then(|e| {
+                    let same_styles = e.styles.len() == cur_styles.len()
+                        && e.styles.iter().zip(cur_styles.iter()).all(|((na, sa), (nb, sb))| {
+                            na == nb && (std::rc::Rc::ptr_eq(sa, sb) || **sa == **sb)
+                        });
+                    if same_styles { Some((e.min, e.max)) } else { None }
+                });
+                let (min_raw, max_raw) = if let Some((mn, mx)) = cached {
+                    self.cell_hits += 1;
+                    (mn, mx)
+                } else {
+                    self.cell_misses += 1;
+                    let mn = self.min_content_width(*cell, &bare, 0);
+                    let mx = self.max_content_width(*cell, &bare, 0);
+                    self.cell_widths.insert(
+                        key,
+                        CellWidthEntry { node: *cell, min: mn, max: mx, styles: cur_styles },
+                    );
+                    (mn, mx)
+                };
+                let min_c = (min_raw - full_border + collapsed_border).max(0.0);
+                let max_c = (max_raw - full_border + collapsed_border).max(min_c);
                 if span == 1 {
                     min_w[cidx] = min_w[cidx].max(min_c);
                     max_w[cidx] = max_w[cidx].max(max_c);
