@@ -339,7 +339,13 @@ function summarise(all) {
     row.load_max = Math.round(Math.max(...loads) * 100) / 100;
   }
   // One CPU number for the whole page: load + settle + scroll frames.
-  if (typeof row.cpu_total_ms === 'number') row.cpu_cost_ms = row.cpu_total_ms;
+  // Copy its min/max/spread too, so the A/B table has data for this alias.
+  if (typeof row.cpu_total_ms === 'number') {
+    row.cpu_cost_ms = row.cpu_total_ms;
+    row.cpu_cost_ms_min = row.cpu_total_ms_min;
+    row.cpu_cost_ms_max = row.cpu_total_ms_max;
+    row.spread.cpu_cost_ms = row.spread.cpu_total_ms;
+  }
   return row;
 }
 
@@ -519,11 +525,13 @@ if (base) {
       if (typeof row[m] !== 'number' || typeof old[m] !== 'number') continue;
       const delta = row[m] - old[m];
       const pct = old[m] ? (delta / old[m]) * 100 : 0;
-      const spread = Math.max(row.spread?.[m] ?? 0, old.spread?.[m] ?? 0);
-      const significant = Math.abs(delta) > spread;
+      const hasSpread =
+        typeof row.spread?.[m] === 'number' && typeof old.spread?.[m] === 'number';
+      const spread = hasSpread ? Math.max(row.spread[m], old.spread[m]) : null;
+      const significant = hasSpread && Math.abs(delta) > spread;
       lines.push(
         `| ${row.name} | ${m} | ${old[m]} | ${row[m]} | ${significant ? '' : '~'}` +
-          `${delta > 0 ? '+' : ''}${round(delta)} (${pct > 0 ? '+' : ''}${round(pct)}%) | ${round(spread)} |`,
+          `${delta > 0 ? '+' : ''}${round(delta)} (${pct > 0 ? '+' : ''}${round(pct)}%) | ${hasSpread ? round(spread) : '—'} |`,
       );
     }
   }
@@ -542,12 +550,19 @@ if (report.ab) {
     if (r.a.error || r.b.error) continue;
     for (const m of ['cpu_cost_ms', 'cpu_load_ms', 'cpu_scroll_ms', 'nav_to_first_paint_ms', 'first_paint_ms', 'layout_ms', 'style_ms', 'frame_p95_ms']) {
       if (typeof r.a[m] !== 'number' || typeof r.b[m] !== 'number') continue;
-      const spread = Math.max(r.a.spread[m] ?? 0, r.b.spread[m] ?? 0);
-      const delta = r.b[m] - r.a[m];
-      const verdict = Math.abs(delta) > spread ? (delta < 0 ? 'B faster' : 'A faster') : 'same';
+      const hasSpread =
+        typeof r.a.spread?.[m] === 'number' && typeof r.b.spread?.[m] === 'number';
+      let verdict = 'no data';
+      if (hasSpread) {
+        const spread = Math.max(r.a.spread[m], r.b.spread[m]);
+        const delta = r.b[m] - r.a[m];
+        verdict = Math.abs(delta) > spread ? (delta < 0 ? 'B faster' : 'A faster') : 'same';
+      }
+      const fmt = (row) => (typeof row.spread?.[m] === 'number' ? row[`${m}_min`] ?? row[m] : '—');
+      const fmtSpread = (row) => (typeof row.spread?.[m] === 'number' ? row.spread[m] : '—');
       lines.push(
-        `| ${r.name} | ${m} | ${r.a[`${m}_min`] ?? r.a[m]} | ${r.a[m]} | ${r.a.spread[m] ?? 0} | ` +
-          `${r.b[`${m}_min`] ?? r.b[m]} | ${r.b[m]} | ${r.b.spread[m] ?? 0} | ${verdict} |`,
+        `| ${r.name} | ${m} | ${fmt(r.a)} | ${r.a[m]} | ${fmtSpread(r.a)} | ` +
+          `${fmt(r.b)} | ${r.b[m]} | ${fmtSpread(r.b)} | ${verdict} |`,
       );
     }
   }
