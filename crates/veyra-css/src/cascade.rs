@@ -696,6 +696,19 @@ struct MemoEntry {
 }
 
 
+fn tests_need_type_counts(tests: &[StructuralTest]) -> bool {
+    tests.iter().any(|t| {
+        matches!(
+            t,
+            StructuralTest::FirstOfType
+                | StructuralTest::LastOfType
+                | StructuralTest::OnlyOfType
+                | StructuralTest::NthOfType(..)
+                | StructuralTest::NthLastOfType(..)
+        )
+    })
+}
+
 impl StyleEngine {
     /// How far adding or removing `class` on an element can change styles.
     /// Built once per set of loaded sheets.
@@ -1439,6 +1452,23 @@ impl StyleEngine {
         let Some(parent) = doc.parent(node) else {
             return SiblingPosition { index: 1, count: 1, type_index: 1, type_count: 1 };
         };
+        let need_type = tests_need_type_counts(&self.struct_tests);
+        if !need_type {
+            let mut index = 0usize;
+            let mut count = 0usize;
+            for c in doc.children(parent) {
+                if doc.is_element(*c) {
+                    count += 1;
+                    if *c == node {
+                        index = count;
+                    }
+                }
+            }
+            if index == 0 {
+                return SiblingPosition::default();
+            }
+            return SiblingPosition { index, count, type_index: 0, type_count: 0 };
+        }
         let kids: Vec<NodeId> = doc
             .children(parent)
             .iter()
@@ -1462,21 +1492,38 @@ impl StyleEngine {
         parent_key: Option<u32>,
         parent_content_w: f32,
     ) {
-        let kids: Vec<NodeId> = doc
-            .children(parent)
-            .iter()
-            .copied()
-            .filter(|c| doc.is_element(*c))
-            .collect();
+        let raw: &[NodeId] = doc.children(parent);
+        let all_elements = raw.iter().all(|c| doc.is_element(*c));
+        let mut owned: Vec<NodeId> = Vec::new();
+        let kids: &[NodeId] = if all_elements {
+            raw
+        } else {
+            owned.extend(raw.iter().copied().filter(|c| doc.is_element(*c)));
+            &owned
+        };
         // Structural test answers, computed once per parent so thousands of
-        // siblings cost one pass, not one walk per sibling.
-        let positions = if self.cache_pass && !self.struct_tests.is_empty() {
-            sibling_positions(doc, &kids)
+        // siblings cost one pass, not one walk per sibling. A page with no
+        // `:*-of-type` test only needs the index and the count, which the loop
+        // already has, so no per-parent vector or tag map is built.
+        let need_type = tests_need_type_counts(&self.struct_tests);
+        let positions = if self.cache_pass && !self.struct_tests.is_empty() && need_type {
+            sibling_positions(doc, kids)
         } else {
             Vec::new()
         };
         for (i, child) in kids.iter().copied().enumerate() {
-            let pos = positions.get(i).copied().unwrap_or_default();
+            let pos = if self.struct_tests.is_empty() || !self.cache_pass {
+                SiblingPosition::default()
+            } else if !need_type {
+                SiblingPosition {
+                    index: i + 1,
+                    count: kids.len(),
+                    type_index: 0,
+                    type_count: 0,
+                }
+            } else {
+                positions.get(i).copied().unwrap_or_default()
+            };
             let (style, child_key) =
                 self.styled(doc, child, parent_style, parent_key, parent_key.is_some(), pos);
             self.styles.insert(child, style.clone());
