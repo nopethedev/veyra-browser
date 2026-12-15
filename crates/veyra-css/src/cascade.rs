@@ -417,6 +417,46 @@ impl RuleIndex {
         }
     }
 
+    /// Whether any indexed rule whose subject could be this node targets
+    /// `want` (2 `::before`, 4 `::after`, 8 other pseudo-element). Cheap test
+    /// without building a candidate vec: only skips work when the answer is
+    /// definitely no; ancestor filtering is left to `candidates`.
+    fn has_pseudo_candidate(&self, doc: &Document, node: NodeId, want: u8) -> bool {
+        if self.universal.iter().any(|e| self.entries[*e as usize].2 & want != 0) {
+            return true;
+        }
+        if let Some(id) = doc.attr(node, "id") {
+            if let Some(rules) = self.by_id.get(id) {
+                if rules.iter().any(|e| self.entries[*e as usize].2 & want != 0) {
+                    return true;
+                }
+            }
+        }
+        if let Some(classes) = doc.attr(node, "class") {
+            for class in classes.split_ascii_whitespace() {
+                if let Some(rules) = self.by_class.get(class) {
+                    if rules.iter().any(|e| self.entries[*e as usize].2 & want != 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+        let tag = doc.tag_name(node);
+        if let Some(rules) = self.by_tag.get(tag) {
+            if rules.iter().any(|e| self.entries[*e as usize].2 & want != 0) {
+                return true;
+            }
+        }
+        if tag.bytes().any(|b| b.is_ascii_uppercase()) {
+            if let Some(rules) = self.by_tag.get(&tag.to_ascii_lowercase()) {
+                if rules.iter().any(|e| self.entries[*e as usize].2 & want != 0) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn candidates(&self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Vec<u32> {
         let want = match pseudo {
             // Part rules are pseudo-element selectors but apply to the normal
@@ -1402,6 +1442,12 @@ impl StyleEngine {
             // element is not a candidate for any of them: skip the whole
             // cascade. Without this, one `::after` rule anywhere made every
             // restyled element build an inherited style just to drop it.
+            // Check the index keys first: building a candidate vec allocates
+            // and lowercases the tag, and almost no element carries the class
+            // or tag a pseudo rule names.
+            if !self.rule_index.has_pseudo_candidate(doc, node, mask_of(pe)) {
+                continue;
+            }
             if self.rule_index.candidates(doc, node, Some(pe.css_name())).is_empty() {
                 continue;
             }
