@@ -779,13 +779,33 @@ pub fn relayout_subtree(
     if candidate.style.transform.is_some() {
         decline!("the candidate block has a transform");
     }
-    if !candidate.style.height.is_auto() {
+    // A fixed-height scroll container (`overflow: auto|scroll|hidden` with a
+    // set height, like testsite's `#log` that receives a line per scroll
+    // event) cannot move anything outside it. Its inner content can still be
+    // reflowed in place and swapped when its outer box stays the same; the
+    // checks below require that and refuse positioned descendants.
+    let scroll_box = !candidate.style.height.is_auto()
+        && (candidate.style.overflow_x != Overflow::Visible
+            || candidate.style.overflow_y != Overflow::Visible);
+    if !candidate.style.height.is_auto() && !scroll_box {
         decline!("the candidate block has a fixed height");
     }
-    if candidate.style.overflow_x != Overflow::Visible || candidate.style.overflow_y != Overflow::Visible {
+    if !scroll_box
+        && (candidate.style.overflow_x != Overflow::Visible || candidate.style.overflow_y != Overflow::Visible)
+    {
         decline!("the candidate block clips its overflow");
     }
-    if candidate.clip {
+    if scroll_box {
+        fn has_out_of_flow(b: &LayoutBox) -> bool {
+            b.children.iter().any(|c| {
+                c.style.position != Position::Static || has_out_of_flow(c)
+            })
+        }
+        if has_out_of_flow(candidate) {
+            decline!("a fixed-height candidate contains an out-of-flow box");
+        }
+    }
+    if candidate.clip && !scroll_box {
         decline!("the candidate block is clipped by an ancestor");
     }
     if candidate.style.opacity < 0.999 {
@@ -883,6 +903,9 @@ pub fn relayout_subtree(
     let same_box = delta.abs() < 0.5
         && (new_box.rect.y - old_y).abs() < 0.5
         && (new_box.rect.w - old_w).abs() < 0.5;
+    if scroll_box && !same_box {
+        decline!("a fixed-height candidate changed its box");
+    }
     // A reflow with the same box still replaces the subtree: the text or
     // content inside it can differ (testsite's `#frames` counter changes
     // "10" to "18": same box, new glyphs). The swap below only needs a height
