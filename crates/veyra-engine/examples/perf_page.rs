@@ -482,7 +482,24 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
             s.style_restyle_roots_max,
         )
     };
-    let (boxes_laid, boxes_laid_max, layout_frames, table_column_reflows, table_append_fallbacks) = page
+    let (
+        boxes_laid,
+        boxes_laid_max,
+        layout_frames,
+        table_column_reflows,
+        table_append_fallbacks,
+        finish_tree_calls,
+        finish_tree_boxes,
+        finish_tree_texts,
+        finish_tree_box_passes,
+        finish_tree_text_passes,
+        finish_tree_skipped,
+        finish_tree_incremental_calls,
+        finish_tree_incremental_overflow_passes,
+        finish_tree_ns,
+        dirty_roots_collected,
+        dirty_roots_max,
+    ) = page
         .layout
         .as_ref()
         .map(|l| {
@@ -492,9 +509,20 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
                 l.layout_frames,
                 l.table_column_reflows,
                 l.table_append_fallbacks,
+                l.finish_tree_calls,
+                l.finish_tree_boxes,
+                l.finish_tree_texts,
+                l.finish_tree_box_passes,
+                l.finish_tree_text_passes,
+                l.finish_tree_skipped,
+                l.finish_tree_incremental_calls,
+                l.finish_tree_incremental_overflow_passes,
+                l.finish_tree_ns,
+                l.dirty_roots_collected,
+                l.dirty_roots_max,
             )
         })
-        .unwrap_or((0, 0, 0, 0, 0));
+        .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
     let document_height = (scroll_max.y + viewport.h).round();
     let style_cache_hits = {
         let s = page.state.borrow();
@@ -585,6 +613,32 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "layout_frames": layout_frames,
         "table_column_reflows": table_column_reflows,
         "table_append_fallbacks": table_append_fallbacks,
+        "finish_tree_calls": finish_tree_calls,
+        "finish_tree_boxes": finish_tree_boxes,
+        "finish_tree_texts": finish_tree_texts,
+        "finish_tree_box_passes": finish_tree_box_passes,
+        "finish_tree_text_passes": finish_tree_text_passes,
+        "finish_tree_skipped": finish_tree_skipped,
+        "finish_tree_incremental_calls": finish_tree_incremental_calls,
+        "finish_tree_incremental_overflow_passes": finish_tree_incremental_overflow_passes,
+        "finish_tree_cpu_ms": ns_ms(finish_tree_ns),
+        "dirty_roots_collected": dirty_roots_collected,
+        "dirty_roots_max": dirty_roots_max,
+        "fixed_borrows": timings.fixed_borrows,
+        "fixed_borrows_max": timings.fixed_borrows_max,
+        "fixed_damage_boxes": timings.fixed_damage_boxes,
+        "fixed_damage_boxes_max": timings.fixed_damage_boxes_max,
+        "fixed_damage_text_runs": timings.fixed_damage_text_runs,
+        "fixed_damage_text_bytes": timings.fixed_damage_text_bytes,
+        "fixed_damage_patches": timings.fixed_damage_patches,
+        "fixed_damage_rects": timings.fixed_damage_rects,
+        "fixed_boxes_cloned": timings.fixed_boxes_cloned,
+        "fixed_boxes_cloned_max": timings.fixed_boxes_cloned_max,
+        "fixed_dirty_roots": timings.fixed_dirty_roots,
+        "fixed_dirty_roots_max": timings.fixed_dirty_roots_max,
+        "fixed_box_path_calls": timings.fixed_box_path_calls,
+        "fixed_box_path_visits": timings.fixed_box_path_visits,
+        "fixed_epoch_ops": timings.fixed_epoch_ops,
         "full_restyle_ms": full_restyle_ms,
         "subtree_restyle_ms": subtree_restyle_ms,
         "damage_paints": timings.damage_paints,

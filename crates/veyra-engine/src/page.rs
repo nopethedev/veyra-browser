@@ -159,6 +159,24 @@ pub struct PageTimings {
     /// Paints that repaired only a rebuild's damage rectangles instead of
     /// rasterising the whole viewport.
     pub damage_paints: u64,
+    /// Fixed per-rebuild work counters: DomState borrows, damage map scans,
+    /// text-owner scans/bytes, cloned box/metric entries, dirty roots, box-path
+    /// walks and epoch bookkeeping writes.
+    pub fixed_borrows: u64,
+    pub fixed_borrows_max: u64,
+    pub fixed_damage_boxes: u64,
+    pub fixed_damage_boxes_max: u64,
+    pub fixed_damage_text_runs: u64,
+    pub fixed_damage_text_bytes: u64,
+    pub fixed_damage_patches: u64,
+    pub fixed_damage_rects: u64,
+    pub fixed_boxes_cloned: u64,
+    pub fixed_boxes_cloned_max: u64,
+    pub fixed_dirty_roots: u64,
+    pub fixed_dirty_roots_max: u64,
+    pub fixed_box_path_calls: u64,
+    pub fixed_box_path_visits: u64,
+    pub fixed_epoch_ops: u64,
 }
 
 /// Height of one cached document band in CSS pixels. It divides the 768 CSS
@@ -1366,10 +1384,14 @@ fn collect_fixed_rects(b: &LayoutBox, out: &mut Vec<(Rect, f32)>, texts: &[veyra
 /// compares these between the old and new layout, so a line that re-wrapped,
 /// moved, or changed to equal-width text inside an unchanged box still
 /// repaints its pixels.
-fn text_owner_rects(tree: &LayoutTree) -> HashMap<veyra_dom::NodeId, (Rect, usize, u64)> {
+fn text_owner_rects(
+    tree: &LayoutTree,
+) -> (HashMap<veyra_dom::NodeId, (Rect, usize, u64)>, u64, u64) {
     let mut out: HashMap<veyra_dom::NodeId, (Rect, usize, u64)> = HashMap::new();
+    let mut bytes = 0u64;
     for t in &tree.texts {
         if let Some(owner) = t.owner {
+            bytes += t.text.len() as u64;
             let mut h = 1469598103934665603u64;
             for b in t.text.as_bytes() {
                 h ^= *b as u64;
@@ -1388,7 +1410,8 @@ fn text_owner_rects(tree: &LayoutTree) -> HashMap<veyra_dom::NodeId, (Rect, usiz
                 .or_insert((t.rect, 1, h));
         }
     }
-    out
+    let runs = tree.texts.len() as u64;
+    (out, runs, bytes)
 }
 
 fn fixed_ink(b: &LayoutBox, ink: &mut Option<Rect>, nodes: &mut HashSet<veyra_dom::NodeId>, reach: &mut f32) {
@@ -2223,6 +2246,29 @@ impl Page {
         let trace = std::env::var_os("VEYRA_DEBUG_LOAD").is_some();
         let t0 = std::time::Instant::now();
         let cpu_style_start = thread_cpu_ns();
+        let mut fixed_borrows = 0u64;
+        let mut fixed_damage_boxes = 0u64;
+        let mut fixed_damage_text_runs = 0u64;
+        let mut fixed_damage_text_bytes = 0u64;
+        let mut fixed_damage_patches = 0u64;
+        let mut fixed_damage_rects = 0u64;
+        let mut fixed_boxes_cloned = 0u64;
+        let mut fixed_dirty_roots = 0u64;
+        let mut fixed_epoch_ops = 0u64;
+        let mut box_path_calls = 0u64;
+        let mut box_path_visits = 0u64;
+        macro_rules! state_ref {
+            () => {{
+                fixed_borrows += 1;
+                self.state.borrow()
+            }};
+        }
+        macro_rules! state_mut {
+            () => {{
+                fixed_borrows += 1;
+                self.state.borrow_mut()
+            }};
+        }
         // What the last painted frame covered, so the new layout can be
         // compared box by box and only the moved ones repainted. Keeping the
         // bitmap when there is no old layout (a load) or the viewport changed
@@ -2233,10 +2279,13 @@ impl Page {
                     // `state.boxes` already holds the previous layout's boxes;
                     // move them out instead of cloning the whole map.
                     let old_boxes = {
-                        let mut s = self.state.borrow_mut();
+                        let mut s = state_mut!();
                         std::mem::take(&mut s.boxes)
                     };
-                    Some((old_boxes, text_owner_rects(l)))
+                    let (old_texts_map, old_runs, old_bytes) = text_owner_rects(l);
+                    fixed_damage_text_runs += old_runs;
+                    fixed_damage_text_bytes += old_bytes;
+                    Some((old_boxes, old_texts_map))
                 }
                 None => None,
             }
@@ -2253,7 +2302,7 @@ impl Page {
         let mut page_style_allocs = 0u64;
         let mut page_style_scans = 0u64;
         let (style_allocs_start, style_scans_start, style_roots_start) = {
-            let s = self.state.borrow();
+            let s = state_ref!();
             (
                 s.style_frame_allocs,
                 s.style_map_scans,
@@ -2261,7 +2310,7 @@ impl Page {
             )
         };
         {
-            let mut s = self.state.borrow_mut();
+            let mut s = state_mut!();
             s.doc.distribute_slots();
             let wanted = Size::new(self.viewport.w.max(1.0), self.viewport.h.max(1.0));
             let viewport_changed = s.styles.media.viewport != wanted;
@@ -2317,9 +2366,9 @@ impl Page {
         // sheet, so `fetch_css` never sees them. Scan them on every rebuild
         // that has one: Shopify Dawn declares Assistant inline, and waiting
         // for a sheet change meant the browser never loaded it.
-        let scan_inline = !self.inline_font_styles_scanned || self.state.borrow().doc_sheets_dirty;
+        let scan_inline = !self.inline_font_styles_scanned || state_ref!().doc_sheets_dirty;
         if scan_inline {
-            let s = self.state.borrow();
+            let s = state_ref!();
             self.inline_font_styles = s
                 .doc
                 .elements_in_document_order()
@@ -2338,12 +2387,12 @@ impl Page {
         // Fonts must be in place before layout measures text, so a page's own
         // faces wrap lines the way Chrome does instead of falling back. The
         // style pass has just run, so only families the page uses are fetched.
-        let doc_base = self.state.borrow().base.clone();
+        let doc_base = state_ref!().base.clone();
         for css in &inline_styles {
             self.queue_font_faces(css, &doc_base);
         }
         {
-            let s = self.state.borrow();
+            let s = state_ref!();
             if s.styles.style_changes_all {
                 for (node, style) in s.styles.styles.iter() {
                     page_style_scans += 1;
@@ -2403,7 +2452,7 @@ impl Page {
         // FontSystem only now. Refresh the ratios; when they moved, restyle so
         // lengths such as `inline-size: 16ch` resolve against the real font.
         let (need_ratios, body_style) = {
-            let s = self.state.borrow();
+            let s = state_ref!();
             let node = s.doc.body().unwrap_or(s.doc.root);
             let style = s.styles.styles.get(&node).cloned();
             let cached = self.font_ratios_cache.as_ref().is_some_and(|(fl, st, (ch, ex))| {
@@ -2436,9 +2485,9 @@ impl Page {
         // With no `ch`/`ex` length in any winning declaration, the ratios feed
         // nothing, and a restyle over the whole document would change no style.
         // dom-large paid 42 ms for that on every load.
-        if ratios_moved && self.state.borrow().styles.uses_font_units() {
+        if ratios_moved && state_ref!().styles.uses_font_units() {
             let t_ratio = std::time::Instant::now();
-            let mut s = self.state.borrow_mut();
+            let mut s = state_mut!();
             s.styles.set_viewport(self.viewport.w, self.viewport.h);
             let DomState { styles, doc, .. } = &mut *s;
             styles.compute(doc);
@@ -2448,7 +2497,7 @@ impl Page {
         let fonts_changed = self.fonts_loaded != self.resolved_fonts_loaded;
         self.resolved_fonts_loaded = self.fonts_loaded;
         {
-            let mut s = self.state.borrow_mut();
+            let mut s = state_mut!();
             resolve_normal_line_heights_cached(
                 &mut s.styles,
                 &*self.fonts,
@@ -2459,7 +2508,7 @@ impl Page {
             );
         }
         {
-            let mut s = self.state.borrow_mut();
+            let mut s = state_mut!();
             let frame_allocs = s
                 .style_frame_allocs
                 .saturating_sub(style_allocs_start)
@@ -2482,8 +2531,10 @@ impl Page {
         let mut incremental = false;
         let subtree_layout_started = Instant::now();
         {
-            let mut s = self.state.borrow_mut();
+            let mut s = state_mut!();
             let dirty: Vec<NodeId> = s.layout_dirty.drain().collect();
+            fixed_dirty_roots = dirty.len() as u64;
+            veyra_layout::layout::reset_box_path_stats();
             if !s.layout_full
                 && !dirty.is_empty()
                 && std::env::var_os("VEYRA_NO_INCREMENTAL").is_none()
@@ -2508,12 +2559,17 @@ impl Page {
                 );
             }
         }
+        {
+            let stats = veyra_layout::layout::take_box_path_stats();
+            box_path_calls = stats.0;
+            box_path_visits = stats.1;
+        }
         let mut tree = if incremental {
             self.layout.take().unwrap()
         } else {
             veyra_css::values::begin_container_pass();
             let mut tree = {
-                let s = self.state.borrow();
+                let s = state_ref!();
                 layout_document(
                     &s.doc,
                     &s.styles,
@@ -2530,7 +2586,7 @@ impl Page {
                 self.resolved_styles.clear();
                 self.resolved_pseudos.clear();
                 {
-                    let mut s = self.state.borrow_mut();
+                    let mut s = state_mut!();
                     s.styles.set_viewport(self.viewport.w, self.viewport.h);
                     let DomState { styles, doc, .. } = &mut *s;
                     styles.compute(doc);
@@ -2547,7 +2603,7 @@ impl Page {
                 }
                 veyra_css::values::begin_container_pass();
                 tree = {
-                    let s = self.state.borrow();
+                    let s = state_ref!();
                     layout_document(
                         &s.doc,
                         &s.styles,
@@ -2587,14 +2643,27 @@ impl Page {
                 tree.table_column_reflows += old.table_column_reflows;
                 tree.table_append_fallbacks += old.table_append_fallbacks;
                 tree.layout_frames += old.layout_frames;
+                tree.finish_tree_calls += old.finish_tree_calls;
+                tree.finish_tree_boxes += old.finish_tree_boxes;
+                tree.finish_tree_texts += old.finish_tree_texts;
+                tree.finish_tree_box_passes += old.finish_tree_box_passes;
+                tree.finish_tree_text_passes += old.finish_tree_text_passes;
+                tree.finish_tree_skipped += old.finish_tree_skipped;
+                tree.finish_tree_incremental_calls += old.finish_tree_incremental_calls;
+                tree.finish_tree_incremental_overflow_passes += old.finish_tree_incremental_overflow_passes;
+                tree.finish_tree_ns += old.finish_tree_ns;
+                tree.dirty_roots_collected += old.dirty_roots_collected;
+                tree.dirty_roots_max = tree.dirty_roots_max.max(old.dirty_roots_max);
             }
         }
         {
-            let mut s = self.state.borrow_mut();
+            let mut s = state_mut!();
+            fixed_boxes_cloned += (tree.boxes.len() + tree.metrics.len()) as u64;
             s.boxes = tree.boxes.clone();
             s.metrics = tree.metrics.clone();
             s.content_size = tree.content_size;
             s.layout_key = Some((s.mutation_seq, s.styles_seq));
+            fixed_epoch_ops += 1;
             let max = Point::new(
                 (tree.content_size.w - self.viewport.w).max(0.0).floor(),
                 (tree.content_size.h - self.viewport.h).max(0.0).floor(),
@@ -2615,7 +2684,7 @@ impl Page {
         let mut band_rects: Vec<Rect> = Vec::new();
         self.rebuild_damage = match (damage_source, &self.layout) {
             (Some((old_boxes, old_texts)), Some(tree)) => {
-                let s = self.state.borrow();
+                let s = state_ref!();
                 let full = s.layout_full;
                 let patch: Vec<veyra_dom::NodeId> = s.paint_patch.iter().copied().collect();
                 drop(s);
@@ -2625,9 +2694,12 @@ impl Page {
                     }
                     None
                 } else {
-                    let new_texts = text_owner_rects(tree);
+                    let (new_texts, new_runs, new_bytes) = text_owner_rects(tree);
+                    fixed_damage_text_runs += new_runs;
+                    fixed_damage_text_bytes += new_bytes;
                     let mut rects: Vec<Rect> = Vec::new();
                     for (node, r) in &tree.boxes {
+                        fixed_damage_boxes += 1;
                         match old_boxes.get(node) {
                             Some(old) if old == r => {}
                             Some(old) => rects.push(old.union(r)),
@@ -2635,6 +2707,7 @@ impl Page {
                         }
                     }
                     for (node, r) in &old_boxes {
+                        fixed_damage_boxes += 1;
                         if !tree.boxes.contains_key(node) {
                             rects.push(*r);
                         }
@@ -2656,8 +2729,9 @@ impl Page {
                     // Nodes with no box of their own (inside an SVG) repaint
                     // through their nearest ancestor that has one.
                     {
-                        let s = self.state.borrow();
+                        let s = state_ref!();
                         for node in patch {
+                            fixed_damage_patches += 1;
                             match (old_boxes.get(&node), tree.boxes.get(&node)) {
                                 (Some(a), Some(b)) => {
                                     if a == b {
@@ -2680,6 +2754,7 @@ impl Page {
                             }
                         }
                     }
+                    fixed_damage_rects += rects.len() as u64;
                     if debug_damage {
                         eprintln!("DAMAGE rects={} first={:?}", rects.len(), rects.iter().take(3).collect::<Vec<_>>());
                     }
@@ -2698,11 +2773,12 @@ impl Page {
             _ => None,
         };
         {
-            let mut s = self.state.borrow_mut();
+            let mut s = state_mut!();
             self.layout_epoch = s.geom_epoch;
             s.boxes_epoch = s.geom_epoch;
             s.paint_patch.clear();
             s.layout_full = false;
+            fixed_epoch_ops += 5;
         }
         if std::env::var_os("VEYRA_DEBUG_PUMP").is_some() {
             eprintln!("REBUILD tail damage={:?} since_start={:?}", t_tail.elapsed(), t0.elapsed());
@@ -2711,7 +2787,24 @@ impl Page {
         // reused it would skip the frame that shows the new layout.
         self.paint_stale = true;
         self.layout_generation += 1;
-        let styles_epoch = self.state.borrow().styles_seq;
+        fixed_epoch_ops += 2;
+        let styles_epoch = state_ref!().styles_seq;
+        let t = &mut self.timings;
+        t.fixed_borrows += fixed_borrows;
+        t.fixed_borrows_max = t.fixed_borrows_max.max(fixed_borrows);
+        t.fixed_damage_boxes += fixed_damage_boxes;
+        t.fixed_damage_boxes_max = t.fixed_damage_boxes_max.max(fixed_damage_boxes);
+        t.fixed_damage_text_runs += fixed_damage_text_runs;
+        t.fixed_damage_text_bytes += fixed_damage_text_bytes;
+        t.fixed_damage_patches += fixed_damage_patches;
+        t.fixed_damage_rects += fixed_damage_rects;
+        t.fixed_boxes_cloned += fixed_boxes_cloned;
+        t.fixed_boxes_cloned_max = t.fixed_boxes_cloned_max.max(fixed_boxes_cloned);
+        t.fixed_dirty_roots += fixed_dirty_roots;
+        t.fixed_dirty_roots_max = t.fixed_dirty_roots_max.max(fixed_dirty_roots);
+        t.fixed_box_path_calls += box_path_calls;
+        t.fixed_box_path_visits += box_path_visits;
+        t.fixed_epoch_ops += fixed_epoch_ops;
         if band_clear {
             self.band_cache.borrow_mut().clear();
         } else {
