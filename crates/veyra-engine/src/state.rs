@@ -202,6 +202,12 @@ pub struct DomState {
     pub subtree_restyles: u64,
     pub full_restyle_ns: u64,
     pub subtree_restyle_ns: u64,
+    /// Elements examined by the restyle snapshot, cumulative and largest
+    /// single restyle frame. `restyle_frames` counts both full and subtree
+    /// restyles.
+    pub restyled_elements: u64,
+    pub restyled_elements_max: u64,
+    pub restyle_frames: u64,
     /// A `<link>` was inserted, removed or had `rel`/`href`/`media` changed,
     /// so the stylesheet link set has to be read again. The pump used to walk
     /// every element to recount links on every frame; this flag replaces it.
@@ -371,6 +377,9 @@ impl DomState {
             subtree_restyles: 0,
             full_restyle_ns: 0,
             subtree_restyle_ns: 0,
+            restyled_elements: 0,
+            restyled_elements_max: 0,
+            restyle_frames: 0,
             css_links_dirty: false,
             boxes: HashMap::new(),
             svg_boxes: HashMap::new(),
@@ -717,6 +726,10 @@ impl DomState {
             }
             self.refresh_styles();
             self.full_restyles += 1;
+            let full_elements = self.doc.elements_in_document_order().len() as u64;
+            self.restyled_elements += full_elements;
+            self.restyled_elements_max = self.restyled_elements_max.max(full_elements);
+            self.restyle_frames += 1;
             self.full_restyle_ns += restyle_started.elapsed().as_nanos() as u64;
             self.dirty_nodes.clear();
             self.element_only.clear();
@@ -759,6 +772,14 @@ impl DomState {
         let dbg_t = std::env::var_os("VEYRA_DEBUG_PUMP").is_some().then(std::time::Instant::now);
         let (mut t_snap, mut t_restyle, mut t_cmp) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
         let mut restyled_elements = 0usize;
+        let dbg_counts = std::env::var_os("VEYRA_DEBUG_COUNTS").is_some();
+        if dbg_counts {
+            let roots: Vec<String> = nodes
+                .iter()
+                .map(|n| format!("<{}{}>", self.doc.tag_name(*n), self.doc.attr(*n, "id").map(|v| format!("#{v}")).unwrap_or_default()))
+                .collect();
+            eprintln!("[frame] restyle roots={} {}", nodes.len(), roots.join(","));
+        }
         for node in nodes {
             // A text node has no style of its own: its characters are laid out
             // in its parent element, so that element is the dirty root for
@@ -774,7 +795,11 @@ impl DomState {
                 }
             }
             let ts = std::time::Instant::now();
-            let snapshot = self.style_snapshot(node);
+            let snapshot = if element_only.contains(&node) {
+                self.style_snapshot_self(node)
+            } else {
+                self.style_snapshot(node)
+            };
             t_snap += ts.elapsed();
             restyled_elements += snapshot.as_ref().map_or(0, |s| s.len());
             // Too large to snapshot, but only the element's own matches can
@@ -918,6 +943,9 @@ impl DomState {
             }
             t_cmp += ts.elapsed();
         }
+        if dbg_counts {
+            eprintln!("[frame] restyled elements={restyled_elements} full={full} geom={geom}");
+        }
         if let Some(t) = dbg_t {
             if t.elapsed() > std::time::Duration::from_millis(10) {
                 eprintln!(
@@ -940,7 +968,28 @@ impl DomState {
         }
         self.styles_seq = seq;
         self.subtree_restyles += 1;
+        self.restyled_elements += restyled_elements as u64;
+        self.restyled_elements_max = self.restyled_elements_max.max(restyled_elements as u64);
+        self.restyle_frames += 1;
         self.subtree_restyle_ns += restyle_started.elapsed().as_nanos() as u64;
+    }
+
+    /// Styles of `node` alone, for an element-only restyle that never walks
+    /// its descendants. Walking the whole subtree just to list elements the
+    /// restyle will not touch was most of the per-frame snapshot cost on a
+    /// growing table.
+    fn style_snapshot_self(&self, node: NodeId) -> Option<Vec<StyleSnap>> {
+        use veyra_css::cascade::PseudoElement;
+        if !self.doc.is_element(node) {
+            return Some(Vec::new());
+        }
+        Some(vec![StyleSnap {
+            node,
+            style: self.styles.styles.get(&node).cloned(),
+            before: self.styles.pseudo.get(&(node, PseudoElement::Before)).cloned(),
+            after: self.styles.pseudo.get(&(node, PseudoElement::After)).cloned(),
+            marker: self.styles.pseudo.get(&(node, PseudoElement::Marker)).cloned(),
+        }])
     }
 
     /// Styles of `node`'s element subtree (with `::before`/`::after`), or
@@ -1257,6 +1306,8 @@ impl DomState {
             return;
         }
         self.dirty = true;
+        let scoped_child_list = m.kind == "childList"
+            && !self.styles.child_change_position_sensitive(&self.doc, m.target);
         // Attributes whose only effect on rendering is through selectors and
         // the inline style are judged by the restyle that follows (which bumps
         // the epoch unless the new styles are paint-only); anything else can
@@ -1313,9 +1364,21 @@ impl DomState {
         } else if affects_sheets {
             self.doc_sheets_dirty = true;
         } else if self.dirty_nodes.len() < DIRTY_QUEUE_MAX {
-            self.element_only.remove(&m.target);
-            self.dirty_nodes.insert(m.target);
+            if scoped_child_list {
+                // Adding/removing a child cannot change existing siblings, so
+                // restyle only the parent itself and the added subtrees.
+                self.dirty_nodes.insert(m.target);
+                self.element_only.insert(m.target);
+            } else {
+                self.element_only.remove(&m.target);
+                self.dirty_nodes.insert(m.target);
+            }
             for n in m.added.iter().chain(m.removed.iter()) {
+                if m.kind == "childList" {
+                    // A newly attached subtree must be restyled in full, even
+                    // if it was only element-only dirty while detached.
+                    self.element_only.remove(n);
+                }
                 self.dirty_nodes.insert(*n);
             }
             // A text node has no style of its own, so the restyle cannot see

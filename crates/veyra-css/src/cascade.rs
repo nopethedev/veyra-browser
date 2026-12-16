@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use veyra_common::{Color, Url};
-use veyra_dom::selector::{PseudoClass, SiblingPosition, SimpleSelector, StructuralTest};
+use veyra_dom::selector::{CompoundSelector, PseudoClass, SiblingPosition, SimpleSelector, StructuralTest};
 use veyra_dom::{matcher, Combinator, Document, MatchContext, NodeId, Selector, Specificity};
 use veyra_common::Size;
 
@@ -242,6 +242,13 @@ struct RuleIndex {
     /// style-cache key holds (see `selector_cache_tests`). An element with any
     /// entry that is not is never served from the cache.
     cacheable: Vec<bool>,
+    /// Per entry: some selector tests the subject's sibling position or uses a
+    /// sibling combinator. Only those rules can change an existing child's
+    /// style when a sibling is added or removed.
+    position_sensitive: Vec<bool>,
+    /// Any selector anywhere uses `:has()`, whose answer can change for an
+    /// ancestor or sibling on a child-list mutation.
+    has_relative: bool,
     /// Every structural test used by a cacheable rule, deduplicated. The key
     /// records which of them an element passes, so a page's `:nth-child` rules
     /// do not force a key per position.
@@ -312,6 +319,58 @@ impl AncestorFilter {
     }
 }
 
+/// Whether any selector in a rule reads sibling position or a sibling
+/// combinator, so adding/removing a child can change an existing sibling's
+/// style. `:empty` is excluded: it depends on the element's own children, and
+/// the element whose child list changed is restyled on its own.
+fn compound_has_relative(c: &CompoundSelector) -> bool {
+    c.simples.iter().any(|s| match s {
+        SimpleSelector::PseudoClass(pc) => match &**pc {
+            PseudoClass::Has(_) => true,
+            PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => {
+                list.iter().any(selector_has_relative)
+            }
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+fn selector_has_relative(sel: &Selector) -> bool {
+    sel.compounds.iter().any(compound_has_relative)
+}
+
+fn simple_position_sensitive(s: &SimpleSelector) -> bool {
+    match s {
+        SimpleSelector::PseudoClass(pc) => match &**pc {
+            PseudoClass::FirstChild
+            | PseudoClass::LastChild
+            | PseudoClass::OnlyChild
+            | PseudoClass::NthChild(..)
+            | PseudoClass::NthLastChild(..)
+            | PseudoClass::FirstOfType
+            | PseudoClass::LastOfType
+            | PseudoClass::OnlyOfType
+            | PseudoClass::NthOfType(..)
+            | PseudoClass::NthLastOfType(..) => true,
+            PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => {
+                list.iter().any(selector_position_sensitive)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn selector_position_sensitive(sel: &Selector) -> bool {
+    sel.combinators.iter().any(|c| {
+        matches!(c, Combinator::NextSibling | Combinator::SubsequentSibling)
+    }) || sel
+        .compounds
+        .last()
+        .is_some_and(|c| c.simples.iter().any(simple_position_sensitive))
+}
+
 fn pseudo_has_of_type(pc: &PseudoClass) -> bool {
     match pc {
         PseudoClass::FirstOfType
@@ -373,7 +432,6 @@ impl RuleIndex {
                 None => cacheable = false,
             }
         }
-        self.cacheable.push(cacheable);
         let mut mask = 0u8;
         for sel in selectors {
             mask |= match sel.pseudo_element.as_deref() {
@@ -384,6 +442,10 @@ impl RuleIndex {
             };
         }
         self.entries.push((sheet, rule, mask));
+        self.cacheable.push(cacheable);
+        self.position_sensitive
+            .push(selectors.iter().any(selector_position_sensitive));
+        self.has_relative |= selectors.iter().any(selector_has_relative);
         for sel in selectors {
             let Some(name) = sel.pseudo_element.as_deref() else { continue };
             let bit = match name {
@@ -932,10 +994,39 @@ impl StyleEngine {
         drop_subtree_facts(doc, node, &mut self.fact_hashes);
     }
 
+    /// Whether adding or removing a child of `parent` can change an existing
+    /// child's style through sibling position, sibling combinators or `:has()`.
+    /// When false, the parent itself and the added subtrees are the only work.
+    pub fn child_change_position_sensitive(&self, doc: &Document, parent: NodeId) -> bool {
+        if self.rule_index.has_relative {
+            return true;
+        }
+        if self.rule_index.position_sensitive.iter().all(|v| !*v) {
+            return false;
+        }
+        for c in doc.children(parent) {
+            if !doc.is_element(*c) {
+                continue;
+            }
+            if self
+                .rule_index
+                .candidates(doc, *c, None)
+                .iter()
+                .any(|eid| self.rule_index.position_sensitive[*eid as usize])
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// A child list change can move each child's structural position, which is
     /// part of a key only when some rule tests one.
     pub fn invalidate_child_keys(&mut self, doc: &Document, parent: NodeId) {
         if self.node_keys.is_empty() || self.struct_tests.is_empty() {
+            return;
+        }
+        if !self.child_change_position_sensitive(doc, parent) {
             return;
         }
         for c in doc.children(parent) {

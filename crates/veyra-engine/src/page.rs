@@ -930,6 +930,16 @@ pub struct Page {
     /// shared by several faces is fetched once.
     font_bytes: HashMap<String, Option<Vec<u8>>>,
     fonts_loaded: usize,
+    /// Styles already resolved to the font's normal line height, keyed by
+    /// node and kept alive so pointer equality proves the entry is unchanged.
+    resolved_styles: HashMap<NodeId, Rc<veyra_css::ComputedStyle>>,
+    resolved_pseudos: HashMap<(NodeId, veyra_css::cascade::PseudoElement), Rc<veyra_css::ComputedStyle>>,
+    resolved_fonts_loaded: usize,
+    /// Font faces seen in styles that changed since the last rebuild.
+    used_faces: HashSet<(String, bool, u16)>,
+    /// Inline `<style>` text with `@font-face`, rescanned only when sheets change.
+    inline_font_styles: Vec<String>,
+    inline_font_styles_scanned: bool,
     /// Milliseconds spent downloading fonts for this page.
     fonts_ms: u128,
     /// `@font-face` rules waiting for a style pass that shows which families
@@ -1891,6 +1901,12 @@ impl Page {
             faces_registered: HashSet::new(),
             font_bytes: HashMap::new(),
             fonts_loaded: 0,
+            resolved_styles: HashMap::new(),
+            resolved_pseudos: HashMap::new(),
+            resolved_fonts_loaded: 0,
+            used_faces: HashSet::new(),
+            inline_font_styles: Vec::new(),
+            inline_font_styles_scanned: false,
             fonts_ms: 0,
             pending_fonts: Vec::new(),
             faces_seen: HashSet::new(),
@@ -2208,10 +2224,18 @@ impl Page {
         // bitmap when there is no old layout (a load) or the viewport changed
         // is pointless: those rebuilds repaint everything.
         let damage_source = if self.paint_cache.is_some() {
-            self.layout
-                .as_ref()
-                .filter(|l| l.viewport == self.viewport)
-                .map(|l| (l.boxes.clone(), text_owner_rects(l)))
+            match self.layout.as_ref().filter(|l| l.viewport == self.viewport) {
+                Some(l) => {
+                    // `state.boxes` already holds the previous layout's boxes;
+                    // move them out instead of cloning the whole map.
+                    let old_boxes = {
+                        let mut s = self.state.borrow_mut();
+                        std::mem::take(&mut s.boxes)
+                    };
+                    Some((old_boxes, text_owner_rects(l)))
+                }
+                None => None,
+            }
         } else {
             None
         };
@@ -2279,9 +2303,11 @@ impl Page {
         // sheet, so `fetch_css` never sees them. Scan them on every rebuild
         // that has one: Shopify Dawn declares Assistant inline, and waiting
         // for a sheet change meant the browser never loaded it.
-        let inline_styles: Vec<String> = {
+        let scan_inline = !self.inline_font_styles_scanned || self.state.borrow().doc_sheets_dirty;
+        if scan_inline {
             let s = self.state.borrow();
-            s.doc
+            self.inline_font_styles = s
+                .doc
                 .elements_in_document_order()
                 .into_iter()
                 .filter(|n| s.doc.tag_name(*n) == "style")
@@ -2289,8 +2315,10 @@ impl Page {
                     let css = s.doc.text_content(n);
                     css.contains("@font-face").then_some(css)
                 })
-                .collect()
-        };
+                .collect();
+            self.inline_font_styles_scanned = true;
+        }
+        let inline_styles = self.inline_font_styles.clone();
         let sources = vec![(); sheet_count];
         if trace { eprintln!("REBUILD styles ms={} sheets={} rss_mb={}", t0.elapsed().as_millis(), sources.len(), rss_mb()); }
         // Fonts must be in place before layout measures text, so a page's own
@@ -2300,30 +2328,30 @@ impl Page {
         for css in &inline_styles {
             self.queue_font_faces(css, &doc_base);
         }
-        let used_faces: HashSet<(String, bool, u16)> = {
+        {
             let s = self.state.borrow();
-            let mut used = HashSet::new();
-            for style in s
-                .styles
-                .styles
-                .values()
-                .chain(s.styles.pseudo.values())
-            {
-                let italic = style.font_style != veyra_css::style::FontStyle::Normal;
-                for family in style.font_family.split(',') {
-                    let name = family
-                        .trim()
-                        .trim_matches('"')
-                        .trim_matches('\'')
-                        .trim()
-                        .to_ascii_lowercase();
-                    if !name.is_empty() {
-                        used.insert((name, italic, style.font_weight));
-                    }
+            for (node, style) in s.styles.styles.iter() {
+                if self
+                    .resolved_styles
+                    .get(node)
+                    .is_some_and(|old| Rc::ptr_eq(old, style))
+                {
+                    continue;
                 }
+                add_style_font_faces(style, &mut self.used_faces);
             }
-            used
-        };
+            for ((node, pe), style) in s.styles.pseudo.iter() {
+                if self
+                    .resolved_pseudos
+                    .get(&(*node, *pe))
+                    .is_some_and(|old| Rc::ptr_eq(old, style))
+                {
+                    continue;
+                }
+                add_style_font_faces(style, &mut self.used_faces);
+            }
+        }
+        let used_faces = self.used_faces.clone();
         let t_fonts = std::time::Instant::now();
         self.load_pending_fonts(&used_faces);
         if trace { eprintln!("REBUILD fonts ms={} loaded={}", t_fonts.elapsed().as_millis(), self.fonts_loaded); }
@@ -2356,9 +2384,17 @@ impl Page {
             s.styles_seq = s.mutation_seq;
             if trace { eprintln!("REBUILD ch/ex restyle ms={}", t_ratio.elapsed().as_millis()); }
         }
+        let fonts_changed = self.fonts_loaded != self.resolved_fonts_loaded;
+        self.resolved_fonts_loaded = self.fonts_loaded;
         {
             let mut s = self.state.borrow_mut();
-            resolve_normal_line_heights(&mut s.styles, &*self.fonts);
+            resolve_normal_line_heights_cached(
+                &mut s.styles,
+                &*self.fonts,
+                &mut self.resolved_styles,
+                &mut self.resolved_pseudos,
+                fonts_changed,
+            );
         }
         let cpu_style_end = thread_cpu_ns();
         let t1 = std::time::Instant::now();
@@ -2415,12 +2451,20 @@ impl Page {
             // the style pass assumed, restyle and lay out once more so those
             // declarations use the real size.
             if veyra_css::values::commit_container_sizes() {
+                self.resolved_styles.clear();
+                self.resolved_pseudos.clear();
                 {
                     let mut s = self.state.borrow_mut();
                     s.styles.set_viewport(self.viewport.w, self.viewport.h);
                     let DomState { styles, doc, .. } = &mut *s;
                     styles.compute(doc);
-                    resolve_normal_line_heights(styles, &*self.fonts);
+                    resolve_normal_line_heights_cached(
+                        styles,
+                        &*self.fonts,
+                        &mut self.resolved_styles,
+                        &mut self.resolved_pseudos,
+                        false,
+                    );
                     s.styles_seq = s.mutation_seq;
                 }
                 veyra_css::values::begin_container_pass();
@@ -2457,6 +2501,13 @@ impl Page {
             let total = t0.elapsed().as_millis() as u64;
             let sum = REBUILD_MS.fetch_add(total, std::sync::atomic::Ordering::Relaxed) + total;
             eprintln!("REBUILD #{n} ms={total} cumulative_ms={sum}");
+        }
+        if !incremental {
+            if let Some(old) = self.layout.as_ref() {
+                tree.boxes_laid += old.boxes_laid;
+                tree.boxes_laid_max = tree.boxes_laid_max.max(old.boxes_laid_max);
+                tree.layout_frames += old.layout_frames;
+            }
         }
         {
             let mut s = self.state.borrow_mut();
@@ -6656,7 +6707,31 @@ fn image_step_budget_ms() -> u128 {
 /// the font's integer-rounded ascent and descent (DejaVu Sans 16px is 15 + 4 =
 /// 19px, not 19.2), and that 0.2px per line is what accumulated into a
 /// one-screen drift on Dan Luu, NPR and Bootstrap.
-fn resolve_normal_line_heights(styles: &mut veyra_css::StyleEngine, fonts: &dyn TextMeasure) {
+fn add_style_font_faces(
+    style: &veyra_css::ComputedStyle,
+    used: &mut HashSet<(String, bool, u16)>,
+) {
+    let italic = style.font_style != veyra_css::style::FontStyle::Normal;
+    for family in style.font_family.split(',') {
+        let name = family
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'')
+            .trim()
+            .to_ascii_lowercase();
+        if !name.is_empty() {
+            used.insert((name, italic, style.font_weight));
+        }
+    }
+}
+
+fn resolve_normal_line_heights_cached(
+    styles: &mut veyra_css::StyleEngine,
+    fonts: &dyn TextMeasure,
+    resolved: &mut HashMap<NodeId, Rc<veyra_css::ComputedStyle>>,
+    resolved_pseudos: &mut HashMap<(NodeId, veyra_css::cascade::PseudoElement), Rc<veyra_css::ComputedStyle>>,
+    fonts_changed: bool,
+) {
     let resolve = |style: &mut Rc<veyra_css::ComputedStyle>| {
         if !style.line_height_normal {
             return;
@@ -6666,11 +6741,26 @@ fn resolve_normal_line_heights(styles: &mut veyra_css::StyleEngine, fonts: &dyn 
             Rc::make_mut(style).line_height = used;
         }
     };
-    for style in styles.styles.values_mut() {
-        resolve(style);
+    if fonts_changed {
+        resolved.clear();
+        resolved_pseudos.clear();
     }
-    for style in styles.pseudo.values_mut() {
+    for (node, style) in styles.styles.iter_mut() {
+        if resolved.get(node).is_some_and(|old| Rc::ptr_eq(old, style)) {
+            continue;
+        }
         resolve(style);
+        resolved.insert(*node, style.clone());
+    }
+    for ((node, pe), style) in styles.pseudo.iter_mut() {
+        if resolved_pseudos
+            .get(&(*node, *pe))
+            .is_some_and(|old| Rc::ptr_eq(old, style))
+        {
+            continue;
+        }
+        resolve(style);
+        resolved_pseudos.insert((*node, *pe), style.clone());
     }
 }
 

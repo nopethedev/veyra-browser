@@ -448,15 +448,31 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         let s = page.state.borrow();
         s.doc.elements_in_document_order().len()
     };
-    let (full_restyles, subtree_restyles, full_restyle_ms, subtree_restyle_ms) = {
+    let (
+        full_restyles,
+        subtree_restyles,
+        full_restyle_ms,
+        subtree_restyle_ms,
+        restyled_elements,
+        restyled_elements_max,
+        restyle_frames,
+    ) = {
         let s = page.state.borrow();
         (
             s.full_restyles,
             s.subtree_restyles,
             s.full_restyle_ns / 1_000_000,
             s.subtree_restyle_ns / 1_000_000,
+            s.restyled_elements,
+            s.restyled_elements_max,
+            s.restyle_frames,
         )
     };
+    let (boxes_laid, boxes_laid_max, layout_frames) = page
+        .layout
+        .as_ref()
+        .map(|l| (l.boxes_laid, l.boxes_laid_max, l.layout_frames))
+        .unwrap_or((0, 0, 0));
     let document_height = (scroll_max.y + viewport.h).round();
     let style_cache_hits = {
         let s = page.state.borrow();
@@ -532,6 +548,12 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "subtree_layout_ms": timings.subtree_layout_ms,
         "full_restyles": full_restyles,
         "subtree_restyles": subtree_restyles,
+        "restyled_elements": restyled_elements,
+        "restyled_elements_max": restyled_elements_max,
+        "restyle_frames": restyle_frames,
+        "boxes_laid": boxes_laid,
+        "boxes_laid_max": boxes_laid_max,
+        "layout_frames": layout_frames,
         "full_restyle_ms": full_restyle_ms,
         "subtree_restyle_ms": subtree_restyle_ms,
         "damage_paints": timings.damage_paints,

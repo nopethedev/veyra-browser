@@ -238,6 +238,11 @@ pub struct LayoutTree {
     pub paint_tree_id: u64,
     /// Bounded log of subtree text/hidden splices since the tree was built.
     pub paint_edits: Vec<PaintTextEdit>,
+    /// Boxes built by accepted incremental reflows, cumulative and largest
+    /// single reflow, plus the number of accepted reflows.
+    pub boxes_laid: u64,
+    pub boxes_laid_max: u64,
+    pub layout_frames: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -980,7 +985,109 @@ fn subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
 /// ancestor grows, which is exact only when nothing in the shifted boxes is
 /// anchored to a containing block that stays put. The caller falls back to
 /// `layout_document` for every case this does not prove safe.
+/// Number of layout boxes in a box subtree. Counts boxes that came from a
+/// cached row/cell layout too: they are still installed in the new subtree.
+fn count_layout_boxes(b: &LayoutBox) -> u64 {
+    1 + b.children.iter().map(count_layout_boxes).sum::<u64>()
+}
+
+/// Reflows the dirty boxes' smallest independent containers in one pass.
+/// Each group gets its own block (or table) candidate, so an update inside a
+/// stat block or a table does not reflow its siblings or the whole section.
+/// Groups are applied in tree order, so a height change in an earlier group
+/// moves later candidates before they are laid out.
 pub fn relayout_subtree(
+    doc: &Document,
+    styles: &StyleEngine,
+    fonts: &dyn TextMeasure,
+    images: &dyn ImageInfo,
+    viewport: Size,
+    tree: &mut LayoutTree,
+    dirty: &[NodeId],
+) -> bool {
+    let Some(root) = tree.root.as_ref() else {
+        return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
+    };
+    if dirty.is_empty() || tree.viewport != viewport {
+        return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
+    }
+    let mut groups: Vec<(Vec<usize>, Vec<NodeId>)> = Vec::new();
+    for n in dirty {
+        let mut cur = Some(*n);
+        let mut found = None;
+        while let Some(c) = cur {
+            if let Some(p) = box_path(root, c) {
+                found = Some(p);
+                break;
+            }
+            cur = doc.parent(c);
+        }
+        let Some(path) = found else {
+            // Let the single-group path apply the connected/no-box rules.
+            return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
+        };
+        let mut cp = path.clone();
+        let candidate_path = loop {
+            let b = box_at(root, &cp).unwrap();
+            let is_block = b.kind == LayoutKind::Block && b.style.display == Display::Block;
+            let is_table = b.kind == LayoutKind::Table && b.style.display == Display::Table;
+            if is_block || is_table {
+                // If the candidate's own layout style changed (for example a
+                // percentage width on `#score-bar`), reflow its nearest
+                // unchanged container instead: `forced_w` keeps a candidate's
+                // own width fixed, which is only right when that width is
+                // unchanged.
+                if let Some(node) = b.node {
+                    if let Some(cur_style) = styles.styles.get(&node) {
+                        let geometry_differs = b.style.width != cur_style.width
+                            || b.style.height != cur_style.height
+                            || b.style.display != cur_style.display
+                            || b.style.position != cur_style.position
+                            || b.style.float != cur_style.float;
+                        if geometry_differs && !cp.is_empty() {
+                            cp.pop();
+                            continue;
+                        }
+                    }
+                }
+                break cp.clone();
+            }
+            if cp.is_empty() {
+                return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
+            }
+            cp.pop();
+        };
+        if let Some((_, nodes)) = groups.iter_mut().find(|(p, _)| *p == candidate_path) {
+            nodes.push(*n);
+        } else {
+            groups.push((candidate_path, vec![*n]));
+        }
+    }
+    groups.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut merged: Vec<(Vec<usize>, Vec<NodeId>)> = Vec::new();
+    for (cp, nodes) in groups {
+        if let Some((_, out)) = merged.iter_mut().find(|(p, _)| cp.starts_with(p)) {
+            out.extend(nodes);
+        } else {
+            merged.push((cp, nodes));
+        }
+    }
+    let mut any = false;
+    for (_, nodes) in merged {
+        if !relayout_subtree_single(doc, styles, fonts, images, viewport, tree, &nodes) {
+            return false;
+        }
+        any = true;
+    }
+    if any {
+        finish_tree(tree, doc);
+        tree.cell_widths.retain(|_, e| tree.boxes.contains_key(&e.node));
+        tree.row_layouts.retain(|_, e| tree.boxes.contains_key(&e.node));
+    }
+    any
+}
+
+fn relayout_subtree_single(
     doc: &Document,
     styles: &StyleEngine,
     fonts: &dyn TextMeasure,
@@ -1063,7 +1170,9 @@ pub fn relayout_subtree(
     let mut candidate_path = lca.clone();
     let candidate = loop {
         let b = box_at(root, &candidate_path).unwrap();
-        if b.kind == LayoutKind::Block && b.style.display == Display::Block {
+        let is_block = b.kind == LayoutKind::Block && b.style.display == Display::Block;
+        let is_table = b.kind == LayoutKind::Table && b.style.display == Display::Table;
+        if is_block || is_table {
             break b;
         }
         if candidate_path.is_empty() {
@@ -1186,6 +1295,7 @@ pub fn relayout_subtree(
         kind,
         0,
     );
+    let boxes_built = count_layout_boxes(&new_box);
     let mut hidden_added = Vec::new();
     collect_hidden_box_nodes(&new_box, inherited_clip, &mut hidden_added);
     // `layout_element` takes the containing block's origin and adds the box's
@@ -1247,7 +1357,7 @@ pub fn relayout_subtree(
     // full document layout for every same-size text change.
     if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
         eprintln!(
-            "[incremental] candidate <{}> id={:?} h {:.1}->{:.1} delta={:.1}",
+            "[incremental] candidate <{}> id={:?} h {:.1}->{:.1} delta={:.1} boxes={boxes_built}",
             doc.tag_name(node),
             doc.attr(node, "id"),
             old_h,
@@ -1444,36 +1554,13 @@ pub fn relayout_subtree(
     }
     kept.splice(first_image..first_image, engine.images_out);
     tree.images = kept;
-    finish_tree(tree, doc);
-    // Drop entries for nodes that are no longer in the layout tree (removed
-    // from the page or replaced), so the cache stays bounded by the page.
-    let before = cell_widths.len();
-    cell_widths.retain(|_, e| tree.boxes.contains_key(&e.node));
-    let evicted = before - cell_widths.len();
+    tree.boxes_laid += boxes_built;
+    tree.boxes_laid_max = tree.boxes_laid_max.max(boxes_built);
+    tree.layout_frames += 1;
+    let _ = (cell_hits, cell_misses, row_hits, row_misses);
     tree.cell_widths = cell_widths;
-    let row_before = row_layouts.len();
-    row_layouts.retain(|_, e| tree.boxes.contains_key(&e.node));
-    let row_evicted = row_before - row_layouts.len();
     tree.row_layouts = row_layouts;
     tree.line_cache = line_cache;
-    if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() && row_hits + row_misses > 0 {
-        eprintln!(
-            "[row-cache] hits={} misses={} evicted={} kept={}",
-            row_hits,
-            row_misses,
-            row_evicted,
-            tree.row_layouts.len()
-        );
-    }
-    if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() && cell_hits + cell_misses > 0 {
-        eprintln!(
-            "[table-cache] hits={} misses={} evicted={} kept={}",
-            cell_hits,
-            cell_misses,
-            evicted,
-            tree.cell_widths.len()
-        );
-    }
     if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
         eprintln!(
             "[incremental] accepted: <{}> id={:?} nodes={} h {:.1}->{:.1} delta={:.1}",
