@@ -2506,6 +2506,8 @@ impl Page {
             if let Some(old) = self.layout.as_ref() {
                 tree.boxes_laid += old.boxes_laid;
                 tree.boxes_laid_max = tree.boxes_laid_max.max(old.boxes_laid_max);
+                tree.table_column_reflows += old.table_column_reflows;
+                tree.table_append_fallbacks += old.table_append_fallbacks;
                 tree.layout_frames += old.layout_frames;
             }
         }

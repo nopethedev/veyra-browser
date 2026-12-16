@@ -246,6 +246,10 @@ pub struct LayoutTree {
     pub boxes_laid: u64,
     pub boxes_laid_max: u64,
     pub layout_frames: u64,
+    /// Table row appends handled by re-measuring only changed-column cells.
+    pub table_column_reflows: u64,
+    /// Table row appends that fell back to a full table reflow.
+    pub table_append_fallbacks: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -254,6 +258,26 @@ pub struct TableGeometry {
     spacing: f32,
     collapse: bool,
     v_width: Vec<f32>,
+}
+
+struct ColumnCellPlan {
+    old_node: NodeId,
+    replaced: Option<LayoutBox>,
+    dx: f32,
+    dy: f32,
+    dh: f32,
+    align_dy: f32,
+    new_texts: Vec<TextFragment>,
+    text_dx: f32,
+    text_dy: f32,
+}
+
+struct ColumnRowPlan {
+    node: NodeId,
+    y: f32,
+    h: f32,
+    cells: Vec<ColumnCellPlan>,
+    texts: Vec<TextFragment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -492,6 +516,24 @@ fn row_layout_key(
         w.to_bits().hash(&mut h);
     }
     h.finish()
+}
+
+fn translate_subtree(b: &mut LayoutBox, dx: f32, dy: f32) {
+    b.rect.x += dx;
+    b.rect.y += dy;
+    b.content.x += dx;
+    b.content.y += dy;
+    if b.paint_bounds.w > 0.0 || b.paint_bounds.h > 0.0 {
+        b.paint_bounds.x += dx;
+        b.paint_bounds.y += dy;
+    }
+    if let Some(cb) = b.abs_cb.as_mut() {
+        cb.x += dx;
+        cb.y += dy;
+    }
+    for c in &mut b.children {
+        translate_subtree(c, dx, dy);
+    }
 }
 
 /// Translate every coordinate in a box subtree, including out-of-flow
@@ -1027,6 +1069,7 @@ pub fn relayout_subtree(
     }
     let mut any = false;
     let mut work: Vec<NodeId> = dirty.to_vec();
+    let mut append_handled = false;
     if let Some((handled, boxes_built)) =
         try_relayout_table_append(doc, styles, fonts, images, viewport, tree, &work)
     {
@@ -1034,7 +1077,20 @@ pub fn relayout_subtree(
         tree.boxes_laid += boxes_built;
         tree.boxes_laid_max = tree.boxes_laid_max.max(boxes_built);
         tree.layout_frames += 1;
+        append_handled = true;
         any = true;
+    } else if let Some((handled, boxes_built)) =
+        try_relayout_table_columns_append(doc, styles, fonts, images, viewport, tree, &work)
+    {
+        work.retain(|n| !handled.contains(n));
+        tree.boxes_laid += boxes_built;
+        tree.boxes_laid_max = tree.boxes_laid_max.max(boxes_built);
+        tree.layout_frames += 1;
+        append_handled = true;
+        any = true;
+    }
+    if !append_handled && dirty_has_new_table_row(doc, tree.root.as_ref(), dirty) {
+        tree.table_append_fallbacks += 1;
     }
     if work.is_empty() {
         if any {
@@ -1061,7 +1117,17 @@ pub fn relayout_subtree(
             cur = doc.parent(c);
         }
         let Some(path) = found else {
-            return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
+            // A detached node has no box and needs none. Skipping it here keeps
+            // the other dirty roots in their own groups instead of collapsing
+            // the whole frame into one large ancestor reflow.
+            let connected = dom_connected(doc, *n);
+            if connected || (doc.is_in_shadow(*n) && !doc.is_shadow_root(*n)) {
+                return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
+            }
+            if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+                eprintln!("[incremental] skip detached <{}> id={:?}", doc.tag_name(*n), doc.attr(*n, "id"));
+            }
+            continue;
         };
         let mut cp = path.clone();
         let candidate_path = loop {
@@ -1117,6 +1183,36 @@ pub fn relayout_subtree(
         tree.table_geometry.retain(|n, _| tree.boxes.contains_key(n));
     }
     any
+}
+
+fn dirty_has_new_table_row(doc: &Document, root: Option<&LayoutBox>, dirty: &[NodeId]) -> bool {
+    let Some(root) = root else { return false };
+    for n in dirty {
+        let mut cur = Some(*n);
+        let mut tr = None;
+        while let Some(c) = cur {
+            if doc.is_element(c) && doc.tag_name(c).eq_ignore_ascii_case("tr") {
+                tr = Some(c);
+                break;
+            }
+            cur = doc.parent(c);
+        }
+        let Some(tr) = tr else { continue };
+        if box_path(root, tr).is_some() {
+            continue;
+        }
+        let mut t = doc.parent(tr);
+        while let Some(p) = t {
+            if doc.is_element(p) && doc.tag_name(p).eq_ignore_ascii_case("table") {
+                if box_path(root, p).is_some() {
+                    return true;
+                }
+                return false;
+            }
+            t = doc.parent(p);
+        }
+    }
+    false
 }
 
 fn dom_within(doc: &Document, mut node: NodeId, ancestor: NodeId) -> bool {
@@ -1671,6 +1767,771 @@ fn try_relayout_table_append(
                 old_rows.len(),
                 total_rows,
                 total_rows - rows_start,
+                boxes_built,
+                old_h,
+                new_h
+            );
+        }
+        Some((handled, boxes_built))
+    })();
+    tree.cell_widths = cell_widths;
+    tree.row_layouts = row_layouts;
+    tree.table_geometry = table_geometry;
+    tree.line_cache = line_cache;
+    result
+}
+
+/// Row-append path for the case where the new row changes one or more
+/// column widths. Existing rows keep their boxes and unchanged cells; only
+/// cells whose columns changed are measured again.
+fn try_relayout_table_columns_append(
+    doc: &Document,
+    styles: &StyleEngine,
+    fonts: &dyn TextMeasure,
+    images: &dyn ImageInfo,
+    viewport: Size,
+    tree: &mut LayoutTree,
+    dirty: &[NodeId],
+) -> Option<(Vec<NodeId>, u64)> {
+    if dirty.is_empty() || tree.viewport != viewport {
+        return None;
+    }
+    let root = tree.root.as_ref()?;
+    let mut table_node: Option<NodeId> = None;
+    let mut new_rows: Vec<NodeId> = Vec::new();
+    let mut handled: Vec<NodeId> = Vec::new();
+    for n in dirty {
+        let mut cur = Some(*n);
+        let mut tr = None;
+        while let Some(c) = cur {
+            if doc.is_element(c) && doc.tag_name(c).eq_ignore_ascii_case("tr") {
+                tr = Some(c);
+                break;
+            }
+            cur = doc.parent(c);
+        }
+        let Some(tr) = tr else { continue };
+        if box_path(root, tr).is_some() {
+            continue;
+        }
+        let mut t = doc.parent(tr);
+        let mut tbl = None;
+        while let Some(p) = t {
+            if doc.is_element(p) && doc.tag_name(p).eq_ignore_ascii_case("table") {
+                tbl = Some(p);
+                break;
+            }
+            t = doc.parent(p);
+        }
+        let tbl = tbl?;
+        if let Some(old) = table_node {
+            if old != tbl {
+                return None;
+            }
+        } else {
+            table_node = Some(tbl);
+        }
+        if !new_rows.contains(&tr) {
+            new_rows.push(tr);
+        }
+        handled.push(*n);
+    }
+    let table_node = table_node?;
+    if new_rows.is_empty() {
+        return None;
+    }
+    for n in dirty {
+        if !handled.contains(n) && dom_within(doc, *n, table_node) {
+            return None;
+        }
+    }
+    let table_path = box_path(root, table_node)?;
+    let table_box = box_at(root, &table_path)?;
+    if table_box.kind != LayoutKind::Table || !Rc::ptr_eq(&table_box.style, &styles.style_rc(table_node)) {
+        return None;
+    }
+    let old_rows: Vec<NodeId> = table_box
+        .children
+        .iter()
+        .map(|c| if c.kind == LayoutKind::TableRow { c.node } else { None })
+        .collect::<Option<Vec<_>>>()?;
+    if old_rows.is_empty() {
+        return None;
+    }
+    let table_style = table_box.style.clone();
+    if !table_style.height.is_auto()
+        || table_style.position != Position::Static
+        || table_style.float != Float::None
+        || table_style.transform.is_some()
+        || table_style.opacity < 0.999
+        || !table_style.border_collapse
+    {
+        return None;
+    }
+    if table_box.clip {
+        return None;
+    }
+    if !table_box.collapsed_edges.is_empty() && !table_style.border_collapse {
+        return None;
+    }
+    let old_h = table_box.rect.h;
+    let old_content_h = table_box.content.h;
+    let content = table_box.content;
+    let old_row_rects: Vec<Rect> = table_box.children.iter().map(|c| c.rect).collect();
+    let mut inherited_clip = false;
+    {
+        let mut cur = root;
+        for &i in &table_path {
+            inherited_clip |= cur.style.clip_hidden;
+            cur = &cur.children[i];
+        }
+        inherited_clip |= cur.style.clip_hidden;
+    }
+    // Existing table images make the splice ambiguous; the caller keeps the
+    // full table path for them. This path handles the plain text cells.
+    if tree
+        .images
+        .iter()
+        .any(|im| dom_within(doc, im.node, table_node))
+    {
+        return None;
+    }
+    let mut node_to_cell: HashMap<NodeId, NodeId> = HashMap::new();
+    for row_box in &table_box.children {
+        for cell_box in &row_box.children {
+            if let Some(cn) = cell_box.node {
+                let mut stack = vec![cn];
+                while let Some(n) = stack.pop() {
+                    node_to_cell.insert(n, cn);
+                    for c in doc.children(n) {
+                        stack.push(*c);
+                    }
+                }
+            }
+        }
+    }
+    let mut cell_old_texts: HashMap<NodeId, Vec<TextFragment>> = HashMap::new();
+    let mut old_table_texts: Vec<TextFragment> = Vec::new();
+    let mut first_table_text: Option<usize> = None;
+    let mut last_table_text: Option<usize> = None;
+    for (i, t) in tree.texts.iter().enumerate() {
+        let inside = t.node.is_some_and(|n| dom_within(doc, n, table_node))
+            || t.owner.is_some_and(|n| dom_within(doc, n, table_node));
+        if !inside {
+            continue;
+        }
+        if first_table_text.is_none() {
+            first_table_text = Some(i);
+        }
+        last_table_text = Some(i);
+        let cell = t
+            .owner
+            .and_then(|n| node_to_cell.get(&n).copied())
+            .or_else(|| t.node.and_then(|n| node_to_cell.get(&n).copied()))?;
+        cell_old_texts.entry(cell).or_default().push(t.clone());
+        old_table_texts.push(t.clone());
+    }
+    let first_text_index = first_table_text?;
+    if old_table_texts.len() != last_table_text? - first_text_index + 1 {
+        return None;
+    }
+    let mut hidden_removed_all = Vec::new();
+    collect_hidden_box_nodes(table_box, inherited_clip, &mut hidden_removed_all);
+
+    let mut cell_widths = std::mem::take(&mut tree.cell_widths);
+    let mut row_layouts = std::mem::take(&mut tree.row_layouts);
+    let mut line_cache = std::mem::take(&mut tree.line_cache);
+    let mut table_geometry = std::mem::take(&mut tree.table_geometry);
+    let result = (|| -> Option<(Vec<NodeId>, u64)> {
+        let mut engine = Engine {
+            doc,
+            styles,
+            fonts,
+            images,
+            viewport,
+            texts: Vec::new(),
+            text_index: Default::default(),
+            images_out: Vec::new(),
+            cb_stack: Vec::new(),
+            measuring: 0,
+            depth: 0,
+            active_floats: Vec::new(),
+            bfc_float_bottoms: Vec::new(),
+            pending_indent: 0.0,
+            suppress_auto_margins: false,
+            fitting_buttons: Vec::new(),
+            cell_border: None,
+            atomic_cache: HashMap::new(),
+            flex_baselines: HashMap::new(),
+            base_url_cache: std::cell::OnceCell::new(),
+            img_size_cache: std::cell::RefCell::new(HashMap::new()),
+            inline_cb_w: None,
+            max_content_cache: HashMap::new(),
+            min_content_cache: HashMap::new(),
+            cell_widths: &mut cell_widths,
+            cell_hits: 0,
+            cell_misses: 0,
+            row_layouts: &mut row_layouts,
+            table_geometry: &mut table_geometry,
+            row_hits: 0,
+            row_misses: 0,
+            line_cache: &mut line_cache,
+            line_cache_on: std::env::var_os("VEYRA_NO_LINE_CACHE").is_none(),
+            table_rows_cache: std::cell::RefCell::new(HashMap::new()),
+            table_cache_epoch: std::cell::Cell::new(u64::MAX),
+            marker_index_cache: std::cell::RefCell::new(HashMap::new()),
+            marker_cache_epoch: std::cell::Cell::new(u64::MAX),
+            icb_w: viewport.w,
+            debug_grid: false,
+        };
+        let cached = engine.table_rows(table_node);
+        if !cached.captions.is_empty() {
+            return None;
+        }
+        let rows = &cached.rows;
+        if rows.len() <= old_rows.len() {
+            return None;
+        }
+        for i in 0..old_rows.len() {
+            if rows[i].0 != Some(old_rows[i]) {
+                return None;
+            }
+        }
+        let appended: Vec<NodeId> = rows[old_rows.len()..]
+            .iter()
+            .map(|(r, _)| *r)
+            .collect::<Option<Vec<_>>>()?;
+        for r in &appended {
+            if !new_rows.contains(r) {
+                return None;
+            }
+        }
+        if new_rows.iter().any(|r| !appended.contains(r)) {
+            return None;
+        }
+        for (_, cells) in rows {
+            for c in cells {
+                if let Some(v) = doc.attr(*c, "rowspan") {
+                    if v.trim() != "1" {
+                        return None;
+                    }
+                }
+            }
+        }
+        let ncols = rows
+            .iter()
+            .map(|(_, cells)| cells.iter().map(|c| engine.colspan(*c)).sum::<usize>())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let spacing = 0.0f32;
+        let border = table_style.border_edges_width();
+        let padding = table_style.padding.to_edges(content.w);
+        let table_border_x = content.x - padding.left - border.left;
+        let table_border_y = content.y - padding.top - border.top;
+        let table_border_box_w = content.w + padding.horizontal() + border.horizontal();
+        let collapse = Some(engine.collapse_model(&table_style, rows, ncols));
+        let outer_half = collapse
+            .as_ref()
+            .map(|m| (m.v_width[0] + m.v_width[ncols]) / 2.0)
+            .unwrap_or(0.0);
+        let avail = (table_border_box_w - outer_half).max(0.0);
+        let geom = engine.table_geometry.get(&table_node)?.clone();
+        if !geom.collapse || (geom.spacing - spacing).abs() > 0.01 || geom.col_w.len() != ncols {
+            return None;
+        }
+        let cell_rows = engine.table_cell_grid(rows, ncols);
+        let cells: Vec<TableCellPos> = cell_rows.iter().flatten().copied().collect();
+        let new_col_w = engine.table_col_widths_for_append(
+            table_node,
+            &table_style,
+            rows,
+            &cells,
+            ncols,
+            avail,
+            collapse.as_ref(),
+        );
+        if new_col_w.len() != geom.col_w.len() {
+            return None;
+        }
+        let cols_changed: Vec<bool> = new_col_w
+            .iter()
+            .zip(&geom.col_w)
+            .map(|(a, b)| (a - b).abs() > 0.05)
+            .collect();
+        if !cols_changed.iter().any(|c| *c) {
+            return None;
+        }
+        let new_vw = collapse.as_ref().map(|m| m.v_width.clone()).unwrap_or_default();
+        if new_vw.len() != geom.v_width.len()
+            || new_vw.iter().zip(&geom.v_width).any(|(a, b)| (a - b).abs() > 0.01)
+        {
+            return None;
+        }
+        let depth = table_path.len() as u32 + 1;
+        let mut row_plans: Vec<ColumnRowPlan> = Vec::new();
+        let mut row_tops: Vec<f32> = Vec::new();
+        let mut row_heights: Vec<f32> = Vec::new();
+        let mut new_row_boxes: Vec<LayoutBox> = Vec::new();
+        let mut new_row_texts: Vec<Vec<TextFragment>> = Vec::new();
+        let mut hidden_added = Vec::new();
+        let mut boxes_built = 0u64;
+        let mut cumulative_delta = 0.0f32;
+        {
+            let root_plan = tree.root.as_ref()?;
+            let old_table_box = box_at(root_plan, &table_path)?;
+            for ri in 0..old_rows.len() {
+                let old_row = &old_table_box.children[ri];
+                let row_cells: Vec<TableCellPos> = cells.iter().filter(|p| p.row == ri).copied().collect();
+                if row_cells.len() != old_row.children.len() {
+                    return None;
+                }
+                let old_rect = old_row.rect;
+                let row_y = old_rect.y + cumulative_delta;
+                let row_shift = row_y - old_rect.y;
+                struct RawCell {
+                    pos: TableCellPos,
+                    x: f32,
+                    dx: f32,
+                    replaced: Option<LayoutBox>,
+                    ts: usize,
+                    ti: usize,
+                    text_end: usize,
+                    natural_h: f32,
+                }
+                let mut raw: Vec<RawCell> = Vec::with_capacity(row_cells.len());
+                for (ci, pos) in row_cells.iter().enumerate() {
+                    let old_cell = &old_row.children[ci];
+                    if old_cell.node != Some(pos.node) {
+                        return None;
+                    }
+                    let (x, width) = engine.cell_x_and_width(
+                        pos,
+                        &new_col_w,
+                        spacing,
+                        collapse.as_ref(),
+                        content,
+                        table_border_x,
+                    );
+                    let dx = x - old_cell.rect.x;
+                    let touched = (pos.col..(pos.col + pos.colspan).min(ncols))
+                        .any(|j| cols_changed[j]);
+                    if touched {
+                        if let Some(m) = collapse.as_ref() {
+                            engine.cell_border = Some(Edges::new(
+                                m.h_line[ri].width / 2.0,
+                                m.row_v[ri][(pos.col + pos.colspan).min(m.v_width.len() - 1)]
+                                    .width
+                                    / 2.0,
+                                m.h_line[ri + 1].width / 2.0,
+                                m.row_v[ri][pos.col].width / 2.0,
+                            ));
+                        }
+                        let ts = engine.texts.len();
+                        let ti = engine.images_out.len();
+                        let mut b = engine.layout_element(
+                            pos.node,
+                            None,
+                            x,
+                            row_y,
+                            width,
+                            None,
+                            Some(width),
+                            None,
+                            LayoutKind::TableCell,
+                            depth + 1,
+                        );
+                        if collapse.is_some() {
+                            b.paint_border = false;
+                        }
+                        if engine.images_out.len() > ti {
+                            return None;
+                        }
+                        boxes_built += count_layout_boxes(&b);
+                        let natural_h = b.rect.h + b.margin.vertical();
+                        raw.push(RawCell {
+                            pos: *pos,
+                            x,
+                            dx,
+                            replaced: Some(b),
+                            ts,
+                            ti,
+                            text_end: engine.texts.len(),
+                            natural_h,
+                        });
+                    } else {
+                        raw.push(RawCell {
+                            pos: *pos,
+                            x,
+                            dx,
+                            replaced: None,
+                            ts: 0,
+                            ti: 0,
+                            text_end: 0,
+                            natural_h: old_cell.rect.h + old_cell.margin.vertical(),
+                        });
+                    }
+                }
+                let rs = engine.style_of(old_rows[ri]);
+                let mut row_h = 0.0f32;
+                for r in &raw {
+                    row_h = row_h.max(r.natural_h);
+                }
+                if let Length::Px(h) = rs.height {
+                    row_h = row_h.max(h);
+                }
+                let dh = row_h - old_rect.h;
+                let mut cell_plans = Vec::with_capacity(raw.len());
+                let mut row_texts: Vec<TextFragment> = Vec::new();
+                for r in raw {
+                    if let Some(mut b) = r.replaced {
+                        let extra = (row_h - (b.rect.h + b.margin.vertical())).max(0.0);
+                        if extra > 0.01 {
+                            let align = match b.style.vertical_align {
+                                VerticalAlign::Middle => extra / 2.0,
+                                VerticalAlign::Bottom => extra,
+                                _ => 0.0,
+                            };
+                            if align > 0.0 {
+                                let (rect, content_rect) = (b.rect, b.content);
+                                engine.shift_owned(&mut b, r.ts, r.ti, 0.0, align);
+                                b.rect = rect;
+                                b.content = content_rect;
+                            }
+                            b.rect.h += extra;
+                            b.content.h += extra;
+                        }
+                        let new_texts = engine.texts[r.ts..r.text_end].to_vec();
+                        row_texts.extend(new_texts.iter().cloned());
+                        cell_plans.push(ColumnCellPlan {
+                            old_node: r.pos.node,
+                            replaced: Some(b),
+                            dx: 0.0,
+                            dy: 0.0,
+                            dh: 0.0,
+                            align_dy: 0.0,
+                            new_texts,
+                            text_dx: 0.0,
+                            text_dy: 0.0,
+                        });
+                    } else {
+                        let old_cell = &old_row.children[cell_plans.len()];
+                        let factor = match old_cell.style.vertical_align {
+                            VerticalAlign::Middle => 0.5f32,
+                            VerticalAlign::Bottom => 1.0f32,
+                            _ => 0.0f32,
+                        };
+                        let align_dy = if dh > 0.0 { dh * factor } else { 0.0 };
+                        let old_texts = cell_old_texts.get(&r.pos.node).cloned().unwrap_or_default();
+                        let text_dy = row_shift + align_dy;
+                        for t in &old_texts {
+                            let mut t = t.clone();
+                            t.rect.x += r.dx;
+                            t.rect.y += text_dy;
+                            t.baseline += text_dy;
+                            row_texts.push(t);
+                        }
+                        cell_plans.push(ColumnCellPlan {
+                            old_node: r.pos.node,
+                            replaced: None,
+                            dx: r.dx,
+                            dy: row_shift,
+                            dh,
+                            align_dy,
+                            new_texts: Vec::new(),
+                            text_dx: r.dx,
+                            text_dy,
+                        });
+                    }
+                }
+                cumulative_delta += dh;
+                row_tops.push(row_y);
+                row_heights.push(row_h);
+                row_plans.push(ColumnRowPlan {
+                    node: old_rows[ri],
+                    y: row_y,
+                    h: row_h,
+                    cells: cell_plans,
+                    texts: row_texts,
+                });
+            }
+            let mut row_y = {
+                let last = old_row_rects.last().unwrap();
+                last.y + last.h + spacing + cumulative_delta
+            };
+            for ri in old_rows.len()..rows.len() {
+                let rn = rows[ri].0?;
+                let ts = engine.texts.len();
+                let ti = engine.images_out.len();
+                let b = engine.layout_row_for_append(
+                    rn,
+                    ri,
+                    &cells,
+                    &new_col_w,
+                    spacing,
+                    collapse.as_ref(),
+                    content,
+                    table_border_x,
+                    row_y,
+                    depth,
+                );
+                if engine.images_out.len() > ti {
+                    return None;
+                }
+                boxes_built += count_layout_boxes(&b);
+                collect_hidden_box_nodes(&b, inherited_clip, &mut hidden_added);
+                let texts = engine.texts[ts..].to_vec();
+                row_tops.push(row_y);
+                row_heights.push(b.rect.h);
+                row_y += b.rect.h + spacing;
+                new_row_boxes.push(b);
+                new_row_texts.push(texts);
+            }
+        }
+        let total_rows = rows.len();
+        let model = collapse.as_ref()?;
+        let last_bottom = *row_tops.last()? + *row_heights.last()?;
+        let table_box_h = last_bottom + model.h_line[total_rows].width / 2.0 - table_border_y;
+        let new_content_h = (table_box_h - border.vertical() - padding.vertical()).max(0.0);
+        let mut x_lines = Vec::with_capacity(ncols + 1);
+        x_lines.push(table_border_x + model.v_width[0] / 2.0);
+        for j in 0..ncols {
+            let prev = *x_lines.last().unwrap();
+            x_lines.push(prev + new_col_w[j] + if j + 1 < ncols { spacing } else { 0.0 });
+        }
+        let mut new_edges = Vec::new();
+        for ri in 0..total_rows {
+            for (j, spec) in model.row_v[ri].iter().enumerate() {
+                if spec.width <= 0.0 || !spec.style.visible() {
+                    continue;
+                }
+                new_edges.push(CollapsedEdge {
+                    rect: Rect::new(
+                        x_lines[j] - spec.width / 2.0,
+                        row_tops[ri],
+                        spec.width,
+                        row_heights[ri],
+                    ),
+                    width: spec.width,
+                    color: spec.color,
+                    style: spec.style,
+                    horizontal: false,
+                });
+            }
+        }
+        for r in 0..=total_rows {
+            let spec = model.h_line[r];
+            if spec.width <= 0.0 || !spec.style.visible() {
+                continue;
+            }
+            let left = x_lines[0] - model.v_width[0] / 2.0;
+            let right = x_lines[ncols] + model.v_width[ncols] / 2.0;
+            let cy = if r == 0 {
+                row_tops[0]
+            } else if r == total_rows {
+                row_tops[total_rows - 1] + row_heights[total_rows - 1]
+            } else {
+                row_tops[r]
+            };
+            new_edges.push(CollapsedEdge {
+                rect: Rect::new(left, cy - spec.width / 2.0, right - left, spec.width),
+                width: spec.width,
+                color: spec.color,
+                style: spec.style,
+                horizontal: true,
+            });
+        }
+        let new_h = old_h + (new_content_h - old_content_h);
+        let delta = new_h - old_h;
+        let same_box = delta.abs() < 0.5;
+        let mut heights: Vec<Vec<usize>> = Vec::new();
+        let mut levels: Vec<(Vec<usize>, usize)> = Vec::new();
+        let mut grown: Vec<Rect> = Vec::new();
+        let mut shifted: Vec<Vec<usize>> = Vec::new();
+        let mut movers: Vec<Rect> = Vec::new();
+        let mut shift_nodes: HashSet<NodeId> = HashSet::new();
+        let mut stay_nodes: HashSet<NodeId> = HashSet::new();
+        {
+            let root = tree.root.as_ref().unwrap();
+            if !same_box {
+                let mut cur = table_path.clone();
+                loop {
+                    if cur.is_empty() {
+                        break;
+                    }
+                    let parent_path = cur[..cur.len() - 1].to_vec();
+                    let parent = box_at(root, &parent_path).unwrap();
+                    if matches!(parent.style.position, Position::Absolute | Position::Fixed) {
+                        break;
+                    }
+                    if parent.kind != LayoutKind::Block || parent.style.display != Display::Block {
+                        return None;
+                    }
+                    if parent.style.float != Float::None {
+                        return None;
+                    }
+                    let child_index = *cur.last().unwrap();
+                    levels.push((parent_path.clone(), child_index));
+                    let auto = parent.style.height.is_auto() && !parent_path.is_empty();
+                    if auto {
+                        heights.push(parent_path.clone());
+                    } else {
+                        break;
+                    }
+                    cur = parent_path;
+                }
+            }
+            if let Some(b) = box_at(root, &table_path) {
+                grown.push(b.rect);
+                movers.push(b.rect);
+            }
+            for p in &heights {
+                if let Some(b) = box_at(root, p) {
+                    grown.push(b.rect);
+                }
+            }
+            for (parent_path, child_index) in &levels {
+                let parent = box_at(root, parent_path).unwrap();
+                for s in parent.children.iter().skip(child_index + 1) {
+                    movers.push(s.rect);
+                }
+            }
+            for (parent_path, child_index) in &levels {
+                let parent = box_at(root, parent_path).unwrap();
+                for (i, s) in parent.children.iter().enumerate().skip(child_index + 1) {
+                    if !rigid_shift_ok(s, &movers, &grown) {
+                        return None;
+                    }
+                    if s.style.clear != Clear::None {
+                        return None;
+                    }
+                    let mut p = parent_path.clone();
+                    p.push(i);
+                    shifted.push(p);
+                }
+            }
+            for p in &shifted {
+                if let Some(b) = box_at(root, p) {
+                    if let Some(n) = b.node {
+                        collect_dom_subtree(doc, n, &mut shift_nodes);
+                    }
+                    collect_unmoved(doc, b, &movers, &grown, &mut stay_nodes);
+                }
+            }
+        }
+        let mut new_table_texts: Vec<TextFragment> = Vec::new();
+        for plan in &row_plans {
+            new_table_texts.extend(plan.texts.iter().cloned());
+        }
+        for texts in &new_row_texts {
+            new_table_texts.extend(texts.iter().cloned());
+        }
+        let mut hidden_added_all = hidden_added.clone();
+        {
+            let root_mut = tree.root.as_mut().unwrap();
+            let table_box_mut = box_at_mut(root_mut, &table_path).unwrap();
+            for (ri, plan) in row_plans.iter_mut().enumerate() {
+                let row_box = &mut table_box_mut.children[ri];
+                row_box.rect.y = plan.y;
+                row_box.content.y = plan.y;
+                row_box.rect.h = plan.h;
+                row_box.content.h = plan.h;
+                for (ci, cp) in plan.cells.iter_mut().enumerate() {
+                    if let Some(new_cell) = cp.replaced.take() {
+                        row_box.children[ci] = new_cell;
+                    } else {
+                        let cell = &mut row_box.children[ci];
+                        translate_subtree(cell, cp.dx, cp.dy);
+                        if cp.align_dy != 0.0 {
+                            for ch in &mut cell.children {
+                                translate_subtree(ch, 0.0, cp.align_dy);
+                            }
+                        }
+                        cell.rect.h += cp.dh;
+                        cell.content.h += cp.dh;
+                    }
+                    let _ = (&cp.old_node, cp.text_dx, cp.text_dy, &cp.new_texts);
+                }
+            }
+            for b in new_row_boxes {
+                table_box_mut.children.push(b);
+            }
+            table_box_mut.rect.h = new_h;
+            table_box_mut.content.h = new_content_h;
+            table_box_mut.collapsed_edges = new_edges;
+            collect_hidden_box_nodes(table_box_mut, inherited_clip, &mut hidden_added_all);
+            for p in &heights {
+                if let Some(b) = box_at_mut(root_mut, p) {
+                    b.rect.h = (b.rect.h + delta).max(0.0);
+                    b.content.h = (b.content.h + delta).max(0.0);
+                }
+            }
+            for p in &shifted {
+                if let Some(b) = box_at_mut(root_mut, p) {
+                    shift_box_down(b, delta, &movers, &grown);
+                }
+            }
+        }
+        if let Some(root_box) = tree.root.as_mut() {
+            if let Some(h) = auto_root_height(root_box, viewport.h) {
+                let ch = (h - root_box.padding.vertical() - root_box.border.vertical()).max(0.0);
+                if (root_box.rect.h - h).abs() > 0.005 {
+                    root_box.rect.h = h;
+                    root_box.content.h = ch;
+                }
+            }
+        }
+        let old_owners: Vec<Option<NodeId>> = old_table_texts.iter().map(|t| t.owner).collect();
+        let inserted_owners: Vec<Option<NodeId>> = new_table_texts.iter().map(|t| t.owner).collect();
+        tree.texts.splice(
+            first_text_index..first_text_index + old_table_texts.len(),
+            new_table_texts,
+        );
+        for t in tree.texts.iter_mut() {
+            let moves = t.node.is_some_and(|n| shift_nodes.contains(&n))
+                || t.owner.is_some_and(|n| shift_nodes.contains(&n));
+            let stays = t.node.is_some_and(|n| stay_nodes.contains(&n))
+                || t.owner.is_some_and(|n| stay_nodes.contains(&n));
+            if moves && !stays {
+                t.rect.y += delta;
+                t.baseline += delta;
+            }
+        }
+        if tree.paint_tree_id == 0 {
+            tree.paint_tree_id = next_paint_tree_id();
+        }
+        if tree.paint_edits.len() >= 512 {
+            tree.paint_edits.clear();
+            tree.paint_tree_id = next_paint_tree_id();
+        }
+        tree.paint_edits.push(PaintTextEdit {
+            at: first_text_index,
+            removed_owners: old_owners,
+            inserted_owners,
+            hidden_removed: hidden_removed_all,
+            hidden_added: hidden_added_all,
+        });
+        for im in tree.images.iter_mut() {
+            if shift_nodes.contains(&im.node) && !stay_nodes.contains(&im.node) {
+                im.rect.y += delta;
+            }
+        }
+        engine.table_geometry.insert(
+            table_node,
+            TableGeometry {
+                col_w: new_col_w.clone(),
+                spacing,
+                collapse: true,
+                v_width: new_vw.clone(),
+            },
+        );
+        tree.table_column_reflows += 1;
+        if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+            eprintln!(
+                "[incremental] table columns: rows {}->{} changed={:?} boxes={} h {:.1}->{:.1}",
+                old_rows.len(),
+                total_rows,
+                cols_changed,
                 boxes_built,
                 old_h,
                 new_h
@@ -10242,6 +11103,41 @@ impl<'a> Engine<'a> {
         col_w
     }
 
+    fn cell_x_and_width(
+        &self,
+        pos: &TableCellPos,
+        col_w: &[f32],
+        spacing: f32,
+        collapse: Option<&CollapseModel>,
+        content: Rect,
+        table_border_x: f32,
+    ) -> (f32, f32) {
+        let (x, mut width) = if let Some(m) = collapse {
+            let mut x = table_border_x + m.v_width[0] / 2.0;
+            for i in 0..pos.col {
+                x += col_w[i];
+            }
+            let mut width = 0.0;
+            for i in pos.col..(pos.col + pos.colspan).min(col_w.len()) {
+                width += col_w[i];
+            }
+            (x, width)
+        } else {
+            let mut x = content.x + spacing;
+            for i in 0..pos.col {
+                x += col_w[i] + spacing;
+            }
+            let mut width = 0.0;
+            for i in pos.col..(pos.col + pos.colspan).min(col_w.len()) {
+                width += col_w[i];
+            }
+            width += spacing * (pos.colspan.saturating_sub(1)) as f32;
+            (x, width)
+        };
+        width = width.max(0.0);
+        (x, width)
+    }
+
     /// Lay out one appended (or replaced last) table row with fixed column
     /// widths and the table's fresh border grid.
     fn layout_row_for_append(
@@ -10261,29 +11157,14 @@ impl<'a> Engine<'a> {
         let mut kids = Vec::new();
         let mut row_h = 0.0f32;
         for pos in cells.iter().filter(|p| p.row == ri) {
-            let (x, width) = if let Some(m) = collapse {
-                let mut x = table_border_x + m.v_width[0] / 2.0;
-                for i in 0..pos.col {
-                    x += col_w[i];
-                }
-                let mut width = 0.0;
-                for i in pos.col..(pos.col + pos.colspan).min(col_w.len()) {
-                    width += col_w[i];
-                }
-                (x, width)
-            } else {
-                let mut x = content.x + spacing;
-                for i in 0..pos.col {
-                    x += col_w[i] + spacing;
-                }
-                let mut width = 0.0;
-                for i in pos.col..(pos.col + pos.colspan).min(col_w.len()) {
-                    width += col_w[i];
-                }
-                width += spacing * (pos.colspan.saturating_sub(1)) as f32;
-                (x, width)
-            };
-            let width = width.max(0.0);
+            let (x, width) = self.cell_x_and_width(
+                pos,
+                col_w,
+                spacing,
+                collapse,
+                content,
+                table_border_x,
+            );
             if let Some(m) = collapse {
                 self.cell_border = Some(Edges::new(
                     m.h_line[ri].width / 2.0,
