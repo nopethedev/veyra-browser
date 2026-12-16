@@ -1,6 +1,7 @@
 //! A software RGBA rasteriser with anti-aliased rectangles, rounded corners,
 //! gradients, images, text glyph blitting and damage diffing.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use veyra_common::{Color, Rect};
@@ -56,7 +57,142 @@ pub struct Canvas {
     pub rec: Option<Vec<DrawOp>>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaintFrameStats {
+    pub rects: u64,
+    pub area_px: u64,
+    pub overdraw_px: u64,
+    pub overdraw_extra_px: u64,
+}
+
+struct PaintStatsState {
+    active: bool,
+    width: usize,
+    height: usize,
+    words: usize,
+    covered: Vec<u64>,
+    multi: Vec<u64>,
+    rects: u64,
+    area_px: u64,
+    overdraw_px: u64,
+    overdraw_extra_px: u64,
+}
+
+impl Default for PaintStatsState {
+    fn default() -> Self {
+        PaintStatsState {
+            active: false,
+            width: 0,
+            height: 0,
+            words: 0,
+            covered: Vec::new(),
+            multi: Vec::new(),
+            rects: 0,
+            area_px: 0,
+            overdraw_px: 0,
+            overdraw_extra_px: 0,
+        }
+    }
+}
+
+thread_local! {
+    static PAINT_STATS: RefCell<PaintStatsState> = RefCell::new(PaintStatsState::default());
+}
+
+/// Start a new paint frame's counters for a target of `width` x `height`.
+pub fn paint_stats_reset(width: usize, height: usize) {
+    PAINT_STATS.with(|cell| {
+        let mut s = cell.borrow_mut();
+        s.active = true;
+        s.width = width.max(1);
+        s.height = height.max(1);
+        s.words = (s.width + 63) / 64;
+        let n = s.words * s.height;
+        s.covered.clear();
+        s.covered.resize(n, 0);
+        s.multi.clear();
+        s.multi.resize(n, 0);
+        s.rects = 0;
+        s.area_px = 0;
+        s.overdraw_px = 0;
+        s.overdraw_extra_px = 0;
+    });
+}
+
+/// Read and stop the current paint frame's counters.
+pub fn paint_stats_take() -> PaintFrameStats {
+    PAINT_STATS.with(|cell| {
+        let mut s = cell.borrow_mut();
+        s.active = false;
+        PaintFrameStats {
+            rects: s.rects,
+            area_px: s.area_px,
+            overdraw_px: s.overdraw_px,
+            overdraw_extra_px: s.overdraw_extra_px,
+        }
+    })
+}
+
+fn record_painted_rect(r: Rect, canvas_width: usize, canvas_height: usize) {
+    if r.w <= 0.0 || r.h <= 0.0 {
+        return;
+    }
+    PAINT_STATS.with(|cell| {
+        let mut s = cell.borrow_mut();
+        if !s.active {
+            return;
+        }
+        let x0 = r.x.floor().max(0.0).min(s.width as f32) as usize;
+        let y0 = r.y.floor().max(0.0).min(s.height as f32) as usize;
+        let x1 = r.right().ceil().max(0.0).min(s.width as f32) as usize;
+        let y1 = r.bottom().ceil().max(0.0).min(s.height as f32) as usize;
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let w = x1 - x0;
+        let h = y1 - y0;
+        s.rects += 1;
+        s.area_px += (w * h) as u64;
+        // Offscreen layers have their own coordinates: count their area and
+        // primitives, but only track overlap on the main viewport target.
+        if canvas_width != s.width || canvas_height != s.height {
+            return;
+        }
+        for y in y0..y1 {
+            let row = y * s.words;
+            let mut x = x0;
+            while x < x1 {
+                let wi = x >> 6;
+                let bit = x & 63;
+                let end = ((wi + 1) << 6).min(x1);
+                let count = end - x;
+                let mask = if count == 64 {
+                    u64::MAX
+                } else {
+                    ((1u64 << count) - 1) << bit
+                };
+                let idx = row + wi;
+                let cur = s.covered[idx];
+                let both = cur & mask;
+                let multi = s.multi[idx];
+                s.overdraw_px += (both & !multi).count_ones() as u64;
+                s.overdraw_extra_px += both.count_ones() as u64;
+                s.multi[idx] = multi | both;
+                s.covered[idx] = cur | mask;
+                x = end;
+            }
+        }
+    });
+}
+
 impl Canvas {
+    #[inline]
+    fn track_paint(&self, r: Rect) {
+        if self.rec.is_none() {
+            record_painted_rect(r, self.width, self.height);
+        }
+    }
+
     pub fn new(width: usize, height: usize) -> Canvas {
         let width = width.max(1);
         let height = height.max(1);
@@ -136,6 +272,7 @@ impl Canvas {
         if area.is_empty() {
             return;
         }
+        self.track_paint(area);
         let radius = radius.min(dst.w / 2.0).min(dst.h / 2.0);
         let (ox, oy) = (dst.x.floor() as i32, dst.y.floor() as i32);
         for y in (area.y.floor() as i32)..(area.bottom().ceil() as i32) {
@@ -204,6 +341,7 @@ impl Canvas {
             ops.push(DrawOp::Fill(color));
             return;
         }
+        self.track_paint(self.bounds());
         if color.a == 255 {
             fill_span(&mut self.pixels, color);
             return;
@@ -304,6 +442,7 @@ impl Canvas {
             ops.push(DrawOp::Rect { r, color });
             return;
         }
+        self.track_paint(r);
         let (x0, y0, x1, y1) = self.coverage_rect(r);
         for y in y0..y1 {
             let py = Rect::new(r.x, y as f32, r.w, 1.0);
@@ -365,6 +504,7 @@ impl Canvas {
             ops.push(DrawOp::RoundRect { r, radius, color, clip });
             return;
         }
+        self.track_paint(area);
         let rect = r;
         let (x0, y0, x1, y1) = self.coverage_rect(area);
         // Only the four corner squares can have fractional coverage. Most of a
@@ -422,6 +562,7 @@ impl Canvas {
             ops.push(DrawOp::StrokeRoundRect { r, radius, width, color, clip });
             return;
         }
+        self.track_paint(outer);
         // Iterate the clipped area, not the whole box: the geometry above stays
         // the box's, but a caller painting a region must not write outside it.
         let (x0, y0, x1, y1) = self.coverage_rect(r.intersection(&clip));
@@ -477,6 +618,7 @@ impl Canvas {
             ops.push(DrawOp::Circle { cx, cy, radius, color, clip });
             return;
         }
+        self.track_paint(b);
         for y in (b.y.floor() as i32)..(b.bottom().ceil() as i32) {
             for x in (b.x.floor() as i32)..(b.right().ceil() as i32) {
                 let dx = x as f32 + 0.5 - cx;
@@ -503,6 +645,7 @@ impl Canvas {
         let pad = width / 2.0 + 1.0;
         let b = Rect::new(x0.min(x1) - pad, y0.min(y1) - pad, (x1 - x0).abs() + pad * 2.0, (y1 - y0).abs() + pad * 2.0)
             .intersection(&clip);
+        self.track_paint(b);
         for y in (b.y.floor() as i32)..(b.bottom().ceil() as i32) {
             for x in (b.x.floor() as i32)..(b.right().ceil() as i32) {
                 let px = x as f32 + 0.5;
@@ -565,6 +708,7 @@ impl Canvas {
             ops.push(DrawOp::Gradient { r, angle_deg, stops: sorted.into(), clip, radius });
             return;
         }
+        self.track_paint(area);
         for y in (area.y.floor() as i32)..(area.bottom().ceil() as i32) {
             for x in (area.x.floor() as i32)..(area.right().ceil() as i32) {
                 let cov = if radius > 0.5 {
@@ -605,6 +749,7 @@ impl Canvas {
             self.draw_image_shared(&Arc::new(img.clone()), dst, clip, radius, opacity, smooth);
             return;
         }
+        self.track_paint(area);
         let radius = radius.min(dst.w / 2.0).min(dst.h / 2.0);
         for y in (area.y.floor() as i32)..(area.bottom().ceil() as i32) {
             for x in (area.x.floor() as i32)..(area.right().ceil() as i32) {
@@ -656,6 +801,7 @@ impl Canvas {
             self.draw_glyph(&glyph, x, y, color, clip, opacity);
             return;
         }
+        self.track_paint(Rect::new(x as f32, y as f32, gw as f32, gh as f32).intersection(&clip));
         for gy in 0..gh {
             let py = y.saturating_add(gy as i32);
             if py < clip.y as i32 || py >= clip.bottom() as i32 {
@@ -690,6 +836,7 @@ impl Canvas {
             }
             return;
         }
+        self.track_paint(area);
         // The shell composites a page canvas at its native size and integer
         // position on every frame. Going through the generic sampler did a
         // float divide, a scale and a `get` per pixel (~6.7 ms a frame at

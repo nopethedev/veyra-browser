@@ -159,6 +159,19 @@ pub struct PageTimings {
     /// Paints that repaired only a rebuild's damage rectangles instead of
     /// rasterising the whole viewport.
     pub damage_paints: u64,
+    /// Paint calls that rasterised the whole viewport, and paint calls that
+    /// only repaired part of it (damage or exposed scroll bands).
+    pub full_frame_paints: u64,
+    pub damage_only_paints: u64,
+    /// Paint raster counters: primitives issued, pixel area painted, pixels
+    /// painted more than once (and extra paint hits), with per-frame maxima.
+    pub paint_rects: u64,
+    pub paint_rects_max: u64,
+    pub paint_area_px: u64,
+    pub paint_area_px_max: u64,
+    pub paint_overdraw_px: u64,
+    pub paint_overdraw_px_max: u64,
+    pub paint_overdraw_extra_px: u64,
     /// Fixed per-rebuild work counters: DomState borrows, damage map scans,
     /// text-owner scans/bytes, cloned box/metric entries, dirty roots, box-path
     /// walks and epoch bookkeeping writes.
@@ -3546,23 +3559,50 @@ impl Page {
                     self.ensure_layout();
                 }
                 if self.paint_cache.is_some() {
+                    let (sw, sh) = self
+                        .paint_cache
+                        .as_ref()
+                        .map(|c| (c.width, c.height))
+                        .unwrap_or((1, 1));
+                    veyra_paint::paint_stats_reset(sw, sh);
                     let t = Instant::now();
                     let cpu = thread_cpu_ns();
                     self.paint_scrolled(dx as i32, dy as i32);
                     self.timings.paint_ms += t.elapsed().as_millis() as u64;
                     self.timings.paint_cpu_ns += thread_cpu_ns().saturating_sub(cpu);
                     self.timings.paints += 1;
+                    self.absorb_paint_stats();
                     return self.paint_cache.as_ref().expect("paint cache");
                 }
             }
         }
+        let scale = self.dpr.clamp(0.25, 8.0);
+        let sw = (self.viewport.w * scale).round().max(1.0) as usize;
+        let sh = (self.viewport.h * scale).round().max(1.0) as usize;
+        veyra_paint::paint_stats_reset(sw, sh);
         let t = Instant::now();
         let cpu = thread_cpu_ns();
         self.paint_full();
         self.timings.paint_ms += t.elapsed().as_millis() as u64;
         self.timings.paint_cpu_ns += thread_cpu_ns().saturating_sub(cpu);
         self.timings.paints += 1;
+        self.absorb_paint_stats();
         self.paint_cache.as_ref().expect("paint cache")
+    }
+
+    fn absorb_paint_stats(&mut self) {
+        let st = veyra_paint::paint_stats_take();
+        if st.rects == 0 {
+            return;
+        }
+        let t = &mut self.timings;
+        t.paint_rects += st.rects;
+        t.paint_rects_max = t.paint_rects_max.max(st.rects);
+        t.paint_area_px += st.area_px;
+        t.paint_area_px_max = t.paint_area_px_max.max(st.area_px);
+        t.paint_overdraw_px += st.overdraw_px;
+        t.paint_overdraw_px_max = t.paint_overdraw_px_max.max(st.overdraw_px);
+        t.paint_overdraw_extra_px += st.overdraw_extra_px;
     }
 
     /// The viewport as a display list for a GPU renderer: the same document,
@@ -3720,6 +3760,7 @@ impl Page {
                         self.painted_caret = caret_now;
                         self.paint_stale = false;
                         self.timings.damage_paints += 1;
+                        self.timings.damage_only_paints += 1;
                         self.state.borrow_mut().dirty = false;
                         return;
                     }
@@ -3795,6 +3836,7 @@ impl Page {
         self.painted_caret = caret_now;
         self.paint_stale = false;
         self.rebuild_damage = None;
+        self.timings.full_frame_paints += 1;
         self.state.borrow_mut().dirty = false;
     }
 
@@ -3910,6 +3952,7 @@ impl Page {
         if stale && damaged {
             self.timings.damage_paints += 1;
         }
+        self.timings.damage_only_paints += 1;
         self.state.borrow_mut().dirty = false;
     }
 

@@ -12,7 +12,7 @@ pub mod painter;
 pub mod shape;
 pub mod svg;
 
-pub use canvas::Canvas;
+pub use canvas::{paint_stats_reset, paint_stats_take, Canvas, PaintFrameStats};
 pub use display_list::{DisplayList, DrawOp, LayerSource};
 pub use fonts::{FontSystem, Glyph};
 pub use images::{Image, ImageCache};
