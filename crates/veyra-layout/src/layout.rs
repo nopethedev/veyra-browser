@@ -217,6 +217,9 @@ pub struct LayoutTree {
     pub texts: Vec<TextFragment>,
     pub images: Vec<ImagePlacement>,
     pub boxes: HashMap<NodeId, Rect>,
+    /// Cached box-tree path for each laid-out DOM node. Kept in step with
+    /// every box-tree mutation so a dirty node can go straight to its box.
+    pub box_paths: HashMap<NodeId, Vec<usize>>,
     pub metrics: HashMap<NodeId, ElementMetrics>,
     pub content_size: Size,
     pub viewport: Size,
@@ -688,6 +691,7 @@ pub fn layout_document(
     tree.texts = engine.texts;
     tree.images = engine.images_out;
     tree.root = Some(root);
+    rebuild_box_path_cache(&mut tree);
     tree.paint_tree_id = next_paint_tree_id();
     tree.paint_edits.clear();
     finish_tree(&mut tree, doc);
@@ -1519,29 +1523,41 @@ pub fn take_box_path_stats() -> (u64, u64) {
     BOX_PATH_STATS.with(|c| c.replace((0, 0)))
 }
 
-fn box_path(root: &LayoutBox, node: NodeId) -> Option<Vec<usize>> {
+fn insert_box_paths(
+    b: &LayoutBox,
+    path: &mut Vec<usize>,
+    cache: &mut HashMap<NodeId, Vec<usize>>,
+) {
+    if let Some(n) = b.node {
+        cache.entry(n).or_insert_with(|| path.clone());
+    }
+    for (i, c) in b.children.iter().enumerate() {
+        path.push(i);
+        insert_box_paths(c, path, cache);
+        path.pop();
+    }
+}
+
+fn rebuild_box_path_cache(tree: &mut LayoutTree) {
+    let mut cache = std::mem::take(&mut tree.box_paths);
+    cache.clear();
+    if let Some(root) = tree.root.as_ref() {
+        let mut path = Vec::new();
+        insert_box_paths(root, &mut path, &mut cache);
+    }
+    tree.box_paths = cache;
+}
+
+fn box_path(
+    _root: &LayoutBox,
+    cache: &HashMap<NodeId, Vec<usize>>,
+    node: NodeId,
+) -> Option<Vec<usize>> {
     BOX_PATH_STATS.with(|c| {
         let (calls, visits) = c.get();
         c.set((calls + 1, visits));
     });
-    box_path_visit(root, node)
-}
-
-fn box_path_visit(root: &LayoutBox, node: NodeId) -> Option<Vec<usize>> {
-    BOX_PATH_STATS.with(|c| {
-        let (calls, visits) = c.get();
-        c.set((calls, visits + 1));
-    });
-    if root.node == Some(node) {
-        return Some(Vec::new());
-    }
-    for (i, c) in root.children.iter().enumerate() {
-        if let Some(mut p) = box_path_visit(c, node) {
-            p.insert(0, i);
-            return Some(p);
-        }
-    }
-    None
+    cache.get(&node).cloned()
 }
 
 fn box_at<'a>(root: &'a LayoutBox, path: &[usize]) -> Option<&'a LayoutBox> {
@@ -1801,8 +1817,11 @@ pub fn relayout_subtree(
         tree.layout_frames += 1;
         append_handled = true;
         any = true;
+        rebuild_box_path_cache(tree);
     }
-    if !append_handled && dirty_has_new_table_row(doc, tree.root.as_ref(), dirty) {
+    if !append_handled
+        && dirty_has_new_table_row(doc, tree.root.as_ref(), &tree.box_paths, dirty)
+    {
         tree.table_append_fallbacks += 1;
     }
     if work.is_empty() {
@@ -1842,7 +1861,7 @@ pub fn relayout_subtree(
         let mut cur = Some(*n);
         let mut found = None;
         while let Some(c) = cur {
-            if let Some(p) = box_path(root, c) {
+            if let Some(p) = box_path(root, &tree.box_paths, c) {
                 found = Some(p);
                 break;
             }
@@ -1922,7 +1941,12 @@ pub fn relayout_subtree(
     any
 }
 
-fn dirty_has_new_table_row(doc: &Document, root: Option<&LayoutBox>, dirty: &[NodeId]) -> bool {
+fn dirty_has_new_table_row(
+    doc: &Document,
+    root: Option<&LayoutBox>,
+    cache: &HashMap<NodeId, Vec<usize>>,
+    dirty: &[NodeId],
+) -> bool {
     let Some(root) = root else { return false };
     for n in dirty {
         let mut cur = Some(*n);
@@ -1935,13 +1959,13 @@ fn dirty_has_new_table_row(doc: &Document, root: Option<&LayoutBox>, dirty: &[No
             cur = doc.parent(c);
         }
         let Some(tr) = tr else { continue };
-        if box_path(root, tr).is_some() {
+        if box_path(root, cache, tr).is_some() {
             continue;
         }
         let mut t = doc.parent(tr);
         while let Some(p) = t {
             if doc.is_element(p) && doc.tag_name(p).eq_ignore_ascii_case("table") {
-                if box_path(root, p).is_some() {
+                if box_path(root, cache, p).is_some() {
                     return true;
                 }
                 return false;
@@ -2003,7 +2027,7 @@ fn try_relayout_table_append(
             cur = doc.parent(c);
         }
         let Some(tr) = tr else { continue };
-        if box_path(root, tr).is_some() {
+        if box_path(root, &tree.box_paths, tr).is_some() {
             continue;
         }
         let mut t = doc.parent(tr);
@@ -2037,7 +2061,7 @@ fn try_relayout_table_append(
             return None;
         }
     }
-    let table_path = box_path(root, table_node)?;
+    let table_path = box_path(root, &tree.box_paths, table_node)?;
     let table_box = box_at(root, &table_path)?;
     if table_box.kind != LayoutKind::Table || !Rc::ptr_eq(&table_box.style, &styles.style_rc(table_node)) {
         return None;
@@ -2541,6 +2565,24 @@ fn try_relayout_table_append(
     tree.row_layouts = row_layouts;
     tree.table_geometry = table_geometry;
     tree.line_cache = line_cache;
+    if result.is_some() {
+        let mut cache = std::mem::take(&mut tree.box_paths);
+        for n in &old_removed_nodes {
+            cache.remove(n);
+        }
+        if let Some(root) = tree.root.as_ref() {
+            if let Some(table_box) = box_at(root, &table_path) {
+                for i in rows_start..table_box.children.len() {
+                    if let Some(row) = table_box.children.get(i) {
+                        let mut path = table_path.clone();
+                        path.push(i);
+                        insert_box_paths(row, &mut path, &mut cache);
+                    }
+                }
+            }
+        }
+        tree.box_paths = cache;
+    }
     result
 }
 
@@ -2574,7 +2616,7 @@ fn try_relayout_table_columns_append(
             cur = doc.parent(c);
         }
         let Some(tr) = tr else { continue };
-        if box_path(root, tr).is_some() {
+        if box_path(root, &tree.box_paths, tr).is_some() {
             continue;
         }
         let mut t = doc.parent(tr);
@@ -2608,7 +2650,7 @@ fn try_relayout_table_columns_append(
             return None;
         }
     }
-    let table_path = box_path(root, table_node)?;
+    let table_path = box_path(root, &tree.box_paths, table_node)?;
     let table_box = box_at(root, &table_path)?;
     if table_box.kind != LayoutKind::Table || !Rc::ptr_eq(&table_box.style, &styles.style_rc(table_node)) {
         return None;
@@ -3346,7 +3388,7 @@ fn relayout_subtree_single(
         let mut cur = Some(*n);
         let mut found = None;
         while let Some(c) = cur {
-            if let Some(p) = box_path(root, c) {
+            if let Some(p) = box_path(root, &tree.box_paths, c) {
                 found = Some(p);
                 break;
             }
@@ -3690,6 +3732,13 @@ fn relayout_subtree_single(
     if finish_unchanged {
         let old_box = box_at(tree.root.as_ref().unwrap(), &candidate_path).unwrap();
         copy_paint_bounds(old_box, &mut new_box);
+    }
+    for n in &old_nodes {
+        tree.box_paths.remove(n);
+    }
+    {
+        let mut path = candidate_path.clone();
+        insert_box_paths(&new_box, &mut path, &mut tree.box_paths);
     }
     let root = tree.root.as_mut().unwrap();
     *box_at_mut(root, &candidate_path).unwrap() = new_box;
