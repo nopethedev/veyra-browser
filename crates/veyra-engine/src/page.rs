@@ -2260,6 +2260,8 @@ impl Page {
         let mut fixed_damage_patches = 0u64;
         let mut fixed_damage_rects = 0u64;
         let mut fixed_damage_full = 0u64;
+        let mut next_boxes: Option<HashMap<veyra_dom::NodeId, Rect>> = None;
+        let mut next_metrics: Option<HashMap<veyra_dom::NodeId, veyra_layout::ElementMetrics>> = None;
         let mut fixed_boxes_cloned = 0u64;
         let mut fixed_dirty_roots = 0u64;
         let mut fixed_epoch_ops = 0u64;
@@ -2660,11 +2662,10 @@ impl Page {
                 tree.dirty_roots_max = tree.dirty_roots_max.max(old.dirty_roots_max);
             }
         }
-        {
+        let (cached_boxes, mut cached_metrics) = {
             let mut s = state_mut!();
-            fixed_boxes_cloned += (tree.boxes.len() + tree.metrics.len()) as u64;
-            s.boxes = tree.boxes.clone();
-            s.metrics = tree.metrics.clone();
+            let boxes = std::mem::take(&mut s.boxes);
+            let metrics = std::mem::take(&mut s.metrics);
             s.content_size = tree.content_size;
             s.layout_key = Some((s.mutation_seq, s.styles_seq));
             fixed_epoch_ops += 1;
@@ -2673,7 +2674,8 @@ impl Page {
                 (tree.content_size.h - self.viewport.h).max(0.0).floor(),
             );
             s.scroll = Point::new(s.scroll.x.clamp(0.0, max.x), s.scroll.y.clamp(0.0, max.y));
-        }
+            (boxes, metrics)
+        };
         self.layout = Some(tree);
         let t_tail = Instant::now();
         let debug_damage = std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some();
@@ -2688,7 +2690,7 @@ impl Page {
         let mut band_rects: Vec<Rect> = Vec::new();
         let mut next_text_sigs: Option<HashMap<veyra_dom::NodeId, (Rect, usize, u64)>> = None;
         self.rebuild_damage = match (damage_source, &self.layout) {
-            (Some((old_boxes, mut old_texts)), Some(tree)) => {
+            (Some((mut old_boxes, mut old_texts)), Some(tree)) => {
                 let s = state_ref!();
                 let full = s.layout_full;
                 let patch: Vec<veyra_dom::NodeId> = s.paint_patch.iter().copied().collect();
@@ -2697,6 +2699,16 @@ impl Page {
                     if debug_damage {
                         eprintln!("DAMAGE rebuild layout_full");
                     }
+                    let mut map = old_boxes;
+                    map.clear();
+                    map.extend(tree.boxes.iter().map(|(k, v)| (*k, *v)));
+                    fixed_boxes_cloned += map.len() as u64;
+                    let mut mm = std::mem::take(&mut cached_metrics);
+                    mm.clear();
+                    mm.extend(tree.metrics.iter().map(|(k, v)| (*k, v.clone())));
+                    fixed_boxes_cloned += mm.len() as u64;
+                    next_boxes = Some(map);
+                    next_metrics = Some(mm);
                     next_text_sigs = Some(text_owner_rects(tree).0);
                     None
                 } else if !incremental || tree.last_damage_full {
@@ -2762,6 +2774,16 @@ impl Page {
                             }
                         }
                     }
+                    let mut map = old_boxes;
+                    map.clear();
+                    map.extend(tree.boxes.iter().map(|(k, v)| (*k, *v)));
+                    fixed_boxes_cloned += map.len() as u64;
+                    let mut mm = std::mem::take(&mut cached_metrics);
+                    mm.clear();
+                    mm.extend(tree.metrics.iter().map(|(k, v)| (*k, v.clone())));
+                    fixed_boxes_cloned += mm.len() as u64;
+                    next_boxes = Some(map);
+                    next_metrics = Some(mm);
                     fixed_damage_rects += rects.len() as u64;
                     if debug_damage {
                         eprintln!("DAMAGE rects={} first={:?}", rects.len(), rects.iter().take(3).collect::<Vec<_>>());
@@ -2855,6 +2877,35 @@ impl Page {
                     }
                     old_texts.extend(new_sigs);
                     next_text_sigs = Some(old_texts);
+                    let mut map = old_boxes;
+                    for node in &tree.last_changed_boxes {
+                        if let Some(r) = tree.boxes.get(node) {
+                            if map.get(node) != Some(r) {
+                                map.insert(*node, *r);
+                                fixed_boxes_cloned += 1;
+                            }
+                        } else {
+                            map.remove(node);
+                        }
+                    }
+                    let mut mm = std::mem::take(&mut cached_metrics);
+                    for node in &tree.last_changed_metrics {
+                        if let Some(m) = tree.metrics.get(node) {
+                            let changed = mm.get(node).map_or(true, |old| {
+                                old.border_box != m.border_box
+                                    || old.border != m.border
+                                    || old.scroll != m.scroll
+                            });
+                            if changed {
+                                mm.insert(*node, *m);
+                                fixed_boxes_cloned += 1;
+                            }
+                        } else {
+                            mm.remove(node);
+                        }
+                    }
+                    next_boxes = Some(map);
+                    next_metrics = Some(mm);
                     fixed_damage_rects += rects.len() as u64;
                     if debug_damage {
                         eprintln!(
@@ -2884,8 +2935,64 @@ impl Page {
                 s.text_owner_sigs = map;
             }
         }
+        if next_boxes.is_none() || next_metrics.is_none() {
+            if let Some(tree) = self.layout.as_ref() {
+                if incremental && !tree.last_maps_full {
+                    if next_boxes.is_none() {
+                        let mut map = cached_boxes;
+                        for node in &tree.last_changed_boxes {
+                            if let Some(r) = tree.boxes.get(node) {
+                                if map.get(node) != Some(r) {
+                                    map.insert(*node, *r);
+                                    fixed_boxes_cloned += 1;
+                                }
+                            } else {
+                                map.remove(node);
+                            }
+                        }
+                        next_boxes = Some(map);
+                    }
+                    if next_metrics.is_none() {
+                        let mut mm = std::mem::take(&mut cached_metrics);
+                        for node in &tree.last_changed_metrics {
+                            if let Some(m) = tree.metrics.get(node) {
+                                let changed = mm.get(node).map_or(true, |old| {
+                                    old.border_box != m.border_box
+                                        || old.border != m.border
+                                        || old.scroll != m.scroll
+                                });
+                                if changed {
+                                    mm.insert(*node, *m);
+                                    fixed_boxes_cloned += 1;
+                                }
+                            } else {
+                                mm.remove(node);
+                            }
+                        }
+                        next_metrics = Some(mm);
+                    }
+                } else {
+                    if next_boxes.is_none() {
+                        let mut map = cached_boxes;
+                        map.clear();
+                        map.extend(tree.boxes.iter().map(|(k, v)| (*k, *v)));
+                        fixed_boxes_cloned += map.len() as u64;
+                        next_boxes = Some(map);
+                    }
+                    if next_metrics.is_none() {
+                        let mut mm = std::mem::take(&mut cached_metrics);
+                        mm.clear();
+                        mm.extend(tree.metrics.iter().map(|(k, v)| (*k, v.clone())));
+                        fixed_boxes_cloned += mm.len() as u64;
+                        next_metrics = Some(mm);
+                    }
+                }
+            }
+        }
         {
             let mut s = state_mut!();
+            s.boxes = next_boxes.unwrap_or_default();
+            s.metrics = next_metrics.unwrap_or_default();
             self.layout_epoch = s.geom_epoch;
             s.boxes_epoch = s.geom_epoch;
             s.paint_patch.clear();
@@ -3262,10 +3369,16 @@ impl Page {
             )
         };
         let mut s = state.borrow_mut();
-        s.boxes = tree.boxes.clone();
+        let mut boxes = std::mem::take(&mut s.boxes);
+        boxes.clear();
+        boxes.extend(tree.boxes.iter().map(|(k, v)| (*k, *v)));
+        s.boxes = boxes;
         s.text_owner_sigs = text_owner_rects(&tree).0;
         s.svg_boxes.clear();
-        s.metrics = tree.metrics.clone();
+        let mut metrics = std::mem::take(&mut s.metrics);
+        metrics.clear();
+        metrics.extend(tree.metrics.iter().map(|(k, v)| (*k, v.clone())));
+        s.metrics = metrics;
         s.content_size = tree.content_size;
         s.layout_key = Some((s.mutation_seq, s.styles_seq));
         s.boxes_epoch = s.geom_epoch;

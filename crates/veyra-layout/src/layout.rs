@@ -224,6 +224,8 @@ pub struct LayoutTree {
     /// damage diff only needs to compare these against the previous layout.
     pub last_changed_boxes: HashSet<NodeId>,
     pub last_changed_texts: HashSet<NodeId>,
+    pub last_changed_metrics: HashSet<NodeId>,
+    pub last_maps_full: bool,
     /// Set when an incremental path changed rows/cells in a way it does not
     /// describe node by node; damage then compares the whole map.
     pub last_damage_full: bool,
@@ -1185,6 +1187,16 @@ fn finish_tree_text_incremental(
                 recompute_paint_box(b, &ink);
             }
         }
+        for n in &fresh {
+            tree.last_changed_metrics.insert(*n);
+        }
+        for pref in &prefixes {
+            if let Some(b) = box_at(&root, pref) {
+                if let Some(n) = b.node {
+                    tree.last_changed_metrics.insert(n);
+                }
+            }
+        }
         let mut content_w = root.rect.right();
         let mut content_h = root.rect.bottom();
         overflow_walk(&root, &mut content_w, &mut content_h, None);
@@ -1369,6 +1381,21 @@ fn finish_tree_table_append(
         for pref in &prefixes {
             if let Some(b) = box_at_mut(&mut root, pref) {
                 recompute_paint_box(b, &ink);
+            }
+        }
+        for n in &fresh {
+            tree.last_changed_metrics.insert(*n);
+        }
+        for n in &info.shift_nodes {
+            if !info.stay_nodes.contains(n) {
+                tree.last_changed_metrics.insert(*n);
+            }
+        }
+        for pref in &prefixes {
+            if let Some(b) = box_at(&root, pref) {
+                if let Some(n) = b.node {
+                    tree.last_changed_metrics.insert(n);
+                }
             }
         }
         let mut content_w = root.rect.right();
@@ -1922,8 +1949,10 @@ pub fn relayout_subtree(
     tree.dirty_roots_max = tree.dirty_roots_max.max(dirty.len() as u64);
     tree.last_changed_boxes.clear();
     tree.last_changed_texts.clear();
+    tree.last_changed_metrics.clear();
     tree.last_damage_full = false;
     tree.last_maps_dirty = false;
+    tree.last_maps_full = false;
     if tree.root.is_none() {
         return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
     }
@@ -1978,6 +2007,7 @@ pub fn relayout_subtree(
         if any {
             let done = append_incremental_done && !tree.last_maps_dirty;
             if !done {
+                tree.last_maps_full = true;
                 finish_tree(tree, doc);
                 tree.cell_widths.retain(|_, e| tree.boxes.contains_key(&e.node));
                 tree.row_layouts.retain(|_, e| tree.boxes.contains_key(&e.node));
@@ -2073,6 +2103,7 @@ pub fn relayout_subtree(
             done = true;
         }
         if !done {
+            tree.last_maps_full = true;
             finish_tree(tree, doc);
             tree.cell_widths.retain(|_, e| tree.boxes.contains_key(&e.node));
             tree.row_layouts.retain(|_, e| tree.boxes.contains_key(&e.node));
@@ -2692,6 +2723,9 @@ fn try_relayout_table_append(
                 tree.last_changed_texts.insert(*n);
             }
             for n in &shift_nodes {
+                if stay_nodes.contains(n) {
+                    continue;
+                }
                 tree.last_changed_boxes.insert(*n);
                 tree.last_changed_texts.insert(*n);
             }
@@ -4109,6 +4143,7 @@ fn relayout_subtree_single(
         if finish_tree_text_incremental(tree, &candidate_path, &old_nodes, &new_nodes) {
             incremental_ok = true;
         } else {
+            tree.last_maps_full = true;
             finish_tree(tree, doc);
             tree.last_maps_dirty = false;
             incremental_ok = true;
