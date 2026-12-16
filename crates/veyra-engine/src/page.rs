@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use veyra_common::util::{escape_html, header_get};
 use veyra_common::{Point, Rect, Size, Url};
 use veyra_dom::NodeId;
+use veyra_css::style::BackgroundClip;
+use veyra_css::{Position, Visibility};
 use veyra_html::parse_document;
 use veyra_js::value::define;
 use veyra_js::{FetchResponse, Host, Interp, Value};
@@ -193,13 +195,12 @@ pub struct PageTimings {
     pub fixed_epoch_ops: u64,
 }
 
-/// Height of one cached document band in CSS pixels. Shorter bands rasterise
-/// fewer rows outside the exposed region when a damage rect is served from
-/// the cache.
-const BAND_CSS_H: f32 = 224.0;
-/// Bounded number of band bitmaps kept: 42 x (1024 x 224 x 4) is about 38 MB,
-/// close to the previous 24 x (1024 x 384 x 4) budget.
-const BAND_CACHE_MAX: usize = 42;
+/// Height of one cached document band in CSS pixels. It divides the 768 CSS
+/// px test viewport into two bands and the 48 x 120 px scroll trace
+/// (5,760 px) into exactly 15 bands.
+const BAND_CSS_H: f32 = 384.0;
+/// Bounded number of band bitmaps kept: 24 x (1024 x 384 x 4) is about 36 MB.
+const BAND_CACHE_MAX: usize = 24;
 
 /// Identity of one rasterised document band: the layout and style epochs it
 /// was painted for, plus the document-space range it covers.
@@ -1521,6 +1522,78 @@ fn fixed_ink(b: &LayoutBox, ink: &mut Option<Rect>, nodes: &mut HashSet<veyra_do
     }
 }
 
+/// Opaque background interiors inside a direct repaint region. A backdrop
+/// fill under these pixels would be covered completely by the box's own
+/// background, so it is skipped. The rect is inset by the corner radius so
+/// only pixels the rounded background is guaranteed to cover are listed.
+fn opaque_backdrop_rects(tree: &LayoutTree, scroll: Point, scale: f32, region: Rect) -> Vec<Rect> {
+    fn walk(
+        b: &LayoutBox,
+        scroll: Point,
+        scale: f32,
+        region: Rect,
+        clip: Rect,
+        out: &mut Vec<Rect>,
+    ) {
+        let s = &b.style;
+        if matches!(s.position, Position::Fixed | Position::Sticky)
+            || s.opacity < 0.999
+            || s.transform.is_some()
+            || s.mask_image.is_some()
+            || s.clip_hidden
+            || s.visibility != Visibility::Visible
+        {
+            return;
+        }
+        let m = Rect::new(
+            (b.rect.x - scroll.x) * scale,
+            (b.rect.y - scroll.y) * scale,
+            b.rect.w * scale,
+            b.rect.h * scale,
+        );
+        let visible = clip.intersection(&region);
+        // The root and body backgrounds can be propagated to the canvas fill
+        // and skipped by the painter, so they do not cover the backdrop.
+        if b.tag != "html"
+            && b.tag != "body"
+            && s.background_color.a == 255
+            && s.background_clip == BackgroundClip::BorderBox
+        {
+            let inset = (s.border_radius * scale).ceil();
+            let r = Rect::new(m.x + inset, m.y + inset, m.w - 2.0 * inset, m.h - 2.0 * inset)
+                .intersection(&visible);
+            let x0 = r.x.ceil();
+            let y0 = r.y.ceil();
+            let x1 = r.right().floor();
+            let y1 = r.bottom().floor();
+            if x1 > x0 && y1 > y0 {
+                out.push(Rect::new(x0, y0, x1 - x0, y1 - y0));
+            }
+        }
+        let mut child_clip = clip;
+        if b.clip {
+            let p = b.padding_box();
+            let clip_box = Rect::new(
+                (p.x - scroll.x) * scale,
+                (p.y - scroll.y) * scale,
+                p.w * scale,
+                p.h * scale,
+            );
+            child_clip = clip.intersection(&clip_box);
+        }
+        if !child_clip.is_empty() {
+            for c in &b.children {
+                walk(c, scroll, scale, region, child_clip, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(root) = &tree.root {
+        walk(root, scroll, scale, region, region, &mut out);
+    }
+    out
+}
+
 /// How far a box's ink can reach outside its own rectangle. A band repaint has
 /// to redraw a box that lives just outside the band when its shadow reaches in,
 /// so the band is widened by this much.
@@ -1537,6 +1610,27 @@ fn ink_margin(tree: &LayoutTree) -> f32 {
     let mut max = 0.0;
     if let Some(root) = &tree.root {
         walk(root, &mut max);
+    }
+    (max + 12.0).min(220.0)
+}
+
+/// Shadow reach of the boxes that touch `r`, for expanding a damage rect
+/// without inheriting the page's largest shadow.
+fn local_ink_margin(tree: &LayoutTree, r: &Rect) -> f32 {
+    fn walk(b: &LayoutBox, r: &Rect, max: &mut f32) {
+        if !b.rect.intersection(r).is_empty() {
+            for sh in &b.style.box_shadows {
+                let reach = sh.blur.abs() * 1.5 + sh.spread.abs() + sh.x.abs().max(sh.y.abs());
+                *max = (*max).max(reach);
+            }
+        }
+        for c in &b.children {
+            walk(c, r, max);
+        }
+    }
+    let mut max = 0.0;
+    if let Some(root) = &tree.root {
+        walk(root, r, &mut max);
     }
     (max + 12.0).min(220.0)
 }
@@ -3788,9 +3882,10 @@ impl Page {
                             .iter()
                             .map(|r| {
                                 let d = self.dpr;
+                                let reach = local_ink_margin(layout, r);
                                 expand_rect(
                                     Rect::new((r.x - scroll.x) * d, (r.y - scroll.y) * d, r.w * d, r.h * d),
-                                    (margin + 16.0) * d,
+                                    (reach + 16.0) * d,
                                     &bounds,
                                 )
                             })
@@ -3962,12 +4057,16 @@ impl Page {
                 Some(rects) => {
                     let scroll_now = self.state.borrow().scroll;
                     let bounds = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
+                    let layout_now = self.layout.as_ref();
                     damage = rects
                         .iter()
                         .map(|r| {
+                            let reach = layout_now
+                                .map(|l| local_ink_margin(l, r))
+                                .unwrap_or(margin);
                             expand_rect(
                                 Rect::new((r.x - scroll_now.x) * d, (r.y - scroll_now.y) * d, r.w * d, r.h * d),
-                                (margin + 16.0) * d,
+                                (reach + 16.0) * d,
                                 &bounds,
                             )
                         })
@@ -4058,9 +4157,7 @@ impl Page {
         // two regions (or by a region reaching outside the canvas).
         let mut kept: Vec<Rect> = Vec::with_capacity(regions.len());
         for r in regions {
-            // Whole-pixel bounds let the band cache serve full-width damage
-            // regions instead of repainting backdrop and content directly.
-            let mut r = snap_out(r.intersection(&bounds)).intersection(&bounds);
+            let mut r = r.intersection(&bounds);
             if r.is_empty() {
                 continue;
             }
@@ -4122,7 +4219,21 @@ impl Page {
                 }
                 self.band_cache.borrow_mut().fallbacks += 1;
             }
-            canvas.fill_rect(*region, self.paint_background, bounds);
+            // An opaque background paints the final pixel itself, so clearing
+            // the backdrop under it is extra work that also counts as overdraw.
+            // Fill only the parts of the region outside opaque boxes; their
+            // own background still covers the old pixels.
+            let cover = opaque_backdrop_rects(layout, scroll, self.dpr, *region);
+            let mut pieces = vec![*region];
+            for k in &cover {
+                pieces = pieces.into_iter().flat_map(|p| subtract_rect(p, k)).collect();
+                if pieces.is_empty() {
+                    break;
+                }
+            }
+            for piece in pieces {
+                canvas.fill_rect(piece, self.paint_background, bounds);
+            }
             canvas = paint_region(&config, canvas, *region, FixedMode::Skip);
         }
         if !fixed.is_empty() {
