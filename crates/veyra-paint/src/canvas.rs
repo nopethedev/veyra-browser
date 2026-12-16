@@ -896,12 +896,44 @@ impl Canvas {
         }
         let bounds = Rect::new(x as f32, y as f32, gw as f32, gh as f32).intersection(&clip);
         self.track_area(bounds);
-        if let Some((c, r)) = cut {
-            // Only the inner rounded rectangle is guaranteed transparent;
-            // the corner squares of its bounding box can still hold shadow.
-            let inset = r.ceil();
-            let hole = Rect::new(c.x + inset, c.y + inset, c.w - 2.0 * inset, c.h - 2.0 * inset);
-            for piece in hole_pieces(bounds, &hole) {
+        // A shadow raster is cut out under the border box's rounded shape.
+        // Its guaranteed transparent interior is the central cross of that
+        // rounded rectangle: a full-height band between the left and right
+        // corner squares, plus a full-width band between the top and bottom
+        // corner squares. Only corner squares and the outside can hold shadow.
+        let cut_cross = cut.map(|(c, r)| {
+            let rad = r.max(0.0).min(c.w.min(c.h) * 0.5);
+            let inset = rad.ceil();
+            let ix0 = (c.x + inset).ceil();
+            let ix1 = (c.right() - inset).floor();
+            let iy0 = (c.y + inset).ceil();
+            let iy1 = (c.bottom() - inset).floor();
+            let v = if ix1 > ix0 {
+                Rect::new(ix0, c.y, ix1 - ix0, c.h)
+            } else {
+                Rect::new(0.0, 0.0, 0.0, 0.0)
+            };
+            let h = if iy1 > iy0 {
+                Rect::new(c.x, iy0, c.w, iy1 - iy0)
+            } else {
+                Rect::new(0.0, 0.0, 0.0, 0.0)
+            };
+            (v, h)
+        });
+        if let Some((v, h)) = cut_cross {
+            let mut pieces = vec![bounds];
+            for strip in [v, h] {
+                if strip.w > 0.0 && strip.h > 0.0 {
+                    pieces = pieces
+                        .into_iter()
+                        .flat_map(|p| hole_pieces(p, &strip))
+                        .collect();
+                    if pieces.is_empty() {
+                        break;
+                    }
+                }
+            }
+            for piece in pieces {
                 self.track_overlap(piece);
             }
         } else {
@@ -912,15 +944,50 @@ impl Canvas {
             if py < clip.y as i32 || py >= clip.bottom() as i32 {
                 continue;
             }
-            for gx in 0..gw {
+            let pyc = py as f32 + 0.5;
+            // Pixel columns in this row that lie in the transparent cut-out
+            // cross, as an interval of source columns to jump over.
+            let mut skip: Option<(usize, usize)> = None;
+            if let Some((c, r)) = cut {
+                let rad = r.max(0.0).min(c.w.min(c.h) * 0.5);
+                let inset = rad.ceil();
+                let ix0 = (c.x + inset).ceil();
+                let ix1 = (c.right() - inset).floor();
+                let iy0 = (c.y + inset).ceil();
+                let iy1 = (c.bottom() - inset).floor();
+                let (sx0, sx1) = if pyc >= c.y && pyc < c.bottom() {
+                    if pyc >= iy0 && pyc < iy1 {
+                        (c.x, c.right())
+                    } else {
+                        (ix0, ix1)
+                    }
+                } else {
+                    (0.0, 0.0)
+                };
+                if sx1 > sx0 {
+                    let lo = ((sx0 - 0.5 - x as f32).ceil() as i64).clamp(0, gw as i64) as usize;
+                    let hi = ((sx1 - 0.5 - x as f32).ceil() as i64).clamp(0, gw as i64) as usize;
+                    if hi > lo {
+                        skip = Some((lo, hi));
+                    }
+                }
+            }
+            let mut gx = 0usize;
+            while gx < gw {
+                if let Some((lo, hi)) = skip {
+                    if gx == lo {
+                        gx = hi;
+                        continue;
+                    }
+                }
                 let px = x.saturating_add(gx as i32);
-                if px < clip.x as i32 || px >= clip.right() as i32 {
-                    continue;
+                if px >= clip.x as i32 && px < clip.right() as i32 {
+                    let cov = bitmap[gy * gw + gx] as f32 / 255.0;
+                    if cov > 0.0 {
+                        self.blend(px, py, color, cov * opacity);
+                    }
                 }
-                let cov = bitmap[gy * gw + gx] as f32 / 255.0;
-                if cov > 0.0 {
-                    self.blend(px, py, color, cov * opacity);
-                }
+                gx += 1;
             }
         }
     }
