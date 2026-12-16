@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use veyra_common::util::{escape_html, header_get};
 use veyra_common::{Point, Rect, Size, Url};
 use veyra_dom::NodeId;
-use veyra_css::style::BackgroundClip;
+use veyra_css::style::{BackgroundClip, BackgroundOrigin, BackgroundSize};
 use veyra_css::{Position, Visibility};
 use veyra_html::parse_document;
 use veyra_js::value::define;
@@ -1561,9 +1561,26 @@ fn opaque_backdrop_rects(
         let visible = clip.intersection(&region);
         // The root and body backgrounds can be propagated to the canvas fill
         // and skipped by the painter, so they do not cover the backdrop.
+        let opaque_fill = s.background_color.a == 255
+            || s.background_layers.iter().enumerate().any(|(i, layer)| {
+                let full_area = s.background_origin_at(i) == BackgroundOrigin::BorderBox
+                    || (!matches!(s.background_origin_at(i), BackgroundOrigin::ContentBox)
+                        && b.border.top == 0.0
+                        && b.border.right == 0.0
+                        && b.border.bottom == 0.0
+                        && b.border.left == 0.0);
+                full_area
+                    && layer.gradient.as_ref().is_some_and(|(_, stops)| {
+                        !stops.is_empty() && stops.iter().all(|st| st.color.a == 255)
+                    })
+                    && matches!(
+                        s.background_size_at(i),
+                        BackgroundSize::Auto | BackgroundSize::Cover | BackgroundSize::Contain
+                    )
+            });
         if b.tag != "html"
             && b.tag != "body"
-            && s.background_color.a == 255
+            && opaque_fill
             && s.background_clip == BackgroundClip::BorderBox
         {
             // The rounded box covers a central cross: a full-width band
@@ -1572,21 +1589,27 @@ fn opaque_backdrop_rects(
             // corner squares to the layer underneath keeps antialiasing exact
             // without painting the whole corner-radius ring twice.
             let radius = (s.border_radius * scale).min(m.w.min(m.h) * 0.5);
-            let inset = radius.ceil() + 1.0;
-            let x0 = (m.x + inset).ceil().max(visible.x.ceil());
-            let y0 = (m.y + inset).ceil().max(visible.y.ceil());
-            let x1 = (m.right() - inset).floor().min(visible.right().floor());
-            let y1 = (m.bottom() - inset).floor().min(visible.bottom().floor());
             let bx0 = m.x.ceil().max(visible.x.ceil());
             let by0 = m.y.ceil().max(visible.y.ceil());
             let bx1 = m.right().floor().min(visible.right().floor());
             let by1 = m.bottom().floor().min(visible.bottom().floor());
-            let mut covers = Vec::with_capacity(2);
-            if x1 > x0 && by1 > by0 {
-                covers.push(Rect::new(x0, by0, x1 - x0, by1 - by0));
-            }
-            if bx1 > bx0 && y1 > y0 {
-                covers.push(Rect::new(bx0, y0, bx1 - bx0, y1 - y0));
+            let mut covers = Vec::with_capacity(if radius > 0.0 { 2 } else { 1 });
+            if radius <= 0.0 {
+                if bx1 > bx0 && by1 > by0 {
+                    covers.push(Rect::new(bx0, by0, bx1 - bx0, by1 - by0));
+                }
+            } else {
+                let inset = radius.ceil();
+                let x0 = (m.x + inset).ceil().max(visible.x.ceil());
+                let y0 = (m.y + inset).ceil().max(visible.y.ceil());
+                let x1 = (m.right() - inset).floor().min(visible.right().floor());
+                let y1 = (m.bottom() - inset).floor().min(visible.bottom().floor());
+                if x1 > x0 && by1 > by0 {
+                    covers.push(Rect::new(x0, by0, x1 - x0, by1 - by0));
+                }
+                if bx1 > bx0 && y1 > y0 {
+                    covers.push(Rect::new(bx0, y0, bx1 - bx0, y1 - y0));
+                }
             }
             for cover in covers {
                 out.push(cover);
