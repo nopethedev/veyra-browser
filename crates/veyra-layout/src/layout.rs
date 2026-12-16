@@ -272,6 +272,7 @@ pub struct LayoutTree {
     pub finish_tree_incremental_calls: u64,
     pub finish_tree_incremental_overflow_passes: u64,
     pub last_single_unchanged: bool,
+    pub last_maps_dirty: bool,
     pub finish_tree_ns: u64,
     pub dirty_roots_collected: u64,
     pub dirty_roots_max: u64,
@@ -731,7 +732,7 @@ fn rect_close(a: Rect, b: Rect) -> bool {
 /// True when two box subtrees describe exactly the same geometry and every
 /// style field that `finish_tree` reads. `finish_tree` can then keep its
 /// boxes, metrics, paint bounds and content size unchanged.
-fn finish_geometry_eq(a: &LayoutBox, b: &LayoutBox) -> bool {
+fn finish_root_geometry_eq(a: &LayoutBox, b: &LayoutBox) -> bool {
     a.node == b.node
         && a.pseudo == b.pseudo
         && a.kind == b.kind
@@ -752,6 +753,10 @@ fn finish_geometry_eq(a: &LayoutBox, b: &LayoutBox) -> bool {
             (None, None) => true,
             _ => false,
         }
+}
+
+fn finish_geometry_eq(a: &LayoutBox, b: &LayoutBox) -> bool {
+    finish_root_geometry_eq(a, b)
         && a.children.len() == b.children.len()
         && a.children.iter().zip(&b.children).all(|(x, y)| finish_geometry_eq(x, y))
 }
@@ -1051,13 +1056,11 @@ fn walk_new_row(
     )
 }
 
-fn shift_paint_bounds_tree(b: &mut LayoutBox, dy: f32) {
-    if b.paint_bounds.w > 0.0 || b.paint_bounds.h > 0.0 {
-        b.paint_bounds.y += dy;
-    }
+fn recompute_paint_tree(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
     for c in &mut b.children {
-        shift_paint_bounds_tree(c, dy);
+        recompute_paint_tree(c, ink);
     }
+    recompute_paint_box(b, ink)
 }
 
 fn recompute_paint_box(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
@@ -1084,12 +1087,126 @@ fn recompute_paint_box(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
     r
 }
 
+fn finish_tree_text_incremental(
+    tree: &mut LayoutTree,
+    candidate_path: &[usize],
+    old_nodes: &HashSet<NodeId>,
+    new_nodes: &HashSet<NodeId>,
+) -> bool {
+    if tree.root.is_none() || tree.last_maps_dirty {
+        return false;
+    }
+    let mut root = tree.root.take().unwrap();
+    let ok = (|| -> bool {
+        let mut prefixes = vec![candidate_path.to_vec()];
+        let mut p = candidate_path.to_vec();
+        while !p.is_empty() {
+            p.pop();
+            prefixes.push(p.clone());
+        }
+        let mut path_nodes = HashSet::new();
+        for pref in &prefixes {
+            let Some(b) = box_at(&root, pref) else { return false };
+            if b.pseudo.is_some()
+                || b.kind == LayoutKind::Text
+                || b.style.transform.is_some()
+                || b.node.is_none()
+            {
+                return false;
+            }
+            path_nodes.insert(b.node.unwrap());
+        }
+        let mut targets = new_nodes.clone();
+        targets.extend(path_nodes.iter().copied());
+        let mut tb: HashMap<NodeId, (f32, f32)> = HashMap::new();
+        let mut ink: HashMap<NodeId, Rect> = HashMap::new();
+        for t in &tree.texts {
+            let Some(n) = t.owner.or(t.node) else { continue };
+            if targets.contains(&n) {
+                let e = tb.entry(n).or_insert((0.0, 0.0));
+                e.0 = e.0.max(t.rect.right());
+                e.1 = e.1.max(t.rect.bottom());
+                ink.entry(n).and_modify(|r| *r = r.union(&t.rect)).or_insert(t.rect);
+            }
+        }
+        let Some(candidate) = box_at_mut(&mut root, candidate_path) else {
+            return false;
+        };
+        if !new_row_box_ok(candidate) {
+            return false;
+        }
+        let mut own: HashMap<NodeId, (Rect, LayoutKind)> = HashMap::new();
+        let mut generated: HashMap<NodeId, Rect> = HashMap::new();
+        let mut new_metrics: HashMap<NodeId, ElementMetrics> = HashMap::new();
+        let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
+        walk_new_row(
+            candidate,
+            &tb,
+            &ink,
+            &mut own,
+            &mut generated,
+            &mut new_metrics,
+            &mut detached,
+        );
+        let mut fresh = new_nodes.clone();
+        fresh.extend(old_nodes.iter().copied());
+        for n in &fresh {
+            tree.boxes.remove(n);
+            tree.metrics.remove(n);
+        }
+        for (node, (rect, kind)) in &own {
+            let r = match (kind, generated.get(node)) {
+                (LayoutKind::Inline, Some(g)) => rect.union(g),
+                _ => *rect,
+            };
+            tree.boxes.insert(*node, r);
+        }
+        for (node, g) in generated {
+            tree.boxes.entry(node).or_insert(g);
+        }
+        for (node, m) in new_metrics {
+            tree.metrics.insert(node, m);
+        }
+        for pref in prefixes.iter().skip(1) {
+            let m = {
+                let Some(b) = box_at(&root, pref) else { return false };
+                match box_metrics_recompute(b, &tb, &tree.metrics) {
+                    Some(m) => m,
+                    None => return false,
+                }
+            };
+            let b = box_at(&root, pref).unwrap();
+            let Some(n) = b.node else { return false };
+            tree.metrics.insert(n, m);
+            tree.boxes.insert(n, b.rect);
+        }
+        for pref in &prefixes {
+            if let Some(b) = box_at_mut(&mut root, pref) {
+                recompute_paint_box(b, &ink);
+            }
+        }
+        let mut content_w = root.rect.right();
+        let mut content_h = root.rect.bottom();
+        overflow_walk(&root, &mut content_w, &mut content_h, None);
+        tree.content_size =
+            Size::new(content_w.max(tree.viewport.w), content_h.max(tree.viewport.h));
+        true
+    })();
+    tree.root = Some(root);
+    if !ok {
+        return false;
+    }
+    tree.finish_tree_incremental_calls += 1;
+    tree.finish_tree_incremental_overflow_passes += 1;
+    true
+}
+
 fn finish_tree_table_append(
     tree: &mut LayoutTree,
     doc: &Document,
     info: TableAppendFast,
 ) -> bool {
-    if !info.stay_nodes.is_empty() || tree.root.is_none() {
+    if tree.root.is_none() {
         return false;
     }
     let mut root = tree.root.take().unwrap();
@@ -1152,6 +1269,11 @@ fn finish_tree_table_append(
         }
         let mut targets = new_nodes.clone();
         targets.extend(path_nodes.iter().copied());
+        for path in &info.shifted {
+            if let Some(b) = box_at(&root, path) {
+                collect_subtree_nodes(b, &mut targets);
+            }
+        }
         let mut tb: HashMap<NodeId, (f32, f32)> = HashMap::new();
         let mut ink: HashMap<NodeId, Rect> = HashMap::new();
         for t in &tree.texts {
@@ -1211,10 +1333,13 @@ fn finish_tree_table_append(
         }
         for path in &info.shifted {
             if let Some(b) = box_at_mut(&mut root, path) {
-                shift_paint_bounds_tree(b, info.delta);
+                recompute_paint_tree(b, &ink);
             }
         }
         for n in &info.shift_nodes {
+            if info.stay_nodes.contains(n) {
+                continue;
+            }
             if let Some(r) = tree.boxes.get_mut(n) {
                 r.y += info.delta;
             }
@@ -1798,6 +1923,7 @@ pub fn relayout_subtree(
     tree.last_changed_boxes.clear();
     tree.last_changed_texts.clear();
     tree.last_damage_full = false;
+    tree.last_maps_dirty = false;
     if tree.root.is_none() {
         return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
     }
@@ -1818,7 +1944,7 @@ pub fn relayout_subtree(
         append_handled = true;
         table_fast = fast;
         any = true;
-    } else if let Some((handled, boxes_built)) =
+    } else if let Some((handled, boxes_built, fast)) =
         try_relayout_table_columns_append(doc, styles, fonts, images, viewport, tree, &work)
     {
         work.retain(|n| !handled.contains(n));
@@ -1826,9 +1952,23 @@ pub fn relayout_subtree(
         tree.boxes_laid_max = tree.boxes_laid_max.max(boxes_built);
         tree.layout_frames += 1;
         append_handled = true;
+        table_fast = fast;
         any = true;
         rebuild_box_path_cache(tree);
         tree.last_damage_full = true;
+    }
+    let mut append_incremental_done = false;
+    if append_handled {
+        let info = table_fast.take();
+        if let Some(info) = info {
+            if finish_tree_table_append(tree, doc, info) {
+                append_incremental_done = true;
+            } else {
+                tree.last_maps_dirty = true;
+            }
+        } else {
+            tree.last_maps_dirty = true;
+        }
     }
     if !append_handled
         && dirty_has_new_table_row(doc, tree.root.as_ref(), &tree.box_paths, dirty)
@@ -1837,12 +1977,7 @@ pub fn relayout_subtree(
     }
     if work.is_empty() {
         if any {
-            let mut done = false;
-            if append_handled {
-                if let Some(info) = table_fast.take() {
-                    done = finish_tree_table_append(tree, doc, info);
-                }
-            }
+            let done = append_incremental_done && !tree.last_maps_dirty;
             if !done {
                 finish_tree(tree, doc);
                 tree.cell_widths.retain(|_, e| tree.boxes.contains_key(&e.node));
@@ -1933,11 +2068,7 @@ pub fn relayout_subtree(
     if any {
         let mut done = false;
         if append_handled {
-            if groups_unchanged {
-                if let Some(info) = table_fast.take() {
-                    done = finish_tree_table_append(tree, doc, info);
-                }
-            }
+            done = append_incremental_done && groups_unchanged && !tree.last_maps_dirty;
         } else if groups_unchanged {
             tree.finish_tree_skipped += 1;
             done = true;
@@ -2651,7 +2782,7 @@ fn try_relayout_table_columns_append(
     viewport: Size,
     tree: &mut LayoutTree,
     dirty: &[NodeId],
-) -> Option<(Vec<NodeId>, u64)> {
+) -> Option<(Vec<NodeId>, u64, Option<TableAppendFast>)> {
     if dirty.is_empty() || tree.viewport != viewport {
         return None;
     }
@@ -2796,12 +2927,14 @@ fn try_relayout_table_columns_append(
     }
     let mut hidden_removed_all = Vec::new();
     collect_hidden_box_nodes(table_box, inherited_clip, &mut hidden_removed_all);
+    let mut old_table_nodes: HashSet<NodeId> = HashSet::new();
+    subtree_nodes(table_box, &mut old_table_nodes);
 
     let mut cell_widths = std::mem::take(&mut tree.cell_widths);
     let mut row_layouts = std::mem::take(&mut tree.row_layouts);
     let mut line_cache = std::mem::take(&mut tree.line_cache);
     let mut table_geometry = std::mem::take(&mut tree.table_geometry);
-    let result = (|| -> Option<(Vec<NodeId>, u64)> {
+    let result = (|| -> Option<(Vec<NodeId>, u64, Option<TableAppendFast>)> {
         let mut engine = Engine {
             doc,
             styles,
@@ -3396,7 +3529,21 @@ fn try_relayout_table_columns_append(
                 new_h
             );
         }
-        Some((handled, boxes_built))
+        Some((
+            handled,
+            boxes_built,
+            Some(TableAppendFast {
+                table_path: table_path.clone(),
+                table_node,
+                delta,
+                old_removed_nodes: old_table_nodes,
+                rows_start: 0,
+                heights,
+                shifted,
+                shift_nodes,
+                stay_nodes,
+            }),
+        ))
     })();
     tree.cell_widths = cell_widths;
     tree.row_layouts = row_layouts;
@@ -3773,14 +3920,15 @@ fn relayout_subtree_single(
             collect_unmoved(doc, b, &movers, &grown, &mut stay_nodes);
         }
     }
-    let (geom_same, texts_same) = if same_box {
+    let (geom_same, root_geom_ok, texts_same) = if same_box {
         let old_box = box_at(tree.root.as_ref().unwrap(), &candidate_path).unwrap();
         (
             finish_geometry_eq(old_box, &new_box),
+            finish_root_geometry_eq(old_box, &new_box),
             finish_texts_eq(tree, &old_nodes, &engine.texts),
         )
     } else {
-        (false, false)
+        (false, false, false)
     };
     let finish_unchanged = geom_same && texts_same;
     if finish_unchanged {
@@ -3908,7 +4056,24 @@ fn relayout_subtree_single(
     tree.boxes_laid += boxes_built;
     tree.boxes_laid_max = tree.boxes_laid_max.max(boxes_built);
     tree.layout_frames += 1;
-    tree.last_single_unchanged = finish_unchanged;
+    let mut incremental_ok = false;
+    if root_geom_ok
+        && !finish_unchanged
+        && delta.abs() < 1e-4
+        && heights.is_empty()
+        && shifted.is_empty()
+        && shift_nodes.is_empty()
+        && !tree.last_maps_dirty
+    {
+        if finish_tree_text_incremental(tree, &candidate_path, &old_nodes, &new_nodes) {
+            incremental_ok = true;
+        } else {
+            finish_tree(tree, doc);
+            tree.last_maps_dirty = false;
+            incremental_ok = true;
+        }
+    }
+    tree.last_single_unchanged = finish_unchanged || incremental_ok;
     let _ = (cell_hits, cell_misses, row_hits, row_misses);
     tree.cell_widths = cell_widths;
     tree.row_layouts = row_layouts;
