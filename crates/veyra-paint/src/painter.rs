@@ -428,6 +428,14 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
         caret: cfg.caret,
         root: cfg.tree.root.as_ref().map(|r| r as *const LayoutBox).unwrap_or(std::ptr::null()),
         canvases: cfg.canvases,
+        propagated_body_bg: cfg.tree.root.as_ref().is_some_and(|root| {
+            root.style.background_color.a == 0
+                && root.style.background_layers.is_empty()
+                && root.style.mask_image.is_none()
+                && root.children.iter().any(|b| {
+                    b.tag == "body" && b.style.background_color.a > 0
+                })
+        }),
     };
     let t1 = std::time::Instant::now();
     if let Some(root) = &cfg.tree.root {
@@ -499,6 +507,9 @@ struct Painter<'a> {
     /// The root box, which is always a stacking context.
     root: *const LayoutBox,
     canvases: Option<&'a HashMap<NodeId, Arc<Image>>>,
+    /// True when the root has no background of its own, so the body's
+    /// background colour is propagated to the canvas and already covers it.
+    propagated_body_bg: bool,
 }
 
 /// A box painted in its stacking context's positioned layers rather than
@@ -977,7 +988,13 @@ impl<'a> Painter<'a> {
             }
             return;
         }
-        if b.style.background_color.a > 0 {
+        // The canvas is cleared to the propagated body background, so painting
+        // that same colour again on the body box is pure overdraw (and in a
+        // damage region it repeats the backdrop fill underneath opaque content).
+        let body_color_propagated = self.propagated_body_bg
+            && b.tag == "body"
+            && b.style.background_color.a > 0;
+        if b.style.background_color.a > 0 && !body_color_propagated {
             // `background_clip_box` is in document coordinates; the canvas
             // draw call needs the scrolled, scaled rect. Without `map` the
             // colour stayed at the document origin and scrolling tore it away
