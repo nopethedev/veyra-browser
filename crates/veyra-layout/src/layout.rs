@@ -1955,7 +1955,6 @@ pub fn relayout_subtree(
         table_fast = fast;
         any = true;
         rebuild_box_path_cache(tree);
-        tree.last_damage_full = true;
     }
     let mut append_incremental_done = false;
     if append_handled {
@@ -3518,6 +3517,48 @@ fn try_relayout_table_columns_append(
             },
         );
         tree.table_column_reflows += 1;
+        let mut column_new_nodes = HashSet::new();
+        if let Some(r) = tree.root.as_ref() {
+            if let Some(tb) = box_at(r, &table_path) {
+                collect_subtree_nodes(tb, &mut column_new_nodes);
+            }
+        }
+        for n in old_table_nodes.iter().chain(column_new_nodes.iter()) {
+            tree.last_changed_boxes.insert(*n);
+            tree.last_changed_texts.insert(*n);
+        }
+        for n in &shift_nodes {
+            if !stay_nodes.contains(n) {
+                tree.last_changed_boxes.insert(*n);
+                tree.last_changed_texts.insert(*n);
+            }
+        }
+        for p in &heights {
+            if let Some(b) = box_at(tree.root.as_ref().unwrap(), p) {
+                if let Some(n) = b.node {
+                    tree.last_changed_boxes.insert(n);
+                }
+            }
+        }
+        if let Some(n) = tree.root.as_ref().and_then(|r| r.node) {
+            tree.last_changed_boxes.insert(n);
+        }
+        let mut column_groups = HashSet::new();
+        {
+            let r = tree.root.as_ref().unwrap();
+            for row_i in 0..total_rows {
+                let mut p = table_path.clone();
+                p.push(row_i);
+                if let Some(rn) = box_at(r, &p).and_then(|b| b.node) {
+                    if let Some(pn) = doc.parent(rn) {
+                        if matches!(doc.tag_name(pn), "tbody" | "thead" | "tfoot") {
+                            column_groups.insert(pn);
+                        }
+                    }
+                }
+            }
+        }
+        tree.last_changed_boxes.extend(column_groups);
         if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
             eprintln!(
                 "[incremental] table columns: rows {}->{} changed={:?} boxes={} h {:.1}->{:.1}",

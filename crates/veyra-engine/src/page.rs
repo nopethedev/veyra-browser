@@ -170,6 +170,7 @@ pub struct PageTimings {
     pub fixed_damage_text_bytes: u64,
     pub fixed_damage_patches: u64,
     pub fixed_damage_rects: u64,
+    pub fixed_damage_full: u64,
     pub fixed_boxes_cloned: u64,
     pub fixed_boxes_cloned_max: u64,
     pub fixed_dirty_roots: u64,
@@ -2258,6 +2259,7 @@ impl Page {
         let mut fixed_damage_text_bytes = 0u64;
         let mut fixed_damage_patches = 0u64;
         let mut fixed_damage_rects = 0u64;
+        let mut fixed_damage_full = 0u64;
         let mut fixed_boxes_cloned = 0u64;
         let mut fixed_dirty_roots = 0u64;
         let mut fixed_epoch_ops = 0u64;
@@ -2698,6 +2700,7 @@ impl Page {
                     next_text_sigs = Some(text_owner_rects(tree).0);
                     None
                 } else if !incremental || tree.last_damage_full {
+                    fixed_damage_full += 1;
                     let (new_texts, new_runs, new_bytes) = text_owner_rects(tree);
                     fixed_damage_text_runs +=
                         new_runs + old_texts.values().map(|v| v.1 as u64).sum::<u64>();
@@ -2907,6 +2910,7 @@ impl Page {
         t.fixed_damage_text_bytes += fixed_damage_text_bytes;
         t.fixed_damage_patches += fixed_damage_patches;
         t.fixed_damage_rects += fixed_damage_rects;
+        t.fixed_damage_full += fixed_damage_full;
         t.fixed_boxes_cloned += fixed_boxes_cloned;
         t.fixed_boxes_cloned_max = t.fixed_boxes_cloned_max.max(fixed_boxes_cloned);
         t.fixed_dirty_roots += fixed_dirty_roots;

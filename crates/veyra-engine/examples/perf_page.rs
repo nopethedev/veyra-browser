@@ -632,6 +632,7 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "fixed_damage_text_bytes": timings.fixed_damage_text_bytes,
         "fixed_damage_patches": timings.fixed_damage_patches,
         "fixed_damage_rects": timings.fixed_damage_rects,
+        "fixed_damage_full": timings.fixed_damage_full,
         "fixed_boxes_cloned": timings.fixed_boxes_cloned,
         "fixed_boxes_cloned_max": timings.fixed_boxes_cloned_max,
         "fixed_dirty_roots": timings.fixed_dirty_roots,
