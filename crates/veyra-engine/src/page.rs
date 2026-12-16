@@ -1353,6 +1353,61 @@ fn subtract_rect(r: Rect, k: &Rect) -> Vec<Rect> {
     out
 }
 
+/// Fold overlapping damage rectangles into their bounding rectangles. A
+/// scrolled log that inserts a line at the top moves every line box, producing
+/// two overlapping rects per line; merging them keeps the damage bounded so
+/// the incremental paint path is not abandoned for a full-frame repaint.
+fn merge_damage_rects(rects: Vec<Rect>) -> Vec<Rect> {
+    let mut out: Vec<Rect> = Vec::with_capacity(rects.len());
+    for mut r in rects {
+        if r.is_empty() {
+            continue;
+        }
+        loop {
+            if let Some(pos) = out.iter().position(|k| !k.intersection(&r).is_empty()) {
+                let k = out.swap_remove(pos);
+                r = Rect::new(
+                    k.x.min(r.x),
+                    k.y.min(r.y),
+                    k.right().max(r.right()) - k.x.min(r.x),
+                    k.bottom().max(r.bottom()) - k.y.min(r.y),
+                );
+            } else {
+                break;
+            }
+        }
+        out.push(r);
+    }
+    out
+}
+
+/// Document-space overflow clip for every node under a clipping ancestor.
+/// Used to keep damage rects of clipped descendants (a scrolled log's lines)
+/// inside the box that actually shows them.
+fn build_clip_map(tree: &LayoutTree) -> HashMap<veyra_dom::NodeId, Rect> {
+    fn walk(b: &LayoutBox, inherited: Option<Rect>, out: &mut HashMap<veyra_dom::NodeId, Rect>) {
+        let clip = if b.clip {
+            let own = b.padding_box();
+            Some(inherited.map(|r| r.intersection(&own)).unwrap_or(own))
+        } else {
+            inherited
+        };
+        if let Some(n) = b.node {
+            if let Some(c) = clip {
+                out.insert(n, c);
+            }
+        }
+        for c in &b.children {
+            walk(c, clip, out);
+        }
+    }
+    let mut out = HashMap::new();
+    if let Some(root) = &tree.root {
+        walk(root, None, &mut out);
+    }
+    out
+}
+
 fn expand_rect(r: Rect, by: f32, bounds: &Rect) -> Rect {
     Rect::new(r.x - by, r.y - by, r.w + by * 2.0, r.h + by * 2.0).intersection(bounds)
 }
@@ -2311,6 +2366,11 @@ impl Page {
         } else {
             None
         };
+        let old_clip_map = if damage_source.is_some() {
+            self.layout.as_ref().map(build_clip_map)
+        } else {
+            None
+        };
         // Style pass. Only the first build and a viewport change (media
         // queries, `vw`) need the whole cascade; everything else goes through
         // the incremental path that DOM mutations and getComputedStyle use.
@@ -2696,6 +2756,19 @@ impl Page {
             (boxes, metrics)
         };
         self.layout = Some(tree);
+        let new_clip_map = if damage_source.is_some() {
+            self.layout.as_ref().map(build_clip_map)
+        } else {
+            None
+        };
+        let clip_damage = |node: veyra_dom::NodeId, r: Rect| -> Rect {
+            let oldc = old_clip_map.as_ref().and_then(|m| m.get(&node));
+            let newc = new_clip_map.as_ref().and_then(|m| m.get(&node));
+            match (oldc, newc) {
+                (Some(a), Some(b)) if a == b => r.intersection(a),
+                _ => r,
+            }
+        };
         let t_tail = Instant::now();
         let debug_damage = std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some();
         if debug_damage {
@@ -2741,26 +2814,26 @@ impl Page {
                         fixed_damage_boxes += 1;
                         match old_boxes.get(node) {
                             Some(old) if old == r => {}
-                            Some(old) => rects.push(old.union(r)),
-                            None => rects.push(*r),
+                            Some(old) => rects.push(clip_damage(*node, old.union(r))),
+                            None => rects.push(clip_damage(*node, *r)),
                         }
                     }
                     for (node, r) in &old_boxes {
                         fixed_damage_boxes += 1;
                         if !tree.boxes.contains_key(node) {
-                            rects.push(*r);
+                            rects.push(clip_damage(*node, *r));
                         }
                     }
                     for (node, sig) in &new_texts {
                         match old_texts.get(node) {
                             Some(old) if old == sig => {}
-                            Some(old) => rects.push(old.0.union(&sig.0)),
-                            None => rects.push(sig.0),
+                            Some(old) => rects.push(clip_damage(*node, old.0.union(&sig.0))),
+                            None => rects.push(clip_damage(*node, sig.0)),
                         }
                     }
                     for (node, sig) in &old_texts {
                         if !new_texts.contains_key(node) {
-                            rects.push(sig.0);
+                            rects.push(clip_damage(*node, sig.0));
                         }
                     }
                     // A node restyled for paint only (a recolour next to a
@@ -2774,14 +2847,14 @@ impl Page {
                             match (old_boxes.get(&node), tree.boxes.get(&node)) {
                                 (Some(a), Some(b)) => {
                                     if a == b {
-                                        rects.push(*a);
+                                        rects.push(clip_damage(node, *a));
                                     }
                                 }
                                 (None, None) => {
                                     let mut cur = s.doc.parent(node);
                                     while let Some(n) = cur {
                                         if let Some(r) = tree.boxes.get(&n) {
-                                            rects.push(*r);
+                                            rects.push(clip_damage(n, *r));
                                             break;
                                         }
                                         cur = s.doc.parent(n);
@@ -2803,15 +2876,16 @@ impl Page {
                     fixed_boxes_cloned += mm.len() as u64;
                     next_boxes = Some(map);
                     next_metrics = Some(mm);
-                    fixed_damage_rects += rects.len() as u64;
-                    if debug_damage {
-                        eprintln!("DAMAGE rects={} first={:?}", rects.len(), rects.iter().take(3).collect::<Vec<_>>());
-                    }
                     // Band cache invalidation keeps every rectangle even
                     // when the incremental paint path decides a full repaint
                     // is cheaper than its per-region clip setup.
                     band_rects = rects.clone();
                     band_clear = false;
+                    let rects = merge_damage_rects(rects);
+                    fixed_damage_rects += rects.len() as u64;
+                    if debug_damage {
+                        eprintln!("DAMAGE rects={} first={:?}", rects.len(), rects.iter().take(3).collect::<Vec<_>>());
+                    }
                     next_text_sigs = Some(new_texts);
                     if rects.len() > 64 {
                         None
@@ -2829,9 +2903,9 @@ impl Page {
                         fixed_damage_boxes += 1;
                         match (old, new) {
                             (Some(a), Some(b)) if a == b => {}
-                            (Some(a), Some(b)) => rects.push(a.union(b)),
-                            (None, Some(b)) => rects.push(*b),
-                            (Some(a), None) => rects.push(*a),
+                            (Some(a), Some(b)) => rects.push(clip_damage(*node, a.union(b))),
+                            (None, Some(b)) => rects.push(clip_damage(*node, *b)),
+                            (Some(a), None) => rects.push(clip_damage(*node, *a)),
                             (None, None) => {}
                         }
                     }
@@ -2861,9 +2935,9 @@ impl Page {
                         }
                         match (old, new_sigs.get(owner)) {
                             (Some(a), Some(b)) if a == b => {}
-                            (Some(a), Some(b)) => rects.push(a.0.union(&b.0)),
-                            (None, Some(b)) => rects.push(b.0),
-                            (Some(a), None) => rects.push(a.0),
+                            (Some(a), Some(b)) => rects.push(clip_damage(*owner, a.0.union(&b.0))),
+                            (None, Some(b)) => rects.push(clip_damage(*owner, b.0)),
+                            (Some(a), None) => rects.push(clip_damage(*owner, a.0)),
                             (None, None) => {}
                         }
                     }
@@ -2874,14 +2948,14 @@ impl Page {
                             match (old_boxes.get(&node), tree.boxes.get(&node)) {
                                 (Some(a), Some(b)) => {
                                     if a == b {
-                                        rects.push(*a);
+                                        rects.push(clip_damage(node, *a));
                                     }
                                 }
                                 (None, None) => {
                                     let mut cur = s.doc.parent(node);
                                     while let Some(n) = cur {
                                         if let Some(r) = tree.boxes.get(&n) {
-                                            rects.push(*r);
+                                            rects.push(clip_damage(n, *r));
                                             break;
                                         }
                                         cur = s.doc.parent(n);
@@ -2925,6 +2999,9 @@ impl Page {
                     }
                     next_boxes = Some(map);
                     next_metrics = Some(mm);
+                    band_rects = rects.clone();
+                    band_clear = false;
+                    let rects = merge_damage_rects(rects);
                     fixed_damage_rects += rects.len() as u64;
                     if debug_damage {
                         eprintln!(
@@ -2933,8 +3010,6 @@ impl Page {
                             rects.iter().take(3).collect::<Vec<_>>()
                         );
                     }
-                    band_rects = rects.clone();
-                    band_clear = false;
                     if rects.len() > 64 {
                         None
                     } else {
