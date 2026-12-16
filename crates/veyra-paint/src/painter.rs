@@ -19,6 +19,7 @@ use crate::canvas::Canvas;
 use crate::fonts::FontSystem;
 use crate::images::{Image, ImageCache};
 
+#[derive(Clone, Copy)]
 pub struct PaintConfig<'a> {
     pub tree: &'a LayoutTree,
     pub fonts: &'a FontSystem,
@@ -37,6 +38,10 @@ pub struct PaintConfig<'a> {
     /// index is whole-tree and clipping only decides which entries are read.
     pub cache: Option<&'a std::cell::RefCell<PaintCache>>,
     pub paint_key: Option<PaintKey>,
+    /// Opaque descendant interiors per box pointer, for a direct damage
+    /// repaint: a solid background fill skips them so nested opaque layers
+    /// do not paint the same pixels twice.
+    pub opaque_holes: Option<&'a HashMap<usize, Vec<Rect>>>,
 }
 
 impl<'a> PaintConfig<'a> {
@@ -58,8 +63,32 @@ impl<'a> PaintConfig<'a> {
             canvases: None,
             cache: None,
             paint_key: None,
+            opaque_holes: None,
         }
     }
+}
+
+/// The parts of `r` outside `k`, as at most four disjoint rects.
+fn subtract_piece(r: Rect, k: &Rect) -> Vec<Rect> {
+    let i = r.intersection(k);
+    if i.is_empty() {
+        return vec![r];
+    }
+    let mut out = Vec::with_capacity(4);
+    let (r_bottom, i_bottom) = (r.y + r.h, i.y + i.h);
+    if i.y > r.y {
+        out.push(Rect::new(r.x, r.y, r.w, i.y - r.y));
+    }
+    if i_bottom < r_bottom {
+        out.push(Rect::new(r.x, i_bottom, r.w, r_bottom - i_bottom));
+    }
+    if i.x > r.x {
+        out.push(Rect::new(r.x, i.y, i.x - r.x, i.h));
+    }
+    if i.x + i.w < r.x + r.w {
+        out.push(Rect::new(i.x + i.w, i.y, r.x + r.w - (i.x + i.w), i.h));
+    }
+    out
 }
 
 /// Identifies the layout tree and style/mutation state a paint index was
@@ -436,6 +465,7 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
                     b.tag == "body" && b.style.background_color.a > 0
                 })
         }),
+        opaque_holes: cfg.opaque_holes,
     };
     let t1 = std::time::Instant::now();
     if let Some(root) = &cfg.tree.root {
@@ -510,6 +540,7 @@ struct Painter<'a> {
     /// True when the root has no background of its own, so the body's
     /// background colour is propagated to the canvas and already covers it.
     propagated_body_bg: bool,
+    opaque_holes: Option<&'a HashMap<usize, Vec<Rect>>>,
 }
 
 /// A box painted in its stacking context's positioned layers rather than
@@ -909,8 +940,18 @@ impl<'a> Painter<'a> {
                     clip,
                 );
                 let (rx, ry) = raster.origin(shape.x, shape.y);
-                self.canvas
-                    .blit_glyph(&raster.alpha, raster.w, raster.h, rx, ry, sh.color, clip, 1.0);
+                self.canvas.blit_shadow(
+                    &raster.alpha,
+                    raster.w,
+                    raster.h,
+                    rx,
+                    ry,
+                    sh.color,
+                    clip,
+                    1.0,
+                    self.map(b.rect),
+                    b.style.border_radius * self.scale,
+                );
                 if debug > 0 {
                     let ns = t.elapsed().as_nanos() as u64;
                     let px = (raster.w * raster.h) as u64;
@@ -999,12 +1040,29 @@ impl<'a> Painter<'a> {
             // draw call needs the scrolled, scaled rect. Without `map` the
             // colour stayed at the document origin and scrolling tore it away
             // from its box (only a full repaint at a non-zero scroll showed it).
-            self.canvas.fill_round_rect(
-                self.map(clip_rect),
-                radius,
-                b.style.background_color,
-                clip,
-            );
+            let mapped = self.map(clip_rect);
+            let holes = self
+                .opaque_holes
+                .and_then(|m| m.get(&(b as *const LayoutBox as usize)));
+            if let Some(hs) = holes.filter(|hs| !hs.is_empty()) {
+                let mut pieces = vec![clip];
+                for h in hs {
+                    pieces = pieces
+                        .into_iter()
+                        .flat_map(|p| subtract_piece(p, h))
+                        .collect();
+                    if pieces.is_empty() {
+                        break;
+                    }
+                }
+                for piece in pieces {
+                    self.canvas
+                        .fill_round_rect(mapped, radius, b.style.background_color, piece);
+                }
+            } else {
+                self.canvas
+                    .fill_round_rect(mapped, radius, b.style.background_color, clip);
+            }
         }
         // Later layers paint first, so the first layer ends up on top.
         for (i, layer) in b.style.background_layers.iter().enumerate().rev() {
@@ -2209,6 +2267,7 @@ mod tests {
             canvases: None,
             cache: None,
             paint_key: None,
+            opaque_holes: None,
         };
         paint_page(&cfg)
     }
@@ -2237,6 +2296,7 @@ mod tests {
             canvases: None,
             cache: None,
             paint_key: None,
+            opaque_holes: None,
         };
         paint_page(&cfg)
     }
@@ -2497,6 +2557,7 @@ mod tests {
             canvases: None,
             cache: None,
             paint_key: None,
+            opaque_holes: None,
         };
         let c = paint_page(&cfg);
         let mut red = 0;

@@ -1526,14 +1526,21 @@ fn fixed_ink(b: &LayoutBox, ink: &mut Option<Rect>, nodes: &mut HashSet<veyra_do
 /// fill under these pixels would be covered completely by the box's own
 /// background, so it is skipped. The rect is inset by the corner radius so
 /// only pixels the rounded background is guaranteed to cover are listed.
-fn opaque_backdrop_rects(tree: &LayoutTree, scroll: Point, scale: f32, region: Rect) -> Vec<Rect> {
+fn opaque_backdrop_rects(
+    tree: &LayoutTree,
+    scroll: Point,
+    scale: f32,
+    region: Rect,
+) -> (Vec<Rect>, HashMap<usize, Vec<Rect>>) {
     fn walk(
         b: &LayoutBox,
         scroll: Point,
         scale: f32,
         region: Rect,
         clip: Rect,
+        stack: &mut Vec<usize>,
         out: &mut Vec<Rect>,
+        holes: &mut HashMap<usize, Vec<Rect>>,
     ) {
         let s = &b.style;
         if matches!(s.position, Position::Fixed | Position::Sticky)
@@ -1567,9 +1574,17 @@ fn opaque_backdrop_rects(tree: &LayoutTree, scroll: Point, scale: f32, region: R
             let x1 = r.right().floor();
             let y1 = r.bottom().floor();
             if x1 > x0 && y1 > y0 {
-                out.push(Rect::new(x0, y0, x1 - x0, y1 - y0));
+                let cover = Rect::new(x0, y0, x1 - x0, y1 - y0);
+                out.push(cover);
+                // An opaque box also covers the solid background of every
+                // ancestor, which is painted before it.
+                for anc in stack.iter() {
+                    holes.entry(*anc).or_default().push(cover);
+                }
             }
         }
+        let ptr = b as *const LayoutBox as usize;
+        stack.push(ptr);
         let mut child_clip = clip;
         if b.clip {
             let p = b.padding_box();
@@ -1583,15 +1598,18 @@ fn opaque_backdrop_rects(tree: &LayoutTree, scroll: Point, scale: f32, region: R
         }
         if !child_clip.is_empty() {
             for c in &b.children {
-                walk(c, scroll, scale, region, child_clip, out);
+                walk(c, scroll, scale, region, child_clip, stack, out, holes);
             }
         }
+        stack.pop();
     }
     let mut out = Vec::new();
+    let mut holes = HashMap::new();
     if let Some(root) = &tree.root {
-        walk(root, scroll, scale, region, region, &mut out);
+        let mut stack = Vec::new();
+        walk(root, scroll, scale, region, region, &mut stack, &mut out, &mut holes);
     }
-    out
+    (out, holes)
 }
 
 /// How far a box's ink can reach outside its own rectangle. A band repaint has
@@ -1756,6 +1774,7 @@ fn paint_region_from_bands(
             canvases: cfg.canvases,
             cache: cfg.cache,
             paint_key: cfg.paint_key,
+            opaque_holes: None,
         };
         let band_bounds = fresh.bounds();
         let fresh = paint_region(&band_cfg, fresh, band_bounds, FixedMode::Skip);
@@ -3812,6 +3831,7 @@ impl Page {
                     styles: state.styles_seq,
                     mutation: state.mutation_seq,
                 }),
+                opaque_holes: None,
             };
             Arc::new(veyra_paint::record_page(&config))
         };
@@ -3962,6 +3982,7 @@ impl Page {
                     styles: state.styles_seq,
                     mutation: state.mutation_seq,
                 }),
+                opaque_holes: None,
             };
             let scale = self.dpr.clamp(0.25, 8.0);
             let w = (self.viewport.w * scale).round().max(1.0) as usize;
@@ -4200,6 +4221,7 @@ impl Page {
                 styles: state.styles_seq,
                 mutation: state.mutation_seq,
             }),
+            opaque_holes: None,
         };
         // Content first, fixed boxes last: a full repaint paints them in that
         // order too, so doing it per region instead would let a later region's
@@ -4223,7 +4245,7 @@ impl Page {
             // the backdrop under it is extra work that also counts as overdraw.
             // Fill only the parts of the region outside opaque boxes; their
             // own background still covers the old pixels.
-            let cover = opaque_backdrop_rects(layout, scroll, self.dpr, *region);
+            let (cover, holes) = opaque_backdrop_rects(layout, scroll, self.dpr, *region);
             let mut pieces = vec![*region];
             for k in &cover {
                 pieces = pieces.into_iter().flat_map(|p| subtract_rect(p, k)).collect();
@@ -4234,7 +4256,8 @@ impl Page {
             for piece in pieces {
                 canvas.fill_rect(piece, self.paint_background, bounds);
             }
-            canvas = paint_region(&config, canvas, *region, FixedMode::Skip);
+            let direct_cfg = PaintConfig { opaque_holes: Some(&holes), ..config };
+            canvas = paint_region(&direct_cfg, canvas, *region, FixedMode::Skip);
         }
         if !fixed.is_empty() {
             // Fixed pixels must be painted exactly once: a translucent header
@@ -4423,6 +4446,7 @@ impl Page {
                 styles: state.styles_seq,
                 mutation: state.mutation_seq,
             }),
+            opaque_holes: None,
         };
         veyra_paint::paint_page(&config).to_png()
     }

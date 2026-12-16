@@ -133,7 +133,13 @@ pub fn paint_stats_take() -> PaintFrameStats {
     })
 }
 
-fn record_painted_rect(r: Rect, canvas_width: usize, canvas_height: usize) {
+fn record_painted_rect(
+    r: Rect,
+    canvas_width: usize,
+    canvas_height: usize,
+    area: bool,
+    overlap: bool,
+) {
     if r.w <= 0.0 || r.h <= 0.0 {
         return;
     }
@@ -151,8 +157,13 @@ fn record_painted_rect(r: Rect, canvas_width: usize, canvas_height: usize) {
         }
         let w = x1 - x0;
         let h = y1 - y0;
-        s.rects += 1;
-        s.area_px += (w * h) as u64;
+        if area {
+            s.rects += 1;
+            s.area_px += (w * h) as u64;
+        }
+        if !overlap {
+            return;
+        }
         // Offscreen layers have their own coordinates: count their area and
         // primitives, but only track overlap on the main viewport target.
         if canvas_width != s.width || canvas_height != s.height {
@@ -185,11 +196,48 @@ fn record_painted_rect(r: Rect, canvas_width: usize, canvas_height: usize) {
     });
 }
 
+/// The parts of `r` outside `k`, as at most four disjoint rects.
+fn hole_pieces(r: Rect, k: &Rect) -> Vec<Rect> {
+    let i = r.intersection(k);
+    if i.is_empty() {
+        return vec![r];
+    }
+    let mut out = Vec::with_capacity(4);
+    let (r_bottom, i_bottom) = (r.y + r.h, i.y + i.h);
+    if i.y > r.y {
+        out.push(Rect::new(r.x, r.y, r.w, i.y - r.y));
+    }
+    if i_bottom < r_bottom {
+        out.push(Rect::new(r.x, i_bottom, r.w, r_bottom - i_bottom));
+    }
+    if i.x > r.x {
+        out.push(Rect::new(r.x, i.y, i.x - r.x, i.h));
+    }
+    if i.x + i.w < r.x + r.w {
+        out.push(Rect::new(i.x + i.w, i.y, r.x + r.w - (i.x + i.w), i.h));
+    }
+    out
+}
+
 impl Canvas {
     #[inline]
     fn track_paint(&self, r: Rect) {
         if self.rec.is_none() {
-            record_painted_rect(r, self.width, self.height);
+            record_painted_rect(r, self.width, self.height, true, true);
+        }
+    }
+
+    #[inline]
+    fn track_area(&self, r: Rect) {
+        if self.rec.is_none() {
+            record_painted_rect(r, self.width, self.height, true, false);
+        }
+    }
+
+    #[inline]
+    fn track_overlap(&self, r: Rect) {
+        if self.rec.is_none() {
+            record_painted_rect(r, self.width, self.height, false, true);
         }
     }
 
@@ -562,13 +610,22 @@ impl Canvas {
             ops.push(DrawOp::StrokeRoundRect { r, radius, width, color, clip });
             return;
         }
-        self.track_paint(outer);
+        self.track_area(outer);
         // Iterate the clipped area, not the whole box: the geometry above stays
         // the box's, but a caller painting a region must not write outside it.
         let (x0, y0, x1, y1) = self.coverage_rect(r.intersection(&clip));
         // A stroke only covers the border band (plus the corner arcs). Walking
         // the whole box made every 1px rounded border cost a full-box SDF pass.
         let corner = radius + width + 1.5;
+        let top_end = ((r.y + corner).ceil() as i32).max(y0).min(y1);
+        let bottom_start = ((r.bottom() - corner).floor() as i32).max(y0).min(y1);
+        self.track_overlap(Rect::new(x0 as f32, y0 as f32, (x1 - x0) as f32, (top_end - y0) as f32));
+        self.track_overlap(Rect::new(x0 as f32, bottom_start as f32, (x1 - x0) as f32, (y1 - bottom_start) as f32));
+        let mid_h = (bottom_start - top_end).max(0) as f32;
+        let left_end_t = ((r.x + corner).ceil() as i32).min(x1).max(x0);
+        let right_start_t = ((r.right() - corner).floor() as i32).max(left_end_t).min(x1);
+        self.track_overlap(Rect::new(x0 as f32, top_end as f32, (left_end_t - x0) as f32, mid_h));
+        self.track_overlap(Rect::new(right_start_t as f32, top_end as f32, (x1 - right_start_t) as f32, mid_h));
         let left_end = ((r.x + corner).ceil() as i32).min(x1);
         // A box narrower than its corner radius has no middle band; keeping the
         // bands disjoint means no pixel is blended twice.
@@ -793,6 +850,42 @@ impl Canvas {
         clip: Rect,
         opacity: f32,
     ) {
+        self.blit_bitmap(bitmap, gw, gh, x, y, color, clip, opacity, None);
+    }
+
+    /// A shadow blit: the pixels inside the box's rounded cut-out are
+    /// transparent, so the paint counters skip that interior instead of
+    /// charging the whole raster rectangle as painted.
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_shadow(
+        &mut self,
+        bitmap: &[u8],
+        gw: usize,
+        gh: usize,
+        x: i32,
+        y: i32,
+        color: Color,
+        clip: Rect,
+        opacity: f32,
+        cut: Rect,
+        cut_radius: f32,
+    ) {
+        self.blit_bitmap(bitmap, gw, gh, x, y, color, clip, opacity, Some((cut, cut_radius)));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn blit_bitmap(
+        &mut self,
+        bitmap: &[u8],
+        gw: usize,
+        gh: usize,
+        x: i32,
+        y: i32,
+        color: Color,
+        clip: Rect,
+        opacity: f32,
+        cut: Option<(Rect, f32)>,
+    ) {
         if gw == 0 || gh == 0 {
             return;
         }
@@ -801,7 +894,19 @@ impl Canvas {
             self.draw_glyph(&glyph, x, y, color, clip, opacity);
             return;
         }
-        self.track_paint(Rect::new(x as f32, y as f32, gw as f32, gh as f32).intersection(&clip));
+        let bounds = Rect::new(x as f32, y as f32, gw as f32, gh as f32).intersection(&clip);
+        self.track_area(bounds);
+        if let Some((c, r)) = cut {
+            // Only the inner rounded rectangle is guaranteed transparent;
+            // the corner squares of its bounding box can still hold shadow.
+            let inset = r.ceil();
+            let hole = Rect::new(c.x + inset, c.y + inset, c.w - 2.0 * inset, c.h - 2.0 * inset);
+            for piece in hole_pieces(bounds, &hole) {
+                self.track_overlap(piece);
+            }
+        } else {
+            self.track_overlap(bounds);
+        }
         for gy in 0..gh {
             let py = y.saturating_add(gy as i32);
             if py < clip.y as i32 || py >= clip.bottom() as i32 {
