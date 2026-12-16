@@ -207,6 +207,8 @@ pub struct DomState {
     /// restyles.
     pub restyled_elements: u64,
     pub restyled_elements_max: u64,
+    /// Largest restyle in a rebuild frame (full-document pass excluded).
+    pub restyled_elements_incremental_max: u64,
     pub restyle_frames: u64,
     /// A `<link>` was inserted, removed or had `rel`/`href`/`media` changed,
     /// so the stylesheet link set has to be read again. The pump used to walk
@@ -379,6 +381,7 @@ impl DomState {
             subtree_restyle_ns: 0,
             restyled_elements: 0,
             restyled_elements_max: 0,
+            restyled_elements_incremental_max: 0,
             restyle_frames: 0,
             css_links_dirty: false,
             boxes: HashMap::new(),
@@ -970,6 +973,9 @@ impl DomState {
         self.subtree_restyles += 1;
         self.restyled_elements += restyled_elements as u64;
         self.restyled_elements_max = self.restyled_elements_max.max(restyled_elements as u64);
+        self.restyled_elements_incremental_max = self
+            .restyled_elements_incremental_max
+            .max(restyled_elements as u64);
         self.restyle_frames += 1;
         self.subtree_restyle_ns += restyle_started.elapsed().as_nanos() as u64;
     }

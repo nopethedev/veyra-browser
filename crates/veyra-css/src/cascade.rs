@@ -371,6 +371,51 @@ fn selector_position_sensitive(sel: &Selector) -> bool {
         .is_some_and(|c| c.simples.iter().any(simple_position_sensitive))
 }
 
+/// Drop the subject's pure-position pseudo-classes so a rule can be tested
+/// for reach without knowing which sibling positions a later mutation gives.
+/// Returns `None` for nested positional tests, which stay conservative.
+fn relaxed_subject(compound: &CompoundSelector) -> Option<CompoundSelector> {
+    let mut out = compound.clone();
+    let mut simples = Vec::with_capacity(out.simples.len());
+    for s in out.simples.drain(..) {
+        match &s {
+            SimpleSelector::PseudoClass(pc) => match &**pc {
+                PseudoClass::FirstChild
+                | PseudoClass::LastChild
+                | PseudoClass::OnlyChild
+                | PseudoClass::NthChild(..)
+                | PseudoClass::NthLastChild(..)
+                | PseudoClass::FirstOfType
+                | PseudoClass::LastOfType
+                | PseudoClass::OnlyOfType
+                | PseudoClass::NthOfType(..)
+                | PseudoClass::NthLastOfType(..) => {}
+                PseudoClass::Not(list) | PseudoClass::Is(list) | PseudoClass::Where(list) => {
+                    if list.iter().any(selector_position_sensitive) {
+                        return None;
+                    }
+                    simples.push(s);
+                }
+                PseudoClass::Has(_) => return None,
+                _ => simples.push(s),
+            },
+            _ => simples.push(s),
+        }
+    }
+    if simples.is_empty() {
+        simples.push(SimpleSelector::Universal);
+    }
+    out.simples = simples;
+    Some(out)
+}
+
+fn relaxed_selector(sel: &Selector) -> Option<Selector> {
+    let mut out = sel.clone();
+    let last = out.compounds.last()?;
+    *out.compounds.last_mut()? = relaxed_subject(last)?;
+    Some(out)
+}
+
 fn pseudo_has_of_type(pc: &PseudoClass) -> bool {
     match pc {
         PseudoClass::FirstOfType
@@ -1004,17 +1049,63 @@ impl StyleEngine {
         if self.rule_index.position_sensitive.iter().all(|v| !*v) {
             return false;
         }
-        for c in doc.children(parent) {
-            if !doc.is_element(*c) {
+        let kids: Vec<NodeId> = doc
+            .children(parent)
+            .iter()
+            .copied()
+            .filter(|c| doc.is_element(*c))
+            .collect();
+        if kids.is_empty() {
+            return false;
+        }
+        let ctx = MatchContext {
+            hover: self.hover,
+            active: self.active,
+            focus: self.focus,
+            target: self.target.as_deref(),
+            visited: &self.visited,
+            scope: None,
+        };
+        for (eid, sensitive) in self.rule_index.position_sensitive.iter().enumerate() {
+            if !*sensitive {
                 continue;
             }
-            if self
-                .rule_index
-                .candidates(doc, *c, None)
-                .iter()
-                .any(|eid| self.rule_index.position_sensitive[*eid as usize])
-            {
-                return true;
+            let (sheet_idx, rule_idx, _) = self.rule_index.entries[eid];
+            let rule = match sheet_idx {
+                0 => self.ua.rules.get(rule_idx),
+                _ => self
+                    .author
+                    .get(sheet_idx - 1)
+                    .and_then(|sheet| sheet.rules.get(rule_idx)),
+            };
+            let Some(rule) = rule else { continue };
+            for sel in &rule.selectors {
+                if !selector_position_sensitive(sel) {
+                    continue;
+                }
+                let sibling = sel.combinators.iter().any(|c| {
+                    matches!(c, Combinator::NextSibling | Combinator::SubsequentSibling)
+                });
+                if sibling {
+                    let Some(last) = sel.compounds.last() else { continue };
+                    let Some(subject) = relaxed_subject(last) else { return true };
+                    let subject_sel = Selector {
+                        compounds: vec![subject],
+                        combinators: Vec::new(),
+                        pseudo_element: sel.pseudo_element.clone(),
+                        specificity: sel.specificity,
+                    };
+                    if kids.iter().any(|c| matcher(doc, *c, &subject_sel, &ctx)) {
+                        return true;
+                    }
+                } else {
+                    let Some(relaxed) = relaxed_selector(sel) else { return true };
+                    if kids.iter().any(|c| {
+                        matcher(doc, *c, sel, &ctx) || matcher(doc, *c, &relaxed, &ctx)
+                    }) {
+                        return true;
+                    }
+                }
             }
         }
         false

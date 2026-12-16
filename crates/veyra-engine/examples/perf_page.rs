@@ -455,6 +455,7 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         subtree_restyle_ms,
         restyled_elements,
         restyled_elements_max,
+        restyled_elements_incremental_max,
         restyle_frames,
     ) = {
         let s = page.state.borrow();
@@ -465,6 +466,7 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
             s.subtree_restyle_ns / 1_000_000,
             s.restyled_elements,
             s.restyled_elements_max,
+            s.restyled_elements_incremental_max,
             s.restyle_frames,
         )
     };
@@ -550,6 +552,7 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "subtree_restyles": subtree_restyles,
         "restyled_elements": restyled_elements,
         "restyled_elements_max": restyled_elements_max,
+        "restyled_elements_incremental_max": restyled_elements_incremental_max,
         "restyle_frames": restyle_frames,
         "boxes_laid": boxes_laid,
         "boxes_laid_max": boxes_laid_max,
