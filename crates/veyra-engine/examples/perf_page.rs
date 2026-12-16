@@ -462,6 +462,13 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         let s = page.state.borrow();
         s.styles.stats.style_cache_hits
     };
+    let (band_rasterised, band_reused, band_fallbacks, band_invalidated, band_cleared) =
+        page.band_stats();
+    if std::env::var_os("VEYRA_DEBUG_BANDS").is_some() {
+        eprintln!(
+            "BANDS raster={band_rasterised} reused={band_reused} fallback={band_fallbacks} invalidated={band_invalidated} cleared={band_cleared}"
+        );
+    }
 
     serde_json::json!({
         "url": url,
@@ -513,6 +520,11 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "style_ms": timings.style_ms,
         // Elements served from the per-pass style memo instead of the cascade.
         "style_cache_hits": style_cache_hits,
+        "band_rasterised": band_rasterised,
+        "band_reused": band_reused,
+        "band_fallbacks": band_fallbacks,
+        "band_invalidated": band_invalidated,
+        "band_cleared": band_cleared,
         "layout_ms": timings.layout_ms,
         "rebuilds": timings.rebuilds,
         "full_layouts": timings.full_layouts,

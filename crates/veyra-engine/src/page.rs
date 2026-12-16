@@ -161,6 +161,96 @@ pub struct PageTimings {
     pub damage_paints: u64,
 }
 
+/// Height of one cached document band in CSS pixels. It divides the 768 CSS
+/// px test viewport into two bands and the 48 x 120 px scroll trace
+/// (5,760 px) into exactly 15 bands.
+const BAND_CSS_H: f32 = 384.0;
+/// Bounded number of band bitmaps kept: 24 x (1024 x 384 x 4) is about 36 MB.
+const BAND_CACHE_MAX: usize = 24;
+
+/// Identity of one rasterised document band: the layout and style epochs it
+/// was painted for, plus the document-space range it covers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BandKey {
+    layout: u64,
+    styles: u64,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+}
+
+struct BandEntry {
+    key: BandKey,
+    canvas: Canvas,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct BandCache {
+    entries: HashMap<i32, BandEntry>,
+    tick: u64,
+    /// Band bitmaps rasterised, reused from the cache, and regions that fell
+    /// back to the direct per-frame paint path.
+    rasterised: u64,
+    reused: u64,
+    fallbacks: u64,
+    invalidated: u64,
+    cleared: u64,
+}
+
+impl BandCache {
+    fn clear(&mut self) {
+        if !self.entries.is_empty() {
+            self.cleared += self.entries.len() as u64;
+            self.entries.clear();
+        }
+    }
+
+    /// Drop bands whose content range overlaps a changed document rect, and
+    /// carry every unchanged band's layout/style epochs forward. A band whose
+    /// range does not overlap the damage was proved unchanged by the same box
+    /// and text diff that produces the incremental paint damage.
+    fn invalidate_rects(
+        &mut self,
+        rects: &[Rect],
+        margin: f32,
+        layout: u64,
+        styles: u64,
+        viewport: Size,
+    ) {
+        for e in self.entries.values_mut() {
+            e.key.layout = layout;
+            e.key.styles = styles;
+            e.key.x0 = 0;
+            e.key.x1 = viewport.w.ceil() as i32;
+        }
+        if rects.is_empty() {
+            return;
+        }
+        let m = margin.max(0.0);
+        let mut removed = 0u64;
+        self.entries.retain(|_, e| {
+            let by0 = e.key.y0 as f32;
+            let by1 = e.key.y1 as f32;
+            let bx0 = e.key.x0 as f32;
+            let bx1 = e.key.x1 as f32;
+            let hit = rects.iter().any(|r| {
+                let rx0 = r.x - m;
+                let ry0 = r.y - m;
+                let rx1 = r.right() + m;
+                let ry1 = r.bottom() + m;
+                rx1 > bx0 && rx0 < bx1 && ry1 > by0 && ry0 < by1
+            });
+            if hit {
+                removed += 1;
+            }
+            !hit
+        });
+        self.invalidated += removed;
+    }
+}
+
 /// CPU nanoseconds used by the current thread, excluding time spent sleeping.
 /// Linux; other platforms report zero and leave the phase CPU fields empty.
 fn thread_cpu_ns() -> u64 {
@@ -872,6 +962,10 @@ pub struct Page {
     /// Whole-tree paint index (text buckets + hidden nodes), reused across
     /// damage regions while layout, style and DOM epochs are unchanged.
     paint_snapshot_cache: std::cell::RefCell<veyra_paint::PaintCache>,
+    /// Rasterised document bands keyed by layout epoch, style epoch and band
+    /// content range. Scrolling composes a viewport from these instead of
+    /// rasterising newly exposed rows again.
+    band_cache: std::cell::RefCell<BandCache>,
     /// The last recorded display list and what it was recorded for.
     #[allow(clippy::type_complexity)]
     recorded: Option<((u32, u32, u32, u32, u32, u64), Option<(veyra_dom::NodeId, usize, usize)>, Arc<veyra_paint::DisplayList>)>,
@@ -1336,6 +1430,155 @@ fn ink_margin(tree: &LayoutTree) -> f32 {
     (max + 12.0).min(220.0)
 }
 
+/// Whether a viewport region can be served from document bands without
+/// changing pixels: no horizontal scroll (the band width is the viewport
+/// width), whole-pixel alignment of the scroll offset and band height, and a
+/// full-width whole-pixel region.
+fn bands_usable(dpr: f32, scroll: Point, canvas_width: usize, region: Rect) -> bool {
+    if scroll.x != 0.0 {
+        return false;
+    }
+    let scale = dpr.clamp(0.25, 8.0);
+    let band_px = BAND_CSS_H * scale;
+    if (band_px - band_px.round()).abs() > 0.01 {
+        return false;
+    }
+    let sy_px = scroll.y * scale;
+    if (sy_px - sy_px.round()).abs() > 0.01 {
+        return false;
+    }
+    if region.x.abs() > 0.01 || (region.right() - canvas_width as f32).abs() > 0.01 {
+        return false;
+    }
+    if (region.y - region.y.round()).abs() > 0.01 || (region.h - region.h.round()).abs() > 0.01 {
+        return false;
+    }
+    true
+}
+
+/// Paint `region` into `canvas` from cached document bands, rasterising only
+/// bands that are missing or whose content range was invalidated. Returns
+/// false when the region cannot be served this way and the caller must use
+/// the direct paint path.
+fn paint_region_from_bands(
+    cfg: &PaintConfig,
+    canvas: &mut Canvas,
+    region: Rect,
+    band_cache: &RefCell<BandCache>,
+    layout_epoch: u64,
+    styles_epoch: u64,
+) -> bool {
+    if !bands_usable(cfg.scale, cfg.scroll, canvas.width, region) {
+        return false;
+    }
+    let scale = cfg.scale.clamp(0.25, 8.0);
+    let band_px = BAND_CSS_H * scale;
+    let bh = band_px.round() as usize;
+    let sy_px = (cfg.scroll.y * scale).round() as i32;
+    let py_start = region.y.round() as i32;
+    let py_end = py_start + region.h.round() as i32;
+    if py_start < 0 || py_end as usize > canvas.height || py_end <= py_start || bh == 0 {
+        return false;
+    }
+    let doc_top = cfg.scroll.y + py_start as f32 / scale;
+    let doc_bottom = cfg.scroll.y + py_end as f32 / scale;
+    let first = (doc_top / BAND_CSS_H).floor() as i32;
+    let last = ((doc_bottom - 0.0001) / BAND_CSS_H).floor() as i32;
+    if last < first {
+        return false;
+    }
+    let x1 = cfg.viewport.w.ceil() as i32;
+    let bg = page_background(cfg.tree, cfg.background);
+    let row_bytes = canvas.width * 4;
+    let mut covered = 0i32;
+    for idx in first..=last {
+        let y0 = idx * BAND_CSS_H as i32;
+        let key = BandKey {
+            layout: layout_epoch,
+            styles: styles_epoch,
+            x0: 0,
+            y0,
+            x1,
+            y1: y0 + BAND_CSS_H as i32,
+        };
+        let shift = sy_px - (y0 as f32 * scale).round() as i32;
+        let lo = py_start.max(-shift);
+        let hi = py_end.min(bh as i32 - shift);
+        if hi <= lo {
+            continue;
+        }
+        let mut hit = false;
+        let mut copied = 0i32;
+        {
+            let mut bc = band_cache.borrow_mut();
+            bc.tick = bc.tick.wrapping_add(1);
+            let tick = bc.tick;
+            if let Some(entry) = bc.entries.get_mut(&y0) {
+                if entry.key == key {
+                    entry.last_used = tick;
+                    for py in lo..hi {
+                        let sy = (py + shift) as usize;
+                        let src = sy * row_bytes;
+                        let dst = py as usize * row_bytes;
+                        canvas.pixels[dst..dst + row_bytes]
+                            .copy_from_slice(&entry.canvas.pixels[src..src + row_bytes]);
+                    }
+                    copied = hi - lo;
+                    hit = true;
+                }
+            }
+            if hit {
+                bc.reused += 1;
+            }
+        }
+        if hit {
+            covered += copied;
+            continue;
+        }
+        let mut fresh = Canvas::new(canvas.width, bh);
+        if bg != veyra_common::Color::WHITE {
+            fresh.fill(bg);
+        }
+        let band_cfg = PaintConfig {
+            tree: cfg.tree,
+            fonts: cfg.fonts,
+            images: cfg.images,
+            viewport: cfg.viewport,
+            scroll: Point::new(0.0, y0 as f32),
+            scale: cfg.scale,
+            background: cfg.background,
+            caret: cfg.caret,
+            canvases: cfg.canvases,
+            cache: cfg.cache,
+            paint_key: cfg.paint_key,
+        };
+        let band_bounds = fresh.bounds();
+        let fresh = paint_region(&band_cfg, fresh, band_bounds, FixedMode::Skip);
+        for py in lo..hi {
+            let sy = (py + shift) as usize;
+            let src = sy * row_bytes;
+            let dst = py as usize * row_bytes;
+            canvas.pixels[dst..dst + row_bytes]
+                .copy_from_slice(&fresh.pixels[src..src + row_bytes]);
+        }
+        covered += hi - lo;
+        let mut bc = band_cache.borrow_mut();
+        bc.tick = bc.tick.wrapping_add(1);
+        let tick = bc.tick;
+        bc.rasterised += 1;
+        if !bc.entries.contains_key(&y0) && bc.entries.len() >= BAND_CACHE_MAX {
+            if let Some((&old, _)) = bc.entries.iter().min_by_key(|(_, e)| e.last_used) {
+                bc.entries.remove(&old);
+            }
+        }
+        bc.entries.insert(y0, BandEntry { key, canvas: fresh, last_used: tick });
+    }
+    if covered != py_end - py_start {
+        return false;
+    }
+    true
+}
+
 impl Drop for Page {
     /// Breaks the reference cycles a finished page leaves behind.
     ///
@@ -1423,6 +1666,7 @@ impl Drop for Page {
         self.pending_fonts.clear();
         self.script_texts.clear();
         self.paint_cache = None;
+        self.band_cache.borrow_mut().clear();
         self.layout_generation += 1;
         self.layout = None;
         LIVE_PAGES.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
@@ -1666,6 +1910,7 @@ impl Page {
             paint_cache: None,
             layout_generation: 0,
             paint_snapshot_cache: std::cell::RefCell::new(veyra_paint::PaintCache::default()),
+            band_cache: std::cell::RefCell::new(BandCache::default()),
             recorded: None,
             paint_scroll: Point::new(-1.0, -1.0),
             paint_viewport: Size::new(0.0, 0.0),
@@ -1930,6 +2175,7 @@ impl Page {
         self.dpr = dpr;
         self.state.borrow_mut().dpr = dpr;
         self.paint_cache = None;
+        self.band_cache.borrow_mut().clear();
         self.recorded = None;
         self.paint_dpr = 0.0;
         self.layout_generation += 1;
@@ -1947,6 +2193,7 @@ impl Page {
             s.dirty = true;
         }
         self.paint_cache = None;
+        self.band_cache.borrow_mut().clear();
         self.recorded = None;
         self.paint_stale = true;
         self.layout_generation += 1;
@@ -2233,6 +2480,8 @@ impl Page {
                 self.layout.as_ref().map(|l| l.viewport == self.viewport).unwrap_or(false)
             );
         }
+        let mut band_clear = true;
+        let mut band_rects: Vec<Rect> = Vec::new();
         self.rebuild_damage = match (damage_source, &self.layout) {
             (Some((old_boxes, old_texts)), Some(tree)) => {
                 let s = self.state.borrow();
@@ -2303,8 +2552,11 @@ impl Page {
                     if debug_damage {
                         eprintln!("DAMAGE rects={} first={:?}", rects.len(), rects.iter().take(3).collect::<Vec<_>>());
                     }
-                    // Beyond a few dozen rects a full paint is cheaper than
-                    // the per-region clip setup.
+                    // Band cache invalidation keeps every rectangle even
+                    // when the incremental paint path decides a full repaint
+                    // is cheaper than its per-region clip setup.
+                    band_rects = rects.clone();
+                    band_clear = false;
                     if rects.len() > 64 {
                         None
                     } else {
@@ -2328,6 +2580,19 @@ impl Page {
         // reused it would skip the frame that shows the new layout.
         self.paint_stale = true;
         self.layout_generation += 1;
+        let styles_epoch = self.state.borrow().styles_seq;
+        if band_clear {
+            self.band_cache.borrow_mut().clear();
+        } else {
+            let margin = self.layout.as_ref().map(|l| ink_margin(l)).unwrap_or(self.paint_margin);
+            self.band_cache.borrow_mut().invalidate_rects(
+                &band_rects,
+                margin + 16.0,
+                self.layout_generation,
+                styles_epoch,
+                self.viewport,
+            );
+        }
     }
 
     /// Debug check for the row layout cache: builds a fresh full layout of
@@ -2605,6 +2870,7 @@ impl Page {
         // (a shadow, a background that propagates, an inherited decoration),
         // so keep this a full repaint instead of guessing at rectangles.
         self.paint_cache = None;
+        self.band_cache.borrow_mut().clear();
         self.paint_stale = false;
         self.rebuild_damage = None;
         self.layout_generation += 1;
@@ -2787,6 +3053,7 @@ impl Page {
         // paths do not rasterise from scratch and would keep the placeholder.
         if self.layout.is_some() && self.ensure_layout_images() {
             self.paint_cache = None;
+            self.band_cache.borrow_mut().clear();
             self.paint_stale = false;
             self.layout_generation += 1;
         }
@@ -2894,9 +3161,17 @@ impl Page {
     /// a ground-truth repaint.
     pub fn invalidate_paint(&mut self) {
         self.paint_cache = None;
+        self.band_cache.borrow_mut().clear();
         self.paint_stale = false;
         self.rebuild_damage = None;
         self.layout_generation += 1;
+    }
+
+    /// Band raster cache counters: rasterised, reused, direct fallbacks,
+    /// invalidated by damage, and entries dropped by a full clear.
+    pub fn band_stats(&self) -> (u64, u64, u64, u64, u64) {
+        let bc = self.band_cache.borrow();
+        (bc.rasterised, bc.reused, bc.fallbacks, bc.invalidated, bc.cleared)
     }
 
     fn paint_full(&mut self) {
@@ -2906,7 +3181,8 @@ impl Page {
         // last DOM scan never reach the earlier load pass.
         if self.ensure_layout_images() {
             self.paint_cache = None;
-        self.layout_generation += 1;
+            self.band_cache.borrow_mut().clear();
+            self.layout_generation += 1;
         }
         let scroll = self.state.borrow().scroll;
         let caret_now = self.focused_caret();
@@ -2982,7 +3258,8 @@ impl Page {
                         if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
                             eprintln!("DAMAGE paint regions={} area={:.0} viewport={:.0}", regions.len(), area, bounds.w * bounds.h);
                         }
-                        canvas = self.repaint_regions(canvas, regions, &fixed);
+                        let use_bands = self.timings.paints > 0;
+                        canvas = self.repaint_regions(canvas, regions, &fixed, use_bands);
                         self.paint_cache = Some(canvas);
                         self.paint_scroll = scroll;
                         self.paint_viewport = self.viewport;
@@ -3000,6 +3277,10 @@ impl Page {
         let layout = self.layout.as_ref().expect("layout");
         let (canvas, background) = {
             let state = self.state.borrow();
+            let background = page_background(layout, veyra_common::Color::WHITE);
+            if background != self.paint_background {
+                self.band_cache.borrow_mut().clear();
+            }
             let config = PaintConfig {
                 tree: layout,
                 fonts: &self.fonts,
@@ -3017,10 +3298,40 @@ impl Page {
                     mutation: state.mutation_seq,
                 }),
             };
-            (
-                paint_page(&config),
-                page_background(config.tree, config.background),
-            )
+            let scale = self.dpr.clamp(0.25, 8.0);
+            let w = (self.viewport.w * scale).round().max(1.0) as usize;
+            let h = (self.viewport.h * scale).round().max(1.0) as usize;
+            let bounds = Rect::new(0.0, 0.0, w as f32, h as f32);
+            let mut composed = None;
+            // The first paint builds the initial frame directly; band reuse is
+            // only useful once a later repaint can hit an unchanged range.
+            let use_bands = self.timings.paints > 0 && bands_usable(self.dpr, scroll, w, bounds);
+            if use_bands {
+                let mut cand = Canvas::new(w, h);
+                cand.fill(background);
+                if paint_region_from_bands(
+                    &config,
+                    &mut cand,
+                    bounds,
+                    &self.band_cache,
+                    self.layout_generation,
+                    state.styles_seq,
+                ) {
+                    let mut fixed = Vec::new();
+                    if let Some(root) = &layout.root {
+                        collect_fixed_rects(root, &mut fixed, &layout.texts);
+                    }
+                    if !fixed.is_empty() {
+                        cand = paint_region(&config, cand, bounds, FixedMode::Only);
+                    }
+                    composed = Some(cand);
+                } else {
+                    self.band_cache.borrow_mut().fallbacks += 1;
+                }
+            } else if self.timings.paints > 0 {
+                self.band_cache.borrow_mut().fallbacks += 1;
+            }
+            (composed.unwrap_or_else(|| paint_page(&config)), background)
         };
         self.paint_background = background;
         self.paint_margin = ink_margin(layout);
@@ -3137,7 +3448,7 @@ impl Page {
             let moved = Rect::new(r.x - ddx as f32, r.y - ddy as f32, r.w, r.h);
             regions.push(expand_rect(moved, *reach, &bounds));
         }
-        let canvas = self.repaint_regions(canvas, regions, &fixed);
+        let canvas = self.repaint_regions(canvas, regions, &fixed, stale);
         self.paint_cache = Some(canvas);
         self.paint_scroll = scroll;
         self.paint_viewport = self.viewport;
@@ -3153,7 +3464,20 @@ impl Page {
     /// backdrop, then content, then every fixed box that touches a region.
     /// A full repaint paints in the same order, so each region ends up
     /// byte-identical to what a full repaint would put there.
-    fn repaint_regions(&mut self, mut canvas: Canvas, mut regions: Vec<Rect>, fixed: &[(Rect, f32)]) -> Canvas {
+    ///
+    /// With `use_bands`, full-width whole-pixel regions come from the cached
+    /// document bands instead of a fresh clipped paint. A clean one-way scroll
+    /// leaves `use_bands` false: `scroll_blit` already carries the retained
+    /// pixels and each exposed band is rasterised exactly once, so a band copy
+    /// would add memory traffic without any reuse. Frames that carry rebuild
+    /// damage can repaint the same rows again, so they use the band cache.
+    fn repaint_regions(
+        &mut self,
+        mut canvas: Canvas,
+        mut regions: Vec<Rect>,
+        fixed: &[(Rect, f32)],
+        use_bands: bool,
+    ) -> Canvas {
         let scroll = self.state.borrow().scroll;
         let caret_now = self.focused_caret();
         let bounds = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
@@ -3194,6 +3518,20 @@ impl Page {
         // order too, so doing it per region instead would let a later region's
         // backdrop erase an earlier region's fixed pixels.
         for region in &kept {
+            if use_bands {
+                let served = paint_region_from_bands(
+                    &config,
+                    &mut canvas,
+                    *region,
+                    &self.band_cache,
+                    self.layout_generation,
+                    state.styles_seq,
+                );
+                if served {
+                    continue;
+                }
+                self.band_cache.borrow_mut().fallbacks += 1;
+            }
             canvas.fill_rect(*region, self.paint_background, bounds);
             canvas = paint_region(&config, canvas, *region, FixedMode::Skip);
         }
@@ -3504,7 +3842,8 @@ impl Page {
                 let _ = self.dispatch_simple(n, "focusin");
             }
             self.paint_cache = None;
-        self.layout_generation += 1;
+            self.band_cache.borrow_mut().clear();
+            self.layout_generation += 1;
         }
         let Some(node) = focusable else { return };
         if self.editable_focus() != Some(node) {
@@ -3514,7 +3853,8 @@ impl Page {
         if let Some(c) = caret {
             self.state.borrow_mut().carets.insert(node, (c, c));
             self.paint_cache = None;
-        self.layout_generation += 1;
+            self.band_cache.borrow_mut().clear();
+            self.layout_generation += 1;
         }
     }
 
@@ -3787,7 +4127,8 @@ impl Page {
                 }
             }
             self.paint_cache = None;
-        self.layout_generation += 1;
+            self.band_cache.borrow_mut().clear();
+            self.layout_generation += 1;
         }
         if changed {
             let ev = self.js.object();
@@ -4698,6 +5039,7 @@ impl Page {
                             self.state.borrow_mut().images.insert(&key, Arc::new(image));
                             {
                                 self.paint_cache = None;
+                                self.band_cache.borrow_mut().clear();
                                 self.layout_generation += 1;
                                 // A deferred image got its pixels after the
                                 // placeholder layout: it now has an intrinsic
