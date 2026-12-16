@@ -2304,19 +2304,13 @@ impl Page {
         // Re-parsing every stylesheet, restyling every element and cloning
         // the whole document on each rebuild was what a page with a ticking
         // timer paid every frame, and why scrolling such pages stuttered.
-        let sheet_count;
         let mut page_style_allocs = 0u64;
         let mut page_style_scans = 0u64;
-        let (style_allocs_start, style_scans_start, style_roots_start) = {
-            let s = state_ref!();
-            (
-                s.style_frame_allocs,
-                s.style_map_scans,
-                s.style_restyle_roots,
-            )
-        };
-        {
+        let (sheet_count, style_allocs_start, style_scans_start, style_roots_start) = {
             let mut s = state_mut!();
+            let style_allocs_start = s.style_frame_allocs;
+            let style_scans_start = s.style_map_scans;
+            let style_roots_start = s.style_restyle_roots;
             s.doc.distribute_slots();
             let wanted = Size::new(self.viewport.w.max(1.0), self.viewport.h.max(1.0));
             let viewport_changed = s.styles.media.viewport != wanted;
@@ -2352,7 +2346,7 @@ impl Page {
                 s.restyle_dirty();
             }
             s.styles_seq = s.mutation_seq;
-            sheet_count = s.styles.author.len();
+            let sheet_count = s.styles.author.len();
             if trace { eprintln!("REBUILD compute ms={} elements={} matched={} candidates={} rss_mb={}", t_compute.elapsed().as_millis(), s.styles.stats.elements, s.styles.stats.matched_rules, s.styles.stats.candidates, rss_mb()); }
             if std::env::var_os("VEYRA_DEBUG_CSS").is_some() {
                 for (i, sheet) in s.styles.author.iter().enumerate() {
@@ -2367,7 +2361,8 @@ impl Page {
                 }
             }
             s.dirty = false;
-        }
+            (sheet_count, style_allocs_start, style_scans_start, style_roots_start)
+        };
         // Inline `@font-face` rules are part of the document, not of a fetched
         // sheet, so `fetch_css` never sees them. Scan them on every rebuild
         // that has one: Shopify Dawn declares Assistant inline, and waiting
@@ -2393,12 +2388,9 @@ impl Page {
         // Fonts must be in place before layout measures text, so a page's own
         // faces wrap lines the way Chrome does instead of falling back. The
         // style pass has just run, so only families the page uses are fetched.
-        let doc_base = state_ref!().base.clone();
-        for css in &inline_styles {
-            self.queue_font_faces(css, &doc_base);
-        }
-        {
+        let doc_base = {
             let s = state_ref!();
+            let base = s.base.clone();
             if s.styles.style_changes_all {
                 for (node, style) in s.styles.styles.iter() {
                     page_style_scans += 1;
@@ -2448,6 +2440,10 @@ impl Page {
                     add_style_font_faces(style, &mut self.used_faces);
                 }
             }
+            base
+        };
+        for css in &inline_styles {
+            self.queue_font_faces(css, &doc_base);
         }
         let used_faces = std::mem::take(&mut self.used_faces);
         let t_fonts = std::time::Instant::now();
@@ -2512,9 +2508,6 @@ impl Page {
                 fonts_changed,
                 &mut page_style_scans,
             );
-        }
-        {
-            let mut s = state_mut!();
             let frame_allocs = s
                 .style_frame_allocs
                 .saturating_sub(style_allocs_start)
@@ -2538,7 +2531,20 @@ impl Page {
         let subtree_layout_started = Instant::now();
         {
             let mut s = state_mut!();
-            let dirty: Vec<NodeId> = s.layout_dirty.drain().collect();
+            let mut dirty: Vec<NodeId> = s.layout_dirty.drain().collect();
+            if dirty.len() > 1 {
+                let all: HashSet<NodeId> = dirty.iter().copied().collect();
+                dirty.retain(|n| {
+                    let mut cur = s.doc.parent(*n);
+                    while let Some(p) = cur {
+                        if all.contains(&p) {
+                            return false;
+                        }
+                        cur = s.doc.parent(p);
+                    }
+                    true
+                });
+            }
             fixed_dirty_roots = dirty.len() as u64;
             veyra_layout::layout::reset_box_path_stats();
             if !s.layout_full
@@ -2925,15 +2931,8 @@ impl Page {
             }
             _ => None,
         };
-        if let Some(map) = next_text_sigs {
-            let mut s = state_mut!();
-            s.text_owner_sigs = map;
-        } else {
-            let map = self.layout.as_ref().map(|t| text_owner_rects(t).0);
-            if let Some(map) = map {
-                let mut s = state_mut!();
-                s.text_owner_sigs = map;
-            }
+        if next_text_sigs.is_none() {
+            next_text_sigs = self.layout.as_ref().map(|t| text_owner_rects(t).0);
         }
         if next_boxes.is_none() || next_metrics.is_none() {
             if let Some(tree) = self.layout.as_ref() {
@@ -2989,8 +2988,11 @@ impl Page {
                 }
             }
         }
-        {
+        let styles_epoch = {
             let mut s = state_mut!();
+            if let Some(map) = next_text_sigs {
+                s.text_owner_sigs = map;
+            }
             s.boxes = next_boxes.unwrap_or_default();
             s.metrics = next_metrics.unwrap_or_default();
             self.layout_epoch = s.geom_epoch;
@@ -2998,7 +3000,8 @@ impl Page {
             s.paint_patch.clear();
             s.layout_full = false;
             fixed_epoch_ops += 5;
-        }
+            s.styles_seq
+        };
         if std::env::var_os("VEYRA_DEBUG_PUMP").is_some() {
             eprintln!("REBUILD tail damage={:?} since_start={:?}", t_tail.elapsed(), t0.elapsed());
         }
@@ -3007,7 +3010,6 @@ impl Page {
         self.paint_stale = true;
         self.layout_generation += 1;
         fixed_epoch_ops += 2;
-        let styles_epoch = state_ref!().styles_seq;
         let t = &mut self.timings;
         t.fixed_borrows += fixed_borrows;
         t.fixed_borrows_max = t.fixed_borrows_max.max(fixed_borrows);
