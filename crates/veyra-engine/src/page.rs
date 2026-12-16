@@ -3977,13 +3977,29 @@ impl Page {
         let scroll = self.state.borrow().scroll;
         let caret_now = self.focused_caret();
         let bounds = Rect::new(0.0, 0.0, canvas.width as f32, canvas.height as f32);
-        regions.retain(|r| !r.is_empty());
+        // Clip every damage rect to the visible viewport and merge overlapping
+        // rects before painting, so no pixel is painted twice in one frame by
+        // two regions (or by a region reaching outside the canvas).
         let mut kept: Vec<Rect> = Vec::with_capacity(regions.len());
         for r in regions {
-            if !kept.iter().any(|k| k.contains_rect(&r)) {
-                kept.retain(|k| !r.contains_rect(k));
-                kept.push(r);
+            let mut r = r.intersection(&bounds);
+            if r.is_empty() {
+                continue;
             }
+            loop {
+                if let Some(pos) = kept.iter().position(|k| !k.intersection(&r).is_empty()) {
+                    let k = kept.swap_remove(pos);
+                    r = Rect::new(
+                        k.x.min(r.x),
+                        k.y.min(r.y),
+                        k.right().max(r.right()) - k.x.min(r.x),
+                        k.bottom().max(r.bottom()) - k.y.min(r.y),
+                    );
+                } else {
+                    break;
+                }
+            }
+            kept.push(r);
         }
         if kept.is_empty() {
             return canvas;
