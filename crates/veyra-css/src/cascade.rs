@@ -715,7 +715,7 @@ pub struct StyleEngine {
     /// `invalidate_keys`), not verified on read.
     node_keys: HashMap<NodeId, u32, FxBuild>,
     /// The document base a cached style may have resolved a URL against.
-    memo_base: Option<String>,
+    memo_base: Option<Url>,
     /// Set when the document uses a query container: `cq` units resolve
     /// against a container's size, which the key does not hold, so nothing is
     /// cached until the sheets change.
@@ -735,6 +735,12 @@ pub struct StyleEngine {
     /// unit, the only lengths the document-wide font ratios can move. A page
     /// with none of them needs no restyle when the ratios change.
     font_units_used: std::cell::Cell<bool>,
+    /// Computed-style entries rewritten since the page last read this list.
+    /// `style_changes_all` means the whole map was rebuilt or cleared, so the
+    /// consumer must scan all entries once.
+    pub style_changes_all: bool,
+    pub changed_style_nodes: Vec<NodeId>,
+    pub changed_style_pseudos: Vec<(NodeId, PseudoElement)>,
 }
 
 /// Fast hasher for memo lookups. The memo keys are already compared in full
@@ -1006,6 +1012,43 @@ impl StyleEngine {
             cache_pass: false,
             pseudo_masks: 0xFF,
             font_units_used: std::cell::Cell::new(false),
+            style_changes_all: false,
+            changed_style_nodes: Vec::new(),
+            changed_style_pseudos: Vec::new(),
+        }
+    }
+
+    /// Hands the page the style entries rewritten since the last call. The
+    /// caller returns the emptied vectors through `recycle_style_changes` so
+    /// their buffers are reused.
+    pub fn take_style_changes(
+        &mut self,
+    ) -> (bool, Vec<NodeId>, Vec<(NodeId, PseudoElement)>) {
+        (
+            std::mem::replace(&mut self.style_changes_all, false),
+            std::mem::take(&mut self.changed_style_nodes),
+            std::mem::take(&mut self.changed_style_pseudos),
+        )
+    }
+
+    pub fn recycle_style_changes(
+        &mut self,
+        mut nodes: Vec<NodeId>,
+        mut pseudos: Vec<(NodeId, PseudoElement)>,
+    ) {
+        nodes.clear();
+        pseudos.clear();
+        self.changed_style_nodes = nodes;
+        self.changed_style_pseudos = pseudos;
+    }
+
+    fn put_style(&mut self, node: NodeId, style: Rc<ComputedStyle>) {
+        if self.styles.get(&node).is_some_and(|old| Rc::ptr_eq(old, &style)) {
+            return;
+        }
+        self.styles.insert(node, style);
+        if !self.style_changes_all {
+            self.changed_style_nodes.push(node);
         }
     }
 
@@ -1128,10 +1171,9 @@ impl StyleEngine {
     /// Re-reads the two things a pass can change that no `StyleKey` holds: the
     /// document base URL and the query-container flag.
     fn note_memo_env(&mut self, doc: &Document) {
-        let base = doc.base_url.to_string();
-        if self.memo_base.as_deref() != Some(base.as_str()) {
+        if self.memo_base.as_ref() != Some(&doc.base_url) {
             self.clear_style_memo("document base changed");
-            self.memo_base = Some(base);
+            self.memo_base = Some(doc.base_url.clone());
         }
     }
 
@@ -1264,6 +1306,9 @@ impl StyleEngine {
         self.author_scopes.clear();
         self.styles.clear();
         self.pseudo.clear();
+        self.style_changes_all = true;
+        self.changed_style_nodes.clear();
+        self.changed_style_pseudos.clear();
         self.clear_style_memo("author sheets cleared");
         self.memo_unsafe = false;
     }
@@ -1457,6 +1502,9 @@ impl StyleEngine {
         self.layer_ranks = build_layer_ranks(&self.ua, &self.author);
         self.styles.clear();
         self.pseudo.clear();
+        self.style_changes_all = true;
+        self.changed_style_nodes.clear();
+        self.changed_style_pseudos.clear();
         self.stats = self.collect_stats();
         self.fallback = ComputedStyle::initial();
         // The memo survives this pass, so the next full pass (a scroll, a
@@ -1499,7 +1547,7 @@ impl StyleEngine {
             root_key = again.1;
         }
         self.root_font_size = root_style.font_size;
-        self.styles.insert(html, root_style.clone());
+        self.put_style(html, root_style.clone());
         self.stats.elements += 1;
         self.compute_pseudos(doc, html, &root_style);
         self.style_children(doc, html, &root_style, root_key, self.media.viewport.w);
@@ -1539,7 +1587,7 @@ impl StyleEngine {
             self.stats.candidates += candidates;
             self.stats.declarations += decls;
             let style = Rc::new(style);
-            self.styles.insert(n, style.clone());
+            self.put_style(n, style.clone());
             self.compute_pseudos(doc, n, &style);
         }
         let parent_style = doc
@@ -1561,7 +1609,7 @@ impl StyleEngine {
             self.clear_style_memo("root font size changed");
             child_key = None;
         }
-        self.styles.insert(node, style.clone());
+        self.put_style(node, style.clone());
         self.compute_pseudos(doc, node, &style);
         let content_w = content_width_of(&style, self.media.viewport.w);
         self.style_children(doc, node, &style, child_key, content_w);
@@ -1853,7 +1901,7 @@ impl StyleEngine {
             };
             let (style, child_key) =
                 self.styled(doc, child, parent_style, parent_key, parent_key.is_some(), pos);
-            self.styles.insert(child, style.clone());
+            self.put_style(child, style.clone());
             self.stats.elements += 1;
             // Descendants of a query container resolve `cqw`/`cqh` against its
             // size, so publish the container's size for the subtree.
@@ -1951,7 +1999,14 @@ impl StyleEngine {
             let (mut style, _, _, _, _) = self.compute_style(doc, node, parent_style, Some(pe));
             if let Some(raw) = style.content.clone() {
                 style.content = Some(resolve_content(&raw, doc, node));
-                self.pseudo.insert((node, pe), Rc::new(style));
+                let style = Rc::new(style);
+                let key = (node, pe);
+                if !self.pseudo.get(&key).is_some_and(|old| Rc::ptr_eq(old, &style)) {
+                    self.pseudo.insert(key, style);
+                    if !self.style_changes_all {
+                        self.changed_style_pseudos.push(key);
+                    }
+                }
                 self.stats.pseudo_elements += 1;
             }
         }

@@ -457,6 +457,12 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         restyled_elements_max,
         restyled_elements_incremental_max,
         restyle_frames,
+        style_frame_allocs,
+        style_frame_allocs_max,
+        style_map_scans,
+        style_map_scans_max,
+        style_restyle_roots,
+        style_restyle_roots_max,
     ) = {
         let s = page.state.borrow();
         (
@@ -468,6 +474,12 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
             s.restyled_elements_max,
             s.restyled_elements_incremental_max,
             s.restyle_frames,
+            s.style_frame_allocs,
+            s.style_frame_allocs_max,
+            s.style_map_scans,
+            s.style_map_scans_max,
+            s.style_restyle_roots,
+            s.style_restyle_roots_max,
         )
     };
     let (boxes_laid, boxes_laid_max, layout_frames, table_column_reflows, table_append_fallbacks) = page
@@ -562,6 +574,12 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "restyled_elements_max": restyled_elements_max,
         "restyled_elements_incremental_max": restyled_elements_incremental_max,
         "restyle_frames": restyle_frames,
+        "style_frame_allocs": style_frame_allocs,
+        "style_frame_allocs_max": style_frame_allocs_max,
+        "style_map_scans": style_map_scans,
+        "style_map_scans_max": style_map_scans_max,
+        "style_restyle_roots": style_restyle_roots,
+        "style_restyle_roots_max": style_restyle_roots_max,
         "boxes_laid": boxes_laid,
         "boxes_laid_max": boxes_laid_max,
         "layout_frames": layout_frames,

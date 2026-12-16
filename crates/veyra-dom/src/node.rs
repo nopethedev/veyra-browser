@@ -400,10 +400,27 @@ impl Document {
 
     /// Recomputes slot assignment for every shadow host.
     pub fn distribute_slots(&mut self) {
+        let any_live = self
+            .shadow_roots
+            .keys()
+            .any(|host| self.is_in_document(*host));
+        if !any_live {
+            if !self.slot_assignments.is_empty() || !self.assigned_slot.is_empty() {
+                self.slot_assignments.clear();
+                self.assigned_slot.clear();
+                self.bump_child_epoch();
+            }
+            return;
+        }
         self.slot_assignments.clear();
         self.assigned_slot.clear();
         self.bump_child_epoch();
-        let hosts: Vec<(NodeId, NodeId)> = self.shadow_roots.iter().map(|(h, r)| (*h, *r)).collect();
+        let hosts: Vec<(NodeId, NodeId)> = self
+            .shadow_roots
+            .iter()
+            .filter(|(h, _)| self.is_in_document(**h))
+            .map(|(h, r)| (*h, *r))
+            .collect();
         for (host, root) in hosts {
             let light: Vec<NodeId> = self.children(host).to_vec();
             // Slots in tree order: when two slots share a name, the first one

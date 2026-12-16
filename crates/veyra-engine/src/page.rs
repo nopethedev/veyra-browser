@@ -937,6 +937,9 @@ pub struct Page {
     resolved_fonts_loaded: usize,
     /// Font faces seen in styles that changed since the last rebuild.
     used_faces: HashSet<(String, bool, u16)>,
+    /// Inputs of the document-wide `ch`/`ex` measurement: fonts-loaded count,
+    /// body style and the ratios set from them. Unchanged frames skip it.
+    font_ratios_cache: Option<(usize, Rc<veyra_css::ComputedStyle>, (f32, f32))>,
     /// Inline `<style>` text with `@font-face`, rescanned only when sheets change.
     inline_font_styles: Vec<String>,
     inline_font_styles_scanned: bool,
@@ -1905,6 +1908,7 @@ impl Page {
             resolved_pseudos: HashMap::new(),
             resolved_fonts_loaded: 0,
             used_faces: HashSet::new(),
+            font_ratios_cache: None,
             inline_font_styles: Vec::new(),
             inline_font_styles_scanned: false,
             fonts_ms: 0,
@@ -2246,6 +2250,16 @@ impl Page {
         // the whole document on each rebuild was what a page with a ticking
         // timer paid every frame, and why scrolling such pages stuttered.
         let sheet_count;
+        let mut page_style_allocs = 0u64;
+        let mut page_style_scans = 0u64;
+        let (style_allocs_start, style_scans_start, style_roots_start) = {
+            let s = self.state.borrow();
+            (
+                s.style_frame_allocs,
+                s.style_map_scans,
+                s.style_restyle_roots,
+            )
+        };
         {
             let mut s = self.state.borrow_mut();
             s.doc.distribute_slots();
@@ -2330,51 +2344,98 @@ impl Page {
         }
         {
             let s = self.state.borrow();
-            for (node, style) in s.styles.styles.iter() {
-                if self
-                    .resolved_styles
-                    .get(node)
-                    .is_some_and(|old| Rc::ptr_eq(old, style))
-                {
-                    continue;
+            if s.styles.style_changes_all {
+                for (node, style) in s.styles.styles.iter() {
+                    page_style_scans += 1;
+                    if self
+                        .resolved_styles
+                        .get(node)
+                        .is_some_and(|old| Rc::ptr_eq(old, style))
+                    {
+                        continue;
+                    }
+                    add_style_font_faces(style, &mut self.used_faces);
                 }
-                add_style_font_faces(style, &mut self.used_faces);
-            }
-            for ((node, pe), style) in s.styles.pseudo.iter() {
-                if self
-                    .resolved_pseudos
-                    .get(&(*node, *pe))
-                    .is_some_and(|old| Rc::ptr_eq(old, style))
-                {
-                    continue;
+                for ((node, pe), style) in s.styles.pseudo.iter() {
+                    page_style_scans += 1;
+                    if self
+                        .resolved_pseudos
+                        .get(&(*node, *pe))
+                        .is_some_and(|old| Rc::ptr_eq(old, style))
+                    {
+                        continue;
+                    }
+                    add_style_font_faces(style, &mut self.used_faces);
                 }
-                add_style_font_faces(style, &mut self.used_faces);
+            } else {
+                for &node in &s.styles.changed_style_nodes {
+                    page_style_scans += 1;
+                    let Some(style) = s.styles.styles.get(&node) else { continue };
+                    if self
+                        .resolved_styles
+                        .get(&node)
+                        .is_some_and(|old| Rc::ptr_eq(old, style))
+                    {
+                        continue;
+                    }
+                    add_style_font_faces(style, &mut self.used_faces);
+                }
+                for &key in &s.styles.changed_style_pseudos {
+                    page_style_scans += 1;
+                    let Some(style) = s.styles.pseudo.get(&key) else { continue };
+                    if self
+                        .resolved_pseudos
+                        .get(&key)
+                        .is_some_and(|old| Rc::ptr_eq(old, style))
+                    {
+                        continue;
+                    }
+                    add_style_font_faces(style, &mut self.used_faces);
+                }
             }
         }
-        let used_faces = self.used_faces.clone();
+        let used_faces = std::mem::take(&mut self.used_faces);
         let t_fonts = std::time::Instant::now();
         self.load_pending_fonts(&used_faces);
+        self.used_faces = used_faces;
         if trace { eprintln!("REBUILD fonts ms={} loaded={}", t_fonts.elapsed().as_millis(), self.fonts_loaded); }
         // `ch`/`ex` are font metrics, and the page's own faces are in the
         // FontSystem only now. Refresh the ratios; when they moved, restyle so
         // lengths such as `inline-size: 16ch` resolve against the real font.
-        let (ch_ratio, ex_ratio) = {
+        let (need_ratios, body_style) = {
             let s = self.state.borrow();
             let node = s.doc.body().unwrap_or(s.doc.root);
-            let mut spec = veyra_layout::FontSpec::from_style(&s.styles.style(node));
-            spec.size = 16.0;
-            spec.letter_spacing = 0.0;
-            let zero = veyra_layout::TextMeasure::measure(&*self.fonts, "0", &spec);
-            let x = veyra_layout::TextMeasure::measure(&*self.fonts, "x", &spec);
-            (
-                if zero > 0.0 { zero / 16.0 } else { 0.5 },
-                if x > 0.0 { x / 16.0 } else { 0.5 },
-            )
+            let style = s.styles.styles.get(&node).cloned();
+            let cached = self.font_ratios_cache.as_ref().is_some_and(|(fl, st, (ch, ex))| {
+                *fl == self.fonts_loaded
+                    && style.as_ref().is_some_and(|z| Rc::ptr_eq(z, st))
+                    && veyra_css::values::font_ratios() == (*ch, *ex)
+            });
+            (!cached, style)
+        };
+        let ratios_moved = if need_ratios {
+            if let Some(style) = body_style.clone() {
+                let mut spec = veyra_layout::FontSpec::from_style(&style);
+                spec.size = 16.0;
+                spec.letter_spacing = 0.0;
+                let zero = veyra_layout::TextMeasure::measure(&*self.fonts, "0", &spec);
+                let x = veyra_layout::TextMeasure::measure(&*self.fonts, "x", &spec);
+                let ch_ratio = if zero > 0.0 { zero / 16.0 } else { 0.5 };
+                let ex_ratio = if x > 0.0 { x / 16.0 } else { 0.5 };
+                let moved = veyra_css::values::set_font_ratios(ch_ratio, ex_ratio);
+                self.font_ratios_cache =
+                    Some((self.fonts_loaded, style, veyra_css::values::font_ratios()));
+                moved
+            } else {
+                self.font_ratios_cache = None;
+                false
+            }
+        } else {
+            false
         };
         // With no `ch`/`ex` length in any winning declaration, the ratios feed
         // nothing, and a restyle over the whole document would change no style.
         // dom-large paid 42 ms for that on every load.
-        let ratios_moved = veyra_css::values::set_font_ratios(ch_ratio, ex_ratio);
         if ratios_moved && self.state.borrow().styles.uses_font_units() {
             let t_ratio = std::time::Instant::now();
             let mut s = self.state.borrow_mut();
@@ -2394,7 +2455,22 @@ impl Page {
                 &mut self.resolved_styles,
                 &mut self.resolved_pseudos,
                 fonts_changed,
+                &mut page_style_scans,
             );
+        }
+        {
+            let mut s = self.state.borrow_mut();
+            let frame_allocs = s
+                .style_frame_allocs
+                .saturating_sub(style_allocs_start)
+                + page_style_allocs;
+            let frame_scans = s.style_map_scans.saturating_sub(style_scans_start) + page_style_scans;
+            let frame_roots = s.style_restyle_roots.saturating_sub(style_roots_start);
+            s.style_frame_allocs += page_style_allocs;
+            s.style_frame_allocs_max = s.style_frame_allocs_max.max(frame_allocs);
+            s.style_map_scans += page_style_scans;
+            s.style_map_scans_max = s.style_map_scans_max.max(frame_scans);
+            s.style_restyle_roots_max = s.style_restyle_roots_max.max(frame_roots);
         }
         let cpu_style_end = thread_cpu_ns();
         let t1 = std::time::Instant::now();
@@ -2458,12 +2534,14 @@ impl Page {
                     s.styles.set_viewport(self.viewport.w, self.viewport.h);
                     let DomState { styles, doc, .. } = &mut *s;
                     styles.compute(doc);
+                    let mut extra_scans = 0u64;
                     resolve_normal_line_heights_cached(
                         styles,
                         &*self.fonts,
                         &mut self.resolved_styles,
                         &mut self.resolved_pseudos,
                         false,
+                        &mut extra_scans,
                     );
                     s.styles_seq = s.mutation_seq;
                 }
@@ -6733,6 +6811,7 @@ fn resolve_normal_line_heights_cached(
     resolved: &mut HashMap<NodeId, Rc<veyra_css::ComputedStyle>>,
     resolved_pseudos: &mut HashMap<(NodeId, veyra_css::cascade::PseudoElement), Rc<veyra_css::ComputedStyle>>,
     fonts_changed: bool,
+    scans: &mut u64,
 ) {
     let resolve = |style: &mut Rc<veyra_css::ComputedStyle>| {
         if !style.line_height_normal {
@@ -6743,27 +6822,55 @@ fn resolve_normal_line_heights_cached(
             Rc::make_mut(style).line_height = used;
         }
     };
+    let (all_changed, changed_nodes, changed_pseudos) = styles.take_style_changes();
     if fonts_changed {
         resolved.clear();
         resolved_pseudos.clear();
     }
-    for (node, style) in styles.styles.iter_mut() {
-        if resolved.get(node).is_some_and(|old| Rc::ptr_eq(old, style)) {
-            continue;
+    if fonts_changed || all_changed {
+        for (node, style) in styles.styles.iter_mut() {
+            *scans += 1;
+            if resolved.get(node).is_some_and(|old| Rc::ptr_eq(old, style)) {
+                continue;
+            }
+            resolve(style);
+            resolved.insert(*node, style.clone());
         }
-        resolve(style);
-        resolved.insert(*node, style.clone());
-    }
-    for ((node, pe), style) in styles.pseudo.iter_mut() {
-        if resolved_pseudos
-            .get(&(*node, *pe))
-            .is_some_and(|old| Rc::ptr_eq(old, style))
-        {
-            continue;
+        for ((node, pe), style) in styles.pseudo.iter_mut() {
+            *scans += 1;
+            if resolved_pseudos
+                .get(&(*node, *pe))
+                .is_some_and(|old| Rc::ptr_eq(old, style))
+            {
+                continue;
+            }
+            resolve(style);
+            resolved_pseudos.insert((*node, *pe), style.clone());
         }
-        resolve(style);
-        resolved_pseudos.insert((*node, *pe), style.clone());
+    } else {
+        for &node in &changed_nodes {
+            *scans += 1;
+            let Some(style) = styles.styles.get_mut(&node) else { continue };
+            if resolved.get(&node).is_some_and(|old| Rc::ptr_eq(old, style)) {
+                continue;
+            }
+            resolve(style);
+            resolved.insert(node, style.clone());
+        }
+        for &key in &changed_pseudos {
+            *scans += 1;
+            let Some(style) = styles.pseudo.get_mut(&key) else { continue };
+            if resolved_pseudos
+                .get(&key)
+                .is_some_and(|old| Rc::ptr_eq(old, style))
+            {
+                continue;
+            }
+            resolve(style);
+            resolved_pseudos.insert(key, style.clone());
+        }
     }
+    styles.recycle_style_changes(changed_nodes, changed_pseudos);
 }
 
 /// Collects the `background-image` URL of every box in the tree. These are

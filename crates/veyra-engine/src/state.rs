@@ -210,6 +210,24 @@ pub struct DomState {
     /// Largest restyle in a rebuild frame (full-document pass excluded).
     pub restyled_elements_incremental_max: u64,
     pub restyle_frames: u64,
+    /// Heap containers created in the style phase per rebuild, and the most in
+    /// one rebuild. Counters for the per-frame overhead of the restyle path.
+    pub style_frame_allocs: u64,
+    pub style_frame_allocs_max: u64,
+    /// Style/pseudo map entries visited by full-map scans per rebuild.
+    pub style_map_scans: u64,
+    pub style_map_scans_max: u64,
+    /// Dirty roots handled by incremental restyle passes per rebuild.
+    pub style_restyle_roots: u64,
+    pub style_restyle_roots_max: u64,
+    /// Reused buffers for the incremental restyle loop, so a frame that
+    /// touches a few nodes does not allocate fresh containers each time.
+    restyle_nodes_buf: Vec<NodeId>,
+    restyle_patched_buf: Vec<NodeId>,
+    restyle_patch_buf: Vec<NodeId>,
+    restyle_changed_buf: Vec<NodeId>,
+    restyle_snapshots_buf: Vec<StyleSnap>,
+    restyle_stack_buf: Vec<NodeId>,
     /// A `<link>` was inserted, removed or had `rel`/`href`/`media` changed,
     /// so the stylesheet link set has to be read again. The pump used to walk
     /// every element to recount links on every frame; this flag replaces it.
@@ -383,6 +401,18 @@ impl DomState {
             restyled_elements_max: 0,
             restyled_elements_incremental_max: 0,
             restyle_frames: 0,
+            style_frame_allocs: 0,
+            style_frame_allocs_max: 0,
+            style_map_scans: 0,
+            style_map_scans_max: 0,
+            style_restyle_roots: 0,
+            style_restyle_roots_max: 0,
+            restyle_nodes_buf: Vec::new(),
+            restyle_patched_buf: Vec::new(),
+            restyle_patch_buf: Vec::new(),
+            restyle_changed_buf: Vec::new(),
+            restyle_snapshots_buf: Vec::new(),
+            restyle_stack_buf: Vec::new(),
             css_links_dirty: false,
             boxes: HashMap::new(),
             svg_boxes: HashMap::new(),
@@ -694,30 +724,35 @@ impl DomState {
         }
         self.sheets_dirty = false;
         let restyle_started = std::time::Instant::now();
+        let mut frame_scans = 0u64;
+        let mut frame_allocs = 0u64;
+        let mut frame_roots = 0u64;
         // A node whose ancestor is also queued is restyled with it. Scripts
         // that build a table or list insert hundreds of rows under one
         // parent; they collapse to that parent's subtree here instead of
         // restyling the whole document (IANA's DataTables, Dawn's theme).
-        let nodes: Vec<NodeId> = if self.full_restyle {
-            Vec::new()
-        } else {
-            let queued: HashSet<NodeId> = self.dirty_nodes.iter().copied().collect();
-            queued
-                .iter()
-                .copied()
-                .filter(|n| {
-                    let mut cur = self.doc.parent(*n);
-                    while let Some(p) = cur {
-                        // An element-only restyle does not cover its subtree.
-                        if queued.contains(&p) && !self.element_only.contains(&p) {
-                            return false;
-                        }
-                        cur = self.doc.parent(p);
+        let mut nodes = std::mem::take(&mut self.restyle_nodes_buf);
+        nodes.clear();
+        if !self.full_restyle {
+            for &n in &self.dirty_nodes {
+                let mut cur = self.doc.parent(n);
+                let mut covered = false;
+                while let Some(p) = cur {
+                    // An element-only restyle does not cover its subtree.
+                    if self.dirty_nodes.contains(&p) && !self.element_only.contains(&p) {
+                        covered = true;
+                        break;
                     }
-                    true
-                })
-                .collect()
-        };
+                    cur = self.doc.parent(p);
+                }
+                if !covered {
+                    if nodes.len() == nodes.capacity() {
+                        frame_allocs += 1;
+                    }
+                    nodes.push(n);
+                }
+            }
+        }
         if self.full_restyle || nodes.len() > 256 {
             if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() || std::env::var_os("VEYRA_DEBUG_LOAD").is_some() {
                 eprintln!(
@@ -740,8 +775,10 @@ impl DomState {
             self.full_restyle = false;
             self.geom_epoch += 1;
             self.layout_full = true;
+            self.restyle_nodes_buf = nodes;
             return;
         }
+        frame_roots += nodes.len() as u64;
         // `:has()` answers are cached per style pass; this is a new one.
         veyra_dom::selector::clear_has_cache();
         let queued_len = self.dirty_nodes.len();
@@ -766,12 +803,22 @@ impl DomState {
         // the document (testsite's Shadow DOM test removes the host it built),
         // and counting that entry forced every later restyle on the page into
         // a full-document layout: 84 of 175 rebuilds in a 4 s wait.
+        frame_scans += self.doc.shadow_roots.len() as u64;
         let mut full = self
             .doc
             .shadow_roots
             .keys()
             .any(|host| self.doc.is_in_document(*host));
-        let mut patched: Vec<NodeId> = Vec::new();
+        let mut patched = std::mem::take(&mut self.restyle_patched_buf);
+        patched.clear();
+        let mut snapshots = std::mem::take(&mut self.restyle_snapshots_buf);
+        snapshots.clear();
+        let mut stack = std::mem::take(&mut self.restyle_stack_buf);
+        stack.clear();
+        let mut node_patch = std::mem::take(&mut self.restyle_patch_buf);
+        node_patch.clear();
+        let mut node_changed = std::mem::take(&mut self.restyle_changed_buf);
+        node_changed.clear();
         let dbg_t = std::env::var_os("VEYRA_DEBUG_PUMP").is_some().then(std::time::Instant::now);
         let (mut t_snap, mut t_restyle, mut t_cmp) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
         let mut restyled_elements = 0usize;
@@ -783,7 +830,7 @@ impl DomState {
                 .collect();
             eprintln!("[frame] restyle roots={} {}", nodes.len(), roots.join(","));
         }
-        for node in nodes {
+        for &node in &nodes {
             // A text node has no style of its own: its characters are laid out
             // in its parent element, so that element is the dirty root for
             // layout. Without this a text edit (`textContent = ...`) or an
@@ -798,54 +845,17 @@ impl DomState {
                 }
             }
             let ts = std::time::Instant::now();
-            let snapshot = if element_only.contains(&node) {
-                self.style_snapshot_self(node)
+            snapshots.clear();
+            let elem_only_root = element_only.contains(&node);
+            let has_snapshot = if elem_only_root {
+                self.style_snapshot_self(node, &mut snapshots, &mut frame_allocs);
+                true
             } else {
-                self.style_snapshot(node)
+                self.style_snapshot(node, &mut snapshots, &mut stack, &mut frame_allocs)
             };
             t_snap += ts.elapsed();
-            restyled_elements += snapshot.as_ref().map_or(0, |s| s.len());
-            // Too large to snapshot, but only the element's own matches can
-            // have changed: when its style (and generated content) come out
-            // the same, nothing at all changed. `<body>` class toggles land here.
-            if snapshot.is_none() && element_only.contains(&node) {
-                use veyra_css::cascade::PseudoElement;
-                let before = |st: &Self| {
-                    (
-                        st.styles.styles.get(&node).cloned(),
-                        st.styles.pseudo.get(&(node, PseudoElement::Before)).cloned(),
-                        st.styles.pseudo.get(&(node, PseudoElement::After)).cloned(),
-                    )
-                };
-                let old = before(self);
-                {
-                    let DomState { styles, doc, .. } = self;
-                    styles.restyle_element(doc, node);
-                }
-                let new = before(self);
-                let same_rc = |a: &Option<Rc<veyra_css::ComputedStyle>>, b: &Option<Rc<veyra_css::ComputedStyle>>| match (a, b) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => Rc::ptr_eq(a, b) || **a == **b,
-                    _ => false,
-                };
-                if !(old.0.is_some() && same_rc(&old.0, &new.0) && same_rc(&old.1, &new.1) && same_rc(&old.2, &new.2)) {
-                    if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
-                        eprintln!(
-                            "[damage] full: element-only changed <{}> id={:?} class={:?} style={} before={} after={}",
-                            self.doc.tag_name(node),
-                            self.doc.attr(node, "id"),
-                            self.doc.attr(node, "class"),
-                            !same_rc(&old.0, &new.0),
-                            !same_rc(&old.1, &new.1),
-                            !same_rc(&old.2, &new.2)
-                        );
-                    }
-                    geom = true;
-                    full = true;
-                }
-                continue;
-            }
-            if snapshot.is_none() {
+            restyled_elements += snapshots.len();
+            if !has_snapshot {
                 if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
                     eprintln!(
                         "[damage] full: no style snapshot for {node:?} <{}> id={:?} class={:?}",
@@ -859,24 +869,30 @@ impl DomState {
             }
             let ts = std::time::Instant::now();
             let DomState { styles, doc, .. } = self;
-            if element_only.contains(&node) {
+            if elem_only_root {
                 styles.restyle_element(doc, node);
             } else {
                 styles.restyle_subtree(doc, node);
             }
             t_restyle += ts.elapsed();
             let ts = std::time::Instant::now();
-            if let Some(snapshot) = snapshot {
-                let mut node_patch = Vec::new();
-                let mut node_changed = Vec::new();
-                if self.paint_only_change(&snapshot, &mut node_patch, &mut node_changed) {
-                    patched.extend(node_patch);
+            if has_snapshot {
+                node_patch.clear();
+                node_changed.clear();
+                if self.paint_only_change(&snapshots, &mut node_patch, &mut node_changed) {
+                    if patched.len() + node_patch.len() > patched.capacity() {
+                        frame_allocs += 1;
+                    }
+                    patched.extend_from_slice(&node_patch);
                 } else {
                     // Even when the batch needs a relayout, every element whose
                     // style changed still has to be repainted, so its box goes
                     // into the damage set.
-                    patched.extend(node_changed.iter().copied());
-                    self.layout_dirty.extend(node_changed);
+                    if patched.len() + node_changed.len() > patched.capacity() {
+                        frame_allocs += 1;
+                    }
+                    patched.extend_from_slice(&node_changed);
+                    self.layout_dirty.extend(node_changed.iter().copied());
                     geom = true;
                     // Rectangle damage can only describe moved boxes. A change
                     // to stacking, a transform or the box's positioning
@@ -884,7 +900,7 @@ impl DomState {
                     // ::before/::after has no box entry at all: those need a
                     // full repaint.
                     use veyra_css::cascade::PseudoElement;
-                    for snap in &snapshot {
+                    for snap in &snapshots {
                         if let (Some(old), Some(new)) = (&snap.style, self.styles.styles.get(&snap.node)) {
                             if !Rc::ptr_eq(old, new)
                                 && (old.z_index != new.z_index
@@ -965,10 +981,16 @@ impl DomState {
             // A changed element with no box of its own (an SVG's contents) is
             // repainted through the nearest ancestor box, which the paint pass
             // resolves from these ids.
-            self.paint_patch.extend(patched);
+            self.paint_patch.extend(patched.iter().copied());
         } else {
-            self.paint_patch.extend(patched);
+            self.paint_patch.extend(patched.iter().copied());
         }
+        self.restyle_patched_buf = patched;
+        self.restyle_snapshots_buf = snapshots;
+        self.restyle_stack_buf = stack;
+        self.restyle_patch_buf = node_patch;
+        self.restyle_changed_buf = node_changed;
+        self.restyle_nodes_buf = nodes;
         self.styles_seq = seq;
         self.subtree_restyles += 1;
         self.restyled_elements += restyled_elements as u64;
@@ -977,6 +999,12 @@ impl DomState {
             .restyled_elements_incremental_max
             .max(restyled_elements as u64);
         self.restyle_frames += 1;
+        self.style_frame_allocs += frame_allocs;
+        self.style_frame_allocs_max = self.style_frame_allocs_max.max(frame_allocs);
+        self.style_map_scans += frame_scans;
+        self.style_map_scans_max = self.style_map_scans_max.max(frame_scans);
+        self.style_restyle_roots += frame_roots;
+        self.style_restyle_roots_max = self.style_restyle_roots_max.max(frame_roots);
         self.subtree_restyle_ns += restyle_started.elapsed().as_nanos() as u64;
     }
 
@@ -984,33 +1012,53 @@ impl DomState {
     /// its descendants. Walking the whole subtree just to list elements the
     /// restyle will not touch was most of the per-frame snapshot cost on a
     /// growing table.
-    fn style_snapshot_self(&self, node: NodeId) -> Option<Vec<StyleSnap>> {
+    fn style_snapshot_self(
+        &self,
+        node: NodeId,
+        out: &mut Vec<StyleSnap>,
+        allocs: &mut u64,
+    ) {
         use veyra_css::cascade::PseudoElement;
         if !self.doc.is_element(node) {
-            return Some(Vec::new());
+            return;
         }
-        Some(vec![StyleSnap {
+        if out.len() == out.capacity() {
+            *allocs += 1;
+        }
+        out.push(StyleSnap {
             node,
             style: self.styles.styles.get(&node).cloned(),
             before: self.styles.pseudo.get(&(node, PseudoElement::Before)).cloned(),
             after: self.styles.pseudo.get(&(node, PseudoElement::After)).cloned(),
             marker: self.styles.pseudo.get(&(node, PseudoElement::Marker)).cloned(),
-        }])
+        });
     }
 
     /// Styles of `node`'s element subtree (with `::before`/`::after`), or
     /// None when it is too large to be worth comparing or holds SVG, whose
     /// paint data is resolved at layout time.
-    fn style_snapshot(&self, node: NodeId) -> Option<Vec<StyleSnap>> {
+    fn style_snapshot(
+        &self,
+        node: NodeId,
+        out: &mut Vec<StyleSnap>,
+        stack: &mut Vec<NodeId>,
+        allocs: &mut u64,
+    ) -> bool {
         use veyra_css::cascade::PseudoElement;
-        let mut out = Vec::new();
-        let mut stack = vec![node];
+        stack.clear();
+        if stack.len() == stack.capacity() {
+            *allocs += 1;
+        }
+        stack.push(node);
         while let Some(n) = stack.pop() {
             if !self.doc.is_element(n) {
                 continue;
             }
             if out.len() >= 2000 {
-                return None;
+                return false;
+            }
+            if out.len() == out.capacity() {
+                *allocs += 1;
             }
             out.push(StyleSnap {
                 node: n,
@@ -1019,9 +1067,14 @@ impl DomState {
                 after: self.styles.pseudo.get(&(n, PseudoElement::After)).cloned(),
                 marker: self.styles.pseudo.get(&(n, PseudoElement::Marker)).cloned(),
             });
-            stack.extend(self.doc.children(n).iter().copied());
+            for &child in self.doc.children(n) {
+                if stack.len() == stack.capacity() {
+                    *allocs += 1;
+                }
+                stack.push(child);
+            }
         }
-        Some(out)
+        true
     }
 
     /// True when every restyled element of `snapshot` kept its layout; the

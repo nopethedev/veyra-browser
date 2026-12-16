@@ -846,6 +846,11 @@ fn container_size() -> (f32, f32) {
     current_container_size()
 }
 
+/// The document-wide `ch` and `ex` ratios currently installed.
+pub fn font_ratios() -> (f32, f32) {
+    (CH_RATIO.with(|c| c.get()), EX_RATIO.with(|c| c.get()))
+}
+
 /// Sets the em-relative advance of "0" and the x-height ratio. Returns whether
 /// either value changed, so the caller can restyle when lengths depend on them.
 pub fn set_font_ratios(ch: f32, ex: f32) -> bool {
