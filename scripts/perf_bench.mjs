@@ -23,7 +23,7 @@
 //   layout_ms              cumulative layout across rebuilds
 //   first_paint_ms         first full-viewport raster
 //   script_ms              script evaluation + DOMContentLoaded + event pump
-//   frame_p95_ms           48 scroll frames: timers + 120 px wheel + repaint
+//   frame_p95_ms           scroll frames: timers + 120 px wheel + repaint
 //   peak_rss_mb            peak resident set size
 //
 // Each metric reports the minimum, the median and the spread (max-min) over
@@ -45,8 +45,8 @@ const has = (name) => args.includes(`--${name}`);
 // Runs per page. The first WARMUP runs are thrown away: the first process of
 // a page pays for the file cache and for the engine's own startup writes, and
 // on this shared VM one run can land while another tenant is busy.
-const RUNS = Math.max(1, Number(flag('runs', flag('repeat', 15))));
-const WARMUP = Math.max(0, Number(flag('warmup', 1)));
+const RUNS = Math.max(1, Number(flag('runs', flag('repeat', 18))));
+const WARMUP = Math.max(0, Number(flag('warmup', 3)));
 // Pause between builds in an A/B page, so the next build starts from a
 // quieter machine. Milliseconds; 0 disables it.
 const COOLDOWN = Math.max(0, Number(flag('cooldown', 400)));
@@ -59,8 +59,11 @@ const AB = flag('ab', '')
   .filter(Boolean);
 const VIEWPORT = flag('viewport', '1024x768');
 const [WIDTH, HEIGHT] = VIEWPORT.split('x').map(Number);
-const WAIT = Number(flag('wait', 4000));
-const FRAMES = Number(flag('frames', 48));
+// Big sample by default: a 12 s timed loop plus 200 scroll frames per run,
+// with 21 samples a side and the first 3 dropped.  The work per sample must
+// dwarf the host's timing noise for small engine wins to show up.
+const WAIT = Number(flag('wait', 12000));
+const FRAMES = Number(flag('frames', 200));
 const ONLY = flag('only', '');
 const OUT = flag('out', 'artifacts/perf/bench');
 const BASELINE = flag('baseline', 'perf/baseline.json');
@@ -486,7 +489,7 @@ const report = {
     'proc_cpu_ms = process user+system CPU from /proc/self/stat with the wait window subtracted; ' +
     'process_wall_ms = outer spawn wall time including startup; nav_to_first_paint_ms = navigation start to ' +
     'load finish plus first raster; parse_ms = HTML parse; style_ms/layout_ms = cumulative across rebuilds; ' +
-    'script_ms = script evaluation + DOMContentLoaded + event pump; frame_p95_ms = 48 scroll frames of ' +
+    'script_ms = script evaluation + DOMContentLoaded + event pump; frame_p95_ms = the scroll frames of ' +
     'timers + one 120 px wheel notch + repaint; peak_rss_mb = VmHWM.',
   rows: [],
 };
