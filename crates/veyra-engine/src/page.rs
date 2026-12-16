@@ -1566,15 +1566,29 @@ fn opaque_backdrop_rects(
             && s.background_color.a == 255
             && s.background_clip == BackgroundClip::BorderBox
         {
-            let inset = (s.border_radius * scale).ceil();
-            let r = Rect::new(m.x + inset, m.y + inset, m.w - 2.0 * inset, m.h - 2.0 * inset)
-                .intersection(&visible);
-            let x0 = r.x.ceil();
-            let y0 = r.y.ceil();
-            let x1 = r.right().floor();
-            let y1 = r.bottom().floor();
-            if x1 > x0 && y1 > y0 {
-                let cover = Rect::new(x0, y0, x1 - x0, y1 - y0);
+            // The rounded box covers a central cross: a full-width band
+            // between the top and bottom corner squares, plus a full-height
+            // band between the left and right corner squares. Leaving the
+            // corner squares to the layer underneath keeps antialiasing exact
+            // without painting the whole corner-radius ring twice.
+            let radius = (s.border_radius * scale).min(m.w.min(m.h) * 0.5);
+            let inset = radius.ceil() + 1.0;
+            let x0 = (m.x + inset).ceil().max(visible.x.ceil());
+            let y0 = (m.y + inset).ceil().max(visible.y.ceil());
+            let x1 = (m.right() - inset).floor().min(visible.right().floor());
+            let y1 = (m.bottom() - inset).floor().min(visible.bottom().floor());
+            let bx0 = m.x.ceil().max(visible.x.ceil());
+            let by0 = m.y.ceil().max(visible.y.ceil());
+            let bx1 = m.right().floor().min(visible.right().floor());
+            let by1 = m.bottom().floor().min(visible.bottom().floor());
+            let mut covers = Vec::with_capacity(2);
+            if x1 > x0 && by1 > by0 {
+                covers.push(Rect::new(x0, by0, x1 - x0, by1 - by0));
+            }
+            if bx1 > bx0 && y1 > y0 {
+                covers.push(Rect::new(bx0, y0, bx1 - bx0, y1 - y0));
+            }
+            for cover in covers {
                 out.push(cover);
                 // An opaque box also covers the solid background of every
                 // ancestor, which is painted before it.
@@ -1775,6 +1789,7 @@ fn paint_region_from_bands(
             cache: cfg.cache,
             paint_key: cfg.paint_key,
             opaque_holes: None,
+            opaque_covers: None,
         };
         let band_bounds = fresh.bounds();
         let fresh = paint_region(&band_cfg, fresh, band_bounds, FixedMode::Skip);
@@ -3832,6 +3847,7 @@ impl Page {
                     mutation: state.mutation_seq,
                 }),
                 opaque_holes: None,
+                opaque_covers: None,
             };
             Arc::new(veyra_paint::record_page(&config))
         };
@@ -3966,6 +3982,11 @@ impl Page {
             if background != self.paint_background {
                 self.band_cache.borrow_mut().clear();
             }
+            let scale = self.dpr.clamp(0.25, 8.0);
+            let w = (self.viewport.w * scale).round().max(1.0) as usize;
+            let h = (self.viewport.h * scale).round().max(1.0) as usize;
+            let bounds = Rect::new(0.0, 0.0, w as f32, h as f32);
+            let (full_cover, full_holes) = opaque_backdrop_rects(layout, scroll, self.dpr, bounds);
             let config = PaintConfig {
                 tree: layout,
                 fonts: &self.fonts,
@@ -3982,12 +4003,9 @@ impl Page {
                     styles: state.styles_seq,
                     mutation: state.mutation_seq,
                 }),
-                opaque_holes: None,
+                opaque_holes: Some(&full_holes),
+                opaque_covers: Some(&full_cover),
             };
-            let scale = self.dpr.clamp(0.25, 8.0);
-            let w = (self.viewport.w * scale).round().max(1.0) as usize;
-            let h = (self.viewport.h * scale).round().max(1.0) as usize;
-            let bounds = Rect::new(0.0, 0.0, w as f32, h as f32);
             let mut composed = None;
             // The first paint builds the initial frame directly; band reuse is
             // only useful once a later repaint can hit an unchanged range.
@@ -4222,6 +4240,7 @@ impl Page {
                 mutation: state.mutation_seq,
             }),
             opaque_holes: None,
+            opaque_covers: None,
         };
         // Content first, fixed boxes last: a full repaint paints them in that
         // order too, so doing it per region instead would let a later region's
@@ -4447,6 +4466,7 @@ impl Page {
                 mutation: state.mutation_seq,
             }),
             opaque_holes: None,
+            opaque_covers: None,
         };
         veyra_paint::paint_page(&config).to_png()
     }

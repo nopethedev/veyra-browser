@@ -42,6 +42,9 @@ pub struct PaintConfig<'a> {
     /// repaint: a solid background fill skips them so nested opaque layers
     /// do not paint the same pixels twice.
     pub opaque_holes: Option<&'a HashMap<usize, Vec<Rect>>>,
+    /// Opaque box interiors that cover the page background, so a full-frame
+    /// paint can skip the background underneath them.
+    pub opaque_covers: Option<&'a [Rect]>,
 }
 
 impl<'a> PaintConfig<'a> {
@@ -64,6 +67,7 @@ impl<'a> PaintConfig<'a> {
             cache: None,
             paint_key: None,
             opaque_holes: None,
+            opaque_covers: None,
         }
     }
 }
@@ -371,6 +375,23 @@ pub fn page_background(tree: &LayoutTree, fallback: Color) -> Color {
     fallback
 }
 
+fn fill_page_background(canvas: &mut Canvas, bounds: Rect, background: Color, covers: Option<&[Rect]>) {
+    let Some(covers) = covers else {
+        canvas.fill(background);
+        return;
+    };
+    let mut pieces = vec![bounds];
+    for k in covers {
+        pieces = pieces.into_iter().flat_map(|p| subtract_piece(p, k)).collect();
+        if pieces.is_empty() {
+            return;
+        }
+    }
+    for piece in pieces {
+        canvas.fill_rect(piece, background, bounds);
+    }
+}
+
 pub fn paint_page(cfg: &PaintConfig) -> Canvas {
     // 8.0 is the engine's density ceiling (`page::MAX_DPR`): 500% zoom on a
     // 1.0 display and 400% on a 2.0 one still rasterise at the zoom instead of
@@ -381,9 +402,9 @@ pub fn paint_page(cfg: &PaintConfig) -> Canvas {
     let mut canvas = Canvas::new(width, height);
 
     let background = page_background(cfg.tree, cfg.background);
-    canvas.fill(background);
-
     let bounds = canvas.bounds();
+    fill_page_background(&mut canvas, bounds, background, cfg.opaque_covers);
+
     paint_region(cfg, canvas, bounds, FixedMode::Include)
 }
 
@@ -394,8 +415,8 @@ pub fn record_page(cfg: &PaintConfig) -> crate::DisplayList {
     let width = (cfg.viewport.w * scale).round().max(1.0) as usize;
     let height = (cfg.viewport.h * scale).round().max(1.0) as usize;
     let mut canvas = Canvas::recording(width, height, true);
-    canvas.fill(page_background(cfg.tree, cfg.background));
     let bounds = canvas.bounds();
+    fill_page_background(&mut canvas, bounds, page_background(cfg.tree, cfg.background), cfg.opaque_covers);
     paint_region(cfg, canvas, bounds, FixedMode::Include).into_display_list()
 }
 
@@ -2268,6 +2289,7 @@ mod tests {
             cache: None,
             paint_key: None,
             opaque_holes: None,
+            opaque_covers: None,
         };
         paint_page(&cfg)
     }
@@ -2297,6 +2319,7 @@ mod tests {
             cache: None,
             paint_key: None,
             opaque_holes: None,
+            opaque_covers: None,
         };
         paint_page(&cfg)
     }
@@ -2558,6 +2581,7 @@ mod tests {
             cache: None,
             paint_key: None,
             opaque_holes: None,
+            opaque_covers: None,
         };
         let c = paint_page(&cfg);
         let mut red = 0;
