@@ -193,12 +193,13 @@ pub struct PageTimings {
     pub fixed_epoch_ops: u64,
 }
 
-/// Height of one cached document band in CSS pixels. It divides the 768 CSS
-/// px test viewport into two bands and the 48 x 120 px scroll trace
-/// (5,760 px) into exactly 15 bands.
-const BAND_CSS_H: f32 = 384.0;
-/// Bounded number of band bitmaps kept: 24 x (1024 x 384 x 4) is about 36 MB.
-const BAND_CACHE_MAX: usize = 24;
+/// Height of one cached document band in CSS pixels. Shorter bands rasterise
+/// fewer rows outside the exposed region when a damage rect is served from
+/// the cache.
+const BAND_CSS_H: f32 = 224.0;
+/// Bounded number of band bitmaps kept: 42 x (1024 x 224 x 4) is about 38 MB,
+/// close to the previous 24 x (1024 x 384 x 4) budget.
+const BAND_CACHE_MAX: usize = 42;
 
 /// Identity of one rasterised document band: the layout and style epochs it
 /// was painted for, plus the document-space range it covers.
@@ -4057,7 +4058,9 @@ impl Page {
         // two regions (or by a region reaching outside the canvas).
         let mut kept: Vec<Rect> = Vec::with_capacity(regions.len());
         for r in regions {
-            let mut r = r.intersection(&bounds);
+            // Whole-pixel bounds let the band cache serve full-width damage
+            // regions instead of repainting backdrop and content directly.
+            let mut r = snap_out(r.intersection(&bounds)).intersection(&bounds);
             if r.is_empty() {
                 continue;
             }
