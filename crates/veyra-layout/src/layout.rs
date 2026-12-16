@@ -220,6 +220,13 @@ pub struct LayoutTree {
     /// Cached box-tree path for each laid-out DOM node. Kept in step with
     /// every box-tree mutation so a dirty node can go straight to its box.
     pub box_paths: HashMap<NodeId, Vec<usize>>,
+    /// Nodes whose box or text changed in the last incremental layout; the
+    /// damage diff only needs to compare these against the previous layout.
+    pub last_changed_boxes: HashSet<NodeId>,
+    pub last_changed_texts: HashSet<NodeId>,
+    /// Set when an incremental path changed rows/cells in a way it does not
+    /// describe node by node; damage then compares the whole map.
+    pub last_damage_full: bool,
     pub metrics: HashMap<NodeId, ElementMetrics>,
     pub content_size: Size,
     pub viewport: Size,
@@ -1788,6 +1795,9 @@ pub fn relayout_subtree(
 ) -> bool {
     tree.dirty_roots_collected += dirty.len() as u64;
     tree.dirty_roots_max = tree.dirty_roots_max.max(dirty.len() as u64);
+    tree.last_changed_boxes.clear();
+    tree.last_changed_texts.clear();
+    tree.last_damage_full = false;
     if tree.root.is_none() {
         return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
     }
@@ -1818,6 +1828,7 @@ pub fn relayout_subtree(
         append_handled = true;
         any = true;
         rebuild_box_path_cache(tree);
+        tree.last_damage_full = true;
     }
     if !append_handled
         && dirty_has_new_table_row(doc, tree.root.as_ref(), &tree.box_paths, dirty)
@@ -2544,6 +2555,49 @@ fn try_relayout_table_append(
                 old_h,
                 new_h
             );
+        }
+        {
+            for n in &old_removed_nodes {
+                tree.last_changed_boxes.insert(*n);
+                tree.last_changed_texts.insert(*n);
+            }
+            for n in &shift_nodes {
+                tree.last_changed_boxes.insert(*n);
+                tree.last_changed_texts.insert(*n);
+            }
+            tree.last_changed_boxes.insert(table_node);
+            if let Some(root_box) = tree.root.as_ref() {
+                if let Some(table_box) = box_at(root_box, &table_path) {
+                    for i in rows_start..table_box.children.len() {
+                        if let Some(row) = table_box.children.get(i) {
+                            let mut nodes = HashSet::new();
+                            collect_subtree_nodes(row, &mut nodes);
+                            for n in &nodes {
+                                tree.last_changed_boxes.insert(*n);
+                                tree.last_changed_texts.insert(*n);
+                            }
+                            if let Some(n) = row.node {
+                                if let Some(p) = doc.parent(n) {
+                                    let tag = doc.tag_name(p);
+                                    if matches!(tag, "tbody" | "thead" | "tfoot") {
+                                        tree.last_changed_boxes.insert(p);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for p in &heights {
+                    if let Some(b) = box_at(root_box, p) {
+                        if let Some(n) = b.node {
+                            tree.last_changed_boxes.insert(n);
+                        }
+                    }
+                }
+                if let Some(n) = root_box.node {
+                    tree.last_changed_boxes.insert(n);
+                }
+            }
         }
         Some((
             handled,
@@ -3733,6 +3787,12 @@ fn relayout_subtree_single(
         let old_box = box_at(tree.root.as_ref().unwrap(), &candidate_path).unwrap();
         copy_paint_bounds(old_box, &mut new_box);
     }
+    let mut new_nodes = HashSet::new();
+    collect_subtree_nodes(&new_box, &mut new_nodes);
+    for n in old_nodes.iter().chain(new_nodes.iter()) {
+        tree.last_changed_boxes.insert(*n);
+        tree.last_changed_texts.insert(*n);
+    }
     for n in &old_nodes {
         tree.box_paths.remove(n);
     }
@@ -3752,6 +3812,26 @@ fn relayout_subtree_single(
         if let Some(b) = box_at_mut(root, p) {
             shift_box_down(b, delta, &movers, &grown);
         }
+    }
+    for n in &shift_nodes {
+        tree.last_changed_boxes.insert(*n);
+        tree.last_changed_texts.insert(*n);
+    }
+    {
+        let mut extra = Vec::new();
+        if let Some(r) = tree.root.as_ref() {
+            for p in &heights {
+                if let Some(b) = box_at(r, p) {
+                    if let Some(n) = b.node {
+                        extra.push(n);
+                    }
+                }
+            }
+            if let Some(n) = r.node {
+                extra.push(n);
+            }
+        }
+        tree.last_changed_boxes.extend(extra);
     }
     // A subtree swap can change the document height. The ancestor loop above
     // deliberately skips the root (its box is the initial containing block),

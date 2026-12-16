@@ -1384,6 +1384,19 @@ fn collect_fixed_rects(b: &LayoutBox, out: &mut Vec<(Rect, f32)>, texts: &[veyra
 /// compares these between the old and new layout, so a line that re-wrapped,
 /// moved, or changed to equal-width text inside an unchanged box still
 /// repaints its pixels.
+fn text_fragment_hash(t: &veyra_layout::TextFragment) -> u64 {
+    let mut h = 1469598103934665603u64;
+    for b in t.text.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    for v in [t.rect.x, t.rect.y, t.rect.w, t.rect.h] {
+        h ^= v.to_bits() as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    h
+}
+
 fn text_owner_rects(
     tree: &LayoutTree,
 ) -> (HashMap<veyra_dom::NodeId, (Rect, usize, u64)>, u64, u64) {
@@ -1392,15 +1405,7 @@ fn text_owner_rects(
     for t in &tree.texts {
         if let Some(owner) = t.owner {
             bytes += t.text.len() as u64;
-            let mut h = 1469598103934665603u64;
-            for b in t.text.as_bytes() {
-                h ^= *b as u64;
-                h = h.wrapping_mul(1099511628211);
-            }
-            for v in [t.rect.x, t.rect.y, t.rect.w, t.rect.h] {
-                h ^= v.to_bits() as u64;
-                h = h.wrapping_mul(1099511628211);
-            }
+            let h = text_fragment_hash(t);
             out.entry(owner)
                 .and_modify(|e| {
                     e.0 = e.0.union(&t.rect);
@@ -1675,6 +1680,7 @@ impl Drop for Page {
             s.net_css.clear();
             s.extra_css.clear();
             s.boxes.clear();
+            s.text_owner_sigs.clear();
             s.metrics.clear();
             s.shadow_modes.clear();
             s.interface_protos.clear();
@@ -2275,16 +2281,12 @@ impl Page {
         // is pointless: those rebuilds repaint everything.
         let damage_source = if self.paint_cache.is_some() {
             match self.layout.as_ref().filter(|l| l.viewport == self.viewport) {
-                Some(l) => {
-                    // `state.boxes` already holds the previous layout's boxes;
-                    // move them out instead of cloning the whole map.
-                    let old_boxes = {
-                        let mut s = state_mut!();
-                        std::mem::take(&mut s.boxes)
-                    };
-                    let (old_texts_map, old_runs, old_bytes) = text_owner_rects(l);
-                    fixed_damage_text_runs += old_runs;
-                    fixed_damage_text_bytes += old_bytes;
+                Some(_) => {
+                    // `state.boxes` and `state.text_owner_sigs` already hold the
+                    // previous layout; move them out instead of cloning.
+                    let mut s = state_mut!();
+                    let old_boxes = std::mem::take(&mut s.boxes);
+                    let old_texts_map = std::mem::take(&mut s.text_owner_sigs);
                     Some((old_boxes, old_texts_map))
                 }
                 None => None,
@@ -2682,8 +2684,9 @@ impl Page {
         }
         let mut band_clear = true;
         let mut band_rects: Vec<Rect> = Vec::new();
+        let mut next_text_sigs: Option<HashMap<veyra_dom::NodeId, (Rect, usize, u64)>> = None;
         self.rebuild_damage = match (damage_source, &self.layout) {
-            (Some((old_boxes, old_texts)), Some(tree)) => {
+            (Some((old_boxes, mut old_texts)), Some(tree)) => {
                 let s = state_ref!();
                 let full = s.layout_full;
                 let patch: Vec<veyra_dom::NodeId> = s.paint_patch.iter().copied().collect();
@@ -2692,10 +2695,12 @@ impl Page {
                     if debug_damage {
                         eprintln!("DAMAGE rebuild layout_full");
                     }
+                    next_text_sigs = Some(text_owner_rects(tree).0);
                     None
-                } else {
+                } else if !incremental || tree.last_damage_full {
                     let (new_texts, new_runs, new_bytes) = text_owner_rects(tree);
-                    fixed_damage_text_runs += new_runs;
+                    fixed_damage_text_runs +=
+                        new_runs + old_texts.values().map(|v| v.1 as u64).sum::<u64>();
                     fixed_damage_text_bytes += new_bytes;
                     let mut rects: Vec<Rect> = Vec::new();
                     for (node, r) in &tree.boxes {
@@ -2763,6 +2768,100 @@ impl Page {
                     // is cheaper than its per-region clip setup.
                     band_rects = rects.clone();
                     band_clear = false;
+                    next_text_sigs = Some(new_texts);
+                    if rects.len() > 64 {
+                        None
+                    } else {
+                        Some(rects)
+                    }
+                } else {
+                    let mut rects: Vec<Rect> = Vec::new();
+                    for node in &tree.last_changed_boxes {
+                        let old = old_boxes.get(node);
+                        let new = tree.boxes.get(node);
+                        if old.is_none() && new.is_none() {
+                            continue;
+                        }
+                        fixed_damage_boxes += 1;
+                        match (old, new) {
+                            (Some(a), Some(b)) if a == b => {}
+                            (Some(a), Some(b)) => rects.push(a.union(b)),
+                            (None, Some(b)) => rects.push(*b),
+                            (Some(a), None) => rects.push(*a),
+                            (None, None) => {}
+                        }
+                    }
+                    let mut new_sigs: HashMap<veyra_dom::NodeId, (Rect, usize, u64)> =
+                        HashMap::new();
+                    for t in &tree.texts {
+                        let Some(owner) = t.owner else { continue };
+                        if !tree.last_changed_texts.contains(&owner) {
+                            continue;
+                        }
+                        fixed_damage_text_runs += 1;
+                        fixed_damage_text_bytes += t.text.len() as u64;
+                        let h = text_fragment_hash(t);
+                        new_sigs
+                            .entry(owner)
+                            .and_modify(|e| {
+                                e.0 = e.0.union(&t.rect);
+                                e.1 += 1;
+                                e.2 ^= h;
+                            })
+                            .or_insert((t.rect, 1, h));
+                    }
+                    for owner in &tree.last_changed_texts {
+                        let old = old_texts.get(owner);
+                        if let Some(old) = old {
+                            fixed_damage_text_runs += old.1 as u64;
+                        }
+                        match (old, new_sigs.get(owner)) {
+                            (Some(a), Some(b)) if a == b => {}
+                            (Some(a), Some(b)) => rects.push(a.0.union(&b.0)),
+                            (None, Some(b)) => rects.push(b.0),
+                            (Some(a), None) => rects.push(a.0),
+                            (None, None) => {}
+                        }
+                    }
+                    {
+                        let s = state_ref!();
+                        for node in patch {
+                            fixed_damage_patches += 1;
+                            match (old_boxes.get(&node), tree.boxes.get(&node)) {
+                                (Some(a), Some(b)) => {
+                                    if a == b {
+                                        rects.push(*a);
+                                    }
+                                }
+                                (None, None) => {
+                                    let mut cur = s.doc.parent(node);
+                                    while let Some(n) = cur {
+                                        if let Some(r) = tree.boxes.get(&n) {
+                                            rects.push(*r);
+                                            break;
+                                        }
+                                        cur = s.doc.parent(n);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    for owner in &tree.last_changed_texts {
+                        old_texts.remove(owner);
+                    }
+                    old_texts.extend(new_sigs);
+                    next_text_sigs = Some(old_texts);
+                    fixed_damage_rects += rects.len() as u64;
+                    if debug_damage {
+                        eprintln!(
+                            "DAMAGE rects={} first={:?}",
+                            rects.len(),
+                            rects.iter().take(3).collect::<Vec<_>>()
+                        );
+                    }
+                    band_rects = rects.clone();
+                    band_clear = false;
                     if rects.len() > 64 {
                         None
                     } else {
@@ -2772,6 +2871,16 @@ impl Page {
             }
             _ => None,
         };
+        if let Some(map) = next_text_sigs {
+            let mut s = state_mut!();
+            s.text_owner_sigs = map;
+        } else {
+            let map = self.layout.as_ref().map(|t| text_owner_rects(t).0);
+            if let Some(map) = map {
+                let mut s = state_mut!();
+                s.text_owner_sigs = map;
+            }
+        }
         {
             let mut s = state_mut!();
             self.layout_epoch = s.geom_epoch;
@@ -3150,6 +3259,7 @@ impl Page {
         };
         let mut s = state.borrow_mut();
         s.boxes = tree.boxes.clone();
+        s.text_owner_sigs = text_owner_rects(&tree).0;
         s.svg_boxes.clear();
         s.metrics = tree.metrics.clone();
         s.content_size = tree.content_size;

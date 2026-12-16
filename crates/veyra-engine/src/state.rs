@@ -233,6 +233,9 @@ pub struct DomState {
     /// every element to recount links on every frame; this flag replaces it.
     pub css_links_dirty: bool,
     pub boxes: HashMap<NodeId, Rect>,
+    /// Per-owner text bounds, fragment count and content hash from the last
+    /// layout, so rebuild damage can compare only changed owners.
+    pub text_owner_sigs: HashMap<NodeId, (Rect, usize, u64)>,
     /// Bounding boxes of the elements inside each `<svg>`, in document order,
     /// measured from its markup whenever layout changes.
     pub svg_boxes: HashMap<NodeId, Vec<veyra_paint::svg::SvgBox>>,
@@ -415,6 +418,7 @@ impl DomState {
             restyle_stack_buf: Vec::new(),
             css_links_dirty: false,
             boxes: HashMap::new(),
+            text_owner_sigs: HashMap::new(),
             svg_boxes: HashMap::new(),
             metrics: HashMap::new(),
             fonts: None,
