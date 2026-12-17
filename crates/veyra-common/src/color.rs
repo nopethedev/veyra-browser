@@ -253,6 +253,9 @@ pub struct ColorValue {
     pub c: [f64; 3],
     pub a: f64,
     pub missing: [bool; 3],
+    /// The alpha channel was written `none` and takes the other colour's
+    /// alpha during interpolation.
+    pub alpha_missing: bool,
 }
 
 impl ColorValue {
@@ -266,7 +269,7 @@ impl ColorValue {
             ],
             a: color.a as f64 / 255.0,
             missing: [false; 3],
-        }
+        alpha_missing: false, }
     }
 
     pub fn parse(input: &str) -> Option<ColorValue> {
@@ -285,6 +288,7 @@ impl ColorValue {
                 c: self.c,
                 a,
                 missing: self.missing,
+                alpha_missing: self.alpha_missing,
             };
         }
         let xyz = self.to_xyz_d65();
@@ -297,7 +301,7 @@ impl ColorValue {
         } else if matches!(space, ColorSpace::Lch | ColorSpace::Oklch) && c[1] <= 1e-7 {
             missing[2] = true;
         }
-        ColorValue { space, c, a, missing }
+        ColorValue { space, c, a, missing, alpha_missing: self.alpha_missing }
     }
 
     /// Clips to the sRGB gamut (the display gamut of the rasteriser).
@@ -363,9 +367,20 @@ impl ColorValue {
                 }
             }
         }
-        let aa = a.a.clamp(0.0, 1.0);
-        let ba = b.a.clamp(0.0, 1.0);
-        let ao = aa * (1.0 - t) + ba * t;
+        let mut aa = a.a.clamp(0.0, 1.0);
+        let mut ba = b.a.clamp(0.0, 1.0);
+        let (ao, alpha_missing) = match (a.alpha_missing, b.alpha_missing) {
+            (true, true) => (0.0, true),
+            (true, false) => {
+                aa = ba;
+                (ba, false)
+            }
+            (false, true) => {
+                ba = aa;
+                (aa, false)
+            }
+            (false, false) => (aa * (1.0 - t) + ba * t, false),
+        };
         let mut out = [0.0; 3];
         for i in 0..3 {
             if Some(i) == hue_idx {
@@ -384,6 +399,7 @@ impl ColorValue {
             c: out,
             a: ao.clamp(0.0, 1.0),
             missing,
+            alpha_missing,
         }
     }
 
@@ -525,7 +541,6 @@ fn parse_legacy_float(name: &str, args: &str) -> Option<ColorValue> {
     if channels.len() != 3 {
         return None;
     }
-    let _ = alpha_missing;
     let empty: [(&str, f64); 0] = [];
     let mut missing = [false; 3];
     match name {
@@ -536,7 +551,7 @@ fn parse_legacy_float(name: &str, args: &str) -> Option<ColorValue> {
                 missing[i] = m;
                 out[i] = v.clamp(0.0, 255.0) / 255.0;
             }
-            Some(ColorValue { space: ColorSpace::Srgb, c: out, a: alpha.clamp(0.0, 1.0), missing })
+            Some(ColorValue { space: ColorSpace::Srgb, c: out, a: alpha.clamp(0.0, 1.0), missing, alpha_missing })
         }
         "hsl" | "hsla" => {
             let (h, mh) = parse_channel_token(channels[0], &empty, 360.0, true)?;
@@ -548,6 +563,7 @@ fn parse_legacy_float(name: &str, args: &str) -> Option<ColorValue> {
                 c: [h, s.clamp(0.0, 100.0) / 100.0, l.clamp(0.0, 100.0) / 100.0],
                 a: alpha.clamp(0.0, 1.0),
                 missing,
+                alpha_missing,
             })
         }
         "hwb" => {
@@ -560,6 +576,7 @@ fn parse_legacy_float(name: &str, args: &str) -> Option<ColorValue> {
                 c: [h, w.clamp(0.0, 100.0) / 100.0, b.clamp(0.0, 100.0) / 100.0],
                 a: alpha.clamp(0.0, 1.0),
                 missing,
+                alpha_missing,
             })
         }
         _ => None,
@@ -568,7 +585,7 @@ fn parse_legacy_float(name: &str, args: &str) -> Option<ColorValue> {
 
 fn parse_modern_function(name: &str, args: &str) -> Option<ColorValue> {
     let (main, alpha_text) = split_slash(args)?;
-    let (a, _) = match alpha_text {
+    let (a, alpha_missing) = match alpha_text {
         Some(t) => parse_alpha_token(t)?,
         None => (1.0, false),
     };
@@ -600,7 +617,7 @@ fn parse_modern_function(name: &str, args: &str) -> Option<ColorValue> {
                 "lab" => (ColorSpace::Lab, [l.clamp(0.0, 100.0), second, third]),
                 _ => (ColorSpace::Lch, [l.clamp(0.0, 100.0), second.max(0.0), third]),
             };
-            Some(ColorValue { space, c, a: a.clamp(0.0, 1.0), missing })
+            Some(ColorValue { space, c, a: a.clamp(0.0, 1.0), missing, alpha_missing })
         }
         "color" => {
             if tokens.len() != 4 {
@@ -613,7 +630,7 @@ fn parse_modern_function(name: &str, args: &str) -> Option<ColorValue> {
                 c[i] = v;
                 missing[i] = m;
             }
-            Some(ColorValue { space, c, a: a.clamp(0.0, 1.0), missing })
+            Some(ColorValue { space, c, a: a.clamp(0.0, 1.0), missing, alpha_missing })
         }
         _ => None,
     }
@@ -644,8 +661,8 @@ fn parse_relative_color(name: &str, args: &str, current: Option<Color>) -> Optio
             (names[2], src.c[2]),
             ("alpha", origin_a),
         ];
-        let (vals, missing, a) = eval_relative_channels(&tokens[3..6], &kws, &src.missing, [1.0; 3], [false; 3], alpha_text, origin_a)?;
-        return Some(ColorValue { space, c: vals, a, missing });
+        let (vals, missing, a, alpha_missing) = eval_relative_channels(&tokens[3..6], &kws, &src.missing, [1.0; 3], [false; 3], alpha_text, origin_a, origin.alpha_missing)?;
+        return Some(ColorValue { space, c: vals, a, missing, alpha_missing });
     }
     if tokens.len() != 5 {
         return None;
@@ -660,11 +677,11 @@ fn parse_relative_color(name: &str, args: &str, current: Option<Color>) -> Optio
                 ("b", src.c[2] * 255.0),
                 ("alpha", origin_a),
             ];
-            let (mut vals, missing, a) = eval_relative_channels(ch, &kws, &src.missing, [255.0; 3], [false; 3], alpha_text, origin_a)?;
+            let (mut vals, missing, a, alpha_missing) = eval_relative_channels(ch, &kws, &src.missing, [255.0; 3], [false; 3], alpha_text, origin_a, origin.alpha_missing)?;
             for v in &mut vals {
                 *v = v.clamp(0.0, 255.0) / 255.0;
             }
-            Some(ColorValue { space: ColorSpace::Srgb, c: vals, a, missing })
+            Some(ColorValue { space: ColorSpace::Srgb, c: vals, a, missing, alpha_missing })
         }
         "hsl" | "hsla" => {
             let src = origin.converted(ColorSpace::Hsl);
@@ -674,10 +691,10 @@ fn parse_relative_color(name: &str, args: &str, current: Option<Color>) -> Optio
                 ("l", src.c[2] * 100.0),
                 ("alpha", origin_a),
             ];
-            let (mut vals, missing, a) = eval_relative_channels(ch, &kws, &src.missing, [360.0, 100.0, 100.0], [true, false, false], alpha_text, origin_a)?;
+            let (mut vals, missing, a, alpha_missing) = eval_relative_channels(ch, &kws, &src.missing, [360.0, 100.0, 100.0], [true, false, false], alpha_text, origin_a, origin.alpha_missing)?;
             vals[1] = vals[1].clamp(0.0, 100.0) / 100.0;
             vals[2] = vals[2].clamp(0.0, 100.0) / 100.0;
-            Some(ColorValue { space: ColorSpace::Hsl, c: vals, a, missing })
+            Some(ColorValue { space: ColorSpace::Hsl, c: vals, a, missing, alpha_missing })
         }
         "hwb" => {
             let src = origin.converted(ColorSpace::Hwb);
@@ -687,40 +704,40 @@ fn parse_relative_color(name: &str, args: &str, current: Option<Color>) -> Optio
                 ("b", src.c[2] * 100.0),
                 ("alpha", origin_a),
             ];
-            let (mut vals, missing, a) = eval_relative_channels(ch, &kws, &src.missing, [360.0, 100.0, 100.0], [true, false, false], alpha_text, origin_a)?;
+            let (mut vals, missing, a, alpha_missing) = eval_relative_channels(ch, &kws, &src.missing, [360.0, 100.0, 100.0], [true, false, false], alpha_text, origin_a, origin.alpha_missing)?;
             vals[1] = vals[1].clamp(0.0, 100.0) / 100.0;
             vals[2] = vals[2].clamp(0.0, 100.0) / 100.0;
-            Some(ColorValue { space: ColorSpace::Hwb, c: vals, a, missing })
+            Some(ColorValue { space: ColorSpace::Hwb, c: vals, a, missing, alpha_missing })
         }
         "lab" => {
             let src = origin.converted(ColorSpace::Lab);
             let kws = [("l", src.c[0]), ("a", src.c[1]), ("b", src.c[2]), ("alpha", origin_a)];
-            let (mut vals, missing, a) = eval_relative_channels(ch, &kws, &src.missing, [100.0, 125.0, 125.0], [false; 3], alpha_text, origin_a)?;
+            let (mut vals, missing, a, alpha_missing) = eval_relative_channels(ch, &kws, &src.missing, [100.0, 125.0, 125.0], [false; 3], alpha_text, origin_a, origin.alpha_missing)?;
             vals[0] = vals[0].clamp(0.0, 100.0);
-            Some(ColorValue { space: ColorSpace::Lab, c: vals, a, missing })
+            Some(ColorValue { space: ColorSpace::Lab, c: vals, a, missing, alpha_missing })
         }
         "lch" => {
             let src = origin.converted(ColorSpace::Lch);
             let kws = [("l", src.c[0]), ("c", src.c[1]), ("h", src.c[2]), ("alpha", origin_a)];
-            let (mut vals, missing, a) = eval_relative_channels(ch, &kws, &src.missing, [100.0, 150.0, 360.0], [false, false, true], alpha_text, origin_a)?;
+            let (mut vals, missing, a, alpha_missing) = eval_relative_channels(ch, &kws, &src.missing, [100.0, 150.0, 360.0], [false, false, true], alpha_text, origin_a, origin.alpha_missing)?;
             vals[0] = vals[0].clamp(0.0, 100.0);
             vals[1] = vals[1].max(0.0);
-            Some(ColorValue { space: ColorSpace::Lch, c: vals, a, missing })
+            Some(ColorValue { space: ColorSpace::Lch, c: vals, a, missing, alpha_missing })
         }
         "oklab" => {
             let src = origin.converted(ColorSpace::Oklab);
             let kws = [("l", src.c[0]), ("a", src.c[1]), ("b", src.c[2]), ("alpha", origin_a)];
-            let (mut vals, missing, a) = eval_relative_channels(ch, &kws, &src.missing, [1.0, 0.4, 0.4], [false; 3], alpha_text, origin_a)?;
+            let (mut vals, missing, a, alpha_missing) = eval_relative_channels(ch, &kws, &src.missing, [1.0, 0.4, 0.4], [false; 3], alpha_text, origin_a, origin.alpha_missing)?;
             vals[0] = vals[0].clamp(0.0, 1.0);
-            Some(ColorValue { space: ColorSpace::Oklab, c: vals, a, missing })
+            Some(ColorValue { space: ColorSpace::Oklab, c: vals, a, missing, alpha_missing })
         }
         "oklch" => {
             let src = origin.converted(ColorSpace::Oklch);
             let kws = [("l", src.c[0]), ("c", src.c[1]), ("h", src.c[2]), ("alpha", origin_a)];
-            let (mut vals, missing, a) = eval_relative_channels(ch, &kws, &src.missing, [1.0, 0.4, 360.0], [false, false, true], alpha_text, origin_a)?;
+            let (mut vals, missing, a, alpha_missing) = eval_relative_channels(ch, &kws, &src.missing, [1.0, 0.4, 360.0], [false, false, true], alpha_text, origin_a, origin.alpha_missing)?;
             vals[0] = vals[0].clamp(0.0, 1.0);
             vals[1] = vals[1].max(0.0);
-            Some(ColorValue { space: ColorSpace::Oklch, c: vals, a, missing })
+            Some(ColorValue { space: ColorSpace::Oklch, c: vals, a, missing, alpha_missing })
         }
         _ => None,
     }
@@ -734,7 +751,8 @@ fn eval_relative_channels(
     angle_ok: [bool; 3],
     alpha_text: Option<&str>,
     origin_a: f64,
-) -> Option<([f64; 3], [bool; 3], f64)> {
+    origin_alpha_missing: bool,
+) -> Option<([f64; 3], [bool; 3], f64, bool)> {
     let mut vals = [0.0; 3];
     let mut missing = [false; 3];
     for i in 0..3 {
@@ -752,7 +770,7 @@ fn eval_relative_channels(
         }
         vals[i] = eval_math_expr(t, kws, pct[i], angle_ok[i])?;
     }
-    let (a, _) = match alpha_text {
+    let (a, alpha_missing) = match alpha_text {
         Some(t) if t.trim() == "none" => (0.0, true),
         Some(t) => {
             let mut all_kws = kws.to_vec();
@@ -761,12 +779,12 @@ fn eval_relative_channels(
             let _ = &mut all_kws;
             (eval_math_expr(t.trim(), kws, 1.0, false)?, false)
         }
-        None => (origin_a, false),
+        None => (origin_a, origin_alpha_missing),
     };
     if !a.is_finite() || vals.iter().any(|v| !v.is_finite()) {
         return None;
     }
-    Some((vals, missing, a.clamp(0.0, 1.0)))
+    Some((vals, missing, a.clamp(0.0, 1.0), alpha_missing))
 }
 
 fn parse_alpha_token(t: &str) -> Option<(f64, bool)> {
@@ -822,7 +840,7 @@ fn parse_color_mix(args: &str, current: Option<Color>) -> Option<ColorValue> {
             c: [0.0; 3],
             a: 0.0,
             missing: [false; 3],
-        });
+        alpha_missing: false, });
     }
     let n1 = p1 / sum;
     let n2 = p2 / sum;
@@ -834,6 +852,7 @@ fn parse_color_mix(args: &str, current: Option<Color>) -> Option<ColorValue> {
         c: out.c,
         a: (out.a * alpha_scale).clamp(0.0, 1.0),
         missing: out.missing,
+        alpha_missing: out.alpha_missing,
     })
 }
 
@@ -1863,6 +1882,19 @@ mod tests {
         let m = x.interpolate(y, 0.5, ColorSpace::Oklch, HueInterpolation::Shorter);
         assert!((m.c[0] - 0.8).abs() < 1e-6);
         assert!((m.c[1] - 0.15).abs() < 1e-6);
+        // A `none` alpha in relative colour syntax adopts the other colour's
+        // alpha instead of fading from transparent.
+        let none_a = ColorValue::parse("rgb(from red r g b / none)").unwrap();
+        assert!(none_a.alpha_missing);
+        assert_eq!(none_a.to_color(), Color::rgba(255, 0, 0, 0));
+        let blue_half = ColorValue::parse("rgba(0, 0, 255, 0.5)").unwrap();
+        let m = none_a.interpolate(blue_half, 0.25, ColorSpace::Srgb, HueInterpolation::Shorter).to_color();
+        assert_eq!(m.a, 128, "missing alpha keeps the other alpha: {m:?}");
+        assert!((m.r as i32 - 191).abs() <= 1 && m.g == 0 && (m.b as i32 - 64).abs() <= 1, "{m:?}");
+        // Two missing alphas stay missing.
+        let m2 = none_a.interpolate(none_a, 0.5, ColorSpace::Srgb, HueInterpolation::Shorter);
+        assert!(m2.alpha_missing);
+        assert_eq!(m2.to_color().a, 0);
     }
 
     #[test]

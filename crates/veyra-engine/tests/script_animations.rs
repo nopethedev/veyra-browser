@@ -684,3 +684,137 @@ fn property_indexed_keyframes_and_multiple_script_animations() {
         assert!(out.contains(expected), "missing {expected}: {out}");
     }
 }
+
+
+#[test]
+fn waapi_composition_matches_wpt_effect_composition_cases() {
+    let mut page = box_page("#p { position: absolute; left: 0; top: 0; width: 20px; height: 20px; }");
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            function make(base) {
+                const d = document.createElement('div');
+                d.style.width = '20px';
+                d.style.height = '20px';
+                if (base) d.style.marginLeft = base;
+                document.body.appendChild(d);
+                return d;
+            }
+            function atHalf(anims) {
+                for (const a of anims) { a.pause(); a.currentTime = 50; }
+            }
+            const r = {};
+            for (const composite of ['add', 'accumulate']) {
+                let d = make('10px');
+                let a = d.animate({ marginLeft: ['0px', '10px'], composite }, 100);
+                a.pause(); a.currentTime = 50;
+                r[composite + 'Base'] = getComputedStyle(d).marginLeft;
+
+                d = make('10px');
+                a = d.animate([{ marginLeft: '20px', offset: 0.25 }, { marginLeft: '30px', offset: 0.75 }],
+                    { duration: 100, composite });
+                a.pause(); a.currentTime = 50;
+                r[composite + 'Interval'] = getComputedStyle(d).marginLeft;
+
+                d = make();
+                const a1 = d.animate({ marginLeft: ['10px', '20px'], composite: 'replace' }, 100);
+                const a2 = d.animate({ marginLeft: ['0px', '10px'], composite }, 100);
+                atHalf([a1, a2]);
+                r[composite + 'Underlying'] = getComputedStyle(d).marginLeft;
+
+                d = make();
+                const t1 = d.animate({ transform: 'translateX(100px)' }, { duration: 100, composite: 'replace' });
+                const t2 = d.animate({ transform: 'translateY(100px)' }, { duration: 100, composite });
+                atHalf([t1, t2]);
+                r[composite + 'ImplicitFrom'] = getComputedStyle(d).transform;
+
+                d = make();
+                const u1 = d.animate([{ offset: 1, transform: 'translateX(100px)' }], { duration: 100, composite: 'replace' });
+                const u2 = d.animate([{ offset: 1, transform: 'translateY(100px)' }], { duration: 100, composite });
+                atHalf([u1, u2]);
+                r[composite + 'ImplicitTo'] = getComputedStyle(d).transform;
+
+                d = make('10px');
+                a = d.animate([{ marginLeft: '10px', composite }, { marginLeft: '30px', composite: 'replace' }], 100);
+                a.pause(); a.currentTime = 50;
+                r[composite + 'Mixed'] = getComputedStyle(d).marginLeft;
+
+                d = make('10px');
+                a = d.animate([{ marginLeft: '10px', composite: 'replace' }, { marginLeft: '20px' }],
+                    { duration: 100, composite });
+                a.pause(); a.currentTime = 50;
+                r[composite + 'Override'] = getComputedStyle(d).marginLeft;
+
+                d = make('10px');
+                a = d.animate([{ marginLeft: '10px', composite: 'replace' }, { marginLeft: '20px' }], 100);
+                a.effect.composite = composite;
+                a.pause(); a.currentTime = 50;
+                r[composite + 'Setter'] = getComputedStyle(d).marginLeft;
+            }
+            let d = make();
+            const s1 = d.animate({ marginLeft: ['10px', '20px'], composite: 'replace' }, 100);
+            const s2 = d.animate({ marginLeft: ['0px', '10px'], composite: 'add' }, 100);
+            const s3 = d.animate({ marginLeft: ['20px', '30px'], composite: 'replace' }, 100);
+            const s4 = d.animate({ marginLeft: ['30px', '40px'], composite: 'add' }, 100);
+            atHalf([s1, s2, s3, s4]);
+            r.stackReplace = getComputedStyle(d).marginLeft;
+            return JSON.stringify(r);
+        })();
+        "#,
+    );
+    let expected = concat!(
+        r#"{"addBase":"15px","addInterval":"35px","addUnderlying":"20px","#,
+        r#""addImplicitFrom":"matrix(1, 0, 0, 1, 50, 50)","addImplicitTo":"matrix(1, 0, 0, 1, 50, 50)","#,
+        r#""addMixed":"25px","addOverride":"20px","addSetter":"20px","#,
+        r#""accumulateBase":"15px","accumulateInterval":"35px","accumulateUnderlying":"20px","#,
+        r#""accumulateImplicitFrom":"matrix(1, 0, 0, 1, 50, 50)","accumulateImplicitTo":"matrix(1, 0, 0, 1, 50, 50)","#,
+        r#""accumulateMixed":"25px","accumulateOverride":"20px","accumulateSetter":"20px","#,
+        r#""stackReplace":"60px"}"#
+    );
+    assert_eq!(out, expected, "WPT effect composition cases");
+}
+
+
+fn fixture_page(name: &str) -> Page {
+    let path = format!(
+        "{}/../../tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut page = Page::load(&format!("file://{path}"), LoadOptions::default());
+    page.pump();
+    page
+}
+
+#[test]
+fn waapi_composition_fixture_matches_chromium_expectations() {
+    let mut page = fixture_page("waapi-composition.html");
+    let out = eval(&mut page, "window.waapiComposition()");
+    let expected = concat!(
+        r#"{"op":[60,70,80],"opComp":"add","#,
+        r#""width":[120,140,160],"#,
+        r#""bg":[[100,40,0],[150,60,0],[200,80,0]],"#,
+        r#""trAdd":[-20,-10,0],"#,
+        r#""trAcc":[10,20,30],"#,
+        r#""kf":[70,80,90],"#,
+        r#""getters":{"effectComp":"accumulate","keyComps":["add","auto"],"#,
+        r#""offsets":[0,1],"easings":["linear","linear"],"values":["0","0.5"]},"#,
+        r#""live":[25,50,"add"]}"#
+    );
+    assert_eq!(out, expected, "WAAPI composition sample values");
+}
+
+#[test]
+fn waapi_persist_and_replace_state_fixture() {
+    let mut page = fixture_page("waapi-replace-state.html");
+    let out = eval(&mut page, "window.waapiReplaceState()");
+    let expected = concat!(
+        r#"{"aInitial":["active",1,true],"#,
+        r#""aPersisted":["persisted",0],"#,
+        r#""bState":["persisted","active",2,0,1],"#,
+        r#""cState":["persisted","active","active",3,0,1,2],"#,
+        r#""cDone":["persisted","removed","active",2,25],"#,
+        r#""docHas":true}"#
+    );
+    assert_eq!(out, expected, "Animation.persist/replaceState behavior");
+}

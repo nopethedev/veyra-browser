@@ -121,6 +121,80 @@ pub struct BackgroundLayer {
     pub gradient_style: Option<GradientStyle>,
 }
 
+/// Web Animations composite operation, used by `KeyframeEffect.composite`,
+/// keyframe-level `composite`, and CSS `animation-composition`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompositeOperation {
+    #[default]
+    Replace,
+    Add,
+    Accumulate,
+}
+
+impl CompositeOperation {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "replace" => Some(CompositeOperation::Replace),
+            "add" => Some(CompositeOperation::Add),
+            "accumulate" => Some(CompositeOperation::Accumulate),
+            _ => None,
+        }
+    }
+    pub fn css(self) -> &'static str {
+        match self {
+            CompositeOperation::Replace => "replace",
+            CompositeOperation::Add => "add",
+            CompositeOperation::Accumulate => "accumulate",
+        }
+    }
+}
+
+/// One parsed transform function, kept so additive animations can combine
+/// matching functions (`translateX` values add, lists concatenate for `add`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TransformFunction {
+    Translate { x: Length, y: Length },
+    Scale(f32, f32),
+    Rotate(f32),
+    Skew(f32, f32),
+    Matrix([f32; 6]),
+}
+
+impl TransformFunction {
+    pub fn to_transform(&self) -> Transform2D {
+        let tr = |l: Length| -> (f32, f32) {
+            match l {
+                Length::Percent(p) => (0.0, p / 100.0),
+                Length::Calc { px, pct } => (px, pct / 100.0),
+                other => (other.resolve(0.0).unwrap_or(0.0), 0.0),
+            }
+        };
+        match *self {
+            TransformFunction::Translate { x, y } => {
+                let (xx, xr) = tr(x);
+                let (yy, yr) = tr(y);
+                Transform2D::translate(xx, yy).multiply(&Transform2D::translate_relative(xr, yr))
+            }
+            TransformFunction::Scale(sx, sy) => Transform2D::scale(sx, sy),
+            TransformFunction::Rotate(deg) => Transform2D::rotate(deg),
+            TransformFunction::Skew(x, y) => Transform2D::skew(x, y),
+            TransformFunction::Matrix(m) => Transform2D::new(m[0], m[1], m[2], m[3], m[4], m[5]),
+        }
+    }
+}
+
+/// Build the matrix for a transform function list (left-to-right product).
+pub fn transform_functions_matrix(funcs: &[TransformFunction]) -> Option<Transform2D> {
+    if funcs.is_empty() {
+        return None;
+    }
+    let mut m = Transform2D::IDENTITY;
+    for f in funcs {
+        m = m.multiply(&f.to_transform());
+    }
+    if m.is_identity() { None } else { Some(m) }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListStylePosition {
     Inside,
@@ -500,6 +574,9 @@ pub struct ComputedStyle {
     pub cursor: Cursor,
     pub content: Option<String>,
     pub transform: Option<Transform2D>,
+    /// Parsed transform function list matching `transform`, for additive
+    /// composition (`composite: add/accumulate`).
+    pub transform_functions: Vec<TransformFunction>,
     pub transform_origin: (Length, Length),
     /// `animation-name` list. Entries are names, or `none` for a list slot
     /// that runs no animation. An empty list is the initial `none`.
@@ -524,6 +601,10 @@ pub struct ComputedStyle {
     pub animation_range_starts: Vec<AnimationRangeEdge>,
     /// `animation-range-end` list; empty means `normal`.
     pub animation_range_ends: Vec<AnimationRangeEdge>,
+    /// `animation-composition` per animation slot; empty means `replace`.
+    pub animation_compositions: Vec<CompositeOperation>,
+    /// `timeline-scope` custom-ident names declared on this element.
+    pub timeline_scope: Vec<String>,
     /// `scroll-timeline-name` list; empty means `none`.
     pub scroll_timeline_names: Vec<String>,
     /// `scroll-timeline-axis` list; empty means `block`.
@@ -805,6 +886,19 @@ pub fn apply_interpolated_property(out: &mut ComputedStyle, key: &str, from: &Co
                 (Some(a), None) => Some(lerp_transform(&a, &Transform2D::IDENTITY, t)),
                 _ => to.transform,
             };
+            out.transform_functions = if t <= 0.0 {
+                from.transform_functions.clone()
+            } else if t >= 1.0 {
+                to.transform_functions.clone()
+            } else {
+                // A later additive animation composes with this value, so
+                // keep a function list whose matrix matches the interpolated
+                // transform instead of either endpoint's list.
+                match out.transform {
+                    Some(m) => vec![TransformFunction::Matrix([m.a, m.b, m.c, m.d, m.e, m.f])],
+                    None => Vec::new(),
+                }
+            };
         }
         "color" => out.color = lerp_color(from.color, to.color, t),
         "background-color" => out.background_color = lerp_color(from.background_color, to.background_color, t),
@@ -841,6 +935,223 @@ pub fn apply_interpolated_property(out: &mut ComputedStyle, key: &str, from: &Co
     }
 }
 
+/// Adds two lengths for additive/accumulative animation composition.
+pub fn add_lengths(a: Length, b: Length) -> Length {
+    use Length::*;
+    match (a, b) {
+        (Px(x), Px(y)) => Px(x + y),
+        (Percent(x), Percent(y)) => Percent(x + y),
+        (Calc { px: p1, pct: q1 }, Calc { px: p2, pct: q2 }) => {
+            Calc { px: p1 + p2, pct: q1 + q2 }
+        }
+        (Px(x), Percent(y)) | (Percent(y), Px(x)) => Calc { px: x, pct: y },
+        (Px(x), Calc { px: p, pct: q }) | (Calc { px: p, pct: q }, Px(x)) => {
+            Calc { px: x + p, pct: q }
+        }
+        (Percent(x), Calc { px: p, pct: q }) | (Calc { px: p, pct: q }, Percent(x)) => {
+            Calc { px: p, pct: x + q }
+        }
+        _ => b,
+    }
+}
+
+/// Premultiplied additive colour combination (CSS Color 4).
+pub fn add_colors(a: Color, b: Color) -> Color {
+    let aa = a.a as f32 / 255.0;
+    let ba = b.a as f32 / 255.0;
+    let oa = (aa + ba).min(1.0);
+    if oa <= 1e-6 {
+        return Color::TRANSPARENT;
+    }
+    let mix = |x: u8, y: u8| -> u8 {
+        (((x as f32 * aa) + (y as f32 * ba)) / oa).clamp(0.0, 255.0).round() as u8
+    };
+    Color {
+        r: mix(a.r, b.r),
+        g: mix(a.g, b.g),
+        b: mix(a.b, b.b),
+        a: (oa * 255.0).round() as u8,
+    }
+}
+
+/// Combines transform function lists: `add` concatenates (base then effect),
+/// `accumulate` adds matching functions and falls back to concatenation.
+pub fn combine_transform_functions(
+    base: &[TransformFunction],
+    effect: &[TransformFunction],
+    op: CompositeOperation,
+) -> Vec<TransformFunction> {
+    if op == CompositeOperation::Accumulate
+        && !base.is_empty()
+        && base.len() == effect.len()
+        && base.iter().zip(effect.iter()).all(|(a, b)| {
+            matches!(
+                (a, b),
+                (TransformFunction::Translate { .. }, TransformFunction::Translate { .. })
+                    | (TransformFunction::Scale(..), TransformFunction::Scale(..))
+                    | (TransformFunction::Rotate(..), TransformFunction::Rotate(..))
+                    | (TransformFunction::Skew(..), TransformFunction::Skew(..))
+                    | (TransformFunction::Matrix(..), TransformFunction::Matrix(..))
+            )
+        })
+    {
+        let mut out = Vec::with_capacity(base.len());
+        for (a, b) in base.iter().zip(effect.iter()) {
+            out.push(match (a, b) {
+                (
+                    TransformFunction::Translate { x: x1, y: y1 },
+                    TransformFunction::Translate { x: x2, y: y2 },
+                ) => TransformFunction::Translate {
+                    x: add_lengths(*x1, *x2),
+                    y: add_lengths(*y1, *y2),
+                },
+                (TransformFunction::Scale(x1, y1), TransformFunction::Scale(x2, y2)) => {
+                    TransformFunction::Scale(x1 * x2, y1 * y2)
+                }
+                (TransformFunction::Rotate(a1), TransformFunction::Rotate(a2)) => {
+                    TransformFunction::Rotate(a1 + a2)
+                }
+                (TransformFunction::Skew(x1, y1), TransformFunction::Skew(x2, y2)) => {
+                    TransformFunction::Skew(x1 + x2, y1 + y2)
+                }
+                (TransformFunction::Matrix(m1), TransformFunction::Matrix(m2)) => {
+                    let t1 = Transform2D::new(m1[0], m1[1], m1[2], m1[3], m1[4], m1[5]);
+                    let t2 = Transform2D::new(m2[0], m2[1], m2[2], m2[3], m2[4], m2[5]);
+                    let t = t1.multiply(&t2);
+                    TransformFunction::Matrix([t.a, t.b, t.c, t.d, t.e, t.f])
+                }
+                _ => unreachable!(),
+            });
+        }
+        return out;
+    }
+    let mut out = base.to_vec();
+    out.extend(effect.iter().cloned());
+    out
+}
+
+/// Applies `add`/`accumulate` for one canonical property, combining the
+/// underlying `base` value with the keyframe's `declared` value.
+pub fn apply_composite_property(
+    out: &mut ComputedStyle,
+    base: &ComputedStyle,
+    declared: &ComputedStyle,
+    key: &str,
+    op: CompositeOperation,
+) {
+    if op == CompositeOperation::Replace {
+        return;
+    }
+    match key {
+        "opacity" => out.opacity = (base.opacity + declared.opacity).clamp(0.0, 1.0),
+        "transform" => {
+            let funcs = combine_transform_functions(
+                &base.transform_functions,
+                &declared.transform_functions,
+                op,
+            );
+            out.transform = transform_functions_matrix(&funcs);
+            out.transform_functions = funcs;
+        }
+        "color" => out.color = add_colors(base.color, declared.color),
+        "background-color" => {
+            out.background_color = add_colors(base.background_color, declared.background_color)
+        }
+        "border-radius" => out.border_radius += declared.border_radius,
+        "font-size" => out.font_size += declared.font_size,
+        "letter-spacing" => out.letter_spacing += declared.letter_spacing,
+        k if k.starts_with("border-") && k.ends_with("-color") => {
+            let i = match k.split('-').nth(1) {
+                Some("top") => 0,
+                Some("right") => 1,
+                Some("bottom") => 2,
+                _ => 3,
+            };
+            out.border_color[i] = add_colors(base.border_color[i], declared.border_color[i]);
+        }
+        k => {
+            let base_len = match k {
+                "width" => Some(base.width),
+                "height" => Some(base.height),
+                "min-width" => Some(base.min_width),
+                "min-height" => Some(base.min_height),
+                "max-width" => Some(base.max_width),
+                "max-height" => Some(base.max_height),
+                "top" => Some(base.top),
+                "right" => Some(base.right),
+                "bottom" => Some(base.bottom),
+                "left" => Some(base.left),
+                "margin-top" => Some(base.margin.top),
+                "margin-right" => Some(base.margin.right),
+                "margin-bottom" => Some(base.margin.bottom),
+                "margin-left" => Some(base.margin.left),
+                "padding-top" => Some(base.padding.top),
+                "padding-right" => Some(base.padding.right),
+                "padding-bottom" => Some(base.padding.bottom),
+                "padding-left" => Some(base.padding.left),
+                "border-top-width" => Some(base.border_width.top),
+                "border-right-width" => Some(base.border_width.right),
+                "border-bottom-width" => Some(base.border_width.bottom),
+                "border-left-width" => Some(base.border_width.left),
+                _ => None,
+            };
+            let decl_len = match k {
+                "width" => Some(declared.width),
+                "height" => Some(declared.height),
+                "min-width" => Some(declared.min_width),
+                "min-height" => Some(declared.min_height),
+                "max-width" => Some(declared.max_width),
+                "max-height" => Some(declared.max_height),
+                "top" => Some(declared.top),
+                "right" => Some(declared.right),
+                "bottom" => Some(declared.bottom),
+                "left" => Some(declared.left),
+                "margin-top" => Some(declared.margin.top),
+                "margin-right" => Some(declared.margin.right),
+                "margin-bottom" => Some(declared.margin.bottom),
+                "margin-left" => Some(declared.margin.left),
+                "padding-top" => Some(declared.padding.top),
+                "padding-right" => Some(declared.padding.right),
+                "padding-bottom" => Some(declared.padding.bottom),
+                "padding-left" => Some(declared.padding.left),
+                "border-top-width" => Some(declared.border_width.top),
+                "border-right-width" => Some(declared.border_width.right),
+                "border-bottom-width" => Some(declared.border_width.bottom),
+                "border-left-width" => Some(declared.border_width.left),
+                _ => None,
+            };
+            if let (Some(a), Some(b)) = (base_len, decl_len) {
+                let v = add_lengths(a, b);
+                match k {
+                    "width" => out.width = v,
+                    "height" => out.height = v,
+                    "min-width" => out.min_width = v,
+                    "min-height" => out.min_height = v,
+                    "max-width" => out.max_width = v,
+                    "max-height" => out.max_height = v,
+                    "top" => out.top = v,
+                    "right" => out.right = v,
+                    "bottom" => out.bottom = v,
+                    "left" => out.left = v,
+                    "margin-top" => out.margin.top = v,
+                    "margin-right" => out.margin.right = v,
+                    "margin-bottom" => out.margin.bottom = v,
+                    "margin-left" => out.margin.left = v,
+                    "padding-top" => out.padding.top = v,
+                    "padding-right" => out.padding.right = v,
+                    "padding-bottom" => out.padding.bottom = v,
+                    "padding-left" => out.padding.left = v,
+                    "border-top-width" => out.border_width.top = v,
+                    "border-right-width" => out.border_width.right = v,
+                    "border-bottom-width" => out.border_width.bottom = v,
+                    "border-left-width" => out.border_width.left = v,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StyleCtx {
     pub font_size: f32,
@@ -848,6 +1159,7 @@ pub struct StyleCtx {
     pub viewport: Size,
     pub current_color: Color,
     pub base_url: Url,
+    pub prefers_dark: bool,
 }
 
 impl ComputedStyle {
@@ -1038,6 +1350,7 @@ impl ComputedStyle {
             cursor: Cursor::Auto,
             content: None,
             transform: None,
+            transform_functions: Vec::new(),
             transform_origin: (Length::percent(50.0), Length::percent(50.0)),
             animation_names: Vec::new(),
             animation_durations: Vec::new(),
@@ -1050,6 +1363,8 @@ impl ComputedStyle {
             animation_timelines: Vec::new(),
             animation_range_starts: Vec::new(),
             animation_range_ends: Vec::new(),
+            animation_compositions: Vec::new(),
+            timeline_scope: Vec::new(),
             scroll_timeline_names: Vec::new(),
             scroll_timeline_axes: Vec::new(),
             view_timeline_names: Vec::new(),
@@ -1828,9 +2143,20 @@ impl ComputedStyle {
                 };
             }
             "color-scheme" => {
-                // `dark light` prefers dark; `light dark` follows the OS
-                // preference, which is light unless the media env says so.
-                self.dark_scheme = v.split_whitespace().next() == Some("dark");
+                let tokens: Vec<&str> = v
+                    .split_whitespace()
+                    .map(|t| t.trim_matches(|c| c == '"' || c == '\''))
+                    .filter(|t| !t.eq_ignore_ascii_case("only") && !t.eq_ignore_ascii_case("normal"))
+                    .map(|t| {
+                        if t.eq_ignore_ascii_case("dark") { "dark" }
+                        else if t.eq_ignore_ascii_case("light") { "light" }
+                        else { "" }
+                    })
+                    .filter(|t| !t.is_empty())
+                    .collect();
+                let has_dark = tokens.contains(&"dark");
+                let has_light = tokens.contains(&"light");
+                self.dark_scheme = has_dark && (!has_light || ctx.prefers_dark);
             }
             "scrollbar-gutter" => {
                 self.scrollbar_gutter_stable = v.contains("stable");
@@ -2273,7 +2599,9 @@ impl ComputedStyle {
                 }
             }
             "transform" => {
-                self.transform = parse_transform(v, self.font_size, ctx.viewport);
+                let funcs = parse_transform_functions(v, self.font_size, ctx.viewport);
+                self.transform = transform_functions_matrix(&funcs);
+                self.transform_functions = funcs;
             }
             "transform-origin" => {
                 let parts = split_top_level_ws(v);
@@ -2644,7 +2972,18 @@ impl ComputedStyle {
                     self.view_timeline_axes = axes;
                 }
             }
-            "animation-composition" => {}
+            "animation-composition" => {
+                let list: Vec<CompositeOperation> = split_commas(v)
+                    .iter()
+                    .filter_map(|p| CompositeOperation::parse(p))
+                    .collect();
+                if !list.is_empty() {
+                    self.animation_compositions = list;
+                }
+            }
+            "timeline-scope" => {
+                self.timeline_scope = parse_timeline_names(v);
+            }
             "anchor-name" => {
                 self.anchor_names = parse_anchor_name_list(v);
             }
@@ -2921,7 +3260,10 @@ impl ComputedStyle {
             "table-layout" => self.table_layout = src.table_layout,
             "cursor" => self.cursor = src.cursor,
             "content" => self.content = src.content.clone(),
-            "transform" => self.transform = src.transform,
+            "transform" => {
+                self.transform = src.transform;
+                self.transform_functions = src.transform_functions.clone();
+            }
             "transform-origin" => self.transform_origin = src.transform_origin,
             "animation-name" => self.animation_names = src.animation_names.clone(),
             "animation-duration" => self.animation_durations = src.animation_durations.clone(),
@@ -2938,6 +3280,10 @@ impl ComputedStyle {
                 self.animation_range_starts = src.animation_range_starts.clone();
                 self.animation_range_ends = src.animation_range_ends.clone();
             }
+            "animation-composition" => {
+                self.animation_compositions = src.animation_compositions.clone();
+            }
+            "timeline-scope" => self.timeline_scope = src.timeline_scope.clone(),
             "scroll-timeline-name" => self.scroll_timeline_names = src.scroll_timeline_names.clone(),
             "scroll-timeline-axis" => self.scroll_timeline_axes = src.scroll_timeline_axes.clone(),
             "scroll-timeline" => {
@@ -2985,17 +3331,15 @@ fn intrinsic_size_keyword(value: &str) -> Option<Length> {
     })
 }
 
-fn parse_transform(value: &str, font_size: f32, viewport: Size) -> Option<Transform2D> {
+fn parse_transform_functions(value: &str, font_size: f32, viewport: Size) -> Vec<TransformFunction> {
     let v = value.trim();
     if v.eq_ignore_ascii_case("none") || v.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let mut m = Transform2D::IDENTITY;
+    let mut out = Vec::new();
     let mut rest = v;
     while let Some(open) = rest.find('(') {
         let name = rest[..open].trim().to_ascii_lowercase();
-        // The matching parenthesis, not the first one: an argument may be a
-        // `calc()` or `var()` result with parentheses of its own.
         let mut depth = 0i32;
         let mut close = None;
         for (i, ch) in rest[open..].char_indices() {
@@ -3012,7 +3356,6 @@ fn parse_transform(value: &str, font_size: f32, viewport: Size) -> Option<Transf
             }
         }
         let Some(close) = close else { break };
-        // Arguments split on top-level commas and spaces only.
         let mut args: Vec<String> = Vec::new();
         let mut cur = String::new();
         let mut d = 0i32;
@@ -3040,57 +3383,61 @@ fn parse_transform(value: &str, font_size: f32, viewport: Size) -> Option<Transf
         }
         let angle = |i: usize| -> f32 {
             args.get(i)
-                .map(|s| s.trim_end_matches("deg").parse::<f32>().unwrap_or(0.0))
+                .map(|s| {
+                    let t = s.trim().to_ascii_lowercase();
+                    if let Some(v) = t.strip_suffix("deg") {
+                        v.parse::<f32>().unwrap_or(0.0)
+                    } else if let Some(v) = t.strip_suffix("grad") {
+                        v.parse::<f32>().unwrap_or(0.0) * 0.9
+                    } else if let Some(v) = t.strip_suffix("turn") {
+                        v.parse::<f32>().unwrap_or(0.0) * 360.0
+                    } else if let Some(v) = t.strip_suffix("rad") {
+                        v.parse::<f32>().unwrap_or(0.0) * 180.0 / std::f32::consts::PI
+                    } else {
+                        t.parse::<f32>().unwrap_or(0.0)
+                    }
+                })
                 .unwrap_or(0.0)
         };
-        // A translation argument is a length or a percentage of the box's
-        // own size on that axis (and `calc()` may mix both).
-        let tr = |i: usize| -> (f32, f32) {
-            let Some(arg) = args.get(i) else { return (0.0, 0.0) };
-            match parse_length(arg, font_size, font_size, viewport) {
-                Some(Length::Percent(p)) => (0.0, p / 100.0),
-                Some(Length::Calc { px, pct }) => (px, pct / 100.0),
-                Some(l) => (l.resolve(0.0).unwrap_or(0.0), 0.0),
-                None => (0.0, 0.0),
-            }
+        let len_arg = |i: usize| -> Length {
+            args.get(i)
+                .and_then(|s| parse_length(s, font_size, font_size, viewport))
+                .unwrap_or(Length::Px(0.0))
         };
-        let translate = |(x, xr): (f32, f32), (y, yr): (f32, f32)| {
-            Transform2D::translate(x, y).multiply(&Transform2D::translate_relative(xr, yr))
-        };
+        let zero = Length::Px(0.0);
         let next = match name.as_str() {
-            "translate" => translate(tr(0), if args.len() > 1 { tr(1) } else { (0.0, 0.0) }),
-            "translatex" => translate(tr(0), (0.0, 0.0)),
-            "translatey" => translate((0.0, 0.0), tr(0)),
-            "translate3d" => translate(tr(0), tr(1)),
+            "translate" => TransformFunction::Translate { x: len_arg(0), y: if args.len() > 1 { len_arg(1) } else { zero } },
+            "translatex" => TransformFunction::Translate { x: len_arg(0), y: zero },
+            "translatey" => TransformFunction::Translate { x: zero, y: len_arg(0) },
+            "translate3d" => TransformFunction::Translate { x: len_arg(0), y: len_arg(1) },
             "scale" => {
                 let sx = args.first().map(|s| s.parse::<f32>().unwrap_or(1.0)).unwrap_or(1.0);
                 let sy = args.get(1).map(|s| s.parse::<f32>().unwrap_or(sx)).unwrap_or(sx);
-                Transform2D::scale(sx, sy)
+                TransformFunction::Scale(sx, sy)
             }
-            "scalex" => Transform2D::scale(args.first().map(|s| s.parse().unwrap_or(1.0)).unwrap_or(1.0), 1.0),
-            "scaley" => Transform2D::scale(1.0, args.first().map(|s| s.parse().unwrap_or(1.0)).unwrap_or(1.0)),
-            "rotate" | "rotatez" => Transform2D::rotate(angle(0)),
-            "skew" => Transform2D::skew(angle(0), if args.len() > 1 { angle(1) } else { 0.0 }),
-            "skewx" => Transform2D::skew(angle(0), 0.0),
-            "skewy" => Transform2D::skew(0.0, angle(0)),
+            "scalex" => TransformFunction::Scale(args.first().map(|s| s.parse().unwrap_or(1.0)).unwrap_or(1.0), 1.0),
+            "scaley" => TransformFunction::Scale(1.0, args.first().map(|s| s.parse().unwrap_or(1.0)).unwrap_or(1.0)),
+            "rotate" | "rotatez" => TransformFunction::Rotate(angle(0)),
+            "skew" => TransformFunction::Skew(angle(0), if args.len() > 1 { angle(1) } else { 0.0 }),
+            "skewx" => TransformFunction::Skew(angle(0), 0.0),
+            "skewy" => TransformFunction::Skew(0.0, angle(0)),
             "matrix" => {
                 if args.len() >= 6 {
                     let p = |i: usize| args[i].parse::<f32>().unwrap_or(0.0);
-                    Transform2D::new(p(0), p(1), p(2), p(3), p(4), p(5))
+                    TransformFunction::Matrix([p(0), p(1), p(2), p(3), p(4), p(5)])
                 } else {
-                    Transform2D::IDENTITY
+                    TransformFunction::Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
                 }
             }
-            _ => Transform2D::IDENTITY,
+            _ => {
+                rest = &rest[close + 1..];
+                continue;
+            }
         };
-        m = m.multiply(&next);
+        out.push(next);
         rest = &rest[close + 1..];
     }
-    if m.is_identity() {
-        None
-    } else {
-        Some(m)
-    }
+    out
 }
 
 fn parse_shadows(value: &str) -> Vec<BoxShadow> {
@@ -4391,6 +4738,7 @@ mod tests {
             viewport: Size::new(1000.0, 800.0),
             current_color: Color::BLACK,
             base_url: Url::parse("about:blank").unwrap(),
+            prefers_dark: false,
         }
     }
 

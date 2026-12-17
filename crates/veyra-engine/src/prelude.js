@@ -1712,8 +1712,16 @@
       this.startTime = performance.now() - (this.currentTime || 0) / (this.playbackRate || 1);
     });
     def(G.Animation.prototype, 'commitStyles', function () {});
-    def(G.Animation.prototype, 'persist', function () {});
+    def(G.Animation.prototype, 'persist', function () {
+      if (this._replaceState !== 'removed') this._replaceState = 'persisted';
+    });
     def(G.Animation.prototype, 'updatePlaybackRate', function (rate) { this.playbackRate = rate; });
+    if (!Object.getOwnPropertyDescriptor(G.Animation.prototype, 'replaceState')) {
+      Object.defineProperty(G.Animation.prototype, 'replaceState', {
+        get: function () { return this._replaceState || 'active'; },
+        configurable: true, enumerable: true
+      });
+    }
     if (G.EventTarget) { try { Object.setPrototypeOf(G.Animation.prototype, G.EventTarget.prototype); } catch (e) {} }
   }
   def(G, 'KeyframeEffect', function KeyframeEffect(target, keyframes, options) {
@@ -1722,8 +1730,102 @@
     this._keyframes = keyframes === undefined ? [] : keyframes;
     this._timing = waapiNormalizeTiming(options);
     this._timelineOption = (options && typeof options === 'object' && options.timeline !== undefined) ? options.timeline : null;
+    function validComp(c) { return c === 'replace' || c === 'add' || c === 'accumulate'; }
+    var comp = (options && typeof options === 'object' && options.composite !== undefined) ? options.composite : 'replace';
+    if (!validComp(comp)) {
+      throw new TypeError("Invalid composite operation: " + comp);
+    }
+    if (Array.isArray(keyframes)) {
+      for (var ki = 0; ki < keyframes.length; ki++) {
+        var kf = keyframes[ki];
+        if (kf && typeof kf === 'object' && kf.composite !== undefined && !validComp(kf.composite)) {
+          throw new TypeError("Invalid composite operation: " + kf.composite);
+        }
+      }
+    } else if (keyframes && typeof keyframes === 'object' && keyframes.composite !== undefined && !validComp(keyframes.composite)) {
+      throw new TypeError("Invalid composite operation: " + keyframes.composite);
+    }
+    this._composite = comp;
     this._animation = null;
   });
+  function waapiKeyframeValueText(v) {
+    if (typeof v === 'number') return String(v);
+    if (typeof v === 'string') return v;
+    return String(v);
+  }
+  function waapiComputedKeyframes(effect) {
+    var raw = effect._keyframes;
+    var effectComp = effect._composite || 'replace';
+    var frames = [];
+    if (Array.isArray(raw)) {
+      for (var i = 0; i < raw.length; i++) {
+        var item = raw[i];
+        if (!item || typeof item !== 'object') { frames.push({ raw: {}, offset: null, composite: 'auto' }); continue; }
+        var props = {};
+        for (var k in item) {
+          if (!Object.prototype.hasOwnProperty.call(item, k)) continue;
+          if (k === 'offset' || k === 'easing' || k === 'composite') continue;
+          props[k] = waapiKeyframeValueText(item[k]);
+        }
+        frames.push({
+          raw: props,
+          offset: (typeof item.offset === 'number' && isFinite(item.offset)) ? item.offset : null,
+          easing: typeof item.easing === 'string' ? item.easing : 'linear',
+          composite: (typeof item.composite === 'string') ? item.composite : 'auto'
+        });
+      }
+    } else if (raw && typeof raw === 'object') {
+      var props2 = [];
+      var maxLen = 0;
+      var objComp = (raw.composite !== undefined) ? raw.composite : 'auto';
+      var objOffset = (typeof raw.offset === 'number' && isFinite(raw.offset)) ? raw.offset : null;
+      var objEasing = (typeof raw.easing === 'string') ? raw.easing : 'linear';
+      for (var key in raw) {
+        if (!Object.prototype.hasOwnProperty.call(raw, key)) continue;
+        if (key === 'offset' || key === 'easing' || key === 'composite') continue;
+        var val = raw[key];
+        var arr = Array.isArray(val) ? val : [val];
+        if (!arr.length) continue;
+        maxLen = Math.max(maxLen, arr.length);
+        props2.push([key, arr]);
+      }
+      for (var j = 0; j < maxLen; j++) {
+        var p = {};
+        for (var q = 0; q < props2.length; q++) {
+          var vals = props2[q][1];
+          p[props2[q][0]] = waapiKeyframeValueText(vals[Math.min(j, vals.length - 1)]);
+        }
+        frames.push({ raw: p, offset: objOffset, easing: objEasing, composite: objComp });
+      }
+    }
+    // Resolve computed offsets the same way the animation engine does.
+    var n = frames.length;
+    var explicit = frames.map(function (f) { return f.offset; });
+    if (n > 0) {
+      if (explicit[0] === null) explicit[0] = 0;
+      if (n === 1) { if (frames[0].offset === null) explicit[0] = 1; }
+      else if (explicit[n - 1] === null) explicit[n - 1] = 1;
+    }
+    var computed = new Array(n);
+    for (var a = 0; a < n; a++) {
+      if (explicit[a] !== null) { computed[a] = Math.max(0, Math.min(1, explicit[a])); continue; }
+      var prev = [0, 0];
+      for (var b = a - 1; b >= 0; b--) { if (explicit[b] !== null) { prev = [b, explicit[b]]; break; } }
+      var next = [n - 1, 1];
+      for (var c = a + 1; c < n; c++) { if (explicit[c] !== null) { next = [c, explicit[c]]; break; } }
+      var denom = Math.max(1, next[0] - prev[0]);
+      computed[a] = prev[1] + (next[1] - prev[1]) * ((a - prev[0]) / denom);
+    }
+    var out = [];
+    for (var d = 0; d < n; d++) {
+      var o = { offset: frames[d].offset, computedOffset: computed[d], easing: frames[d].easing, composite: frames[d].composite };
+      for (var prop in frames[d].raw) {
+        if (Object.prototype.hasOwnProperty.call(frames[d].raw, prop)) o[prop] = frames[d].raw[prop];
+      }
+      out.push(o);
+    }
+    return out;
+  }
   if (G.KeyframeEffect) {
     Object.defineProperty(G.KeyframeEffect.prototype, 'target', {
       get: function () { return this._target || null; },
@@ -1734,8 +1836,20 @@
       configurable: true, enumerable: true
     });
     Object.defineProperty(G.KeyframeEffect.prototype, 'composite', {
-      get: function () { return 'replace'; },
+      get: function () { return this._composite || 'replace'; },
+      set: function (v) {
+        if (v !== 'replace' && v !== 'add' && v !== 'accumulate') {
+          throw new TypeError("Invalid composite operation: " + v);
+        }
+        this._composite = v;
+        if (this._animation && typeof this._animation.__veyra_updateComposite === 'function') {
+          this._animation.__veyra_updateComposite(v);
+        }
+      },
       configurable: true, enumerable: true
+    });
+    def(G.KeyframeEffect.prototype, 'getKeyframes', function () {
+      return waapiComputedKeyframes(this);
     });
     Object.defineProperty(G.KeyframeEffect.prototype, 'timing', {
       get: function () { return waapiCopyTiming(this._timing); },

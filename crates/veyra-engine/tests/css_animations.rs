@@ -369,3 +369,44 @@ fn animation_frames_update_layout_transform_background_and_paint() {
     let end_px = page.paint().get(180, 25);
     assert!(end_px.r > 180 && end_px.g < 20 && end_px.a > 240, "painted final background: {end_px:?}");
 }
+
+#[test]
+fn css_animation_composition_adds_to_underlying_style() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            document.body.innerHTML = '<div id="p"></div>';
+            const p = document.getElementById('p');
+            p.style.position = 'absolute';
+            p.style.left = '0';
+            p.style.top = '0';
+            p.style.width = '20px';
+            p.style.height = '20px';
+            p.style.marginLeft = '10px';
+            const style = document.createElement('style');
+            style.textContent = `
+              @keyframes grow { from { margin-left: 0px; width: 20px; } to { margin-left: 10px; width: 40px; } }
+              #p { animation: grow 200ms linear paused both; animation-composition: add; }
+            `;
+            document.head.appendChild(style);
+            p.getBoundingClientRect();
+            const anim = p.getAnimations()[0];
+            anim.currentTime = 100;
+            const cs = getComputedStyle(p);
+            return JSON.stringify({
+                comp: cs.animationComposition,
+                margin: cs.marginLeft,
+                width: cs.width,
+                count: p.getAnimations().length,
+            });
+        })();
+        "#,
+    );
+    assert_eq!(
+        out,
+        r#"{"comp":"add","margin":"15px","width":"50px","count":1}"#,
+        "CSS animation-composition add"
+    );
+}

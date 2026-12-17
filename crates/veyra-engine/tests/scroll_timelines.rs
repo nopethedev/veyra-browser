@@ -469,3 +469,45 @@ fn dynamically_inserted_scroll_animation_applies_on_first_style_read() {
     );
     assert_eq!(out, "50", "inserted scroll animation applies on the first style read");
 }
+
+
+#[test]
+fn timeline_scope_resolves_sibling_view_and_scroll_timelines() {
+    let path = format!(
+        "{}/../../tests/fixtures/timeline-scope.html",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut page = Page::load(
+        &format!("file://{path}"),
+        LoadOptions {
+            viewport: Size::new(800.0, 600.0),
+            ..LoadOptions::default()
+        },
+    );
+    page.pump();
+    let op = |page: &mut Page, id: &str| -> String {
+        eval(
+            page,
+            &format!(
+                "String(Math.round(parseFloat(getComputedStyle(document.getElementById('{id}')).opacity) * 100))"
+            ),
+        )
+    };
+    assert_eq!(
+        eval(&mut page, "getComputedStyle(document.getElementById('scope')).timelineScope"),
+        "--view, --scroll",
+        "timeline-scope computed value"
+    );
+    assert_eq!(op(&mut page, "target"), "0", "scoped view timeline starts at 0");
+    assert_eq!(op(&mut page, "starget"), "0", "scoped scroll timeline starts at 0");
+    eval(&mut page, "document.getElementById('vscroller').scrollTop = 350");
+    eval(&mut page, "document.getElementById('sscroller').scrollTop = 400");
+    let view_mid = op(&mut page, "target");
+    let scroll_mid = op(&mut page, "starget");
+    assert_eq!(view_mid, "50", "scoped sibling view timeline midpoint");
+    assert_eq!(scroll_mid, "50", "scoped sibling scroll timeline midpoint");
+    eval(&mut page, "document.getElementById('vscroller').scrollTop = 600");
+    eval(&mut page, "document.getElementById('sscroller').scrollTop = 800");
+    assert_eq!(op(&mut page, "target"), "100", "scoped view timeline reaches 100");
+    assert_eq!(op(&mut page, "starget"), "100", "scoped scroll timeline reaches 100");
+}

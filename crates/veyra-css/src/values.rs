@@ -1888,13 +1888,31 @@ pub enum RadialShape {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GradientLength {
+    /// A percentage of the gradient box extent, stored as a fraction (50% = 0.5).
+    Percent(f32),
+    /// An absolute pixel length.
+    Px(f32),
+}
+
+impl GradientLength {
+    pub fn resolve(self, extent: f32) -> f32 {
+        match self {
+            GradientLength::Percent(p) => p * extent,
+            GradientLength::Px(v) => v,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RadialSize {
     FarthestCorner,
     ClosestCorner,
     FarthestSide,
     ClosestSide,
-    /// Radii as fractions of the box width and height.
-    Explicit(f32, f32),
+    /// Explicit radial radii: percentage fractions of the box width/height,
+    /// or absolute pixel lengths.
+    Explicit(GradientLength, GradientLength),
 }
 
 /// A gradient stop keeping its source colour space so interpolation can run
@@ -1904,6 +1922,9 @@ pub struct GradientPaintStop {
     pub color: Color,
     pub source: ColorValue,
     pub position: Option<f32>,
+    /// A colour interpolation hint placed before this stop, as a fraction of
+    /// the gradient line (50% = 0.5).
+    pub hint_before: Option<f32>,
 }
 
 /// Fully parsed CSS gradient, including geometry, colour space and stops.
@@ -1916,8 +1937,9 @@ pub struct GradientStyle {
     pub hue: HueInterpolation,
     pub shape: RadialShape,
     pub size: RadialSize,
-    /// Radial/conic centre as fractions of the box (0.5, 0.5 default).
-    pub center: (f32, f32),
+    /// Radial/conic centre: percentage fractions of the box (0.5, 0.5
+    /// default) or absolute pixel offsets from the box origin.
+    pub center: (GradientLength, GradientLength),
     pub from_deg: f32,
     pub stops: Vec<GradientPaintStop>,
 }
@@ -1936,6 +1958,37 @@ fn parse_gradient_angle(t: &str) -> Option<f32> {
         return None;
     };
     Some(v * factor)
+}
+
+/// Parses a length accepted for radial explicit sizes and `at` positions.
+fn parse_gradient_length(t: &str) -> Option<GradientLength> {
+    let t = t.trim().to_ascii_lowercase();
+    if t == "0" {
+        return Some(GradientLength::Px(0.0));
+    }
+    if let Some(v) = t.strip_suffix('%') {
+        return v.trim().parse::<f32>().ok().map(|v| GradientLength::Percent(v / 100.0));
+    }
+    if let Some(v) = t.strip_suffix("px") {
+        return v.trim().parse::<f32>().ok().map(GradientLength::Px);
+    }
+    if t.starts_with("calc(") && t.ends_with(')') && t.contains('%') {
+        let p = parse_stop_position(&t)?;
+        return Some(GradientLength::Percent(p));
+    }
+    None
+}
+
+/// A gradient colour hint is a length-percentage (not an angle).
+fn parse_hint_position(t: &str) -> Option<f32> {
+    let t = t.trim().to_ascii_lowercase();
+    if t.ends_with("deg") || t.ends_with("grad") || t.ends_with("turn") || t.ends_with("rad") {
+        return None;
+    }
+    if t.ends_with("px") || t.trim().parse::<f32>().is_ok() && t != "0" {
+        return None;
+    }
+    parse_stop_position(&t)
 }
 
 fn parse_stop_position(t: &str) -> Option<f32> {
@@ -1980,7 +2033,7 @@ fn parse_stop_position(t: &str) -> Option<f32> {
     None
 }
 
-fn parse_gradient_position(tokens: &[String]) -> Option<(f32, f32)> {
+fn parse_gradient_position(tokens: &[String]) -> Option<(GradientLength, GradientLength)> {
     if tokens.is_empty() {
         return None;
     }
@@ -1989,19 +2042,19 @@ fn parse_gradient_position(tokens: &[String]) -> Option<(f32, f32)> {
     for t in tokens {
         let t = t.to_ascii_lowercase();
         match t.as_str() {
-            "left" => x = Some(0.0),
-            "right" => x = Some(1.0),
-            "top" => y = Some(0.0),
-            "bottom" => y = Some(1.0),
+            "left" => x = Some(GradientLength::Percent(0.0)),
+            "right" => x = Some(GradientLength::Percent(1.0)),
+            "top" => y = Some(GradientLength::Percent(0.0)),
+            "bottom" => y = Some(GradientLength::Percent(1.0)),
             "center" => {
                 if x.is_none() {
-                    x = Some(0.5);
+                    x = Some(GradientLength::Percent(0.5));
                 } else {
-                    y = Some(0.5);
+                    y = Some(GradientLength::Percent(0.5));
                 }
             }
             _ => {
-                if let Some(p) = parse_stop_position(&t) {
+                if let Some(p) = parse_gradient_length(&t) {
                     if x.is_none() {
                         x = Some(p);
                     } else {
@@ -2013,7 +2066,10 @@ fn parse_gradient_position(tokens: &[String]) -> Option<(f32, f32)> {
             }
         }
     }
-    Some((x.unwrap_or(0.5), y.unwrap_or(0.5)))
+    Some((
+        x.unwrap_or(GradientLength::Percent(0.5)),
+        y.unwrap_or(GradientLength::Percent(0.5)),
+    ))
 }
 
 /// Parses any CSS gradient function (linear, radial, conic, repeating).
@@ -2049,14 +2105,22 @@ pub fn parse_gradient(text: &str, current: Option<Color>) -> Option<GradientStyl
         hue: HueInterpolation::Shorter,
         shape: RadialShape::Ellipse,
         size: RadialSize::FarthestCorner,
-        center: (0.5, 0.5),
+        center: (GradientLength::Percent(0.5), GradientLength::Percent(0.5)),
         from_deg: 0.0,
         stops: Vec::new(),
     };
+    let mut seen_stop = false;
+    let mut pending_hint: Option<f32> = None;
     for part in parts {
         let tokens = split_tokens(&part);
         if tokens.is_empty() {
             continue;
+        }
+        if seen_stop && tokens.len() == 1 {
+            if let Some(h) = parse_hint_position(&tokens[0]) {
+                pending_hint = Some(h.clamp(0.0, 1.0));
+                continue;
+            }
         }
         if let Some(source) = ColorValue::parse_with_current(&tokens[0], current) {
             let mut positions: Vec<Option<f32>> = Vec::new();
@@ -2068,12 +2132,23 @@ pub fn parse_gradient(text: &str, current: Option<Color>) -> Option<GradientStyl
                 }
             }
             if positions.is_empty() {
-                style.stops.push(GradientPaintStop { color: source.to_color(), source, position: None });
+                style.stops.push(GradientPaintStop {
+                    color: source.to_color(),
+                    source,
+                    position: None,
+                    hint_before: pending_hint.take(),
+                });
             } else {
                 for p in positions {
-                    style.stops.push(GradientPaintStop { color: source.to_color(), source, position: p });
+                    style.stops.push(GradientPaintStop {
+                        color: source.to_color(),
+                        source,
+                        position: p,
+                        hint_before: pending_hint.take(),
+                    });
                 }
             }
+            seen_stop = true;
             continue;
         }
         // Geometry / interpolation configuration.
@@ -2152,21 +2227,38 @@ pub fn parse_gradient(text: &str, current: Option<Color>) -> Option<GradientStyl
                     i += 2;
                 }
                 other => {
+                    if style.kind == GradientKind::Radial && !seen_stop {
+                        if let Some(rx) = parse_gradient_length(other) {
+                            let ry = if i + 1 < lower_tokens.len() {
+                                if let Some(ry) = parse_gradient_length(&lower_tokens[i + 1]) {
+                                    i += 1;
+                                    ry
+                                } else {
+                                    rx
+                                }
+                            } else {
+                                rx
+                            };
+                            style.size = RadialSize::Explicit(rx, ry);
+                            i += 1;
+                            continue;
+                        }
+                    }
                     if let Some(a) = parse_gradient_angle(other) {
                         style.angle = a;
                         i += 1;
                     } else if let Some(p) = parse_stop_position(other) {
                         // Explicit radial ellipse radii (percentages).
-                        let rx = p;
+                        let rx = GradientLength::Percent(p);
                         let ry = if i + 1 < lower_tokens.len() {
                             if let Some(p2) = parse_stop_position(&lower_tokens[i + 1]) {
                                 i += 1;
-                                p2
+                                GradientLength::Percent(p2)
                             } else {
-                                p
+                                rx
                             }
                         } else {
-                            p
+                            rx
                         };
                         style.size = RadialSize::Explicit(rx, ry);
                         i += 1;
@@ -2282,16 +2374,30 @@ pub fn sample_gradient_stops(
     if t <= resolved[0].0 {
         return resolved[0].1.to_color();
     }
-    for w in resolved.windows(2) {
-        let (p0, c0) = w[0];
-        let (p1, c1) = w[1];
+    for idx in 0..resolved.len().saturating_sub(1) {
+        let (p0, c0) = resolved[idx];
+        let (p1, c1) = resolved[idx + 1];
         if t >= p0 && t <= p1 {
             let span = p1 - p0;
             if span <= 1e-6 {
                 return c1.to_color();
             }
-            let f = ((t - p0) / span) as f64;
-            return c0.interpolate(c1, f, space, hue).to_color();
+            let f = if let Some(h) = stops.get(idx + 1).and_then(|s| s.hint_before) {
+                let h = h.clamp(p0, p1);
+                let frac = if h <= p0 + 1e-6 {
+                    0.5 + 0.5 * ((t - p0) / span)
+                } else if h >= p1 - 1e-6 {
+                    0.5 * ((t - p0) / span)
+                } else if t <= h {
+                    0.5 * ((t - p0) / (h - p0))
+                } else {
+                    0.5 + 0.5 * ((t - h) / (p1 - h))
+                };
+                frac
+            } else {
+                (t - p0) / span
+            };
+            return c0.interpolate(c1, f as f64, space, hue).to_color();
         }
     }
     resolved[resolved.len() - 1].1.to_color()
@@ -2353,12 +2459,32 @@ mod tests {
         assert_eq!(rad.kind, GradientKind::Radial);
         assert_eq!(rad.shape, RadialShape::Circle);
         assert_eq!(rad.size, RadialSize::ClosestSide);
-        assert_eq!(rad.center, (0.25, 0.75));
+        assert_eq!(rad.center, (GradientLength::Percent(0.25), GradientLength::Percent(0.75)));
         let con = parse_gradient("repeating-conic-gradient(from 45deg at center, red 0deg, blue 90deg)", None).unwrap();
         assert_eq!(con.kind, GradientKind::Conic);
         assert!(con.repeating);
         assert_eq!(con.from_deg, 45.0);
         assert_eq!(con.stops.len(), 2);
+    }
+
+    #[test]
+    fn gradient_hints_and_absolute_radial_geometry() {
+        let hinted = parse_gradient("linear-gradient(red, 25%, blue)", None).unwrap();
+        assert_eq!(hinted.stops.len(), 2);
+        assert_eq!(hinted.stops[1].hint_before, Some(0.25));
+        let at_hint = sample_gradient_stops(&hinted.stops, 0.25, hinted.space, hinted.hue, false);
+        let at_quarter = sample_gradient_stops(&hinted.stops, 0.125, hinted.space, hinted.hue, false);
+        assert_eq!(at_hint, Color::rgb(128, 0, 128), "hint is the 50% midpoint: {at_hint:?}");
+        assert!((at_quarter.r as i32 - 191).abs() <= 1 && (at_quarter.b as i32 - 64).abs() <= 1, "{at_quarter:?}");
+        let two = parse_gradient("linear-gradient(red, 25%, yellow, 75%, blue)", None).unwrap();
+        assert_eq!(two.stops.len(), 3);
+        assert_eq!(two.stops[1].hint_before, Some(0.25));
+        assert_eq!(two.stops[2].hint_before, Some(0.75));
+        let rad = parse_gradient("radial-gradient(50px 30px at 20px 10px, red, blue)", None).unwrap();
+        assert_eq!(rad.size, RadialSize::Explicit(GradientLength::Px(50.0), GradientLength::Px(30.0)));
+        assert_eq!(rad.center, (GradientLength::Px(20.0), GradientLength::Px(10.0)));
+        let circle = parse_gradient("radial-gradient(circle 40px at 50% 50%, red, blue)", None).unwrap();
+        assert_eq!(circle.size, RadialSize::Explicit(GradientLength::Px(40.0), GradientLength::Px(40.0)));
     }
 
     #[test]

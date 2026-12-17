@@ -2221,7 +2221,7 @@ pub(crate) fn update_timeline_env_from_state(
         }
         let mut nodes: HashMap<veyra_dom::NodeId, veyra_css::cascade::TimelineNode> =
             HashMap::new();
-        for n in s.doc.elements_in_document_order() {
+        for (order, n) in s.doc.elements_in_document_order().into_iter().enumerate() {
             let Some(m) = s.metrics.get(&n) else { continue };
             let rect = m.border_box;
             if rect.w <= 0.0 && rect.h <= 0.0 && s.boxes.get(&n).is_none() {
@@ -2242,6 +2242,7 @@ pub(crate) fn update_timeline_env_from_state(
                 n,
                 veyra_css::cascade::TimelineNode {
                     parent: None,
+                    order,
                     rect: pad,
                     scroll_size: Size::new(pad.w.max(m.scroll.w), pad.h.max(m.scroll.h)),
                     is_scroll_container: is_scroll,
@@ -2832,6 +2833,8 @@ impl Page {
             let mut s = self.state.borrow_mut();
             s.media_dark = dark;
             s.dirty = true;
+            s.styles.set_prefers_dark(dark);
+            s.restyle_all();
         }
         self.paint_cache = None;
         self.band_cache.borrow_mut().clear();
@@ -2926,7 +2929,7 @@ impl Page {
             // whole-document restyle a viewport change is.
             let printing = self.printing;
             let media_changed = s.styles.media.prefers_dark != dark || s.styles.media.print != printing;
-            s.styles.media.prefers_dark = dark;
+            s.styles.set_prefers_dark(dark);
             s.styles.media.print = printing;
             let t_compute = std::time::Instant::now();
             if viewport_changed

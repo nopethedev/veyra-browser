@@ -145,9 +145,10 @@ and verified without a display.
 - Media queries against viewport width/height/aspect ratio; `prefers-*` conservative
 - Length units: `px`, `em`, `rem`, `%`, `vw`, `vh`, `vmin`, `vmax`, `pt`, `ch`, `ex`
 - Conservative `@supports`: CSS Color 5 features outside the implemented set
-  (`contrast-color()`, `device-cmyk()`, custom `@color-profile`, `light-dark()` in
-  colour values) and gradient colour hints / length stop positions are skipped so
-  authors' fallbacks apply instead of being mis-rendered
+  (`contrast-color()`, `device-cmyk()`, custom `@color-profile`) are skipped so
+  authors' fallbacks apply instead of being mis-rendered. Relative colour `none`
+  alpha, gradient colour hints, `light-dark()` with `color-scheme`, and
+  absolute-length radial gradient centres/sizes are implemented
 
 ### Layout & paint (`veyra-layout`, `veyra-paint`)
 - Block, inline, inline-block, flex, grid and table formatting contexts, with
@@ -368,8 +369,17 @@ The fixtures live in `tests/fixtures/`:
   length/percentage offsets. Script `ScrollTimeline` and `ViewTimeline`
   constructors attach through `element.animate()` timing, `new Animation(...)`,
   and `getAnimations()`/`animation.timeline` expose the live timeline object.
-  Animation composition, `timeline-scope`, and `persist()`'s replacement
-  protection are still missing.
+  `animation-composition` and per-keyframe/effect `composite` (`replace`/`add`/
+  `accumulate`) compose keyframes with the underlying value for lengths,
+  percentages, colours, opacity and transforms (add concatenates transform
+  functions, accumulate adds matching ones), with `getKeyframes()` and effect
+  getters reporting composite values. `Animation.persist()` and
+  `Animation.replaceState` (`active`/`removed`/`persisted`) implement finished
+  animation replacement and protection, and `getAnimations()` reflects the
+  live list. `timeline-scope` exposes named `view-timeline-name`/
+  `scroll-timeline-name` timelines to sibling or descendant targets inside the
+  scope ancestor. CSS `light-dark()` resolves with `color-scheme` and
+  `prefers-color-scheme`.
 - **`<canvas>`**: software Canvas 2D with real clip paths, line dash, patterns,
   shadows, compositing modes, `arcTo`/`ellipse`, image drawing and PNG `toDataURL`;
   WebGL 1 is GPU-backed through wgpu, including points, VAOs, cube maps and a

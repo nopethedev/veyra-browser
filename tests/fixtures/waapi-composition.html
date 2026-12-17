@@ -1,0 +1,105 @@
+<!doctype html>
+<!-- Web Animations composite fixture. Expected values match Chromium at the
+     sampled progress points: add combines numeric/length/colour values with
+     the underlying style, add concatenates transform lists (base then
+     effect), accumulate adds matching transform functions, and keyframe-level
+     composite overrides the effect default. -->
+<style>
+  html, body { margin: 0; padding: 0; }
+  div { position: absolute; left: 0; top: 0; width: 40px; height: 20px; }
+  #op { opacity: 0.5; }
+  #width { width: 100px; }
+  #bg { background-color: rgb(100, 40, 0); }
+  #trAdd { transform: scale(2); }
+  #trAcc { transform: translateX(10px); }
+  #kf { opacity: 0.5; }
+  #live { opacity: 0.25; }
+</style>
+<div id="op"></div>
+<div id="width"></div>
+<div id="bg"></div>
+<div id="trAdd"></div>
+<div id="trAcc"></div>
+<div id="kf"></div>
+<div id="live"></div>
+<script>
+window.waapiComposition = function () {
+  const byId = id => document.getElementById(id);
+  const opacity = id => Math.round(parseFloat(getComputedStyle(byId(id)).opacity) * 100);
+  const width = id => Math.round(byId(id).getBoundingClientRect().width);
+  const left = id => Math.round(byId(id).getBoundingClientRect().left);
+  const bg = id => getComputedStyle(byId(id)).backgroundColor.match(/\d+/g).slice(0, 3).map(Number);
+  const sample = (anim, at) => { anim.pause(); anim.currentTime = at; };
+
+  const op = byId('op').animate(
+    [{ opacity: 0.1 }, { opacity: 0.3 }],
+    { duration: 1000, easing: 'linear', fill: 'both', composite: 'add' });
+  sample(op, 0); const op0 = opacity('op');
+  sample(op, 500); const opMid = opacity('op');
+  sample(op, 1000); const opEnd = opacity('op');
+
+  const widthAnim = byId('width').animate(
+    [{ width: '20px' }, { width: '60px' }],
+    { duration: 1000, easing: 'linear', fill: 'both', composite: 'accumulate' });
+  sample(widthAnim, 0); const w0 = width('width');
+  sample(widthAnim, 500); const wMid = width('width');
+  sample(widthAnim, 1000); const wEnd = width('width');
+
+  const colorAnim = byId('bg').animate(
+    [{ backgroundColor: 'rgb(0, 0, 0)' }, { backgroundColor: 'rgb(100, 40, 0)' }],
+    { duration: 1000, easing: 'linear', fill: 'both', composite: 'add' });
+  sample(colorAnim, 0); const bg0 = bg('bg');
+  sample(colorAnim, 500); const bgMid = bg('bg');
+  sample(colorAnim, 1000); const bgEnd = bg('bg');
+
+  const addTransform = byId('trAdd').animate(
+    [{ transform: 'translateX(0px)' }, { transform: 'translateX(10px)' }],
+    { duration: 1000, easing: 'linear', fill: 'both', composite: 'add' });
+  sample(addTransform, 0); const addT0 = left('trAdd');
+  sample(addTransform, 500); const addTMid = left('trAdd');
+  sample(addTransform, 1000); const addTEnd = left('trAdd');
+
+  const accTransform = byId('trAcc').animate(
+    [{ transform: 'translateX(0px)' }, { transform: 'translateX(20px)' }],
+    { duration: 1000, easing: 'linear', fill: 'both', composite: 'accumulate' });
+  sample(accTransform, 0); const accT0 = left('trAcc');
+  sample(accTransform, 500); const accTMid = left('trAcc');
+  sample(accTransform, 1000); const accTEnd = left('trAcc');
+
+  const kfAnim = byId('kf').animate(
+    [{ opacity: 0.2, composite: 'add' }, { opacity: 0.4, composite: 'add' }],
+    { duration: 1000, easing: 'linear', fill: 'both' });
+  sample(kfAnim, 0); const kf0 = opacity('kf');
+  sample(kfAnim, 500); const kfMid = opacity('kf');
+  sample(kfAnim, 1000); const kfEnd = opacity('kf');
+
+  const effect = new KeyframeEffect(
+    byId('live'),
+    [{ opacity: 0, composite: 'add' }, { opacity: 0.5 }],
+    { duration: 1000, easing: 'linear', fill: 'both', composite: 'accumulate' });
+  const getters = {
+    effectComp: effect.composite,
+    keyComps: effect.getKeyframes().map(k => k.composite),
+    offsets: effect.getKeyframes().map(k => k.computedOffset),
+    easings: effect.getKeyframes().map(k => k.easing),
+    values: effect.getKeyframes().map(k => k.opacity),
+  };
+  const live = byId('live').animate([{ opacity: 0 }, { opacity: 0.5 }],
+    { duration: 1000, easing: 'linear', fill: 'both' });
+  sample(live, 500);
+  const liveBefore = opacity('live');
+  live.effect.composite = 'add';
+  const liveAfter = opacity('live');
+  const liveComp = live.effect.composite;
+  return JSON.stringify({
+    op: [op0, opMid, opEnd], opComp: op.effect.composite,
+    width: [w0, wMid, wEnd],
+    bg: [bg0, bgMid, bgEnd],
+    trAdd: [addT0, addTMid, addTEnd],
+    trAcc: [accT0, accTMid, accTEnd],
+    kf: [kf0, kfMid, kfEnd],
+    getters: getters,
+    live: [liveBefore, liveAfter, liveComp],
+  });
+};
+</script>

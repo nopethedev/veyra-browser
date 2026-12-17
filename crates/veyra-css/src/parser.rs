@@ -176,6 +176,8 @@ pub struct KeyframeStep {
     /// Keyframe selectors: `from` is 0.0, `to` is 1.0, percentages are n/100.
     pub offsets: Vec<f32>,
     pub declarations: Vec<Declaration>,
+    /// Keyframe-level composite operation (`None` uses the effect default).
+    pub composite: Option<crate::style::CompositeOperation>,
 }
 
 #[derive(Debug, Clone)]
@@ -1124,7 +1126,7 @@ fn parse_keyframe_steps(block: &str) -> Vec<KeyframeStep> {
         if !offsets.is_empty() {
             let declarations = parse_declarations(&block[open + 1..close]);
             if !declarations.is_empty() {
-                out.push(KeyframeStep { offsets, declarations });
+                out.push(KeyframeStep { offsets, declarations, composite: None });
             }
         }
         i = close + 1;
@@ -1332,7 +1334,6 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "field-sizing",
         "view-transition-name",
         "view-transition-class",
-        "timeline-scope",
         "font-palette",
         "text-box-trim",
         "text-box-edge",
@@ -1342,7 +1343,8 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         return false;
     }
     for unsupported in [
-        "light-dark(",
+        "contrast-color(",
+        "device-cmyk(",
         "calc-size(",
         "image-set(",
         "cross-fade(",

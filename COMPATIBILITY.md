@@ -51,9 +51,10 @@ JavaScript and CSS APIs:
 
 - `CSS.supports()` answers from the same evaluator as `@supports`, so the two
   cannot disagree; `grid-template-columns/rows: subgrid`, modern/relative
-  colour syntax and colour-space gradients are supported, while anchors and
-  `font-variation-settings` report unsupported (animation composition,
-  `timeline-scope` and `persist()`'s replacement protection remain deferred).
+  colour syntax, `light-dark()`, gradient hints, absolute-length radial
+  gradient centres/sizes, `animation-composition` and `timeline-scope` are
+  supported, while anchors, `font-variation-settings`, `contrast-color()`,
+  `device-cmyk()` and custom `@color-profile` report unsupported.
 - **Modern CSS colours** `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`,
   `color()` (`srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`,
   `rec2020`, `xyz`, `xyz-d50`, `xyz-d65`) and `color-mix()` in all of those
@@ -76,10 +77,11 @@ JavaScript and CSS APIs:
   closest/farthest side/corner and percentage/keyword centres; the GPU
   display-list renderer mirrors the software pixel path. Pinned by parser and
   canvas tests, an engine page pixel test, and the testsite visual fixtures.
-  Deferred CSS Color 5 / gradient extras: `contrast-color()`,
-  `device-cmyk()`, custom `@color-profile`, `light-dark()` inside colour values,
-  gradient colour-hint positions, and absolute-length radial centres/stop
-  positions (percentages, keywords and angles are supported).
+  Relative colour `none` alpha interpolation, gradient colour interpolation
+  hints, `light-dark()` resolved with `color-scheme` and `prefers-color-scheme`,
+  and absolute-length radial gradient centres/sizes (`radial-gradient(50px
+  30px at ...)`) are implemented. Deferred CSS Color 5 extras:
+  `contrast-color()`, `device-cmyk()` and custom `@color-profile`.
 - **CSS nesting** (`&`, implicit descendant selectors, nested selector lists,
   and nested `@media`/`@supports`/`@container`/`@layer`) is expanded when the
   stylesheet is parsed into ordinary selectors, with the parent wrapped in
@@ -147,8 +149,14 @@ JavaScript and CSS APIs:
   Script `ScrollTimeline`/`ViewTimeline` constructors attach via
   `element.animate()` options or `new Animation(effect, timeline)`, and
   `animation.timeline`/`getAnimations()` return live timeline objects.
-  Animation composition, `timeline-scope`, and `persist()`'s replacement
-  protection are not implemented.
+  `animation-composition` and keyframe/effect `composite` (`replace`/`add`/
+  `accumulate`) combine numeric, length/percentage, colour, opacity and
+  transform values with the underlying value, and `getKeyframes()`/effect
+  getters report the composite values. `Animation.persist()` and
+  `Animation.replaceState` (`active`/`removed`/`persisted`) track finished
+  animation replacement and protection. `timeline-scope` makes named
+  `view-timeline-name` and `scroll-timeline-name` timelines visible to targets
+  inside the scope ancestor, including sibling scrollers.
 - Positioned `::before`/`::after` boxes in **block containers** get their own
   absolute layout pass, like flex and grid containers already did.
 - **Generated content alone makes a line box.** An icon-only button is a

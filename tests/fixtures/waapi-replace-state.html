@@ -1,0 +1,38 @@
+<!doctype html>
+<!-- Animation.persist() / replaceState fixture. A finished filling animation
+     is removed automatically when a newer overlapping animation replaces it,
+     unless persist() has kept it; getAnimations() lists the live set. -->
+<style>
+  html, body { margin: 0; padding: 0; }
+  #p { position: absolute; left: 0; top: 0; width: 40px; height: 20px; opacity: 1; }
+</style>
+<div id="p"></div>
+<script>
+window.waapiReplaceState = function () {
+  const p = document.getElementById('p');
+  const ids = list => list.map(a => a === window.a ? 'a' : a === window.b ? 'b' : a === window.c ? 'c' : '?');
+  const state = a => a.replaceState;
+
+  const a = p.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 100, fill: 'forwards' });
+  a.finish();
+  const aInitial = [state(a), p.getAnimations().length, p.getAnimations()[0] === a];
+  a.persist();
+  const aPersisted = [state(a), p.getAnimations().indexOf(a)];
+
+  window.a = a;
+  const b = p.animate([{ opacity: 1 }, { opacity: 0.5 }], { duration: 100, fill: 'forwards' });
+  b.finish();
+  const bState = [state(a), state(b), p.getAnimations().length, p.getAnimations().indexOf(a), p.getAnimations().indexOf(b)];
+
+  window.b = b;
+  const c = p.animate([{ opacity: 0 }, { opacity: 0.25 }], { duration: 100, fill: 'forwards' });
+  window.c = c;
+  const cState = [state(a), state(b), state(c), p.getAnimations().length, p.getAnimations().indexOf(a), p.getAnimations().indexOf(b), p.getAnimations().indexOf(c)];
+  c.finish();
+  const cDone = [state(a), state(b), state(c), p.getAnimations().length, Math.round(parseFloat(getComputedStyle(p).opacity) * 100)];
+  return JSON.stringify({
+    aInitial, aPersisted, bState, cState, cDone,
+    docHas: document.getAnimations().indexOf(a) >= 0 && document.getAnimations().indexOf(c) >= 0,
+  });
+};
+</script>

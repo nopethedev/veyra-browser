@@ -750,6 +750,8 @@ pub struct WaapiTiming {
 #[derive(Debug, Clone)]
 pub struct TimelineNode {
     pub parent: Option<NodeId>,
+    /// Document tree order used when resolving `timeline-scope` names.
+    pub order: usize,
     /// Padding box in document coordinates: the scrollport for a scroller.
     pub rect: Rect,
     pub scroll_size: Size,
@@ -796,6 +798,8 @@ pub struct WaapiAnimationInfo {
     pub playback_rate: f64,
     pub is_css: bool,
     pub timeline: Option<WaapiTimelineInfo>,
+    pub composite: &'static str,
+    pub replace_state: &'static str,
 }
 
 #[derive(Debug, Clone)]
@@ -809,6 +813,8 @@ struct RetiredWaapi {
     end_time_ms: f64,
     playback_rate: f64,
     is_css: bool,
+    composite: &'static str,
+    replace_state: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -859,6 +865,9 @@ struct ActiveAnimation {
     timeline: Option<TimelineBinding>,
     range_start: crate::style::AnimationRangeEdge,
     range_end: crate::style::AnimationRangeEdge,
+    composite: crate::style::CompositeOperation,
+    persisted: bool,
+    removed: bool,
 }
 
 impl ActiveAnimation {
@@ -935,6 +944,7 @@ struct DesiredAnimation {
     timeline_spec: Option<crate::style::AnimationTimelineSpec>,
     range_start: crate::style::AnimationRangeEdge,
     range_end: crate::style::AnimationRangeEdge,
+    composite: crate::style::CompositeOperation,
 }
 
 fn desired_animations(style: &ComputedStyle) -> Vec<DesiredAnimation> {
@@ -997,6 +1007,11 @@ fn desired_animations(style: &ComputedStyle) -> Vec<DesiredAnimation> {
                 .get(at(style.animation_range_ends.len(), slot))
                 .copied()
                 .unwrap_or(crate::style::AnimationRangeEdge::Normal),
+            composite: style
+                .animation_compositions
+                .get(at(style.animation_compositions.len(), slot))
+                .copied()
+                .unwrap_or(crate::style::CompositeOperation::Replace),
         });
     }
     out
@@ -1727,6 +1742,9 @@ impl StyleEngine {
                         }
                         cur = env.nodes.get(&anc).and_then(|n| n.parent);
                     }
+                    if let Some(b) = self.find_scoped_binding(env, node, name) {
+                        return b;
+                    }
                 }
                 TimelineBinding::Named(name.clone())
             }
@@ -1746,6 +1764,51 @@ impl StyleEngine {
             if let Some(st) = self.styles.get(&anc) {
                 if let Some(b) = self.binding_from_declaring_style(anc, st, name) {
                     return Some(b);
+                }
+            }
+            cur = env.nodes.get(&anc).and_then(|n| n.parent);
+        }
+        self.find_scoped_binding(env, owner, name)
+    }
+
+    /// Resolves a named timeline declared anywhere inside the subtree of an
+    /// ancestor whose `timeline-scope` lists `name` (CSS Scroll-driven
+    /// Animations). Nearest scope ancestor wins; declarations are taken in
+    /// document tree order.
+    fn find_scoped_binding(
+        &self,
+        env: &TimelineEnv,
+        owner: NodeId,
+        name: &str,
+    ) -> Option<TimelineBinding> {
+        let is_descendant = |node: NodeId, ancestor: NodeId| -> bool {
+            let mut cur = Some(node);
+            while let Some(n) = cur {
+                if n == ancestor {
+                    return true;
+                }
+                cur = env.nodes.get(&n).and_then(|x| x.parent);
+            }
+            false
+        };
+        let mut cur = Some(owner);
+        while let Some(anc) = cur {
+            if let Some(st) = self.styles.get(&anc) {
+                if st.timeline_scope.iter().any(|n| n == name) {
+                    let mut candidates: Vec<(usize, NodeId)> = env
+                        .nodes
+                        .iter()
+                        .filter(|(n, _)| is_descendant(**n, anc))
+                        .map(|(n, node)| (node.order, *n))
+                        .collect();
+                    candidates.sort_by_key(|(order, _)| *order);
+                    for (_, n) in candidates {
+                        if let Some(st) = self.styles.get(&n) {
+                            if let Some(b) = self.binding_from_declaring_style(n, st, name) {
+                                return Some(b);
+                            }
+                        }
+                    }
                 }
             }
             cur = env.nodes.get(&anc).and_then(|n| n.parent);
@@ -2078,6 +2141,7 @@ impl StyleEngine {
         }
         self.active_animations = others;
         let mut kept = Vec::new();
+        let mut new_animations: Vec<(u64, Vec<String>)> = Vec::new();
         for (spec, binding) in desired {
             if self
                 .cancelled_animations
@@ -2103,10 +2167,12 @@ impl StyleEngine {
                 a.timeline = binding;
                 a.range_start = spec.range_start;
                 a.range_end = spec.range_end;
+                a.composite = spec.composite;
                 kept.push(a);
             } else if let Some(steps) = self.keyframe_steps_for(&spec.name) {
                 let id = self.next_waapi_id;
                 self.next_waapi_id += 1;
+                new_animations.push((id, step_property_names(&steps)));
                 kept.push(ActiveAnimation {
                     id,
                     node,
@@ -2132,6 +2198,9 @@ impl StyleEngine {
                     timeline: binding,
                     range_start: spec.range_start,
                     range_end: spec.range_end,
+                    composite: spec.composite,
+                    persisted: false,
+                    removed: false,
                 });
             }
         }
@@ -2171,6 +2240,8 @@ impl StyleEngine {
         playback_rate: f64,
         is_css: bool,
     ) {
+        let composite = "replace";
+        let replace_state = "active";
         if self.retired_waapi.len() > 1024 {
             self.retired_waapi.drain(..256);
         }
@@ -2184,6 +2255,8 @@ impl StyleEngine {
             end_time_ms,
             playback_rate,
             is_css,
+            composite,
+            replace_state,
         });
     }
 
@@ -2263,12 +2336,13 @@ impl StyleEngine {
             .memo_base
             .clone()
             .unwrap_or_else(|| Url::parse("about:blank").unwrap());
-        let mut entries: Vec<(f32, usize, &Declaration)> = Vec::new();
+        let mut entries: Vec<(f32, usize, &Declaration, crate::style::CompositeOperation)> = Vec::new();
         for (step_idx, step) in anim.steps.iter().enumerate() {
+            let step_comp = step.composite.unwrap_or(anim.composite);
             for offset in &step.offsets {
                 for d in &step.declarations {
                     if !d.important {
-                        entries.push((*offset, step_idx, d));
+                        entries.push((*offset, step_idx, d, step_comp));
                     }
                 }
             }
@@ -2285,7 +2359,8 @@ impl StyleEngine {
         offsets.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
         let style_at = |offset: f32| -> ComputedStyle {
             let mut style = base.clone();
-            for (_, _, d) in entries.iter().filter(|e| (e.0 - offset).abs() < 1e-6) {
+            let mut composites: Vec<(String, crate::style::CompositeOperation)> = Vec::new();
+            for (_, _, d, comp) in entries.iter().filter(|e| (e.0 - offset).abs() < 1e-6) {
                 let value = resolve_vars(&d.value, &base.custom_properties, 0);
                 let ctx = StyleCtx {
                     font_size: base.font_size,
@@ -2293,10 +2368,28 @@ impl StyleEngine {
                     viewport: self.media.viewport,
                     current_color: base.color,
                     base_url: base_url.clone(),
+                    prefers_dark: self.media.prefers_dark,
                 };
                 apply_declaration(&mut style, base, &d.name, &value, ctx);
+                for prop in declaration_canonical_properties(&d.name) {
+                    composites.retain(|(p, _)| p != prop);
+                    composites.push((prop.to_string(), *comp));
+                }
             }
-            style
+            let declared = style.clone();
+            let mut composed = declared.clone();
+            for (prop, comp) in composites {
+                if comp != crate::style::CompositeOperation::Replace {
+                    crate::style::apply_composite_property(
+                        &mut composed,
+                        base,
+                        &declared,
+                        &prop,
+                        comp,
+                    );
+                }
+            }
+            composed
         };
         if offsets.len() < 2 {
             return style_at(0.0);
@@ -2333,9 +2426,12 @@ impl StyleEngine {
         let mut out = (**target).clone();
         let mut touched = false;
         for anim in self.active_animations.iter().filter(|a| a.node == node) {
+            if anim.removed || anim.idle {
+                continue;
+            }
             let Some(progress) = self.animation_progress(anim, now) else { continue };
-            let frame = self.animation_keyframe_style(target, anim, progress);
-            let mut keys = animation_affected_properties(target, &frame, anim);
+            let frame = self.animation_keyframe_style(&out, anim, progress);
+            let mut keys = animation_affected_properties(&out, &frame, anim);
             keys.sort();
             keys.dedup();
             for key in keys {
@@ -2373,6 +2469,7 @@ impl StyleEngine {
 
     pub fn advance_animations(&mut self, now: Instant) -> Vec<AnimationEvent> {
         let mut events = std::mem::take(&mut self.pending_animation_events);
+        let mut finished_now: Vec<u64> = Vec::new();
         for a in &mut self.active_animations {
             if a.timeline.is_some() {
                 continue;
@@ -2389,6 +2486,7 @@ impl StyleEngine {
             if a.playback_rate < 0.0 {
                 if raw <= 1e-9 {
                     a.elapsed_ms = 0.0;
+                    if !a.finished { finished_now.push(a.id); }
                     a.finished = true;
                     if !a.scripted {
                         events.push(AnimationEvent {
@@ -2420,6 +2518,7 @@ impl StyleEngine {
             let iters = a.iteration_count as f64;
             if dur <= 0.0 {
                 if iters.is_finite() {
+                    if !a.finished { finished_now.push(a.id); }
                     a.finished = true;
                     a.elapsed_ms = (a.delay_ms.max(0.0) as f64).max(0.0);
                     if !a.scripted {
@@ -2461,6 +2560,7 @@ impl StyleEngine {
                     }
                 }
                 if active >= iters * dur - 1e-9 {
+                    if !a.finished { finished_now.push(a.id); }
                     a.finished = true;
                     a.elapsed_ms = a.delay_ms.max(0.0) as f64 + iters * dur;
                     if !a.scripted {
@@ -2473,6 +2573,9 @@ impl StyleEngine {
                     }
                 }
             }
+        }
+        for id in finished_now {
+            self.mark_older_finished_replaced(id);
         }
         events
     }
@@ -2659,6 +2762,8 @@ impl StyleEngine {
             playback_rate: a.playback_rate as f64,
             is_css: !a.scripted,
             timeline,
+            composite: a.composite.css(),
+            replace_state: if a.removed { "removed" } else if a.persisted { "persisted" } else { "active" },
         }
     }
 
@@ -2687,6 +2792,8 @@ impl StyleEngine {
             playback_rate: t.playback_rate as f64,
             is_css: false,
             timeline: None,
+            composite: "replace",
+            replace_state: "active",
         }
     }
 
@@ -2711,6 +2818,8 @@ impl StyleEngine {
             playback_rate: r.playback_rate,
             is_css: r.is_css,
             timeline: None,
+            composite: r.composite,
+            replace_state: r.replace_state,
         }
     }
 
@@ -2719,7 +2828,7 @@ impl StyleEngine {
     pub fn waapi_animations(&self, node: Option<NodeId>, now: Instant) -> Vec<WaapiAnimationInfo> {
         let mut out = Vec::new();
         for a in &self.active_animations {
-            if a.idle || node.is_some_and(|n| n != a.node) {
+            if a.idle || a.removed || node.is_some_and(|n| n != a.node) {
                 continue;
             }
             let relevant = if a.finished {
@@ -2801,6 +2910,7 @@ impl StyleEngine {
         timing: WaapiTiming,
         idle: bool,
         timeline: Option<TimelineBinding>,
+        composite: crate::style::CompositeOperation,
         now: Instant,
     ) -> u64 {
         let id = self.next_waapi_id;
@@ -2840,8 +2950,86 @@ impl StyleEngine {
             timeline,
             range_start: crate::style::AnimationRangeEdge::Normal,
             range_end: crate::style::AnimationRangeEdge::Normal,
+            composite,
+            persisted: false,
+            removed: false,
         });
         id
+    }
+
+    /// Marks scripted finished filling animations that are fully covered by a
+    /// newer finished filling animation on the same target as removed, unless
+    /// persisted. CSS animations are prescribed by markup and never removed.
+    fn mark_older_finished_replaced(&mut self, _finished_id: u64) {
+        let n = self.active_animations.len();
+        let mut remove = vec![false; n];
+        for i in 0..n {
+            let a = &self.active_animations[i];
+            if !a.scripted || a.persisted || a.removed || a.idle || !a.finished {
+                continue;
+            }
+            if !matches!(
+                a.fill_mode,
+                crate::style::AnimationFillMode::Forwards | crate::style::AnimationFillMode::Both
+            ) {
+                continue;
+            }
+            let props = step_property_names(&a.steps);
+            if props.is_empty() {
+                continue;
+            }
+            for b in &self.active_animations {
+                if b.id <= a.id || b.node != a.node || !b.scripted || b.removed || b.idle || !b.finished {
+                    continue;
+                }
+                if !matches!(
+                    b.fill_mode,
+                    crate::style::AnimationFillMode::Forwards | crate::style::AnimationFillMode::Both
+                ) {
+                    continue;
+                }
+                let b_props = step_property_names(&b.steps);
+                if props.iter().any(|p| b_props.contains(p)) {
+                    remove[i] = true;
+                    break;
+                }
+            }
+        }
+        for (i, r) in remove.into_iter().enumerate() {
+            if r {
+                self.active_animations[i].removed = true;
+            }
+        }
+    }
+
+    /// `Animation.persist()` keeps a finished filling animation in the list.
+    pub fn waapi_persist(&mut self, kind: WaapiKind, id: u64) -> Option<NodeId> {
+        match kind {
+            WaapiKind::Animation => {
+                let a = self.active_animations.iter_mut().find(|a| a.id == id)?;
+                a.persisted = true;
+                a.removed = false;
+                Some(a.node)
+            }
+            WaapiKind::Transition => None,
+        }
+    }
+
+    /// Updates the effect-level composite operation of a scripted animation.
+    pub fn waapi_set_composite(
+        &mut self,
+        kind: WaapiKind,
+        id: u64,
+        composite: crate::style::CompositeOperation,
+    ) -> Option<NodeId> {
+        match kind {
+            WaapiKind::Animation => {
+                let a = self.active_animations.iter_mut().find(|a| a.id == id)?;
+                a.composite = composite;
+                Some(a.node)
+            }
+            WaapiKind::Transition => None,
+        }
     }
 
     /// Updates timing on an existing animation without replacing its record.
@@ -3102,6 +3290,7 @@ impl StyleEngine {
                         elapsed_ms,
                     });
                 }
+                self.mark_older_finished_replaced(id);
                 Ok(Some(node))
             }
             WaapiKind::Transition => {
@@ -3199,35 +3388,41 @@ impl StyleEngine {
         };
         match kind {
             WaapiKind::Animation => {
-                let a = self.active_animations.iter_mut().find(|a| a.id == id)?;
-                if a.idle {
-                    a.idle = false;
-                    a.play_state = crate::style::AnimationPlayState::Paused;
-                    a.script_override = if a.scripted {
-                        None
+                let (node, finished) = {
+                    let a = self.active_animations.iter_mut().find(|a| a.id == id)?;
+                    if a.idle {
+                        a.idle = false;
+                        a.play_state = crate::style::AnimationPlayState::Paused;
+                        a.script_override = if a.scripted {
+                            None
+                        } else {
+                            Some(crate::style::AnimationPlayState::Paused)
+                        };
+                    }
+                    let mut elapsed = ms.max(0.0);
+                    let end = a.end_time_ms();
+                    let active = elapsed - a.delay_ms as f64;
+                    let dur = a.duration_ms.max(0.0) as f64;
+                    let iters = a.iteration_count as f64;
+                    if end.is_finite() && elapsed >= end {
+                        elapsed = end.max(0.0);
+                        a.finished = true;
+                        a.started = true;
                     } else {
-                        Some(crate::style::AnimationPlayState::Paused)
-                    };
+                        a.finished = false;
+                        a.started = active >= 0.0;
+                    }
+                    a.elapsed_ms = elapsed;
+                    a.last_tick = now;
+                    if dur > 0.0 {
+                        a.iteration_fired = (active / dur).floor().clamp(0.0, iters.min(u32::MAX as f64)) as u32;
+                    }
+                    (a.node, a.finished)
+                };
+                if finished {
+                    self.mark_older_finished_replaced(id);
                 }
-                let mut elapsed = ms.max(0.0);
-                let end = a.end_time_ms();
-                let active = elapsed - a.delay_ms as f64;
-                let dur = a.duration_ms.max(0.0) as f64;
-                let iters = a.iteration_count as f64;
-                if end.is_finite() && elapsed >= end {
-                    elapsed = end.max(0.0);
-                    a.finished = true;
-                    a.started = true;
-                } else {
-                    a.finished = false;
-                    a.started = active >= 0.0;
-                }
-                a.elapsed_ms = elapsed;
-                a.last_tick = now;
-                if dur > 0.0 {
-                    a.iteration_fired = (active / dur).floor().clamp(0.0, iters.min(u32::MAX as f64)) as u32;
-                }
-                Some(a.node)
+                Some(node)
             }
             WaapiKind::Transition => {
                 let t = self.active_transitions.iter_mut().find(|t| t.id == id)?;
@@ -3498,6 +3693,15 @@ impl StyleEngine {
         self.changed_style_pseudos.clear();
         self.clear_style_memo("author sheets cleared");
         self.memo_unsafe = false;
+    }
+
+    /// Updates `prefers-color-scheme` and drops the style memo so
+    /// `light-dark()` and media queries recompute.
+    pub fn set_prefers_dark(&mut self, dark: bool) {
+        if self.media.prefers_dark != dark {
+            self.media.prefers_dark = dark;
+            self.clear_style_memo("prefers-color-scheme changed");
+        }
     }
 
     pub fn set_viewport(&mut self, w: f32, h: f32) {
@@ -4592,6 +4796,7 @@ impl StyleEngine {
             viewport: self.media.viewport,
             current_color: style.color,
             base_url: doc.base_url.clone(),
+            prefers_dark: self.media.prefers_dark,
         }
     }
 }
@@ -4833,6 +5038,114 @@ mod style_cache_tests {
 
 /// Properties an animation must write even when its current value equals the
 /// underlying style: later animations replace earlier ones on the same property.
+fn declaration_canonical_properties(name: &str) -> Vec<&'static str> {
+    match name {
+        "background" => vec!["background-color"],
+        "border" => vec![
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+            "border-top-width",
+            "border-right-width",
+            "border-bottom-width",
+            "border-left-width",
+        ],
+        "border-color" => vec![
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ],
+        "border-width" => vec![
+            "border-top-width",
+            "border-right-width",
+            "border-bottom-width",
+            "border-left-width",
+        ],
+        "border-top" | "border-right" | "border-bottom" | "border-left" => {
+            let side = &name["border-".len()..];
+            let (c, w) = match side {
+                "top" => ("border-top-color", "border-top-width"),
+                "right" => ("border-right-color", "border-right-width"),
+                "bottom" => ("border-bottom-color", "border-bottom-width"),
+                _ => ("border-left-color", "border-left-width"),
+            };
+            vec![c, w]
+        }
+        "margin" => vec!["margin-top", "margin-right", "margin-bottom", "margin-left"],
+        "padding" => vec!["padding-top", "padding-right", "padding-bottom", "padding-left"],
+        "inset" => vec!["top", "right", "bottom", "left"],
+        "opacity" | "transform" | "color" | "background-color" | "border-radius"
+        | "width" | "height" | "min-width" | "min-height" | "max-width" | "max-height"
+        | "top" | "right" | "bottom" | "left" | "font-size" | "letter-spacing" => {
+            // Static canonical keys; match the lifetime of the input by
+            // returning the same &'static str.
+            match name {
+                "opacity" => vec!["opacity"],
+                "transform" => vec!["transform"],
+                "color" => vec!["color"],
+                "background-color" => vec!["background-color"],
+                "border-radius" => vec!["border-radius"],
+                "width" => vec!["width"],
+                "height" => vec!["height"],
+                "min-width" => vec!["min-width"],
+                "min-height" => vec!["min-height"],
+                "max-width" => vec!["max-width"],
+                "max-height" => vec!["max-height"],
+                "top" => vec!["top"],
+                "right" => vec!["right"],
+                "bottom" => vec!["bottom"],
+                "left" => vec!["left"],
+                "font-size" => vec!["font-size"],
+                "letter-spacing" => vec!["letter-spacing"],
+                _ => Vec::new(),
+            }
+        }
+        k if k.starts_with("margin-") || k.starts_with("padding-") => {
+            match k {
+                "margin-top" => vec!["margin-top"],
+                "margin-right" => vec!["margin-right"],
+                "margin-bottom" => vec!["margin-bottom"],
+                "margin-left" => vec!["margin-left"],
+                "padding-top" => vec!["padding-top"],
+                "padding-right" => vec!["padding-right"],
+                "padding-bottom" => vec!["padding-bottom"],
+                "padding-left" => vec!["padding-left"],
+                _ => Vec::new(),
+            }
+        }
+        k if k.starts_with("border-")
+            && (k.ends_with("-color") || k.ends_with("-width")) =>
+        {
+            match k {
+                "border-top-color" => vec!["border-top-color"],
+                "border-right-color" => vec!["border-right-color"],
+                "border-bottom-color" => vec!["border-bottom-color"],
+                "border-left-color" => vec!["border-left-color"],
+                "border-top-width" => vec!["border-top-width"],
+                "border-right-width" => vec!["border-right-width"],
+                "border-bottom-width" => vec!["border-bottom-width"],
+                "border-left-width" => vec!["border-left-width"],
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn step_property_names(steps: &[crate::parser::KeyframeStep]) -> Vec<String> {
+    let mut out = Vec::new();
+    for step in steps {
+        for d in &step.declarations {
+            for p in declaration_canonical_properties(&d.name) {
+                out.push(p.to_string());
+            }
+        }
+    }
+    out
+}
+
 fn animation_affected_properties(
     base: &ComputedStyle,
     frame: &ComputedStyle,

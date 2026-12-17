@@ -189,6 +189,7 @@ const STYLE_PROPS: &[&str] = &[
     "animationDuration", "animationDelay", "animationIterationCount", "animationDirection",
     "animationFillMode", "animationPlayState", "animationTimingFunction",
     "animationTimeline", "animationRange", "animationRangeStart", "animationRangeEnd",
+    "animationComposition", "timelineScope",
     "scrollTimelineName", "scrollTimelineAxis", "scrollTimeline",
     "viewTimelineName", "viewTimelineAxis", "viewTimelineInset", "viewTimeline",
     "transitionProperty", "transitionDuration", "transitionDelay", "transitionTimingFunction",
@@ -475,6 +476,7 @@ pub fn make_computed_style(
         "animationIterationCount", "animationDirection", "animationFillMode",
         "animationPlayState", "animationTimingFunction", "animation", "content",
         "animationTimeline", "animationRange", "animationRangeStart", "animationRangeEnd",
+        "animationComposition", "timelineScope",
         "scrollTimelineName", "scrollTimelineAxis", "scrollTimeline",
         "viewTimelineName", "viewTimelineAxis", "viewTimelineInset", "viewTimeline",
     ] {
@@ -666,6 +668,20 @@ fn range_edge_css(edge: veyra_css::style::AnimationRangeEdge, end: bool) -> Stri
 
 fn computed_value(style: &ComputedStyle, name: &str) -> String {
     match name {
+        "animation-composition" => {
+            if style.animation_compositions.is_empty() {
+                "replace".into()
+            } else {
+                style.animation_compositions.iter().map(|c| c.css()).collect::<Vec<_>>().join(", ")
+            }
+        }
+        "timeline-scope" => {
+            if style.timeline_scope.is_empty() {
+                "none".into()
+            } else {
+                style.timeline_scope.join(", ")
+            }
+        }
         "animation-timeline" => {
             if style.animation_timelines.is_empty() {
                 "auto".into()
@@ -1396,7 +1412,7 @@ fn background_image_css(style: &ComputedStyle) -> String {
 
 fn gradient_style_css(g: &veyra_css::values::GradientStyle) -> String {
     use veyra_common::ColorSpace;
-    use veyra_css::values::{GradientKind, RadialShape, RadialSize};
+    use veyra_css::values::{GradientKind, GradientLength, RadialShape, RadialSize};
     let mut parts = Vec::new();
     let name = match (g.kind, g.repeating) {
         (GradientKind::Linear, false) => "linear-gradient",
@@ -1424,22 +1440,24 @@ fn gradient_style_css(g: &veyra_css::values::GradientStyle) -> String {
                 RadialSize::ClosestCorner => prefix.push("closest-corner".into()),
                 RadialSize::FarthestCorner => {}
                 RadialSize::Explicit(rx, ry) => {
-                    prefix.push(format!("{}%", css_num(rx * 100.0)));
+                    prefix.push(gradient_length_css(rx));
                     if g.shape == RadialShape::Ellipse {
-                        prefix.push(format!("{}%", css_num(ry * 100.0)));
+                        prefix.push(gradient_length_css(ry));
                     }
                 }
             }
-            if (g.center.0 - 0.5).abs() > 1e-4 || (g.center.1 - 0.5).abs() > 1e-4 {
-                prefix.push(format!("at {}% {}%", css_num(g.center.0 * 100.0), css_num(g.center.1 * 100.0)));
+            let default_center = |l: GradientLength| matches!(l, GradientLength::Percent(p) if (p - 0.5).abs() <= 1e-4);
+            if !default_center(g.center.0) || !default_center(g.center.1) {
+                prefix.push(format!("at {} {}", gradient_length_css(g.center.0), gradient_length_css(g.center.1)));
             }
         }
         GradientKind::Conic => {
             if g.from_deg.abs() > 1e-4 {
                 prefix.push(format!("from {}deg", css_num(g.from_deg)));
             }
-            if (g.center.0 - 0.5).abs() > 1e-4 || (g.center.1 - 0.5).abs() > 1e-4 {
-                prefix.push(format!("at {}% {}%", css_num(g.center.0 * 100.0), css_num(g.center.1 * 100.0)));
+            let default_center = |l: GradientLength| matches!(l, GradientLength::Percent(p) if (p - 0.5).abs() <= 1e-4);
+            if !default_center(g.center.0) || !default_center(g.center.1) {
+                prefix.push(format!("at {} {}", gradient_length_css(g.center.0), gradient_length_css(g.center.1)));
             }
         }
     }
@@ -1475,7 +1493,12 @@ fn gradient_style_css(g: &veyra_css::values::GradientStyle) -> String {
     if !prefix.is_empty() {
         parts.push(prefix.join(" "));
     }
-    for stop in &g.stops {
+    for (idx, stop) in g.stops.iter().enumerate() {
+        if idx > 0 {
+            if let Some(h) = stop.hint_before {
+                parts.push(format!("{}%", css_num(h * 100.0)));
+            }
+        }
         let mut s = color_css(stop.color);
         if let Some(p) = stop.position {
             s.push_str(&format!(" {}%", css_num(p * 100.0)));
@@ -1483,6 +1506,13 @@ fn gradient_style_css(g: &veyra_css::values::GradientStyle) -> String {
         parts.push(s);
     }
     format!("{name}({})", parts.join(", "))
+}
+
+fn gradient_length_css(l: veyra_css::values::GradientLength) -> String {
+    match l {
+        veyra_css::values::GradientLength::Percent(p) => format!("{}%", css_num(p * 100.0)),
+        veyra_css::values::GradientLength::Px(v) => format!("{}px", css_num(v)),
+    }
 }
 
 fn gradient_css(angle: f32, stops: &[veyra_css::values::GradientStop]) -> String {

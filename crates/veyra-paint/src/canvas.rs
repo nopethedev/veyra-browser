@@ -896,7 +896,7 @@ impl Canvas {
         if area.is_empty() {
             return;
         }
-        let (cx, cy) = (r.x + style.center.0 * r.w, r.y + style.center.1 * r.h);
+        let (cx, cy) = (r.x + style.center.0.resolve(r.w), r.y + style.center.1.resolve(r.h));
         let (kind, params): (u8, [f32; 4]) = match style.kind {
             veyra_css::values::GradientKind::Linear => {
                 let rad = style.angle.to_radians();
@@ -926,12 +926,12 @@ impl Canvas {
                             RadialSize::ClosestCorner => corners.iter().map(|(dx, dy)| dist(*dx, *dy)).fold(f32::INFINITY, f32::min),
                             RadialSize::FarthestSide => left.max(right).max(top).max(bottom),
                             RadialSize::ClosestSide => left.min(right).min(top).min(bottom),
-                            RadialSize::Explicit(v, _) => v * r.w.min(r.h),
+                            RadialSize::Explicit(v, _) => v.resolve(r.w.min(r.h)),
                         };
                         (rad, rad)
                     }
                     RadialShape::Ellipse => match style.size {
-                        RadialSize::Explicit(fx, fy) => (fx * r.w, fy * r.h),
+                        RadialSize::Explicit(fx, fy) => (fx.resolve(r.w), fy.resolve(r.h)),
                         RadialSize::ClosestSide => (left.min(right), top.min(bottom)),
                         RadialSize::FarthestSide => (left.max(right), top.max(bottom)),
                         RadialSize::ClosestCorner => {
@@ -1531,6 +1531,25 @@ mod tests {
         let top = conic.get(50, 2);
         let bottom = conic.get(50, 98);
         assert!(top.r > bottom.r, "top {top:?} bottom {bottom:?}");
+        // Absolute-length radial centre and radii: 50px x 30px centred at
+        // (20px, 10px) on a 101px box puts the first stop at (20, 10).
+        let mut absolute = Canvas::new(101, 101);
+        let a = veyra_css::values::parse_gradient(
+            "radial-gradient(50px 30px at 20px 10px, red, blue)", None
+        ).unwrap();
+        absolute.fill_gradient_style(bounds, &a, bounds, 0.0);
+        let centre = absolute.get(20, 10);
+        assert!(centre.r >= 250 && centre.b <= 5, "absolute radial centre {centre:?}");
+        let far = absolute.get(75, 10);
+        assert!(far.b > far.r, "absolute radial edge {far:?}");
+        // Hints shift the 50% colour blend to the hint position.
+        let mut hinted = Canvas::new(101, 101);
+        let h = veyra_css::values::parse_gradient(
+            "linear-gradient(90deg, red, 25%, blue)", None
+        ).unwrap();
+        hinted.fill_gradient_style(bounds, &h, bounds, 0.0);
+        let quarter = hinted.get(25, 50);
+        assert!((quarter.r as i32 - 128).abs() <= 2 && (quarter.b as i32 - 128).abs() <= 2, "hint midpoint {quarter:?}");
     }
 
     #[test]

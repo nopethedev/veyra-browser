@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- timeline-scope fixture: a named view timeline on a subject inside one
+     scroller and a named scroll timeline on another scroller are both
+     referenced by sibling targets across the scope ancestor. -->
+<style>
+  html, body { margin: 0; padding: 0; }
+  #scope { timeline-scope: --view, --scroll; }
+  #vscroller { position: absolute; left: 0; top: 0; width: 200px; height: 200px; overflow: auto; }
+  #vcontent { height: 1000px; }
+  #subject { view-timeline-name: --view; view-timeline-axis: block; height: 100px; margin-top: 400px; }
+  #target { position: absolute; left: 220px; top: 0; width: 10px; height: 10px; opacity: 0;
+            animation: fade 1s linear both; animation-timeline: --view; }
+  #sscroller { position: absolute; left: 0; top: 220px; width: 200px; height: 200px; overflow: auto;
+               scroll-timeline-name: --scroll; scroll-timeline-axis: y; }
+  #scontent { height: 1000px; }
+  #starget { position: absolute; left: 220px; top: 220px; width: 10px; height: 10px; opacity: 0;
+             animation: fade 1s linear both; animation-timeline: --scroll; }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+</style>
+<div id="scope">
+  <div id="vscroller"><div id="vcontent"><div id="subject"></div></div></div>
+  <div id="target"></div>
+  <div id="sscroller"><div id="scontent"></div></div>
+  <div id="starget"></div>
+</div>

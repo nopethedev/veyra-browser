@@ -5136,6 +5136,7 @@ impl<'a> Engine<'a> {
                     viewport: Size::new(self.icb_w, self.viewport.h),
                     current_color: st.color,
                     base_url: self.doc.base_url.clone(),
+                    prefers_dark: false,
                 };
                 for d in &decls {
                     st.apply(&d.name, &d.value, &ctx);

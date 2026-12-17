@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use veyra_css::cascade::{TimelineBinding, TimelineScroller, WaapiAnimationInfo, WaapiKind, WaapiTimelineInfo, WaapiTiming};
-use veyra_css::style::{AnimationTimelineSpec, ScrollScroller, TimelineAxis, TimelineInset};
+use veyra_css::style::{AnimationTimelineSpec, CompositeOperation, ScrollScroller, TimelineAxis, TimelineInset};
 use veyra_css::parser::{Declaration, KeyframeStep};
 use veyra_dom::NodeId;
 use veyra_js::value::{array_values, define, define_accessor, define_with, is_array};
@@ -131,7 +131,18 @@ fn effect_object(
     let target = wrap(it, st, node);
     define(&o, "target", target);
     define(&o, "pseudoElement", Value::Null);
-    define(&o, "composite", Value::string("replace"));
+    let st_comp = st.clone();
+    define_accessor(
+        &o,
+        "composite",
+        Some(it.native("get composite", 0, move |_, _, _| {
+            let info = info_at(&st_comp, kind, id);
+            let comp = info.map(|i| i.composite).unwrap_or("replace");
+            Ok(Value::string(comp))
+        })),
+        None,
+        true,
+    );
 
     let st_get = st.clone();
     let fallback_timing = timing_value(it, fallback);
@@ -191,6 +202,8 @@ fn effect_object(
                     playback_rate: 1.0,
                     is_css: true,
                     timeline: None,
+                    composite: "replace",
+                    replace_state: "active",
                 };
                 Ok(computed_timing_value(it, Some(&info)))
             }
@@ -398,6 +411,20 @@ fn animation_object(it: &mut Interp, st: &Rc<RefCell<DomState>>, info: &WaapiAni
         true,
     );
 
+    let st_replace = st.clone();
+    define_accessor(
+        &o,
+        "replaceState",
+        Some(it.native("get replaceState", 0, move |_, _, _| {
+            let state = info_at(&st_replace, kind, id)
+                .map(|i| i.replace_state)
+                .unwrap_or("active");
+            Ok(Value::string(state))
+        })),
+        None,
+        true,
+    );
+
     let st_time = st.clone();
     let st_get_time = st.clone();
     let set_time = it.native("set currentTime", 1, move |_it, _, args| {
@@ -576,6 +603,23 @@ fn animation_object(it: &mut Interp, st: &Rc<RefCell<DomState>>, info: &WaapiAni
         }),
     );
 
+    let st_comp_set = st.clone();
+    define(
+        &o,
+        "__veyra_updateComposite",
+        it.native("__veyra_updateComposite", 1, move |_, _, args| {
+            let Some(comp) = arg(&args, 0).as_str().and_then(CompositeOperation::parse) else {
+                return Err(JsError::type_error("invalid composite operation"));
+            };
+            let node = st_comp_set
+                .borrow_mut()
+                .styles
+                .waapi_set_composite(kind, id, comp);
+            mark_changed(&st_comp_set, node);
+            Ok(Value::Undefined)
+        }),
+    );
+
     // Event handler properties that scripts commonly assign.
     define(&o, "onfinish", Value::Null);
     define(&o, "oncancel", Value::Null);
@@ -623,6 +667,7 @@ fn animation_object(it: &mut Interp, st: &Rc<RefCell<DomState>>, info: &WaapiAni
                         Ok(n)
                     }
                     5 => Ok(crate::style_api::commit_animation_styles(&st_m, kind, id)),
+                    6 => Ok(st_m.borrow_mut().styles.waapi_persist(kind, id)),
                     _ => Ok(None),
                 };
                 match result {
@@ -947,7 +992,7 @@ fn parse_script_keyframes(
     it: &mut Interp,
     keyframes: &Value,
 ) -> Result<Vec<KeyframeStep>, JsError> {
-    let mut frames: Vec<(Option<f32>, Vec<(String, String)>)> = Vec::new();
+    let mut frames: Vec<(Option<f32>, Vec<(String, String)>, Option<CompositeOperation>)> = Vec::new();
     if is_array(keyframes) {
         let items = array_values(keyframes).unwrap_or_default();
         for item in items {
@@ -957,12 +1002,30 @@ fn parse_script_keyframes(
                 Ok(Value::Number(n)) if n.is_finite() => Some((n as f32).clamp(0.0, 1.0)),
                 _ => None,
             };
-            frames.push((offset, decls));
+            let composite = it
+                .get_member(item.clone(), "composite")
+                .ok()
+                .and_then(|v| v.as_str().and_then(CompositeOperation::parse));
+            frames.push((offset, decls, composite));
         }
     } else if let Some(obj) = keyframes.as_object().cloned() {
         let keys = it.enumerable_own_keys(&obj)?;
         let mut props: Vec<(String, Vec<Value>)> = Vec::new();
         let mut max_len = 0usize;
+        // Property-indexed keyframe object special keys apply to every
+        // keyframe generated from the object.
+        let object_composite = match it.get_member(keyframes.clone(), "composite") {
+            Ok(v) if !v.is_undefined() && !v.is_null() => Some(
+                v.as_str()
+                    .and_then(CompositeOperation::parse)
+                    .ok_or_else(|| JsError::type_error("Invalid composite operation"))?,
+            ),
+            _ => None,
+        };
+        let object_offset = match it.get_member(keyframes.clone(), "offset") {
+            Ok(Value::Number(n)) if n.is_finite() => Some((n as f32).clamp(0.0, 1.0)),
+            _ => None,
+        };
         for key in keys {
             let Some(prop) = css_property_name(&key) else { continue };
             let Ok(v) = it.get_member(keyframes.clone(), &key) else { continue };
@@ -986,7 +1049,7 @@ fn parse_script_keyframes(
                         decls.push((prop.clone(), css));
                     }
                 }
-                frames.push((None, decls));
+                frames.push((object_offset, decls, object_composite));
             }
         }
     }
@@ -1021,7 +1084,7 @@ fn parse_script_keyframes(
         offsets[i] = prev.1 + (next.1 - prev.1) * ((i - prev.0) as f32 / denom);
     }
     let mut steps = Vec::with_capacity(n);
-    for (i, (_, decls)) in frames.into_iter().enumerate() {
+    for (i, (_, decls, composite)) in frames.into_iter().enumerate() {
         let declarations = decls
             .into_iter()
             .map(|(name, value)| Declaration {
@@ -1033,6 +1096,7 @@ fn parse_script_keyframes(
         steps.push(KeyframeStep {
             offsets: vec![offsets[i]],
             declarations,
+            composite,
         });
     }
     Ok(steps)
@@ -1124,6 +1188,16 @@ pub fn create_animation_from_effect(
         .get_member(effect.clone(), "_timing")
         .unwrap_or(Value::Undefined);
     let steps = parse_script_keyframes(it, &keyframes)?;
+    let composite = it
+        .get_member(effect.clone(), "_composite")
+        .ok()
+        .and_then(|v| v.as_str().and_then(CompositeOperation::parse))
+        .or_else(|| {
+            it.get_member(effect.clone(), "composite")
+                .ok()
+                .and_then(|v| v.as_str().and_then(CompositeOperation::parse))
+        })
+        .unwrap_or(CompositeOperation::Replace);
     let mut timing = default_timing();
     apply_timing_value(it, &timing_val, &mut timing, true)?;
     let mut timeline_val = timeline_arg;
@@ -1139,7 +1213,7 @@ pub fn create_animation_from_effect(
         let mut s = st.borrow_mut();
         let id = s
             .styles
-            .create_script_animation(node, steps, timing, idle, timeline, now);
+            .create_script_animation(node, steps, timing, idle, timeline, composite, now);
         s.waapi_effects.insert((0, id), effect.clone());
         s.mark_style_dirty(node);
         id

@@ -54,3 +54,113 @@ fn oklch_and_srgb_gradients_paint_different_midpoints() {
     let radial_explicit = canvas.get(100, 220);
     assert!(radial_explicit.r >= 250 && radial_explicit.b <= 5, "radial explicit centre {radial_explicit:?}");
 }
+
+#[test]
+fn gradient_hints_absolute_radial_and_missing_alpha_interpolate() {
+    let dir = std::env::temp_dir().join(format!("veyra-color-extras-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("extras.html");
+    std::fs::write(
+        &path,
+        r#"<!doctype html><style>
+            html, body { margin: 0; padding: 0; background: white; }
+            div { position: absolute; left: 0; width: 200px; height: 40px; }
+            #hint { top: 0; background-image: linear-gradient(90deg, red, 25%, blue); }
+            #abs { top: 40px; background-image: radial-gradient(50px 30px at 20px 10px, red, blue); }
+            #none { top: 80px; background-image: linear-gradient(90deg, rgb(from red r g b / none), rgba(0, 0, 255, 0.5)); }
+        </style>
+        <div id="hint"></div><div id="abs"></div><div id="none"></div>"#,
+    )
+    .unwrap();
+    let mut page = Page::load(&format!("file://{}", path.display()), LoadOptions::default());
+    page.pump();
+    page.paint();
+    let canvas = page.paint();
+    let hint = canvas.get(50, 20);
+    assert!(
+        (hint.r as i32 - 128).abs() <= 3 && (hint.b as i32 - 128).abs() <= 3,
+        "hint midpoint at 25%: {hint:?}"
+    );
+    let abs_center = canvas.get(20, 50);
+    assert!(abs_center.r >= 250 && abs_center.b <= 5, "absolute radial centre: {abs_center:?}");
+    let abs_edge = canvas.get(75, 50);
+    assert!(abs_edge.b > abs_edge.r, "absolute radial edge: {abs_edge:?}");
+    let none_mid = canvas.get(100, 100);
+    assert!(
+        (none_mid.r as i32 - 191).abs() <= 4 && (none_mid.g as i32 - 127).abs() <= 4 && (none_mid.b as i32 - 191).abs() <= 4,
+        "none alpha keeps the other endpoint's 50% alpha: {none_mid:?}"
+    );
+}
+
+
+#[test]
+fn light_dark_resolves_with_color_scheme_and_media_preference() {
+    let dir = std::env::temp_dir().join(format!("veyra-light-dark-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("light-dark.html");
+    std::fs::write(
+        &path,
+        r#"<!doctype html><style>
+            html { color-scheme: light dark; }
+            #a { color: rgb(0, 0, 0); }
+            #b { color-scheme: dark; color: light-dark(rgb(10, 20, 30), rgb(200, 210, 220)); }
+        </style>
+        <div id="a"></div><div id="b"></div>
+        <script>
+        window.read = function () {
+            return JSON.stringify([
+                getComputedStyle(document.getElementById('a')).color,
+                getComputedStyle(document.getElementById('b')).color,
+                CSS.supports('color', 'light-dark(red, blue)'),
+            ]);
+        };
+        </script>"#,
+    )
+    .unwrap();
+    let mut page = Page::load(&format!("file://{}", path.display()), LoadOptions::default());
+    page.pump();
+    let light = page.js.eval_script("window.read()").expect("script");
+    let light = page.js.to_string(&light).expect("string");
+    assert!(
+        light.contains("rgb(0, 0, 0)") && light.contains("rgb(200, 210, 220)") && light.ends_with("true]"),
+        "light scheme: {light}"
+    );
+    page.set_media_dark(true);
+    page.pump();
+    let dark = page.js.eval_script("window.read()").expect("script");
+    let dark = page.js.to_string(&dark).expect("string");
+    assert!(
+        dark.contains("rgb(0, 0, 0)") && dark.contains("rgb(200, 210, 220)") && dark.ends_with("true]"),
+        "dark media preference keeps explicit dark element: {dark}"
+    );
+    let path2 = dir.join("light-dark-root.html");
+    std::fs::write(
+        &path2,
+        r#"<!doctype html><style>
+            html { color-scheme: light dark; }
+            body { color: light-dark(rgb(10, 20, 30), rgb(200, 210, 220)); background-color: light-dark(rgb(255, 255, 255), rgb(0, 0, 0)); }
+        </style><body>x</body>"#,
+    )
+    .unwrap();
+    let mut page2 = Page::load(&format!("file://{}", path2.display()), LoadOptions::default());
+    page2.pump();
+    let eval_color = |page: &mut Page| {
+        let v = page
+            .js
+            .eval_script("JSON.stringify([getComputedStyle(document.body).color, getComputedStyle(document.body).backgroundColor])")
+            .unwrap();
+        page.js.to_string(&v).unwrap()
+    };
+    assert_eq!(
+        eval_color(&mut page2),
+        r#"["rgb(10, 20, 30)","rgb(255, 255, 255)"]"#,
+        "light preference picks light arm"
+    );
+    page2.set_media_dark(true);
+    page2.pump();
+    assert_eq!(
+        eval_color(&mut page2),
+        r#"["rgb(200, 210, 220)","rgb(0, 0, 0)"]"#,
+        "dark preference picks dark arm for light dark"
+    );
+}
