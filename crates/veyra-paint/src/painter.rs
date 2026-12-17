@@ -487,6 +487,7 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
                 })
         }),
         opaque_holes: cfg.opaque_holes,
+        opacity_scale: 1.0,
     };
     let t1 = std::time::Instant::now();
     if let Some(root) = &cfg.tree.root {
@@ -562,6 +563,9 @@ struct Painter<'a> {
     /// background colour is propagated to the canvas and already covers it.
     propagated_body_bg: bool,
     opaque_holes: Option<&'a HashMap<usize, Vec<Rect>>>,
+    /// Opacity for a text-only element painted directly instead of through a
+    /// composited layer; glyph alpha is multiplied by this value.
+    opacity_scale: f32,
 }
 
 /// A box painted in its stacking context's positioned layers rather than
@@ -694,12 +698,52 @@ impl<'a> Painter<'a> {
         };
 
         let wants_layer = b.style.opacity < 0.999 || b.style.transform.is_some();
-        if !skip_layer && wants_layer && self.layer_budget > 0 {
+        // A box with opacity that paints only plain text needs no layer: each
+        // glyph already blends with its own coverage, so the element opacity
+        // can multiply the glyph alpha directly. This skips the layer canvas
+        // allocation and the full-bounds composite pass over transparent pixels.
+        let direct_opacity = !skip_layer
+            && b.style.transform.is_none()
+            && b.style.opacity > 0.0
+            && b.style.opacity < 0.999
+            && b.children.is_empty()
+            && b.image.is_none()
+            && b.svg.is_none()
+            && b.form.is_none()
+            && b.style.background_color.a == 0
+            && b.style.background_layers.is_empty()
+            && b.style.box_shadows.is_empty()
+            && b.style.mask_image.is_none()
+            && b.style.background_clip != BackgroundClip::Text
+            && b.border.top <= 0.0
+            && b.border.right <= 0.0
+            && b.border.bottom <= 0.0
+            && b.border.left <= 0.0
+            && b.collapsed_edges.is_empty()
+            && self
+                .canvases
+                .and_then(|c| b.node.and_then(|n| c.get(&n)))
+                .is_none()
+            && b.node
+                .and_then(|n| self.snapshot.texts.get(&Some(n)))
+                .is_some_and(|v| {
+                    !v.is_empty()
+                        && v.iter().all(|&i| {
+                            self.all_texts
+                                .get(i as usize)
+                                .is_some_and(|t| t.decoration == TextDecoration::None)
+                        })
+                });
+        if !skip_layer && wants_layer && self.layer_budget > 0 && !direct_opacity {
             self.paint_layer(b);
             if let Some(s) = saved_scroll {
                 self.scroll = s;
             }
             return;
+        }
+        let saved_opacity_scale = self.opacity_scale;
+        if direct_opacity {
+            self.opacity_scale *= b.style.opacity;
         }
 
         if b.clip {
@@ -767,6 +811,7 @@ impl<'a> Painter<'a> {
         if let Some(s) = saved_scroll {
             self.scroll = s;
         }
+        self.opacity_scale = saved_opacity_scale;
     }
 
     /// Rasterises (and caches) an inline `<svg>` subtree at its painted size.
@@ -1606,7 +1651,7 @@ impl<'a> Painter<'a> {
         let base = if t.rtl { 1 } else { 0 };
         for (run_rtl, run) in direction_runs(&t.text, base) {
             let run_w = self.fonts.measure(run, &spec);
-            self.draw_run(run, pen, run_w, baseline, &spec, t.color, t.opacity, clip, run_rtl);
+            self.draw_run(run, pen, run_w, baseline, &spec, t.color, t.opacity * self.opacity_scale, clip, run_rtl);
             pen += run_w;
         }
         let width = ((pen - x) / self.scale).max(t.rect.w);
