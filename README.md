@@ -316,11 +316,16 @@ The fixtures live in `tests/fixtures/`:
   records (stable identity, `animationName`/`transitionProperty`, `playState`,
   `currentTime`, `startTime`, `effect` with `target`, `getTiming()` and
   `getComputedTiming()`, `finished` promise, and `pause()`/`play()`/`cancel()`/
-  `finish()`/`reverse()` controls). `Animation`, `KeyframeEffect`,
-  `CSSAnimation` and `CSSTransition` constructors exist so script-created
-  animations and `element.animate()` do not crash. Animation composition,
-  scroll/view-driven timelines, custom keyframe application from script, and
-  `commitStyles()`/`persist()` effects are still missing.
+  `finish()`/`reverse()` controls, `playbackRate`/`updatePlaybackRate()`, and
+  `commitStyles()` writing the current animated values to inline style).
+  `element.animate()` and `new KeyframeEffect(...)`/`new Animation(...)`
+  create live script animations on the same frame-loop clock, style, layout,
+  damage and paint path as CSS animations: timing options (duration, delay,
+  iterations, direction, fill, easing), keyframe offsets and property-indexed
+  keyframes, `play()`/`pause()`/`cancel()`/`finish()`/`reverse()`, setting
+  `currentTime`, `playbackRate`, and live `effect.updateTiming()` changes are
+  applied. Animation composition, scroll/view-driven timelines, and
+  `persist()`'s replacement protection are still missing.
 - **`<canvas>`**: software Canvas 2D with real clip paths, line dash, patterns,
   shadows, compositing modes, `arcTo`/`ellipse`, image drawing and PNG `toDataURL`;
   WebGL 1 is GPU-backed through wgpu, including points, VAOs, cube maps and a

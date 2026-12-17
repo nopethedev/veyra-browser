@@ -110,11 +110,15 @@ JavaScript and CSS APIs:
   `getTiming()` and `getComputedTiming()`, `finished` promise, and
   `pause()`/`play()`/`cancel()`/`finish()`/`reverse()` controls that drive the
   live CSS style and clock; finishing/cancelling retires the object with a
-  stable idle/finished state). Script-created `Animation`, `KeyframeEffect`
-  and `element.animate()` callers get safe objects and methods without
-  crashing, but they are not applied to the style engine or rendered.
-  Animation composition, scroll/view-driven timelines, `commitStyles()` and
-  `persist()` effects are not implemented.
+  stable idle/finished state; `playbackRate`/`updatePlaybackRate()` and
+  `commitStyles()` are supported). Script-created animations from
+  `element.animate()`, `new KeyframeEffect(...)` and `new Animation(...)` run
+  on the same frame-loop clock and style/layout/damage/paint path as CSS
+  animations, honoring duration, delay, iterations, direction, fill, easing,
+  keyframe offsets and property-indexed keyframes, `play()`/`pause()`/`cancel()`/
+  `finish()`/`reverse()`, `currentTime`, `playbackRate`, and live
+  `effect.updateTiming()`. Animation composition, scroll/view-driven timelines,
+  and `persist()`'s replacement protection are not implemented.
 - Positioned `::before`/`::after` boxes in **block containers** get their own
   absolute layout pass, like flex and grid containers already did.
 - **Generated content alone makes a line box.** An icon-only button is a

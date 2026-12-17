@@ -9,8 +9,9 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use veyra_css::cascade::{WaapiAnimationInfo, WaapiKind, WaapiTiming};
+use veyra_css::parser::{Declaration, KeyframeStep};
 use veyra_dom::NodeId;
-use veyra_js::value::{define, define_accessor, define_with};
+use veyra_js::value::{array_values, define, define_accessor, define_with, is_array};
 use veyra_js::{Interp, JsError, Value};
 
 use crate::bindings::{arg, wrap};
@@ -187,9 +188,21 @@ fn effect_object(
                     current_iteration: None,
                     end_time_ms: 0.0,
                     playback_rate: 1.0,
+                    is_css: true,
                 };
                 Ok(computed_timing_value(it, Some(&info)))
             }
+        }),
+    );
+
+    let st_eff_upd = st.clone();
+    define(
+        &o,
+        "updateTiming",
+        it.native("updateTiming", 1, move |it, _, args| {
+            let value = arg(&args, 0);
+            update_timing_value(it, &st_eff_upd, kind, id, &value)?;
+            Ok(Value::Undefined)
         }),
     );
 
@@ -254,7 +267,8 @@ fn animation_object(it: &mut Interp, st: &Rc<RefCell<DomState>>, info: &WaapiAni
     let obj = it.object();
     let Some(o) = obj.as_object().cloned() else { return obj };
     if let Some(ctor_name) = match info.kind {
-        WaapiKind::Animation => Some("CSSAnimation"),
+        WaapiKind::Animation if info.is_css => Some("CSSAnimation"),
+        WaapiKind::Animation => Some("Animation"),
         WaapiKind::Transition => Some("CSSTransition"),
     } {
         if let Some(ctor) = it.get_global(ctor_name) {
@@ -287,7 +301,7 @@ fn animation_object(it: &mut Interp, st: &Rc<RefCell<DomState>>, info: &WaapiAni
     );
 
     match kind {
-        WaapiKind::Animation => {
+        WaapiKind::Animation if info.is_css => {
             let n = name.clone();
             define_accessor(
                 &o,
@@ -299,6 +313,7 @@ fn animation_object(it: &mut Interp, st: &Rc<RefCell<DomState>>, info: &WaapiAni
                 true,
             );
         }
+        WaapiKind::Animation => {}
         WaapiKind::Transition => {
             let p = name.clone();
             define_accessor(
@@ -394,7 +409,13 @@ fn animation_object(it: &mut Interp, st: &Rc<RefCell<DomState>>, info: &WaapiAni
                 return Ok(Value::Null);
             }
             let current = info.current_time_ms.unwrap_or(0.0);
-            Ok(Value::Number(it.now_ms() - current))
+            let rate = info.playback_rate;
+            let start = if rate.abs() > 1e-9 {
+                it.now_ms() - current / rate
+            } else {
+                it.now_ms() - current
+            };
+            Ok(Value::Number(start))
         })),
         Some(set_start),
         true,
@@ -412,6 +433,25 @@ fn animation_object(it: &mut Interp, st: &Rc<RefCell<DomState>>, info: &WaapiAni
     );
 
     let st_fin = st.clone();
+    let st_set_rate = st.clone();
+    let set_rate = it.native("set playbackRate", 1, move |_, _, args| {
+        let rate = arg(&args, 0).to_number();
+        if !rate.is_finite() {
+            return Err(JsError::type_error("playbackRate must be a finite number"));
+        }
+        let node = {
+            let mut s = st_set_rate.borrow_mut();
+            match s.styles.waapi_set_playback_rate(kind, id, rate, Instant::now()) {
+                Ok(n) => n,
+                Err("TypeError") => {
+                    return Err(JsError::type_error("playbackRate must be a finite number"))
+                }
+                Err(_) => None,
+            }
+        };
+        mark_changed(&st_set_rate, node);
+        Ok(Value::Undefined)
+    });
     define_accessor(
         &o,
         "playbackRate",
@@ -421,8 +461,42 @@ fn animation_object(it: &mut Interp, st: &Rc<RefCell<DomState>>, info: &WaapiAni
                 .unwrap_or(0.0);
             Ok(Value::Number(rate))
         })),
-        None,
+        Some(set_rate),
         true,
+    );
+
+    let st_upd = st.clone();
+    define(
+        &o,
+        "__veyra_updateTiming",
+        it.native("__veyra_updateTiming", 1, move |it, _, args| {
+            let value = arg(&args, 0);
+            update_timing_value(it, &st_upd, kind, id, &value)?;
+            Ok(Value::Undefined)
+        }),
+    );
+    let st_rate_upd = st.clone();
+    define(
+        &o,
+        "updatePlaybackRate",
+        it.native("updatePlaybackRate", 1, move |_, _, args| {
+            let rate = arg(&args, 0).to_number();
+            if !rate.is_finite() {
+                return Err(JsError::type_error("playbackRate must be a finite number"));
+            }
+            let node = {
+                let mut s = st_rate_upd.borrow_mut();
+                match s.styles.waapi_set_playback_rate(kind, id, rate, Instant::now()) {
+                    Ok(n) => n,
+                    Err("TypeError") => {
+                        return Err(JsError::type_error("playbackRate must be a finite number"))
+                    }
+                    Err(_) => None,
+                }
+            };
+            mark_changed(&st_rate_upd, node);
+            Ok(Value::Undefined)
+        }),
     );
 
     // Event handler properties that scripts commonly assign.
@@ -445,6 +519,7 @@ fn animation_object(it: &mut Interp, st: &Rc<RefCell<DomState>>, info: &WaapiAni
             method_name,
             it.native(method_name, 0, move |it, _, _| {
                 let now = Instant::now();
+                let before = info_at(&st_m, kind, id).map(|i| i.play_state);
                 let result: Result<Option<NodeId>, JsError> = match op {
                     0 => {
                         let n = { st_m.borrow_mut().styles.waapi_pause(kind, id, now) };
@@ -470,10 +545,22 @@ fn animation_object(it: &mut Interp, st: &Rc<RefCell<DomState>>, info: &WaapiAni
                         let n = { st_m.borrow_mut().styles.waapi_reverse(kind, id, now) };
                         Ok(n)
                     }
+                    5 => Ok(crate::style_api::commit_animation_styles(&st_m, kind, id)),
                     _ => Ok(None),
                 };
                 match result {
                     Ok(node) => {
+                        let invalidate = match op {
+                            1 | 4 => matches!(
+                                before.as_deref(),
+                                Some("finished") | Some("idle") | None
+                            ),
+                            2 => before.is_some(),
+                            _ => false,
+                        };
+                        if invalidate {
+                            st_m.borrow_mut().waapi_promises.remove(&key(kind, id));
+                        }
                         mark_changed(&st_m, node);
                         Ok(Value::Undefined)
                     }
@@ -541,41 +628,440 @@ pub fn get_animations(
     Ok(it.array_from(values))
 }
 
-/// Add a no-crash `Animation`-shaped object for `element.animate()` callers
-/// when the script asks for animations that the CSS engine does not own.
-pub fn script_animation(it: &mut Interp, _effect: Value) -> Value {
-    let obj = it.object();
-    let Some(o) = obj.as_object().cloned() else { return obj };
-    if let Some(ctor) = it.get_global("Animation") {
-        if let Ok(Value::Object(proto)) = it.get_member(ctor, "prototype") {
-            o.borrow_mut().proto = Some(proto);
+fn default_timing() -> WaapiTiming {
+    WaapiTiming {
+        delay_ms: 0.0,
+        duration_ms: 0.0,
+        iterations: 1.0,
+        direction: "normal",
+        fill: "none",
+        easing: "linear".to_string(),
+    }
+}
+
+fn direction_static(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "reverse" => "reverse",
+        "alternate" => "alternate",
+        "alternate-reverse" => "alternate-reverse",
+        _ => "normal",
+    }
+}
+
+fn fill_static(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "forwards" => "forwards",
+        "backwards" => "backwards",
+        "both" => "both",
+        _ => "none",
+    }
+}
+
+fn apply_timing_value(
+    it: &mut Interp,
+    value: &Value,
+    timing: &mut WaapiTiming,
+    number_is_duration: bool,
+) -> Result<(), JsError> {
+    if value.is_nullish() || value.is_undefined() {
+        return Ok(());
+    }
+    if let Some(n) = value.as_f64() {
+        if number_is_duration && n.is_finite() {
+            timing.duration_ms = n.max(0.0);
+        }
+        return Ok(());
+    }
+    if value.as_object().is_none() {
+        return Ok(());
+    }
+    if let Ok(v) = it.get_member(value.clone(), "duration") {
+        if !v.is_undefined() && !v.is_null() {
+            if let Some(n) = v.as_f64() {
+                if n.is_finite() {
+                    timing.duration_ms = n.max(0.0);
+                }
+            } else if let Some(s) = v.as_str() {
+                let s = s.trim();
+                if !s.eq_ignore_ascii_case("auto") {
+                    if let Ok(n) = s.parse::<f64>() {
+                        if n.is_finite() {
+                            timing.duration_ms = n.max(0.0);
+                        }
+                    }
+                } else {
+                    timing.duration_ms = 0.0;
+                }
+            }
         }
     }
-    define(&o, "currentTime", Value::Number(0.0));
-    define(&o, "startTime", Value::Null);
-    define(&o, "playState", Value::string("finished"));
-    define(&o, "playbackRate", Value::Number(1.0));
-    define(&o, "onfinish", Value::Null);
-    define(&o, "oncancel", Value::Null);
-    define(&o, "pending", Value::Bool(false));
-    define(&o, "effect", it.object());
-    for name in [
-        "play",
-        "pause",
-        "cancel",
-        "finish",
-        "reverse",
-        "commitStyles",
-        "persist",
-        "updatePlaybackRate",
-        "addEventListener",
-        "removeEventListener",
-    ] {
-        define(&o, name, it.native(name, 0, |_, _, _| Ok(Value::Undefined)));
+    if let Ok(v) = it.get_member(value.clone(), "delay") {
+        if !v.is_undefined() && !v.is_null() {
+            let n = v.to_number();
+            if n.is_finite() {
+                timing.delay_ms = n;
+            }
+        }
     }
-    let (p, d) = it.new_promise();
-    it.resolve_promise(&d, obj.clone());
-    define(&o, "finished", p.clone());
-    define(&o, "ready", p);
-    obj
+    if let Ok(v) = it.get_member(value.clone(), "iterations") {
+        if !v.is_undefined() && !v.is_null() {
+            let n = v.to_number();
+            if !n.is_nan() {
+                timing.iterations = n.max(0.0);
+            }
+        }
+    }
+    if let Ok(v) = it.get_member(value.clone(), "direction") {
+        if let Some(s) = v.as_str() {
+            timing.direction = direction_static(s);
+        }
+    }
+    if let Ok(v) = it.get_member(value.clone(), "fill") {
+        if let Some(s) = v.as_str() {
+            timing.fill = fill_static(s);
+        }
+    }
+    if let Ok(v) = it.get_member(value.clone(), "easing") {
+        if let Some(s) = v.as_str() {
+            let s = s.trim();
+            if !s.is_empty() {
+                timing.easing = s.to_string();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn update_timing_value(
+    it: &mut Interp,
+    st: &Rc<RefCell<DomState>>,
+    kind: WaapiKind,
+    id: u64,
+    value: &Value,
+) -> Result<(), JsError> {
+    let base = info_at(st, kind, id).map(|i| i.timing);
+    let mut timing = base.unwrap_or_else(default_timing);
+    apply_timing_value(it, value, &mut timing, false)?;
+    let node = {
+        let mut s = st.borrow_mut();
+        s.styles
+            .waapi_update_timing(kind, id, &timing, Instant::now())
+    };
+    mark_changed(st, node);
+    Ok(())
+}
+
+fn css_property_name(name: &str) -> Option<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "offset"
+        || trimmed == "easing"
+        || trimmed == "composite"
+    {
+        return None;
+    }
+    if trimmed.starts_with("--") {
+        return Some(trimmed.to_string());
+    }
+    let mut out = String::with_capacity(trimmed.len() + 4);
+    for ch in trimmed.chars() {
+        if ch.is_ascii_uppercase() {
+            out.push('-');
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    if out == "css-float" {
+        return Some("float".to_string());
+    }
+    Some(out)
+}
+
+fn is_length_property(prop: &str) -> bool {
+    matches!(
+        prop,
+        "width"
+            | "height"
+            | "min-width"
+            | "min-height"
+            | "max-width"
+            | "max-height"
+            | "top"
+            | "right"
+            | "bottom"
+            | "left"
+            | "margin"
+            | "margin-top"
+            | "margin-right"
+            | "margin-bottom"
+            | "margin-left"
+            | "padding"
+            | "padding-top"
+            | "padding-right"
+            | "padding-bottom"
+            | "padding-left"
+            | "border-width"
+            | "border-top-width"
+            | "border-right-width"
+            | "border-bottom-width"
+            | "border-left-width"
+            | "border-radius"
+            | "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-left-radius"
+            | "border-bottom-right-radius"
+            | "font-size"
+            | "letter-spacing"
+            | "row-gap"
+            | "column-gap"
+            | "gap"
+            | "outline-width"
+            | "outline-offset"
+            | "text-indent"
+    )
+}
+
+fn js_css_value(prop: &str, value: &Value) -> Option<String> {
+    if let Some(s) = value.as_str() {
+        let s = s.trim();
+        if s.is_empty() {
+            return None;
+        }
+        return Some(s.to_string());
+    }
+    if let Some(n) = value.as_f64() {
+        if !n.is_finite() {
+            return None;
+        }
+        let num = if (n - n.round()).abs() < 1e-9 {
+            format!("{}", n.round() as i64)
+        } else {
+            format!("{}", n)
+        };
+        if is_length_property(prop) {
+            return Some(if n == 0.0 { "0px".to_string() } else { format!("{num}px") });
+        }
+        return Some(num);
+    }
+    None
+}
+
+fn keyframe_value_to_declarations(
+    it: &mut Interp,
+    value: &Value,
+    out: &mut Vec<(String, String)>,
+) -> Result<(), JsError> {
+    let Some(obj) = value.as_object().cloned() else {
+        return Ok(());
+    };
+    let keys = it.enumerable_own_keys(&obj)?;
+    for key in keys {
+        let Some(prop) = css_property_name(&key) else { continue };
+        let Ok(v) = it.get_member(value.clone(), &key) else { continue };
+        if let Some(css) = js_css_value(&prop, &v) {
+            out.push((prop, css));
+        }
+    }
+    Ok(())
+}
+
+fn parse_script_keyframes(
+    it: &mut Interp,
+    keyframes: &Value,
+) -> Result<Vec<KeyframeStep>, JsError> {
+    let mut frames: Vec<(Option<f32>, Vec<(String, String)>)> = Vec::new();
+    if is_array(keyframes) {
+        let items = array_values(keyframes).unwrap_or_default();
+        for item in items {
+            let mut decls = Vec::new();
+            keyframe_value_to_declarations(it, &item, &mut decls)?;
+            let offset = match it.get_member(item.clone(), "offset") {
+                Ok(Value::Number(n)) if n.is_finite() => Some((n as f32).clamp(0.0, 1.0)),
+                _ => None,
+            };
+            frames.push((offset, decls));
+        }
+    } else if let Some(obj) = keyframes.as_object().cloned() {
+        let keys = it.enumerable_own_keys(&obj)?;
+        let mut props: Vec<(String, Vec<Value>)> = Vec::new();
+        let mut max_len = 0usize;
+        for key in keys {
+            let Some(prop) = css_property_name(&key) else { continue };
+            let Ok(v) = it.get_member(keyframes.clone(), &key) else { continue };
+            let vals = if let Some(arr) = array_values(&v) {
+                arr
+            } else {
+                vec![v]
+            };
+            if vals.is_empty() {
+                continue;
+            }
+            max_len = max_len.max(vals.len());
+            props.push((prop, vals));
+        }
+        if max_len > 0 {
+            for i in 0..max_len {
+                let mut decls = Vec::new();
+                for (prop, vals) in &props {
+                    let v = &vals[i.min(vals.len() - 1)];
+                    if let Some(css) = js_css_value(prop, v) {
+                        decls.push((prop.clone(), css));
+                    }
+                }
+                frames.push((None, decls));
+            }
+        }
+    }
+    let n = frames.len();
+    let mut explicit: Vec<Option<f32>> = frames.iter().map(|f| f.0).collect();
+    if n > 0 {
+        if explicit[0].is_none() {
+            explicit[0] = Some(0.0);
+        }
+        if n == 1 {
+            if frames[0].0.is_none() {
+                explicit[0] = Some(1.0);
+            }
+        } else if explicit[n - 1].is_none() {
+            explicit[n - 1] = Some(1.0);
+        }
+    }
+    let mut offsets = vec![0.0f32; n];
+    for i in 0..n {
+        if let Some(v) = explicit[i] {
+            offsets[i] = v.clamp(0.0, 1.0);
+            continue;
+        }
+        let prev = (0..i)
+            .rev()
+            .find_map(|j| explicit[j].map(|v| (j, v)))
+            .unwrap_or((0, 0.0));
+        let next = ((i + 1)..n)
+            .find_map(|j| explicit[j].map(|v| (j, v)))
+            .unwrap_or((n - 1, 1.0));
+        let denom = (next.0.saturating_sub(prev.0)).max(1) as f32;
+        offsets[i] = prev.1 + (next.1 - prev.1) * ((i - prev.0) as f32 / denom);
+    }
+    let mut steps = Vec::with_capacity(n);
+    for (i, (_, decls)) in frames.into_iter().enumerate() {
+        let declarations = decls
+            .into_iter()
+            .map(|(name, value)| Declaration {
+                name,
+                value,
+                important: false,
+            })
+            .collect();
+        steps.push(KeyframeStep {
+            offsets: vec![offsets[i]],
+            declarations,
+        });
+    }
+    Ok(steps)
+}
+
+/// Creates a live script-driven animation record from a KeyframeEffect object
+/// and returns its cached `Animation` object. Returns null if the effect has no
+/// target element.
+pub fn create_animation_from_effect(
+    it: &mut Interp,
+    st: &Rc<RefCell<DomState>>,
+    effect: Value,
+    idle: bool,
+) -> Result<Value, JsError> {
+    let target = match it.get_member(effect.clone(), "_target") {
+        Ok(v) => v,
+        Err(_) => return Ok(Value::Null),
+    };
+    if target.is_nullish() || target.is_undefined() {
+        return Ok(Value::Null);
+    }
+    let node = match crate::bindings::node_of(it, &target) {
+        Ok(n) => n,
+        Err(_) => return Ok(Value::Null),
+    };
+    let keyframes = it
+        .get_member(effect.clone(), "_keyframes")
+        .unwrap_or(Value::Undefined);
+    let timing_val = it
+        .get_member(effect.clone(), "_timing")
+        .unwrap_or(Value::Undefined);
+    let steps = parse_script_keyframes(it, &keyframes)?;
+    let mut timing = default_timing();
+    apply_timing_value(it, &timing_val, &mut timing, true)?;
+    let now = Instant::now();
+    let id = {
+        let mut s = st.borrow_mut();
+        let id = s
+            .styles
+            .create_script_animation(node, steps, timing, idle, now);
+        s.waapi_effects.insert((0, id), effect.clone());
+        s.mark_style_dirty(node);
+        id
+    };
+    let info = {
+        let s = st.borrow();
+        s.styles.waapi_info(WaapiKind::Animation, id, Instant::now())
+    };
+    let Some(info) = info else {
+        return Ok(Value::Null);
+    };
+    let anim = animation_object(it, st, &info);
+    let _ = it.set_member(effect, "_animation", anim.clone());
+    Ok(anim)
+}
+
+pub fn element_animate(
+    it: &mut Interp,
+    st: &Rc<RefCell<DomState>>,
+    node: NodeId,
+    args: Vec<Value>,
+) -> Result<Value, JsError> {
+    let target = wrap(it, st, node);
+    let keyframes = arg(&args, 0);
+    let options = arg(&args, 1);
+    let ctor = match it.get_global("KeyframeEffect") {
+        Some(c) => c,
+        None => return Ok(Value::Null),
+    };
+    let effect = it.construct(&ctor, vec![target, keyframes, options])?;
+    let anim = create_animation_from_effect(it, st, effect.clone(), false)?;
+    if anim.is_object() {
+        Ok(anim)
+    } else {
+        let obj = it.object();
+        if let Some(o) = obj.as_object().cloned() {
+            if let Some(ctor) = it.get_global("Animation") {
+                if let Ok(Value::Object(proto)) = it.get_member(ctor, "prototype") {
+                    o.borrow_mut().proto = Some(proto);
+                }
+            }
+            define(&o, "effect", effect);
+            define(&o, "playState", Value::string("idle"));
+            define(&o, "currentTime", Value::Null);
+            define(&o, "startTime", Value::Null);
+            for name in ["play", "pause", "cancel", "finish", "reverse", "persist"] {
+                define(&o, name, it.native(name, 0, |_, _, _| Ok(Value::Undefined)));
+            }
+        }
+        Ok(obj)
+    }
+}
+
+/// Installs native helpers used by the prelude's Animation constructor.
+pub fn install(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
+    let st = state.clone();
+    let create = it.native("__veyraCreateAnimation", 1, move |it, _, args| {
+        let effect = arg(&args, 0);
+        create_animation_from_effect(it, &st, effect, true)
+    });
+    define_with(
+        &it.global.clone(),
+        "__veyraCreateAnimation",
+        create,
+        true,
+        false,
+        true,
+    );
 }

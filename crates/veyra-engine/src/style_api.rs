@@ -511,6 +511,43 @@ pub fn make_computed_style(
     obj
 }
 
+/// Writes the current animated values of one Web Animations object into the
+/// target's inline style, the way `Animation.commitStyles()` does. The
+/// animation keeps running; callers usually cancel it afterwards.
+pub(crate) fn commit_animation_styles(
+    st: &Rc<RefCell<DomState>>,
+    kind: veyra_css::cascade::WaapiKind,
+    id: u64,
+) -> Option<NodeId> {
+    ensure_styles(st);
+    let now = std::time::Instant::now();
+    let base = {
+        let s = st.borrow();
+        let info = s.styles.waapi_info(kind, id, now)?;
+        s.styles.style_rc(info.node)
+    };
+    let (node, frame, keys) = {
+        let s = st.borrow();
+        s.styles.waapi_commit_style(kind, id, &base, now)?
+    };
+    let rect = st.borrow().boxes.get(&node).copied();
+    let mut updates = Vec::new();
+    for key in keys {
+        let value = if key == "transform" {
+            transform_value(&frame, rect)
+        } else {
+            computed_value(&frame, &key)
+        };
+        if !value.is_empty() {
+            updates.push((key, value));
+        }
+    }
+    for (key, value) in updates {
+        set_inline_style(st, node, &key, &value);
+    }
+    Some(node)
+}
+
 /// `content` as Chromium serializes it. An element's `content` is `normal`
 /// (its children are its content); a generated pseudo without content computes
 /// to `none`, while `::marker` keeps `normal`. A string value is quoted.

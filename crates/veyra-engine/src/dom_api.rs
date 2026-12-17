@@ -1881,9 +1881,8 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     for name in ["scrollTo", "scrollBy", "scroll"] {
         method(it, obj, name, 2, state, node, |_, _, _, _| Ok(Value::Undefined));
     }
-    method(it, obj, "animate", 1, state, node, |it, _, _, _| {
-        let effect = it.object();
-        Ok(crate::waapi_api::script_animation(it, effect))
+    method(it, obj, "animate", 1, state, node, |it, st, n, args| {
+        crate::waapi_api::element_animate(it, st, n, args)
     });
     method(it, obj, "getAnimations", 0, state, node, |it, st, n, _| {
         crate::waapi_api::get_animations(it, st, Some(n))

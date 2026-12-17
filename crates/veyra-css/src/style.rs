@@ -595,7 +595,7 @@ fn parse_transition_time_ms(s: &str) -> Option<f32> {
     None
 }
 
-fn parse_transition_timing(s: &str) -> Option<TransitionTiming> {
+pub fn parse_transition_timing(s: &str) -> Option<TransitionTiming> {
     let t = s.trim().to_ascii_lowercase();
     let args = |body: &str| -> Vec<f32> {
         crate::values::split_commas(body)

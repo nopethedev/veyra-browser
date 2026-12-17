@@ -1158,53 +1158,169 @@
   abstract('CSSStyleRule');
   abstract('CSSMediaRule');
   abstract('CSSStyleDeclaration');
+  function waapiCopyTiming(t) {
+    t = t || {};
+    return {
+      delay: Number(t.delay) || 0,
+      endDelay: Number(t.endDelay) || 0,
+      iterationStart: Number(t.iterationStart) || 0,
+      iterations: t.iterations === undefined ? 1 : Number(t.iterations),
+      duration: t.duration === undefined || t.duration === 'auto' ? 0 : (Number(t.duration) || 0),
+      direction: t.direction || 'normal',
+      fill: t.fill || 'none',
+      easing: t.easing || 'linear'
+    };
+  }
+  function waapiNormalizeTiming(options) {
+    if (typeof options === 'number') return waapiCopyTiming({ duration: options });
+    return waapiCopyTiming(options);
+  }
   def(G, 'Animation', function Animation(effect) {
     if (!(this instanceof Animation)) throw new TypeError("Failed to construct 'Animation': Please use the 'new' operator.");
+    if (effect && typeof G.__veyraCreateAnimation === 'function') {
+      var target = effect._target !== undefined ? effect._target : effect.target;
+      if (target && typeof target.__node === 'number') {
+        var made = G.__veyraCreateAnimation(effect);
+        if (made) {
+          try { effect._animation = made; } catch (e) {}
+          return made;
+        }
+      }
+    }
     this.effect = effect || null;
-    this.currentTime = 0;
+    if (effect) { try { effect._animation = this; } catch (e) {} }
+    this.currentTime = null;
     this.startTime = null;
     this.playState = 'idle';
     this.playbackRate = 1;
     this.pending = false;
     this.onfinish = null;
     this.oncancel = null;
-    this.finished = Promise.resolve(this);
+    this.finished = new Promise(function () {});
     this.ready = Promise.resolve(this);
   });
   if (G.Animation) {
-    def(G.Animation.prototype, 'play', function () { this.playState = 'running'; this.startTime = performance.now() - (this.currentTime || 0); });
-    def(G.Animation.prototype, 'pause', function () { this.playState = 'paused'; this.startTime = null; });
-    def(G.Animation.prototype, 'cancel', function () { this.playState = 'idle'; this.currentTime = null; this.startTime = null; });
-    def(G.Animation.prototype, 'finish', function () { this.playState = 'finished'; this.currentTime = 0; });
-    def(G.Animation.prototype, 'reverse', function () { this.playbackRate = -this.playbackRate; this.playState = 'running'; });
+    def(G.Animation.prototype, 'play', function () {
+      if (this.playState === 'finished') this.currentTime = 0;
+      if (this.currentTime === null) this.currentTime = 0;
+      this.playState = 'running';
+      this.startTime = performance.now() - (this.currentTime || 0) / (this.playbackRate || 1);
+    });
+    def(G.Animation.prototype, 'pause', function () {
+      if (this.playState === 'idle') this.currentTime = 0;
+      this.playState = 'paused';
+      this.startTime = null;
+    });
+    def(G.Animation.prototype, 'cancel', function () {
+      this.playState = 'idle';
+      this.currentTime = null;
+      this.startTime = null;
+    });
+    def(G.Animation.prototype, 'finish', function () {
+      this.playState = 'finished';
+      this.startTime = null;
+    });
+    def(G.Animation.prototype, 'reverse', function () {
+      this.playbackRate = -this.playbackRate;
+      if (this.playState !== 'running') {
+        if (this.currentTime === null) this.currentTime = 0;
+        this.playState = 'running';
+      }
+      this.startTime = performance.now() - (this.currentTime || 0) / (this.playbackRate || 1);
+    });
     def(G.Animation.prototype, 'commitStyles', function () {});
     def(G.Animation.prototype, 'persist', function () {});
-    def(G.Animation.prototype, 'updatePlaybackRate', function () {});
+    def(G.Animation.prototype, 'updatePlaybackRate', function (rate) { this.playbackRate = rate; });
     if (G.EventTarget) { try { Object.setPrototypeOf(G.Animation.prototype, G.EventTarget.prototype); } catch (e) {} }
   }
   def(G, 'KeyframeEffect', function KeyframeEffect(target, keyframes, options) {
     if (!(this instanceof KeyframeEffect)) throw new TypeError("Failed to construct 'KeyframeEffect': Please use the 'new' operator.");
-    this.target = target || null;
-    this.pseudoElement = null;
-    this.composite = 'replace';
-    this._keyframes = keyframes || [];
-    var o = options || {};
-    if (typeof o === 'number') o = { duration: o };
-    this._timing = {
-      delay: o.delay || 0,
-      endDelay: o.endDelay || 0,
-      iterationStart: o.iterationStart || 0,
-      iterations: o.iterations === undefined ? 1 : o.iterations,
-      duration: o.duration === undefined ? 0 : o.duration,
-      direction: o.direction || 'normal',
-      fill: o.fill || 'none',
-      easing: o.easing || 'linear'
-    };
+    this._target = target || null;
+    this._keyframes = keyframes === undefined ? [] : keyframes;
+    this._timing = waapiNormalizeTiming(options);
+    this._animation = null;
   });
   if (G.KeyframeEffect) {
-    def(G.KeyframeEffect.prototype, 'getTiming', function () { var t = this._timing || {}; return { delay: t.delay||0, endDelay: t.endDelay||0, iterationStart: t.iterationStart||0, iterations: t.iterations===undefined?1:t.iterations, duration: t.duration||0, direction: t.direction||'normal', fill: t.fill||'none', easing: t.easing||'linear' }; });
-    def(G.KeyframeEffect.prototype, 'getComputedTiming', function () { var t = this.getTiming(); var d = Number(t.duration) || 0; var it = Number(t.iterations); var a = it === Infinity ? Infinity : d * it; return Object.assign({}, t, { activeDuration: a, endTime: (Number(t.delay)||0) + a, localTime: null, progress: null, currentIteration: null }); });
-    def(G.KeyframeEffect.prototype, 'updateTiming', function () {});
+    Object.defineProperty(G.KeyframeEffect.prototype, 'target', {
+      get: function () { return this._target || null; },
+      configurable: true, enumerable: true
+    });
+    Object.defineProperty(G.KeyframeEffect.prototype, 'pseudoElement', {
+      get: function () { return null; },
+      configurable: true, enumerable: true
+    });
+    Object.defineProperty(G.KeyframeEffect.prototype, 'composite', {
+      get: function () { return 'replace'; },
+      configurable: true, enumerable: true
+    });
+    Object.defineProperty(G.KeyframeEffect.prototype, 'timing', {
+      get: function () { return waapiCopyTiming(this._timing); },
+      configurable: true, enumerable: true
+    });
+    Object.defineProperty(G.KeyframeEffect.prototype, 'computedTiming', {
+      get: function () { return this.getComputedTiming(); },
+      configurable: true, enumerable: true
+    });
+    def(G.KeyframeEffect.prototype, 'getTiming', function () {
+      return waapiCopyTiming(this._timing);
+    });
+    def(G.KeyframeEffect.prototype, 'getComputedTiming', function () {
+      var t = waapiCopyTiming(this._timing);
+      var duration = t.duration < 0 ? 0 : t.duration;
+      var iterations = isNaN(t.iterations) ? 1 : t.iterations;
+      var activeDuration = iterations === Infinity ? Infinity : duration * iterations;
+      var delay = t.delay || 0;
+      var endTime = delay + activeDuration;
+      var a = this._animation;
+      var ct = (a && typeof a.currentTime === 'number') ? a.currentTime : null;
+      var localTime = ct === null ? null : ct - delay;
+      var progress = null, currentIteration = null;
+      if (localTime !== null) {
+        var fill = t.fill || 'none';
+        var alternate = (t.direction === 'alternate' || t.direction === 'alternate-reverse');
+        var alternateReverse = (t.direction === 'alternate-reverse');
+        if (localTime < 0) {
+          if (fill === 'backwards' || fill === 'both') { progress = 0; currentIteration = 0; }
+        } else if (activeDuration !== Infinity && localTime >= activeDuration - 1e-6) {
+          if ((fill === 'forwards' || fill === 'both') && iterations > 0) {
+            var idx = (iterations - Math.floor(iterations) < 1e-6) ? Math.max(0, Math.ceil(iterations) - 1) : Math.floor(iterations);
+            var frac = (iterations - Math.floor(iterations) < 1e-6) ? 1 : iterations - Math.floor(iterations);
+            if (t.direction === 'reverse' || (alternate && ((idx % 2 === 1) !== alternateReverse))) frac = 1 - frac;
+            progress = frac; currentIteration = idx;
+          }
+        } else if (duration > 0) {
+          var total = localTime / duration;
+          var index = Math.floor(total);
+          var local = total - index;
+          if (t.direction === 'reverse' || (alternate && ((index % 2 === 1) !== alternateReverse))) local = 1 - local;
+          progress = local; currentIteration = index;
+        } else if (iterations > 0) {
+          progress = 0; currentIteration = 0;
+        }
+      }
+      return {
+        delay: delay, endDelay: t.endDelay, iterationStart: t.iterationStart,
+        iterations: iterations, duration: duration, direction: t.direction,
+        fill: t.fill, easing: t.easing, activeDuration: activeDuration,
+        endTime: endTime, localTime: localTime, progress: progress,
+        currentIteration: currentIteration
+      };
+    });
+    def(G.KeyframeEffect.prototype, 'updateTiming', function (timing) {
+      if (!timing || typeof timing !== 'object') return;
+      var t = this._timing || (this._timing = waapiCopyTiming({}));
+      if (timing.delay !== undefined) t.delay = Number(timing.delay) || 0;
+      if (timing.endDelay !== undefined) t.endDelay = Number(timing.endDelay) || 0;
+      if (timing.iterationStart !== undefined) t.iterationStart = Number(timing.iterationStart) || 0;
+      if (timing.iterations !== undefined) t.iterations = Number(timing.iterations);
+      if (timing.duration !== undefined) t.duration = timing.duration === 'auto' ? 0 : (Number(timing.duration) || 0);
+      if (timing.direction !== undefined) t.direction = timing.direction;
+      if (timing.fill !== undefined) t.fill = timing.fill;
+      if (timing.easing !== undefined) t.easing = timing.easing;
+      if (this._animation && typeof this._animation.__veyra_updateTiming === 'function') {
+        this._animation.__veyra_updateTiming(timing);
+      }
+    });
   }
   abstract('CSSAnimation');
   abstract('CSSTransition');
