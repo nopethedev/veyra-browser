@@ -664,6 +664,8 @@ pub fn layout_document(
         marker_cache_epoch: std::cell::Cell::new(u64::MAX),
         icb_w: viewport.w,
         debug_grid: std::env::var_os("VEYRA_DEBUG_GRID").is_some(),
+        pending_subgrid: None,
+        subgrid_row_results: HashMap::new(),
     };
     let mut tree = LayoutTree {
         viewport,
@@ -2330,6 +2332,8 @@ fn try_relayout_table_append(
             marker_cache_epoch: std::cell::Cell::new(u64::MAX),
             icb_w: viewport.w,
             debug_grid: false,
+            pending_subgrid: None,
+            subgrid_row_results: HashMap::new(),
         };
         let cached = engine.table_rows(table_node);
         if !cached.captions.is_empty() {
@@ -3008,6 +3012,8 @@ fn try_relayout_table_columns_append(
             marker_cache_epoch: std::cell::Cell::new(u64::MAX),
             icb_w: viewport.w,
             debug_grid: false,
+            pending_subgrid: None,
+            subgrid_row_results: HashMap::new(),
         };
         let cached = engine.table_rows(table_node);
         if !cached.captions.is_empty() {
@@ -3808,6 +3814,8 @@ fn relayout_subtree_single(
         marker_cache_epoch: std::cell::Cell::new(u64::MAX),
         icb_w: viewport.w,
         debug_grid: false,
+        pending_subgrid: None,
+        subgrid_row_results: HashMap::new(),
     };
     let mut new_box = engine.layout_element(
         node,
@@ -4507,6 +4515,122 @@ struct Engine<'a> {
     /// few items. Read once, because the lock behind `env::var_os` is orders of
     /// magnitude slower than the check it guards.
     debug_grid: bool,
+    /// Shared parent tracks for the next `layout_element` call when that
+    /// element is a `subgrid`; consumed once, like `suppress_auto_margins`.
+    pending_subgrid: Option<SubgridCtx>,
+    /// Row heights computed by subgrids with shared raw rows during the first
+    /// measurement pass, so the parent can contribute them to its own rows.
+    subgrid_row_results: HashMap<NodeId, Vec<f32>>,
+}
+
+#[derive(Clone, Debug)]
+enum SubgridTracks {
+    /// Parent tracks already resolved to border-box sizes in pixels.
+    Resolved(Vec<f32>),
+    /// Parent track sizing functions, used for the first-pass row sizing so
+    /// subgrid items can contribute to auto/flexible parent rows.
+    Raw(Vec<GridTrack>),
+}
+
+#[derive(Clone, Debug)]
+struct SubgridAxisCtx {
+    tracks: SubgridTracks,
+    gap: f32,
+    line_names: Vec<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct SubgridCtx {
+    columns: Option<SubgridAxisCtx>,
+    rows: Option<SubgridAxisCtx>,
+}
+
+fn subgrid_line_names(
+    parent: &[Vec<String>],
+    start: usize,
+    span: usize,
+    own: &[Vec<String>],
+) -> Vec<Vec<String>> {
+    let mut out = vec![Vec::new(); span + 1];
+    for i in 0..=span {
+        if let Some(line) = parent.get(start + i) {
+            out[i].extend(line.iter().cloned());
+        }
+        if let Some(line) = own.get(i) {
+            for name in line {
+                if !out[i].contains(name) {
+                    out[i].push(name.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn build_subgrid_context(
+    cs: &ComputedStyle,
+    parent_col_names: &[Vec<String>],
+    parent_row_names: &[Vec<String>],
+    col_sizes: &[f32],
+    col_start: usize,
+    col_span: usize,
+    row_sizes: Option<&[f32]>,
+    row_tracks: Option<&[GridTrack]>,
+    row_start: usize,
+    row_span: usize,
+    gap_x: f32,
+    gap_y: f32,
+) -> Option<SubgridCtx> {
+    if !cs.grid_subgrid_columns && !cs.grid_subgrid_rows {
+        return None;
+    }
+    let mut ctx = SubgridCtx::default();
+    if cs.grid_subgrid_columns {
+        let sizes: Vec<f32> = (0..col_span)
+            .map(|i| col_sizes.get(col_start + i).copied().unwrap_or(0.0))
+            .collect();
+        ctx.columns = Some(SubgridAxisCtx {
+            tracks: SubgridTracks::Resolved(sizes),
+            gap: gap_x,
+            line_names: subgrid_line_names(
+                parent_col_names,
+                col_start,
+                col_span,
+                &cs.grid_subgrid_column_lines,
+            ),
+        });
+    }
+    if cs.grid_subgrid_rows {
+        let tracks = if let Some(sizes) = row_sizes {
+            SubgridTracks::Resolved(
+                (0..row_span)
+                    .map(|i| sizes.get(row_start + i).copied().unwrap_or(0.0))
+                    .collect(),
+            )
+        } else {
+            SubgridTracks::Raw(
+                (0..row_span)
+                    .map(|i| {
+                        row_tracks
+                            .and_then(|t| t.get(row_start + i))
+                            .copied()
+                            .unwrap_or(GridTrack::Auto)
+                    })
+                    .collect(),
+            )
+        };
+        ctx.rows = Some(SubgridAxisCtx {
+            tracks,
+            gap: gap_y,
+            line_names: subgrid_line_names(
+                parent_row_names,
+                row_start,
+                row_span,
+                &cs.grid_subgrid_row_lines,
+            ),
+        });
+    }
+    Some(ctx)
 }
 
 static DBG_LINE_ELIGIBLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -4821,6 +4945,7 @@ impl<'a> Engine<'a> {
         };
         let tag = self.doc.tag_name(node).to_string();
         let auto_margins_allowed = !std::mem::replace(&mut self.suppress_auto_margins, false);
+        let pending_subgrid = self.pending_subgrid.take();
         // Margins do not apply to table cells (CSS 2.1 17.5); IANA's
         // `td{margin:1.2em 0}` made every root-zone row twice as tall.
         let mut margin = if kind == LayoutKind::TableCell {
@@ -5139,7 +5264,14 @@ impl<'a> Engine<'a> {
                     (k, h, 0.0, 0.0)
                 }
                 LayoutKind::Grid => {
-                    let (k, h) = self.layout_grid(node, &style, content_rect, child_cb_height, depth);
+                    let (k, h) = self.layout_grid(
+                        node,
+                        &style,
+                        content_rect,
+                        child_cb_height,
+                        depth,
+                        pending_subgrid.as_ref(),
+                    );
                     (k, h, 0.0, 0.0)
                 }
                 LayoutKind::Table => {
@@ -9741,6 +9873,7 @@ impl<'a> Engine<'a> {
         content: Rect,
         cb_height: Option<f32>,
         depth: u32,
+        subgrid: Option<&SubgridCtx>,
     ) -> (Vec<LayoutBox>, f32) {
         // Items are laid out once to learn their natural heights and again at
         // their final grid position. Drop the first pass's text fragments so
@@ -9756,13 +9889,58 @@ impl<'a> Engine<'a> {
                 FlexItem::Text(_) | FlexItem::Pseudo(_, _) => None,
             })
             .collect();
+        let mut gap_x = style.column_gap.resolve_or(content.w, 0.0);
+        let mut gap_y = style.row_gap.resolve_or(content.w, 0.0);
+        let mut col_names = style.grid_column_lines.clone();
+        let mut row_names = style.grid_row_lines.clone();
+        let mut shared_col_sizes: Option<Vec<f32>> = None;
+        let mut shared_row_sizes: Option<Vec<f32>> = None;
+        let mut shared_col_tracks: Option<Vec<GridTrack>> = None;
+        let mut shared_row_tracks: Option<Vec<GridTrack>> = None;
+        let mut shared_rows_raw = false;
+        if let Some(sg) = subgrid {
+            if let Some(ax) = &sg.columns {
+                gap_x = ax.gap;
+                col_names = ax.line_names.clone();
+                match &ax.tracks {
+                    SubgridTracks::Resolved(sizes) => {
+                        shared_col_sizes = Some(sizes.clone());
+                        shared_col_tracks =
+                            Some(sizes.iter().map(|s| GridTrack::Px(*s)).collect());
+                    }
+                    SubgridTracks::Raw(tracks) => {
+                        shared_col_tracks = Some(tracks.clone());
+                    }
+                }
+            }
+            if let Some(ax) = &sg.rows {
+                gap_y = ax.gap;
+                row_names = ax.line_names.clone();
+                match &ax.tracks {
+                    SubgridTracks::Resolved(sizes) => {
+                        shared_row_sizes = Some(sizes.clone());
+                        shared_row_tracks =
+                            Some(sizes.iter().map(|s| GridTrack::Px(*s)).collect());
+                    }
+                    SubgridTracks::Raw(tracks) => {
+                        shared_rows_raw = true;
+                        shared_row_tracks = Some(tracks.clone());
+                    }
+                }
+            }
+        }
         if items.is_empty() {
             let mut children = Vec::new();
             self.layout_out_of_flow_children(node, content, depth, &mut children);
-            return (children, 0.0);
+            let used_h = shared_row_sizes
+                .as_ref()
+                .map(|s| {
+                    s.iter().sum::<f32>()
+                        + gap_y * s.len().saturating_sub(1) as f32
+                })
+                .unwrap_or(0.0);
+            return (children, used_h);
         }
-        let gap_x = style.column_gap.resolve_or(content.w, 0.0);
-        let gap_y = style.row_gap.resolve_or(content.w, 0.0);
         let area_cols = style
             .grid_areas
             .iter()
@@ -9776,7 +9954,13 @@ impl<'a> Engine<'a> {
         // `repeat(auto-fill|auto-fit, minmax(X, 1fr))` fills the container
         // with as many equal columns of at least X as fit (card grids).
         // Column flow with no explicit columns creates implicit ones.
-        let base_tracks = if style.grid_columns.is_empty() {
+        let base_tracks = if let Some(shared) = &shared_col_tracks {
+            if shared.is_empty() {
+                vec![GridTrack::Auto]
+            } else {
+                shared.clone()
+            }
+        } else if style.grid_columns.is_empty() {
             if column_flow {
                 Vec::new()
             } else if area_cols > 0 {
@@ -9852,7 +10036,11 @@ impl<'a> Engine<'a> {
             span: usize,
             row_span: usize,
         }
-        let explicit_rows = style.grid_rows.len().max(1);
+        let explicit_rows = match &shared_row_tracks {
+            Some(tracks) => tracks.len(),
+            None => style.grid_rows.len(),
+        }
+        .max(1);
         let mut staged: Vec<Staged> = Vec::new();
         for item in &items {
             let cs = self.style_of(*item);
@@ -9871,13 +10059,13 @@ impl<'a> Engine<'a> {
             }
             let start_row = row_line(
                 &cs.grid_row_start,
-                &style.grid_row_lines,
+                &row_names,
                 explicit_rows,
                 LineKind::Start,
             );
             let start_col = column_line(
                 &cs.grid_column_start,
-                &style.grid_column_lines,
+                &col_names,
                 ncols,
                 LineKind::Start,
             );
@@ -9894,7 +10082,7 @@ impl<'a> Engine<'a> {
             let col0 = start_col.unwrap_or(0);
             if let Some(e) = column_line(
                 &cs.grid_column_end,
-                &style.grid_column_lines,
+                &col_names,
                 ncols + 1,
                 LineKind::End,
             ) {
@@ -9908,7 +10096,7 @@ impl<'a> Engine<'a> {
             if matches!(cs.grid_column_end, GridPlacement::Auto) {
                 if let GridPlacement::Named(name, occurrence) = &cs.grid_column_start {
                     if let Some(e) = named_line_index(
-                        &style.grid_column_lines,
+                        &col_names,
                         name,
                         *occurrence,
                         LineKind::End,
@@ -9934,7 +10122,7 @@ impl<'a> Engine<'a> {
                     (start_row, &cs.grid_row_start)
                 {
                     if let Some(e) = named_line_index(
-                        &style.grid_row_lines,
+                        &row_names,
                         name,
                         *occurrence,
                         LineKind::End,
@@ -9948,7 +10136,7 @@ impl<'a> Engine<'a> {
             if let Some(r) = start_row {
                 if let Some(e) = row_line(
                     &cs.grid_row_end,
-                    &style.grid_row_lines,
+                    &row_names,
                     explicit_rows + 1,
                     LineKind::End,
                 ) {
@@ -10421,6 +10609,17 @@ impl<'a> Engine<'a> {
             }
         }
         let _ = remaining;
+        if let Some(sizes) = &shared_col_sizes {
+            if widths.len() < sizes.len() {
+                widths.resize(sizes.len(), 0.0);
+                ncols = sizes.len();
+            }
+            for (i, size) in sizes.iter().enumerate() {
+                if i < widths.len() {
+                    widths[i] = *size;
+                }
+            }
+        }
         // ---- rows ---------------------------------------------------------
         let auto_rows = if style.grid_auto_rows.is_empty() {
             vec![GridTrack::Auto]
@@ -10428,6 +10627,9 @@ impl<'a> Engine<'a> {
             style.grid_auto_rows.clone()
         };
         let row_track = |r: usize| -> GridTrack {
+            if let Some(tracks) = &shared_row_tracks {
+                return tracks.get(r).copied().unwrap_or(GridTrack::Auto);
+            }
             match style.grid_rows.get(r) {
                 Some(t) => *t,
                 None => {
@@ -10436,11 +10638,14 @@ impl<'a> Engine<'a> {
                 }
             }
         };
+        let parent_raw_rows: Vec<GridTrack> = (0..nrows).map(row_track).collect();
         let definite_height = if content.h > 0.5 { Some(content.h) } else { None };
         // Measure items at their natural size first: auto rows size to the
         // tallest item, and stretch alignment happens once rows are known.
         let mut laid: Vec<Option<LayoutBox>> = vec![None; cells.len()];
         let mut natural_h = vec![0.0f32; cells.len()];
+        let mut subgrid_parts: Vec<Option<Vec<f32>>> = vec![None; cells.len()];
+        let mut row_subgrid_cells = vec![false; cells.len()];
         for (i, cell) in cells.iter().enumerate() {
             let width: f32 = (cell.col..(cell.col + cell.span).min(ncols))
                 .map(|c| widths[c])
@@ -10480,6 +10685,23 @@ impl<'a> Engine<'a> {
             };
             let forced_w = natural_w.max(0.0);
             let x = content.x + widths[..cell.col].iter().sum::<f32>() + gap_x * cell.col as f32;
+            let col_span_sg = cell.span.min(ncols.saturating_sub(cell.col)).max(1);
+            let row_span_sg = cell.row_span.min(nrows.saturating_sub(cell.row)).max(1);
+            let sg_ctx = build_subgrid_context(
+                &cs,
+                &col_names,
+                &row_names,
+                &widths,
+                cell.col,
+                col_span_sg,
+                None,
+                Some(&parent_raw_rows),
+                cell.row,
+                row_span_sg,
+                gap_x,
+                gap_y,
+            );
+            self.pending_subgrid = sg_ctx;
             self.suppress_auto_margins = true;
             let b = self.layout_element(
                 cell.item,
@@ -10493,36 +10715,64 @@ impl<'a> Engine<'a> {
                 kind_for(&cs, self.doc.tag_name(cell.item)),
                 depth + 1,
             );
+            self.pending_subgrid = None;
+            row_subgrid_cells[i] = cs.grid_subgrid_rows;
+            if cs.grid_subgrid_rows {
+                subgrid_parts[i] = self.subgrid_row_results.remove(&cell.item);
+            }
             natural_h[i] = b.rect.h + m.vertical();
             laid[i] = Some(b);
         }
 
-        let mut row_heights = vec![0.0f32; nrows];
+        let fixed_shared_rows = shared_row_sizes.is_some();
+        let mut row_heights = if let Some(sizes) = &shared_row_sizes {
+            let mut heights = vec![0.0f32; nrows];
+            for (r, h) in heights.iter_mut().enumerate() {
+                *h = sizes.get(r).copied().unwrap_or(0.0);
+            }
+            heights
+        } else {
+            vec![0.0f32; nrows]
+        };
         let mut fixed_rows = 0.0f32;
         let mut fr_rows = 0.0f32;
-        for r in 0..nrows {
-            match row_track(r) {
-                GridTrack::Px(v) => {
-                    row_heights[r] = v;
-                    fixed_rows += v;
+        if !fixed_shared_rows {
+            for r in 0..nrows {
+                match row_track(r) {
+                    GridTrack::Px(v) => {
+                        row_heights[r] = v;
+                        fixed_rows += v;
+                    }
+                    GridTrack::Percent(p) => {
+                        let v = definite_height.map(|h| h * p / 100.0).unwrap_or(0.0);
+                        row_heights[r] = v;
+                        fixed_rows += v;
+                    }
+                    GridTrack::MinMax(min, max) if max.is_finite() => {
+                        let v = max.max(min);
+                        row_heights[r] = v;
+                        fixed_rows += v;
+                    }
+                    GridTrack::Fr(f) => fr_rows += f,
+                    GridTrack::MinMax(_, _) => fr_rows += 1.0,
+                    _ => {}
                 }
-                GridTrack::Percent(p) => {
-                    let v = definite_height.map(|h| h * p / 100.0).unwrap_or(0.0);
-                    row_heights[r] = v;
-                    fixed_rows += v;
+            }
+        }
+        // A row-subgrid measures its own items against the parent's raw row
+        // tracks; fold those per-row heights into the parent's rows.
+        for (i, part) in subgrid_parts.iter().enumerate() {
+            if let Some(heights) = part {
+                for (j, height) in heights.iter().enumerate() {
+                    let r = cells[i].row + j;
+                    if r < nrows {
+                        row_heights[r] = row_heights[r].max(*height);
+                    }
                 }
-                GridTrack::MinMax(min, max) if max.is_finite() => {
-                    let v = max.max(min);
-                    row_heights[r] = v;
-                    fixed_rows += v;
-                }
-                GridTrack::Fr(f) => fr_rows += f,
-                GridTrack::MinMax(_, _) => fr_rows += 1.0,
-                _ => {}
             }
         }
         for (i, cell) in cells.iter().enumerate() {
-            if cell.row_span != 1 {
+            if row_subgrid_cells[i] || cell.row_span != 1 {
                 continue;
             }
             // A fixed track keeps its size and lets its items overflow it;
@@ -10541,7 +10791,7 @@ impl<'a> Engine<'a> {
                 row_heights[cell.row] = row_heights[cell.row].max(natural_h[i]);
             }
         }
-        if definite_height.is_none() && fr_rows > 0.0 {
+        if !fixed_shared_rows && definite_height.is_none() && fr_rows > 0.0 {
             // CSS Grid 12.7.1 with no free space to distribute: every flexible
             // row takes the same flex fraction, so the row needing the most
             // pixels per `fr` decides the height of all of them (`1fr 2fr`
@@ -10568,17 +10818,19 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        if let Some(total) = definite_height {
-            if fr_rows > 0.0 {
-                let gaps_y = gap_y * nrows.saturating_sub(1) as f32;
-                let rem = (total - fixed_rows - gaps_y).max(0.0);
-                for r in 0..nrows {
-                    match row_track(r) {
-                        GridTrack::Fr(f) => row_heights[r] = rem * f / fr_rows,
-                        GridTrack::MinMax(min, max) if !max.is_finite() => {
-                            row_heights[r] = (rem / fr_rows).max(min);
+        if !fixed_shared_rows {
+            if let Some(total) = definite_height {
+                if fr_rows > 0.0 {
+                    let gaps_y = gap_y * nrows.saturating_sub(1) as f32;
+                    let rem = (total - fixed_rows - gaps_y).max(0.0);
+                    for r in 0..nrows {
+                        match row_track(r) {
+                            GridTrack::Fr(f) => row_heights[r] = rem * f / fr_rows,
+                            GridTrack::MinMax(min, max) if !max.is_finite() => {
+                                row_heights[r] = (rem / fr_rows).max(min);
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
             }
@@ -10587,7 +10839,9 @@ impl<'a> Engine<'a> {
         // equally between the intrinsically sized rows it covers (CSS Grid
         // §11.5.3), narrower spans first. Piling it all onto the last row put
         // MDN's footer social icons 120px below their intro block.
-        let mut spanning: Vec<usize> = (0..cells.len()).filter(|i| cells[*i].row_span > 1).collect();
+        let mut spanning: Vec<usize> = (0..cells.len())
+            .filter(|i| !fixed_shared_rows && !row_subgrid_cells[*i] && cells[*i].row_span > 1)
+            .collect();
         spanning.sort_by_key(|i| cells[*i].row_span);
         for i in spanning {
             let cell = &cells[i];
@@ -10695,6 +10949,23 @@ impl<'a> Engine<'a> {
             // `want_h` is the stretched border-box height of the grid area;
             // `layout_element` removes the padding and border itself.
             let forced_h = want_h.max(0.0);
+            let col_span_sg = cell.span.min(ncols.saturating_sub(cell.col)).max(1);
+            let row_span_sg = cell.row_span.min(nrows.saturating_sub(cell.row)).max(1);
+            let sg_ctx = build_subgrid_context(
+                &cs,
+                &col_names,
+                &row_names,
+                &widths,
+                cell.col,
+                col_span_sg,
+                Some(&row_heights),
+                None,
+                cell.row,
+                row_span_sg,
+                gap_x,
+                gap_y,
+            );
+            self.pending_subgrid = sg_ctx;
             self.suppress_auto_margins = true;
             let b = self.layout_element(
                 cell.item,
@@ -10708,6 +10979,7 @@ impl<'a> Engine<'a> {
                 kind_for(&cs, self.doc.tag_name(cell.item)),
                 depth + 1,
             );
+            self.pending_subgrid = None;
             final_h[i] = b.rect.h + m.vertical();
             children.push(b);
         }
@@ -10746,6 +11018,9 @@ impl<'a> Engine<'a> {
                 }
             }
             row_offsets = grown_offsets;
+        }
+        if shared_rows_raw {
+            self.subgrid_row_results.insert(node, row_heights.clone());
         }
         let used_h = row_offsets
             .last()
@@ -14233,6 +14508,171 @@ mod tests {
         assert_eq!(a.y, 0.0);
         assert!((b.y - 30.0).abs() < 0.5, "second row at {}", b.y);
         assert!((b.h - 90.0).abs() < 0.5, "fr row height {}", b.h);
+    }
+
+    #[test]
+    fn subgrid_columns_share_parent_tracks_and_gap() {
+        let (doc, tree) = build(
+            "<div id=g>\
+               <div id=s><div id=a></div><div id=b></div><div id=c></div></div>\
+               <div id=other></div>\
+             </div>",
+            "body{margin:0} \
+             #g{display:grid;width:400px;grid-template-columns:100px 1fr 80px;column-gap:10px} \
+             #s{display:grid;grid-column:2 / 4;grid-template-columns:subgrid} \
+             #a{grid-column:1;height:10px} #b{grid-column:2;height:10px} \
+             #c{grid-column:1 / 3;height:10px} \
+             #other{grid-column:1;grid-row:1}",
+            500.0,
+        );
+        let g = tree.boxes[&doc.get_element_by_id("g").unwrap()];
+        let s = tree.boxes[&doc.get_element_by_id("s").unwrap()];
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        let c = tree.boxes[&doc.get_element_by_id("c").unwrap()];
+        assert!((g.w - 400.0).abs() < 0.5, "parent width {}", g.w);
+        assert!((s.x - 110.0).abs() < 0.5, "subgrid starts at parent line: {}", s.x);
+        assert!((s.w - 290.0).abs() < 0.5, "subgrid spans two parent tracks: {}", s.w);
+        assert!((a.x - 110.0).abs() < 0.5 && (a.w - 200.0).abs() < 0.5, "a {:?}", a);
+        assert!((b.x - 320.0).abs() < 0.5 && (b.w - 80.0).abs() < 0.5, "b {:?}", b);
+        assert!((c.x - 110.0).abs() < 0.5 && (c.w - 290.0).abs() < 0.5, "c span {:?}", c);
+    }
+
+    #[test]
+    fn subgrid_rows_share_parent_tracks_and_gap() {
+        let (doc, tree) = build(
+            "<div id=g>\
+               <div id=s><div id=a></div><div id=b></div><div id=c></div></div>\
+             </div>",
+            "body{margin:0} \
+             #g{display:grid;width:300px;grid-template-columns:50px 100px; \
+                 grid-template-rows:40px 60px;column-gap:4px;row-gap:8px} \
+             #s{display:grid;grid-column:1 / 3;grid-row:1 / 3; \
+                 grid-template-columns:subgrid;grid-template-rows:subgrid} \
+             #a{grid-column:1;grid-row:1} #b{grid-column:2;grid-row:2} \
+             #c{grid-column:1 / 3;grid-row:1 / 3}",
+            500.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        let c = tree.boxes[&doc.get_element_by_id("c").unwrap()];
+        assert!((a.x - 0.0).abs() < 0.5 && (a.y - 0.0).abs() < 0.5, "a {:?}", a);
+        assert!((a.w - 50.0).abs() < 0.5 && (a.h - 40.0).abs() < 0.5, "a size {:?}", a);
+        assert!((b.x - 54.0).abs() < 0.5 && (b.y - 48.0).abs() < 0.5, "b {:?}", b);
+        assert!((b.w - 100.0).abs() < 0.5 && (b.h - 60.0).abs() < 0.5, "b size {:?}", b);
+        assert!((c.x - 0.0).abs() < 0.5 && (c.y - 0.0).abs() < 0.5, "c {:?}", c);
+        assert!((c.w - 154.0).abs() < 0.5 && (c.h - 108.0).abs() < 0.5, "c span {:?}", c);
+    }
+
+    #[test]
+    fn subgrid_rows_contribute_to_parent_auto_rows() {
+        let (doc, tree) = build(
+            "<div id=g>\
+               <div id=s><div id=a></div><div id=b></div></div>\
+             </div>",
+            "body{margin:0} \
+             #g{display:grid;width:200px;grid-template-columns:1fr 1fr; \
+                 grid-template-rows:auto auto} \
+             #s{display:grid;grid-column:1 / 3;grid-row:1 / 3; \
+                 grid-template-columns:subgrid;grid-template-rows:subgrid} \
+             #a{grid-column:1;grid-row:1;height:30px} \
+             #b{grid-column:1;grid-row:2;height:50px}",
+            500.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        assert!((a.h - 30.0).abs() < 0.5, "first row {}", a.h);
+        assert!((b.y - 30.0).abs() < 0.5, "second row y {}", b.y);
+        assert!((b.h - 50.0).abs() < 0.5, "second row {}", b.h);
+    }
+
+    #[test]
+    fn subgrid_inherits_parent_and_own_line_names() {
+        let (doc, tree) = build(
+            "<div id=g>\
+               <div id=s><div id=a></div><div id=b></div></div>\
+             </div>",
+            "body{margin:0} \
+             #g{display:grid;width:400px; \
+                 grid-template-columns:[full-start] 100px [content] 1fr [mid] 80px [full-end]} \
+             #s{display:grid;grid-column:content / full-end; \
+                 grid-template-columns:subgrid [sub-start] [sub-mid]} \
+             #a{grid-column:1 / content;height:10px} \
+             #b{grid-column:sub-start / sub-mid;height:10px}",
+            500.0,
+        );
+        let s = tree.boxes[&doc.get_element_by_id("s").unwrap()];
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        assert!((s.x - 100.0).abs() < 0.5, "s starts at inherited content line {}", s.x);
+        assert!((a.x - 100.0).abs() < 0.5, "a starts at subgrid line 1 {}", a.x);
+        assert!((b.x - 100.0).abs() < 0.5, "b starts at sub-start {}", b.x);
+        assert!((a.w - 220.0).abs() < 0.5, "a ends at inherited content line? {:?}", a);
+        assert!((b.w - 220.0).abs() < 0.5, "sub-start/sub-mid spans first shared track {:?}", b);
+    }
+
+    #[test]
+    fn subgrid_keeps_own_tracks_on_other_axis() {
+        let (doc, tree) = build(
+            "<div id=g>\
+               <div id=s><div id=a></div><div id=b></div></div>\
+             </div>",
+            "body{margin:0} \
+             #g{display:grid;width:300px;grid-template-columns:100px 1fr; \
+                 grid-template-rows:80px;gap:10px} \
+             #s{display:grid;grid-column:1 / 3;grid-row:1; \
+                 grid-template-columns:subgrid;grid-template-rows:20px 30px;row-gap:4px} \
+             #a{grid-column:2;grid-row:1;height:10px} \
+             #b{grid-column:1;grid-row:2;height:10px}",
+            500.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        assert!((a.x - 110.0).abs() < 0.5 && (a.w - 190.0).abs() < 0.5, "a {:?}", (a.x, a.w));
+        assert!((a.y - 0.0).abs() < 0.5 && (a.h - 10.0).abs() < 0.5, "a own row {:?}", (a.y, a.h));
+        assert!((b.x - 0.0).abs() < 0.5 && (b.w - 100.0).abs() < 0.5, "b {:?}", (b.x, b.w));
+        assert!((b.y - 24.0).abs() < 0.5 && (b.h - 10.0).abs() < 0.5, "b own row {:?}", (b.y, b.h));
+    }
+
+    #[test]
+    fn subgrid_rows_keep_own_columns() {
+        let (doc, tree) = build(
+            "<div id=g>\
+               <div id=s><div id=a></div><div id=b></div></div>\
+             </div>",
+            "body{margin:0} \
+             #g{display:grid;width:300px;grid-template-columns:100px 200px;row-gap:5px} \
+             #s{display:grid;grid-column:1 / 3;grid-row:1 / 3; \
+                 grid-template-columns:40px 1fr;column-gap:6px; \
+                 grid-template-rows:subgrid} \
+             #a{grid-column:2;grid-row:1;height:10px} \
+             #b{grid-column:1 / 3;grid-row:2;height:10px}",
+            500.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        assert!((a.x - 46.0).abs() < 0.5 && (a.w - 254.0).abs() < 0.5, "a {:?}", (a.x, a.w));
+        assert!((a.y - 0.0).abs() < 0.5 && (a.h - 10.0).abs() < 0.5, "a row {:?}", (a.y, a.h));
+        assert!((b.x - 0.0).abs() < 0.5 && (b.w - 300.0).abs() < 0.5, "b {:?}", (b.x, b.w));
+        assert!((b.y - 15.0).abs() < 0.5 && (b.h - 10.0).abs() < 0.5, "b row {:?}", (b.y, b.h));
+    }
+
+    #[test]
+    fn nested_subgrid_inherits_outer_shared_tracks() {
+        let (doc, tree) = build(
+            "<div id=g>\
+               <div id=s><div id=t><div id=a></div></div></div>\
+             </div>",
+            "body{margin:0} \
+             #g{display:grid;width:400px;grid-template-columns:100px 1fr 80px;column-gap:10px} \
+             #s{display:grid;grid-column:1 / 4;grid-template-columns:subgrid} \
+             #t{display:grid;grid-column:2 / 3;grid-template-columns:subgrid} \
+             #a{grid-column:1;height:10px}",
+            500.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        assert!((a.x - 110.0).abs() < 0.5, "nested subgrid line x {}", a.x);
+        assert!((a.w - 200.0).abs() < 0.5, "nested shared track width {}", a.w);
     }
 
     #[test]

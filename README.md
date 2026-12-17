@@ -56,7 +56,7 @@ Headless screenshots taken 2026-12-05 at 1280×800. The good and the bad are bot
 | Windows build | **Built and smoke-tested by CI** — every push produces `veyra-windows-x86_64.exe` on a Windows runner (Actions → the run → Artifacts). The copies in `dist/` are older local cross-builds; CI does not refresh them. |
 | Real HTTPS pages | **Working** — rustls + webpki roots, redirects, gzip/deflate, chunked encoding, cookies, disk cache |
 | Modern CSS (compiled) | **Mostly working** — flexbox, grid, gradients, custom properties, `calc()`, shadows, transforms, `background-clip: text`, media queries (including range syntax), `light-dark()`/`color-scheme`, `scrollbar-gutter: stable` |
-| Layout conformance | **115/115 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, tables, positioning, element metrics, media-query ranges (`scripts/layout_conformance.mjs`) |
+| Layout conformance | **142/142 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, subgrid, tables, positioning, element metrics, media-query ranges (`scripts/layout_conformance.mjs`) |
 | Tailwind (compiled stylesheet / CDN CSS) | **Working** — verified with Tailwind v2 CDN and Tailwind v4 precompiled output |
 | Tailwind Play CDN (runtime JIT compiler) | **Working** — the unpatched CDN compiles its stylesheet inside Veyra and the page renders styled, with no script errors |
 | JavaScript | **Substantial subset** — ES5.1 plus much of ES2015–ES2022 syntax and builtins. See limits below. |
@@ -149,8 +149,9 @@ and verified without a display.
   baseline and stretch, `row-reverse`/`column-reverse`
 - Grid: explicit/implicit rows and columns (`grid-auto-rows`/`-columns`),
   `repeat()`, `fr`/`minmax()` (including flexible maxima), named lines and
-  areas, row/column spans, row-major and column-major auto placement, and
-  `align-items`/`justify-items` inside tracks
+  areas, row/column spans, row-major and column-major auto placement,
+  `grid-template-columns/rows: subgrid`, and `align-items`/`justify-items`
+  inside tracks
 - Tables: CSS 2.1 auto table layout from column min/max-content widths,
   percentage and fixed widths, `colspan`, border-spacing and captions
 - Sizing: `aspect-ratio`, percentage and min/max sizes, replaced elements
@@ -276,8 +277,10 @@ The fixtures live in `tests/fixtures/`:
   JS-hydrated component CSS unapplied on those sites.
 - **CSS grid**: explicit lines, `span`, negative lines, named lines (`grid-column:
   content / extended-full-end`, including the `<name>` → `<name>-start` matching
-  Chromium does) and `repeat(auto-fill|auto-fit, minmax(…))` are resolved; `subgrid`
-  and masonry are not.
+  Chromium does), `repeat(auto-fill|auto-fit, minmax(…))`, and `subgrid` on
+  `grid-template-columns`/`grid-template-rows` (shared parent tracks, gaps,
+  inherited line names, spans, and own tracks on the other axis) are resolved;
+  `subgrid` on masonry, `repeat()` in subgrid line-name lists, and masonry are not.
 - **WebAssembly**: not implemented.
 - **Tailwind Play CDN**: workable for the v3 Play CDN, which now compiles at runtime
   (`artifacts/tailwind-play-cdn.png`). The v4 browser build is not verified, and the

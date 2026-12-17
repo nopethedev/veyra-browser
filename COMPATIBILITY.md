@@ -50,8 +50,10 @@ Layout, measured with `scripts/layout_conformance.mjs` (case count in brackets):
 JavaScript and CSS APIs:
 
 - `CSS.supports()` answers from the same evaluator as `@supports`, so the two
-  cannot disagree; `subgrid`, anchors, view/scroll timelines,
-  `font-variation-settings` and relative colour syntax report unsupported.
+  cannot disagree; `grid-template-columns/rows: subgrid` is supported, while
+  anchors, `font-variation-settings` and relative colour syntax report
+  unsupported (animation composition, `timeline-scope` and `persist()`'s
+  replacement protection remain deferred).
 - **Modern CSS colours** `oklch()`, `oklab()`, `lab()`, `lch()`, `color()`
   (`srgb`, `srgb-linear`, `display-p3`) and `color-mix()` in `srgb`,
   `srgb-linear`, `display-p3`, `hsl`, `lab`, `lch`, `oklab` and `oklch`
@@ -318,6 +320,14 @@ Two defects made a large, ordinary page unusable; both are pinned by tests now.
   by `grid/grid-named-lines-rows`, `grid/grid-line-name-spans-area`,
   `grid/grid-fixed-row-keeps-height` and `grid/grid-fr-row-from-content` in
   `scripts/layout_conformance.mjs`.
+- **Subgrid.** `grid-template-columns: subgrid` and `grid-template-rows:
+  subgrid` share the parent grid's resolved tracks, gaps and line names for
+  that axis, may span several parent tracks, and keep their own template on
+  the other axis. Items lay out in the shared tracks (including spans across
+  subgrid lines and normal self alignment); subgrid rows contribute to the
+  parent's auto row sizing, and `subgrid [line]` names merge with inherited
+  names. `subgrid` on masonry, `repeat()` in subgrid line-name lists, and
+  subgrid intrinsic contributions to parent auto *column* sizing are deferred.
 
 `scripts/compare_tree.mjs <url>` is the harness behind this: it walks the DOM in
 Playwright Chromium and in Veyra, samples every element's client rect, and

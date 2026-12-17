@@ -366,6 +366,13 @@ pub struct ComputedStyle {
     /// entry per line, so `lines.len() == tracks.len() + 1`.
     pub grid_column_lines: Vec<Vec<String>>,
     pub grid_row_lines: Vec<Vec<String>>,
+    /// `grid-template-columns/rows: subgrid` shares the parent grid's tracks
+    /// on that axis. The declared line names after `subgrid` are indexed by
+    /// line within the subgrid span.
+    pub grid_subgrid_columns: bool,
+    pub grid_subgrid_rows: bool,
+    pub grid_subgrid_column_lines: Vec<Vec<String>>,
+    pub grid_subgrid_row_lines: Vec<Vec<String>>,
     pub grid_auto_flow: GridAutoFlow,
     pub grid_column_start: GridPlacement,
     pub grid_column_end: GridPlacement,
@@ -937,6 +944,10 @@ impl ComputedStyle {
             grid_auto_columns: Vec::new(),
             grid_column_lines: Vec::new(),
             grid_row_lines: Vec::new(),
+            grid_subgrid_columns: false,
+            grid_subgrid_rows: false,
+            grid_subgrid_column_lines: Vec::new(),
+            grid_subgrid_row_lines: Vec::new(),
             grid_auto_flow: GridAutoFlow::Row,
             grid_column_start: GridPlacement::Auto,
             grid_column_end: GridPlacement::Auto,
@@ -2004,16 +2015,34 @@ impl ComputedStyle {
                 };
                 self.grid_areas = parse_grid_areas(rows_part);
                 let rows = strip_quoted_strings(rows_part);
-                if !rows.trim().is_empty() && rows.trim() != "none" {
+                if let Some(names) = parse_subgrid_value(rows.trim()) {
+                    self.grid_rows = Vec::new();
+                    self.grid_row_lines = Vec::new();
+                    self.grid_subgrid_rows = true;
+                    self.grid_subgrid_row_lines = names;
+                } else if !rows.trim().is_empty() && rows.trim() != "none" {
                     self.grid_rows = parse_grid_tracks(&rows, self.font_size, ctx.root_font_size, vp);
                     self.grid_row_lines = parse_grid_line_names(&rows);
+                    self.grid_subgrid_rows = false;
+                    self.grid_subgrid_row_lines = Vec::new();
                 } else {
                     self.grid_rows = Vec::new();
                     self.grid_row_lines = Vec::new();
+                    self.grid_subgrid_rows = false;
+                    self.grid_subgrid_row_lines = Vec::new();
                 }
                 if let Some(cols) = cols_part {
-                    self.grid_columns = parse_grid_tracks(cols, self.font_size, ctx.root_font_size, vp);
-                    self.grid_column_lines = parse_grid_line_names(cols);
+                    if let Some(names) = parse_subgrid_value(cols.trim()) {
+                        self.grid_columns = Vec::new();
+                        self.grid_column_lines = Vec::new();
+                        self.grid_subgrid_columns = true;
+                        self.grid_subgrid_column_lines = names;
+                    } else {
+                        self.grid_columns = parse_grid_tracks(cols, self.font_size, ctx.root_font_size, vp);
+                        self.grid_column_lines = parse_grid_line_names(cols);
+                        self.grid_subgrid_columns = false;
+                        self.grid_subgrid_column_lines = Vec::new();
+                    }
                 }
             }
             "grid-area" => {
@@ -2034,14 +2063,29 @@ impl ComputedStyle {
                 }
             }
             "grid-template-columns" | "grid-template-rows" => {
-                let tracks = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
-                let lines = parse_grid_line_names(v);
+                let subgrid = parse_subgrid_value(v);
                 if name.ends_with("columns") {
-                    self.grid_columns = tracks;
-                    self.grid_column_lines = lines;
+                    if let Some(names) = subgrid {
+                        self.grid_columns = Vec::new();
+                        self.grid_column_lines = Vec::new();
+                        self.grid_subgrid_columns = true;
+                        self.grid_subgrid_column_lines = names;
+                    } else {
+                        self.grid_columns = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
+                        self.grid_column_lines = parse_grid_line_names(v);
+                        self.grid_subgrid_columns = false;
+                        self.grid_subgrid_column_lines = Vec::new();
+                    }
+                } else if let Some(names) = subgrid {
+                    self.grid_rows = Vec::new();
+                    self.grid_row_lines = Vec::new();
+                    self.grid_subgrid_rows = true;
+                    self.grid_subgrid_row_lines = names;
                 } else {
-                    self.grid_rows = tracks;
-                    self.grid_row_lines = lines;
+                    self.grid_rows = parse_grid_tracks(v, self.font_size, ctx.root_font_size, vp);
+                    self.grid_row_lines = parse_grid_line_names(v);
+                    self.grid_subgrid_rows = false;
+                    self.grid_subgrid_row_lines = Vec::new();
                 }
             }
             "grid-auto-rows" => {
@@ -2638,10 +2682,14 @@ impl ComputedStyle {
             "grid-template-columns" => {
                 self.grid_columns = src.grid_columns.clone();
                 self.grid_column_lines = src.grid_column_lines.clone();
+                self.grid_subgrid_columns = src.grid_subgrid_columns;
+                self.grid_subgrid_column_lines = src.grid_subgrid_column_lines.clone();
             }
             "grid-template-rows" => {
                 self.grid_rows = src.grid_rows.clone();
                 self.grid_row_lines = src.grid_row_lines.clone();
+                self.grid_subgrid_rows = src.grid_subgrid_rows;
+                self.grid_subgrid_row_lines = src.grid_subgrid_row_lines.clone();
             }
             "grid-auto-rows" => self.grid_auto_rows = src.grid_auto_rows.clone(),
             "grid-auto-columns" => self.grid_auto_columns = src.grid_auto_columns.clone(),
@@ -3904,6 +3952,44 @@ fn expand_repeat(value: &str) -> String {
         out = format!("{prefix}{replacement}{suffix}");
     }
     out
+}
+
+/// Parse `subgrid [line] [line]` and return the line-name groups declared
+/// after the keyword. `None` means the value is not a subgrid template.
+fn parse_subgrid_value(value: &str) -> Option<Vec<Vec<String>>> {
+    let t = value.trim();
+    if t.len() < 7 || !t[..7].eq_ignore_ascii_case("subgrid") {
+        return None;
+    }
+    let rest = &t[7..];
+    if rest
+        .chars()
+        .next()
+        .is_some_and(|c| !c.is_whitespace() && c != '[')
+    {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut chars = rest.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        if c != '[' {
+            return None;
+        }
+        chars.next();
+        let mut body = String::new();
+        while let Some(c) = chars.next() {
+            if c == ']' {
+                break;
+            }
+            body.push(c);
+        }
+        out.push(body.split_whitespace().map(str::to_string).collect());
+    }
+    Some(out)
 }
 
 /// Collect the names declared on each line of a `grid-template-*` value, so

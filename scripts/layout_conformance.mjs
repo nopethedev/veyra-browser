@@ -420,6 +420,35 @@ x</pre></div>`),
       <div data-t=a style="box-sizing:content-box;padding:10px;border:5px solid">x</div></div>`),
   },
   {
+    name: 'grid-subgrid-shared-rows-columns', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;width:400px;\
+        grid-template-columns:100px 1fr 80px;grid-template-rows:40px 60px;\
+        column-gap:10px;row-gap:8px">
+      <div data-t=side style="grid-column:1;grid-row:1 / 3"></div>
+      <div data-t=s style="display:grid;grid-column:2 / 4;grid-row:1 / 3;\
+          grid-template-columns:subgrid;grid-template-rows:subgrid;\
+          align-items:center;justify-items:stretch">
+        <div data-t=a style="grid-column:1;grid-row:1;height:20px"></div>
+        <div data-t=b style="grid-column:1;grid-row:2;height:20px"></div>
+        <div data-t=c style="grid-column:1 / 3;grid-row:2;height:10px;\
+            justify-self:end;width:30px"></div>
+      </div>
+    </div>`),
+  },
+  {
+    name: 'grid-subgrid-columns-own-rows-line-names', group: 'grid',
+    html: page('', `<div data-t=g style="display:grid;width:400px;\
+        grid-template-columns:[start] 80px [mid] 100px [late] 1fr [end];column-gap:10px">
+      <div data-t=s style="display:grid;grid-column:mid / end;\
+          grid-template-columns:subgrid [left] [middle] [right];\
+          grid-template-rows:20px 30px;row-gap:4px">
+        <div data-t=a style="grid-column:left / middle;grid-row:1"></div>
+        <div data-t=b style="grid-column:middle / right;grid-row:2;\
+            justify-self:end;width:30px"></div>
+      </div>
+    </div>`),
+  },
+  {
     // Shrink-to-fit grid: the columns' own sizes add up, fixed tracks included.
     name: 'grid-max-content-fixed-tracks', group: 'grid',
     html: page('', `<div data-t=wrap style="display:inline-block;vertical-align:top">

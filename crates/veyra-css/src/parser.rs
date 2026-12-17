@@ -1342,11 +1342,15 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "image-set(",
         "cross-fade(",
         "interpolate-size",
-        "subgrid",
     ] {
         if value.contains(unsupported) {
             return false;
         }
+    }
+    if value.contains("subgrid")
+        && !matches!(prop.as_str(), "grid-template-columns" | "grid-template-rows" | "grid-template")
+    {
+        return false;
     }
     let modern_color = ["color-mix(", "lab(", "lch(", "oklab(", "oklch(", "color("]
         .iter()
@@ -1943,6 +1947,8 @@ mod tests {
         assert!(!values.contains(&"oklch(from red l c h)"));
         assert!(!values.contains(&"oklch(50% 0.1)"));
         assert!(!values.contains(&"subgrid"));
+        assert!(supports_declaration("grid-template-columns", "subgrid [a] [b]"));
+        assert!(!supports_declaration("display", "subgrid"));
         assert!(supports_declaration("color", "color-mix(in srgb, red, blue)"));
         assert!(supports_declaration("background-color", "oklch(0.7 0.1 120)"));
         assert!(!supports_declaration("color", "color-mix(in srgb, red)"));
