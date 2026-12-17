@@ -1610,6 +1610,30 @@ fn opaque_backdrop_rects(
                 if bx1 > bx0 && y1 > y0 {
                     covers.push(Rect::new(bx0, y0, bx1 - bx0, y1 - y0));
                 }
+                // Also cut the largest pixel-aligned square inside each
+                // rounded corner that the box covers fully. The rest of each
+                // corner square stays painted so the antialias edge keeps the
+                // backdrop it needs.
+                let k = (0.5 + (radius - 0.5).max(0.0) / std::f32::consts::SQRT_2).floor();
+                if k >= 1.0 {
+                    let rx0 = (m.x + inset).ceil();
+                    let ry0 = (m.y + inset).ceil();
+                    let rx1 = (m.right() - inset).floor();
+                    let ry1 = (m.bottom() - inset).floor();
+                    let mut add_corner = |cx0: f32, cy0: f32| {
+                        let x0 = cx0.max(bx0);
+                        let y0 = cy0.max(by0);
+                        let x1 = (cx0 + k).min(bx1);
+                        let y1 = (cy0 + k).min(by1);
+                        if x1 > x0 && y1 > y0 {
+                            covers.push(Rect::new(x0, y0, x1 - x0, y1 - y0));
+                        }
+                    };
+                    add_corner(rx0 - k, ry0 - k);
+                    add_corner(rx1, ry0 - k);
+                    add_corner(rx0 - k, ry1);
+                    add_corner(rx1, ry1);
+                }
             }
             for cover in covers {
                 out.push(cover);
