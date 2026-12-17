@@ -16,7 +16,7 @@ use veyra_css::style::{
     TextTransform, VerticalAlign, WordBreak,
 };
 use veyra_css::values::*;
-use veyra_css::{ComputedStyle, PseudoElement, StyleEngine};
+use veyra_css::{ComputedStyle, PseudoElement, StyleCtx, StyleEngine};
 use veyra_dom::{Document, NodeId, NodeType};
 
 use crate::font::{FontMetrics, FontSpec, ImageInfo, TextMeasure};
@@ -546,6 +546,41 @@ fn row_layout_key(
     h.finish()
 }
 
+fn flip_anchor_style(st: &mut ComputedStyle, inline: bool, block: bool) {
+    if inline {
+        std::mem::swap(&mut st.left, &mut st.right);
+        let l = st.inset_anchor[3].take();
+        let r = st.inset_anchor[1].take();
+        st.inset_anchor[3] = r.map(|mut f| {
+            f.side = f.side.flip_inline();
+            f
+        });
+        st.inset_anchor[1] = l.map(|mut f| {
+            f.side = f.side.flip_inline();
+            f
+        });
+        if let Some(a) = st.position_area {
+            st.position_area = Some(a.flip_inline());
+        }
+    }
+    if block {
+        std::mem::swap(&mut st.top, &mut st.bottom);
+        let t = st.inset_anchor[0].take();
+        let b = st.inset_anchor[2].take();
+        st.inset_anchor[0] = b.map(|mut f| {
+            f.side = f.side.flip_block();
+            f
+        });
+        st.inset_anchor[2] = t.map(|mut f| {
+            f.side = f.side.flip_block();
+            f
+        });
+        if let Some(a) = st.position_area {
+            st.position_area = Some(a.flip_block());
+        }
+    }
+}
+
 fn translate_subtree(b: &mut LayoutBox, dx: f32, dy: f32) {
     b.rect.x += dx;
     b.rect.y += dy;
@@ -620,6 +655,70 @@ pub fn layout_document(
     images: &dyn ImageInfo,
     viewport: Size,
 ) -> LayoutTree {
+    layout_document_at(doc, styles, fonts, images, viewport, Point::new(0.0, 0.0))
+}
+
+/// Lays out the document with a scroll offset used only by fixed-position
+/// anchor lookups, so anchored boxes follow their anchor after scrolling.
+pub fn layout_document_at(
+    doc: &Document,
+    styles: &StyleEngine,
+    fonts: &dyn TextMeasure,
+    images: &dyn ImageInfo,
+    viewport: Size,
+    scroll: Point,
+) -> LayoutTree {
+    let two_pass = styles.uses_anchor_positioning();
+    let mut anchors: HashMap<String, Rect> = HashMap::new();
+    let mut tree = layout_document_pass(doc, styles, fonts, images, viewport, scroll, &anchors);
+    if two_pass {
+        for _ in 0..3 {
+            let next = collect_anchor_rects(tree.root.as_ref(), scroll);
+            if next == anchors || (next.is_empty() && anchors.is_empty()) {
+                break;
+            }
+            anchors = next;
+            tree = layout_document_pass(doc, styles, fonts, images, viewport, scroll, &anchors);
+        }
+    }
+    tree
+}
+
+fn collect_anchor_rects(
+    root: Option<&LayoutBox>,
+    scroll: Point,
+) -> HashMap<String, Rect> {
+    fn walk(b: &LayoutBox, scroll: Point, out: &mut HashMap<String, Rect>) {
+        if !b.style.anchor_names.is_empty() {
+            let mut r = b.rect;
+            if b.style.position == Position::Fixed {
+                r.x += scroll.x;
+                r.y += scroll.y;
+            }
+            for name in &b.style.anchor_names {
+                out.insert(name.clone(), r);
+            }
+        }
+        for c in &b.children {
+            walk(c, scroll, out);
+        }
+    }
+    let mut out = HashMap::new();
+    if let Some(root) = root {
+        walk(root, scroll, &mut out);
+    }
+    out
+}
+
+fn layout_document_pass(
+    doc: &Document,
+    styles: &StyleEngine,
+    fonts: &dyn TextMeasure,
+    images: &dyn ImageInfo,
+    viewport: Size,
+    scroll: Point,
+    anchors: &HashMap<String, Rect>,
+) -> LayoutTree {
     let mut cell_widths: HashMap<u64, CellWidthEntry> = HashMap::new();
     let mut row_layouts: HashMap<u64, RowLayoutEntry> = HashMap::new();
     let mut table_geometry: HashMap<NodeId, TableGeometry> = HashMap::new();
@@ -666,6 +765,9 @@ pub fn layout_document(
         debug_grid: std::env::var_os("VEYRA_DEBUG_GRID").is_some(),
         pending_subgrid: None,
         subgrid_row_results: HashMap::new(),
+        scroll,
+        anchors: anchors.clone(),
+        style_override: None,
     };
     let mut tree = LayoutTree {
         viewport,
@@ -2334,6 +2436,9 @@ fn try_relayout_table_append(
             debug_grid: false,
             pending_subgrid: None,
             subgrid_row_results: HashMap::new(),
+            scroll: Point::new(0.0, 0.0),
+            anchors: HashMap::new(),
+            style_override: None,
         };
         let cached = engine.table_rows(table_node);
         if !cached.captions.is_empty() {
@@ -3014,6 +3119,9 @@ fn try_relayout_table_columns_append(
             debug_grid: false,
             pending_subgrid: None,
             subgrid_row_results: HashMap::new(),
+            scroll: Point::new(0.0, 0.0),
+            anchors: HashMap::new(),
+            style_override: None,
         };
         let cached = engine.table_rows(table_node);
         if !cached.captions.is_empty() {
@@ -3816,6 +3924,9 @@ fn relayout_subtree_single(
         debug_grid: false,
         pending_subgrid: None,
         subgrid_row_results: HashMap::new(),
+        scroll: Point::new(0.0, 0.0),
+        anchors: HashMap::new(),
+        style_override: None,
     };
     let mut new_box = engine.layout_element(
         node,
@@ -4521,6 +4632,12 @@ struct Engine<'a> {
     /// Row heights computed by subgrids with shared raw rows during the first
     /// measurement pass, so the parent can contribute them to its own rows.
     subgrid_row_results: HashMap<NodeId, Vec<f32>>,
+    /// Current scroll offset, used when resolving fixed-position anchors.
+    scroll: Point,
+    /// Anchor border boxes by `anchor-name`, in document coordinates.
+    anchors: HashMap<String, Rect>,
+    /// Resolved style for the next `layout_element` call; consumed once.
+    style_override: Option<Rc<ComputedStyle>>,
 }
 
 #[derive(Clone, Debug)]
@@ -4861,6 +4978,259 @@ impl<'a> Engine<'a> {
         self.base_url_cache.get_or_init(|| self.doc.effective_base()).clone()
     }
 
+    /// Looks up an anchor's border box for an anchored box. Fixed boxes use
+    /// viewport coordinates, so anchor rectangles (kept in document
+    /// coordinates) are shifted by the current scroll offset.
+    fn anchor_rect_for(&self, name: Option<&str>, style: &ComputedStyle) -> Option<Rect> {
+        let n = name.or(style.position_anchor.as_deref())?;
+        let mut r = *self.anchors.get(n)?;
+        if style.position == Position::Fixed {
+            r.x -= self.scroll.x;
+            r.y -= self.scroll.y;
+        }
+        Some(r)
+    }
+
+    fn anchor_side_coord(rect: Rect, side: AnchorSide, horizontal: bool) -> f32 {
+        if horizontal {
+            match side {
+                AnchorSide::Left => rect.x,
+                AnchorSide::Right => rect.right(),
+                AnchorSide::Percent(p) => rect.x + rect.w * p / 100.0,
+                _ => rect.x + rect.w / 2.0,
+            }
+        } else {
+            match side {
+                AnchorSide::Top => rect.y,
+                AnchorSide::Bottom => rect.bottom(),
+                AnchorSide::Percent(p) => rect.y + rect.h * p / 100.0,
+                _ => rect.y + rect.h / 2.0,
+            }
+        }
+    }
+
+    /// Resolves an `anchor()` value on inset side `prop_side` (0 top, 1 right,
+    /// 2 bottom, 3 left) to a distance from the containing block edge.
+    fn resolve_anchor_value(
+        &self,
+        func: &AnchorFunc,
+        prop_side: usize,
+        cb: Rect,
+        style: &ComputedStyle,
+    ) -> Option<f32> {
+        let horizontal = matches!(prop_side, 1 | 3);
+        if let Some(rect) = self.anchor_rect_for(func.name.as_deref(), style) {
+            let coord = Self::anchor_side_coord(rect, func.side, horizontal);
+            Some(match prop_side {
+                0 => coord - cb.y,
+                1 => cb.right() - coord,
+                2 => cb.bottom() - coord,
+                _ => coord - cb.x,
+            })
+        } else {
+            func.fallback
+                .and_then(|l| l.resolve(if horizontal { cb.w } else { cb.h }))
+        }
+    }
+
+    fn resolve_anchor_size(
+        &self,
+        func: &AnchorSizeFunc,
+        cb: Rect,
+        style: &ComputedStyle,
+    ) -> Option<f32> {
+        if let Some(rect) = self.anchor_rect_for(func.name.as_deref(), style) {
+            Some(match func.axis {
+                AnchorSizeAxis::Width => rect.w,
+                AnchorSizeAxis::Height => rect.h,
+            })
+        } else {
+            let horizontal = func.axis == AnchorSizeAxis::Width;
+            func.fallback
+                .and_then(|l| l.resolve(if horizontal { cb.w } else { cb.h }))
+        }
+    }
+
+    /// Returns a style with `anchor()`, `anchor-size()` and anchor margins
+    /// resolved against the current anchor rectangles.
+    fn anchored_style(
+        &self,
+        style: &ComputedStyle,
+        cb: Rect,
+    ) -> Option<Rc<ComputedStyle>> {
+        if !style.has_anchor_positioning() {
+            return None;
+        }
+        let mut st = style.clone();
+        for i in 0..4 {
+            if let Some(f) = style.inset_anchor[i].clone() {
+                if let Some(v) = self.resolve_anchor_value(&f, i, cb, style) {
+                    let l = Length::Px(v);
+                    match i {
+                        0 => st.top = l,
+                        1 => st.right = l,
+                        2 => st.bottom = l,
+                        _ => st.left = l,
+                    }
+                }
+            }
+            if let Some(f) = style.margin_anchor[i].clone() {
+                if let Some(v) = self.resolve_anchor_value(&f, i, cb, style) {
+                    let l = Length::Px(v);
+                    match i {
+                        0 => st.margin.top = l,
+                        1 => st.margin.right = l,
+                        2 => st.margin.bottom = l,
+                        _ => st.margin.left = l,
+                    }
+                }
+            }
+        }
+        if let Some(af) = &style.width_anchor_size {
+            if let Some(w) = self.resolve_anchor_size(af, cb, style) {
+                st.width = Length::Px(w);
+            }
+        }
+        if let Some(af) = &style.height_anchor_size {
+            if let Some(h) = self.resolve_anchor_size(af, cb, style) {
+                st.height = Length::Px(h);
+            }
+        }
+        if let Some(af) = &style.min_width_anchor_size {
+            if let Some(w) = self.resolve_anchor_size(af, cb, style) {
+                st.min_width = Length::Px(w);
+            }
+        }
+        if let Some(af) = &style.max_width_anchor_size {
+            if let Some(w) = self.resolve_anchor_size(af, cb, style) {
+                st.max_width = Length::Px(w);
+            }
+        }
+        if let Some(af) = &style.min_height_anchor_size {
+            if let Some(h) = self.resolve_anchor_size(af, cb, style) {
+                st.min_height = Length::Px(h);
+            }
+        }
+        if let Some(af) = &style.max_height_anchor_size {
+            if let Some(h) = self.resolve_anchor_size(af, cb, style) {
+                st.max_height = Length::Px(h);
+            }
+        }
+        Some(Rc::new(st))
+    }
+
+    fn anchor_candidates(&self, base: &ComputedStyle, cb: Rect) -> Vec<ComputedStyle> {
+        let mut out = Vec::new();
+        if let Some(res) = self.anchored_style(base, cb) {
+            out.push((*res).clone());
+        }
+        for fb in &base.position_try_fallbacks {
+            let mut st = base.clone();
+            if fb.starts_with("--") {
+                let Some(decls) = self.styles.position_try_declarations(fb) else {
+                    continue;
+                };
+                let ctx = StyleCtx {
+                    font_size: st.font_size,
+                    root_font_size: self.styles.root_font_size,
+                    viewport: Size::new(self.icb_w, self.viewport.h),
+                    current_color: st.color,
+                    base_url: self.doc.base_url.clone(),
+                };
+                for d in &decls {
+                    st.apply(&d.name, &d.value, &ctx);
+                }
+            } else {
+                match fb.as_str() {
+                    "flip-inline" => flip_anchor_style(&mut st, true, false),
+                    "flip-block" => flip_anchor_style(&mut st, false, true),
+                    "flip-start" | "flip-end" => flip_anchor_style(&mut st, true, true),
+                    _ => continue,
+                }
+            }
+            if let Some(res) = self.anchored_style(&st, cb) {
+                out.push((*res).clone());
+            }
+        }
+        out
+    }
+
+    /// Computes the border-box position for an anchored style. Each axis is
+    /// `None` when that axis has no anchor-driven placement.
+    fn place_anchored(
+        &self,
+        style: &ComputedStyle,
+        cb: Rect,
+        box_w: f32,
+        box_h: f32,
+    ) -> Option<(Option<f32>, Option<f32>, Edges)> {
+        let m = self.resolve_margins(style, cb.w);
+        let outer_w = box_w + m.horizontal();
+        let outer_h = box_h + m.vertical();
+        if let Some(area) = style.position_area {
+            let rect = self.anchor_rect_for(None, style)?;
+            use PositionArea::*;
+            let x = match area {
+                TopLeft | Left | BottomLeft => rect.x - outer_w,
+                TopRight | Right | BottomRight => rect.right(),
+                _ => rect.x + rect.w / 2.0 - outer_w / 2.0,
+            };
+            let y = match area {
+                TopLeft | Top | TopRight => rect.y - outer_h,
+                BottomLeft | Bottom | BottomRight => rect.bottom(),
+                _ => rect.y + rect.h / 2.0 - outer_h / 2.0,
+            };
+            return Some((Some(x + m.left), Some(y + m.top), m));
+        }
+        let left = style.left.resolve(cb.w);
+        let right = style.right.resolve(cb.w);
+        let top = style.top.resolve(cb.h);
+        let bottom = style.bottom.resolve(cb.h);
+        let x = if let Some(l) = left {
+            Some(cb.x + l + m.left)
+        } else if let Some(r) = right {
+            Some(cb.right() - r - box_w - m.right)
+        } else {
+            None
+        };
+        let y = if let Some(t) = top {
+            Some(cb.y + t + m.top)
+        } else if let Some(b) = bottom {
+            Some(cb.bottom() - b - box_h - m.bottom)
+        } else {
+            None
+        };
+        if x.is_none() && y.is_none() {
+            return None;
+        }
+        Some((x, y, m))
+    }
+
+    /// True when a placed box (margin box) stays within both its containing
+    /// block and the viewport.
+    fn placement_fits(
+        &self,
+        x: f32,
+        y: f32,
+        box_w: f32,
+        box_h: f32,
+        m: Edges,
+        cb: Rect,
+    ) -> bool {
+        let left = x - m.left;
+        let top = y - m.top;
+        let right = x + box_w + m.right;
+        let bottom = y + box_h + m.bottom;
+        left >= cb.x - 0.5
+            && top >= cb.y - 0.5
+            && right <= cb.right() + 0.5
+            && bottom <= cb.bottom() + 0.5
+            && left >= -0.5
+            && top >= -0.5
+            && right <= self.icb_w + 0.5
+            && bottom <= self.viewport.h + 0.5
+    }
+
     fn resolve_margins(&self, style: &ComputedStyle, cb_width: f32) -> Edges {
         Edges {
             top: style.margin.top.resolve_or(cb_width, 0.0),
@@ -4936,12 +5306,16 @@ impl<'a> Engine<'a> {
         depth: u32,
     ) -> LayoutBox {
         self.depth = self.depth.max(depth);
-        let style = match pseudo {
-            Some(p) => self
-                .styles
-                .pseudo_style_rc(node, p)
-                .unwrap_or_else(|| self.style_of(node)),
-            None => self.style_of(node),
+        let style = if let Some(ov) = self.style_override.take() {
+            ov
+        } else {
+            match pseudo {
+                Some(p) => self
+                    .styles
+                    .pseudo_style_rc(node, p)
+                    .unwrap_or_else(|| self.style_of(node)),
+                None => self.style_of(node),
+            }
         };
         let tag = self.doc.tag_name(node).to_string();
         let auto_margins_allowed = !std::mem::replace(&mut self.suppress_auto_margins, false);
@@ -6524,6 +6898,9 @@ impl<'a> Engine<'a> {
         } else {
             cb
         };
+        let base_style = style;
+        let anchor_style_rc = self.anchored_style(base_style, cb);
+        let style = anchor_style_rc.as_deref().unwrap_or(base_style);
         let m = self.resolve_margins(style, cb.w);
         let left = style.left.resolve(cb.w);
         let right = style.right.resolve(cb.w);
@@ -6609,10 +6986,12 @@ impl<'a> Engine<'a> {
         let all_offsets_definite = left.is_some() && right.is_some() && width.is_some();
         self.suppress_auto_margins = !all_offsets_definite;
         self.cb_stack.push(Rect::new(cb.x, cb.y, cb.w, cb.h));
+        self.style_override = anchor_style_rc.clone();
         let mut b = self.layout_element(
             node, pseudo, mx, my, cb.w, Some(cb.h), forced_w, forced_h,
             kind_for(style, self.doc.tag_name(node)), depth + 1,
         );
+        self.style_override = None;
         b.abs_cb = Some(cb);
         self.cb_stack.pop();
         // With an auto height the box had to be laid out before its height was
@@ -6625,6 +7004,31 @@ impl<'a> Engine<'a> {
                     let text_start = self.texts.len();
                     let image_start = self.images_out.len();
                     self.translate_subtree(&mut b, 0.0, dy, text_start, image_start);
+                }
+            }
+        }
+        if base_style.has_anchor_positioning() && pseudo.is_none() {
+            let candidates = self.anchor_candidates(base_style, cb);
+            let mut chosen: Option<(f32, f32)> = None;
+            let mut last: Option<(f32, f32)> = None;
+            for cand in &candidates {
+                let Some((ox, oy, cm)) = self.place_anchored(cand, cb, b.rect.w, b.rect.h)
+                else {
+                    continue;
+                };
+                let x = ox.unwrap_or(b.rect.x);
+                let y = oy.unwrap_or(b.rect.y);
+                last = Some((x, y));
+                if self.placement_fits(x, y, b.rect.w, b.rect.h, cm, cb) {
+                    chosen = Some((x, y));
+                    break;
+                }
+            }
+            if let Some((x, y)) = chosen.or(last) {
+                let dx = x - b.rect.x;
+                let dy = y - b.rect.y;
+                if dx.abs() > 0.01 || dy.abs() > 0.01 {
+                    self.translate_subtree(&mut b, dx, dy, 0, 0);
                 }
             }
         }
@@ -14673,6 +15077,33 @@ mod tests {
         let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
         assert!((a.x - 110.0).abs() < 0.5, "nested subgrid line x {}", a.x);
         assert!((a.w - 200.0).abs() < 0.5, "nested shared track width {}", a.w);
+    }
+
+    #[test]
+    fn anchor_margin_resolves_against_anchor() {
+        let (doc, tree) = build(
+            "<div id=a></div><div id=t></div>",
+            "html,body{margin:0} \
+             #a{position:absolute;left:200px;top:150px;width:100px;height:50px;anchor-name:--a} \
+             #t{position:absolute;width:40px;height:20px;left:0;top:0; \
+                margin-left:anchor(--a right);margin-top:anchor(--a bottom)}",
+            800.0,
+        );
+        let t = tree.boxes[&doc.get_element_by_id("t").unwrap()];
+        assert!((t.x - 300.0).abs() < 0.5 && (t.y - 200.0).abs() < 0.5, "margin anchor {:?}", (t.x, t.y));
+    }
+
+    #[test]
+    fn anchor_inset_and_area_resolve() {
+        let (doc, tree) = build(
+            "<div id=a></div><div id=t></div>",
+            "html,body{margin:0} \
+             #a{position:absolute;left:200px;top:150px;width:100px;height:50px;anchor-name:--a} \
+             #t{position:absolute;width:40px;height:20px;position-anchor:--a;position-area:top right}",
+            800.0,
+        );
+        let t = tree.boxes[&doc.get_element_by_id("t").unwrap()];
+        assert!((t.x - 300.0).abs() < 0.5 && (t.y - 130.0).abs() < 0.5, "position-area {:?}", (t.x, t.y));
     }
 
     #[test]

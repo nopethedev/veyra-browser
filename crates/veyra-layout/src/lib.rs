@@ -7,6 +7,6 @@ pub mod layout;
 
 pub use font::{FontMetrics, FontSpec, ImageInfo, NoImages, SimpleMeasure, TextMeasure};
 pub use layout::{
-    layout_document, relayout_subtree, ElementMetrics, FormControlKind, FormInfo,
+    layout_document, layout_document_at, relayout_subtree, ElementMetrics, FormControlKind, FormInfo,
     ImagePlacement, LayoutBox, LayoutKind, LayoutTree, PaintTextEdit, TextFragment, SCROLLBAR_WIDTH,
 };

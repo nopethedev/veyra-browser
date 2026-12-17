@@ -199,12 +199,20 @@ pub struct FontFaceRule {
     pub size_adjust: Option<f32>,
 }
 
+/// One `@position-try --name { ... }` rule.
+#[derive(Debug, Clone)]
+pub struct PositionTryRule {
+    pub name: String,
+    pub declarations: Vec<Declaration>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
     pub imports: Vec<ImportRule>,
     pub font_faces: Vec<FontFaceRule>,
     pub keyframes: Vec<KeyframesRule>,
+    pub position_try: Vec<PositionTryRule>,
     pub origin: Origin,
     pub base_url: Url,
     pub errors: Vec<String>,
@@ -223,6 +231,7 @@ impl Stylesheet {
             imports: Vec::new(),
             font_faces: Vec::new(),
             keyframes: Vec::new(),
+            position_try: Vec::new(),
             origin,
             base_url: Url::parse("about:blank").unwrap(),
             errors: Vec::new(),
@@ -256,6 +265,7 @@ pub fn parse_stylesheet(text: &str, base_url: &Url, origin: Origin) -> Styleshee
         imports: Vec::new(),
         font_faces: Vec::new(),
         keyframes: Vec::new(),
+        position_try: Vec::new(),
         origin,
         base_url: base_url.clone(),
         errors: Vec::new(),
@@ -1035,6 +1045,15 @@ impl<'a> Scanner<'a> {
                             sheet.keyframes.push(KeyframesRule { name, steps });
                         }
                     }
+                    "position-try" => {
+                        let name = prelude.trim().to_string();
+                        if name.starts_with("--") {
+                            let declarations = parse_declarations(&block);
+                            if !declarations.is_empty() {
+                                sheet.position_try.push(PositionTryRule { name, declarations });
+                            }
+                        }
+                    }
                     "page" | "property" | "counter-style" => {
                         sheet.errors.push(format!("unsupported at-rule: @{}", name));
                     }
@@ -1314,8 +1333,6 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "view-transition-name",
         "view-transition-class",
         "timeline-scope",
-        "position-area",
-        "position-try-fallbacks",
         "font-palette",
         "text-box-trim",
         "text-box-edge",
@@ -1333,8 +1350,6 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         "oklab(from ",
         "oklch(from ",
         "color(from ",
-        "anchor(",
-        "anchor-size(",
         "calc-size(",
         "linear-gradient(in ",
         "radial-gradient(in ",
@@ -1349,6 +1364,29 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
     }
     if value.contains("subgrid")
         && !matches!(prop.as_str(), "grid-template-columns" | "grid-template-rows" | "grid-template")
+    {
+        return false;
+    }
+    if (value.contains("anchor(") || value.contains("anchor-size("))
+        && !matches!(
+            prop.as_str(),
+            "top"
+                | "right"
+                | "bottom"
+                | "left"
+                | "inset"
+                | "margin"
+                | "margin-top"
+                | "margin-right"
+                | "margin-bottom"
+                | "margin-left"
+                | "width"
+                | "height"
+                | "min-width"
+                | "min-height"
+                | "max-width"
+                | "max-height"
+        )
     {
         return false;
     }

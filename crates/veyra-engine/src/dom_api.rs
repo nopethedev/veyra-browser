@@ -59,7 +59,7 @@ fn set_element_scroll(
     let p = Point::new(want_x, want_y);
     let mut s = st.borrow_mut();
     if is_root {
-        s.scroll = p;
+        s.set_scroll_offset(p);
         s.notify_timeline_scroll(Some(p), None);
     } else {
         s.element_scroll.insert(n, p);

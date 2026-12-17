@@ -814,6 +814,18 @@ impl DomState {
         }
     }
 
+    /// Sets the page scroll offset. On pages that use anchor positioning, the
+    /// layout is marked stale so anchored boxes follow their anchors.
+    pub fn set_scroll_offset(&mut self, p: Point) {
+        self.scroll = p;
+        if self.styles.uses_anchor_positioning() {
+            self.geom_epoch += 1;
+            self.layout_full = true;
+            self.dirty = true;
+            self.layout_key = None;
+        }
+    }
+
     /// Updates live scroll offsets in the style engine's timeline geometry
     /// and marks animated targets dirty when a scroll-driven timeline moved.
     pub fn notify_timeline_scroll(

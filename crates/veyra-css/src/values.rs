@@ -707,6 +707,247 @@ impl GridPlacement {
     }
 }
 
+/// One side of an anchor box selected by `anchor()`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AnchorSide {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    Center,
+    /// Percentage along the anchor's physical axis (`top`/`bottom` use
+    /// height, `left`/`right` use width).
+    Percent(f32),
+}
+
+impl AnchorSide {
+    pub fn flip_inline(self) -> AnchorSide {
+        match self {
+            AnchorSide::Left => AnchorSide::Right,
+            AnchorSide::Right => AnchorSide::Left,
+            AnchorSide::Percent(p) => AnchorSide::Percent(100.0 - p),
+            other => other,
+        }
+    }
+
+    pub fn flip_block(self) -> AnchorSide {
+        match self {
+            AnchorSide::Top => AnchorSide::Bottom,
+            AnchorSide::Bottom => AnchorSide::Top,
+            AnchorSide::Percent(p) => AnchorSide::Percent(100.0 - p),
+            other => other,
+        }
+    }
+}
+
+/// A parsed `anchor(<name>? <side>, <fallback>?)` value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnchorFunc {
+    /// The explicit anchor name, or `None` to use `position-anchor`.
+    pub name: Option<String>,
+    pub side: AnchorSide,
+    /// Used only when the anchor cannot be resolved.
+    pub fallback: Option<Length>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnchorSizeAxis {
+    Width,
+    Height,
+}
+
+/// A parsed `anchor-size(<name>? <axis>, <fallback>?)` value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnchorSizeFunc {
+    pub name: Option<String>,
+    pub axis: AnchorSizeAxis,
+    pub fallback: Option<Length>,
+}
+
+/// The 3x3 regions around an anchor used by `position-area`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositionArea {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Center,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl PositionArea {
+    pub fn flip_inline(self) -> PositionArea {
+        match self {
+            PositionArea::TopLeft => PositionArea::TopRight,
+            PositionArea::Left => PositionArea::Right,
+            PositionArea::BottomLeft => PositionArea::BottomRight,
+            PositionArea::TopRight => PositionArea::TopLeft,
+            PositionArea::Right => PositionArea::Left,
+            PositionArea::BottomRight => PositionArea::BottomLeft,
+            other => other,
+        }
+    }
+
+    pub fn flip_block(self) -> PositionArea {
+        match self {
+            PositionArea::TopLeft => PositionArea::BottomLeft,
+            PositionArea::Top => PositionArea::Bottom,
+            PositionArea::TopRight => PositionArea::BottomRight,
+            PositionArea::BottomLeft => PositionArea::TopLeft,
+            PositionArea::Bottom => PositionArea::Top,
+            PositionArea::BottomRight => PositionArea::TopRight,
+            other => other,
+        }
+    }
+}
+
+fn parse_anchor_side(tok: &str) -> Option<AnchorSide> {
+    match tok.to_ascii_lowercase().as_str() {
+        "top" => Some(AnchorSide::Top),
+        "bottom" => Some(AnchorSide::Bottom),
+        "left" => Some(AnchorSide::Left),
+        "right" => Some(AnchorSide::Right),
+        "center" => Some(AnchorSide::Center),
+        other => {
+            let body = other.strip_suffix('%')?;
+            body.trim().parse::<f32>().ok().map(AnchorSide::Percent)
+        }
+    }
+}
+
+fn split_anchor_args(inner: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    for (i, ch) in inner.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(inner[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(inner[start..].trim());
+    out
+}
+
+pub fn parse_anchor_func(
+    value: &str,
+    font_size: f32,
+    root_size: f32,
+    viewport: Size,
+) -> Option<AnchorFunc> {
+    let t = value.trim();
+    if t.len() < 8 || !t[..7].eq_ignore_ascii_case("anchor(") || !t.ends_with(')') {
+        return None;
+    }
+    let inner = &t[7..t.len() - 1];
+    let parts = split_anchor_args(inner);
+    let head = parts.first()?.trim();
+    if head.is_empty() {
+        return None;
+    }
+    let mut name = None;
+    let mut side = None;
+    for tok in split_top_level_ws(head) {
+        if tok.starts_with("--") {
+            name = Some(tok.to_string());
+        } else if let Some(s) = parse_anchor_side(tok) {
+            side = Some(s);
+        }
+    }
+    let side = side?;
+    let fallback = parts
+        .get(1)
+        .and_then(|p| parse_length(p.trim(), font_size, root_size, viewport));
+    Some(AnchorFunc { name, side, fallback })
+}
+
+pub fn parse_anchor_size_func(
+    value: &str,
+    font_size: f32,
+    root_size: f32,
+    viewport: Size,
+) -> Option<AnchorSizeFunc> {
+    let t = value.trim();
+    if t.len() < 13
+        || !t[..12].eq_ignore_ascii_case("anchor-size(")
+        || !t.ends_with(')')
+    {
+        return None;
+    }
+    let inner = &t[12..t.len() - 1];
+    let parts = split_anchor_args(inner);
+    let head = parts.first()?.trim();
+    let mut name = None;
+    let mut axis = None;
+    for tok in split_top_level_ws(head) {
+        if tok.starts_with("--") {
+            name = Some(tok.to_string());
+            continue;
+        }
+        axis = match tok.to_ascii_lowercase().as_str() {
+            "width" | "inline" | "max-width" => Some(AnchorSizeAxis::Width),
+            "height" | "block" | "max-height" => Some(AnchorSizeAxis::Height),
+            _ => axis,
+        };
+    }
+    let axis = axis.unwrap_or(AnchorSizeAxis::Width);
+    let fallback = parts
+        .get(1)
+        .and_then(|p| parse_length(p.trim(), font_size, root_size, viewport));
+    Some(AnchorSizeFunc { name, axis, fallback })
+}
+
+/// Parse a 3x3 `position-area` region. Some spanning forms are not handled.
+pub fn parse_position_area(value: &str) -> Option<PositionArea> {
+    let tokens: Vec<String> = split_top_level_ws(value.trim())
+        .into_iter()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if tokens.is_empty() || tokens.len() > 2 {
+        return None;
+    }
+    if tokens.iter().any(|t| t.starts_with("span-")) {
+        return None;
+    }
+    let mut row = None;
+    let mut col = None;
+    for tok in tokens {
+        match tok.as_str() {
+            "top" => row = Some(-1i8),
+            "bottom" => row = Some(1i8),
+            "left" => col = Some(-1i8),
+            "right" => col = Some(1i8),
+            "center" => {
+                if row.is_none() {
+                    row = Some(0);
+                }
+            }
+            _ => return None,
+        }
+    }
+    let r = row.unwrap_or(0);
+    let c = col.unwrap_or(0);
+    Some(match (r, c) {
+        (-1, -1) => PositionArea::TopLeft,
+        (-1, 0) => PositionArea::Top,
+        (-1, 1) => PositionArea::TopRight,
+        (0, -1) => PositionArea::Left,
+        (0, 0) => PositionArea::Center,
+        (0, 1) => PositionArea::Right,
+        (1, -1) => PositionArea::BottomLeft,
+        (1, 0) => PositionArea::Bottom,
+        _ => PositionArea::BottomRight,
+    })
+}
+
 /// Whether `name` can be a named grid line (`<custom-ident>`).
 fn is_custom_ident(name: &str) -> bool {
     let mut chars = name.chars();

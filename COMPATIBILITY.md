@@ -329,6 +329,23 @@ Two defects made a large, ordinary page unusable; both are pinned by tests now.
   names. `subgrid` on masonry, `repeat()` in subgrid line-name lists, and
   subgrid intrinsic contributions to parent auto *column* sizing are deferred.
 
+- **Anchor positioning.** `anchor-name` and `position-anchor` bind a
+  positioned box to an anchor's border box, `anchor()` resolves
+  `top`/`right`/`bottom`/`left`/`inset` and margin offsets (with length
+  fallbacks when the anchor is missing), `anchor-size()` resolves width,
+  height and min/max sizes, and `position-area` covers the nine 3x3 regions
+  around the anchor (margins are included in the margin box placed in the
+  area). `position-try-fallbacks` and the `position-try` shorthand try
+  `@position-try --name` rules or flip keywords (`flip-inline`, `flip-block`,
+  `flip-start`, `flip-end`) when the preferred placement overflows its
+  containing block or the viewport; the fallback with the first fit wins and
+  the preferred placement is kept if none fits. Two-pass layout collects
+  anchor rects so anchored boxes paint and measure at their resolved
+  positions, relayout on anchor changes, and update on page scroll (including
+  fixed boxes). Deferred: `span-*`/`self-*` position-area forms,
+  `position-try-order`, `position-visibility`, `anchor-scope`, and anchors
+  whose position changes only inside an inner scroll container.
+
 `scripts/compare_tree.mjs <url>` is the harness behind this: it walks the DOM in
 Playwright Chromium and in Veyra, samples every element's client rect, and
 prints the largest deltas with element paths (SVG children reported apart,

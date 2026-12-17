@@ -383,6 +383,22 @@ pub struct ComputedStyle {
     /// The item's `grid-area` name, if it was placed by name.
     pub grid_area: Option<String>,
 
+    // CSS anchor positioning.
+    pub anchor_names: Vec<String>,
+    pub position_anchor: Option<String>,
+    pub position_area: Option<PositionArea>,
+    pub position_try_fallbacks: Vec<String>,
+    /// `anchor()` functions on `top`, `right`, `bottom`, `left` (TRBL order).
+    pub inset_anchor: [Option<AnchorFunc>; 4],
+    /// `anchor()` functions on `margin-top`, `-right`, `-bottom`, `-left`.
+    pub margin_anchor: [Option<AnchorFunc>; 4],
+    pub width_anchor_size: Option<AnchorSizeFunc>,
+    pub height_anchor_size: Option<AnchorSizeFunc>,
+    pub min_width_anchor_size: Option<AnchorSizeFunc>,
+    pub max_width_anchor_size: Option<AnchorSizeFunc>,
+    pub min_height_anchor_size: Option<AnchorSizeFunc>,
+    pub max_height_anchor_size: Option<AnchorSizeFunc>,
+
     // Typography.
     pub color: Color,
     pub font_family: String,
@@ -955,6 +971,18 @@ impl ComputedStyle {
             grid_row_end: GridPlacement::Auto,
             grid_areas: Vec::new(),
             grid_area: None,
+            anchor_names: Vec::new(),
+            position_anchor: None,
+            position_area: None,
+            position_try_fallbacks: Vec::new(),
+            inset_anchor: [None, None, None, None],
+            margin_anchor: [None, None, None, None],
+            width_anchor_size: None,
+            height_anchor_size: None,
+            min_width_anchor_size: None,
+            max_width_anchor_size: None,
+            min_height_anchor_size: None,
+            max_height_anchor_size: None,
             color: Color::rgb(0, 0, 0),
             font_family: "DejaVu Sans".into(),
             font_size: 16.0,
@@ -1234,53 +1262,121 @@ impl ComputedStyle {
                 _ => {}
             },
             "width" | "height" => {
-                if let Some(l) = intrinsic_size_keyword(v).or_else(|| len(v)) {
+                if let Some(af) = parse_anchor_size_func(v, self.font_size, ctx.root_font_size, vp) {
+                    let fallback = af.fallback.unwrap_or(Length::Auto);
+                    if name == "width" {
+                        self.width = fallback;
+                        self.width_anchor_size = Some(af);
+                        self.size_declared |= 1;
+                    } else {
+                        self.height = fallback;
+                        self.height_anchor_size = Some(af);
+                        self.size_declared |= 2;
+                    }
+                } else if let Some(l) = intrinsic_size_keyword(v).or_else(|| len(v)) {
                     if name == "width" {
                         self.width = l;
+                        self.width_anchor_size = None;
                         self.size_declared |= 1;
                     } else {
                         self.height = l;
+                        self.height_anchor_size = None;
                         self.size_declared |= 2;
                     }
                 }
             }
             "min-width" => {
-                if let Some(l) = intrinsic_size_keyword(v).or_else(|| len(v)) {
-                    self.min_width = l;
+                if let Some(af) = parse_anchor_size_func(v, self.font_size, ctx.root_font_size, vp) {
+                    self.min_width = af.fallback.unwrap_or(Length::Auto);
+                    self.min_width_anchor_size = Some(af);
+                } else {
+                    if let Some(l) = intrinsic_size_keyword(v).or_else(|| len(v)) {
+                        self.min_width = l;
+                    }
+                    self.min_width_anchor_size = None;
                 }
             }
             "max-width" => {
-                if v == "none" {
-                    self.max_width = Length::Auto;
-                } else if let Some(l) = intrinsic_size_keyword(v).or_else(|| len(v)) {
-                    self.max_width = l;
+                if let Some(af) = parse_anchor_size_func(v, self.font_size, ctx.root_font_size, vp) {
+                    self.max_width = af.fallback.unwrap_or(Length::Auto);
+                    self.max_width_anchor_size = Some(af);
+                } else {
+                    if v == "none" {
+                        self.max_width = Length::Auto;
+                    } else if let Some(l) = intrinsic_size_keyword(v).or_else(|| len(v)) {
+                        self.max_width = l;
+                    }
+                    self.max_width_anchor_size = None;
                 }
             }
             "min-height" => {
-                if let Some(l) = len(v) {
-                    self.min_height = l;
+                if let Some(af) = parse_anchor_size_func(v, self.font_size, ctx.root_font_size, vp) {
+                    self.min_height = af.fallback.unwrap_or(Length::Auto);
+                    self.min_height_anchor_size = Some(af);
+                } else {
+                    if let Some(l) = len(v) {
+                        self.min_height = l;
+                    }
+                    self.min_height_anchor_size = None;
                 }
             }
             "max-height" => {
-                if v == "none" {
-                    self.max_height = Length::Auto;
-                } else if let Some(l) = len(v) {
-                    self.max_height = l;
+                if let Some(af) = parse_anchor_size_func(v, self.font_size, ctx.root_font_size, vp) {
+                    self.max_height = af.fallback.unwrap_or(Length::Auto);
+                    self.max_height_anchor_size = Some(af);
+                } else {
+                    if v == "none" {
+                        self.max_height = Length::Auto;
+                    } else if let Some(l) = len(v) {
+                        self.max_height = l;
+                    }
+                    self.max_height_anchor_size = None;
                 }
             }
             "margin" => {
-                if let Some(e) = parse_four_lengths(v, self.font_size, ctx.root_font_size, vp) {
-                    self.margin = e;
+                let parts = split_top_level_ws(v);
+                if !parts.is_empty() && parts.len() <= 4 {
+                    let mut vals: Vec<(Length, Option<AnchorFunc>)> = Vec::new();
+                    for p in parts.iter().copied() {
+                        if p.trim().starts_with("anchor(") {
+                            if let Some(f) = parse_anchor_func(p, self.font_size, ctx.root_font_size, vp) {
+                                vals.push((f.fallback.unwrap_or(Length::Px(0.0)), Some(f)));
+                            }
+                        } else if let Some(l) = len(p) {
+                            vals.push((l, None));
+                        }
+                    }
+                    if vals.len() == parts.len() {
+                        let idx = |i: usize| match vals.len() { 1 => 0, 2 => i % 2, 3 => if i == 3 { 1 } else { i }, _ => i };
+                        let sides = [idx(0), idx(1), idx(2), idx(3)];
+                        self.margin = EdgesLength {
+                            top: vals[sides[0]].0,
+                            right: vals[sides[1]].0,
+                            bottom: vals[sides[2]].0,
+                            left: vals[sides[3]].0,
+                        };
+                        for (i, s) in sides.iter().enumerate() {
+                            self.margin_anchor[i] = vals[*s].1.clone();
+                        }
+                    }
                 }
             }
             "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
-                if let Some(l) = len(v) {
-                    match name {
-                        "margin-top" => self.margin.top = l,
-                        "margin-right" => self.margin.right = l,
-                        "margin-bottom" => self.margin.bottom = l,
-                        _ => self.margin.left = l,
+                let side = match name {
+                    "margin-top" => 0,
+                    "margin-right" => 1,
+                    "margin-bottom" => 2,
+                    _ => 3,
+                };
+                if v.starts_with("anchor(") {
+                    if let Some(f) = parse_anchor_func(v, self.font_size, ctx.root_font_size, vp) {
+                        let l = f.fallback.unwrap_or(Length::Px(0.0));
+                        match side { 0 => self.margin.top = l, 1 => self.margin.right = l, 2 => self.margin.bottom = l, _ => self.margin.left = l }
+                        self.margin_anchor[side] = Some(f);
                     }
+                } else if let Some(l) = len(v) {
+                    match side { 0 => self.margin.top = l, 1 => self.margin.right = l, 2 => self.margin.bottom = l, _ => self.margin.left = l }
+                    self.margin_anchor[side] = None;
                 }
             }
             "padding" => {
@@ -1399,19 +1495,50 @@ impl ComputedStyle {
                 }
             }
             "inset" | "top" | "right" | "bottom" | "left" => {
-                if name == "inset" {
-                    if let Some(e) = parse_four_lengths(v, self.font_size, ctx.root_font_size, vp) {
-                        self.top = e.top;
-                        self.right = e.right;
-                        self.bottom = e.bottom;
-                        self.left = e.left;
+                let parse_inset = |tok: &str| -> Option<(Length, Option<AnchorFunc>)> {
+                    if tok.trim().starts_with("anchor(") {
+                        let f = parse_anchor_func(tok, self.font_size, ctx.root_font_size, vp)?;
+                        Some((f.fallback.unwrap_or(Length::Auto), Some(f)))
+                    } else {
+                        len(tok).map(|l| (l, None))
                     }
-                } else if let Some(l) = len(v) {
-                    match name {
-                        "top" => self.top = l,
-                        "right" => self.right = l,
-                        "bottom" => self.bottom = l,
-                        _ => self.left = l,
+                };
+                if name == "inset" {
+                    let parts = split_top_level_ws(v);
+                    if !parts.is_empty() && parts.len() <= 4 {
+                        let mut vals: Vec<(Length, Option<AnchorFunc>)> = Vec::new();
+                        for p in parts.iter().copied() {
+                            if let Some(x) = parse_inset(p) {
+                                vals.push(x);
+                            }
+                        }
+                        if vals.len() == parts.len() {
+                            let idx = |i: usize| match vals.len() { 1 => 0, 2 => i % 2, 3 => if i == 3 { 1 } else { i }, _ => i };
+                            let sides = [idx(0), idx(1), idx(2), idx(3)];
+                            self.top = vals[sides[0]].0;
+                            self.right = vals[sides[1]].0;
+                            self.bottom = vals[sides[2]].0;
+                            self.left = vals[sides[3]].0;
+                            for (i, s) in sides.iter().enumerate() {
+                                self.inset_anchor[i] = vals[*s].1.clone();
+                            }
+                        }
+                    }
+                } else {
+                    let side = match name {
+                        "top" => 0,
+                        "right" => 1,
+                        "bottom" => 2,
+                        _ => 3,
+                    };
+                    if let Some((l, f)) = parse_inset(v) {
+                        match side {
+                            0 => self.top = l,
+                            1 => self.right = l,
+                            2 => self.bottom = l,
+                            _ => self.left = l,
+                        }
+                        self.inset_anchor[side] = f;
                     }
                 }
             }
@@ -2511,6 +2638,28 @@ impl ComputedStyle {
                 }
             }
             "animation-composition" => {}
+            "anchor-name" => {
+                self.anchor_names = parse_anchor_name_list(v);
+            }
+            "position-anchor" => {
+                let low = v.trim().to_ascii_lowercase();
+                self.position_anchor = if low == "auto" || low == "none" {
+                    None
+                } else {
+                    parse_anchor_name_list(v).into_iter().next()
+                };
+            }
+            "position-area" => {
+                let low = v.trim().to_ascii_lowercase();
+                self.position_area = if low == "none" || low == "auto" {
+                    None
+                } else {
+                    parse_position_area(v)
+                };
+            }
+            "position-try-fallbacks" | "position-try" => {
+                self.position_try_fallbacks = parse_fallback_list(v);
+            }
             // Properties we knowingly ignore but do not treat as errors.
             "text-shadow" | "filter" | "backdrop-filter" | "will-change"
             | "user-select" | "-webkit-user-select" | "pointer-events" | "outline" | "outline-offset"
@@ -2526,10 +2675,26 @@ impl ComputedStyle {
             | "place-self"
             | "scrollbar-width" | "scrollbar-color" | "accent-color" | "writing-mode"
             | "text-orientation" | "float-defer" | "shape-outside" | "shape-margin" | "contain-intrinsic-size"
-            | "anchor-name" | "position-anchor" => {}
+            => {}
             _ => return false,
         }
         true
+    }
+
+    /// True when this style participates in CSS anchor positioning.
+    pub fn has_anchor_positioning(&self) -> bool {
+        !self.anchor_names.is_empty()
+            || self.position_anchor.is_some()
+            || self.position_area.is_some()
+            || !self.position_try_fallbacks.is_empty()
+            || self.inset_anchor.iter().any(Option::is_some)
+            || self.margin_anchor.iter().any(Option::is_some)
+            || self.width_anchor_size.is_some()
+            || self.height_anchor_size.is_some()
+            || self.min_width_anchor_size.is_some()
+            || self.max_width_anchor_size.is_some()
+            || self.min_height_anchor_size.is_some()
+            || self.max_height_anchor_size.is_some()
     }
 
     /// Copies a single property from another style (used for `inherit`,
@@ -2542,21 +2707,47 @@ impl ComputedStyle {
             "clear" => self.clear = src.clear,
             "width" => {
                 self.width = src.width;
+                self.width_anchor_size = src.width_anchor_size.clone();
                 self.size_declared |= src.size_declared & 1;
             }
             "height" => {
                 self.height = src.height;
+                self.height_anchor_size = src.height_anchor_size.clone();
                 self.size_declared |= src.size_declared & 2;
             }
-            "min-width" => self.min_width = src.min_width,
-            "max-width" => self.max_width = src.max_width,
-            "min-height" => self.min_height = src.min_height,
-            "max-height" => self.max_height = src.max_height,
+            "min-width" => {
+                self.min_width = src.min_width;
+                self.min_width_anchor_size = src.min_width_anchor_size.clone();
+            }
+            "max-width" => {
+                self.max_width = src.max_width;
+                self.max_width_anchor_size = src.max_width_anchor_size.clone();
+            }
+            "min-height" => {
+                self.min_height = src.min_height;
+                self.min_height_anchor_size = src.min_height_anchor_size.clone();
+            }
+            "max-height" => {
+                self.max_height = src.max_height;
+                self.max_height_anchor_size = src.max_height_anchor_size.clone();
+            }
             "margin" => self.margin = src.margin,
-            "margin-top" => self.margin.top = src.margin.top,
-            "margin-right" => self.margin.right = src.margin.right,
-            "margin-bottom" => self.margin.bottom = src.margin.bottom,
-            "margin-left" => self.margin.left = src.margin.left,
+            "margin-top" => {
+                self.margin.top = src.margin.top;
+                self.margin_anchor[0] = src.margin_anchor[0].clone();
+            }
+            "margin-right" => {
+                self.margin.right = src.margin.right;
+                self.margin_anchor[1] = src.margin_anchor[1].clone();
+            }
+            "margin-bottom" => {
+                self.margin.bottom = src.margin.bottom;
+                self.margin_anchor[2] = src.margin_anchor[2].clone();
+            }
+            "margin-left" => {
+                self.margin.left = src.margin.left;
+                self.margin_anchor[3] = src.margin_anchor[3].clone();
+            }
             "padding" => self.padding = src.padding,
             "padding-top" => self.padding.top = src.padding.top,
             "padding-right" => self.padding.right = src.padding.right,
@@ -2575,10 +2766,22 @@ impl ComputedStyle {
             "border-spacing" => self.border_spacing = src.border_spacing,
             "box-sizing" => self.box_sizing = src.box_sizing,
             "aspect-ratio" => self.aspect_ratio = src.aspect_ratio,
-            "top" => self.top = src.top,
-            "right" => self.right = src.right,
-            "bottom" => self.bottom = src.bottom,
-            "left" => self.left = src.left,
+            "top" => {
+                self.top = src.top;
+                self.inset_anchor[0] = src.inset_anchor[0].clone();
+            }
+            "right" => {
+                self.right = src.right;
+                self.inset_anchor[1] = src.inset_anchor[1].clone();
+            }
+            "bottom" => {
+                self.bottom = src.bottom;
+                self.inset_anchor[2] = src.inset_anchor[2].clone();
+            }
+            "left" => {
+                self.left = src.left;
+                self.inset_anchor[3] = src.inset_anchor[3].clone();
+            }
             "z-index" => {
                 self.z_index = src.z_index;
                 self.z_index_auto = src.z_index_auto;
@@ -2684,6 +2887,12 @@ impl ComputedStyle {
                 self.grid_column_lines = src.grid_column_lines.clone();
                 self.grid_subgrid_columns = src.grid_subgrid_columns;
                 self.grid_subgrid_column_lines = src.grid_subgrid_column_lines.clone();
+            }
+            "anchor-name" => self.anchor_names = src.anchor_names.clone(),
+            "position-anchor" => self.position_anchor = src.position_anchor.clone(),
+            "position-area" => self.position_area = src.position_area,
+            "position-try-fallbacks" | "position-try" => {
+                self.position_try_fallbacks = src.position_try_fallbacks.clone();
             }
             "grid-template-rows" => {
                 self.grid_rows = src.grid_rows.clone();
@@ -3950,6 +4159,38 @@ fn expand_repeat(value: &str) -> String {
         let prefix: String = chars[..start].iter().collect();
         let suffix: String = chars[end + 1..].iter().collect();
         out = format!("{prefix}{replacement}{suffix}");
+    }
+    out
+}
+
+/// Parse an `anchor-name`/`position-anchor` dashed-ident list.
+fn parse_anchor_name_list(value: &str) -> Vec<String> {
+    value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .map(str::trim)
+        .filter(|t| t.starts_with("--") && t.len() > 2)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Parse the fallback list of `position-try-fallbacks` or `position-try`.
+fn parse_fallback_list(value: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in value.split(',') {
+        for tok in split_top_level_ws(part.trim()) {
+            let low = tok.to_ascii_lowercase();
+            if matches!(low.as_str(), "normal" | "none" | "most-width" | "most-height") {
+                continue;
+            }
+            if tok.starts_with("--") {
+                out.push(tok.to_string());
+            } else if matches!(
+                low.as_str(),
+                "flip-block" | "flip-inline" | "flip-start" | "flip-end"
+            ) {
+                out.push(low);
+            }
+        }
     }
     out
 }

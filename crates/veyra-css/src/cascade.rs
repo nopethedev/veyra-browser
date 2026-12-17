@@ -3662,6 +3662,25 @@ impl StyleEngine {
         self.pseudo.get(&(node, which)).map(|s| s.as_ref())
     }
 
+    /// Declarations of the last `@position-try --name` rule across the sheets.
+    pub fn position_try_declarations(&self, name: &str) -> Option<Vec<Declaration>> {
+        let mut found = None;
+        for sheet in std::iter::once(&self.ua).chain(self.author.iter()) {
+            for rule in &sheet.position_try {
+                if rule.name == name {
+                    found = Some(rule.declarations.clone());
+                }
+            }
+        }
+        found
+    }
+
+    /// True when any computed style uses CSS anchor positioning.
+    pub fn uses_anchor_positioning(&self) -> bool {
+        self.styles.values().any(|s| s.has_anchor_positioning())
+            || self.pseudo.values().any(|s| s.has_anchor_positioning())
+    }
+
     pub fn compute(&mut self, doc: &Document) {
         let started = Instant::now();
         // A style pass is a stable snapshot of the DOM, so `:has()` answers

@@ -1057,6 +1057,81 @@ x</pre></div>`),
        <div data-t=k data-c=k class=k></div>`),
   },
 
+
+  // ---- CSS anchor positioning ------------------------------------------
+  {
+    name: 'anchor-basic-insets', group: 'anchor',
+    html: page(`#a { position: absolute; left: 200px; top: 150px; width: 100px; height: 50px; anchor-name: --a; }
+      #t { position: absolute; width: 40px; height: 20px; left: anchor(--a left); top: anchor(--a bottom); }`,
+      `<div id=a data-t=a></div><div id=t data-t=t></div>`),
+  },
+  {
+    name: 'anchor-position-anchor', group: 'anchor',
+    html: page(`#a { position: absolute; left: 200px; top: 150px; width: 100px; height: 50px; anchor-name: --a; }
+      #t { position: absolute; width: 40px; height: 20px; position-anchor: --a; left: anchor(left); top: anchor(bottom); }`,
+      `<div id=a data-t=a></div><div id=t data-t=t></div>`),
+  },
+  {
+    name: 'anchor-percent', group: 'anchor',
+    html: page(`#a { position: absolute; left: 200px; top: 150px; width: 100px; height: 50px; anchor-name: --a; }
+      #t { position: absolute; width: 40px; height: 20px; left: anchor(--a 25%); top: anchor(--a 25%); }`,
+      `<div id=a data-t=a></div><div id=t data-t=t></div>`),
+  },
+  {
+    name: 'anchor-position-area-grid', group: 'anchor',
+    html: page(`#a { position: absolute; left: 200px; top: 150px; width: 100px; height: 50px; anchor-name: --a; }
+      .t { position: absolute; width: 40px; height: 20px; position-anchor: --a; }
+      .tl { position-area: top left; } .tc { position-area: top; } .tr { position-area: top right; }
+      .ml { position-area: left; } .mc { position-area: center; } .mr { position-area: right; }
+      .bl { position-area: bottom left; } .bc { position-area: bottom; } .br { position-area: bottom right; }`,
+      `<div id=a data-t=a></div>
+       <div class="t tl" data-t=tl></div><div class="t tc" data-t=tc></div><div class="t tr" data-t=tr></div>
+       <div class="t ml" data-t=ml></div><div class="t mc" data-t=mc></div><div class="t mr" data-t=mr></div>
+       <div class="t bl" data-t=bl></div><div class="t bc" data-t=bc></div><div class="t br" data-t=br></div>`),
+  },
+  {
+    name: 'anchor-position-area-margin', group: 'anchor',
+    html: page(`#a { position: absolute; left: 200px; top: 150px; width: 100px; height: 50px; anchor-name: --a; }
+      #t { position: absolute; width: 40px; height: 20px; position-anchor: --a; position-area: bottom; margin: 5px; }`,
+      `<div id=a data-t=a></div><div id=t data-t=t></div>`),
+  },
+  {
+    name: 'anchor-missing-fallback', group: 'anchor',
+    html: page(`#t { position: absolute; width: 40px; height: 20px; left: anchor(--missing left, 30px); top: anchor(--missing top, 12px); }`,
+      `<div id=t data-t=t></div>`),
+  },
+  {
+    name: 'anchor-try-flip-block', group: 'anchor',
+    html: page(`#a { position: absolute; left: 200px; top: 740px; width: 100px; height: 50px; anchor-name: --a; }
+      #t { position: absolute; width: 40px; height: 20px; position-anchor: --a; position-area: bottom; position-try-fallbacks: flip-block; }`,
+      `<div id=a data-t=a></div><div id=t data-t=t></div>`),
+  },
+  {
+    name: 'anchor-try-shorthand-flip', group: 'anchor',
+    html: page(`#a { position: absolute; left: 200px; top: 740px; width: 100px; height: 50px; anchor-name: --a; }
+      #t { position: absolute; width: 40px; height: 20px; position-anchor: --a; position-area: bottom; position-try: flip-block; }`,
+      `<div id=a data-t=a></div><div id=t data-t=t></div>`),
+  },
+  {
+    name: 'anchor-try-named-rule', group: 'anchor',
+    html: page(`@position-try --above { top: anchor(--a top); bottom: auto; left: anchor(--a left); }
+      #a { position: absolute; left: 200px; top: 740px; width: 100px; height: 50px; anchor-name: --a; }
+      #t { position: absolute; width: 40px; height: 20px; top: anchor(--a bottom); left: anchor(--a left);
+           position-try-fallbacks: --above; }`,
+      `<div id=a data-t=a></div><div id=t data-t=t></div>`),
+  },
+  {
+    name: 'anchor-size-wh', group: 'anchor',
+    html: page(`#a { position: absolute; left: 200px; top: 150px; width: 100px; height: 50px; anchor-name: --a; }
+      #t { position: absolute; width: anchor-size(--a width); height: anchor-size(--a height);
+           left: anchor(--a left); top: anchor(--a bottom); }`,
+      `<div id=a data-t=a></div><div id=t data-t=t></div>`),
+  },
+  {
+    name: 'anchor-size-missing-fallback', group: 'anchor',
+    html: page(`#t { position: absolute; width: anchor-size(--missing width, 60px); height: anchor-size(--missing height, 30px); left: 10px; top: 12px; }`,
+      `<div id=t data-t=t></div>`),
+  },
 ];
 
 const wanted = process.argv.slice(2);

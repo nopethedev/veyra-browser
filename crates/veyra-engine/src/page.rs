@@ -16,7 +16,9 @@ use veyra_html::parse_document;
 use veyra_js::value::define;
 use veyra_js::{FetchResponse, Host, Interp, Value};
 use veyra_layout::font::ImageInfo;
-use veyra_layout::{layout_document, FontSpec, FormControlKind, LayoutBox, LayoutTree, TextMeasure};
+use veyra_layout::{
+    layout_document, layout_document_at, FontSpec, FormControlKind, LayoutBox, LayoutTree, TextMeasure,
+};
 use veyra_net::{Client, Request, ResourceType, Response};
 use veyra_paint::{
     page_background, paint_page, paint_region, Canvas, FixedMode, FontSystem, ImageCache,
@@ -2530,7 +2532,7 @@ impl Page {
         );
         {
             let mut s = self.state.borrow_mut();
-            s.scroll = p;
+            s.set_scroll_offset(p);
             s.notify_timeline_scroll(Some(p), None);
         }
     }
@@ -2901,6 +2903,7 @@ impl Page {
             if !s.layout_full
                 && !dirty.is_empty()
                 && !transition_frame
+                && !s.styles.uses_anchor_positioning()
                 && std::env::var_os("VEYRA_NO_INCREMENTAL").is_none()
             {
                 if let Some(old) = self.layout.as_mut() {
@@ -2934,12 +2937,13 @@ impl Page {
             veyra_css::values::begin_container_pass();
             let mut tree = {
                 let s = state_ref!();
-                layout_document(
+                layout_document_at(
                     &s.doc,
                     &s.styles,
                     &*self.fonts,
                     &EngineImages(&s.images),
                     self.viewport,
+                    s.scroll,
                 )
             };
             // `cq` units resolve against a query container's size, which only
@@ -2968,12 +2972,13 @@ impl Page {
                 veyra_css::values::begin_container_pass();
                 tree = {
                     let s = state_ref!();
-                    layout_document(
+                    layout_document_at(
                         &s.doc,
                         &s.styles,
                         &*self.fonts,
                         &EngineImages(&s.images),
                         self.viewport,
+                        s.scroll,
                     )
                 };
                 veyra_css::values::commit_container_sizes();
@@ -3421,12 +3426,13 @@ impl Page {
         let Some(fonts) = &s.fonts else {
             return "BOXCHECK no_fonts".to_string();
         };
-        let full = layout_document(
+        let full = layout_document_at(
             &s.doc,
             &s.styles,
             &**fonts,
             &EngineImages(&s.images),
             self.viewport,
+            s.scroll,
         );
         let mut boxes_diff = 0usize;
         let mut max_delta = 0.0f32;
@@ -3740,12 +3746,13 @@ impl Page {
         }
         let tree = {
             let s = state.borrow();
-            layout_document(
+            layout_document_at(
                 &s.doc,
                 &s.styles,
                 &*fonts,
                 &EngineImages(&s.images),
                 viewport,
+                s.scroll,
             )
         };
         let mut s = state.borrow_mut();
