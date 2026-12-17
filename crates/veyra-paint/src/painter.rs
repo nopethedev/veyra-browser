@@ -751,8 +751,12 @@ impl<'a> Painter<'a> {
         }
 
         self.paint_shadows(b);
-        self.paint_background(b);
-        self.paint_borders(b);
+        if self.can_combine_border(b) {
+            self.paint_background_border_combined(b);
+        } else {
+            self.paint_background(b);
+            self.paint_borders(b);
+        }
 
         if let Some(form) = b.form.clone() {
             self.paint_form(b, &form);
@@ -1330,6 +1334,120 @@ impl<'a> Painter<'a> {
             }
             y += ih;
         }
+    }
+
+    /// A solid opaque rounded background with a solid opaque rounded border can
+    /// be painted in one pass: the border colour replaces the background under
+    /// fully covered border pixels instead of painting both. This needs a plain
+    /// border-box background with no layers, mask, form-control border, or
+    /// opaque descendant holes.
+    fn can_combine_border(&self, b: &LayoutBox) -> bool {
+        if !b.paint_border || b.tag == "body" {
+            return false;
+        }
+        if b.style.background_clip != BackgroundClip::BorderBox
+            || b.style.background_color.a != 255
+            || b.style.background_layers.iter().any(|l| l.gradient.is_some() || l.image.is_some())
+            || b.style.mask_image.is_some()
+        {
+            return false;
+        }
+        let radius = b.style.border_radius * self.scale;
+        if radius <= 0.5 {
+            return false;
+        }
+        let widths = [
+            b.border.top * self.scale,
+            b.border.right * self.scale,
+            b.border.bottom * self.scale,
+            b.border.left * self.scale,
+        ];
+        let width = widths.iter().cloned().fold(0.0, f32::max);
+        if width <= 0.0 || b.style.border_color[0].a != 255 {
+            return false;
+        }
+        if b.form.is_some() || b.tag == "button" {
+            let st = b.style.border_style;
+            if st.iter().all(|s| matches!(s, BorderStyle::Inset | BorderStyle::Outset))
+                && widths.iter().all(|w| (*w - 2.0 * self.scale).abs() < 0.01)
+            {
+                return false;
+            }
+        }
+        // Holes must stay inside the padding area, away from the border ring,
+        // so the combined pieces cover the full ring geometry.
+        let mapped = self.map(b.rect);
+        let inner = Rect::new(
+            mapped.x + width,
+            mapped.y + width,
+            mapped.w - 2.0 * width,
+            mapped.h - 2.0 * width,
+        );
+        self.opaque_holes
+            .and_then(|m| m.get(&(b as *const LayoutBox as usize)))
+            .is_none_or(|hs| {
+                hs.iter().all(|h| {
+                    h.x >= inner.x - 0.01
+                        && h.y >= inner.y - 0.01
+                        && h.right() <= inner.right() + 0.01
+                        && h.bottom() <= inner.bottom() + 0.01
+                })
+            })
+    }
+
+    fn paint_background_border_combined(&mut self, b: &LayoutBox) {
+        let clipped = self.clip_rect();
+        let mapped = self.map(b.rect);
+        let radius = b.style.border_radius * self.scale;
+        let width = b
+            .border
+            .top
+            .max(b.border.right)
+            .max(b.border.bottom)
+            .max(b.border.left)
+            * self.scale;
+        let holes = self
+            .opaque_holes
+            .and_then(|m| m.get(&(b as *const LayoutBox as usize)));
+        let outer = mapped.intersection(&clipped);
+        if outer.is_empty() {
+            return;
+        }
+        if let Some(hs) = holes.filter(|hs| !hs.is_empty()) {
+            let mut pieces = vec![clipped];
+            for h in hs {
+                pieces = pieces
+                    .into_iter()
+                    .flat_map(|p| subtract_piece(p, h))
+                    .collect();
+                if pieces.is_empty() {
+                    break;
+                }
+            }
+            for piece in pieces {
+                if !mapped.intersection(&piece).is_empty() {
+                    self.canvas.fill_round_rect_with_border(
+                        mapped,
+                        radius,
+                        b.style.background_color,
+                        width,
+                        b.style.border_color[0],
+                        piece,
+                    );
+                }
+            }
+        } else {
+            self.canvas.fill_round_rect_with_border(
+                mapped,
+                radius,
+                b.style.background_color,
+                width,
+                b.style.border_color[0],
+                clipped,
+            );
+        }
+        // Same stroke painted-area bookkeeping as the separate border path.
+        self.canvas.track_stroke_area(outer);
     }
 
     fn paint_borders(&mut self, b: &LayoutBox) {

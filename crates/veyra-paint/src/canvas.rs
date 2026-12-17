@@ -597,6 +597,105 @@ impl Canvas {
         }
     }
 
+    /// Fills a rounded box and strokes its rounded border in one pass for an
+    /// opaque background and opaque solid border. A pixel the border covers
+    /// fully is written once (border colour) instead of painting the background
+    /// and covering it. Partial border pixels keep the usual background then
+    /// border blend, so antialias pixels stay identical.
+    pub fn fill_round_rect_with_border(
+        &mut self,
+        r: Rect,
+        radius: f32,
+        color: Color,
+        width: f32,
+        border_color: Color,
+        clip: Rect,
+    ) {
+        if width <= 0.0 || border_color.a == 0 {
+            self.fill_round_rect(r, radius, color, clip);
+            return;
+        }
+        let area = r.intersection(&clip);
+        if area.is_empty() || color.a == 0 {
+            return;
+        }
+        let radius = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
+        if let Some(ops) = self.rec.as_mut() {
+            ops.push(DrawOp::RoundRect { r, radius, color, clip });
+            ops.push(DrawOp::StrokeRoundRect { r, radius, width, color: border_color, clip });
+            return;
+        }
+        // Paint each clipped piece once as background plus border. The
+        // separate stroke area is recorded once by the caller.
+        self.track_paint(area);
+        let opaque_border = border_color.a == 255;
+        let rect = r;
+        let (x0, y0, x1, y1) = self.coverage_rect(area);
+        let inner_x0 = (rect.x + radius).floor() as i32;
+        let inner_x1 = (rect.right() - radius).ceil() as i32;
+        let fast_inner = width < radius + 0.25;
+        for y in y0..y1 {
+            let py = y as f32 + 0.5;
+            let solid_row = py >= rect.y + radius && py <= rect.bottom() - radius;
+            if solid_row && fast_inner {
+                let solid_start = inner_x0.max(x0);
+                let solid_end = inner_x1.clamp(x0, x1);
+                for x in x0..solid_start {
+                    self.blend_fill_border_pixel(x, y, py, rect, radius, width, color, border_color, opaque_border);
+                }
+                for x in solid_start..solid_end {
+                    self.blend(x, y, color, 1.0);
+                }
+                for x in solid_end..x1 {
+                    self.blend_fill_border_pixel(x, y, py, rect, radius, width, color, border_color, opaque_border);
+                }
+                continue;
+            }
+            for x in x0..x1 {
+                self.blend_fill_border_pixel(x, y, py, rect, radius, width, color, border_color, opaque_border);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn blend_fill_border_pixel(
+        &mut self,
+        x: i32,
+        y: i32,
+        py: f32,
+        rect: Rect,
+        radius: f32,
+        width: f32,
+        color: Color,
+        border_color: Color,
+        opaque_border: bool,
+    ) {
+        let d = rounded_sdf(x as f32 + 0.5, py, rect, radius);
+        let border = if d <= 0.0 && d > -width {
+            (0.5 - d).clamp(0.0, 1.0).min((d + width + 0.5).clamp(0.0, 1.0))
+        } else {
+            0.0
+        };
+        if opaque_border && border >= 1.0 {
+            self.blend(x, y, border_color, 1.0);
+            return;
+        }
+        let cov = (0.5 - d).clamp(0.0, 1.0);
+        if cov > 0.0 {
+            self.blend(x, y, color, cov);
+        }
+        if border > 0.0 {
+            self.blend(x, y, border_color, border);
+        }
+    }
+
+    /// Records the painted bounding area of a border stroke once, when the
+    /// border was painted together with its background.
+    pub fn track_stroke_area(&self, r: Rect) {
+        self.track_area(r);
+    }
+
     pub fn stroke_round_rect(&mut self, r: Rect, radius: f32, width: f32, color: Color, clip: Rect) {
         if width <= 0.0 || color.a == 0 {
             return;
