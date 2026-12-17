@@ -3438,12 +3438,12 @@ fn split_css_rules(css: &str) -> Vec<String> {
     out
 }
 
-/// The selector features the selector engine implements. CSS nesting (`&`),
-/// `::part()`, `::slotted()` and `:state()` are not among them.
+/// The selector features the selector engine implements. CSS nesting's `&`
+/// is expanded by the stylesheet parser; `::part()`, `::slotted()` and
+/// `:state()` are still unsupported.
 fn css_supports_selector(selector: &str) -> bool {
     let sel = selector.trim();
     !sel.is_empty()
-        && !sel.contains('&')
         && !sel.contains("::part(")
         && !sel.contains("::slotted(")
         && !sel.contains(":state(")

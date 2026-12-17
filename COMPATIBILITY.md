@@ -51,7 +51,15 @@ JavaScript and CSS APIs:
 
 - `CSS.supports()` answers from the same evaluator as `@supports`, so the two
   cannot disagree; `subgrid`, `color-mix()`, `oklch()`, anchors, view/scroll
-  timelines, `font-variation-settings` and `&` nesting report unsupported.
+  timelines and `font-variation-settings` report unsupported.
+- **CSS nesting** (`&`, implicit descendant selectors, nested selector lists,
+  and nested `@media`/`@supports`/`@container`/`@layer`) is expanded when the
+  stylesheet is parsed into ordinary selectors, with the parent wrapped in
+  `:is()` so specificity matches Chromium. Nested declarations after a nested
+  rule still belong to the parent rule. `CSS.supports('selector', '&:hover')`
+  reports true. Pinned by two parser unit tests, an engine test, and the
+  Chromium conformance cases `nesting/nesting-selectors` and
+  `nesting/nesting-list-and-media`.
 - `document.fonts` is iterable (`[...document.fonts]` no longer throws).
 - `matchMedia` evaluates `aspect-ratio`, `min-aspect-ratio` and
   `max-aspect-ratio`.

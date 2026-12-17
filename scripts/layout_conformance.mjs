@@ -957,6 +957,35 @@ x</pre></div>`),
            out + '|' + n + ':' + at1 + ':' + after + ':' + (miss ? 'hit' : 'null') + ':' + probe.lastIndex;
        </script>`),
   },
+  // ---- CSS nesting -----------------------------------------------------
+  {
+    name: 'nesting-selectors', group: 'nesting',
+    html: page(`
+      .page { width: 320px; padding: 10px; }
+      .page {
+        & > .head { height: 20px; }
+        .body { height: 30px; border: 1px solid #000; }
+        & .leaf { width: 40px; height: 12px; }
+        &.on .label { width: 60px; height: 8px; }
+      }`,
+      `<div data-t=page class="page on">
+        <div data-t=head class="head"></div>
+        <div data-t=body class="body"><div data-t=leaf class="leaf"></div></div>
+        <div data-t=label class="label"></div>
+      </div>`),
+  },
+  {
+    name: 'nesting-list-and-media', group: 'nesting',
+    html: page(`
+      .a, .b {
+        padding: 5px;
+        .x, .y { height: 10px; }
+        @media (min-width: 500px) { & .z { height: 14px; } }
+      }`,
+      `<div data-t=a class="a"><div data-t=x class="x"></div><div data-t=z class="z"></div></div>
+       <div data-t=b class="b"><div data-t=y class="y"></div><div data-t=z2 class="z"></div></div>`),
+  },
+
 ];
 
 const wanted = process.argv.slice(2);

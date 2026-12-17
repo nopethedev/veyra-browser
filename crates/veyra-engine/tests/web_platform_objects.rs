@@ -424,6 +424,22 @@ fn history_location_and_dom_mutation_helpers_follow_the_spec() {
 }
 
 #[test]
+fn css_nesting_applies_to_stylesheets_and_supports_reports_it() {
+    let mut page = page_with(
+        "<!doctype html><style>body{margin:0}.card{width:200px;padding:10px}.card{& .head{width:40px;height:20px}.body{width:40px;height:30px;border:1px solid #000}&.on .label{width:40px;height:8px}}@media (min-width:100px){.card{&>.wide{width:40px;height:12px}}}</style><div class=\"card on\"><div class=\"head\"></div><div class=\"body\"></div><div class=\"label\"></div><div class=\"wide\"></div></div>"
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            r#"Array.prototype.map.call(document.querySelectorAll('.head,.body,.label,.wide'), function (d) {
+                var r = d.getBoundingClientRect(); return [r.width, r.height].map(Math.round).join(',');
+            }).join(' ') + '|' + CSS.supports('selector', '&:hover')"#
+        ),
+        "40,20 42,32 40,8 40,12|true"
+    );
+}
+
+#[test]
 fn grid_row_span_from_the_start_line_is_honoured_by_auto_placement() {
     let mut page = page_with(
         "<!doctype html><style>body{margin:0}.g{display:grid;grid-template-columns:1fr 2fr 1fr;grid-template-rows:20px 20px;gap:4px;width:300px}\

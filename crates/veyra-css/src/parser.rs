@@ -443,6 +443,250 @@ fn normalize_whitespace(value: &str) -> String {
     out.trim().to_string()
 }
 
+/// Splits a style rule's block into declarations and nested rules or
+/// at-rules. Declarations are rejoined for `parse_declarations`; each nested
+/// entry keeps the prelude and the block text so it can be parsed as a rule in
+/// the context of the parent selector.
+fn split_style_block(text: &str) -> (String, Vec<(String, String)>) {
+    let bytes = text.as_bytes();
+    let mut declarations = String::new();
+    let mut nested = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut depth = 0i32;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            i += 2;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            if let Some(end) = text[i + 2..].find("*/") {
+                i += 2 + end + 2;
+                continue;
+            }
+            break;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'(' | b'[' => depth += 1,
+            b')' | b']' => depth -= 1,
+            b';' if depth <= 0 => {
+                let segment = &text[start..i];
+                if !segment.trim().is_empty() {
+                    if !declarations.is_empty() {
+                        declarations.push(';');
+                    }
+                    declarations.push_str(segment);
+                }
+                start = i + 1;
+            }
+            b'{' if depth <= 0 => {
+                let prelude = text[start..i].trim().to_string();
+                let (inner, next) = read_braced(text, i);
+                if !prelude.is_empty() {
+                    nested.push((prelude, inner));
+                }
+                i = next;
+                start = next;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let segment = &text[start..];
+    if !segment.trim().is_empty() {
+        if !declarations.is_empty() {
+            declarations.push(';');
+        }
+        declarations.push_str(segment);
+    }
+    (declarations, nested)
+}
+
+/// Reads a `{ ... }` block starting at `open`, respecting quotes, comments and
+/// nested braces. Returns the inner text and the index just after the close.
+fn read_braced(text: &str, open: usize) -> (String, usize) {
+    let bytes = text.as_bytes();
+    let start = open + 1;
+    let mut i = start;
+    let mut depth = 1i32;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\\' {
+            i += 2;
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            if let Some(end) = text[i + 2..].find("*/") {
+                i += 2 + end + 2;
+                continue;
+            }
+            break;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (text[start..i].to_string(), i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (text[start..].to_string(), bytes.len())
+}
+
+/// Splits a selector list on top-level commas.
+fn split_selector_list(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else {
+            match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth -= 1,
+                b',' if depth <= 0 => {
+                    out.push(&text[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    out.push(&text[start..]);
+    out
+}
+
+/// Expands a CSS nested selector against its parent selector. `&` is
+/// replaced by the parent wrapped in `:is()`, and a child without `&` is a
+/// descendant of the parent, as CSS Nesting specifies.
+fn expand_nested_selector(parent: &str, child: &str) -> String {
+    let parent = parent.trim();
+    let child = child.trim();
+    let wrapped = format!(":is({})", parent);
+    let has_amp = {
+        let bytes = child.as_bytes();
+        let mut i = 0usize;
+        let mut found = false;
+        let mut quote: Option<u8> = None;
+        let mut bracket = 0i32;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+            } else {
+                match b {
+                    b'"' | b'\'' => quote = Some(b),
+                    b'[' => bracket += 1,
+                    b']' => bracket -= 1,
+                    b'&' if bracket <= 0 => {
+                        found = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        found
+    };
+    if has_amp {
+        let mut out = String::new();
+        let bytes = child.as_bytes();
+        let mut i = 0usize;
+        let mut quote: Option<u8> = None;
+        let mut bracket = 0i32;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                out.push(b as char);
+                if b == b'\\' && i + 1 < bytes.len() {
+                    out.push(bytes[i + 1] as char);
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+            } else {
+                match b {
+                    b'"' | b'\'' => {
+                        quote = Some(b);
+                        out.push(b as char);
+                    }
+                    b'[' => {
+                        bracket += 1;
+                        out.push('[');
+                    }
+                    b']' => {
+                        bracket -= 1;
+                        out.push(']');
+                    }
+                    b'&' if bracket <= 0 => out.push_str(&wrapped),
+                    _ => out.push(b as char),
+                }
+            }
+            i += 1;
+        }
+        return out;
+    }
+    split_selector_list(child)
+        .into_iter()
+        .map(|part| format!("{} {}", wrapped, part.trim()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 struct Scanner<'a> {
     s: &'a str,
     b: &'a [u8],
@@ -454,6 +698,8 @@ struct Scanner<'a> {
     layer_path: Vec<String>,
     /// `@container` guard inherited from an enclosing block.
     container: Option<ContainerQuery>,
+    /// Expanded selector of an enclosing style rule, for CSS nesting.
+    nest: Option<String>,
 }
 
 impl<'a> Scanner<'a> {
@@ -466,6 +712,7 @@ impl<'a> Scanner<'a> {
             layer: None,
             layer_path: Vec::new(),
             container: None,
+            nest: None,
         }
     }
 
@@ -479,6 +726,7 @@ impl<'a> Scanner<'a> {
             layer: self.layer,
             layer_path: self.layer_path.clone(),
             container: self.container.clone(),
+            nest: self.nest.clone(),
         }
     }
 
@@ -626,28 +874,44 @@ impl<'a> Scanner<'a> {
                 return;
             }
             let block = self.read_block();
-            let selector_text = prelude.clone();
-            let selectors = match Selector::parse_list(&prelude) {
+            let selector_text = match &self.nest {
+                Some(parent) => expand_nested_selector(parent, &prelude),
+                None => prelude.clone(),
+            };
+            let selectors = match Selector::parse_list(&selector_text) {
                 Some(list) => list,
                 None => {
-                    sheet.errors.push(format!("unsupported selector: {}", truncate(&prelude, 80)));
+                    sheet.errors.push(format!("unsupported selector: {}", truncate(&selector_text, 80)));
                     continue;
                 }
             };
-            let declarations = parse_declarations(&block);
-            if declarations.is_empty() {
-                continue;
+            let (declaration_text, nested_blocks) = split_style_block(&block);
+            let declarations = parse_declarations(&declaration_text);
+            if !declarations.is_empty() {
+                sheet.rules.push(StyleRule {
+                    selectors,
+                    declarations,
+                    order: self.order,
+                    media: media.to_vec(),
+                    selector_text: selector_text.clone(),
+                    layer: self.layer,
+                    container: self.container.clone(),
+                });
+                self.order += 1;
             }
-            sheet.rules.push(StyleRule {
-                selectors,
-                declarations,
-                order: self.order,
-                media: media.to_vec(),
-                selector_text,
-                layer: self.layer,
-                container: self.container.clone(),
-            });
-            self.order += 1;
+            // A nested style rule is parsed as its own rule with this rule's
+            // expanded selector as its parent; nested conditional at-rules keep
+            // that parent through the scanner as well.
+            for (nested_prelude, nested_block) in nested_blocks {
+                if nested_prelude.trim().is_empty() {
+                    continue;
+                }
+                let source = format!("{} {{{}}}", nested_prelude, nested_block);
+                let mut inner = self.nested(&source);
+                inner.nest = Some(selector_text.clone());
+                inner.parse_rules(media, depth + 1, sheet);
+                self.order = inner.order;
+            }
         }
     }
 
@@ -1744,6 +2008,60 @@ mod tests {
         let second = sheet.rules[1].container.as_ref().unwrap();
         assert_eq!(second.name.as_deref(), Some("card"));
         assert_eq!(second.conditions, vec![MediaCondition::MaxWidth(480.0)]);
+    }
+
+    #[test]
+    fn nests_selectors_and_conditional_rules() {
+        let css = r#"
+            .card {
+              padding: 10px;
+              & > .title { color: red }
+              .body { color: blue; & .leaf { color: green } }
+              @media (min-width: 10px) { & .wide { display: block } }
+              &.active { border: 0 }
+            }
+        "#;
+        let sheet = parse_stylesheet(css, &base(), Origin::Author);
+        assert_eq!(sheet.errors, Vec::<String>::new());
+        let texts: Vec<&str> = sheet.rules.iter().map(|r| r.selector_text.as_str()).collect();
+        assert_eq!(texts, vec![
+            ".card",
+            ":is(.card) > .title",
+            ":is(.card) .body",
+            ":is(:is(.card) .body) .leaf",
+            ":is(.card) .wide",
+            ":is(.card).active",
+        ]);
+        assert_eq!(sheet.rules[0].declarations[0].value, "10px");
+        assert_eq!(sheet.rules[1].declarations[0].value, "red");
+        assert_eq!(sheet.rules[3].declarations[0].value, "green");
+        assert_eq!(sheet.rules[4].media.len(), 1);
+        assert_eq!(sheet.rules[5].declarations[0].name, "border");
+    }
+
+    #[test]
+    fn nested_selector_lists_expand_each_child() {
+        let css = r#"
+            .a, .b {
+              &.on { width: 10px }
+              .x, .y { height: 5px }
+              color: red;
+              .z { color: blue }
+              background: white;
+            }
+        "#;
+        let sheet = parse_stylesheet(css, &base(), Origin::Author);
+        assert_eq!(sheet.errors, Vec::<String>::new());
+        let texts: Vec<&str> = sheet.rules.iter().map(|r| r.selector_text.as_str()).collect();
+        assert_eq!(texts, vec![
+            ".a, .b",
+            ":is(.a, .b).on",
+            ":is(.a, .b) .x, :is(.a, .b) .y",
+            ":is(.a, .b) .z",
+        ]);
+        let parent: Vec<&str> = sheet.rules[0].declarations.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(parent, vec!["color", "background"]);
+        assert_eq!(sheet.rules[1].declarations[0].value, "10px");
     }
 
     #[test]
