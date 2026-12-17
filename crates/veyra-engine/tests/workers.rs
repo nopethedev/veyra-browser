@@ -893,3 +893,326 @@ if (window.__back) {
     assert_eq!(js(page, "JSON.stringify(window.__pixel)"), "[10,20,30]", "page got bitmap pixels back");
     assert_eq!(js(page, "window.__errs.length"), "0");
 }
+
+// ---------------------------------------------------------------------------
+// MessageChannel / MessagePort across dedicated workers
+// ---------------------------------------------------------------------------
+
+const PORT_PING_PAGE: &str = r#"<!doctype html><script>
+window.__log = [];
+window.__status = [];
+window.__badPortClone = '';
+window.__badTransfer = '';
+window.__neuteredPost = '';
+window.__portChecks = {};
+window.ch = new MessageChannel();
+ch.port1.onmessage = function (e) {
+  window.__log.push('main:' + e.data);
+  if (e.data === 'pong') ch.port1.postMessage('again');
+};
+window.w = new Worker('/port_echo_worker.js');
+w.onmessage = function (e) { window.__status.push(e.data); };
+var p2 = ch.port2;
+try { ch.port1.postMessage({ p: p2 }); } catch (e) { window.__badPortClone = e.name; }
+try { ch.port1.postMessage({}, [{}]); } catch (e) { window.__badTransfer = e.name; }
+w.postMessage({ port: p2 }, [p2]);
+try { p2.postMessage('after-transfer'); } catch (e) { window.__neuteredPost = e.name; }
+ch.port1.postMessage('ping');
+ch.port1.postMessage('second');
+</script>"#;
+
+const PORT_ECHO_WORKER: &str = r#"
+self.onmessage = function (e) {
+  if (!e.data || !e.data.port) return;
+  var port = e.data.port;
+  self.postMessage({
+    kind: 'status',
+    same: e.data.port === e.ports[0],
+    isPort: port instanceof MessagePort
+  });
+  port.addEventListener('message', function (ev) {
+    self.postMessage({ kind: 'got', data: ev.data });
+    port.postMessage(ev.data === 'ping' ? 'pong' : ('re:' + ev.data));
+  });
+  port.start();
+};
+"#;
+
+#[test]
+fn message_channel_port_ping_pong_between_page_and_worker() {
+    let server = TestServer::start(vec![
+        Route::new("/page.html", 200, "text/html", PORT_PING_PAGE),
+        Route::new("/port_echo_worker.js", 200, "text/javascript", PORT_ECHO_WORKER),
+    ]);
+    let mut browser = open(&server, "/page.html");
+    let page = browser.active_page_mut().expect("page");
+    page.run_event_loop_for(900);
+
+    let log = js(page, "JSON.stringify(window.__log)");
+    assert_eq!(
+        log, r#"["main:pong","main:re:second","main:re:again"]"#,
+        "port messages arrive in order and round-trip: {log}"
+    );
+    let status = js(page, "JSON.stringify(window.__status)");
+    assert_eq!(
+        status,
+        r#"[{"kind":"status","same":true,"isPort":true},{"kind":"got","data":"ping"},{"kind":"got","data":"second"},{"kind":"got","data":"again"}]"#,
+        "worker sees transferred port in data and event.ports and in order: {status}"
+    );
+    assert_eq!(js(page, "window.__badPortClone"), "DataCloneError", "port in message without transfer throws DataCloneError");
+    assert_eq!(js(page, "window.__badTransfer"), "DataCloneError", "non-port transfer entry throws DataCloneError");
+    assert_eq!(js(page, "window.__neuteredPost"), "DataCloneError", "neutered port rejects postMessage");
+}
+
+const PORT_TWO_WORKER_PAGE: &str = r#"<!doctype html><script>
+window.__events = [];
+window.__same = false;
+window.a = new Worker('/port_a_worker.js');
+window.b = new Worker('/port_b_worker.js');
+a.onmessage = function (e) {
+  if (e.data.kind === 'port') {
+    window.__same = e.data.port === e.ports[0];
+    b.postMessage({ port: e.data.port }, [e.data.port]);
+  } else if (e.data.kind === 'echo') {
+    window.__events.push('main:' + e.data.data);
+  }
+};
+b.onmessage = function (e) {
+  if (e.data.kind === 'ready') a.postMessage('send');
+};
+a.onerror = function (e) { window.__events.push('aerr:' + e.message); };
+b.onerror = function (e) { window.__events.push('berr:' + e.message); };
+</script>"#;
+
+const PORT_A_WORKER: &str = r#"
+var ch = new MessageChannel();
+ch.port1.onmessage = function (e) {
+  self.postMessage({ kind: 'echo', data: e.data });
+};
+self.onmessage = function (e) {
+  if (e.data === 'send') ch.port1.postMessage('fromA');
+};
+self.postMessage({ kind: 'port', port: ch.port2 }, [ch.port2]);
+"#;
+
+const PORT_B_WORKER: &str = r#"
+self.onmessage = function (e) {
+  var port = e.data.port;
+  port.onmessage = function (ev) { port.postMessage('b:' + ev.data); };
+  port.start();
+  self.postMessage({ kind: 'ready' });
+};
+"#;
+
+#[test]
+fn message_port_transfers_from_worker_to_page_to_second_worker() {
+    let server = TestServer::start(vec![
+        Route::new("/page.html", 200, "text/html", PORT_TWO_WORKER_PAGE),
+        Route::new("/port_a_worker.js", 200, "text/javascript", PORT_A_WORKER),
+        Route::new("/port_b_worker.js", 200, "text/javascript", PORT_B_WORKER),
+    ]);
+    let mut browser = open(&server, "/page.html");
+    let page = browser.active_page_mut().expect("page");
+    page.run_event_loop_for(1200);
+
+    assert_eq!(js(page, "window.__same"), "true", "worker A's transferred port arrives in event.ports");
+    let events = js(page, "JSON.stringify(window.__events)");
+    assert_eq!(
+        events, r#"["main:b:fromA"]"#,
+        "worker A to worker B port message travels through the page transfer: {events}"
+    );
+}
+
+const PORT_CLOSED_PAGE: &str = r#"<!doctype html><script>
+window.__seen = [];
+window.ch = new MessageChannel();
+ch.port1.onmessage = function () { window.__seen.push('one'); };
+ch.port1.close();
+try { ch.port1.postMessage('after-close'); } catch (e) { window.__seen.push('sendErr:' + e.name); }
+ch.port2.onmessage = function () { window.__seen.push('two'); };
+ch.port2.postMessage('to-closed');
+window.__queued = new MessageChannel();
+__queued.port1.onmessage = function () { window.__seen.push('queued'); };
+__queued.port2.postMessage('already-queued');
+__queued.port1.close();
+window.__open = new MessageChannel();
+window.__open.port2.onmessage = function (e) { window.__seen.push('open:' + e.data); };
+window.__open.port1.postMessage('ok');
+try { window.__open.port1.postMessage({}, [{}]); } catch (e) { window.__seen.push('badTransfer:' + e.name); }
+try { window.__open.port1.postMessage({ p: window.__open.port2 }); } catch (e) { window.__seen.push('untransferred:' + e.name); }
+</script>"#;
+
+#[test]
+fn closed_and_neutered_ports_do_not_deliver_messages() {
+    let server = TestServer::start(vec![
+        Route::new("/page.html", 200, "text/html", PORT_CLOSED_PAGE),
+    ]);
+    let mut browser = open(&server, "/page.html");
+    let page = browser.active_page_mut().expect("page");
+    page.run_event_loop_for(400);
+
+    let seen = js(page, "JSON.stringify(window.__seen)");
+    assert!(seen.contains("open:ok"), "open port still delivers: {seen}");
+    assert!(seen.contains("badTransfer:DataCloneError"), "non-port transfer entry throws DataCloneError: {seen}");
+    assert!(seen.contains("untransferred:DataCloneError"), "untransferred port throws DataCloneError: {seen}");
+    assert!(!seen.contains("\"one\""), "closed port does not deliver: {seen}");
+    assert!(!seen.contains("\"two\""), "postMessage after close does not deliver: {seen}");
+    assert!(!seen.contains("\"queued\""), "close drops queued messages: {seen}");
+    assert!(!seen.contains("sendErr"), "postMessage after close does not silently throw a different error: {seen}");
+}
+
+// ---------------------------------------------------------------------------
+// Worker XMLHttpRequest
+// ---------------------------------------------------------------------------
+
+const WORKER_XHR_PAGE: &str = r#"<!doctype html><script>
+window.__xhr = null;
+window.__xhrErr = '';
+window.__origin = location.origin;
+window.w = new Worker('/worker_xhr.js');
+w.onmessage = function (e) { window.__xhr = e.data; };
+w.onerror = function (e) { window.__xhrErr = e.message; };
+var alt = decodeURIComponent(location.search.slice(5));
+w.postMessage({ kind: 'run', alt: alt });
+</script>"#;
+
+const WORKER_XHR_SCRIPT: &str = r#"
+function req(url, opts) {
+  opts = opts || {};
+  return new Promise(function (resolve) {
+    var x = new XMLHttpRequest();
+    var res = { states: [] };
+    x.onreadystatechange = function () { res.states.push(x.readyState); };
+    x.open(opts.method || 'GET', url, true);
+    if (opts.headers) {
+      Object.keys(opts.headers).forEach(function (k) { x.setRequestHeader(k, opts.headers[k]); });
+    }
+    if (opts.responseType) x.responseType = opts.responseType;
+    if (opts.withCredentials) x.withCredentials = true;
+    if (opts.timeout) x.timeout = opts.timeout;
+    x.onprogress = function (ev) { res.progress = true; res.loaded = ev.loaded; };
+    x.onload = function () {
+      res.status = x.status;
+      res.statusText = x.statusText;
+      res.readyState = x.readyState;
+      res.responseURL = x.responseURL;
+      res.ct = x.getResponseHeader('content-type');
+      if (x.responseType === '' || x.responseType === 'text') res.text = x.responseText;
+      else if (x.responseType === 'json') res.json = x.response;
+      else if (x.responseType === 'arraybuffer') {
+        res.isAB = x.response instanceof ArrayBuffer;
+        res.bytes = Array.from(new Uint8Array(x.response));
+      } else if (x.responseType === 'blob') {
+        res.isBlob = x.response instanceof Blob;
+        res.size = x.response.size;
+        res.type = x.response.type;
+        x.response.text().then(function (t) { res.blobText = t; resolve(res); });
+        return;
+      }
+      resolve(res);
+    };
+    x.onerror = function () { res.error = true; res.status = x.status; resolve(res); };
+    x.ontimeout = function () { res.timeout = true; res.status = x.status; resolve(res); };
+    x.onabort = function () { res.abort = true; res.status = x.status; resolve(res); };
+    x.send(opts.body);
+  });
+}
+
+self.onmessage = function (e) {
+  if (!e.data || e.data.kind !== 'run') return;
+  var alt = e.data.alt;
+  var out = {};
+  req('/plain.txt', { headers: { 'X-Worker': 'yes' } })
+    .then(function (r) { out.text = r; return req('/data.json', { responseType: 'json' }); })
+    .then(function (r) { out.json = r; return req('/bin.dat', { responseType: 'arraybuffer' }); })
+    .then(function (r) { out.arraybuffer = r; return req('/plain.txt', { responseType: 'blob' }); })
+    .then(function (r) {
+      out.blob = r;
+      var b = new Blob(['blob url body'], { type: 'text/plain' });
+      return req(URL.createObjectURL(b), {});
+    })
+    .then(function (r) { out.blobUrl = r; return req(alt + '/blocked', {}); })
+    .then(function (r) { out.corsBlocked = r; return req(alt + '/allowed', { withCredentials: true }); })
+    .then(function (r) { out.corsAllowed = r; return req('/slow', { timeout: 20 }); })
+    .then(function (r) {
+      out.timeout = r;
+      return new Promise(function (resolve) {
+        var x = new XMLHttpRequest();
+        x.open('GET', '/plain.txt', true);
+        x.onabort = function () { resolve({ abort: true, readyState: x.readyState }); };
+        x.onload = function () { resolve({ abort: false }); };
+        x.onerror = function () { resolve({ abort: false, error: true }); };
+        x.send();
+        x.abort();
+      });
+    })
+    .then(function (r) { out.abort = r; self.postMessage(out); })
+    .catch(function (err) { self.postMessage({ fatal: String(err && err.stack || err) }); });
+};
+"#;
+
+#[test]
+fn worker_xhr_text_json_arraybuffer_blob_blob_url_and_cors() {
+    let server = TestServer::start(vec![
+        Route::new("/page.html", 200, "text/html", WORKER_XHR_PAGE),
+        Route::new("/worker_xhr.js", 200, "text/javascript", WORKER_XHR_SCRIPT),
+        Route::new("/plain.txt", 200, "text/plain", "hello worker xhr"),
+        Route::new("/data.json", 200, "application/json", r#"{"a":1,"b":[2,3]}"#),
+        Route::new("/bin.dat", 200, "application/octet-stream", vec![0u8, 1, 2, 3, 250]),
+        Route::new("/slow", 200, "text/plain", "slow").delayed(80),
+    ]);
+    let cors_server = TestServer::start(vec![
+        Route::new("/blocked", 200, "text/plain", "blocked body"),
+        Route::new("/allowed", 200, "text/plain", "cors ok")
+            .with_header("Access-Control-Allow-Origin", &server.origin())
+            .with_header("Access-Control-Allow-Credentials", "true"),
+    ]);
+    let alt = cors_server.origin().replace(':', "%3A").replace('/', "%2F");
+    let mut browser = open(&server, &format!("/page.html?alt={alt}"));
+    let page = browser.active_page_mut().expect("page");
+    page.run_event_loop_for(1800);
+
+    assert_eq!(js(page, "window.__xhrErr"), "", "worker has no runtime error");
+    assert!(js(page, "window.__xhr && !!window.__xhr.fatal") == "false", "worker XHR test did not fail fatally");
+    assert_eq!(js(page, "window.__xhr.text.status"), "200");
+    assert_eq!(js(page, "window.__xhr.text.statusText"), "OK");
+    assert_eq!(js(page, "window.__xhr.text.text"), "hello worker xhr");
+    assert_eq!(js(page, "window.__xhr.text.readyState"), "4");
+    assert_eq!(js(page, "window.__xhr.text.states.join(',')"), "1,2,3,4");
+    assert_eq!(js(page, "window.__xhr.text.progress"), "true");
+    assert_eq!(js(page, "window.__xhr.text.ct"), "text/plain");
+    assert_eq!(js(page, "window.__xhr.json.status"), "200");
+    assert_eq!(js(page, "window.__xhr.json.json.a"), "1");
+    assert_eq!(js(page, "window.__xhr.json.json.b.join(',')"), "2,3");
+    assert_eq!(js(page, "window.__xhr.arraybuffer.isAB"), "true");
+    assert_eq!(js(page, "window.__xhr.arraybuffer.bytes.join(',')"), "0,1,2,3,250");
+    assert_eq!(js(page, "window.__xhr.blob.isBlob"), "true");
+    assert_eq!(js(page, "window.__xhr.blob.size"), "16");
+    assert_eq!(js(page, "window.__xhr.blob.type"), "text/plain");
+    assert_eq!(js(page, "window.__xhr.blob.blobText"), "hello worker xhr");
+    assert_eq!(js(page, "window.__xhr.blobUrl.status"), "200");
+    assert_eq!(js(page, "window.__xhr.blobUrl.text"), "blob url body");
+    assert_eq!(js(page, "window.__xhr.blobUrl.ct"), "text/plain");
+    assert_eq!(js(page, "window.__xhr.corsBlocked.error"), "true", "cross-origin XHR without CORS headers fails");
+    assert_eq!(js(page, "window.__xhr.corsBlocked.status"), "0");
+    assert_eq!(js(page, "window.__xhr.corsAllowed.status"), "200", "cross-origin XHR with matching CORS headers loads");
+    assert_eq!(js(page, "window.__xhr.corsAllowed.text"), "cors ok");
+    assert_eq!(js(page, "window.__xhr.timeout.timeout"), "true", "XHR timeout event fires");
+    assert_eq!(js(page, "window.__xhr.timeout.status"), "0");
+    assert_eq!(js(page, "window.__xhr.abort.abort"), "true", "XHR abort event fires");
+
+    let raw = server.raw_requests.lock().unwrap();
+    assert!(
+        raw.iter().any(|r| r.to_ascii_lowercase().contains("x-worker: yes")),
+        "setRequestHeader reaches the server"
+    );
+    let cors_raw = cors_server.raw_requests.lock().unwrap();
+    let origin = server.origin().to_ascii_lowercase();
+    assert!(
+        cors_raw.iter().any(|r| {
+            let l = r.to_ascii_lowercase();
+            l.starts_with("get /allowed ") && l.contains(&format!("origin: {origin}"))
+        }),
+        "cross-origin worker XHR sends the page Origin header"
+    );
+}

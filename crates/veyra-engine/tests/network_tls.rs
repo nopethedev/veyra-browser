@@ -123,7 +123,7 @@ fn eventsource_over_https_loopback() {
         let head = read_head(&mut stream);
         heads.lock().unwrap().push(head);
         let _ = stream.write_all(
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
         );
         let _ = stream.write_all(b"12\r\ndata: secure tls\n\n\r\n");
         let _ = stream.flush();

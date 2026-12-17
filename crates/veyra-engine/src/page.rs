@@ -1088,7 +1088,7 @@ impl ImageInfo for EngineImages<'_> {
 }
 
 /// Web and ECMAScript APIs implemented in JavaScript on top of the bindings.
-const PRELUDE_JS: &str = include_str!("prelude.js");
+const PRELUDE_JS: &str = concat!(include_str!("prelude.js"), "\n", include_str!("ports.js"));
 
 thread_local! {
     /// The prelude is the same 175 KB of source on every page, and parsing it
@@ -1101,23 +1101,34 @@ thread_local! {
 fn run_prelude(js: &mut Interp) -> Result<Value, veyra_js::JsError> {
     // `VEYRA_NO_PRELUDE_CACHE=1` parses the source again for every page, so one
     // binary can be timed with and without the replay.
-    if std::env::var_os("VEYRA_NO_PRELUDE_CACHE").is_some() {
-        return js.eval_script(PRELUDE_JS);
-    }
-    if let Some(stmts) = PRELUDE_AST.with(|cell| cell.borrow().clone()) {
-        return js.eval_parsed(&stmts);
-    }
-    match veyra_js::parser::parse_program(PRELUDE_JS) {
-        Ok(stmts) => {
-            let stmts = Rc::new(stmts);
-            PRELUDE_AST.with(|cell| *cell.borrow_mut() = Some(stmts.clone()));
-            js.eval_parsed(&stmts)
+    let result = if std::env::var_os("VEYRA_NO_PRELUDE_CACHE").is_some() {
+        js.eval_script(PRELUDE_JS)
+    } else if let Some(stmts) = PRELUDE_AST.with(|cell| cell.borrow().clone()) {
+        js.eval_parsed(&stmts)
+    } else {
+        match veyra_js::parser::parse_program(PRELUDE_JS) {
+            Ok(stmts) => {
+                let stmts = Rc::new(stmts);
+                PRELUDE_AST.with(|cell| *cell.borrow_mut() = Some(stmts.clone()));
+                js.eval_parsed(&stmts)
+            }
+            // A prelude that does not parse is a build error, not a page error, so
+            // the message is worth exactly as much as a normal script's: report it
+            // and let the page load without the shims.
+            Err(_) => js.eval_script(PRELUDE_JS),
         }
-        // A prelude that does not parse is a build error, not a page error, so
-        // the message is worth exactly as much as a normal script's: report it
-        // and let the page load without the shims.
-        Err(_) => js.eval_script(PRELUDE_JS),
+    };
+    if result.is_ok() {
+        // The prelude replaces the basic MessageChannel shim on the global
+        // object; update the global environment bindings too so page scripts
+        // resolve the worker-aware implementation through bare globals.
+        for name in ["MessageChannel", "MessagePort"] {
+            if let Ok(v) = js.get_member(Value::Object(js.global.clone()), name) {
+                js.set_global(name, v);
+            }
+        }
     }
+    result
 }
 
 pub struct ExtensionWorld {

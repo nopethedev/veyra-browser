@@ -149,7 +149,7 @@ fn simple_multiline_custom_event_stream_with_chunked_body() {
         write_head(
             &mut stream,
             "200 OK",
-            "Content-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\n",
+            "Content-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\nAccess-Control-Allow-Origin: *\r\n",
         );
         // BOM + comment: no event. Chunk boundaries split CRLF and UTF-8 data.
         write_chunk(&mut stream, b"\xEF\xBB\xBF: comment\r");
@@ -217,14 +217,14 @@ fn id_and_retry_reconnect_with_last_event_id_header() {
     let server = start_server(move |mut stream, _head, idx, shutdown| {
         stream.set_nodelay(true).ok();
         if idx == 0 {
-            write_head(&mut stream, "200 OK", "Content-Type: text/event-stream\r\n");
+            write_head(&mut stream, "200 OK", "Content-Type: text/event-stream\r\nAccess-Control-Allow-Origin: *\r\n");
             let _ = stream.write_all(b"retry: 60\nid: 7\ndata: first\n\n");
             let _ = stream.flush();
             thread::sleep(Duration::from_millis(25));
             *close_at_h.lock().unwrap() = Some(Instant::now());
             let _ = stream.shutdown(Shutdown::Both);
         } else {
-            write_head(&mut stream, "200 OK", "Content-Type: text/event-stream\r\n");
+            write_head(&mut stream, "200 OK", "Content-Type: text/event-stream\r\nAccess-Control-Allow-Origin: *\r\n");
             let _ = stream.write_all(b"data: second\n\n");
             let _ = stream.flush();
             let _ = watch_until_client_closes(stream, shutdown);
@@ -284,7 +284,7 @@ fn close_from_page_stops_stream_and_closes_socket() {
     let server_closed_h = server_closed.clone();
     let server = start_server(move |mut stream, _head, _idx, shutdown| {
         stream.set_nodelay(true).ok();
-        write_head(&mut stream, "200 OK", "Content-Type: text/event-stream\r\n");
+        write_head(&mut stream, "200 OK", "Content-Type: text/event-stream\r\nAccess-Control-Allow-Origin: *\r\n");
         let _ = stream.write_all(b"data: one\n\n");
         let _ = stream.flush();
         if watch_until_client_closes(stream, shutdown) {
@@ -338,7 +338,7 @@ fn http_500_closes_with_error_and_does_not_retry() {
         write_head(
             &mut stream,
             "500 Internal Server Error",
-            "Content-Type: text/plain\r\nContent-Length: 0\r\n",
+            "Content-Type: text/plain\r\nContent-Length: 0\r\nAccess-Control-Allow-Origin: *\r\n",
         );
     });
     let port = server.port;
@@ -378,7 +378,7 @@ fn non_event_stream_content_type_closes_without_retry() {
         write_head(
             &mut stream,
             "200 OK",
-            "Content-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\n",
+            "Content-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\nAccess-Control-Allow-Origin: *\r\n",
         );
         let _ = stream.write_all(b"hello");
         let _ = stream.flush();
@@ -463,7 +463,7 @@ fn page_teardown_closes_event_stream_socket() {
     let server_closed_h = server_closed.clone();
     let server = start_server(move |mut stream, _head, _idx, shutdown| {
         stream.set_nodelay(true).ok();
-        write_head(&mut stream, "200 OK", "Content-Type: text/event-stream\r\n");
+        write_head(&mut stream, "200 OK", "Content-Type: text/event-stream\r\nAccess-Control-Allow-Origin: *\r\n");
         let _ = stream.write_all(b"data: hello\n\n");
         let _ = stream.flush();
         if watch_until_client_closes(stream, shutdown) {
@@ -494,4 +494,272 @@ fn page_teardown_closes_event_stream_socket() {
         }
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+
+fn http_page_server(cookie: &'static str) -> Server {
+    start_server(move |mut stream, _head, _idx, _shutdown| {
+        let body = format!("<!doctype html><script>document.cookie='{cookie}';</script>");
+        write_head(
+            &mut stream,
+            "200 OK",
+            &format!(
+                "Content-Type: text/html\r\nContent-Length: {}\r\n",
+                body.len()
+            ),
+        );
+        let _ = stream.write_all(body.as_bytes());
+        let _ = stream.flush();
+    })
+}
+
+fn load_http_page(port: u16) -> Page {
+    Page::load(
+        &format!("http://127.0.0.1:{port}/page.html"),
+        LoadOptions::default(),
+    )
+}
+
+#[test]
+fn eventsource_cors_rejects_missing_and_wrong_headers_and_requires_credentials() {
+    let page_server = http_page_server("sid=worker; path=/");
+    let page_port = page_server.port;
+    let page_origin = format!("http://127.0.0.1:{page_port}");
+    let origin_h = page_origin.clone();
+    let event_server = start_server(move |mut stream, head, _idx, _shutdown| {
+        let path = head.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("");
+        let extra = match path {
+            "/nocors" => "Content-Type: text/event-stream\r\nContent-Length: 11\r\n",
+            "/wrong" => "Content-Type: text/event-stream\r\nAccess-Control-Allow-Origin: http://evil.example\r\nContent-Length: 11\r\n",
+            "/cred-nocac" => {
+                write_head(
+                    &mut stream,
+                    "200 OK",
+                    &format!(
+                        "Content-Type: text/event-stream\r\nAccess-Control-Allow-Origin: {origin_h}\r\nContent-Length: 11\r\n"
+                    ),
+                );
+                let _ = stream.write_all(b"data: nope\n\n");
+                let _ = stream.flush();
+                return;
+            }
+            "/cred-wild" => "Content-Type: text/event-stream\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 11\r\n",
+            _ => "Content-Type: text/event-stream\r\nContent-Length: 11\r\n",
+        };
+        write_head(&mut stream, "200 OK", extra);
+        let _ = stream.write_all(b"data: nope\n\n");
+        let _ = stream.flush();
+    });
+    let port = event_server.port;
+    let mut page = load_http_page(page_port);
+    eval(
+        &mut page,
+        &format!(
+            r#"
+            window.__cors_results = [];
+            window.__cors_streams = {{}};
+            function open(name, opts) {{
+              var es = new EventSource('http://127.0.0.1:{port}/' + name, opts || {{}});
+              window.__cors_streams[name] = es;
+              es.onopen = function () {{ window.__cors_results.push(name + ':open'); }};
+              es.onmessage = function (e) {{ window.__cors_results.push(name + ':msg:' + e.data); }};
+              es.onerror = function () {{ window.__cors_results.push(name + ':error:' + es.readyState); }};
+            }}
+            open('nocors');
+            open('wrong');
+            open('cred-nocac', {{ withCredentials: true }});
+            open('cred-wild', {{ withCredentials: true }});
+            'ok'
+            "#
+        )
+        .as_str(),
+    );
+    wait_for(
+        &mut page,
+        5000,
+        "window.__cors_results.filter(function (x) { return x.indexOf(':error:2') >= 0; }).length >= 4 ? 'done' : ''",
+    );
+    let results = eval(&mut page, "JSON.stringify(window.__cors_results.slice().sort())");
+    assert_eq!(
+        results,
+        r#"["cred-nocac:error:2","cred-wild:error:2","nocors:error:2","wrong:error:2"]"#
+    );
+    assert_eq!(eval(&mut page, "window.__cors_streams.nocors.readyState"), "2");
+    assert_eq!(eval(&mut page, "window.__cors_streams.wrong.readyState"), "2");
+    let raw = event_server.requests.lock().unwrap().clone();
+    assert!(raw.iter().all(|h| h.to_lowercase().contains(&format!("origin: {}", page_origin.to_lowercase()))), "cross-origin SSE sends Origin: {raw:?}");
+    assert!(raw.iter().filter(|h| h.starts_with("GET /nocors ") || h.starts_with("GET /wrong ")).all(|h| !h.to_lowercase().contains("cookie:")), "no credentials means no Cookie header: {raw:?}");
+}
+
+#[test]
+fn eventsource_cors_allows_matching_origin_and_honors_credentials_mode() {
+    let page_server = http_page_server("sid=worker; path=/");
+    let page_port = page_server.port;
+    let page_origin = format!("http://127.0.0.1:{page_port}");
+    let origin_h = page_origin.clone();
+    let event_server = start_server(move |mut stream, head, _idx, _shutdown| {
+        let path = head.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("");
+        let cors = if path == "/wild" {
+            "Access-Control-Allow-Origin: *\r\n".to_string()
+        } else if path == "/cred" {
+            format!("Access-Control-Allow-Origin: {origin_h}\r\nAccess-Control-Allow-Credentials: true\r\n")
+        } else {
+            format!("Access-Control-Allow-Origin: {origin_h}\r\n")
+        };
+        let body = format!("data: {}\n\n", &path[1..]);
+        write_head(
+            &mut stream,
+            "200 OK",
+            &format!("Content-Type: text/event-stream\r\n{cors}Content-Length: {}\r\n", body.len()),
+        );
+        let _ = stream.write_all(body.as_bytes());
+        let _ = stream.flush();
+    });
+    let port = event_server.port;
+    let mut page = load_http_page(page_port);
+    eval(
+        &mut page,
+        &format!(
+            r#"
+            window.__cors_results = [];
+            function open(name, opts) {{
+              var es = new EventSource('http://127.0.0.1:{port}/' + name, opts || {{}});
+              es.onmessage = function (e) {{
+                window.__cors_results.push(name + ':' + e.data + ':' + e.origin);
+                es.close();
+              }};
+              es.onerror = function () {{ window.__cors_results.push(name + ':error'); }};
+            }}
+            open('wild');
+            open('match');
+            open('cred', {{ withCredentials: true }});
+            open('credomit');
+            'ok'
+            "#
+        )
+        .as_str(),
+    );
+    wait_for(
+        &mut page,
+        5000,
+        "window.__cors_results.length >= 4 ? 'done' : ''",
+    );
+    let results = eval(&mut page, "JSON.stringify(window.__cors_results.slice().sort())");
+    assert_eq!(
+        results,
+        format!(
+            r#"["cred:cred:http://127.0.0.1:{port}","credomit:credomit:http://127.0.0.1:{port}","match:match:http://127.0.0.1:{port}","wild:wild:http://127.0.0.1:{port}"]"#
+        )
+    );
+    let raw = event_server.requests.lock().unwrap().clone();
+    let find = |path: &str| -> String {
+        raw.iter()
+            .find(|h| h.starts_with(&format!("GET {path} ")))
+            .cloned()
+            .unwrap_or_default()
+            .to_lowercase()
+    };
+    for path in ["/wild", "/match", "/cred", "/credomit"] {
+        assert!(find(path).contains(&format!("origin: {}", page_origin.to_lowercase())), "{path} sends Origin: {raw:?}");
+    }
+    assert!(find("/cred").contains("cookie: sid=worker"), "withCredentials includes Cookie: {raw:?}");
+    assert!(!find("/wild").contains("cookie:"), "default cross-origin omits Cookie: {raw:?}");
+    assert!(!find("/match").contains("cookie:"), "default cross-origin omits Cookie: {raw:?}");
+}
+
+#[test]
+fn compressed_gzip_and_deflate_event_streams_decode_events() {
+    let gzip_bytes: &[u8] = &[
+        0x1f, 0x8b, 0x08, 0x00, 0x3e, 0x45, 0x24, 0x6b, 0x02, 0xff, 0x4b, 0x49, 0x2c, 0x49,
+        0xb4, 0x52, 0x48, 0xaf, 0xca, 0x2c, 0x50, 0xc8, 0xcf, 0x4b, 0xe5, 0xe2, 0x4a, 0x41,
+        0xf0, 0x4b, 0xca, 0xf3, 0xb9, 0xb8, 0x00, 0x45, 0xaa, 0xbf, 0x8f, 0x20, 0x00, 0x00,
+        0x00,
+    ];
+    let zlib_bytes: &[u8] = &[
+        0x78, 0x9c, 0x4b, 0x49, 0x2c, 0x49, 0xb4, 0x52, 0x48, 0x49, 0x4d, 0xcb, 0x49, 0x2c,
+        0x49, 0x55, 0xc8, 0xcf, 0x4b, 0xe5, 0xe2, 0x4a, 0x41, 0x11, 0x2a, 0x29, 0xcf, 0xe7,
+        0xe2, 0x02, 0x00, 0xfd, 0xca, 0x0c, 0x97,
+    ];
+    let raw_bytes: &[u8] = &[
+        0x4a, 0x49, 0x2c, 0x49, 0xb4, 0x52, 0x28, 0x4a, 0x2c, 0x57, 0x48, 0x49, 0x4d, 0xcb,
+        0x49, 0x2c, 0x49, 0xe5, 0xe2, 0x02, 0x00, 0x00, 0x00, 0xff, 0xff,
+    ];
+    let server = start_server(move |mut stream, head, _idx, _shutdown| {
+        let path = head.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("");
+        match path {
+            "/gzip" => {
+                write_head(
+                    &mut stream,
+                    "200 OK",
+                    "Content-Type: text/event-stream\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\nAccess-Control-Allow-Origin: *\r\n",
+                );
+                for chunk in gzip_bytes.chunks(11) {
+                    write_chunk(&mut stream, chunk);
+                }
+                write_chunk(&mut stream, b"");
+            }
+            "/deflate" => {
+                write_head(
+                    &mut stream,
+                    "200 OK",
+                    &format!(
+                        "Content-Type: text/event-stream\r\nContent-Encoding: deflate\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\n",
+                        zlib_bytes.len()
+                    ),
+                );
+                let _ = stream.write_all(zlib_bytes);
+                let _ = stream.flush();
+            }
+            "/rawdeflate" => {
+                write_head(
+                    &mut stream,
+                    "200 OK",
+                    &format!(
+                        "Content-Type: text/event-stream\r\nContent-Encoding: deflate\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\n",
+                        raw_bytes.len()
+                    ),
+                );
+                let _ = stream.write_all(raw_bytes);
+                let _ = stream.flush();
+            }
+            _ => {}
+        }
+    });
+    let port = server.port;
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    eval(
+        &mut page,
+        &format!(
+            r#"
+            window.__comp_results = [];
+            var streams = [];
+            function open(name, want) {{
+              var es = new EventSource('http://127.0.0.1:{port}/' + name);
+              streams.push(es);
+              var got = 0;
+              es.onmessage = function (e) {{
+                window.__comp_results.push(name + ':' + e.data);
+                got++;
+                if (got >= want) es.close();
+              }};
+              es.onerror = function () {{ window.__comp_results.push(name + ':error'); }};
+            }}
+            open('gzip', 2);
+            open('deflate', 2);
+            open('rawdeflate', 1);
+            'ok'
+            "#
+        )
+        .as_str(),
+    );
+    wait_for(
+        &mut page,
+        5000,
+        "window.__comp_results.length >= 5 ? 'done' : ''",
+    );
+    let results = eval(&mut page, "JSON.stringify(window.__comp_results)");
+    assert_eq!(
+        results,
+        r#"["gzip:gzip one","gzip:gzip two","deflate:deflate one","deflate:deflate two","rawdeflate:raw deflate"]"#
+    );
 }

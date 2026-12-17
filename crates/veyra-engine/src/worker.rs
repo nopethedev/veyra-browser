@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -20,7 +20,13 @@ use veyra_net::{Client, Credentials, RedirectMode, Request, ResourceType};
 use crate::blob_urls::BlobUrls;
 use crate::state::DomState;
 
-const WORKER_PRELUDE_JS: &str = include_str!("worker_prelude.js");
+const WORKER_PRELUDE_JS: &str = concat!(
+    include_str!("worker_prelude.js"),
+    "\n",
+    include_str!("ports.js"),
+    "\n",
+    include_str!("xhr_worker.js")
+);
 const MAX_SCRIPT_BYTES: usize = 32 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
@@ -85,7 +91,159 @@ pub enum WireValue {
         height: f64,
         bytes: Vec<u8>,
     },
+    Port {
+        id: u64,
+    },
     Ref(u32),
+}
+
+#[derive(Debug)]
+pub struct WireMessage {
+    pub data: WireValue,
+    pub ports: Vec<u64>,
+}
+
+#[derive(Clone, Debug)]
+struct PortEndpoint {
+    owner: u64,
+    peer: u64,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct PortHubInner {
+    next_id: u64,
+    endpoints: BTreeMap<u64, PortEndpoint>,
+    inboxes: BTreeMap<u64, VecDeque<WireMessage>>,
+}
+
+/// Cross-thread message ports shared by the page and its dedicated workers.
+/// Context 0 is the page; worker ids start at 1. Each endpoint has one owner
+/// context at a time; transferring changes the owner and the old JS wrapper
+/// is neutered on the sending side.
+#[derive(Default)]
+pub struct PortHub {
+    inner: Mutex<PortHubInner>,
+}
+
+impl PortHub {
+    fn new_channel(&self, owner: u64) -> (u64, u64) {
+        let mut h = self.inner.lock().unwrap();
+        h.next_id += 1;
+        let a = h.next_id;
+        h.next_id += 1;
+        let b = h.next_id;
+        h.endpoints.insert(a, PortEndpoint { owner, peer: b, closed: false });
+        h.endpoints.insert(b, PortEndpoint { owner, peer: a, closed: false });
+        (a, b)
+    }
+
+    fn peer_owner(&self, id: u64, owner: u64) -> Option<u64> {
+        let h = self.inner.lock().unwrap();
+        let ep = h.endpoints.get(&id)?;
+        if ep.owner != owner || ep.closed {
+            return None;
+        }
+        let peer = h.endpoints.get(&ep.peer)?;
+        if peer.closed {
+            return None;
+        }
+        Some(peer.owner)
+    }
+
+    fn can_transfer(&self, id: u64, owner: u64) -> bool {
+        let h = self.inner.lock().unwrap();
+        match h.endpoints.get(&id) {
+            Some(ep) => ep.owner == owner && !ep.closed,
+            None => false,
+        }
+    }
+
+    fn transfer(&self, id: u64, new_owner: u64) {
+        let mut h = self.inner.lock().unwrap();
+        if let Some(ep) = h.endpoints.get_mut(&id) {
+            ep.owner = new_owner;
+        }
+    }
+
+    fn send_to_peer(&self, id: u64, owner: u64, msg: WireMessage) -> bool {
+        let peer = {
+            let h = self.inner.lock().unwrap();
+            let Some(ep) = h.endpoints.get(&id) else { return false };
+            if ep.owner != owner || ep.closed {
+                return false;
+            }
+            let Some(peer) = h.endpoints.get(&ep.peer) else { return false };
+            if peer.closed {
+                return false;
+            }
+            ep.peer
+        };
+        let mut h = self.inner.lock().unwrap();
+        let Some(ep) = h.endpoints.get(&peer) else { return false };
+        if ep.closed {
+            return false;
+        }
+        h.inboxes.entry(peer).or_default().push_back(msg);
+        true
+    }
+
+    fn close(&self, id: u64, owner: u64) {
+        let mut h = self.inner.lock().unwrap();
+        if let Some(ep) = h.endpoints.get_mut(&id) {
+            if ep.owner == owner {
+                ep.closed = true;
+            }
+        }
+        h.inboxes.remove(&id);
+    }
+
+    fn close_owner(&self, owner: u64) {
+        let mut h = self.inner.lock().unwrap();
+        let mut drop_ids = Vec::new();
+        for (&id, ep) in h.endpoints.iter_mut() {
+            if ep.owner == owner {
+                ep.closed = true;
+                drop_ids.push(id);
+            }
+        }
+        for id in drop_ids {
+            h.inboxes.remove(&id);
+        }
+    }
+
+    fn take(&self, owner: u64, limit: usize) -> Vec<(u64, WireMessage)> {
+        let mut h = self.inner.lock().unwrap();
+        let mut out = Vec::new();
+        if limit == 0 {
+            return out;
+        }
+        let ids: Vec<u64> = h
+            .endpoints
+            .iter()
+            .filter(|(_, ep)| ep.owner == owner && !ep.closed)
+            .map(|(&id, _)| id)
+            .collect();
+        for id in ids {
+            if out.len() >= limit {
+                break;
+            }
+            let mut remove = false;
+            if let Some(queue) = h.inboxes.get_mut(&id) {
+                while out.len() < limit {
+                    match queue.pop_front() {
+                        Some(msg) => out.push((id, msg)),
+                        None => break,
+                    }
+                }
+                remove = queue.is_empty();
+            }
+            if remove {
+                h.inboxes.remove(&id);
+            }
+        }
+        out
+    }
 }
 
 fn clone_error(msg: impl Into<String>) -> String {
@@ -99,6 +257,12 @@ struct EncodeCtx {
     transfers: HashMap<usize, typed::Bytes>,
     transfer_bitmaps: Vec<Value>,
     transfer_bitmap_ptrs: HashSet<usize>,
+    port_transfers: HashMap<usize, u64>,
+    port_transfer_ids: HashSet<u64>,
+    port_objs: Vec<(ObjRef, u64)>,
+    transferred_ports: Vec<u64>,
+    port_hub: Option<Arc<PortHub>>,
+    target_owner: u64,
     kind_helper: Option<Value>,
 }
 
@@ -116,12 +280,23 @@ impl EncodeCtx {
 }
 
 pub fn wire_from_value(it: &mut Interp, v: &Value) -> Result<WireValue, String> {
-    wire_from_message(it, v, &Value::Undefined)
+    wire_from_message(it, v, &Value::Undefined).map(|m| m.data)
 }
 
 /// Encodes a message and its optional transfer list. Transferables are only
 /// detached after the whole object graph cloned successfully.
-pub fn wire_from_message(it: &mut Interp, v: &Value, transfer: &Value) -> Result<WireValue, String> {
+pub fn wire_from_message(it: &mut Interp, v: &Value, transfer: &Value) -> Result<WireMessage, String> {
+    encode_message(it, v, transfer, None, 0, 0)
+}
+
+fn encode_message(
+    it: &mut Interp,
+    v: &Value,
+    transfer: &Value,
+    hub: Option<Arc<PortHub>>,
+    source_owner: u64,
+    target_owner: u64,
+) -> Result<WireMessage, String> {
     let mut ctx = EncodeCtx {
         next_id: 1,
         memo: HashMap::new(),
@@ -129,6 +304,12 @@ pub fn wire_from_message(it: &mut Interp, v: &Value, transfer: &Value) -> Result
         transfers: HashMap::new(),
         transfer_bitmaps: Vec::new(),
         transfer_bitmap_ptrs: HashSet::new(),
+        port_transfers: HashMap::new(),
+        port_transfer_ids: HashSet::new(),
+        port_objs: Vec::new(),
+        transferred_ports: Vec::new(),
+        port_hub: hub.clone(),
+        target_owner,
         kind_helper: it.get_global("__veyraStructuredKind"),
     };
     if !transfer.is_undefined() && !transfer.is_null() {
@@ -142,6 +323,33 @@ pub fn wire_from_message(it: &mut Interp, v: &Value, transfer: &Value) -> Result
             let Value::Object(o) = &item else {
                 return Err("Value could not be cloned.".into());
             };
+            let port_id = it
+                .get_member(item.clone(), "__veyraPortId")
+                .ok()
+                .and_then(|x| x.as_f64())
+                .filter(|n| *n >= 1.0)
+                .map(|n| n as u64);
+            if let Some(pid) = port_id {
+                let key = Rc::as_ptr(o) as usize;
+                let neutered = it
+                    .get_member(item.clone(), "__veyraPortNeutered")
+                    .map(|x| x.truthy())
+                    .unwrap_or(false);
+                if neutered || !ctx.port_transfer_ids.insert(pid) {
+                    return Err("MessagePort is already in the transfer list.".into());
+                }
+                if ctx.port_transfers.contains_key(&key) {
+                    return Err("MessagePort is already in the transfer list.".into());
+                }
+                match &hub {
+                    Some(h) if h.can_transfer(pid, source_owner) => {}
+                    _ => return Err("MessagePort is not active or is closed.".into()),
+                }
+                ctx.port_transfers.insert(key, pid);
+                ctx.port_objs.push((o.clone(), pid));
+                ctx.transferred_ports.push(pid);
+                continue;
+            }
             let buffer = match &o.borrow().kind {
                 ObjKind::ArrayBuffer(b) => Some(b.clone()),
                 _ => None,
@@ -189,7 +397,13 @@ pub fn wire_from_message(it: &mut Interp, v: &Value, transfer: &Value) -> Result
             let _ = it.call_value(&close_fn, bitmap, vec![]);
         }
     }
-    Ok(out)
+    if let Some(h) = &ctx.port_hub {
+        for (obj, pid) in &ctx.port_objs {
+            h.transfer(*pid, ctx.target_owner);
+            let _ = it.set_member(Value::Object(obj.clone()), "__veyraPortNeutered", Value::Bool(true));
+        }
+    }
+    Ok(WireMessage { data: out, ports: ctx.transferred_ports })
 }
 
 fn data_clone_error(it: &mut Interp, msg: impl Into<String>) -> JsError {
@@ -233,6 +447,16 @@ fn encode_value(it: &mut Interp, v: &Value, ctx: &mut EncodeCtx) -> Result<WireV
         Value::Object(o) => {
             if o.borrow().proxy.is_some() {
                 return Err(clone_error("Proxy object could not be cloned"));
+            }
+            if let Ok(pid) = it.get_member(v.clone(), "__veyraPortId") {
+                if let Some(n) = pid.as_f64().filter(|n| *n >= 1.0) {
+                    let key = Rc::as_ptr(o) as usize;
+                    if let Some(id) = ctx.port_transfers.get(&key) {
+                        return Ok(WireValue::Port { id: *id });
+                    }
+                    let _ = n;
+                    return Err(clone_error("MessagePort object could not be cloned."));
+                }
             }
             if let Some(helper) = ctx.kind_helper.clone() {
                 if helper.is_callable() {
@@ -447,12 +671,40 @@ fn encode_value(it: &mut Interp, v: &Value, ctx: &mut EncodeCtx) -> Result<WireV
 
 struct DecodeCtx {
     memo: HashMap<u32, Value>,
+    port_memo: HashMap<u64, Value>,
     depth: usize,
 }
 
 pub fn value_from_wire(it: &mut Interp, wire: &WireValue) -> Result<Value, JsError> {
-    let mut ctx = DecodeCtx { memo: HashMap::new(), depth: 0 };
+    let mut ctx = DecodeCtx { memo: HashMap::new(), port_memo: HashMap::new(), depth: 0 };
     decode_value(it, wire, &mut ctx)
+}
+
+fn decode_port(it: &mut Interp, id: u64, ctx: &mut DecodeCtx) -> Result<Value, JsError> {
+    if let Some(v) = ctx.port_memo.get(&id) {
+        return Ok(v.clone());
+    }
+    let helper = it
+        .get_global("__veyraMakePort")
+        .filter(|f| f.is_callable())
+        .ok_or_else(|| JsError::type_error("MessagePort constructor is unavailable"))?;
+    let value = it.call_value(
+        &helper,
+        Value::Undefined,
+        vec![Value::Number(id as f64)],
+    )?;
+    ctx.port_memo.insert(id, value.clone());
+    Ok(value)
+}
+
+fn decode_message(it: &mut Interp, msg: &WireMessage) -> Result<(Value, Vec<Value>), JsError> {
+    let mut ctx = DecodeCtx { memo: HashMap::new(), port_memo: HashMap::new(), depth: 0 };
+    let data = decode_value(it, &msg.data, &mut ctx)?;
+    let mut ports = Vec::with_capacity(msg.ports.len());
+    for id in &msg.ports {
+        ports.push(decode_port(it, *id, &mut ctx)?);
+    }
+    Ok((data, ports))
 }
 
 fn decode_value(it: &mut Interp, wire: &WireValue, ctx: &mut DecodeCtx) -> Result<Value, JsError> {
@@ -617,6 +869,7 @@ fn decode_value(it: &mut Interp, wire: &WireValue, ctx: &mut DecodeCtx) -> Resul
             ctx.memo.insert(*id, val.clone());
             Ok(val)
         }
+        WireValue::Port { id } => decode_port(it, *id, ctx),
     }
 }
 
@@ -631,12 +884,12 @@ fn set_kind_val(obj: &ObjRef, kind: ObjKind) {
 
 #[derive(Debug)]
 enum WorkerCommand {
-    Message(WireValue),
+    Message(WireMessage),
     Stop,
 }
 
 enum WorkerEvent {
-    Message(WireValue),
+    Message(WireMessage),
     Error {
         message: String,
         filename: String,
@@ -665,11 +918,16 @@ struct WorkerEntry {
 pub struct WorkerRegistry {
     next_id: u64,
     workers: BTreeMap<u64, WorkerEntry>,
+    pub hub: Arc<PortHub>,
 }
 
 impl Default for WorkerRegistry {
     fn default() -> Self {
-        WorkerRegistry { next_id: 0, workers: BTreeMap::new() }
+        WorkerRegistry {
+            next_id: 0,
+            workers: BTreeMap::new(),
+            hub: Arc::new(PortHub::default()),
+        }
     }
 }
 
@@ -710,7 +968,7 @@ impl WorkerRegistry {
         out
     }
 
-    fn post(&mut self, id: u64, msg: WireValue) {
+    fn post(&mut self, id: u64, msg: WireMessage) {
         if let Some(entry) = self.workers.get_mut(&id) {
             if let Some(tx) = &entry.sender {
                 let _ = tx.send(WorkerCommand::Message(msg));
@@ -719,6 +977,7 @@ impl WorkerRegistry {
     }
 
     fn terminate(&mut self, id: u64) {
+        self.hub.close_owner(id);
         if let Some(entry) = self.workers.remove(&id) {
             terminate_entry(entry);
         }
@@ -737,6 +996,11 @@ impl WorkerRegistry {
         let entries: Vec<WorkerEntry> = std::mem::take(&mut self.workers).into_values().collect();
         for entry in entries {
             terminate_entry(entry);
+        }
+        self.hub.close_owner(0);
+        let workers: Vec<u64> = (1..=self.next_id).collect();
+        for id in workers {
+            self.hub.close_owner(id);
         }
     }
 }
@@ -761,6 +1025,8 @@ struct WorkerStart {
     client: Arc<Client>,
     blobs: Arc<BlobUrls>,
     seed: u64,
+    worker_id: u64,
+    hub: Arc<PortHub>,
     script_url: String,
     fetch_base: String,
     doc_base: String,
@@ -1186,7 +1452,12 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             let id = worker_id_of(it, &this)?;
             let value = args.first().cloned().unwrap_or(Value::Undefined);
             let transfer = args.get(1).cloned().unwrap_or(Value::Undefined);
-            let wire = wire_from_message(it, &value, &transfer).map_err(|e| {
+            let hub = {
+                let reg = st.borrow().workers.clone();
+                let h = reg.borrow().hub.clone();
+                h
+            };
+            let wire = encode_message(it, &value, &transfer, Some(hub), 0, id).map_err(|e| {
                 data_clone_error(it, format!("Failed to execute 'postMessage' on 'Worker': {e}"))
             })?;
             let reg = st.borrow().workers.clone();
@@ -1277,6 +1548,78 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     }
     define(&proto, "constructor", ctor.clone());
     it.set_global("Worker", ctor);
+
+    let hub = {
+        let reg = state.borrow().workers.clone();
+        let h = reg.borrow().hub.clone();
+        h
+    };
+    install_port_helpers(it, hub, 0);
+}
+
+fn install_port_helpers(it: &mut Interp, hub: Arc<PortHub>, owner: u64) {
+    let h = hub.clone();
+    let channel = it.native("__veyraPortChannel", 0, move |it, _, _| {
+        let (a, b) = h.new_channel(owner);
+        Ok(it.array_from(vec![Value::Number(a as f64), Value::Number(b as f64)]))
+    });
+    it.set_global("__veyraPortChannel", channel.clone());
+    define(&it.global, "__veyraPortChannel", channel);
+
+    let h = hub.clone();
+    let post = it.native("__veyraPortPost", 3, move |it, _, args| {
+        let id = args
+            .first()
+            .and_then(|v| v.as_f64())
+            .filter(|n| *n >= 1.0)
+            .map(|n| n as u64)
+            .ok_or_else(|| JsError::type_error("Illegal invocation"))?;
+        let value = args.get(1).cloned().unwrap_or(Value::Undefined);
+        let transfer = args.get(2).cloned().unwrap_or(Value::Undefined);
+        port_post_message(it, &h, owner, id, &value, &transfer)
+    });
+    it.set_global("__veyraPortPost", post.clone());
+    define(&it.global, "__veyraPortPost", post);
+
+    let h = hub.clone();
+    let close = it.native("__veyraPortClose", 1, move |it, _, args| {
+        if let Some(id) = args.first().and_then(|v| v.as_f64()).filter(|n| *n >= 1.0) {
+            h.close(id as u64, owner);
+        }
+        let _ = it;
+        Ok(Value::Undefined)
+    });
+    it.set_global("__veyraPortClose", close.clone());
+    define(&it.global, "__veyraPortClose", close);
+}
+
+fn port_post_message(
+    it: &mut Interp,
+    hub: &Arc<PortHub>,
+    owner: u64,
+    id: u64,
+    value: &Value,
+    transfer: &Value,
+) -> Result<Value, JsError> {
+    let Some(target_owner) = hub.peer_owner(id, owner) else {
+        return Ok(Value::Undefined);
+    };
+    let msg = encode_message(
+        it,
+        value,
+        transfer,
+        Some(hub.clone()),
+        owner,
+        target_owner,
+    )
+    .map_err(|e| {
+        data_clone_error(
+            it,
+            format!("Failed to execute 'postMessage' on 'MessagePort': {e}"),
+        )
+    })?;
+    hub.send_to_peer(id, owner, msg);
+    Ok(Value::Undefined)
 }
 
 fn construct_worker(
@@ -1400,10 +1743,13 @@ fn construct_worker(
         let (ev_tx, ev_rx) = channel::<WorkerEvent>();
         let stop = Arc::new(AtomicBool::new(false));
         let abort = Arc::new(AtomicBool::new(false));
+        let hub = reg_rc.borrow().hub.clone();
         let start = WorkerStart {
             client,
             blobs,
             seed: 0x9e3779b97f4a7c15u64.wrapping_add((id as u64).wrapping_mul(0x9e3779b97f4a7c15)),
+            worker_id: id,
+            hub,
             script_url: script_url.clone(),
             fetch_base,
             doc_base: base_str.clone(),
@@ -1546,6 +1892,8 @@ fn worker_thread_main(
     abort: Arc<AtomicBool>,
 ) {
     let loop_start = Instant::now();
+    let worker_id = start.worker_id;
+    let port_hub = start.hub.clone();
     let worker_origin = origin_string(
         &Url::parse(&start.doc_base).unwrap_or_else(|| Url::parse("http://localhost/").unwrap()),
     );
@@ -1569,13 +1917,14 @@ fn worker_thread_main(
         let closed_c = closed.clone();
         let stop_c = stop.clone();
         let tx_c = tx.clone();
+        let hub_c = port_hub.clone();
         let pm = it.native("postMessage", 2, move |it, _, args| {
             if closed_c.load(Ordering::SeqCst) || stop_c.load(Ordering::SeqCst) {
                 return Ok(Value::Undefined);
             }
             let value = args.first().cloned().unwrap_or(Value::Undefined);
             let transfer = args.get(1).cloned().unwrap_or(Value::Undefined);
-            let wire = wire_from_message(it, &value, &transfer).map_err(|e| {
+            let wire = encode_message(it, &value, &transfer, Some(hub_c.clone()), worker_id, 0).map_err(|e| {
                 data_clone_error(it, format!("Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': {e}"))
             })?;
             let _ = tx_c.send(WorkerEvent::Message(wire));
@@ -1583,6 +1932,7 @@ fn worker_thread_main(
         });
         set_worker_global(&mut it, "postMessage", pm);
     }
+    install_port_helpers(&mut it, port_hub.clone(), worker_id);
     {
         let closed_c = closed.clone();
         let close_fn = it.native("close", 0, move |_, _, _| {
@@ -1629,6 +1979,53 @@ fn worker_thread_main(
             Ok(Value::Undefined)
         });
         set_worker_global(&mut it, "importScripts", import_fn);
+    }
+
+    {
+        let http = it.native("__veyraHttp", 5, |it, _, args| {
+            let method = it.to_string(&args.first().cloned().unwrap_or(Value::Undefined))?.to_string();
+            let url = it.to_string(&args.get(1).cloned().unwrap_or(Value::Undefined))?.to_string();
+            let mut headers = Vec::new();
+            if let Some(items) = args.get(2).and_then(|v| array_values(v)) {
+                for pair in items {
+                    let kv = array_values(&pair).unwrap_or_default();
+                    if kv.len() == 2 {
+                        headers.push((it.to_string(&kv[0])?.to_string(), it.to_string(&kv[1])?.to_string()));
+                    }
+                }
+            }
+            let body = match args.get(3).filter(|v| !v.is_nullish()) {
+                Some(v) => Some(it.request_body_bytes(v)?),
+                None => None,
+            };
+            let credentials = if args.get(4).map(|v| v.truthy()).unwrap_or(false) {
+                "include"
+            } else {
+                "same-origin"
+            };
+            let resp = it
+                .host
+                .fetch(&method, &url, &headers, body.as_deref(), "follow", "cors", credentials)
+                .map_err(JsError::type_error)?;
+            let mut header_text = String::new();
+            for (k, v) in &resp.headers {
+                header_text.push_str(k);
+                header_text.push_str(": ");
+                header_text.push_str(v);
+                header_text.push_str("\r\n");
+            }
+            let bytes = typed::uint8_array(it, resp.bytes.as_ref().clone());
+            let out = it.object();
+            if let Some(o) = out.as_object() {
+                define(o, "status", Value::Number(resp.status as f64));
+                define(o, "url", Value::string(if resp.url.is_empty() { url } else { resp.url.clone() }));
+                define(o, "headers", Value::string(header_text));
+                define(o, "text", Value::string(resp.body));
+                define(o, "bytes", bytes);
+            }
+            Ok(out)
+        });
+        set_worker_global(&mut it, "__veyraHttp", http);
     }
 
     let global_val = Value::Object(it.global.clone());
@@ -1694,7 +2091,14 @@ fn worker_thread_main(
         return;
     }
     // Expose the JS listener helpers as bare globals too (and keep `self.*`).
-    for name in ["addEventListener", "removeEventListener", "dispatchEvent"] {
+    for name in [
+        "addEventListener",
+        "removeEventListener",
+        "dispatchEvent",
+        "MessageChannel",
+        "MessagePort",
+        "XMLHttpRequest",
+    ] {
         if let Ok(v) = it.get_member(Value::Object(it.global.clone()), name) {
             it.set_global(name, v);
         }
@@ -1780,6 +2184,11 @@ fn worker_thread_main(
         if disconnected || stop.load(Ordering::SeqCst) || closed.load(Ordering::SeqCst) {
             break;
         }
+        if let Err(e) = deliver_worker_ports(&mut it, &port_hub, worker_id) {
+            if e.kind != "__Suspend" {
+                send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
+            }
+        }
         if let Err(e) = it.run_microtasks() {
             if e.kind != "__Suspend" {
                 send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
@@ -1817,8 +2226,8 @@ fn load_url_bytes_parse(
     load_url_bytes(client, blobs, origin, &url, None, None)
 }
 
-fn deliver_worker_message(it: &mut Interp, wire: &WireValue) -> Result<(), JsError> {
-    let data = value_from_wire(it, wire)?;
+fn deliver_worker_message(it: &mut Interp, wire: &WireMessage) -> Result<(), JsError> {
+    let (data, ports) = decode_message(it, wire)?;
     let ev = it.object();
     if let Some(o) = ev.as_object() {
         define(o, "type", Value::string("message"));
@@ -1828,7 +2237,7 @@ fn deliver_worker_message(it: &mut Interp, wire: &WireValue) -> Result<(), JsErr
         define(o, "srcElement", Value::Object(it.global.clone()));
         define(o, "origin", Value::string(""));
         define(o, "lastEventId", Value::string(""));
-        define(o, "ports", it.array_from(Vec::new()));
+        define(o, "ports", it.array_from(ports));
         define(o, "defaultPrevented", Value::Bool(false));
         let prevent = it.native("preventDefault", 0, |it, this, _| {
             let _ = it.set_member(this, "defaultPrevented", Value::Bool(true));
@@ -1851,6 +2260,39 @@ fn deliver_worker_message(it: &mut Interp, wire: &WireValue) -> Result<(), JsErr
         .ok_or_else(|| JsError::type_error("worker message dispatcher missing"))?;
     it.call_value(&dispatch, Value::Undefined, vec![Value::string("message"), ev])?;
     Ok(())
+}
+
+fn deliver_port_message(
+    it: &mut Interp,
+    endpoint_id: u64,
+    wire: &WireMessage,
+) -> Result<bool, JsError> {
+    let (data, ports) = decode_message(it, wire)?;
+    let Some(dispatch) = it.get_global("__veyraPortDispatch").filter(|f| f.is_callable()) else {
+        return Ok(false);
+    };
+    let ports_val = it.array_from(ports);
+    let res = it.call_value(
+        &dispatch,
+        Value::Undefined,
+        vec![Value::Number(endpoint_id as f64), data, ports_val],
+    )?;
+    Ok(res.truthy())
+}
+
+fn deliver_worker_ports(
+    it: &mut Interp,
+    hub: &Arc<PortHub>,
+    worker_id: u64,
+) -> Result<bool, JsError> {
+    let msgs = hub.take(worker_id, 256);
+    let mut any = false;
+    for (endpoint_id, wire) in msgs {
+        if deliver_port_message(it, endpoint_id, &wire)? {
+            any = true;
+        }
+    }
+    Ok(any)
 }
 
 // ---------------------------------------------------------------------------
@@ -2130,13 +2572,30 @@ pub fn deliver_events(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> bool {
             any = true;
         }
     }
+    let hub = match state.try_borrow() {
+        Ok(s) => {
+            let reg = s.workers.clone();
+            let x = reg.borrow().hub.clone();
+            x
+        }
+        Err(_) => return any,
+    };
+    for (endpoint_id, wire) in hub.take(0, 256) {
+        match deliver_port_message(it, endpoint_id, &wire) {
+            Ok(true) => any = true,
+            Ok(false) => {}
+            Err(e) => it
+                .host
+                .log("error", &format!("port message delivery: {e}")),
+        }
+    }
     any
 }
 
 fn deliver_one(it: &mut Interp, d: WorkerDelivery) -> bool {
     let (kind, event_val) = match &d.event {
         WorkerEvent::Message(wire) => {
-            let data = match value_from_wire(it, wire) {
+            let (data, ports) = match decode_message(it, wire) {
                 Ok(v) => v,
                 Err(e) => {
                     it.host.log("error", &format!("worker message clone: {e}"));
@@ -2152,7 +2611,7 @@ fn deliver_one(it: &mut Interp, d: WorkerDelivery) -> bool {
                 define(o, "srcElement", d.js_obj.clone());
                 define(o, "origin", Value::string(""));
                 define(o, "lastEventId", Value::string(""));
-                define(o, "ports", it.array_from(Vec::new()));
+                define(o, "ports", it.array_from(ports));
                 define(o, "defaultPrevented", Value::Bool(false));
                 let prevent = it.native("preventDefault", 0, |it, this, _| {
                     let _ = it.set_member(this, "defaultPrevented", Value::Bool(true));

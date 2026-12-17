@@ -98,13 +98,16 @@ and verified without a display.
   TLS configuration as HTTP: subprotocol negotiation, masked client frames, text and
   binary messages, ping/pong and fragmented frames, `binaryType`, `bufferedAmount`,
   close handshakes and page-teardown socket shutdown. `permessage-deflate` is offered
-  and negotiated responses decode incoming compressed text, binary and fragmented
-  messages, including context takeover and `server_no_context_takeover`.
+  and negotiated: incoming compressed messages are decoded (context takeover and
+  `server_no_context_takeover`), and outgoing messages are compressed when the
+  server negotiated the extension.
 - Real `EventSource` over HTTP/TLS/proxy (`eventsource.rs`): streaming SSE parsing
   (UTF-8, BOM, CR/CRLF/LF, comments, multi-line data, named events, `id`, `retry`),
-  `withCredentials`, auto-reconnect with `Last-Event-ID` and server `retry:` delay,
-  fatal error/CLOSED on HTTP status, wrong content type or network failure, `close()`
-  and page-teardown socket shutdown.
+  `withCredentials`, cross-origin CORS enforcement (Origin header, ACAO and
+  credentials checks), gzip/deflate response decoding (including chunked streams),
+  auto-reconnect with `Last-Event-ID` and server `retry:` delay, fatal error/CLOSED
+  on HTTP status, wrong content type or network failure, `close()` and page-teardown
+  socket shutdown.
 - `file://`, `about:newtab` and `veyra://settings` document loading
 - 3 MB per-script cap, response size caps, timeouts
 
@@ -196,7 +199,7 @@ A hand-written lexer, Pratt parser and bytecode VM with a tree-walking fallback 
   typed arrays, `TextEncoder`/`TextDecoder`
 - Host APIs: `document` (including `document.fonts`), element/style/class APIs,
   `window`, `localStorage`/`sessionStorage`, `fetch` (synchronous-then-promise),
-  `XMLHttpRequest`, `Image`, `structuredClone`, `setTimeout`/`setInterval`,
+  `XMLHttpRequest`, worker `XMLHttpRequest`, `Image`, `structuredClone`, `setTimeout`/`setInterval`,
   `requestAnimationFrame`, `MutationObserver`, `performance`, console, cookies,
   and dedicated **Web Workers** on separate OS threads (structured-clone
   `postMessage` with real `ArrayBuffer`/`ImageBitmap` transfer and detach,
@@ -392,14 +395,16 @@ The fixtures live in `tests/fixtures/`:
   versionchange transactions. Not implemented: cursors, compound key paths, binary
   keys, multiEntry/unique enforcement, getKey/getAllKeys, onblocked/versionchange/
   close, and quota. A duplicate `add` reports `ConstraintError`.
-- **Dedicated Web Workers**: implemented end to end in `worker.rs` (`new Worker(url, {type})`, separate OS thread and JS global per worker, async structured-clone messaging both ways, `onmessage`/`onerror`/`addEventListener`, `terminate()`, `close()`, `importScripts`, module workers with relative imports, http(s)/blob:/data: script URLs, worker `fetch` over the shared network client, timers, console, `location`/`navigator`). `postMessage(message, transfer)` really transfers `ArrayBuffer` (sender detached: `byteLength` 0, `detached` true, further use throws) and `ImageBitmap` in both directions; `Blob` and `File` clone with bytes, name, type, `slice`, `text()`, `arrayBuffer()`, `FileReader` and `URL.createObjectURL` on either side; unsupported values throw `DataCloneError`. Page and workers share a `blob:` URL registry with `revokeObjectURL` cleanup, so worker `fetch` reads page- and worker-created URLs with the right Content-Type. Worker `fetch` enforces CORS like page fetch (Origin header, response checks, preflight for non-simple requests), and cross-origin worker scripts request CORS mode. Deferred: `MessageChannel`/`MessagePort` transfer, `SharedWorker`/`ServiceWorker`/nested workers, and worker `XMLHttpRequest` (not exposed in workers).
+- **Dedicated Web Workers**: implemented end to end in `worker.rs` (`new Worker(url, {type})`, separate OS thread and JS global per worker, async structured-clone messaging both ways, `onmessage`/`onerror`/`addEventListener`, `terminate()`, `close()`, `importScripts`, module workers with relative imports, http(s)/blob:/data: script URLs, worker `fetch` over the shared network client, timers, console, `location`/`navigator`). `postMessage(message, transfer)` really transfers `ArrayBuffer` (sender detached: `byteLength` 0, `detached` true, further use throws), `ImageBitmap` and `MessagePort` in both directions; `Blob` and `File` clone with bytes, name, type, `slice`, `text()`, `arrayBuffer()`, `FileReader` and `URL.createObjectURL` on either side; unsupported values and bad transfer-list entries throw `DataCloneError`. Real `MessageChannel`/`MessagePort` (`port1`/`port2`, `postMessage`, `onmessage`, `addEventListener('message')`, `start()`, `close()`) routes over a shared cross-thread port hub with per-port FIFO queues; ports transfer from page to worker and back, and through the page from one worker to another. Closed and neutered ports drop queued messages and do not deliver or send. Worker `XMLHttpRequest` supports `open`, `setRequestHeader`, `send`, `status`, `statusText`, `responseText`, `response`, `responseType` (`text`, `json`, `arraybuffer`, `blob`), `readyState`, `onload`/`onerror`/`onprogress`/`onreadystatechange`/`ontimeout`/`onabort`, `abort`, `timeout`, `withCredentials`, same-origin/CORS rules and `blob:` URL reads through the worker host. Page and workers share a `blob:` URL registry with `revokeObjectURL` cleanup, so worker `fetch` and XHR read page- and worker-created URLs with the right Content-Type. Worker `fetch` and XHR enforce CORS like page fetch (Origin header, response checks, preflight for non-simple requests), and cross-origin worker scripts request CORS mode. Deferred: `SharedWorker`/`ServiceWorker`/nested workers.
 - **Server-Sent Events**: `new EventSource(url, { withCredentials })` streams over
   the real HTTP/TLS/proxy stack with `CONNECTING`/`OPEN`/`CLOSED` states, `open`,
-  `message`, custom named events and `error`; reconnects after a dropped stream honor
-  the last `retry:` value and send `Last-Event-ID`. HTTP errors, wrong content types
-  and network failures close without retrying; `close()` and page teardown shut the
-  socket down. Deferred: cross-origin CORS enforcement and compressed SSE responses.
-- **Iframes, shared/service workers**: not implemented.
+  `message`, custom named events and `error`; cross-origin requests send `Origin`,
+  require matching CORS headers and enforce `withCredentials`, while gzip and
+  deflate response bodies (including chunked streaming) are decoded. Reconnects
+  after a dropped stream honor the last `retry:` value and send `Last-Event-ID`.
+  HTTP errors, wrong content types, CORS failures and network failures close without
+  retrying; `close()` and page teardown shut the socket down.
+- **Iframes, shared/service workers, nested workers**: not implemented.
 - **Fonts**: bundled DejaVu faces plus system CJK fallbacks; webfont files are parsed
   but not downloaded as font resources.
 - **Forms**: inputs, textareas, selects and buttons lay out and accept text; they do

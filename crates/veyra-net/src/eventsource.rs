@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use flate2::{Decompress, FlushDecompress, Status};
 use rustls::ClientConfig;
 use veyra_common::{Url, USER_AGENT};
 
@@ -399,12 +400,12 @@ fn stream_once(
         }
 
         let mut req = format!(
-            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nAccept-Encoding: gzip, deflate\r\nConnection: close\r\n",
             current.request_target(),
             host_header(&current),
             USER_AGENT
         );
-        if !page_origin.is_empty() && page_origin != "null" {
+        if !page_origin.is_empty() {
             req.push_str(&format!("Origin: {page_origin}\r\n"));
         }
         if !parser.last_event_id.is_empty() {
@@ -480,6 +481,13 @@ fn stream_once(
             }
         }
 
+        if !same_origin {
+            if let Err(e) = cors_allows(&headers, page_origin, with_credentials) {
+                clear_socket(shared);
+                return AttemptOutcome::Fatal(e);
+            }
+        }
+
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if let Some(loc) = header(&headers, "location") {
                 let next = current.resolve(loc);
@@ -535,6 +543,16 @@ fn stream_once(
         } else {
             header(&headers, "content-length").and_then(|v| v.parse::<usize>().ok())
         };
+        let encoding = match header(&headers, "content-encoding") {
+            Some(v) => match BodyEncoding::parse(v) {
+                Ok(e) => e,
+                Err(e) => {
+                    clear_socket(shared);
+                    return AttemptOutcome::Fatal(e);
+                }
+            },
+            None => BodyEncoding::Identity,
+        };
 
         let _ = conn.tcp().set_read_timeout(Some(READ_POLL));
         let (transport, leftover) = conn.into_parts();
@@ -548,6 +566,7 @@ fn stream_once(
             leftover,
             chunked,
             content_length,
+            encoding,
             parser,
             &origin,
         );
@@ -566,10 +585,12 @@ fn read_stream(
     leftover: Vec<u8>,
     chunked: bool,
     content_length: Option<usize>,
+    encoding: BodyEncoding,
     parser: &mut SseParser,
     origin: &str,
 ) -> AttemptOutcome {
     let mut chunk_dec = ChunkDecoder::new();
+    let mut body_dec = SseBodyDecoder::new(encoding);
     let mut remaining = content_length;
     let push_events = |parser: &mut SseParser, bytes: &[u8]| -> Result<(), String> {
         let mut parsed = Vec::new();
@@ -589,24 +610,28 @@ fn read_stream(
         if bytes.is_empty() {
             return Ok(false);
         }
-        if chunked {
-            let mut body = Vec::new();
-            chunk_dec.feed(bytes, &mut body)?;
-            if !body.is_empty() {
-                push_events(parser, &body)?;
-            }
-            Ok(chunk_dec.is_done())
+        let mut encoded = Vec::new();
+        let wire = if chunked {
+            chunk_dec.feed(bytes, &mut encoded)?;
+            &encoded[..]
         } else if let Some(rem) = remaining.as_mut() {
             let take = (*rem).min(bytes.len());
-            if take > 0 {
-                push_events(parser, &bytes[..take])?;
-                *rem -= take;
-            }
-            Ok(*rem == 0)
+            *rem -= take;
+            &bytes[..take]
         } else {
-            push_events(parser, bytes)?;
-            Ok(false)
+            bytes
+        };
+        if !wire.is_empty() {
+            let decoded = body_dec.feed(wire)?;
+            if !decoded.is_empty() {
+                push_events(parser, &decoded)?;
+            }
         }
+        Ok(if chunked {
+            chunk_dec.is_done()
+        } else {
+            remaining.map(|r| r == 0).unwrap_or(false)
+        })
     };
 
     if !leftover.is_empty() {
@@ -742,6 +767,209 @@ impl ChunkDecoder {
         }
         Ok(())
     }
+}
+
+// ---------------------------------------------------------------------------
+// CORS and compressed response bodies
+// ---------------------------------------------------------------------------
+
+fn normalize_origin(value: &str) -> String {
+    value.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn cors_allows(
+    headers: &[(String, String)],
+    page_origin: &str,
+    with_credentials: bool,
+) -> Result<(), String> {
+    let acao = header(headers, "access-control-allow-origin")
+        .ok_or_else(|| "EventSource request failed: CORS header Access-Control-Allow-Origin is missing".to_string())?;
+    let expected = normalize_origin(page_origin);
+    let got = normalize_origin(acao);
+    let wildcard = got == "*";
+    let matches = wildcard || got == expected;
+    if !matches {
+        return Err(format!(
+            "EventSource request failed: CORS header Access-Control-Allow-Origin {acao:?} does not match origin {page_origin:?}"
+        ));
+    }
+    if with_credentials {
+        if wildcard {
+            return Err("EventSource request failed: CORS wildcard is not allowed with credentials".into());
+        }
+        let acac = header(headers, "access-control-allow-credentials")
+            .map(|v| v.trim().eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if !acac {
+            return Err("EventSource request failed: CORS header Access-Control-Allow-Credentials must be true with credentials".into());
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BodyEncoding {
+    Identity,
+    Gzip,
+    Deflate,
+}
+
+impl BodyEncoding {
+    fn parse(value: &str) -> Result<BodyEncoding, String> {
+        let mut enc = BodyEncoding::Identity;
+        for part in value.split(',') {
+            let token = part.trim().to_ascii_lowercase();
+            if token.is_empty() || token == "identity" {
+                continue;
+            }
+            let next = match token.as_str() {
+                "gzip" | "x-gzip" => BodyEncoding::Gzip,
+                "deflate" => BodyEncoding::Deflate,
+                other => {
+                    return Err(format!("EventSource unsupported Content-Encoding {other:?}"));
+                }
+            };
+            if enc != BodyEncoding::Identity && enc != next {
+                return Err("EventSource stacked Content-Encoding values are not supported".into());
+            }
+            enc = next;
+        }
+        Ok(enc)
+    }
+}
+
+struct SseBodyDecoder {
+    encoding: BodyEncoding,
+    pending: Vec<u8>,
+    inflater: Option<Decompress>,
+    started: bool,
+    done: bool,
+}
+
+impl SseBodyDecoder {
+    fn new(encoding: BodyEncoding) -> SseBodyDecoder {
+        SseBodyDecoder {
+            encoding,
+            pending: Vec::new(),
+            inflater: None,
+            started: encoding == BodyEncoding::Identity,
+            done: false,
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        if self.encoding == BodyEncoding::Identity {
+            return Ok(bytes.to_vec());
+        }
+        if self.done {
+            return Ok(Vec::new());
+        }
+        if !self.started {
+            self.pending.extend_from_slice(bytes);
+            match self.encoding {
+                BodyEncoding::Gzip => match parse_gzip_header(&self.pending)? {
+                    None => return Ok(Vec::new()),
+                    Some(header_len) => {
+                        let initial = self.pending[header_len..].to_vec();
+                        self.pending.clear();
+                        self.inflater = Some(Decompress::new(false));
+                        self.started = true;
+                        return self.inflate(&initial);
+                    }
+                },
+                BodyEncoding::Deflate => {
+                    if self.pending.len() < 2 {
+                        return Ok(Vec::new());
+                    }
+                    let zlib = is_zlib_header(&self.pending[0..2]);
+                    let initial = std::mem::take(&mut self.pending);
+                    self.inflater = Some(Decompress::new(zlib));
+                    self.started = true;
+                    return self.inflate(&initial);
+                }
+                BodyEncoding::Identity => unreachable!(),
+            }
+        }
+        self.inflate(bytes)
+    }
+
+    fn inflate(&mut self, input: &[u8]) -> Result<Vec<u8>, String> {
+        if self.done || input.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(inflater) = self.inflater.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        loop {
+            if out.capacity() - out.len() < 4096 {
+                out.reserve(32 * 1024);
+            }
+            let before_in = inflater.total_in();
+            let before_out = inflater.total_out();
+            let status = inflater
+                .decompress_vec(&input[pos..], &mut out, FlushDecompress::Sync)
+                .map_err(|e| format!("EventSource compressed body could not be decoded: {e}"))?;
+            let consumed = (inflater.total_in() - before_in) as usize;
+            let produced = (inflater.total_out() - before_out) as usize;
+            pos += consumed;
+            if status == Status::StreamEnd {
+                self.done = true;
+                break;
+            }
+            if pos >= input.len() && produced == 0 {
+                break;
+            }
+            if consumed == 0 && produced == 0 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn is_zlib_header(bytes: &[u8]) -> bool {
+    bytes.len() >= 2 && (bytes[0] & 0x0f) == 8 && (((bytes[0] as u16) << 8) | bytes[1] as u16) % 31 == 0
+}
+
+fn parse_gzip_header(buf: &[u8]) -> Result<Option<usize>, String> {
+    if buf.len() < 10 {
+        return Ok(None);
+    }
+    if buf[0] != 0x1f || buf[1] != 0x8b {
+        return Err("EventSource gzip body has an invalid header".into());
+    }
+    if buf[2] != 8 {
+        return Err("EventSource gzip body uses an unsupported compression method".into());
+    }
+    let flags = buf[3];
+    let mut pos = 10usize;
+    if flags & 0x04 != 0 {
+        if buf.len() < pos + 2 {
+            return Ok(None);
+        }
+        let xlen = u16::from_le_bytes([buf[pos], buf[pos + 1]]) as usize;
+        pos += 2 + xlen;
+        if buf.len() < pos {
+            return Ok(None);
+        }
+    }
+    for bit in [0x08u8, 0x10u8] {
+        if flags & bit != 0 {
+            let Some(rel) = buf[pos..].iter().position(|b| *b == 0) else {
+                return Ok(None);
+            };
+            pos += rel + 1;
+        }
+    }
+    if flags & 0x02 != 0 {
+        pos += 2;
+        if buf.len() < pos {
+            return Ok(None);
+        }
+    }
+    Ok(Some(pos))
 }
 
 // ---------------------------------------------------------------------------

@@ -16,6 +16,7 @@ pub struct Route {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub chunked: bool,
+    pub delay_ms: u64,
 }
 
 impl Route {
@@ -27,6 +28,7 @@ impl Route {
             headers: vec![("Content-Type".into(), content_type.into())],
             body: body.into(),
             chunked: false,
+            delay_ms: 0,
         }
     }
 
@@ -38,6 +40,7 @@ impl Route {
             headers: vec![("Location".into(), location.into())],
             body: vec![],
             chunked: false,
+            delay_ms: 0,
         }
     }
 
@@ -53,6 +56,11 @@ impl Route {
 
     pub fn with_header(mut self, k: &str, v: &str) -> Route {
         self.headers.push((k.into(), v.into()));
+        self
+    }
+
+    pub fn delayed(mut self, ms: u64) -> Route {
+        self.delay_ms = ms;
         self
     }
 }
@@ -154,6 +162,9 @@ fn handle_conn(
         .or_else(|| routes.iter().find(|r| r.path == path && r.method.is_none()))
         .cloned()
         .unwrap_or_else(|| Route::new("/", 404, "text/html", "<h1>404 Not Found</h1>"));
+    if route.delay_ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(route.delay_ms));
+    }
     let mut response = format!("HTTP/1.1 {} {}\r\n", route.status, status_text(route.status));
     for (k, v) in &route.headers {
         response.push_str(&format!("{}: {}\r\n", k, v));

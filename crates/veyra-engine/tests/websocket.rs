@@ -44,6 +44,7 @@ impl ServerConn {
 
 struct Frame {
     fin: bool,
+    rsv1: bool,
     opcode: u8,
     payload: Vec<u8>,
 }
@@ -148,6 +149,7 @@ fn handle_connection(stream: TcpStream, closed: Arc<AtomicBool>) -> io::Result<(
 fn read_client_frame(conn: &mut ServerConn) -> io::Result<Frame> {
     let head = conn.read_n(2)?;
     let fin = head[0] & 0x80 != 0;
+    let rsv1 = head[0] & 0x40 != 0;
     let opcode = head[0] & 0x0f;
     let masked = head[1] & 0x80 != 0;
     if !masked {
@@ -175,14 +177,19 @@ fn read_client_frame(conn: &mut ServerConn) -> io::Result<Frame> {
     }
     Ok(Frame {
         fin,
+        rsv1,
         opcode,
         payload,
     })
 }
 
 fn send_frame(conn: &mut ServerConn, fin: bool, opcode: u8, payload: &[u8]) -> io::Result<()> {
+    send_frame_rsv1(conn, fin, opcode, payload, false)
+}
+
+fn send_frame_rsv1(conn: &mut ServerConn, fin: bool, opcode: u8, payload: &[u8], rsv1: bool) -> io::Result<()> {
     let mut out = Vec::with_capacity(10 + payload.len());
-    out.push((if fin { 0x80 } else { 0 }) | (opcode & 0x0f));
+    out.push((if fin { 0x80 } else { 0 }) | (if rsv1 { 0x40 } else { 0 }) | (opcode & 0x0f));
     if payload.len() <= 125 {
         out.push(payload.len() as u8);
     } else if payload.len() <= 0xffff {
@@ -433,4 +440,161 @@ fn constructor_and_method_validation() {
         out,
         "SyntaxError|SyntaxError|SyntaxError|SyntaxError|SyntaxError|0|true|InvalidStateError|InvalidAccessError|SyntaxError"
     );
+}
+
+
+fn spawn_deflate_echo_server() -> (Server, Arc<std::sync::Mutex<Vec<(bool, Vec<u8>)>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().unwrap().port();
+    let closed = Arc::new(AtomicBool::new(false));
+    let closed_flag = closed.clone();
+    let seen: Arc<std::sync::Mutex<Vec<(bool, Vec<u8>)>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_flag = seen.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { break };
+            let closed = closed_flag.clone();
+            let seen = seen_flag.clone();
+            thread::spawn(move || {
+                let _ = handle_deflate_connection(stream, closed, seen);
+            });
+        }
+    });
+    (Server { port, closed }, seen)
+}
+
+fn handle_deflate_connection(
+    stream: TcpStream,
+    closed: Arc<AtomicBool>,
+    seen: Arc<std::sync::Mutex<Vec<(bool, Vec<u8>)>>>,
+) -> io::Result<()> {
+    stream.set_nodelay(true)?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut conn = ServerConn { stream, buf: Vec::new() };
+    let head = loop {
+        if let Some(i) = conn.buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break String::from_utf8_lossy(&conn.buf[..i + 4]).to_string();
+        }
+        let mut tmp = [0u8; 4096];
+        let got = conn.stream.read(&mut tmp)?;
+        if got == 0 {
+            closed.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
+        conn.buf.extend_from_slice(&tmp[..got]);
+    };
+    if let Some(i) = conn.buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        conn.buf.drain(..i + 4);
+    }
+    let mut key = String::new();
+    let mut offered = false;
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            let k = k.trim();
+            let v = v.trim();
+            if k.eq_ignore_ascii_case("sec-websocket-key") {
+                key = v.to_string();
+            } else if k.eq_ignore_ascii_case("sec-websocket-extensions") {
+                offered = v.to_ascii_lowercase().contains("permessage-deflate");
+            }
+        }
+    }
+    if !offered {
+        closed.store(true, Ordering::SeqCst);
+        return Ok(());
+    }
+    let accept = veyra_net::websocket::accept_key(&key);
+    let resp = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Extensions: permessage-deflate; server_no_context_takeover; client_no_context_takeover\r\n\r\n"
+    );
+    conn.write_raw(resp.as_bytes())?;
+    loop {
+        let frame = match read_client_frame(&mut conn) {
+            Ok(f) => f,
+            Err(_) => {
+                closed.store(true, Ordering::SeqCst);
+                return Ok(());
+            }
+        };
+        match frame.opcode {
+            0x1 | 0x2 => {
+                seen.lock().unwrap().push((frame.rsv1, frame.payload.clone()));
+                if frame.rsv1 {
+                    // Echo the client's raw-deflate payload as a compressed
+                    // server frame; client and server direction decoders start
+                    // from fresh context under no_context_takeover.
+                    send_frame_rsv1(&mut conn, frame.fin, frame.opcode, &frame.payload, true)?;
+                } else {
+                    send_frame(&mut conn, frame.fin, frame.opcode, &frame.payload)?;
+                }
+            }
+            0x8 => {
+                send_frame(&mut conn, true, 0x8, &frame.payload)?;
+                break;
+            }
+            0x9 => send_frame(&mut conn, true, 0xA, &frame.payload)?,
+            0xA => {}
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn permessage_deflate_compresses_outgoing_messages() {
+    let (server, seen) = spawn_deflate_echo_server();
+    let port = server.port;
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let text = "compressed payload ".repeat(20);
+    eval(
+        &mut page,
+        format!(
+            r#"
+            window.__ws_state = {{ opened: false, message: null, ext: '', error: false }};
+            window.__ws = new WebSocket('ws://127.0.0.1:{port}/deflate');
+            window.__ws.onopen = function () {{
+              window.__ws_state.opened = true;
+              window.__ws_state.ext = window.__ws.extensions;
+              window.__ws.send({text_js});
+            }};
+            window.__ws.onmessage = function (e) {{
+              window.__ws_state.message = e.data;
+              window.__ws.close();
+            }};
+            window.__ws.onerror = function () {{ window.__ws_state.error = true; }};
+            'ok'
+            "#,
+            text_js = serde_js_string(&text)
+        )
+        .as_str(),
+    );
+    wait_for(&mut page, 3000, "window.__ws_state.message !== null ? 'done' : ''");
+    let state = eval(&mut page, "JSON.stringify(window.__ws_state)");
+    assert!(state.contains(r#""opened":true"#), "websocket opened: {state}");
+    assert!(state.contains("permessage-deflate"), "negotiated extension reported: {state}");
+    assert_eq!(
+        eval(&mut page, "window.__ws_state.message"),
+        text,
+        "compressed echo decodes to the original text"
+    );
+    let frames = seen.lock().unwrap().clone();
+    assert_eq!(frames.len(), 1, "server saw one message frame");
+    assert!(frames[0].0, "client message frame had RSV1 set");
+    assert_ne!(frames[0].1, text.as_bytes(), "client message payload was compressed");
+    assert!(frames[0].1.len() < text.len(), "repetitive payload compressed smaller");
+}
+
+fn serde_js_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
 }

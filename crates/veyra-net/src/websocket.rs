@@ -13,7 +13,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use flate2::{Decompress, FlushDecompress};
+use flate2::write::DeflateEncoder;
+use flate2::{Compression, Decompress, FlushDecompress};
 use rustls::ClientConfig;
 use veyra_common::util::base64_encode;
 use veyra_common::Url;
@@ -481,18 +482,45 @@ fn run_worker(
     run_loop(shared, id, transport, leftover, rx, pmd);
 }
 
-/// Negotiated `permessage-deflate` state for incoming messages.
+/// Negotiated `permessage-deflate` state for incoming and outgoing messages.
 struct PerMessageDeflate {
     server_no_context_takeover: bool,
+    client_no_context_takeover: bool,
     inflater: Decompress,
+    compressor: DeflateEncoder<Vec<u8>>,
 }
 
 impl PerMessageDeflate {
-    fn new(server_no_context_takeover: bool) -> PerMessageDeflate {
+    fn new(
+        server_no_context_takeover: bool,
+        client_no_context_takeover: bool,
+        _client_window_bits: Option<u8>,
+    ) -> PerMessageDeflate {
         PerMessageDeflate {
             server_no_context_takeover,
+            client_no_context_takeover,
             inflater: Decompress::new(false),
+            compressor: DeflateEncoder::new(Vec::new(), Compression::default()),
         }
+    }
+
+    /// Compresses one outgoing message with RFC 7692 raw deflate and removes
+    /// the trailing `00 00 ff ff` sync marker (the receiver appends it back).
+    fn encode(&mut self, data: &[u8]) -> Result<Vec<u8>, String> {
+        if self.client_no_context_takeover {
+            self.compressor = DeflateEncoder::new(Vec::new(), Compression::default());
+        }
+        self.compressor
+            .write_all(data)
+            .map_err(|e| format!("permessage-deflate deflate failed: {e}"))?;
+        self.compressor
+            .flush()
+            .map_err(|e| format!("permessage-deflate deflate failed: {e}"))?;
+        let mut out = std::mem::take(self.compressor.get_mut());
+        if out.ends_with(&[0x00, 0x00, 0xff, 0xff]) {
+            out.truncate(out.len() - 4);
+        }
+        Ok(out)
     }
 
     /// Inflates one RFC 7692 message payload. The sender removes the trailing
@@ -560,6 +588,8 @@ fn parse_permessage_deflate(
         return Err(format!("server selected an unrequested extension {name:?}"));
     }
     let mut server_no_context_takeover = false;
+    let mut client_no_context_takeover = false;
+    let mut client_window_bits = None;
     let mut seen_server_nct = false;
     let mut seen_client_nct = false;
     let mut seen_server_bits = false;
@@ -587,6 +617,7 @@ fn parse_permessage_deflate(
                     return Err("invalid client_no_context_takeover parameter".into());
                 }
                 seen_client_nct = true;
+                client_no_context_takeover = true;
             }
             "server_max_window_bits" => {
                 if seen_server_bits {
@@ -617,6 +648,7 @@ fn parse_permessage_deflate(
                     return Err("client_max_window_bits is out of range".into());
                 }
                 seen_client_bits = true;
+                client_window_bits = Some(bits);
             }
             _ => {
                 return Err(format!("unsupported permessage-deflate parameter {raw_name:?}"));
@@ -625,7 +657,11 @@ fn parse_permessage_deflate(
     }
     Ok((
         trimmed.to_string(),
-        Some(PerMessageDeflate::new(server_no_context_takeover)),
+        Some(PerMessageDeflate::new(
+            server_no_context_takeover,
+            client_no_context_takeover,
+            client_window_bits,
+        )),
     ))
 }
 
@@ -675,20 +711,34 @@ fn run_loop(
             match rx.try_recv() {
                 Ok(OutMsg::Send { binary, data }) => {
                     let opcode = if binary { 0x2 } else { 0x1 };
-                    let frame = encode_client_frame(opcode, &data, &random_bytes(4));
+                    let wire_len = data.len();
+                    let (payload, rsv1) = match pmd.as_mut() {
+                        Some(p) => match p.encode(&data) {
+                            Ok(compressed) => (compressed, true),
+                            Err(e) => {
+                                shared.sub_buffered(wire_len);
+                                if !shared.shutdown.load(Ordering::Relaxed) {
+                                    shared.fail(id, e, true);
+                                }
+                                return;
+                            }
+                        },
+                        None => (data.clone(), false),
+                    };
+                    let frame = encode_client_frame(opcode, &payload, &random_bytes(4), rsv1);
                     if let Err(e) = io.write_all(&frame) {
-                        shared.sub_buffered(data.len());
+                        shared.sub_buffered(wire_len);
                         if !shared.shutdown.load(Ordering::Relaxed) {
                             shared.fail(id, format!("WebSocket write failed: {e}"), true);
                         }
                         return;
                     }
-                    shared.sub_buffered(data.len());
+                    shared.sub_buffered(wire_len);
                 }
                 Ok(OutMsg::Close { code, reason }) => {
                     if !close_sent {
                         let payload = close_payload(code, &reason);
-                        let frame = encode_client_frame(0x8, &payload, &random_bytes(4));
+                        let frame = encode_client_frame(0x8, &payload, &random_bytes(4), false);
                         if io.write_all(&frame).is_err() {
                             return;
                         }
@@ -720,7 +770,7 @@ fn run_loop(
                             }
                         };
                         if !close_sent {
-                            let echo = encode_client_frame(0x8, &payload, &random_bytes(4));
+                            let echo = encode_client_frame(0x8, &payload, &random_bytes(4), false);
                             let _ = io.write_all(&echo);
                         }
                         shared.push(WsEvent::Close {
@@ -862,7 +912,7 @@ fn handle_data_frame(
     match frame.opcode {
         0x9 => {
             // Ping: reply with the same payload.
-            let pong = encode_client_frame(0xA, &frame.payload, &random_bytes(4));
+            let pong = encode_client_frame(0xA, &frame.payload, &random_bytes(4), false);
             if io.write_all(&pong).is_err() {
                 return FrameAction::ProtocolError("WebSocket pong write failed", 1002);
             }
@@ -933,7 +983,7 @@ fn handle_data_frame(
 
 fn protocol_fail(io: &mut WsIo, shared: &Shared, id: u64, msg: &str, code: u16) {
     let payload = code.to_be_bytes();
-    let frame = encode_client_frame(0x8, &payload, &random_bytes(4));
+    let frame = encode_client_frame(0x8, &payload, &random_bytes(4), false);
     let _ = io.write_all(&frame);
     shared.fail(id, msg, true);
 }
@@ -1041,9 +1091,9 @@ fn parse_server_frame(buf: &mut Vec<u8>, allow_rsv1: bool) -> FrameParse {
     })
 }
 
-fn encode_client_frame(opcode: u8, payload: &[u8], mask: &[u8]) -> Vec<u8> {
+fn encode_client_frame(opcode: u8, payload: &[u8], mask: &[u8], rsv1: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(14 + payload.len());
-    out.push(0x80 | (opcode & 0x0f));
+    out.push(0x80 | if rsv1 { 0x40 } else { 0 } | (opcode & 0x0f));
     let len = payload.len();
     if len <= 125 {
         out.push(0x80 | len as u8);
@@ -1172,7 +1222,7 @@ mod tests {
 
     #[test]
     fn client_frames_are_masked_and_decoded_by_parse() {
-        let frame = encode_client_frame(0x1, b"hello", b"\x01\x02\x03\x04");
+        let frame = encode_client_frame(0x1, b"hello", b"\x01\x02\x03\x04", false);
         assert_eq!(frame[0], 0x81);
         assert_eq!(frame[1], 0x85);
         assert_eq!(&frame[2..6], b"\x01\x02\x03\x04");
@@ -1213,6 +1263,28 @@ mod tests {
     }
 
     #[test]
+    fn permessage_deflate_encodes_roundtrip_with_and_without_context_takeover() {
+        for (client_nct, server_nct) in [(false, false), (true, true)] {
+            let mut enc = PerMessageDeflate::new(server_nct, client_nct, None);
+            let mut dec = PerMessageDeflate::new(server_nct, client_nct, None);
+            for msg in [&b"hello compressed"[..], &b"takeover message repeated repeated"[..]] {
+                let wire = enc.encode(msg).unwrap();
+                assert!(!wire.ends_with(&[0x00, 0x00, 0xff, 0xff]));
+                assert_eq!(dec.decode(&wire, MAX_MESSAGE).unwrap(), msg);
+            }
+        }
+        let mut enc = PerMessageDeflate::new(false, true, None);
+        let wire = enc.encode(b"hello compressed").unwrap();
+        assert_eq!(
+            wire,
+            vec![
+                0xca, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x48, 0xce, 0xcf, 0x2d, 0x28, 0x4a, 0x2d, 0x2e,
+                0x4e, 0x4d, 0x01, 0x00,
+            ]
+        );
+    }
+
+    #[test]
     fn permessage_deflate_decodes_with_and_without_context_takeover() {
         // Raw DEFLATE payloads generated by zlib with Z_SYNC_FLUSH and the
         // 00 00 ff ff tail stripped: "hello compressed" then "takeover message"
@@ -1225,7 +1297,7 @@ mod tests {
             0x2a, 0x49, 0xcc, 0x4e, 0xcd, 0x2f, 0x4b, 0x2d, 0x52, 0xc8, 0x05, 0x72, 0x13, 0xd3,
             0x53, 0x01, 0x00,
         ];
-        let mut dec = PerMessageDeflate::new(false);
+        let mut dec = PerMessageDeflate::new(false, false, None);
         assert_eq!(
             dec.decode(&wire_first, MAX_MESSAGE).unwrap(),
             b"hello compressed"
@@ -1234,7 +1306,7 @@ mod tests {
             dec.decode(&wire_second, MAX_MESSAGE).unwrap(),
             b"takeover message"
         );
-        let mut reset_dec = PerMessageDeflate::new(true);
+        let mut reset_dec = PerMessageDeflate::new(true, false, None);
         assert_eq!(
             reset_dec.decode(&wire_first, MAX_MESSAGE).unwrap(),
             b"hello compressed"
@@ -1259,7 +1331,7 @@ mod tests {
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x6f, 0x03,
         ];
-        let mut big_dec = PerMessageDeflate::new(true);
+        let mut big_dec = PerMessageDeflate::new(true, false, None);
         let decoded = big_dec.decode(&big, MAX_MESSAGE).unwrap();
         assert_eq!(decoded.len(), 70000);
         assert!(decoded.iter().all(|b| *b == b'A'));
