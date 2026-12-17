@@ -1382,6 +1382,8 @@ fn background_image_css(style: &ComputedStyle) -> String {
         .map(|layer| {
             if let Some(url) = &layer.image {
                 format!("url(\"{url}\")")
+            } else if let Some(g) = &layer.gradient_style {
+                gradient_style_css(g)
             } else if let Some((angle, stops)) = &layer.gradient {
                 gradient_css(*angle, stops)
             } else {
@@ -1390,6 +1392,97 @@ fn background_image_css(style: &ComputedStyle) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn gradient_style_css(g: &veyra_css::values::GradientStyle) -> String {
+    use veyra_common::ColorSpace;
+    use veyra_css::values::{GradientKind, RadialShape, RadialSize};
+    let mut parts = Vec::new();
+    let name = match (g.kind, g.repeating) {
+        (GradientKind::Linear, false) => "linear-gradient",
+        (GradientKind::Linear, true) => "repeating-linear-gradient",
+        (GradientKind::Radial, false) => "radial-gradient",
+        (GradientKind::Radial, true) => "repeating-radial-gradient",
+        (GradientKind::Conic, false) => "conic-gradient",
+        (GradientKind::Conic, true) => "repeating-conic-gradient",
+    };
+    let mut prefix: Vec<String> = Vec::new();
+    match g.kind {
+        GradientKind::Linear => {
+            if (g.angle - 180.0).abs() > 1e-4 {
+                prefix.push(format!("{}deg", css_num(g.angle)));
+            }
+        }
+        GradientKind::Radial => {
+            prefix.push(match g.shape {
+                RadialShape::Circle => "circle".into(),
+                RadialShape::Ellipse => "ellipse".into(),
+            });
+            match g.size {
+                RadialSize::ClosestSide => prefix.push("closest-side".into()),
+                RadialSize::FarthestSide => prefix.push("farthest-side".into()),
+                RadialSize::ClosestCorner => prefix.push("closest-corner".into()),
+                RadialSize::FarthestCorner => {}
+                RadialSize::Explicit(rx, ry) => {
+                    prefix.push(format!("{}%", css_num(rx * 100.0)));
+                    if g.shape == RadialShape::Ellipse {
+                        prefix.push(format!("{}%", css_num(ry * 100.0)));
+                    }
+                }
+            }
+            if (g.center.0 - 0.5).abs() > 1e-4 || (g.center.1 - 0.5).abs() > 1e-4 {
+                prefix.push(format!("at {}% {}%", css_num(g.center.0 * 100.0), css_num(g.center.1 * 100.0)));
+            }
+        }
+        GradientKind::Conic => {
+            if g.from_deg.abs() > 1e-4 {
+                prefix.push(format!("from {}deg", css_num(g.from_deg)));
+            }
+            if (g.center.0 - 0.5).abs() > 1e-4 || (g.center.1 - 0.5).abs() > 1e-4 {
+                prefix.push(format!("at {}% {}%", css_num(g.center.0 * 100.0), css_num(g.center.1 * 100.0)));
+            }
+        }
+    }
+    if g.space != ColorSpace::Srgb || g.hue != veyra_common::HueInterpolation::Shorter {
+        let space = match g.space {
+            ColorSpace::Srgb => "srgb",
+            ColorSpace::SrgbLinear => "srgb-linear",
+            ColorSpace::DisplayP3 => "display-p3",
+            ColorSpace::A98Rgb => "a98-rgb",
+            ColorSpace::ProphotoRgb => "prophoto-rgb",
+            ColorSpace::Rec2020 => "rec2020",
+            ColorSpace::XyzD65 => "xyz",
+            ColorSpace::XyzD50 => "xyz-d50",
+            ColorSpace::Lab => "lab",
+            ColorSpace::Lch => "lch",
+            ColorSpace::Oklab => "oklab",
+            ColorSpace::Oklch => "oklch",
+            ColorSpace::Hsl => "hsl",
+            ColorSpace::Hwb => "hwb",
+        };
+        let mut m = format!("in {space}");
+        if g.hue != veyra_common::HueInterpolation::Shorter {
+            let h = match g.hue {
+                veyra_common::HueInterpolation::Shorter => "shorter",
+                veyra_common::HueInterpolation::Longer => "longer",
+                veyra_common::HueInterpolation::Increasing => "increasing",
+                veyra_common::HueInterpolation::Decreasing => "decreasing",
+            };
+            m.push_str(&format!(" {h} hue"));
+        }
+        prefix.push(m);
+    }
+    if !prefix.is_empty() {
+        parts.push(prefix.join(" "));
+    }
+    for stop in &g.stops {
+        let mut s = color_css(stop.color);
+        if let Some(p) = stop.position {
+            s.push_str(&format!(" {}%", css_num(p * 100.0)));
+        }
+        parts.push(s);
+    }
+    format!("{name}({})", parts.join(", "))
 }
 
 fn gradient_css(angle: f32, stops: &[veyra_css::values::GradientStop]) -> String {

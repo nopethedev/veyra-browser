@@ -453,9 +453,10 @@ fn modern_colours_paint_and_supports_reports_them() {
              CSS.supports('color', 'oklch(0.7 0.1 120)'),
              CSS.supports('background-color', 'color-mix(in srgb, red, blue)'),
              CSS.supports('color', 'oklch(50% 0.1)'),
-             CSS.supports('color', 'oklch(from red l c h)')].join('|')"#
+             CSS.supports('color', 'oklch(from red l c h)'),
+             CSS.supports('background-image', 'linear-gradient(in oklch, red, blue)')].join('|')"#
         ),
-        "rgb(150, 168, 94)|rgb(128, 0, 128)|rgb(132, 101, 73)|rgb(187, 88, 70)|true|true|false|false"
+        "rgb(150, 168, 94)|rgb(128, 0, 128)|rgb(132, 101, 73)|rgb(187, 88, 70)|true|true|false|true|true"
     );
 }
 

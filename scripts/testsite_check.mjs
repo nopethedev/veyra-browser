@@ -23,7 +23,7 @@ const flag = (name, fallback) => {
 const PORT = Number(flag('port', 7088));
 const AFTER = Number(flag('after', 60000));
 const BIN = flag('bin', path.join('target', 'release', 'veyra'));
-const EXPECTED = Number(flag('expect', 161));
+const EXPECTED = Number(flag('expect', 164));
 
 const env = { ...process.env };
 const have = (p) => fs.existsSync(p);

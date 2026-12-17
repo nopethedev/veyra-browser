@@ -118,6 +118,7 @@ pub enum BackgroundSize {
 pub struct BackgroundLayer {
     pub image: Option<Url>,
     pub gradient: Option<(f32, Vec<GradientStop>)>,
+    pub gradient_style: Option<GradientStyle>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1653,20 +1654,23 @@ impl ComputedStyle {
                 for layer in split_commas(v) {
                     let trimmed = layer.trim();
                     if trimmed.eq_ignore_ascii_case("none") {
-                        self.background_layers.push(BackgroundLayer { image: None, gradient: None });
+                        self.background_layers.push(BackgroundLayer { image: None, gradient: None, gradient_style: None });
                         continue;
                     }
                     if let Some(url) = crate::parser::parse_url_value(&layer, &ctx.base_url) {
-                        self.background_layers.push(BackgroundLayer { image: Some(url), gradient: None });
+                        self.background_layers.push(BackgroundLayer { image: Some(url), gradient: None, gradient_style: None });
                         continue;
                     }
-                    if let Some(g) = parse_linear_gradient(&layer) {
+                    if let Some(g) = parse_gradient(&layer, Some(self.color)) {
+                        let stops = g.stops.iter().map(|s| GradientStop { color: s.color, position: s.position }).collect();
+                        let angle = g.angle;
                         self.background_layers.push(BackgroundLayer {
                             image: None,
-                            gradient: Some((g.0, g.1)),
+                            gradient: Some((angle, stops)),
+                            gradient_style: Some(g),
                         });
                     } else {
-                        self.background_layers.push(BackgroundLayer { image: None, gradient: None });
+                        self.background_layers.push(BackgroundLayer { image: None, gradient: None, gradient_style: None });
                     }
                 }
             }
@@ -1733,6 +1737,7 @@ impl ComputedStyle {
                 for layer in split_commas(v) {
                     let mut image = None;
                     let mut gradient = None;
+                    let mut gradient_style = None;
                     let mut repeat_words = Vec::new();
                     for token in split_tokens(&layer) {
                         if let Some(c) = col(&token) {
@@ -1740,8 +1745,10 @@ impl ComputedStyle {
                         } else if image.is_none() && gradient.is_none() {
                             if let Some(url) = crate::parser::parse_url_value(&token, &ctx.base_url) {
                                 image = Some(url);
-                            } else if let Some(g) = parse_linear_gradient(&token) {
-                                gradient = Some((g.0, g.1));
+                            } else if let Some(g) = parse_gradient(&token, Some(self.color)) {
+                                let stops = g.stops.iter().map(|s| GradientStop { color: s.color, position: s.position }).collect();
+                                gradient = Some((g.angle, stops));
+                                gradient_style = Some(g);
                             }
                         }
                         if matches!(
@@ -1752,7 +1759,7 @@ impl ComputedStyle {
                         }
                     }
                     let repeat = parse_background_repeat(&repeat_words.join(" "));
-                    self.background_layers.push(BackgroundLayer { image, gradient });
+                    self.background_layers.push(BackgroundLayer { image, gradient, gradient_style });
                     repeats.push(repeat);
                 }
                 self.background_repeats = repeats;
@@ -4522,6 +4529,21 @@ mod tests {
         assert_eq!(grad.1.len(), 2);
         close(grad.1[0].color, 186, 0, 194);
         close(grad.1[1].color, 132, 101, 73);
+        // hwb, extended color() spaces, relative syntax and gradient spaces.
+        s.apply("background-color", "hwb(0 20% 40%)", &c);
+        close(s.background_color, 153, 51, 51);
+        s.apply("color", "hwb(210 10% 20%)", &c);
+        close(s.color, 26, 115, 204);
+        s.apply("color", "rgb(from red calc(r - 255) calc(g + 255) b)", &c);
+        close(s.color, 0, 255, 0);
+        s.apply("color", "hwb(from red h 25% 25%)", &c);
+        close(s.color, 191, 64, 64);
+        s.apply("background-color", "rgb(from red r g b / 0.5)", &c);
+        assert_eq!(s.background_color, Color::rgba(255, 0, 0, 128));
+        s.apply("background-image", "linear-gradient(90deg in oklch, red, blue)", &c);
+        let g2 = s.background_layers[0].gradient_style.as_ref().expect("style");
+        assert_eq!(g2.space, veyra_common::ColorSpace::Oklch);
+        assert_eq!(g2.kind, GradientKind::Linear);
     }
     #[test]
     fn unitless_calc_line_height_inherits_as_factor() {

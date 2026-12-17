@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use veyra_common::{Color, Rect};
-use veyra_css::values::GradientStop;
+use veyra_css::values::{gradient_repeat_range, sample_gradient_stops, GradientStop, GradientStyle, RadialShape, RadialSize};
 
 use crate::display_list::{DisplayList, DrawOp, LayerSource};
 use crate::fonts::Glyph;
@@ -886,6 +886,143 @@ impl Canvas {
         }
     }
 
+    /// CSS gradient with colour-space interpolation, repeating spans, hue
+    /// paths and radial/conic geometry.
+    pub fn fill_gradient_style(&mut self, r: Rect, style: &GradientStyle, clip: Rect, radius: f32) {
+        if style.stops.is_empty() {
+            return;
+        }
+        let area = r.intersection(&clip);
+        if area.is_empty() {
+            return;
+        }
+        let (cx, cy) = (r.x + style.center.0 * r.w, r.y + style.center.1 * r.h);
+        let (kind, params): (u8, [f32; 4]) = match style.kind {
+            veyra_css::values::GradientKind::Linear => {
+                let rad = style.angle.to_radians();
+                let dir = (rad.sin(), -rad.cos());
+                let half = (r.w * dir.0.abs() + r.h * dir.1.abs()) / 2.0;
+                if half <= 0.0 {
+                    return;
+                }
+                (0, [dir.0, dir.1, half, 0.0])
+            }
+            veyra_css::values::GradientKind::Radial => {
+                let left = cx - r.x;
+                let right = r.right() - cx;
+                let top = cy - r.y;
+                let bottom = r.bottom() - cy;
+                let corners = [
+                    (left, top),
+                    (right, top),
+                    (right, bottom),
+                    (left, bottom),
+                ];
+                let (mut rx, mut ry) = match style.shape {
+                    RadialShape::Circle => {
+                        let dist = |dx: f32, dy: f32| (dx * dx + dy * dy).sqrt();
+                        let rad = match style.size {
+                            RadialSize::FarthestCorner => corners.iter().map(|(dx, dy)| dist(*dx, *dy)).fold(0.0f32, f32::max),
+                            RadialSize::ClosestCorner => corners.iter().map(|(dx, dy)| dist(*dx, *dy)).fold(f32::INFINITY, f32::min),
+                            RadialSize::FarthestSide => left.max(right).max(top).max(bottom),
+                            RadialSize::ClosestSide => left.min(right).min(top).min(bottom),
+                            RadialSize::Explicit(v, _) => v * r.w.min(r.h),
+                        };
+                        (rad, rad)
+                    }
+                    RadialShape::Ellipse => match style.size {
+                        RadialSize::Explicit(fx, fy) => (fx * r.w, fy * r.h),
+                        RadialSize::ClosestSide => (left.min(right), top.min(bottom)),
+                        RadialSize::FarthestSide => (left.max(right), top.max(bottom)),
+                        RadialSize::ClosestCorner => {
+                            let rx0 = left.min(right).max(1e-3);
+                            let ry0 = top.min(bottom).max(1e-3);
+                            let scale = corners
+                                .iter()
+                                .map(|(dx, dy)| ((dx / rx0).powi(2) + (dy / ry0).powi(2)).sqrt())
+                                .fold(f32::INFINITY, f32::min);
+                            (rx0 * scale, ry0 * scale)
+                        }
+                        RadialSize::FarthestCorner => {
+                            let rx0 = left.max(right).max(1e-3);
+                            let ry0 = top.max(bottom).max(1e-3);
+                            let scale = corners
+                                .iter()
+                                .map(|(dx, dy)| ((dx / rx0).powi(2) + (dy / ry0).powi(2)).sqrt())
+                                .fold(0.0f32, f32::max);
+                            (rx0 * scale, ry0 * scale)
+                        }
+                    },
+                };
+                if rx <= 1e-5 {
+                    rx = 1.0;
+                }
+                if ry <= 1e-5 {
+                    ry = 1.0;
+                }
+                (1, [cx, cy, rx, ry])
+            }
+            veyra_css::values::GradientKind::Conic => (2, [cx, cy, style.from_deg.to_radians(), 0.0]),
+        };
+        let repeating = style.repeating;
+        let (first, period) = gradient_repeat_range(&style.stops, repeating);
+        let radius = radius.min(r.w / 2.0).min(r.h / 2.0);
+        if let Some(ops) = self.rec.as_mut() {
+            ops.push(DrawOp::CssGradient {
+                r,
+                kind,
+                params,
+                stops: style.stops.clone().into(),
+                space: style.space,
+                hue: style.hue,
+                repeating,
+                first,
+                period,
+                clip,
+                radius,
+            });
+            return;
+        }
+        self.track_paint(area);
+        for y in (area.y.floor() as i32)..(area.bottom().ceil() as i32) {
+            for x in (area.x.floor() as i32)..(area.right().ceil() as i32) {
+                let cov = if radius > 0.5 {
+                    let d = rounded_sdf(x as f32 + 0.5, y as f32 + 0.5, r, radius);
+                    (0.5 - d).clamp(0.0, 1.0)
+                } else {
+                    let cx0 = x as f32;
+                    let cy0 = y as f32;
+                    overlap(r.x, r.right(), cx0, cx0 + 1.0) * overlap(r.y, r.bottom(), cy0, cy0 + 1.0)
+                };
+                if cov <= 0.0 {
+                    continue;
+                }
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                let t = match kind {
+                    0 => {
+                        let dx = px - (r.x + r.w * 0.5);
+                        let dy = py - (r.y + r.h * 0.5);
+                        ((dx * params[0] + dy * params[1]) / (params[2] * 2.0) + 0.5).clamp(0.0, 1.0)
+                    }
+                    1 => {
+                        let dx = (px - params[0]) / params[2];
+                        let dy = (py - params[1]) / params[3];
+                        (dx * dx + dy * dy).sqrt()
+                    }
+                    _ => {
+                        let dx = px - params[0];
+                        let dy = py - params[1];
+                        let a = dy.atan2(dx) + std::f32::consts::FRAC_PI_2 - params[2];
+                        (a.rem_euclid(std::f32::consts::TAU)) / std::f32::consts::TAU
+                    }
+                };
+                let color = sample_gradient_stops(&style.stops, t, style.space, style.hue, repeating);
+                self.blend(x, y, color, cov);
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn draw_image(
         &mut self,
@@ -1366,6 +1503,35 @@ pub fn sample_stops(stops: &[(f32, Color)], t: f32) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn css_gradient_space_hue_and_radial_conic_rendering() {
+        let bounds = Rect::new(0.0, 0.0, 101.0, 101.0);
+        let mut srgb = Canvas::new(101, 101);
+        let s = veyra_css::values::parse_gradient("linear-gradient(90deg, red, blue)", None).unwrap();
+        srgb.fill_gradient_style(bounds, &s, bounds, 0.0);
+        let mid_srgb = srgb.get(50, 50);
+        let mut oklch = Canvas::new(101, 101);
+        let o = veyra_css::values::parse_gradient("linear-gradient(90deg in oklch, red, blue)", None).unwrap();
+        oklch.fill_gradient_style(bounds, &o, bounds, 0.0);
+        let mid_oklch = oklch.get(50, 50);
+        assert_eq!(mid_srgb, Color::rgb(128, 0, 128));
+        assert!((mid_oklch.r as i32 - 186).abs() <= 3 && (mid_oklch.b as i32 - 194).abs() <= 3, "{mid_oklch:?}");
+        assert_ne!(mid_srgb, mid_oklch);
+        let mut radial = Canvas::new(101, 101);
+        let r = veyra_css::values::parse_gradient("radial-gradient(circle, red, blue)", None).unwrap();
+        radial.fill_gradient_style(bounds, &r, bounds, 0.0);
+        assert_eq!(radial.get(50, 50).r, 255);
+        assert!(radial.get(50, 50).b < 10);
+        let corner = radial.get(0, 99);
+        assert!(corner.b > 200 && corner.r < 60, "{corner:?}");
+        let mut conic = Canvas::new(101, 101);
+        let c = veyra_css::values::parse_gradient("conic-gradient(red, blue)", None).unwrap();
+        conic.fill_gradient_style(bounds, &c, bounds, 0.0);
+        let top = conic.get(50, 2);
+        let bottom = conic.get(50, 98);
+        assert!(top.r > bottom.r, "top {top:?} bottom {bottom:?}");
+    }
 
     #[test]
     fn blending_and_fill() {

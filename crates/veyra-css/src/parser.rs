@@ -1343,17 +1343,7 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
     }
     for unsupported in [
         "light-dark(",
-        "rgb(from ",
-        "hsl(from ",
-        "lab(from ",
-        "lch(from ",
-        "oklab(from ",
-        "oklch(from ",
-        "color(from ",
         "calc-size(",
-        "linear-gradient(in ",
-        "radial-gradient(in ",
-        "conic-gradient(in ",
         "image-set(",
         "cross-fade(",
         "interpolate-size",
@@ -1390,7 +1380,7 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
     {
         return false;
     }
-    let modern_color = ["color-mix(", "lab(", "lch(", "oklab(", "oklch(", "color("]
+    let modern_color = ["color-mix(", "lab(", "lch(", "oklab(", "oklch(", "color(", "hwb(", "rgb(from ", "hsl(from ", "hwb(from "]
         .iter()
         .any(|f| value.contains(f));
     if modern_color
@@ -1970,7 +1960,7 @@ mod tests {
             @supports (display: grid) { a { display: grid } }
             @supports (color: lab(50% 0 0)) { a { color: lab(50% 0 0) } }
             @supports not (color: lab(50% 0 0)) { a { color: blue } }
-            @supports not (color: oklch(from red l c h)) { a { color: green } }
+            @supports (color: oklch(from red l c h)) { a { color: green } }
             @supports not (color: oklch(50% 0.1)) { a { color: purple } }
             @supports not (display: subgrid) { a { display: block } }
         "#;
@@ -1982,7 +1972,7 @@ mod tests {
         assert!(values.contains(&"purple"));
         assert!(values.contains(&"block"));
         assert!(!values.contains(&"blue"));
-        assert!(!values.contains(&"oklch(from red l c h)"));
+        assert!(supports_declaration("color", "oklch(from red l c h)"));
         assert!(!values.contains(&"oklch(50% 0.1)"));
         assert!(!values.contains(&"subgrid"));
         assert!(supports_declaration("grid-template-columns", "subgrid [a] [b]"));

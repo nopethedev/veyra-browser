@@ -1058,6 +1058,43 @@ x</pre></div>`),
   },
 
 
+  {
+    name: 'modern-colour-spaces-extended', group: 'color',
+    html: page(`
+      .hwb { background-color: hwb(0 20% 40%); color: hwb(210 10% 20%); }
+      .a98 { background-color: color(a98-rgb 0.5 0.25 0.75); color: color(prophoto-rgb 0.5 0.5 0.5); }
+      .rec { background-color: color(rec2020 0.5 0.5 0.5); color: color(xyz-d50 0.2 0.3 0.4); }
+      .xyz { background-color: color(xyz 0.4 0.3 0.2); color: color(xyz-d65 0.2 0.3 0.4); }
+      .lab2 { background-color: lab(50 40 30); color: oklch(62.7955% 0.257683 29.2339); }
+      .alpha { background-color: color(display-p3 1 0 0 / 25%); color: hwb(0 0% 0% / 50%); }
+      .hwb, .a98, .rec, .xyz, .lab2, .alpha { width: 30px; height: 20px; }`,
+      `<div data-t=a data-c=a class=hwb></div>
+       <div data-t=b data-c=b class=a98></div>
+       <div data-t=c data-c=c class=rec></div>
+       <div data-t=d data-c=d class=xyz></div>
+       <div data-t=e data-c=e class=lab2></div>
+       <div data-t=f data-c=f class=alpha></div>`),
+  },
+  {
+    name: 'relative-colours', group: 'color',
+    html: page(`
+      .r1 { background-color: rgb(from red r g b / 0.5); color: rgb(from red calc(r - 255) calc(g + 255) b); }
+      .r2 { background-color: hsl(from red calc(h + 120) s l); color: hsl(from #808080 h s calc(l + 10)); }
+      .r3 { background-color: hwb(from hwb(0 0% 0%) h calc(w + 50) b); color: hwb(from red h 25% 25%); }
+      .r4 { background-color: oklch(from red l c calc(h + 180)); color: oklch(from red calc(l - 0.1) c h); }
+      .r5 { background-color: lab(from red l a b); color: lab(from red calc(l - 10) a calc(b - 20)); }
+      .r6 { background-color: color(from red display-p3 r g b / 50%); color: color(from red srgb-linear r g b); }
+      .r7 { background-color: oklab(from red l a b); color: oklch(from oklch(none 0.2 40) l c h); }
+      .r1, .r2, .r3, .r4, .r5, .r6, .r7 { width: 30px; height: 20px; }`,
+      `<div data-t=a data-c=a class=r1></div>
+       <div data-t=b data-c=b class=r2></div>
+       <div data-t=c data-c=c class=r3></div>
+       <div data-t=d data-c=d class=r4></div>
+       <div data-t=e data-c=e class=r5></div>
+       <div data-t=f data-c=f class=r6></div>
+       <div data-t=g data-c=g class=r7></div>`),
+  },
+
   // ---- CSS anchor positioning ------------------------------------------
   {
     name: 'anchor-basic-insets', group: 'anchor',

@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use veyra_common::{Color, Rect};
 use veyra_paint::canvas::sample_stops;
-use veyra_paint::{DisplayList, DrawOp, Glyph, Image, LayerSource};
+use veyra_paint::{sample_gradient_stops, DisplayList, DrawOp, Glyph, Image, LayerSource};
 
 /// Format of every target this renderer draws into.
 pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -35,6 +35,7 @@ const KIND_IMAGE: u32 = 7;
 const KIND_GLYPH: u32 = 8;
 const KIND_LAYER: u32 = 9;
 const KIND_TLAYER: u32 = 10;
+const KIND_CSS_GRADIENT: u32 = 11;
 
 const SHADER: &str = r#"
 struct Inst {
@@ -146,6 +147,39 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
         }
         let center = v.geom.xy + v.geom.zw * 0.5;
         let t = clamp(dot(c - center, v.p0.xy) / (v.p0.z * 2.0) + 0.5, 0.0, 1.0);
+        let f = t * f32(RAMP_W - 1u);
+        let i0 = u32(floor(f));
+        let i1 = min(i0 + 1u, RAMP_W - 1u);
+        let row = u32(v.p1.x);
+        let c0 = textureLoad(ramps, vec2<u32>(i0, row), 0);
+        let c1 = textureLoad(ramps, vec2<u32>(i1, row), 0);
+        color = mix(c0, c1, f - floor(f));
+    } else if (kind == 11u) {
+        let radius = v.p0.w;
+        if (radius > 0.5) {
+            cov = clamp(0.5 - rounded_sdf(c, v.geom, radius), 0.0, 1.0);
+        } else {
+            cov = overlap(v.geom.x, v.geom.x + v.geom.z, px.x, px.x + 1.0)
+                * overlap(v.geom.y, v.geom.y + v.geom.w, px.y, px.y + 1.0);
+        }
+        let subtype = v.kind.y;
+        var t = 0.0;
+        if (subtype == 1u) {
+            let d = (c - v.clip.xy) / v.clip.zw;
+            t = length(d);
+        } else if (subtype == 2u) {
+            t = fract((atan2(c.x - v.clip.x, -(c.y - v.clip.y)) - v.clip.z) / 6.283185307);
+        } else {
+            let center = v.geom.xy + v.geom.zw * 0.5;
+            t = clamp(dot(c - center, v.clip.xy) / (v.clip.z * 2.0) + 0.5, 0.0, 1.0);
+        }
+        let first = v.p1.y;
+        let period = v.p1.z;
+        if (period > 0.0) {
+            t = first + fract((t - first) / period) * period;
+        } else {
+            t = clamp(t, 0.0, 1.0);
+        }
         let f = t * f32(RAMP_W - 1u);
         let i0 = u32(floor(f));
         let i1 = min(i0 + 1u, RAMP_W - 1u);
@@ -547,6 +581,22 @@ impl Renderer {
                     inst.kind[0] = KIND_GRADIENT;
                     t.push(inst, None, &self.default_group);
                 }
+                DrawOp::CssGradient { r, kind, params, stops, space, hue, repeating, first, period, clip, radius } => {
+                    let Some(b) = pixel_bounds(r.intersection(clip), tw, th) else { continue };
+                    if self.ramp_row >= RAMP_ROWS {
+                        self.flush(device, queue, encoder, &mut t);
+                        self.ramp_row = 0;
+                    }
+                    let row = self.gradient_row_css(queue, stops, *space, *hue, *repeating);
+                    inst.bounds = b;
+                    inst.geom = rect4(*r);
+                    inst.p0 = [0.5, 0.5, 0.5, *radius];
+                    inst.clip = *params;
+                    inst.p1 = [row as f32, *first, *period, 0.0];
+                    inst.kind[0] = KIND_CSS_GRADIENT;
+                    inst.kind[1] = *kind as u32;
+                    t.push(inst, None, &self.default_group);
+                }
                 DrawOp::Image { image, dst, clip, radius, opacity, smooth } => {
                     let area = dst.intersection(clip);
                     if area.is_empty() {
@@ -786,6 +836,23 @@ impl Renderer {
         let mut texels = Vec::with_capacity(RAMP_WIDTH as usize * 4);
         for i in 0..RAMP_WIDTH {
             let c = sample_stops(stops, i as f32 / (RAMP_WIDTH - 1) as f32);
+            texels.extend_from_slice(&[c.r, c.g, c.b, c.a]);
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &self.ramps, mip_level: 0, origin: wgpu::Origin3d { x: 0, y: row, z: 0 }, aspect: wgpu::TextureAspect::All },
+            &texels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(RAMP_WIDTH * 4), rows_per_image: Some(1) },
+            wgpu::Extent3d { width: RAMP_WIDTH, height: 1, depth_or_array_layers: 1 },
+        );
+        row
+    }
+
+    fn gradient_row_css(&mut self, queue: &wgpu::Queue, stops: &[veyra_paint::GradientPaintStop], space: veyra_common::ColorSpace, hue: veyra_common::HueInterpolation, repeating: bool) -> u32 {
+        let row = self.ramp_row;
+        self.ramp_row += 1;
+        let mut texels = Vec::with_capacity(RAMP_WIDTH as usize * 4);
+        for i in 0..RAMP_WIDTH {
+            let c = sample_gradient_stops(stops, i as f32 / (RAMP_WIDTH - 1) as f32, space, hue, repeating);
             texels.extend_from_slice(&[c.r, c.g, c.b, c.a]);
         }
         queue.write_texture(

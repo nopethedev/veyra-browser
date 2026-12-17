@@ -1146,13 +1146,22 @@ impl<'a> Painter<'a> {
                 } else {
                     0.0
                 };
-                self.canvas.fill_gradient(
-                    self.map(dst),
-                    *angle,
-                    stops,
-                    clip,
-                    layer_radius,
-                );
+                if let Some(style) = &layer.gradient_style {
+                    self.canvas.fill_gradient_style(
+                        self.map(dst),
+                        style,
+                        clip,
+                        layer_radius,
+                    );
+                } else {
+                    self.canvas.fill_gradient(
+                        self.map(dst),
+                        *angle,
+                        stops,
+                        clip,
+                        layer_radius,
+                    );
+                }
             }
             if let Some(url) = &layer.image {
                 if let Some(img) = self.images.get(url) {

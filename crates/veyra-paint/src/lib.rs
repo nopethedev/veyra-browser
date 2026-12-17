@@ -17,3 +17,4 @@ pub use display_list::{DisplayList, DrawOp, LayerSource};
 pub use fonts::{FontSystem, Glyph};
 pub use images::{Image, ImageCache};
 pub use painter::{page_background, paint_page, paint_region, record_page, FixedMode, PaintCache, PaintConfig, PaintKey};
+pub use veyra_css::values::{gradient_repeat_range, sample_gradient_stops, GradientPaintStop};

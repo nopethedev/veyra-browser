@@ -91,6 +91,9 @@ button:hover { filter: brightness(1.08); }
 .grid-demo div:first-child { grid-row: span 2; background: #1f9d55; }
 .grad-lin { height: 40px; border-radius: 6px; background: linear-gradient(90deg, #ff5f6d, #ffc371); }
 .grad-rad { height: 40px; border-radius: 6px; background: radial-gradient(circle at 30% 40%, #fff, #5b4dff 70%); }
+.grad-srgb { height: 40px; border-radius: 6px; background: linear-gradient(90deg, #ff0000, #0000ff); }
+.grad-oklch { height: 40px; border-radius: 6px; background: linear-gradient(90deg in oklch, #ff0000, #0000ff); }
+.grad-conic { height: 40px; border-radius: 6px; background: conic-gradient(from 45deg, #ff0000, #0000ff); }
 .shadow { width: 80px; height: 40px; background: #fff; border-radius: 8px; box-shadow: 0 6px 14px rgba(0, 0, 0, 0.25); margin: 4px 0 12px; }
 .radius { width: 60px; height: 40px; background: #1f9d55; border-radius: 30px 6px; }
 .transform { width: 50px; height: 30px; background: #d64545; transform: rotate(15deg) translateX(20px); margin: 10px 0; }

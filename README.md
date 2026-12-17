@@ -56,7 +56,7 @@ Headless screenshots taken 2026-12-05 at 1280×800. The good and the bad are bot
 | Windows build | **Built and smoke-tested by CI** — every push produces `veyra-windows-x86_64.exe` on a Windows runner (Actions → the run → Artifacts). The copies in `dist/` are older local cross-builds; CI does not refresh them. |
 | Real HTTPS pages | **Working** — rustls + webpki roots, redirects, gzip/deflate, chunked encoding, cookies, disk cache |
 | Modern CSS (compiled) | **Mostly working** — flexbox, grid, gradients, custom properties, `calc()`, shadows, transforms, `background-clip: text`, media queries (including range syntax), `light-dark()`/`color-scheme`, `scrollbar-gutter: stable` |
-| Layout conformance | **153/153 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, subgrid, anchor positioning, tables, positioning, element metrics, media-query ranges (`scripts/layout_conformance.mjs`) |
+| Layout conformance | **155/155 spec fixtures match Chromium** — box model, margin collapsing, inline formatting, floats, flex, grid, subgrid, anchor positioning, tables, positioning, element metrics, media-query ranges, modern CSS colours and relative colour syntax (`scripts/layout_conformance.mjs`) |
 | Tailwind (compiled stylesheet / CDN CSS) | **Working** — verified with Tailwind v2 CDN and Tailwind v4 precompiled output |
 | Tailwind Play CDN (runtime JIT compiler) | **Working** — the unpatched CDN compiles its stylesheet inside Veyra and the page renders styled, with no script errors |
 | JavaScript | **Substantial subset** — ES5.1 plus much of ES2015–ES2022 syntax and builtins. See limits below. |
@@ -122,19 +122,26 @@ and verified without a display.
 - Selector engine: type/class/id/attribute/pseudo-classes (`:hover`, `:nth-child`,
   `:not`, `:is`, …), combinators, specificity sorting
 - Cascade with `!important`, inline styles, user-agent stylesheet, inheritance
-- Colors (`#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`, named),
-  custom properties resolved lazily at computed-value time, `var()` fallbacks
+- Colors (`#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`, named,
+  `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()` for sRGB, sRGB-linear,
+  Display-P3, A98-RGB, ProPhoto-RGB, Rec.2020, XYZ D50/D65, relative colour syntax
+  with channel keywords/`calc()`/`none`, and `color-mix()`), custom properties
+  resolved lazily at computed-value time, `var()` fallbacks
 - `calc()` with `+ - * /` and parentheses; `min()`/`max()`/`clamp()`
-- Backgrounds: colors, linear/radial gradients, images, repeat/size/position/clip,
-  and `background-clip: text` (gradient headline text), rendered through a glyph mask
+- Backgrounds: colors, linear/radial/conic and repeating gradients with `in <colorspace>`
+  interpolation, hue methods (`shorter`/`longer`/`increasing`/`decreasing`) and
+  premultiplied alpha, images, repeat/size/position/clip, and `background-clip: text`
+  (gradient headline text), rendered through a glyph mask
 - Box model, `border-radius` incl. elliptical, per-side borders, `box-shadow`,
   `opacity`, `overflow`, `object-fit`, `filter` (parsed subset), 2D transforms
 - Flexbox (grow/shrink/basis, justify/align, wrap, gaps) and CSS grid
   (`grid-template-columns/rows`, `fr` units, gaps, auto placement)
 - Media queries against viewport width/height/aspect ratio; `prefers-*` conservative
 - Length units: `px`, `em`, `rem`, `%`, `vw`, `vh`, `vmin`, `vmax`, `pt`, `ch`, `ex`
-- Conservative `@supports`: unsupported modern color functions are skipped so
-  authors' hex fallbacks apply, instead of being mis-rendered
+- Conservative `@supports`: CSS Color 5 features outside the implemented set
+  (`contrast-color()`, `device-cmyk()`, custom `@color-profile`, `light-dark()` in
+  colour values) and gradient colour hints / length stop positions are skipped so
+  authors' fallbacks apply instead of being mis-rendered
 
 ### Layout & paint (`veyra-layout`, `veyra-paint`)
 - Block, inline, inline-block, flex, grid and table formatting contexts, with

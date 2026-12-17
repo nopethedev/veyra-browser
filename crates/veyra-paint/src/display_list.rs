@@ -12,7 +12,8 @@
 
 use std::sync::Arc;
 
-use veyra_common::{Color, Rect};
+use veyra_common::{Color, ColorSpace, HueInterpolation, Rect};
+use veyra_css::values::GradientPaintStop;
 
 use crate::fonts::Glyph;
 use crate::images::Image;
@@ -48,6 +49,21 @@ pub enum DrawOp {
     Line { x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color, clip: Rect },
     /// `Canvas::fill_gradient`; `stops` are sorted and span 0..=1.
     Gradient { r: Rect, angle_deg: f32, stops: Arc<[(f32, Color)]>, clip: Rect, radius: f32 },
+    /// `Canvas::fill_gradient_style`: kind 0 linear, 1 radial, 2 conic; params are
+    /// `[dir.x, dir.y, half, 0]`, `[cx, cy, rx, ry]` or `[cx, cy, from_rad, 0]`.
+    CssGradient {
+        r: Rect,
+        kind: u8,
+        params: [f32; 4],
+        stops: Arc<[GradientPaintStop]>,
+        space: ColorSpace,
+        hue: HueInterpolation,
+        repeating: bool,
+        first: f32,
+        period: f32,
+        clip: Rect,
+        radius: f32,
+    },
     Image { image: Arc<Image>, dst: Rect, clip: Rect, radius: f32, opacity: f32, smooth: bool },
     Glyph { glyph: Arc<Glyph>, x: i32, y: i32, color: Color, clip: Rect, opacity: f32 },
     /// `Canvas::composite`: nearest-neighbour mapping of the source onto `dst`.

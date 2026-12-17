@@ -50,19 +50,36 @@ Layout, measured with `scripts/layout_conformance.mjs` (case count in brackets):
 JavaScript and CSS APIs:
 
 - `CSS.supports()` answers from the same evaluator as `@supports`, so the two
-  cannot disagree; `grid-template-columns/rows: subgrid` is supported, while
-  anchors, `font-variation-settings` and relative colour syntax report
-  unsupported (animation composition, `timeline-scope` and `persist()`'s
-  replacement protection remain deferred).
-- **Modern CSS colours** `oklch()`, `oklab()`, `lab()`, `lch()`, `color()`
-  (`srgb`, `srgb-linear`, `display-p3`) and `color-mix()` in `srgb`,
-  `srgb-linear`, `display-p3`, `hsl`, `lab`, `lch`, `oklab` and `oklch`
-  (including hue interpolation methods and alpha premultiplication) are parsed and converted to sRGB for
-  painting, gradients, borders, shadows and canvas/SVG. `currentcolor` works
-  inside `color-mix()`, and `CSS.supports` validates these values. Pinned by
-  colour-space unit tests, a style test, an engine test and Chromium
-  conformance cases `color/modern-colour-spaces` and `color/colour-mix-spaces`.
-  Relative colour syntax (`oklch(from ...)`) is still unsupported.
+  cannot disagree; `grid-template-columns/rows: subgrid`, modern/relative
+  colour syntax and colour-space gradients are supported, while anchors and
+  `font-variation-settings` report unsupported (animation composition,
+  `timeline-scope` and `persist()`'s replacement protection remain deferred).
+- **Modern CSS colours** `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`,
+  `color()` (`srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`,
+  `rec2020`, `xyz`, `xyz-d50`, `xyz-d65`) and `color-mix()` in all of those
+  spaces plus `hsl` (including hue interpolation methods and alpha
+  premultiplication) are parsed, converted through XYZ D65 and clipped to sRGB
+  for painting, gradients, borders, shadows and canvas/SVG. The `/ alpha`
+  channel and `none` missing channels are honored. Relative colour syntax works
+  for `rgb()`, `hsl()`, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()` and
+  `color(from ...)`, with channel keywords, `calc()`, `none`, inherited alpha
+  and per-function channel clamping. Pinned by colour-space reference-value
+  unit tests, relative-colour tests, a style test, an engine pixel test and
+  Chromium conformance cases `color/modern-colour-spaces`,
+  `color/modern-colour-spaces-extended`, `color/colour-mix-spaces` and
+  `color/relative-colours`.
+- **Gradients** linear, radial and conic plus their `repeating-*` forms
+  paint with `in <colorspace>` (`srgb`, `srgb-linear`, `display-p3`, `a98-rgb`,
+  `prophoto-rgb`, `rec2020`, `xyz`, `xyz-d50`, `xyz-d65`, `hsl`, `hwb`, `lab`,
+  `lch`, `oklab`, `oklch`), hue interpolation methods, premultiplied alpha and
+  CSS stop-position fixup. Radial/conic geometry covers circles/ellipses,
+  closest/farthest side/corner and percentage/keyword centres; the GPU
+  display-list renderer mirrors the software pixel path. Pinned by parser and
+  canvas tests, an engine page pixel test, and the testsite visual fixtures.
+  Deferred CSS Color 5 / gradient extras: `contrast-color()`,
+  `device-cmyk()`, custom `@color-profile`, `light-dark()` inside colour values,
+  gradient colour-hint positions, and absolute-length radial centres/stop
+  positions (percentages, keywords and angles are supported).
 - **CSS nesting** (`&`, implicit descendant selectors, nested selector lists,
   and nested `@media`/`@supports`/`@container`/`@layer`) is expanded when the
   stylesheet is parsed into ordinary selectors, with the parent wrapped in
