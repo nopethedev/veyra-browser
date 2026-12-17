@@ -13,6 +13,7 @@ pub mod proxy;
 pub mod download;
 pub mod intercept;
 pub mod testserver;
+pub mod websocket;
 
 pub use client::{
     RedirectMode,
@@ -21,3 +22,4 @@ pub use client::{
 };
 pub use cookie::{Cookie, CookieJar, SameSite};
 pub use download::{Download, DownloadManager, DownloadStatus};
+pub use websocket::{WsEvent as NetWsEvent, WebSocketManager};

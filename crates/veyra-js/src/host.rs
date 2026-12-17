@@ -16,6 +16,34 @@ pub struct FetchResponse {
     pub response_type: String,
 }
 
+/// An event published by a host WebSocket connection.
+#[derive(Debug, Clone)]
+pub enum WsEvent {
+    Open {
+        id: u64,
+        protocol: String,
+        extensions: String,
+    },
+    Text {
+        id: u64,
+        text: String,
+    },
+    Binary {
+        id: u64,
+        data: Vec<u8>,
+    },
+    Error {
+        id: u64,
+        message: String,
+    },
+    Close {
+        id: u64,
+        code: u16,
+        reason: String,
+        was_clean: bool,
+    },
+}
+
 /// Services provided by the embedding browser.
 pub trait Host {
     fn log(&mut self, level: &str, message: &str);
@@ -40,6 +68,23 @@ pub trait Host {
     }
     fn storage_save(&mut self, _key: &str, _value: &str) {}
     fn storage_delete(&mut self, _key: &str) {}
+    fn ws_open(&mut self, _url: &str, _protocols: &[String]) -> Result<u64, String> {
+        Err("WebSocket is unavailable without a browser host".into())
+    }
+    fn ws_send(&mut self, _id: u64, _binary: bool, _data: &[u8]) -> Result<(), String> {
+        Err("WebSocket is unavailable without a browser host".into())
+    }
+    fn ws_close(&mut self, _id: u64, _code: Option<u16>, _reason: &str) {}
+    fn ws_poll(&mut self) -> Vec<WsEvent> {
+        Vec::new()
+    }
+    fn ws_buffered(&self, _id: u64) -> u64 {
+        0
+    }
+    fn ws_has_pending(&self) -> bool {
+        false
+    }
+    fn ws_shutdown(&mut self) {}
 }
 
 /// A host for tests and headless evaluation.

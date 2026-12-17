@@ -346,6 +346,7 @@ struct PageHost {
     /// reads the package instead of asking the network client.
     extension_packages: Vec<(String, PathBuf)>,
     extension_war: Vec<(String, Vec<veyra_ext::WebAccessibleResource>)>,
+    ws: veyra_net::WebSocketManager,
 }
 
 const CORS_SAFELISTED_RESPONSE_HEADERS: &[&str] = &[
@@ -733,6 +734,78 @@ impl Host for PageHost {
             let _ = std::fs::remove_file(path);
         }
     }
+
+    fn ws_open(&mut self, url: &str, protocols: &[String]) -> Result<u64, String> {
+        let base = Url::parse(&self.base)
+            .unwrap_or_else(|| Url::parse("about:blank").expect("blank"));
+        let target = base.resolve(url);
+        match target.scheme.as_str() {
+            "ws" | "wss" => {}
+            other => {
+                return Err(format!(
+                    "Failed to construct 'WebSocket': The URL's scheme must be ws or wss, not {other:?}"
+                ));
+            }
+        }
+        let origin = origin_of(&self.base);
+        self.ws.open(&target.to_string(), protocols, &origin)
+    }
+
+    fn ws_send(&mut self, id: u64, binary: bool, data: &[u8]) -> Result<(), String> {
+        self.ws.send(id, binary, data.to_vec())
+    }
+
+    fn ws_close(&mut self, id: u64, code: Option<u16>, reason: &str) {
+        self.ws.close(id, code, reason.to_string());
+    }
+
+    fn ws_poll(&mut self) -> Vec<veyra_js::WsEvent> {
+        self.ws
+            .poll()
+            .into_iter()
+            .map(|ev| match ev {
+                veyra_net::NetWsEvent::Open {
+                    id,
+                    protocol,
+                    extensions,
+                } => veyra_js::WsEvent::Open {
+                    id,
+                    protocol,
+                    extensions,
+                },
+                veyra_net::NetWsEvent::Text { id, text } => veyra_js::WsEvent::Text { id, text },
+                veyra_net::NetWsEvent::Binary { id, data } => {
+                    veyra_js::WsEvent::Binary { id, data }
+                }
+                veyra_net::NetWsEvent::Error { id, message } => {
+                    veyra_js::WsEvent::Error { id, message }
+                }
+                veyra_net::NetWsEvent::Close {
+                    id,
+                    code,
+                    reason,
+                    was_clean,
+                } => veyra_js::WsEvent::Close {
+                    id,
+                    code,
+                    reason,
+                    was_clean,
+                },
+            })
+            .collect()
+    }
+
+    fn ws_buffered(&self, id: u64) -> u64 {
+        self.ws.buffered(id)
+    }
+
+    fn ws_has_pending(&self) -> bool {
+        self.ws.has_pending()
+    }
+
+    fn ws_shutdown(&mut self) {
+        self.ws.shutdown();
+    }
 }
 
 impl PageHost {
@@ -929,6 +1002,8 @@ pub struct Page {
     /// `web_accessible_resources` per extension ID, copied from
     /// `LoadOptions`. A page reads only the paths an entry allows.
     pub extension_war: Vec<(String, Vec<veyra_ext::WebAccessibleResource>)>,
+    /// Cached prelude function that delivers WebSocket events into JS.
+    ws_pump: Value,
     /// The host that content scripts talk to. Deferred scripts run from
     /// `finish_load`, which needs it.
     pub extension_host: Option<Rc<RefCell<crate::extensions::ExtensionHost>>>,
@@ -1878,6 +1953,7 @@ impl Drop for Page {
     /// system) alive for the rest of the process. Nothing can observe the page
     /// after this point, so the roots are cleared explicitly.
     fn drop(&mut self) {
+        self.js.host.ws_shutdown();
         // Collect the JS values the engine holds outside the interpreter (DOM
         // wrappers, listeners, observers, custom-element constructors) before
         // clearing them, so the interpreter's graph walk can detach them too.
@@ -2210,6 +2286,7 @@ impl Page {
             storage_dir: opts.storage_dir.clone(),
             extension_packages: opts.extensions.clone(),
             extension_war: opts.extensions_war.clone(),
+            ws: veyra_net::WebSocketManager::new(client.tls_config()),
         };
         let mut js = Interp::new(Box::new(host));
         js.set_now(0.0);
@@ -2238,6 +2315,7 @@ impl Page {
         }
         let prelude_error = run_prelude(&mut js).err().map(|e| format!("prelude: {e}"));
         startup("prelude");
+        let ws_pump = js.get_global("__veyraWebSocketPump").unwrap_or(Value::Null);
 
         let mut page = Page {
             url: url.clone(),
@@ -2248,6 +2326,7 @@ impl Page {
             dpr: opts.dpr.clamp(0.5, MAX_DPR),
             state,
             js,
+            ws_pump,
             extension_worlds: Vec::new(),
             extension_errors: Vec::new(),
             extension_packages: opts.extensions.clone(),
@@ -5420,13 +5499,33 @@ impl Page {
         self.pump_within(Some(budget));
     }
 
+    fn pump_websocket_events(&mut self) -> bool {
+        if !self.js.host.ws_has_pending() {
+            return false;
+        }
+        if !self.ws_pump.is_callable() {
+            return false;
+        }
+        let f = self.ws_pump.clone();
+        match self.js.call_value(&f, Value::Undefined, Vec::new()) {
+            Ok(v) => v.as_f64().map(|n| n > 0.0).unwrap_or(false),
+            Err(e) => {
+                self.errors.push(format!("websocket: {e}"));
+                false
+            }
+        }
+    }
+
     fn pump_within(&mut self, budget: Option<Duration>) {
         let pt0 = Instant::now();
         self.drain_image_fetches();
         let pt_drain = pt0.elapsed();
         let deadline = budget.map(|b| Instant::now() + b);
         let expired = |d: Option<Instant>| d.map(|d| Instant::now() >= d).unwrap_or(false);
-        self.drain_script_errors();
+        let ws_initial = self.pump_websocket_events();
+        if ws_initial {
+            self.drain_script_errors();
+        }
         // Errors raised from promises, timers and observers used to vanish
         // here, which hid real bootstrap failures behind a silent page.
         if let Err(e) = self.js.run_microtasks() {
@@ -5447,6 +5546,7 @@ impl Page {
             if expired(deadline) {
                 break;
             }
+            let ws_ran = self.pump_websocket_events();
             self.flush_pending_imports();
             let scripts_ran = self.run_pending_scripts();
             let ran = match self.js.run_due_timers_within(now, deadline) {
@@ -5481,7 +5581,7 @@ impl Page {
                 crate::bindings::run_custom_element_lifecycle(&mut self.js, &self.state);
             }
             let mutated = self.flush_observers();
-            if ran == 0 && !mutated && !scripts_ran {
+            if ran == 0 && !mutated && !scripts_ran && !ws_ran {
                 break;
             }
         }

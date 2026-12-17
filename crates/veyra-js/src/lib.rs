@@ -15,6 +15,6 @@ pub mod typed;
 pub mod value;
 
 pub use bytecode::profile_report;
-pub use host::{FetchResponse, Host, NullHost};
+pub use host::{FetchResponse, Host, NullHost, WsEvent};
 pub use runtime::{Interp, Timer};
 pub use value::{JsError, ObjRef, Value};

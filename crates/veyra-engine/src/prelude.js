@@ -7,7 +7,7 @@
 // that feature-detects it: a library that finds `FormData` or
 // `Object.groupBy` will call it, so a stub that returns the wrong shape is
 // worse than none. Where a real implementation is impossible here (no
-// WebSocket transport, no service workers), the object behaves like a
+// EventSource transport or service workers), the object behaves like a
 // browser where the operation failed, asynchronously and through the normal
 // error path.
 (function () {
@@ -771,24 +771,259 @@
     target.dispatchEvent(ev);
   }
 
-  // No WebSocket/EventSource transport: they fail the way an unreachable
-  // server does, asynchronously, so page code reaches its error handlers.
-  var WS = eventTargetClass('WebSocket', function (url, protocols) {
-    this.url = String(url); this.protocol = ''; this.extensions = ''; this.binaryType = 'blob';
-    this.readyState = 0; this.bufferedAmount = 0;
-    this.onopen = this.onmessage = this.onerror = this.onclose = null;
-    var self = this;
-    setTimeout(function () {
-      self.readyState = 3;
-      fire(self, 'error');
-      fire(self, 'close', { code: 1006, reason: '', wasClean: false });
-    }, 0);
-  });
-  WS.prototype.send = function () { if (this.readyState === 0) { var e = new Error("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state."); e.name = 'InvalidStateError'; throw e; } };
-  WS.prototype.close = function () { this.readyState = 3; };
-  WS.CONNECTING = WS.prototype.CONNECTING = 0; WS.OPEN = WS.prototype.OPEN = 1;
-  WS.CLOSING = WS.prototype.CLOSING = 2; WS.CLOSED = WS.prototype.CLOSED = 3;
-  def(G, 'WebSocket', WS);
+  // ---- WebSocket: real socket through the host bridge --------------------
+  (function () {
+    var encoder = new TextEncoder();
+    var registry = {};
+    function wsError(name, message) {
+      try { return new DOMException(message, name); }
+      catch (e) { var err = new Error(message); err.name = name; return err; }
+    }
+    function wsEvent(type) {
+      try { return new Event(type); } catch (e) { return { type: type }; }
+    }
+    function wsMessageEvent(data, origin) {
+      try {
+        if (typeof MessageEvent === 'function') return new MessageEvent('message', { data: data, origin: origin });
+      } catch (e) {}
+      var ev = wsEvent('message');
+      try {
+        Object.defineProperty(ev, 'data', { value: data, enumerable: true, configurable: true });
+        Object.defineProperty(ev, 'origin', { value: origin, enumerable: true, configurable: true });
+      } catch (e) {}
+      return ev;
+    }
+    function wsCloseEvent(code, reason, wasClean) {
+      try {
+        if (typeof CloseEvent === 'function') {
+          return new CloseEvent('close', { code: code, reason: reason, wasClean: wasClean });
+        }
+      } catch (e) {}
+      var ev = wsEvent('close');
+      try {
+        Object.defineProperty(ev, 'code', { value: code, enumerable: true, configurable: true });
+        Object.defineProperty(ev, 'reason', { value: reason, enumerable: true, configurable: true });
+        Object.defineProperty(ev, 'wasClean', { value: wasClean, enumerable: true, configurable: true });
+      } catch (e) {}
+      return ev;
+    }
+    function wsOriginOf(href) {
+      var m = /^(wss?):\/\/(\[[^\]]+\]|[^\/:?#]+)(?::(\d+))?/i.exec(href);
+      if (!m) return '';
+      var scheme = m[1].toLowerCase() === 'wss' ? 'https' : 'http';
+      return scheme + '://' + m[2] + (m[3] ? ':' + m[3] : '');
+    }
+    function WebSocket(url, protocols) {
+      if (!(this instanceof WebSocket)) {
+        throw new TypeError("Failed to construct 'WebSocket': Please use the 'new' operator.");
+      }
+      if (arguments.length === 0) {
+        throw new TypeError("Failed to construct 'WebSocket': 1 argument required, but only 0 present.");
+      }
+      var raw = String(url);
+      var parsed;
+      try { parsed = new URL(raw, G.location && G.location.href ? G.location.href : 'about:blank'); }
+      catch (e) {
+        throw wsError('SyntaxError', "Failed to construct 'WebSocket': The URL '" + raw + "' is invalid.");
+      }
+      var href = parsed.href;
+      if (!/^wss?:\/\//i.test(href)) {
+        throw wsError('SyntaxError', "Failed to construct 'WebSocket': The URL's scheme must be either 'ws' or 'wss'. '" + raw + "' is not allowed.");
+      }
+      if (href.indexOf('#') >= 0) {
+        throw wsError('SyntaxError', "Failed to construct 'WebSocket': The URL contains a fragment identifier ('" + raw + "').");
+      }
+      var list = [];
+      if (protocols !== undefined) {
+        if (typeof protocols === 'string') {
+          list.push(protocols);
+        } else if (protocols !== null && typeof protocols === 'object' && typeof protocols[Symbol.iterator] === 'function') {
+          for (var p of protocols) list.push(String(p));
+        } else {
+          throw new TypeError("Failed to construct 'WebSocket': The protocols argument must be a string or a sequence of strings.");
+        }
+      }
+      this._listeners = {};
+      Object.defineProperty(this, '_binaryType', { value: 'blob', writable: true, configurable: true });
+      this.url = href;
+      this.protocol = '';
+      this.extensions = '';
+      this.readyState = 0;
+      this.onopen = null;
+      this.onmessage = null;
+      this.onerror = null;
+      this.onclose = null;
+      this._urlOrigin = wsOriginOf(href);
+      this._closedDispatched = false;
+      var id;
+      if (typeof __veyraWsOpen !== 'function') {
+        var self = this;
+        setTimeout(function () {
+          if (self.readyState === 3) return;
+          self.readyState = 3;
+          self.dispatchEvent(wsEvent('error'));
+          self.dispatchEvent(wsCloseEvent(1006, '', false));
+        }, 0);
+        return;
+      }
+      id = __veyraWsOpen(href, list);
+      this._id = id;
+      registry[id] = this;
+    }
+    WebSocket.prototype.addEventListener = function (type, fn, options) {
+      if (fn === null || fn === undefined) return;
+      var list = this._listeners[type] || (this._listeners[type] = []);
+      for (var i = 0; i < list.length; i++) if (list[i].fn === fn) return;
+      var once = !!(options && typeof options === 'object' && options.once);
+      var entry = { fn: fn, once: once };
+      list.push(entry);
+      if (options && typeof options === 'object' && options.signal) {
+        var self = this;
+        try {
+          options.signal.addEventListener('abort', function () { self.removeEventListener(type, fn); }, { once: true });
+        } catch (e) {}
+      }
+    };
+    WebSocket.prototype.removeEventListener = function (type, fn) {
+      var list = this._listeners[type];
+      if (!list) return;
+      this._listeners[type] = list.filter(function (entry) { return entry.fn !== fn; });
+    };
+    WebSocket.prototype.dispatchEvent = function (ev) {
+      if (!ev || typeof ev.type !== 'string') throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
+      try { Object.defineProperty(ev, 'target', { value: this, configurable: true }); } catch (e) {}
+      try { Object.defineProperty(ev, 'currentTarget', { value: this, configurable: true }); } catch (e) {}
+      var self = this;
+      var list = (this._listeners[ev.type] || []).slice();
+      for (var i = 0; i < list.length; i++) {
+        var entry = list[i];
+        if (entry.once) this.removeEventListener(ev.type, entry.fn);
+        try {
+          if (typeof entry.fn === 'function') entry.fn.call(self, ev);
+          else if (entry.fn && typeof entry.fn.handleEvent === 'function') entry.fn.handleEvent(ev);
+        } catch (e) { setTimeout(function () { throw e; }); }
+      }
+      var handler = this['on' + ev.type];
+      if (typeof handler === 'function') {
+        try { handler.call(self, ev); } catch (e) { setTimeout(function () { throw e; }); }
+      }
+      return !ev.defaultPrevented;
+    };
+    WebSocket.prototype.send = function (data) {
+      if (this.readyState === 0) {
+        throw wsError('InvalidStateError', "Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.");
+      }
+      if (this.readyState !== 1) return;
+      if (typeof data === 'string') {
+        __veyraWsSendText(this._id, data);
+        return;
+      }
+      if (typeof Blob === 'function' && data instanceof Blob) {
+        __veyraWsSendBinary(this._id, data._bytes || new Uint8Array(0));
+        return;
+      }
+      if (data && typeof data === 'object' && data._bytes instanceof Uint8Array) {
+        __veyraWsSendBinary(this._id, data._bytes);
+        return;
+      }
+      if (data instanceof ArrayBuffer || (ArrayBuffer.isView && ArrayBuffer.isView(data))) {
+        __veyraWsSendBinary(this._id, data);
+        return;
+      }
+      __veyraWsSendText(this._id, String(data));
+    };
+    WebSocket.prototype.close = function (code, reason) {
+      var hasCode = code !== undefined;
+      var c = 0;
+      if (hasCode) {
+        c = Math.trunc(Number(code)) & 0xffff;
+        if (c !== 1000 && !(c >= 3000 && c <= 4999)) {
+          throw wsError('InvalidAccessError', "Failed to execute 'close' on 'WebSocket': The code must be either 1000, or between 3000 and 4999. " + code + " is neither.");
+        }
+      }
+      var r = reason === undefined ? '' : String(reason);
+      if (r) {
+        if (encoder.encode(r).length > 123) {
+          throw wsError('SyntaxError', "Failed to execute 'close' on 'WebSocket': The close reason must not be greater than 123 UTF-8 bytes.");
+        }
+      }
+      if (this.readyState === 2 || this.readyState === 3) return;
+      this.readyState = 2;
+      if (this._id !== undefined && typeof __veyraWsClose === 'function') __veyraWsClose(this._id, hasCode ? 1 : 0, c, r);
+    };
+    Object.defineProperty(WebSocket.prototype, 'binaryType', {
+      get: function () { return this._binaryType; },
+      set: function (v) {
+        v = String(v);
+        if (v === 'blob' || v === 'arraybuffer') this._binaryType = v;
+      },
+      configurable: true,
+      enumerable: true
+    });
+    Object.defineProperty(WebSocket.prototype, 'bufferedAmount', {
+      get: function () {
+        if (this._id !== undefined && typeof __veyraWsBuffered === 'function') return __veyraWsBuffered(this._id);
+        return 0;
+      },
+      configurable: true,
+      enumerable: true
+    });
+    WebSocket.CONNECTING = WebSocket.prototype.CONNECTING = 0;
+    WebSocket.OPEN = WebSocket.prototype.OPEN = 1;
+    WebSocket.CLOSING = WebSocket.prototype.CLOSING = 2;
+    WebSocket.CLOSED = WebSocket.prototype.CLOSED = 3;
+    Object.defineProperty(WebSocket.prototype, 'constructor', { value: WebSocket, writable: true, configurable: true });
+    Object.defineProperty(WebSocket.prototype, Symbol.toStringTag, { value: 'WebSocket', configurable: true });
+    try { Object.setPrototypeOf(WebSocket.prototype, (G.EventTarget || Object).prototype); } catch (e) {}
+    def(G, 'WebSocket', WebSocket);
+
+    // Called by the page event loop whenever the host has queued events.
+    def(G, '__veyraWebSocketPump', function () {
+      if (typeof __veyraWsPoll !== 'function') return 0;
+      var events;
+      try { events = __veyraWsPoll(); } catch (e) { return 0; }
+      var count = 0;
+      for (var i = 0; i < events.length; i++) {
+        var ev = events[i];
+        var ws = registry[ev.id];
+        if (!ws) continue;
+        count++;
+        if (ev.type === 'open') {
+          if (ws.readyState !== 0) continue;
+          ws.protocol = ev.protocol || '';
+          ws.extensions = ev.extensions || '';
+          ws.readyState = 1;
+          ws.dispatchEvent(wsEvent('open'));
+        } else if (ev.type === 'message') {
+          if (ws.readyState === 3) continue;
+          var data;
+          if (ev.binary) {
+            if (ws.binaryType === 'arraybuffer') data = ev.data;
+            else {
+              try { data = new Blob([ev.data]); } catch (e) { data = ev.data; }
+            }
+          } else {
+            data = ev.data;
+          }
+          ws.dispatchEvent(wsMessageEvent(data, ws._urlOrigin));
+        } else if (ev.type === 'error') {
+          if (ws.readyState === 3) continue;
+          if (ws.readyState !== 2) ws.readyState = 2;
+          ws.dispatchEvent(wsEvent('error'));
+        } else if (ev.type === 'close') {
+          if (ws._closedDispatched) continue;
+          ws._closedDispatched = true;
+          ws.readyState = 3;
+          delete registry[ev.id];
+          ws.dispatchEvent(wsCloseEvent(ev.code, ev.reason || '', !!ev.wasClean));
+        }
+      }
+      return count;
+    });
+  })();
+
+  // No EventSource transport: it fails the way an unreachable server does,
+  // asynchronously, so page code reaches its error handlers.
   var ES = eventTargetClass('EventSource', function (url, opts) {
     this.url = String(url); this.withCredentials = !!(opts && opts.withCredentials); this.readyState = 0;
     this.onopen = this.onmessage = this.onerror = null;

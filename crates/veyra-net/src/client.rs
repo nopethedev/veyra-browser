@@ -373,6 +373,12 @@ struct Prefetched {
 }
 
 impl Client {
+    /// Shared TLS configuration (roots plus `SSL_CERT_FILE`) for connections
+    /// that manage their own socket, such as WebSocket.
+    pub fn tls_config(&self) -> Arc<ClientConfig> {
+        self.tls.clone()
+    }
+
     pub fn new() -> Result<Client> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut roots = rustls::RootCertStore::empty();

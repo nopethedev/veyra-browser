@@ -230,6 +230,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     // Blob is used for feature detection and for measuring serialised bodies;
     // pages only need its size/type surface in this engine.
     install_blob(it);
+    crate::ws_api::install(it);
     it.set_global(
         "Image",
         it.native("Image", 2, move |it, _, args| {
@@ -657,6 +658,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         ("TouchEvent", "touches,targetTouches,changedTouches,altKey,ctrlKey,metaKey,shiftKey"),
         ("ErrorEvent", "message,filename,lineno,colno,error"),
         ("MessageEvent", "data,origin,lastEventId,source,ports"),
+        ("CloseEvent", "code,reason,wasClean"),
         ("ProgressEvent", "lengthComputable,loaded,total"),
         ("PopStateEvent", "state"),
         ("HashChangeEvent", "oldURL,newURL"),

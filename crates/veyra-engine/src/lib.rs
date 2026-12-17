@@ -2,6 +2,7 @@
 //! CSSOM, runs JavaScript, performs layout and paints into a software canvas.
 
 pub mod bindings;
+pub mod ws_api;
 pub mod browser;
 pub mod browser_compat;
 pub mod canvas_api;

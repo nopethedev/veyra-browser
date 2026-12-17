@@ -94,6 +94,11 @@ and verified without a display.
 - Own HTTP/1.1 client over `rustls` (TLS 1.2/1.3) with `webpki-roots`
 - DNS resolution, connection reuse, chunked transfer decoding, gzip/deflate bodies
 - Redirect chains, cookie jar with attributes, in-memory + on-disk response cache
+- Real RFC 6455 `WebSocket` client for `ws://` and `wss://` over the same proxy and
+  TLS configuration as HTTP: subprotocol negotiation, masked client frames, text and
+  binary messages, ping/pong and fragmented frames, `binaryType`, `bufferedAmount`,
+  close handshakes and page-teardown socket shutdown. `permessage-deflate` is not
+  offered.
 - `file://`, `about:newtab` and `veyra://settings` document loading
 - 3 MB per-script cap, response size caps, timeouts
 
@@ -359,7 +364,7 @@ The fixtures live in `tests/fixtures/`:
   versionchange transactions. Not implemented: cursors, compound key paths, binary
   keys, multiEntry/unique enforcement, getKey/getAllKeys, onblocked/versionchange/
   close, and quota. A duplicate `add` reports `ConstraintError`.
-- **Iframes, workers, service workers, WebSocket**: not implemented.
+- **Iframes, workers, service workers, EventSource**: not implemented.
 - **Fonts**: bundled DejaVu faces plus system CJK fallbacks; webfont files are parsed
   but not downloaded as font resources.
 - **Forms**: inputs, textareas, selects and buttons lay out and accept text; they do

@@ -184,6 +184,14 @@ JavaScript and CSS APIs:
   Background worlds also have `fetch`, which serves package resources, so an
   async `onConnect` body that awaits `fetch(chrome.runtime.getURL(...))`
   registers its port listener (`mv3-async-port` fixture).
+- **Real WebSocket transport.** `new WebSocket(url, protocols)` supports `ws://`
+  and `wss://` through the browser's proxy and TLS settings, subprotocol
+  negotiation, masked client frames, text and binary messages (`ArrayBuffer`,
+  `ArrayBufferView`, `Blob`), `binaryType` (`blob`/`arraybuffer`), `protocol`,
+  `extensions`, `bufferedAmount`, ping/pong, fragmented frames and the close
+  handshake with standard close codes and `CloseEvent`. Failed connections fire
+  `error` then `close(1006, false)` and page teardown shuts sockets down.
+  `permessage-deflate` is not offered (no compression extension).
 - **`file:` resources** load on pages opened from disk. `@font-face` sources,
   CSS `background-image` and `<img>` all used to be dropped: the URL parser
   only accepted `data:` and http(s), and the loaders only spoke to the network
@@ -272,8 +280,9 @@ Ordered by how much they cost on real pages.
    a module with top-level await aborts that module (`__Suspend: await`), so a
    framework entry module that lazily loads a chunk stops there. `import()`
    followed by `.then()` works.
-3. **Missing globals.** There is no `WebSocket` global, so pages that feature-
-   detect it take a fallback path (or none).
+3. **`EventSource` transport.** `EventSource` still fails asynchronously through
+   its error path; there is no streaming HTTP event transport yet. `WebSocket`
+   is now real (see Completed).
 4. **Grid intrinsic sizing** still ignores `auto-fill`/`auto-fit` minimums (one
    repetition is assumed) and a `fr` track's automatic minimum when a grid is
    sized by its content.

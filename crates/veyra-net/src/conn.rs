@@ -198,6 +198,17 @@ impl Conn {
         self.transport.flush()
     }
 
+    pub fn tcp(&self) -> &TcpStream {
+        self.transport.tcp()
+    }
+
+    /// Hands the raw transport and any bytes already buffered after the HTTP
+    /// response to a protocol that owns its own framing (WebSocket).
+    pub fn into_parts(self) -> (Transport, Vec<u8>) {
+        let leftover = self.buf[self.pos..].to_vec();
+        (self.transport, leftover)
+    }
+
     pub fn is_stale(&self) -> bool {
         self.created.elapsed() > Duration::from_secs(55) || self.requests > 100
     }
