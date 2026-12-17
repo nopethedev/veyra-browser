@@ -190,7 +190,10 @@ A hand-written lexer, Pratt parser and bytecode VM with a tree-walking fallback 
 - Host APIs: `document` (including `document.fonts`), element/style/class APIs,
   `window`, `localStorage`/`sessionStorage`, `fetch` (synchronous-then-promise),
   `XMLHttpRequest`, `Image`, `structuredClone`, `setTimeout`/`setInterval`,
-  `requestAnimationFrame`, `MutationObserver`, `performance`, console, cookies
+  `requestAnimationFrame`, `MutationObserver`, `performance`, console, cookies,
+  and dedicated **Web Workers** on separate OS threads (structured-clone
+  `postMessage`, classic `importScripts`, module workers, `fetch`, timers,
+  `location`/`navigator`, `terminate()` and error events; transfer lists copy)
 - Errors are reported with stack traces into `veyra dump`; a failing script does not
   abort the page
 
@@ -371,7 +374,8 @@ The fixtures live in `tests/fixtures/`:
   versionchange transactions. Not implemented: cursors, compound key paths, binary
   keys, multiEntry/unique enforcement, getKey/getAllKeys, onblocked/versionchange/
   close, and quota. A duplicate `add` reports `ConstraintError`.
-- **Iframes, workers, service workers, EventSource**: not implemented.
+- **Dedicated Web Workers**: implemented end to end in `worker.rs` (`new Worker(url, {type})`, separate OS thread and JS global per worker, async structured-clone messaging both ways, `onmessage`/`onerror`/`addEventListener`, `terminate()`, `close()`, `importScripts`, module workers with relative imports, http(s)/blob:/data: script URLs, worker `fetch` over the shared network client, timers, console, `location`/`navigator`). Deferred: transfer-list ownership transfer (a copy is sent), `Blob`/`File`/`ImageBitmap` inside messages, `SharedWorker`/`ServiceWorker`/nested workers, blob URLs fetched from inside a worker, and cross-origin CORS enforcement on worker `fetch`.
+- **Iframes, shared/service workers, EventSource**: not implemented.
 - **Fonts**: bundled DejaVu faces plus system CJK fallbacks; webfont files are parsed
   but not downloaded as font resources.
 - **Forms**: inputs, textareas, selects and buttons lay out and accept text; they do

@@ -255,6 +255,9 @@ pub struct Interp {
     /// `super`.
     pending_new_target: Option<Value>,
     pub current_source: Option<String>,
+    /// Optional kill switch for a worker thread: checked by the interpreter's
+    /// periodic turn check so `terminate()` can stop a busy loop.
+    pub abort_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub output: Vec<String>,
     pub symbol_seq: u64,
     /// Prototypes of ArrayBuffer, DataView and the typed arrays.
@@ -434,6 +437,7 @@ impl Interp {
             new_targets: Vec::new(),
             pending_new_target: None,
             current_source: None,
+            abort_flag: None,
             output: Vec::new(),
             symbol_seq: 1,
             typed: None,
@@ -760,6 +764,11 @@ impl Interp {
     }
 
     pub(crate) fn check_turn(&self) -> Result<(), JsError> {
+        if let Some(flag) = &self.abort_flag {
+            if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(JsError::range_error("worker terminated"));
+            }
+        }
         if std::env::var_os("VEYRA_DEBUG_SAMPLE").is_some() {
             let ms = self.started.elapsed().as_millis() as u64;
             if self.turn_started.elapsed().as_millis() > 1500

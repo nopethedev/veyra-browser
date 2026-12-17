@@ -18,6 +18,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     let root = state.borrow().doc.root;
     let document = wrap(it, &state, root);
     it.set_global("document", document.clone());
+    crate::worker::install(it, state.clone());
 
     // Window named properties: `<div id=nav>` is `window.nav` and the bare
     // global `nav` when no script defined that name (HTML §7.2.2.3; old pages

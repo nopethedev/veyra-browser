@@ -19,6 +19,7 @@ pub mod state;
 pub mod style_api;
 pub mod webgl_api;
 pub mod waapi_api;
+pub mod worker;
 mod webgl_constants;
 
 pub use browser::{Bookmark, Browser, HistoryEntry, Tab};

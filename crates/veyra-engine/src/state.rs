@@ -290,6 +290,8 @@ pub struct DomState {
     /// set and cookies a page writes travel with its requests (a session id, a
     /// visitor id) instead of living only inside the page.
     pub client: Option<std::sync::Arc<veyra_net::Client>>,
+    /// Dedicated worker threads owned by this page.
+    pub workers: Rc<RefCell<crate::worker::WorkerRegistry>>,
     /// Set when script assigns a new image `src`; the page fetches it at the
     /// next pump.
     pub images_dirty: bool,
@@ -459,6 +461,7 @@ impl DomState {
             script_base: None,
             cookies: Vec::new(),
             client: None,
+            workers: Rc::new(RefCell::new(crate::worker::WorkerRegistry::default())),
             images_dirty: false,
             custom_elements: HashMap::new(),
             custom_element_waiters: HashMap::new(),

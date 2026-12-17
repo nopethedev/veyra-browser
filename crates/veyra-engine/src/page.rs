@@ -1953,6 +1953,11 @@ impl Drop for Page {
     /// system) alive for the rest of the process. Nothing can observe the page
     /// after this point, so the roots are cleared explicitly.
     fn drop(&mut self) {
+        if let Ok(s) = self.state.try_borrow() {
+            let workers = s.workers.clone();
+            drop(s);
+            workers.borrow_mut().terminate_all();
+        }
         self.js.host.ws_shutdown();
         // Collect the JS values the engine holds outside the interpreter (DOM
         // wrappers, listeners, observers, custom-element constructors) before
@@ -5523,7 +5528,8 @@ impl Page {
         let deadline = budget.map(|b| Instant::now() + b);
         let expired = |d: Option<Instant>| d.map(|d| Instant::now() >= d).unwrap_or(false);
         let ws_initial = self.pump_websocket_events();
-        if ws_initial {
+        let worker_initial = crate::worker::deliver_events(&mut self.js, &self.state);
+        if ws_initial || worker_initial {
             self.drain_script_errors();
         }
         // Errors raised from promises, timers and observers used to vanish
@@ -5547,6 +5553,7 @@ impl Page {
                 break;
             }
             let ws_ran = self.pump_websocket_events();
+            let worker_ran = crate::worker::deliver_events(&mut self.js, &self.state);
             self.flush_pending_imports();
             let scripts_ran = self.run_pending_scripts();
             let ran = match self.js.run_due_timers_within(now, deadline) {
@@ -5581,7 +5588,7 @@ impl Page {
                 crate::bindings::run_custom_element_lifecycle(&mut self.js, &self.state);
             }
             let mutated = self.flush_observers();
-            if ran == 0 && !mutated && !scripts_ran && !ws_ran {
+            if ran == 0 && !mutated && !scripts_ran && !ws_ran && !worker_ran {
                 break;
             }
         }

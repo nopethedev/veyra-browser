@@ -250,6 +250,26 @@ pub fn uint8_array(it: &mut Interp, bytes: Vec<u8>) -> Value {
     new_typed(it, TaKind::U8, bytes)
 }
 
+/// A new `DataView` over a fresh buffer holding `bytes`.
+pub fn new_data_view(it: &mut Interp, bytes: Vec<u8>) -> Value {
+    let length = bytes.len();
+    let (buffer, data) = new_buffer(it, bytes);
+    let obj = it.object();
+    let o = obj.as_object().unwrap().clone();
+    {
+        let mut b = o.borrow_mut();
+        b.kind = ObjKind::DataView(Box::new(View {
+            kind: TaKind::U8,
+            bytes: data,
+            buffer,
+            offset: 0,
+            length,
+        }));
+        b.proto = Some(protos(it).data_view);
+    }
+    Value::Object(o)
+}
+
 fn make_view(
     it: &mut Interp,
     kind: TaKind,
