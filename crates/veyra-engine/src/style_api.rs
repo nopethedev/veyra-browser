@@ -381,7 +381,10 @@ pub fn make_dataset(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId
 /// only rebuilt between turns, so refresh it when the DOM moved on.
 fn ensure_styles(st: &Rc<RefCell<DomState>>) {
     let stale = {
-        let s = st.borrow();
+        let mut s = st.borrow_mut();
+        if s.styles.has_active_transitions() {
+            s.render_transitions_now();
+        }
         s.styles_seq != s.mutation_seq
     };
     if stale {
@@ -442,7 +445,8 @@ pub fn make_computed_style(
         "alignContent", "gridTemplateAreas", "gridAutoColumns", "gridAutoRows", "flexDirection",
         "flexGrow", "flexShrink", "flexBasis", "minWidth", "maxWidth", "minHeight", "maxHeight",
         "boxSizing", "objectFit", "cursor", "border", "borderWidth", "borderStyle", "borderColor",
-        "content",
+        "transitionProperty", "transitionDuration", "transitionDelay", "transitionTimingFunction",
+        "transition", "content",
     ] {
         let kebab = camel_to_kebab(prop);
         getter(it, &o, prop, state, node, move |_, st, n| {
@@ -813,6 +817,63 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
         "row-gap" => format!("{}px", css_num(style.row_gap.resolve_or(0.0, 0.0))),
         "column-gap" => format!("{}px", css_num(style.column_gap.resolve_or(0.0, 0.0))),
         "opacity" => css_num(style.opacity),
+        "transition-property" => {
+            if style.transition_properties.is_empty() {
+                "all".into()
+            } else {
+                style.transition_properties.join(", ")
+            }
+        }
+        "transition-duration" => {
+            let d = if style.transition_durations.is_empty() {
+                vec![0.0]
+            } else {
+                style.transition_durations.clone()
+            };
+            d.iter().map(|ms| time_css_ms(*ms)).collect::<Vec<_>>().join(", ")
+        }
+        "transition-delay" => {
+            let d = if style.transition_delays.is_empty() {
+                vec![0.0]
+            } else {
+                style.transition_delays.clone()
+            };
+            d.iter().map(|ms| time_css_ms(*ms)).collect::<Vec<_>>().join(", ")
+        }
+        "transition-timing-function" => {
+            if style.transition_timings.is_empty() {
+                "ease".into()
+            } else {
+                style.transition_timings.iter().map(|t| t.css()).collect::<Vec<_>>().join(", ")
+            }
+        }
+        "transition" => {
+            let props: Vec<String> = if style.transition_properties.is_empty() {
+                vec!["all".into()]
+            } else {
+                style.transition_properties.clone()
+            };
+            let n = props
+                .len()
+                .max(style.transition_durations.len())
+                .max(style.transition_delays.len())
+                .max(style.transition_timings.len())
+                .max(1);
+            let mut out = Vec::new();
+            for i in 0..n {
+                let p = &props[i % props.len()];
+                let d = style.transition_durations.get(i % style.transition_durations.len().max(1)).copied().unwrap_or(0.0);
+                let delay = style.transition_delays.get(i % style.transition_delays.len().max(1)).copied().unwrap_or(0.0);
+                let timing = style.transition_timings.get(i % style.transition_timings.len().max(1)).copied().unwrap_or(veyra_css::style::TransitionTiming::Ease);
+                let mut part = format!("{p} {} {}", time_css_ms(d), timing.css());
+                if delay != 0.0 {
+                    part.push(' ');
+                    part.push_str(&time_css_ms(delay));
+                }
+                out.push(part);
+            }
+            out.join(", ")
+        }
         "visibility" => match style.visibility {
             Visibility::Visible => "visible",
             Visibility::Hidden => "hidden",
@@ -1046,6 +1107,14 @@ fn color_css(c: Color) -> String {
 
 /// Serializes a CSS number the way browsers do: at most six significant
 /// digits, trailing zeros dropped (`13.333333px` prints as `13.3333px`).
+fn time_css_ms(ms: f32) -> String {
+    if !ms.is_finite() || ms == 0.0 {
+        return "0s".into();
+    }
+    let s = ms as f64 / 1000.0;
+    format!("{}s", crate::style_api::css_num(s as f32))
+}
+
 pub fn css_num(v: f32) -> String {
     if !v.is_finite() {
         return if v.is_nan() { "0".into() } else { v.to_string() };

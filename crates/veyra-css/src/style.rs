@@ -482,11 +482,311 @@ pub struct ComputedStyle {
     /// no animation clock; an infinite one is left at its declared style.
     pub animation_name: Option<String>,
     pub animation_infinite: bool,
+    /// `transition-property` list; empty means the initial `all`.
+    pub transition_properties: Vec<String>,
+    /// `transition-duration` values in milliseconds; empty means `0s`.
+    pub transition_durations: Vec<f32>,
+    /// `transition-delay` values in milliseconds; empty means `0s`.
+    pub transition_delays: Vec<f32>,
+    /// `transition-timing-function` list; empty means `ease`.
+    pub transition_timings: Vec<TransitionTiming>,
     pub box_shadows: Vec<BoxShadow>,
     /// Custom properties in scope. Shared with the parent until this element
     /// changes one: Wikipedia's `:root` defines ~200 variables, and an owned
     /// copy per element cost ~250 MB on a long article.
     pub custom_properties: std::rc::Rc<HashMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TransitionTiming {
+    Ease,
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    CubicBezier(f32, f32, f32, f32),
+    Steps(u32, bool),
+}
+
+impl TransitionTiming {
+    pub fn apply(&self, x: f32) -> f32 {
+        let x = x.clamp(0.0, 1.0);
+        match *self {
+            TransitionTiming::Linear => x,
+            TransitionTiming::Ease => cubic_bezier(0.25, 0.1, 0.25, 1.0, x),
+            TransitionTiming::EaseIn => cubic_bezier(0.42, 0.0, 1.0, 1.0, x),
+            TransitionTiming::EaseOut => cubic_bezier(0.0, 0.0, 0.58, 1.0, x),
+            TransitionTiming::EaseInOut => cubic_bezier(0.42, 0.0, 0.58, 1.0, x),
+            TransitionTiming::CubicBezier(a, b, c, d) => cubic_bezier(a, b, c, d, x),
+            TransitionTiming::Steps(n, start) => {
+                if n == 0 {
+                    1.0
+                } else if start {
+                    ((x * n as f32).floor() + 1.0).clamp(0.0, n as f32) / n as f32
+                } else {
+                    (x * n as f32).floor().clamp(0.0, n as f32) / n as f32
+                }
+            }
+        }
+    }
+
+    pub fn css(&self) -> String {
+        match *self {
+            TransitionTiming::Ease => "ease".into(),
+            TransitionTiming::Linear => "linear".into(),
+            TransitionTiming::EaseIn => "ease-in".into(),
+            TransitionTiming::EaseOut => "ease-out".into(),
+            TransitionTiming::EaseInOut => "ease-in-out".into(),
+            TransitionTiming::CubicBezier(a, b, c, d) => {
+                format!("cubic-bezier({a}, {b}, {c}, {d})")
+            }
+            TransitionTiming::Steps(n, start) => {
+                if *self == TransitionTiming::Steps(1, true) {
+                    "step-start".into()
+                } else if *self == TransitionTiming::Steps(1, false) {
+                    "step-end".into()
+                } else {
+                    format!("steps({n}, {})", if start { "jump-start" } else { "jump-end" })
+                }
+            }
+        }
+    }
+}
+
+fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    let cx = |t: f32| 3.0 * (1.0 - t) * (1.0 - t) * t * x1 + 3.0 * (1.0 - t) * t * t * x2 + t * t * t;
+    let cy = |t: f32| 3.0 * (1.0 - t) * (1.0 - t) * t * y1 + 3.0 * (1.0 - t) * t * t * y2 + t * t * t;
+    let mut lo = 0.0f32;
+    let mut hi = 1.0f32;
+    for _ in 0..24 {
+        let mid = (lo + hi) * 0.5;
+        if cx(mid) < x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    cy((lo + hi) * 0.5).clamp(0.0, 1.0)
+}
+
+fn parse_transition_time_ms(s: &str) -> Option<f32> {
+    let t = s.trim().to_ascii_lowercase();
+    if let Some(n) = t.strip_suffix("ms") {
+        return n.trim().parse::<f32>().ok();
+    }
+    if let Some(n) = t.strip_suffix('s') {
+        return n.trim().parse::<f32>().ok().map(|v| v * 1000.0);
+    }
+    if t == "0" {
+        return Some(0.0);
+    }
+    None
+}
+
+fn parse_transition_timing(s: &str) -> Option<TransitionTiming> {
+    let t = s.trim().to_ascii_lowercase();
+    let args = |body: &str| -> Vec<f32> {
+        crate::values::split_commas(body)
+            .iter()
+            .filter_map(|a| a.trim().parse::<f32>().ok())
+            .collect()
+    };
+    if t == "ease" {
+        Some(TransitionTiming::Ease)
+    } else if t == "linear" {
+        Some(TransitionTiming::Linear)
+    } else if t == "ease-in" {
+        Some(TransitionTiming::EaseIn)
+    } else if t == "ease-out" {
+        Some(TransitionTiming::EaseOut)
+    } else if t == "ease-in-out" {
+        Some(TransitionTiming::EaseInOut)
+    } else if t == "step-start" {
+        Some(TransitionTiming::Steps(1, true))
+    } else if t == "step-end" {
+        Some(TransitionTiming::Steps(1, false))
+    } else if let Some(body) = t.strip_prefix("cubic-bezier(").and_then(|b| b.strip_suffix(')')) {
+        let a = args(body);
+        if a.len() == 4 {
+            Some(TransitionTiming::CubicBezier(a[0], a[1], a[2], a[3]))
+        } else {
+            None
+        }
+    } else if let Some(body) = t.strip_prefix("steps(").and_then(|b| b.strip_suffix(')')) {
+        let parts: Vec<&str> = body.split(',').map(|p| p.trim()).collect();
+        let n: u32 = parts.first().and_then(|p| p.parse().ok())?;
+        let pos = parts.get(1).copied().unwrap_or("end");
+        let start = matches!(pos, "start" | "jump-start");
+        Some(TransitionTiming::Steps(n.max(1), start))
+    } else {
+        None
+    }
+}
+
+impl ComputedStyle {
+    /// The transition entry that applies to one canonical property, if any
+    /// with a non-zero duration. Lists repeat cyclically as CSS specifies.
+    pub fn transition_for(&self, key: &str) -> Option<(f32, f32, TransitionTiming)> {
+        let default_props = ["all".to_string()];
+        let props: &[String] = if self.transition_properties.is_empty() {
+            &default_props
+        } else {
+            &self.transition_properties
+        };
+        let idx = props.iter().position(|p| {
+            p == "all"
+                || p == key
+                || (key == "background-color" && p == "background")
+                || (key.starts_with("margin-") && p == "margin")
+                || (key.starts_with("padding-") && p == "padding")
+                || (key.ends_with("-color") && p == "border-color" && key.starts_with("border-"))
+                || (key.starts_with("border-") && matches!(p.as_str(), "border" | "border-width" | "border-color"))
+                || (matches!(key, "top" | "right" | "bottom" | "left") && p == "inset")
+        })?;
+        let cyc = |len: usize| if len == 0 { 0 } else { idx % len };
+        let dur = self.transition_durations.get(cyc(self.transition_durations.len())).copied().unwrap_or(0.0);
+        let delay = self.transition_delays.get(cyc(self.transition_delays.len())).copied().unwrap_or(0.0);
+        let timing = self.transition_timings.get(cyc(self.transition_timings.len())).copied().unwrap_or(TransitionTiming::Ease);
+        if dur > 0.0 {
+            Some((dur, delay.max(0.0), timing))
+        } else {
+            None
+        }
+    }
+}
+
+/// Canonical property names whose values can be interpolated, limited to
+/// what the paint and layout engines already store on ComputedStyle.
+pub fn changed_transition_properties(from: &ComputedStyle, to: &ComputedStyle) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |k: &str| out.push(k.to_string());
+    if from.opacity != to.opacity { push("opacity"); }
+    if from.transform != to.transform { push("transform"); }
+    if from.color != to.color { push("color"); }
+    if from.background_color != to.background_color { push("background-color"); }
+    if from.border_radius != to.border_radius { push("border-radius"); }
+    for (i, side) in ["top", "right", "bottom", "left"].iter().enumerate() {
+        if from.border_color[i] != to.border_color[i] { push(&format!("border-{side}-color")); }
+    }
+    if from.width != to.width { push("width"); }
+    if from.height != to.height { push("height"); }
+    if from.min_width != to.min_width { push("min-width"); }
+    if from.min_height != to.min_height { push("min-height"); }
+    if from.max_width != to.max_width { push("max-width"); }
+    if from.max_height != to.max_height { push("max-height"); }
+    if from.top != to.top { push("top"); }
+    if from.right != to.right { push("right"); }
+    if from.bottom != to.bottom { push("bottom"); }
+    if from.left != to.left { push("left"); }
+    for (i, side) in ["top", "right", "bottom", "left"].iter().enumerate() {
+        let a = [from.margin.top, from.margin.right, from.margin.bottom, from.margin.left][i];
+        let b = [to.margin.top, to.margin.right, to.margin.bottom, to.margin.left][i];
+        if a != b { push(&format!("margin-{side}")); }
+        let a = [from.padding.top, from.padding.right, from.padding.bottom, from.padding.left][i];
+        let b = [to.padding.top, to.padding.right, to.padding.bottom, to.padding.left][i];
+        if a != b { push(&format!("padding-{side}")); }
+        let a = [from.border_width.top, from.border_width.right, from.border_width.bottom, from.border_width.left][i];
+        let b = [to.border_width.top, to.border_width.right, to.border_width.bottom, to.border_width.left][i];
+        if a != b { push(&format!("border-{side}-width")); }
+    }
+    if (from.font_size - to.font_size).abs() > 1e-6 { push("font-size"); }
+    if (from.letter_spacing - to.letter_spacing).abs() > 1e-6 { push("letter-spacing"); }
+    out
+}
+
+fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn lerp_color(a: Color, b: Color, t: f32) -> Color {
+    let ch = |x: u8, y: u8| -> u8 {
+        (x as f32 + (y as f32 - x as f32) * t).clamp(0.0, 255.0).round() as u8
+    };
+    Color { r: ch(a.r, b.r), g: ch(a.g, b.g), b: ch(a.b, b.b), a: ch(a.a, b.a) }
+}
+
+fn lerp_length(a: Length, b: Length, t: f32) -> Length {
+    use Length::*;
+    if a == b {
+        return b;
+    }
+    match (a, b) {
+        (Px(x), Px(y)) => Px(lerp_f32(x, y, t)),
+        (Percent(x), Percent(y)) => Percent(lerp_f32(x, y, t)),
+        (Calc { px: p1, pct: q1 }, Calc { px: p2, pct: q2 }) => {
+            Calc { px: lerp_f32(p1, p2, t), pct: lerp_f32(q1, q2, t) }
+        }
+        (Px(x), Percent(y)) => Calc { px: x * (1.0 - t), pct: y * t },
+        (Percent(x), Px(y)) => Calc { px: y * t, pct: x * (1.0 - t) },
+        (Calc { px: p, pct: q }, Px(y)) => Calc { px: lerp_f32(p, y, t), pct: q * (1.0 - t) },
+        (Px(x), Calc { px: p, pct: q }) => Calc { px: lerp_f32(x, p, t), pct: q * t },
+        (Calc { px: p, pct: q }, Percent(y)) => Calc { px: p * (1.0 - t), pct: lerp_f32(q, y, t) },
+        (Percent(x), Calc { px: p, pct: q }) => Calc { px: p * t, pct: lerp_f32(x, q, t) },
+        _ => b,
+    }
+}
+
+fn lerp_transform(a: &Transform2D, b: &Transform2D, t: f32) -> Transform2D {
+    Transform2D {
+        a: lerp_f32(a.a, b.a, t),
+        b: lerp_f32(a.b, b.b, t),
+        c: lerp_f32(a.c, b.c, t),
+        d: lerp_f32(a.d, b.d, t),
+        e: lerp_f32(a.e, b.e, t),
+        f: lerp_f32(a.f, b.f, t),
+        ew: lerp_f32(a.ew, b.ew, t),
+        eh: lerp_f32(a.eh, b.eh, t),
+        fw: lerp_f32(a.fw, b.fw, t),
+        fh: lerp_f32(a.fh, b.fh, t),
+    }
+}
+
+/// Writes the interpolated value of `key` from `from` to `to` into `out`.
+pub fn apply_interpolated_property(out: &mut ComputedStyle, key: &str, from: &ComputedStyle, to: &ComputedStyle, t: f32) {
+    let t = t.clamp(0.0, 1.0);
+    match key {
+        "opacity" => out.opacity = lerp_f32(from.opacity, to.opacity, t).clamp(0.0, 1.0),
+        "transform" => {
+            out.transform = match (from.transform, to.transform) {
+                (Some(a), Some(b)) => Some(lerp_transform(&a, &b, t)),
+                (None, Some(b)) => Some(lerp_transform(&Transform2D::IDENTITY, &b, t)),
+                (Some(a), None) => Some(lerp_transform(&a, &Transform2D::IDENTITY, t)),
+                _ => to.transform,
+            };
+        }
+        "color" => out.color = lerp_color(from.color, to.color, t),
+        "background-color" => out.background_color = lerp_color(from.background_color, to.background_color, t),
+        "border-radius" => out.border_radius = lerp_f32(from.border_radius, to.border_radius, t),
+        "width" => out.width = lerp_length(from.width, to.width, t),
+        "height" => out.height = lerp_length(from.height, to.height, t),
+        "min-width" => out.min_width = lerp_length(from.min_width, to.min_width, t),
+        "min-height" => out.min_height = lerp_length(from.min_height, to.min_height, t),
+        "max-width" => out.max_width = lerp_length(from.max_width, to.max_width, t),
+        "max-height" => out.max_height = lerp_length(from.max_height, to.max_height, t),
+        "top" => out.top = lerp_length(from.top, to.top, t),
+        "right" => out.right = lerp_length(from.right, to.right, t),
+        "bottom" => out.bottom = lerp_length(from.bottom, to.bottom, t),
+        "left" => out.left = lerp_length(from.left, to.left, t),
+        "font-size" => out.font_size = lerp_f32(from.font_size, to.font_size, t),
+        "letter-spacing" => out.letter_spacing = lerp_f32(from.letter_spacing, to.letter_spacing, t),
+        k if k.starts_with("border-") && k.ends_with("-color") => {
+            let i = match k.split('-').nth(1) { Some("top") => 0, Some("right") => 1, Some("bottom") => 2, _ => 3 };
+            out.border_color[i] = lerp_color(from.border_color[i], to.border_color[i], t);
+        }
+        k if k.starts_with("margin-") => {
+            let v = match k { "margin-top" => lerp_length(from.margin.top, to.margin.top, t), "margin-right" => lerp_length(from.margin.right, to.margin.right, t), "margin-bottom" => lerp_length(from.margin.bottom, to.margin.bottom, t), _ => lerp_length(from.margin.left, to.margin.left, t) };
+            match k { "margin-top" => out.margin.top = v, "margin-right" => out.margin.right = v, "margin-bottom" => out.margin.bottom = v, _ => out.margin.left = v }
+        }
+        k if k.starts_with("padding-") => {
+            let v = match k { "padding-top" => lerp_length(from.padding.top, to.padding.top, t), "padding-right" => lerp_length(from.padding.right, to.padding.right, t), "padding-bottom" => lerp_length(from.padding.bottom, to.padding.bottom, t), _ => lerp_length(from.padding.left, to.padding.left, t) };
+            match k { "padding-top" => out.padding.top = v, "padding-right" => out.padding.right = v, "padding-bottom" => out.padding.bottom = v, _ => out.padding.left = v }
+        }
+        k if k.starts_with("border-") && k.ends_with("-width") => {
+            let v = match k { "border-top-width" => lerp_length(from.border_width.top, to.border_width.top, t), "border-right-width" => lerp_length(from.border_width.right, to.border_width.right, t), "border-bottom-width" => lerp_length(from.border_width.bottom, to.border_width.bottom, t), _ => lerp_length(from.border_width.left, to.border_width.left, t) };
+            match k { "border-top-width" => out.border_width.top = v, "border-right-width" => out.border_width.right = v, "border-bottom-width" => out.border_width.bottom = v, _ => out.border_width.left = v }
+        }
+        _ => {}
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -523,6 +823,10 @@ impl ComputedStyle {
         c.mask_size = self.mask_size;
         c.mask_position = self.mask_position;
         c.mask_repeat = self.mask_repeat;
+        c.transition_properties = self.transition_properties.clone();
+        c.transition_durations = self.transition_durations.clone();
+        c.transition_delays = self.transition_delays.clone();
+        c.transition_timings = self.transition_timings.clone();
         c.custom_properties = self.custom_properties.clone();
         c == *self
     }
@@ -658,6 +962,10 @@ impl ComputedStyle {
             transform_origin: (Length::percent(50.0), Length::percent(50.0)),
             animation_name: None,
             animation_infinite: false,
+            transition_properties: Vec::new(),
+            transition_durations: Vec::new(),
+            transition_delays: Vec::new(),
+            transition_timings: Vec::new(),
             box_shadows: Vec::new(),
             custom_properties: std::rc::Rc::new(HashMap::new()),
         }
@@ -1880,9 +2188,83 @@ impl ComputedStyle {
                     }
                 }
             }
+            "transition-property" => {
+                self.transition_properties = split_commas(v)
+                    .into_iter()
+                    .map(|p| p.trim().to_ascii_lowercase())
+                    .filter(|p| !p.is_empty())
+                    .collect();
+            }
+            "transition-duration" => {
+                let list: Vec<f32> = split_commas(v)
+                    .iter()
+                    .filter_map(|t| parse_transition_time_ms(t))
+                    .collect();
+                if !list.is_empty() {
+                    self.transition_durations = list;
+                }
+            }
+            "transition-delay" => {
+                let list: Vec<f32> = split_commas(v)
+                    .iter()
+                    .filter_map(|t| parse_transition_time_ms(t))
+                    .collect();
+                if !list.is_empty() {
+                    self.transition_delays = list;
+                }
+            }
+            "transition-timing-function" => {
+                let list: Vec<TransitionTiming> = split_commas(v)
+                    .iter()
+                    .filter_map(|t| parse_transition_timing(t))
+                    .collect();
+                if !list.is_empty() {
+                    self.transition_timings = list;
+                }
+            }
+            "transition-behavior" => {}
+            "transition" => {
+                let mut props = Vec::new();
+                let mut durs = Vec::new();
+                let mut delays = Vec::new();
+                let mut timings = Vec::new();
+                for part in split_commas(v) {
+                    let mut prop = "all".to_string();
+                    let mut dur = 0.0f32;
+                    let mut delay = 0.0f32;
+                    let mut timing = TransitionTiming::Ease;
+                    let mut seen_time = false;
+                    let mut seen_prop = false;
+                    for tok in crate::values::split_top_level_ws(&part) {
+                        let low = tok.to_ascii_lowercase();
+                        if let Some(ms) = parse_transition_time_ms(tok) {
+                            if !seen_time {
+                                dur = ms;
+                                seen_time = true;
+                            } else {
+                                delay = ms;
+                            }
+                        } else if let Some(t) = parse_transition_timing(tok) {
+                            timing = t;
+                        } else if !seen_prop {
+                            prop = low;
+                            seen_prop = true;
+                        }
+                    }
+                    props.push(prop);
+                    durs.push(dur);
+                    delays.push(delay);
+                    timings.push(timing);
+                }
+                if !props.is_empty() {
+                    self.transition_properties = props;
+                    self.transition_durations = durs;
+                    self.transition_delays = delays;
+                    self.transition_timings = timings;
+                }
+            }
             // Properties we knowingly ignore but do not treat as errors.
-            "transition" | "transition-property" | "transition-duration" | "transition-timing-function"
-            | "animation-duration"
+            "animation-duration"
             | "text-shadow" | "filter" | "backdrop-filter" | "will-change"
             | "user-select" | "-webkit-user-select" | "pointer-events" | "outline" | "outline-offset"
             | "outline-color" | "outline-style" | "outline-width" | "caret-color" | "resize" | "scroll-behavior" | "touch-action"

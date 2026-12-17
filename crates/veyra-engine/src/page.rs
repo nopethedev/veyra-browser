@@ -2781,6 +2781,7 @@ impl Page {
         {
             let mut s = state_mut!();
             let mut dirty: Vec<NodeId> = s.layout_dirty.drain().collect();
+            let transition_frame = std::mem::replace(&mut s.transition_layout_frame, false);
             if dirty.len() > 1 {
                 let all: HashSet<NodeId> = dirty.iter().copied().collect();
                 dirty.retain(|n| {
@@ -2798,6 +2799,7 @@ impl Page {
             veyra_layout::layout::reset_box_path_stats();
             if !s.layout_full
                 && !dirty.is_empty()
+                && !transition_frame
                 && std::env::var_os("VEYRA_NO_INCREMENTAL").is_none()
             {
                 if let Some(old) = self.layout.as_mut() {
@@ -5396,6 +5398,34 @@ impl Page {
             }
         }
         let pt_scroll = pt0.elapsed();
+        // CSS transitions advance in the frame loop and flow through the same
+        // dirty restyle, layout damage and paint path as script changes.
+        let (_, transition_events) = {
+            let mut s = self.state.borrow_mut();
+            s.tick_transitions()
+        };
+        if !transition_events.is_empty() {
+            for ev in transition_events {
+                let event = self.js.object();
+                if let Some(o) = event.as_object() {
+                    define(o, "propertyName", Value::string(ev.property.clone()));
+                    define(o, "elapsedTime", Value::Number(ev.elapsed_ms / 1000.0));
+                    define(o, "pseudoElement", Value::string(""));
+                }
+                if self.loading {
+                    continue;
+                }
+                if let Err(e) = dispatch_event_object(
+                    &mut self.js,
+                    &self.state,
+                    ev.node,
+                    ev.kind.name(),
+                    Some(event),
+                ) {
+                    self.errors.push(format!("{}: {e}", ev.kind.name()));
+                }
+            }
+        }
         if self.state.borrow().dirty && !self.loading {
             self.refresh();
         }

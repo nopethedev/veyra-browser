@@ -95,8 +95,13 @@ JavaScript and CSS APIs:
   cascade stripped the quotes, so `"a" "b"` rendered as `a"` and serialized
   as `"a"`; both are fixed, and `open-quote` renders `“`/`close-quote` `”`
   (a custom `quotes` property is not honored yet).
-- **`getAnimations()`** on an element and on `document` returns `[]`: Veyra runs
-  no CSS animations or transitions yet, so there is never a running animation.
+- **CSS transitions** run in the frame loop for interpolable properties
+  (opacity, colors, borders, radii, transforms, sizes, insets, margins, padding,
+  font size and letter spacing), with duration, delay, timing functions, computed
+  values and `transitionrun`/`transitionstart`/`transitionend`/`transitioncancel`
+  events. **`getAnimations()`** still returns `[]`: transitions are not exposed
+  as `CSSTransition` objects, and `@keyframes` animations are not clocked (a
+  finite animation paints its final keyframe).
 - Positioned `::before`/`::after` boxes in **block containers** get their own
   absolute layout pass, like flex and grid containers already did.
 - **Generated content alone makes a line box.** An icon-only button is a

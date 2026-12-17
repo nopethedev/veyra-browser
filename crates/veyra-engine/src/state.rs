@@ -188,6 +188,10 @@ pub struct DomState {
     /// new stylesheet): the next repaint has to cover the viewport. This is a
     /// paint fact only; it does not by itself mean the box tree is stale.
     pub layout_full: bool,
+    /// A transition frame changed geometry: the incremental width-preserving
+    /// subtree path must be skipped for this rebuild so animated widths and
+    /// heights reach the box tree.
+    pub transition_layout_frame: bool,
     pub full_restyle: bool,
     /// A `<style>` inside a shadow tree changed (see `update_scoped_sheets`).
     pub sheets_dirty: bool,
@@ -391,6 +395,7 @@ impl DomState {
             paint_patch: HashSet::new(),
             layout_dirty: HashSet::new(),
             layout_full: false,
+            transition_layout_frame: false,
             style_objects: HashMap::new(),
             full_restyle: true,
             sheets_dirty: false,
@@ -709,6 +714,50 @@ impl DomState {
             drop(g);
             let image = veyra_paint::images::Image::from_rgba(w as usize, h as usize, pixels);
             self.canvas_images.insert(node, std::sync::Arc::new(image));
+        }
+    }
+
+    /// Advances CSS transitions by one frame: queues every node whose
+    /// displayed value can change into the normal dirty-subtree restyle path,
+    /// so transitions reuse the same layout, damage and paint machinery as any
+    /// other style change. Returns pending transition events for dispatch.
+    pub fn tick_transitions(&mut self) -> (bool, Vec<veyra_css::cascade::TransitionEvent>) {
+        let now = std::time::Instant::now();
+        let nodes = self.styles.rendering_transition_nodes(now);
+        let events = self.styles.advance_transitions(now);
+        let mut render = false;
+        for node in nodes {
+            if self.doc.is_in_document(node) {
+                self.dirty_nodes.insert(node);
+                self.element_only.remove(&node);
+                render = true;
+            }
+        }
+        if render {
+            self.mutation_seq = self.mutation_seq.wrapping_add(1);
+            self.dirty = true;
+            self.transition_layout_frame = true;
+        }
+        (render, events)
+    }
+
+    /// Recomputes transitioned values for a style read without consuming the
+    /// event queue; the frame loop dispatches the events on its next turn.
+    pub fn render_transitions_now(&mut self) {
+        let now = std::time::Instant::now();
+        let nodes = self.styles.rendering_transition_nodes(now);
+        let mut render = false;
+        for node in nodes {
+            if self.doc.is_in_document(node) {
+                self.dirty_nodes.insert(node);
+                self.element_only.remove(&node);
+                render = true;
+            }
+        }
+        if render {
+            self.mutation_seq = self.mutation_seq.wrapping_add(1);
+            self.dirty = true;
+            self.transition_layout_frame = true;
         }
     }
 

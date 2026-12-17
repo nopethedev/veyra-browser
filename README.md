@@ -301,7 +301,11 @@ The fixtures live in `tests/fixtures/`:
   luminance masks and the common `feGaussianBlur`/`feOffset`/`feFlood`/`feBlend`/
   `feComposite`/`feMerge`/`feColorMatrix` filters are supported. Filter regions,
   `textPath` painting, markers and SMIL animation are still skipped.
-- **CSS animation/transition**: parsed and exposed to the JS API, not animated.
+- **CSS transitions**: property duration, delay, timing functions
+  (`linear`, `ease*`, `cubic-bezier()`, `steps()`), computed values, painting in
+  the frame loop, and `transitionrun`/`transitionstart`/`transitionend`/
+  `transitioncancel` events. CSS `@keyframes` animations are still parsed and
+  exposed, with finite animations painted at their final keyframe.
 - **`<canvas>`**: software Canvas 2D with real clip paths, line dash, patterns,
   shadows, compositing modes, `arcTo`/`ellipse`, image drawing and PNG `toDataURL`;
   WebGL 1 is GPU-backed through wgpu, including points, VAOs, cube maps and a

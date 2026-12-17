@@ -676,6 +676,46 @@ impl RuleIndex {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransitionEventKind {
+    Run,
+    Start,
+    End,
+    Cancel,
+}
+
+impl TransitionEventKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            TransitionEventKind::Run => "transitionrun",
+            TransitionEventKind::Start => "transitionstart",
+            TransitionEventKind::End => "transitionend",
+            TransitionEventKind::Cancel => "transitioncancel",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TransitionEvent {
+    pub node: NodeId,
+    pub kind: TransitionEventKind,
+    pub property: String,
+    pub elapsed_ms: f64,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveTransition {
+    node: NodeId,
+    property: String,
+    start_style: Rc<ComputedStyle>,
+    start_at: std::time::Instant,
+    duration_ms: f32,
+    delay_ms: f32,
+    timing: crate::style::TransitionTiming,
+    run_fired: bool,
+    start_fired: bool,
+}
+
 pub struct StyleEngine {
     pub ua: Stylesheet,
     /// Whether `ua` carries the quirks-mode additions.
@@ -739,6 +779,9 @@ pub struct StyleEngine {
     /// `style_changes_all` means the whole map was rebuilt or cleared, so the
     /// consumer must scan all entries once.
     pub style_changes_all: bool,
+    transition_targets: HashMap<NodeId, Rc<ComputedStyle>>,
+    active_transitions: Vec<ActiveTransition>,
+    pending_transition_events: Vec<TransitionEvent>,
     pub changed_style_nodes: Vec<NodeId>,
     pub changed_style_pseudos: Vec<(NodeId, PseudoElement)>,
 }
@@ -1013,6 +1056,9 @@ impl StyleEngine {
             pseudo_masks: 0xFF,
             font_units_used: std::cell::Cell::new(false),
             style_changes_all: false,
+            transition_targets: HashMap::default(),
+            active_transitions: Vec::new(),
+            pending_transition_events: Vec::new(),
             changed_style_nodes: Vec::new(),
             changed_style_pseudos: Vec::new(),
         }
@@ -1043,13 +1089,196 @@ impl StyleEngine {
     }
 
     fn put_style(&mut self, node: NodeId, style: Rc<ComputedStyle>) {
-        if self.styles.get(&node).is_some_and(|old| Rc::ptr_eq(old, &style)) {
+        let now = std::time::Instant::now();
+        let old = self.styles.get(&node).cloned();
+        let prev_target = self.transition_targets.get(&node).cloned();
+        if old.is_some() || prev_target.is_some() {
+            // What the page showed just before this style change.
+            let old_displayed = match (&old, &prev_target) {
+                (Some(d), _) => d.clone(),
+                (None, Some(t)) => self.render_transition_style(node, t, now),
+                _ => style.clone(),
+            };
+            let old_target = prev_target.unwrap_or_else(|| old_displayed.clone());
+            let changed = crate::style::changed_transition_properties(&old_target, &style);
+            if !changed.is_empty() {
+                let current = if self.active_transitions.iter().any(|t| t.node == node) {
+                    self.render_transition_style(node, &old_target, now)
+                } else {
+                    old_displayed.clone()
+                };
+                let mut cancelled: Vec<(NodeId, String, f64)> = Vec::new();
+                for key in changed {
+                    let elapsed = self
+                        .active_transitions
+                        .iter()
+                        .find(|t| t.node == node && t.property == key)
+                        .map(|t| now.duration_since(t.start_at).as_secs_f64() * 1000.0);
+                    self.active_transitions.retain(|t| !(t.node == node && t.property == key));
+                    if let Some(ms) = elapsed {
+                        cancelled.push((node, key.clone(), ms));
+                    }
+                    if let Some((duration_ms, delay_ms, timing)) = style.transition_for(&key) {
+                        self.active_transitions.push(ActiveTransition {
+                            node,
+                            property: key.clone(),
+                            start_style: current.clone(),
+                            start_at: now,
+                            duration_ms,
+                            delay_ms,
+                            timing,
+                            run_fired: true,
+                            start_fired: false,
+                        });
+                        self.pending_transition_events.push(TransitionEvent {
+                            node,
+                            kind: TransitionEventKind::Run,
+                            property: key,
+                            elapsed_ms: 0.0,
+                        });
+                    }
+                }
+                for (n, property, elapsed_ms) in cancelled {
+                    self.pending_transition_events.push(TransitionEvent {
+                        node: n,
+                        kind: TransitionEventKind::Cancel,
+                        property,
+                        elapsed_ms,
+                    });
+                }
+            }
+            // A transition whose property left the new transition-property list
+            // is cancelled, as CSS Transitions specifies.
+            let mut removed: Vec<ActiveTransition> = Vec::new();
+            self.active_transitions.retain(|t| {
+                if t.node == node && style.transition_for(&t.property).is_none() {
+                    removed.push(t.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            for t in removed {
+                self.pending_transition_events.push(TransitionEvent {
+                    node,
+                    kind: TransitionEventKind::Cancel,
+                    property: t.property,
+                    elapsed_ms: now.duration_since(t.start_at).as_secs_f64() * 1000.0,
+                });
+            }
+        }
+        self.transition_targets.insert(node, style.clone());
+        let has_active = self.active_transitions.iter().any(|t| t.node == node);
+        let displayed = if has_active {
+            self.render_transition_style(node, &style, now)
+        } else {
+            style.clone()
+        };
+        if old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &displayed) || **o == *displayed) {
             return;
         }
-        self.styles.insert(node, style);
+        self.styles.insert(node, displayed);
         if !self.style_changes_all {
             self.changed_style_nodes.push(node);
         }
+    }
+
+    fn render_transition_style(
+        &self,
+        node: NodeId,
+        target: &Rc<ComputedStyle>,
+        now: std::time::Instant,
+    ) -> Rc<ComputedStyle> {
+        if !self.active_transitions.iter().any(|t| t.node == node) {
+            return target.clone();
+        }
+        let mut out = (**target).clone();
+        for tr in self.active_transitions.iter().filter(|t| t.node == node) {
+            let elapsed = now.duration_since(tr.start_at).as_secs_f64() as f32 * 1000.0;
+            let raw = if elapsed <= tr.delay_ms {
+                0.0
+            } else {
+                ((elapsed - tr.delay_ms) / tr.duration_ms.max(0.001)).clamp(0.0, 1.0)
+            };
+            let eased = tr.timing.apply(raw);
+            crate::style::apply_interpolated_property(
+                &mut out,
+                &tr.property,
+                &tr.start_style,
+                target,
+                eased,
+            );
+        }
+        Rc::new(out)
+    }
+
+    pub fn has_active_transitions(&self) -> bool {
+        !self.active_transitions.is_empty()
+    }
+
+    pub fn active_transition_nodes(&self) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for tr in &self.active_transitions {
+            if !out.contains(&tr.node) {
+                out.push(tr.node);
+            }
+        }
+        out
+    }
+
+    /// Nodes whose transition is past its delay now, so their displayed value
+    /// can change (including one that finishes on this pass).
+    pub fn rendering_transition_nodes(&self, now: std::time::Instant) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for tr in &self.active_transitions {
+            let elapsed = now.duration_since(tr.start_at).as_secs_f64() as f32 * 1000.0;
+            if elapsed >= tr.delay_ms && !out.contains(&tr.node) {
+                out.push(tr.node);
+            }
+        }
+        out
+    }
+
+    pub fn active_transition_properties(&self, node: NodeId) -> Vec<(String, f64)> {
+        let now = std::time::Instant::now();
+        self.active_transitions
+            .iter()
+            .filter(|t| t.node == node)
+            .map(|t| (t.property.clone(), now.duration_since(t.start_at).as_secs_f64()))
+            .collect()
+    }
+
+    /// Fires transitionstart once the delay has passed and transitionend when
+    /// the duration completes, pruning finished transitions. Pending run and
+    /// cancel events are returned too.
+    pub fn advance_transitions(&mut self, now: std::time::Instant) -> Vec<TransitionEvent> {
+        let mut events = std::mem::take(&mut self.pending_transition_events);
+        let mut i = 0;
+        while i < self.active_transitions.len() {
+            let elapsed = now.duration_since(self.active_transitions[i].start_at).as_secs_f64() as f32 * 1000.0;
+            if !self.active_transitions[i].start_fired && elapsed >= self.active_transitions[i].delay_ms {
+                self.active_transitions[i].start_fired = true;
+                let tr = &self.active_transitions[i];
+                events.push(TransitionEvent {
+                    node: tr.node,
+                    kind: TransitionEventKind::Start,
+                    property: tr.property.clone(),
+                    elapsed_ms: 0.0,
+                });
+            }
+            if elapsed >= self.active_transitions[i].delay_ms + self.active_transitions[i].duration_ms {
+                let tr = self.active_transitions.remove(i);
+                events.push(TransitionEvent {
+                    node: tr.node,
+                    kind: TransitionEventKind::End,
+                    property: tr.property,
+                    elapsed_ms: tr.duration_ms as f64,
+                });
+            } else {
+                i += 1;
+            }
+        }
+        events
     }
 
     /// Drops every memo entry. Call it whenever something the key cannot hold
