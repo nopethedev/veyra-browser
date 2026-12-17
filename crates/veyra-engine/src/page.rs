@@ -97,6 +97,12 @@ pub struct LoadOptions {
     /// The download list. A `veyra://downloads` document gets
     /// `window.veyra.downloads` wired to this handle.
     pub downloads: Option<Rc<RefCell<crate::downloads::Downloads>>>,
+    /// Shared port hub for this browser session. `None` creates a private hub
+    /// for a standalone page.
+    pub port_hub: Option<std::sync::Arc<crate::worker::PortHub>>,
+    /// Shared workers for this browser session. `None` creates a private
+    /// registry for a standalone page.
+    pub shared_workers: Option<std::sync::Arc<crate::worker::SharedWorkerRegistry>>,
 }
 
 impl Default for LoadOptions {
@@ -113,6 +119,8 @@ impl Default for LoadOptions {
             extension_host: None,
             user_scripts: Vec::new(),
             downloads: None,
+            port_hub: None,
+            shared_workers: None,
         }
     }
 }
@@ -1122,7 +1130,7 @@ fn run_prelude(js: &mut Interp) -> Result<Value, veyra_js::JsError> {
         // The prelude replaces the basic MessageChannel shim on the global
         // object; update the global environment bindings too so page scripts
         // resolve the worker-aware implementation through bare globals.
-        for name in ["MessageChannel", "MessagePort"] {
+        for name in ["MessageChannel", "MessagePort", "SharedWorker"] {
             if let Ok(v) = js.get_member(Value::Object(js.global.clone()), name) {
                 js.set_global(name, v);
             }
@@ -2418,6 +2426,39 @@ impl Page {
         let state = Rc::new(RefCell::new(DomState::new(doc, opts.viewport)));
         state.borrow_mut().dpr = opts.dpr.clamp(0.5, MAX_DPR);
         state.borrow_mut().client = Some(client.clone());
+        {
+            let hub = match opts.port_hub.clone() {
+                Some(h) => h,
+                None => {
+                    static DEFAULT_HUB: std::sync::OnceLock<
+                        std::sync::Arc<crate::worker::PortHub>,
+                    > = std::sync::OnceLock::new();
+                    DEFAULT_HUB
+                        .get_or_init(|| {
+                            std::sync::Arc::new(crate::worker::PortHub::default())
+                        })
+                        .clone()
+                }
+            };
+            let shared = match opts.shared_workers.clone() {
+                Some(s) => s,
+                None => {
+                    static DEFAULT_SHARED: std::sync::OnceLock<
+                        std::sync::Arc<crate::worker::SharedWorkerRegistry>,
+                    > = std::sync::OnceLock::new();
+                    DEFAULT_SHARED
+                        .get_or_init(|| {
+                            std::sync::Arc::new(crate::worker::SharedWorkerRegistry::new(
+                                hub.clone(),
+                            ))
+                        })
+                        .clone()
+                }
+            };
+            state.borrow_mut().workers = Rc::new(RefCell::new(
+                crate::worker::WorkerRegistry::with_hub(hub, shared),
+            ));
+        }
         let fonts = Rc::new(FontSystem::new());
         startup("fonts");
         state.borrow_mut().canvas_fonts = Some(fonts.clone());

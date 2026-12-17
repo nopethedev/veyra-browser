@@ -86,8 +86,24 @@
     return true;
   };
 
+  G.__veyraWorkerKind = G.__veyraWorkerKind || 'dedicated';
   G.WorkerGlobalScope = G.WorkerGlobalScope || function WorkerGlobalScope() {};
   G.DedicatedWorkerGlobalScope = G.DedicatedWorkerGlobalScope || function DedicatedWorkerGlobalScope() {};
+  G.SharedWorkerGlobalScope = G.SharedWorkerGlobalScope || function SharedWorkerGlobalScope() {};
+  try {
+    Object.defineProperty(G.WorkerGlobalScope, Symbol.hasInstance, {
+      value: function (v) { return v === G; },
+      configurable: true
+    });
+    Object.defineProperty(G.DedicatedWorkerGlobalScope, Symbol.hasInstance, {
+      value: function (v) { return v === G && G.__veyraWorkerKind === 'dedicated'; },
+      configurable: true
+    });
+    Object.defineProperty(G.SharedWorkerGlobalScope, Symbol.hasInstance, {
+      value: function (v) { return v === G && G.__veyraWorkerKind === 'shared'; },
+      configurable: true
+    });
+  } catch (e) {}
   G.onmessage = null;
   G.onerror = null;
   G.onmessageerror = null;
@@ -276,7 +292,7 @@
           v instanceof Error || v instanceof Number || v instanceof String || v instanceof Boolean) return '';
       if (typeof WeakMap === 'function' && v instanceof WeakMap) return 'WeakMap';
       if (typeof WeakSet === 'function' && v instanceof WeakSet) return 'WeakSet';
-      if (v === G) return 'DedicatedWorkerGlobalScope';
+      if (v === G) return G.__veyraWorkerKind === 'shared' ? 'SharedWorkerGlobalScope' : 'DedicatedWorkerGlobalScope';
       return '';
     }
   });

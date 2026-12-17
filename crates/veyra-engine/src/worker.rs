@@ -113,28 +113,40 @@ struct PortEndpoint {
 #[derive(Default)]
 struct PortHubInner {
     next_id: u64,
+    next_owner: u64,
     endpoints: BTreeMap<u64, PortEndpoint>,
     inboxes: BTreeMap<u64, VecDeque<WireMessage>>,
 }
 
-/// Cross-thread message ports shared by the page and its dedicated workers.
-/// Context 0 is the page; worker ids start at 1. Each endpoint has one owner
-/// context at a time; transferring changes the owner and the old JS wrapper
-/// is neutered on the sending side.
+/// Cross-thread message ports shared by pages, dedicated workers and shared
+/// workers in one browser session. Every context (page, dedicated worker,
+/// shared worker) gets a unique owner id from `alloc_owner`. Each endpoint has
+/// one owner context at a time; transferring changes the owner and the old JS
+/// wrapper is neutered on the sending side.
 #[derive(Default)]
 pub struct PortHub {
     inner: Mutex<PortHubInner>,
 }
 
 impl PortHub {
+    pub fn alloc_owner(&self) -> u64 {
+        let mut h = self.inner.lock().unwrap();
+        h.next_owner += 1;
+        h.next_owner
+    }
+
     fn new_channel(&self, owner: u64) -> (u64, u64) {
+        self.new_channel_owned(owner, owner)
+    }
+
+    fn new_channel_owned(&self, owner_a: u64, owner_b: u64) -> (u64, u64) {
         let mut h = self.inner.lock().unwrap();
         h.next_id += 1;
         let a = h.next_id;
         h.next_id += 1;
         let b = h.next_id;
-        h.endpoints.insert(a, PortEndpoint { owner, peer: b, closed: false });
-        h.endpoints.insert(b, PortEndpoint { owner, peer: a, closed: false });
+        h.endpoints.insert(a, PortEndpoint { owner: owner_a, peer: b, closed: false });
+        h.endpoints.insert(b, PortEndpoint { owner: owner_b, peer: a, closed: false });
         (a, b)
     }
 
@@ -406,19 +418,23 @@ fn encode_message(
     Ok(WireMessage { data: out, ports: ctx.transferred_ports })
 }
 
-fn data_clone_error(it: &mut Interp, msg: impl Into<String>) -> JsError {
+fn dom_exception(it: &mut Interp, name: &str, msg: impl Into<String>) -> JsError {
     let msg = msg.into();
     if let Some(ctor) = it.get_global("DOMException") {
         if ctor.is_callable() {
             if let Ok(v) = it.construct(
                 &ctor,
-                vec![Value::string(msg.clone()), Value::string("DataCloneError")],
+                vec![Value::string(msg.clone()), Value::string(name)],
             ) {
                 return JsError::throw(v);
             }
         }
     }
-    JsError::type_error(format!("DataCloneError: {msg}"))
+    JsError::type_error(format!("{name}: {msg}"))
+}
+
+fn data_clone_error(it: &mut Interp, msg: impl Into<String>) -> JsError {
+    dom_exception(it, "DataCloneError", msg)
 }
 
 fn encode_value(it: &mut Interp, v: &Value, ctx: &mut EncodeCtx) -> Result<WireValue, String> {
@@ -916,22 +932,48 @@ struct WorkerEntry {
 }
 
 pub struct WorkerRegistry {
-    next_id: u64,
+    page_owner: u64,
     workers: BTreeMap<u64, WorkerEntry>,
     pub hub: Arc<PortHub>,
+    pub shared_workers: Arc<SharedWorkerRegistry>,
 }
 
 impl Default for WorkerRegistry {
     fn default() -> Self {
-        WorkerRegistry {
-            next_id: 0,
-            workers: BTreeMap::new(),
-            hub: Arc::new(PortHub::default()),
-        }
+        let hub = Arc::new(PortHub::default());
+        let shared_workers = Arc::new(SharedWorkerRegistry::new(hub.clone()));
+        WorkerRegistry::with_hub(hub, shared_workers)
     }
 }
 
 impl WorkerRegistry {
+    pub fn with_hub(hub: Arc<PortHub>, shared_workers: Arc<SharedWorkerRegistry>) -> Self {
+        let page_owner = hub.alloc_owner();
+        WorkerRegistry {
+            page_owner,
+            workers: BTreeMap::new(),
+            hub,
+            shared_workers,
+        }
+    }
+
+    pub fn with_hub_owner(
+        hub: Arc<PortHub>,
+        shared_workers: Arc<SharedWorkerRegistry>,
+        owner: u64,
+    ) -> Self {
+        WorkerRegistry {
+            page_owner: owner,
+            workers: BTreeMap::new(),
+            hub,
+            shared_workers,
+        }
+    }
+
+    pub fn owner(&self) -> u64 {
+        self.page_owner
+    }
+
     fn poll(&mut self) -> Vec<WorkerDelivery> {
         let mut out = Vec::new();
         for (&id, entry) in self.workers.iter_mut() {
@@ -988,20 +1030,132 @@ impl WorkerRegistry {
     }
 
     fn next_worker_id(&mut self) -> u64 {
-        self.next_id += 1;
-        self.next_id
+        self.hub.alloc_owner()
     }
 
     pub fn terminate_all(&mut self) {
+        let ids: Vec<u64> = self.workers.keys().copied().collect();
         let entries: Vec<WorkerEntry> = std::mem::take(&mut self.workers).into_values().collect();
         for entry in entries {
             terminate_entry(entry);
         }
-        self.hub.close_owner(0);
-        let workers: Vec<u64> = (1..=self.next_id).collect();
-        for id in workers {
+        for id in ids {
             self.hub.close_owner(id);
         }
+        self.hub.close_owner(self.page_owner);
+    }
+}
+
+enum SharedCommand {
+    Connect { port_id: u64 },
+    Stop,
+}
+
+struct SharedWorkerInstance {
+    owner_id: u64,
+    sender: Sender<SharedCommand>,
+    stop: Arc<AtomicBool>,
+    abort: Arc<AtomicBool>,
+    join: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for SharedWorkerInstance {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.abort.store(true, Ordering::SeqCst);
+        let _ = self.sender.send(SharedCommand::Stop);
+        if let Ok(mut join) = self.join.lock() {
+            let _ = join.take();
+        }
+    }
+}
+
+/// Shared workers live for the browser session and are keyed by origin and
+/// name. Every page and dedicated worker in the session shares this registry
+/// and the same port hub, so connections from different pages use distinct
+/// owner ids on one hub.
+pub struct SharedWorkerRegistry {
+    hub: Arc<PortHub>,
+    instances: Mutex<HashMap<(String, String), Arc<SharedWorkerInstance>>>,
+}
+
+impl SharedWorkerRegistry {
+    pub fn new(hub: Arc<PortHub>) -> Self {
+        SharedWorkerRegistry {
+            hub,
+            instances: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn connect(
+        &self,
+        origin: &str,
+        name: &str,
+        script_url: String,
+        fetch_base: String,
+        doc_base: String,
+        is_module: bool,
+        preloaded: Option<Vec<u8>>,
+        client: Arc<Client>,
+        blobs: Arc<BlobUrls>,
+        client_owner: u64,
+    ) -> Result<u64, String> {
+        let key = (origin.to_string(), name.to_string());
+        let instance = {
+            let mut map = self.instances.lock().unwrap();
+            if let Some(existing) = map.get(&key) {
+                existing.clone()
+            } else {
+                let owner_id = self.hub.alloc_owner();
+                let (cmd_tx, cmd_rx) = channel::<SharedCommand>();
+                let stop = Arc::new(AtomicBool::new(false));
+                let abort = Arc::new(AtomicBool::new(false));
+                let start = SharedWorkerStart {
+                    client,
+                    blobs,
+                    seed: 0x9e3779b97f4a7c15u64
+                        .wrapping_add(owner_id.wrapping_mul(0x9e3779b97f4a7c15)),
+                    owner_id,
+                    hub: self.hub.clone(),
+                    script_url,
+                    fetch_base,
+                    doc_base,
+                    is_module,
+                    preloaded,
+                    name: name.to_string(),
+                };
+                let stop_t = stop.clone();
+                let abort_t = abort.clone();
+                let spawned = thread::Builder::new()
+                    .name(format!("veyra-shared-{owner_id}"))
+                    .spawn(move || {
+                        shared_worker_thread_main(start, cmd_rx, stop_t, abort_t);
+                    });
+                let handle = match spawned {
+                    Ok(h) => h,
+                    Err(e) => return Err(format!("Failed to start shared worker thread: {e}")),
+                };
+                let inst = Arc::new(SharedWorkerInstance {
+                    owner_id,
+                    sender: cmd_tx,
+                    stop,
+                    abort,
+                    join: Mutex::new(Some(handle)),
+                });
+                map.insert(key, inst.clone());
+                inst
+            }
+        };
+        let (client_port, shared_port) = self.hub.new_channel_owned(client_owner, instance.owner_id);
+        if instance
+            .sender
+            .send(SharedCommand::Connect { port_id: shared_port })
+            .is_err()
+        {
+            return Err("Shared worker is not running".to_string());
+        }
+        Ok(client_port)
     }
 }
 
@@ -1026,12 +1180,28 @@ struct WorkerStart {
     blobs: Arc<BlobUrls>,
     seed: u64,
     worker_id: u64,
+    parent_owner: u64,
+    hub: Arc<PortHub>,
+    shared_workers: Arc<SharedWorkerRegistry>,
+    script_url: String,
+    fetch_base: String,
+    doc_base: String,
+    is_module: bool,
+    preloaded: Option<Vec<u8>>,
+}
+
+struct SharedWorkerStart {
+    client: Arc<Client>,
+    blobs: Arc<BlobUrls>,
+    seed: u64,
+    owner_id: u64,
     hub: Arc<PortHub>,
     script_url: String,
     fetch_base: String,
     doc_base: String,
     is_module: bool,
     preloaded: Option<Vec<u8>>,
+    name: String,
 }
 
 struct WorkerHost {
@@ -1440,11 +1610,54 @@ fn worker_id_of(it: &mut Interp, this: &Value) -> Result<u64, JsError> {
         .ok_or_else(|| JsError::type_error("Illegal invocation"))
 }
 
+#[derive(Clone)]
+struct WorkerCtorEnv {
+    base: String,
+    doc_base: String,
+    origin: String,
+    client: Arc<Client>,
+    blobs: Arc<BlobUrls>,
+    hub: Arc<PortHub>,
+    shared_workers: Arc<SharedWorkerRegistry>,
+    registry: Rc<RefCell<WorkerRegistry>>,
+    owner: u64,
+}
+
 pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
+    let env = {
+        let s = state.borrow();
+        let reg = s.workers.clone();
+        let hub = reg.borrow().hub.clone();
+        let shared_workers = reg.borrow().shared_workers.clone();
+        let owner = reg.borrow().owner();
+        let base = s.base.to_string();
+        let client = s
+            .client
+            .clone()
+            .unwrap_or_else(|| Arc::new(Client::new().unwrap_or_default()));
+        let origin = origin_string(&s.base);
+        WorkerCtorEnv {
+            base: base.clone(),
+            doc_base: base,
+            origin,
+            client,
+            blobs: s.blob_urls.clone(),
+            hub,
+            shared_workers,
+            registry: reg,
+            owner,
+        }
+    };
+    install_worker_ctor(it, env.clone());
+    install_port_helpers(it, env.hub.clone(), env.owner);
+    install_shared_worker_connect(it, env);
+}
+
+fn install_worker_ctor(it: &mut Interp, env: WorkerCtorEnv) {
     let proto_val = it.object();
     let proto = proto_val.as_object().unwrap().clone();
 
-    let st = state.clone();
+    let env_pm = env.clone();
     define(
         &proto,
         "postMessage",
@@ -1452,33 +1665,34 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             let id = worker_id_of(it, &this)?;
             let value = args.first().cloned().unwrap_or(Value::Undefined);
             let transfer = args.get(1).cloned().unwrap_or(Value::Undefined);
-            let hub = {
-                let reg = st.borrow().workers.clone();
-                let h = reg.borrow().hub.clone();
-                h
-            };
-            let wire = encode_message(it, &value, &transfer, Some(hub), 0, id).map_err(|e| {
+            let wire = encode_message(
+                it,
+                &value,
+                &transfer,
+                Some(env_pm.hub.clone()),
+                env_pm.owner,
+                id,
+            )
+            .map_err(|e| {
                 data_clone_error(it, format!("Failed to execute 'postMessage' on 'Worker': {e}"))
             })?;
-            let reg = st.borrow().workers.clone();
-            reg.borrow_mut().post(id, wire);
+            env_pm.registry.borrow_mut().post(id, wire);
             Ok(Value::Undefined)
         }),
     );
 
-    let st = state.clone();
+    let env_term = env.clone();
     define(
         &proto,
         "terminate",
         it.native("terminate", 0, move |it, this, _| {
             let id = worker_id_of(it, &this)?;
-            let reg = st.borrow().workers.clone();
-            reg.borrow_mut().terminate(id);
+            env_term.registry.borrow_mut().terminate(id);
             Ok(Value::Undefined)
         }),
     );
 
-    let st = state.clone();
+    let env_add = env.clone();
     define(
         &proto,
         "addEventListener",
@@ -1490,8 +1704,8 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             };
             if let Some(cb) = args.get(1).cloned() {
                 if cb.is_callable() {
-                    let reg = st.borrow().workers.clone();
-                    let listeners = reg
+                    let listeners = env_add
+                        .registry
                         .borrow()
                         .workers
                         .get(&id)
@@ -1508,7 +1722,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         }),
     );
 
-    let st = state.clone();
+    let env_rm = env.clone();
     define(
         &proto,
         "removeEventListener",
@@ -1519,8 +1733,8 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
                 None => return Ok(Value::Undefined),
             };
             if let Some(cb) = args.get(1).cloned() {
-                let reg = st.borrow().workers.clone();
-                let listeners = reg
+                let listeners = env_rm
+                    .registry
                     .borrow()
                     .workers
                     .get(&id)
@@ -1539,22 +1753,95 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         Value::string("Worker"),
     );
 
-    let st = state.clone();
+    let env_ctor = env;
     let ctor = it.native("Worker", 1, move |it, this, args| {
-        construct_worker(it, &st, this, &args)
+        construct_worker(it, &env_ctor, this, &args)
     });
     if let Some(c) = ctor.as_object() {
         define(c, "prototype", Value::Object(proto.clone()));
     }
     define(&proto, "constructor", ctor.clone());
     it.set_global("Worker", ctor);
+}
 
-    let hub = {
-        let reg = state.borrow().workers.clone();
-        let h = reg.borrow().hub.clone();
-        h
-    };
-    install_port_helpers(it, hub, 0);
+fn install_shared_worker_connect(it: &mut Interp, env: WorkerCtorEnv) {
+    let f = it.native("__veyraSharedWorkerConnect", 3, move |it, _, args| {
+        let raw = it.to_string(&args.first().cloned().unwrap_or(Value::Undefined))?;
+        let name = it.to_string(&args.get(1).cloned().unwrap_or(Value::Undefined))?;
+        let typ = it.to_string(&args.get(2).cloned().unwrap_or(Value::Undefined))?;
+        let is_module = match typ.as_str() {
+            "classic" | "" => false,
+            "module" => true,
+            other => {
+                return Err(JsError::type_error(format!(
+                    "Failed to construct 'SharedWorker': The provided value '{other}' is not a valid enum value of type WorkerType."
+                )))
+            }
+        };
+        let resolved = resolve_against(&env.base, &raw);
+        let parsed = Url::parse(&resolved).ok_or_else(|| {
+            JsError::type_error(format!("Failed to construct 'SharedWorker': Invalid URL '{raw}'"))
+        })?;
+        let script_url = resolved.clone();
+        let mut preloaded: Option<Vec<u8>> = None;
+        match parsed.scheme.as_str() {
+            "http" | "https" => {
+                let target_origin = origin_string(&parsed);
+                if target_origin != env.origin {
+                    return Err(dom_exception(
+                        it,
+                        "SecurityError",
+                        format!(
+                            "Failed to construct 'SharedWorker': The script at '{script_url}' cannot be accessed from origin '{}'.",
+                            env.origin
+                        ),
+                    ));
+                }
+            }
+            "blob" => match env.blobs.get(&script_url) {
+                Some(entry) => preloaded = Some(entry.bytes),
+                None => {
+                    return Err(JsError::type_error(format!(
+                        "Failed to construct 'SharedWorker': Failed to load script '{script_url}'"
+                    )))
+                }
+            },
+            other => {
+                return Err(dom_exception(
+                    it,
+                    "SecurityError",
+                    format!(
+                        "Failed to construct 'SharedWorker': The URL provided ('{script_url}') has unsupported scheme '{other}'."
+                    ),
+                ))
+            }
+        }
+        let fetch_base = if matches!(parsed.scheme.as_str(), "http" | "https" | "file") {
+            script_url.clone()
+        } else {
+            env.base.clone()
+        };
+        let port_id = env
+            .shared_workers
+            .connect(
+                &env.origin,
+                &name,
+                script_url,
+                fetch_base,
+                env.doc_base.clone(),
+                is_module,
+                preloaded,
+                env.client.clone(),
+                env.blobs.clone(),
+                env.owner,
+            )
+            .map_err(|e| {
+                JsError::type_error(format!("Failed to construct 'SharedWorker': {e}"))
+            })?;
+        Ok(Value::Number(port_id as f64))
+    });
+    it.set_global("__veyraSharedWorkerConnect", f.clone());
+    define(&it.global, "__veyraSharedWorkerConnect", f);
 }
 
 fn install_port_helpers(it: &mut Interp, hub: Arc<PortHub>, owner: u64) {
@@ -1624,7 +1911,7 @@ fn port_post_message(
 
 fn construct_worker(
     it: &mut Interp,
-    state: &Rc<RefCell<DomState>>,
+    env: &WorkerCtorEnv,
     this: Value,
     args: &[Value],
 ) -> Result<Value, JsError> {
@@ -1661,16 +1948,7 @@ fn construct_worker(
         }
     }
 
-    let (base, client, blobs) = {
-        let s = state.borrow();
-        let base = s.base.clone();
-        let client = s
-            .client
-            .clone()
-            .unwrap_or_else(|| Arc::new(Client::new().unwrap_or_default()));
-        (base, client, s.blob_urls.clone())
-    };
-    let base_str = base.to_string();
+    let base_str = env.base.clone();
     let resolved = resolve_against(&base_str, &raw_url);
     let parsed = Url::parse(&resolved).ok_or_else(|| {
         JsError::type_error(format!("Failed to construct 'Worker': Invalid URL '{raw_url}'"))
@@ -1693,7 +1971,7 @@ fn construct_worker(
                 ))
             }
         },
-        "blob" => match blobs.get(&script_url) {
+        "blob" => match env.blobs.get(&script_url) {
             Some(entry) => preloaded = Some(entry.bytes),
             None => {
                 immediate_error = Some(format!(
@@ -1709,11 +1987,7 @@ fn construct_worker(
         }
     }
 
-    let (reg_rc, id) = {
-        let reg_rc = state.borrow().workers.clone();
-        let id = reg_rc.borrow_mut().next_worker_id();
-        (reg_rc, id)
-    };
+    let id = env.registry.borrow_mut().next_worker_id();
     define(&obj, "__workerId", Value::Number(id as f64));
     define(&obj, "__workerUrl", Value::string(script_url.clone()));
     define(&obj, "onmessage", Value::Null);
@@ -1743,16 +2017,17 @@ fn construct_worker(
         let (ev_tx, ev_rx) = channel::<WorkerEvent>();
         let stop = Arc::new(AtomicBool::new(false));
         let abort = Arc::new(AtomicBool::new(false));
-        let hub = reg_rc.borrow().hub.clone();
         let start = WorkerStart {
-            client,
-            blobs,
+            client: env.client.clone(),
+            blobs: env.blobs.clone(),
             seed: 0x9e3779b97f4a7c15u64.wrapping_add((id as u64).wrapping_mul(0x9e3779b97f4a7c15)),
             worker_id: id,
-            hub,
+            parent_owner: env.owner,
+            hub: env.hub.clone(),
+            shared_workers: env.shared_workers.clone(),
             script_url: script_url.clone(),
             fetch_base,
-            doc_base: base_str.clone(),
+            doc_base: env.doc_base.clone(),
             is_module,
             preloaded: preloaded.clone(),
         };
@@ -1783,7 +2058,7 @@ fn construct_worker(
         }
     }
 
-    reg_rc.borrow_mut().workers.insert(id, entry);
+    env.registry.borrow_mut().workers.insert(id, entry);
     Ok(Value::Object(obj))
 }
 
@@ -1884,71 +2159,23 @@ fn set_worker_global(it: &mut Interp, name: &str, value: Value) {
 // Worker thread
 // ---------------------------------------------------------------------------
 
-fn worker_thread_main(
-    start: WorkerStart,
-    rx: Receiver<WorkerCommand>,
-    tx: Sender<WorkerEvent>,
-    stop: Arc<AtomicBool>,
-    abort: Arc<AtomicBool>,
+fn install_worker_common_natives(
+    it: &mut Interp,
+    client: Arc<Client>,
+    blobs: Arc<BlobUrls>,
+    origin: String,
+    base: String,
+    script_url: String,
+    preloaded: Option<Vec<u8>>,
+    is_module: bool,
 ) {
-    let loop_start = Instant::now();
-    let worker_id = start.worker_id;
-    let port_hub = start.hub.clone();
-    let worker_origin = origin_string(
-        &Url::parse(&start.doc_base).unwrap_or_else(|| Url::parse("http://localhost/").unwrap()),
-    );
-    let host = WorkerHost {
-        client: start.client.clone(),
-        blobs: start.blobs.clone(),
-        base: start.fetch_base.clone(),
-        origin: worker_origin.clone(),
-        start: loop_start,
-        seed: start.seed,
-        logs: Vec::new(),
-        preloaded_url: Some(start.script_url.clone()),
-        preloaded: start.preloaded.clone(),
-    };
-    let mut it = Interp::new(Box::new(host));
-    it.set_now(0.0);
-    it.abort_flag = Some(abort.clone());
-
-    let closed = Arc::new(AtomicBool::new(false));
     {
-        let closed_c = closed.clone();
-        let stop_c = stop.clone();
-        let tx_c = tx.clone();
-        let hub_c = port_hub.clone();
-        let pm = it.native("postMessage", 2, move |it, _, args| {
-            if closed_c.load(Ordering::SeqCst) || stop_c.load(Ordering::SeqCst) {
-                return Ok(Value::Undefined);
-            }
-            let value = args.first().cloned().unwrap_or(Value::Undefined);
-            let transfer = args.get(1).cloned().unwrap_or(Value::Undefined);
-            let wire = encode_message(it, &value, &transfer, Some(hub_c.clone()), worker_id, 0).map_err(|e| {
-                data_clone_error(it, format!("Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': {e}"))
-            })?;
-            let _ = tx_c.send(WorkerEvent::Message(wire));
-            Ok(Value::Undefined)
-        });
-        set_worker_global(&mut it, "postMessage", pm);
-    }
-    install_port_helpers(&mut it, port_hub.clone(), worker_id);
-    {
-        let closed_c = closed.clone();
-        let close_fn = it.native("close", 0, move |_, _, _| {
-            closed_c.store(true, Ordering::SeqCst);
-            Ok(Value::Undefined)
-        });
-        set_worker_global(&mut it, "close", close_fn);
-    }
-    {
-        let client = start.client.clone();
-        let blobs = start.blobs.clone();
-        let origin = worker_origin.clone();
-        let base = start.fetch_base.clone();
-        let preloaded_url = start.script_url.clone();
-        let preloaded = start.preloaded.clone();
-        let is_module = start.is_module;
+        let client = client.clone();
+        let blobs = blobs.clone();
+        let origin = origin.clone();
+        let base = base.clone();
+        let preloaded_url = script_url.clone();
+        let preloaded = preloaded.clone();
         let import_fn = it.native("importScripts", 1, move |it, _, args| {
             if is_module {
                 return Err(JsError::type_error(
@@ -1978,7 +2205,7 @@ fn worker_thread_main(
             }
             Ok(Value::Undefined)
         });
-        set_worker_global(&mut it, "importScripts", import_fn);
+        set_worker_global(it, "importScripts", import_fn);
     }
 
     {
@@ -2025,20 +2252,17 @@ fn worker_thread_main(
             }
             Ok(out)
         });
-        set_worker_global(&mut it, "__veyraHttp", http);
+        set_worker_global(it, "__veyraHttp", http);
     }
 
     let global_val = Value::Object(it.global.clone());
-    set_worker_global(&mut it, "self", global_val);
-    let href = start.script_url.clone();
+    set_worker_global(it, "self", global_val);
+    let href = script_url.clone();
     let loc_url = Url::parse(&href).unwrap_or_else(|| Url::parse("http://localhost/").unwrap());
-    let loc = worker_location_value(&mut it, &loc_url, &href);
-    set_worker_global(&mut it, "location", loc);
-    let nav = worker_navigator_value(&mut it);
-    set_worker_global(&mut it, "navigator", nav);
-    set_worker_global(&mut it, "onmessage", Value::Null);
-    set_worker_global(&mut it, "onerror", Value::Null);
-    set_worker_global(&mut it, "onmessageerror", Value::Null);
+    let loc = worker_location_value(it, &loc_url, &href);
+    set_worker_global(it, "location", loc);
+    let nav = worker_navigator_value(it);
+    set_worker_global(it, "navigator", nav);
 
     {
         it.set_global("__veyraBlobUrlPut", it.native("__veyraBlobUrlPut", 3, |it, _, args| {
@@ -2085,12 +2309,9 @@ fn worker_thread_main(
             Ok(Value::Undefined)
         }));
     }
+}
 
-    if let Err(e) = it.eval_script(WORKER_PRELUDE_JS) {
-        send_worker_error(&mut it, &tx, &stop, &closed, &start.script_url, &e);
-        return;
-    }
-    // Expose the JS listener helpers as bare globals too (and keep `self.*`).
+fn sync_worker_globals(it: &mut Interp) {
     for name in [
         "addEventListener",
         "removeEventListener",
@@ -2098,118 +2319,441 @@ fn worker_thread_main(
         "MessageChannel",
         "MessagePort",
         "XMLHttpRequest",
+        "Worker",
+        "SharedWorker",
+        "WorkerGlobalScope",
+        "DedicatedWorkerGlobalScope",
+        "SharedWorkerGlobalScope",
     ] {
         if let Ok(v) = it.get_member(Value::Object(it.global.clone()), name) {
             it.set_global(name, v);
         }
     }
+}
 
-    // Load and evaluate the worker script.
-    let entry_url = start.script_url.clone();
-    let result: Result<(), (String, String, u32)> = if start.is_module {
-        let mut loader = WorkerModuleLoader::new(
-            entry_url.clone(),
-            start.preloaded.clone(),
-            start.doc_base.clone(),
+fn deliver_registry_events(
+    it: &mut Interp,
+    reg_rc: &Rc<RefCell<WorkerRegistry>>,
+) -> bool {
+    let deliveries = reg_rc.borrow_mut().poll();
+    let mut any = false;
+    for d in deliveries {
+        if !reg_rc.borrow().contains(d.id) {
+            continue;
+        }
+        if deliver_one(it, d) {
+            any = true;
+        }
+    }
+    any
+}
+
+fn worker_thread_main(
+    start: WorkerStart,
+    rx: Receiver<WorkerCommand>,
+    tx: Sender<WorkerEvent>,
+    stop: Arc<AtomicBool>,
+    abort: Arc<AtomicBool>,
+) {
+    let loop_start = Instant::now();
+    let worker_id = start.worker_id;
+    let port_hub = start.hub.clone();
+    let worker_origin = origin_string(
+        &Url::parse(&start.doc_base).unwrap_or_else(|| Url::parse("http://localhost/").unwrap()),
+    );
+    let local_registry = Rc::new(RefCell::new(WorkerRegistry::with_hub_owner(
+        start.hub.clone(),
+        start.shared_workers.clone(),
+        worker_id,
+    )));
+
+    let _ = (|| {
+        let host = WorkerHost {
+            client: start.client.clone(),
+            blobs: start.blobs.clone(),
+            base: start.fetch_base.clone(),
+            origin: worker_origin.clone(),
+            start: loop_start,
+            seed: start.seed,
+            logs: Vec::new(),
+            preloaded_url: Some(start.script_url.clone()),
+            preloaded: start.preloaded.clone(),
+        };
+        let mut it = Interp::new(Box::new(host));
+        it.set_now(0.0);
+        it.abort_flag = Some(abort.clone());
+
+        let closed = Arc::new(AtomicBool::new(false));
+        {
+            let closed_c = closed.clone();
+            let stop_c = stop.clone();
+            let tx_c = tx.clone();
+            let hub_c = port_hub.clone();
+            let parent_owner = start.parent_owner;
+            let pm = it.native("postMessage", 2, move |it, _, args| {
+                if closed_c.load(Ordering::SeqCst) || stop_c.load(Ordering::SeqCst) {
+                    return Ok(Value::Undefined);
+                }
+                let value = args.first().cloned().unwrap_or(Value::Undefined);
+                let transfer = args.get(1).cloned().unwrap_or(Value::Undefined);
+                let wire = encode_message(
+                    it,
+                    &value,
+                    &transfer,
+                    Some(hub_c.clone()),
+                    worker_id,
+                    parent_owner,
+                )
+                .map_err(|e| {
+                    data_clone_error(it, format!("Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': {e}"))
+                })?;
+                let _ = tx_c.send(WorkerEvent::Message(wire));
+                Ok(Value::Undefined)
+            });
+            set_worker_global(&mut it, "postMessage", pm);
+        }
+        install_port_helpers(&mut it, port_hub.clone(), worker_id);
+        {
+            let closed_c = closed.clone();
+            let close_fn = it.native("close", 0, move |_, _, _| {
+                closed_c.store(true, Ordering::SeqCst);
+                Ok(Value::Undefined)
+            });
+            set_worker_global(&mut it, "close", close_fn);
+        }
+        install_worker_common_natives(
+            &mut it,
+            start.client.clone(),
             start.blobs.clone(),
+            worker_origin.clone(),
+            start.fetch_base.clone(),
+            start.script_url.clone(),
+            start.preloaded.clone(),
+            start.is_module,
         );
-        loader.load_root(&mut it, &start.client, &worker_origin)
-    } else {
-        match load_url_bytes_parse(
-            &start.client,
-            &start.blobs,
-            &worker_origin,
-            &entry_url,
-            start.preloaded.as_deref(),
-        ) {
-            Ok((bytes, final_url)) => {
-                let source = String::from_utf8_lossy(&bytes).to_string();
-                let prev = it.current_source.replace(final_url.clone());
-                let res = it.eval_script(&source);
-                it.current_source = prev;
-                match res {
-                    Ok(_) => Ok(()),
-                    Err(e) => {
-                        let (message, _, line) = js_error_info(&mut it, &e, &final_url);
-                        Err((message, final_url, line))
+        let env = WorkerCtorEnv {
+            base: start.script_url.clone(),
+            doc_base: start.doc_base.clone(),
+            origin: worker_origin.clone(),
+            client: start.client.clone(),
+            blobs: start.blobs.clone(),
+            hub: port_hub.clone(),
+            shared_workers: start.shared_workers.clone(),
+            registry: local_registry.clone(),
+            owner: worker_id,
+        };
+        install_worker_ctor(&mut it, env.clone());
+        install_shared_worker_connect(&mut it, env);
+        set_worker_global(&mut it, "onmessage", Value::Null);
+        set_worker_global(&mut it, "onerror", Value::Null);
+        set_worker_global(&mut it, "onmessageerror", Value::Null);
+        set_worker_global(&mut it, "__veyraWorkerKind", Value::string("dedicated"));
+
+        if let Err(e) = it.eval_script(WORKER_PRELUDE_JS) {
+            send_worker_error(&mut it, &tx, &stop, &closed, &start.script_url, &e);
+            return;
+        }
+        sync_worker_globals(&mut it);
+        let _ = it.eval_script(
+            "(function(){try{Object.defineProperty(globalThis,Symbol.toStringTag,{value:'DedicatedWorkerGlobalScope',configurable:true});Object.defineProperty(globalThis,'constructor',{value:DedicatedWorkerGlobalScope,configurable:true,writable:true});}catch(e){}})()",
+        );
+
+        // Load and evaluate the worker script.
+        let entry_url = start.script_url.clone();
+        let result: Result<(), (String, String, u32)> = if start.is_module {
+            let mut loader = WorkerModuleLoader::new(
+                entry_url.clone(),
+                start.preloaded.clone(),
+                start.doc_base.clone(),
+                start.blobs.clone(),
+            );
+            loader.load_root(&mut it, &start.client, &worker_origin)
+        } else {
+            match load_url_bytes_parse(
+                &start.client,
+                &start.blobs,
+                &worker_origin,
+                &entry_url,
+                start.preloaded.as_deref(),
+            ) {
+                Ok((bytes, final_url)) => {
+                    let source = String::from_utf8_lossy(&bytes).to_string();
+                    let prev = it.current_source.replace(final_url.clone());
+                    let res = it.eval_script(&source);
+                    it.current_source = prev;
+                    match res {
+                        Ok(_) => Ok(()),
+                        Err(e) => {
+                            let (message, _, line) = js_error_info(&mut it, &e, &final_url);
+                            Err((message, final_url, line))
+                        }
                     }
                 }
+                Err(e) => Err((format!("Failed to load worker script: {e}"), entry_url.clone(), 0)),
             }
-            Err(e) => Err((format!("Failed to load worker script: {e}"), entry_url.clone(), 0)),
+        };
+        if let Err((message, filename, lineno)) = result {
+            if !stop.load(Ordering::SeqCst) && !closed.load(Ordering::SeqCst) {
+                let _ = tx.send(WorkerEvent::Error { message, filename, lineno });
+            }
+            return;
         }
-    };
-    if let Err((message, filename, lineno)) = result {
-        if !stop.load(Ordering::SeqCst) && !closed.load(Ordering::SeqCst) {
-            let _ = tx.send(WorkerEvent::Error { message, filename, lineno });
-        }
-        return;
-    }
 
-    // Event loop: messages, timers, microtasks.
-    loop {
-        if stop.load(Ordering::SeqCst) || closed.load(Ordering::SeqCst) {
-            break;
-        }
-        let mut disconnected = false;
+        // Event loop: messages, child worker events, ports, timers, microtasks.
         loop {
-            match rx.try_recv() {
-                Ok(WorkerCommand::Message(wire)) => {
-                    if stop.load(Ordering::SeqCst) || closed.load(Ordering::SeqCst) {
+            if stop.load(Ordering::SeqCst) || closed.load(Ordering::SeqCst) {
+                break;
+            }
+            let mut disconnected = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(WorkerCommand::Message(wire)) => {
+                        if stop.load(Ordering::SeqCst) || closed.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let res = deliver_worker_message(&mut it, &wire);
+                        if let Err(e) = res {
+                            if e.kind != "__Suspend" {
+                                send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
+                            }
+                        }
+                        if let Err(e) = it.run_microtasks() {
+                            if e.kind != "__Suspend" {
+                                send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
+                            }
+                        }
+                    }
+                    Ok(WorkerCommand::Stop) => {
+                        stop.store(true, Ordering::SeqCst);
+                        disconnected = true;
                         break;
                     }
-                    let res = deliver_worker_message(&mut it, &wire);
-                    if let Err(e) = res {
-                        if e.kind != "__Suspend" {
-                            send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
-                        }
-                    }
-                    if let Err(e) = it.run_microtasks() {
-                        if e.kind != "__Suspend" {
-                            send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
-                        }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
                     }
                 }
-                Ok(WorkerCommand::Stop) => {
-                    stop.store(true, Ordering::SeqCst);
-                    disconnected = true;
-                    break;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    disconnected = true;
-                    break;
-                }
             }
-        }
-        if disconnected || stop.load(Ordering::SeqCst) || closed.load(Ordering::SeqCst) {
-            break;
-        }
-        if let Err(e) = deliver_worker_ports(&mut it, &port_hub, worker_id) {
-            if e.kind != "__Suspend" {
-                send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
+            if disconnected || stop.load(Ordering::SeqCst) || closed.load(Ordering::SeqCst) {
+                break;
             }
-        }
-        if let Err(e) = it.run_microtasks() {
-            if e.kind != "__Suspend" {
-                send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
-            }
-        }
-        let elapsed = loop_start.elapsed().as_secs_f64() * 1000.0;
-        match it.run_due_timers_within(elapsed, None) {
-            Ok(_) => {}
-            Err(e) => {
+            deliver_registry_events(&mut it, &local_registry);
+            if let Err(e) = deliver_worker_ports(&mut it, &port_hub, worker_id) {
                 if e.kind != "__Suspend" {
                     send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
                 }
             }
-        }
-        if let Err(e) = it.run_microtasks() {
-            if e.kind != "__Suspend" {
-                send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
+            if let Err(e) = it.run_microtasks() {
+                if e.kind != "__Suspend" {
+                    send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
+                }
             }
+            let elapsed = loop_start.elapsed().as_secs_f64() * 1000.0;
+            match it.run_due_timers_within(elapsed, None) {
+                Ok(_) => {}
+                Err(e) => {
+                    if e.kind != "__Suspend" {
+                        send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
+                    }
+                }
+            }
+            if let Err(e) = it.run_microtasks() {
+                if e.kind != "__Suspend" {
+                    send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
         }
-        thread::sleep(Duration::from_millis(1));
+    })();
+
+    local_registry.borrow_mut().terminate_all();
+    port_hub.close_owner(worker_id);
+}
+
+fn dispatch_connect_event(it: &mut Interp, port_id: u64) -> Result<(), JsError> {
+    let make_port = it
+        .get_global("__veyraMakePort")
+        .filter(|f| f.is_callable())
+        .ok_or_else(|| JsError::type_error("port factory missing"))?;
+    let port_val = it.call_value(
+        &make_port,
+        Value::Undefined,
+        vec![Value::Number(port_id as f64)],
+    )?;
+    let ev = it.object();
+    if let Some(o) = ev.as_object() {
+        define(o, "type", Value::string("connect"));
+        define(o, "ports", it.array_from(vec![port_val]));
+        define(o, "target", Value::Object(it.global.clone()));
+        define(o, "currentTarget", Value::Object(it.global.clone()));
+        define(o, "srcElement", Value::Object(it.global.clone()));
+        define(o, "defaultPrevented", Value::Bool(false));
+        let prevent = it.native("preventDefault", 0, |it, this, _| {
+            let _ = it.set_member(this, "defaultPrevented", Value::Bool(true));
+            Ok(Value::Undefined)
+        });
+        define(o, "preventDefault", prevent);
+        define(
+            o,
+            "stopPropagation",
+            it.native("stopPropagation", 0, |_, _, _| Ok(Value::Undefined)),
+        );
+        define(
+            o,
+            "stopImmediatePropagation",
+            it.native("stopImmediatePropagation", 0, |_, _, _| Ok(Value::Undefined)),
+        );
     }
+    let dispatch = it
+        .get_global("__veyraWorkerDispatch")
+        .ok_or_else(|| JsError::type_error("worker dispatcher missing"))?;
+    it.call_value(&dispatch, Value::Undefined, vec![Value::string("connect"), ev])?;
+    Ok(())
+}
+
+fn shared_worker_thread_main(
+    start: SharedWorkerStart,
+    rx: Receiver<SharedCommand>,
+    stop: Arc<AtomicBool>,
+    abort: Arc<AtomicBool>,
+) {
+    let loop_start = Instant::now();
+    let owner_id = start.owner_id;
+    let port_hub = start.hub.clone();
+    let worker_origin = origin_string(
+        &Url::parse(&start.doc_base).unwrap_or_else(|| Url::parse("http://localhost/").unwrap()),
+    );
+
+    let _ = (|| {
+        let host = WorkerHost {
+            client: start.client.clone(),
+            blobs: start.blobs.clone(),
+            base: start.fetch_base.clone(),
+            origin: worker_origin.clone(),
+            start: loop_start,
+            seed: start.seed,
+            logs: Vec::new(),
+            preloaded_url: Some(start.script_url.clone()),
+            preloaded: start.preloaded.clone(),
+        };
+        let mut it = Interp::new(Box::new(host));
+        it.set_now(0.0);
+        it.abort_flag = Some(abort.clone());
+
+        install_port_helpers(&mut it, port_hub.clone(), owner_id);
+        install_worker_common_natives(
+            &mut it,
+            start.client.clone(),
+            start.blobs.clone(),
+            worker_origin.clone(),
+            start.fetch_base.clone(),
+            start.script_url.clone(),
+            start.preloaded.clone(),
+            start.is_module,
+        );
+        set_worker_global(&mut it, "__veyraWorkerKind", Value::string("shared"));
+        set_worker_global(&mut it, "name", Value::string(start.name.clone()));
+        set_worker_global(&mut it, "onconnect", Value::Null);
+
+        if it.eval_script(WORKER_PRELUDE_JS).is_err() {
+            return;
+        }
+        sync_worker_globals(&mut it);
+        let _ = it.eval_script(
+            "(function(){try{Object.defineProperty(globalThis,Symbol.toStringTag,{value:'SharedWorkerGlobalScope',configurable:true});Object.defineProperty(globalThis,'constructor',{value:SharedWorkerGlobalScope,configurable:true,writable:true});}catch(e){}})()",
+        );
+
+        let entry_url = start.script_url.clone();
+        let result: Result<(), (String, String, u32)> = if start.is_module {
+            let mut loader = WorkerModuleLoader::new(
+                entry_url.clone(),
+                start.preloaded.clone(),
+                start.doc_base.clone(),
+                start.blobs.clone(),
+            );
+            loader.load_root(&mut it, &start.client, &worker_origin)
+        } else {
+            match load_url_bytes_parse(
+                &start.client,
+                &start.blobs,
+                &worker_origin,
+                &entry_url,
+                start.preloaded.as_deref(),
+            ) {
+                Ok((bytes, final_url)) => {
+                    let source = String::from_utf8_lossy(&bytes).to_string();
+                    let prev = it.current_source.replace(final_url.clone());
+                    let res = it.eval_script(&source);
+                    it.current_source = prev;
+                    match res {
+                        Ok(_) => Ok(()),
+                        Err(e) => {
+                            let (message, _, line) = js_error_info(&mut it, &e, &final_url);
+                            Err((message, final_url, line))
+                        }
+                    }
+                }
+                Err(e) => Err((format!("Failed to load shared worker script: {e}"), entry_url.clone(), 0)),
+            }
+        };
+        if result.is_err() {
+            return;
+        }
+
+        loop {
+            if stop.load(Ordering::SeqCst) || abort.load(Ordering::SeqCst) {
+                break;
+            }
+            let mut disconnected = false;
+            loop {
+                match rx.try_recv() {
+                    Ok(SharedCommand::Connect { port_id }) => {
+                        if let Err(e) = dispatch_connect_event(&mut it, port_id) {
+                            it.host.log("error", &format!("shared worker connect: {e}"));
+                        }
+                        let _ = it.run_microtasks();
+                    }
+                    Ok(SharedCommand::Stop) => {
+                        disconnected = true;
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            if disconnected || stop.load(Ordering::SeqCst) || abort.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Err(e) = deliver_worker_ports(&mut it, &port_hub, owner_id) {
+                if e.kind != "__Suspend" {
+                    it.host.log("error", &format!("shared worker port: {e}"));
+                }
+            }
+            if let Err(e) = it.run_microtasks() {
+                if e.kind != "__Suspend" {
+                    it.host.log("error", &format!("shared worker microtasks: {e}"));
+                }
+            }
+            let elapsed = loop_start.elapsed().as_secs_f64() * 1000.0;
+            if let Err(e) = it.run_due_timers_within(elapsed, None) {
+                if e.kind != "__Suspend" {
+                    it.host.log("error", &format!("shared worker timers: {e}"));
+                }
+            }
+            if let Err(e) = it.run_microtasks() {
+                if e.kind != "__Suspend" {
+                    it.host.log("error", &format!("shared worker microtasks: {e}"));
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    })();
+
+    port_hub.close_owner(owner_id);
 }
 
 fn load_url_bytes_parse(
@@ -2572,15 +3116,15 @@ pub fn deliver_events(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> bool {
             any = true;
         }
     }
-    let hub = match state.try_borrow() {
+    let (hub, owner) = match state.try_borrow() {
         Ok(s) => {
             let reg = s.workers.clone();
-            let x = reg.borrow().hub.clone();
-            x
+            let r = reg.borrow();
+            (r.hub.clone(), r.owner())
         }
         Err(_) => return any,
     };
-    for (endpoint_id, wire) in hub.take(0, 256) {
+    for (endpoint_id, wire) in hub.take(owner, 256) {
         match deliver_port_message(it, endpoint_id, &wire) {
             Ok(true) => any = true,
             Ok(false) => {}

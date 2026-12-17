@@ -95,6 +95,9 @@ pub struct Browser {
     /// Device pixels per CSS pixel for pages in this browser.
     pub dpr: f32,
     pub client: Arc<Client>,
+    /// Shared port hub and shared-worker registry for this browser session.
+    pub port_hub: Arc<crate::worker::PortHub>,
+    pub shared_workers: Arc<crate::worker::SharedWorkerRegistry>,
     pub profile: Option<PathBuf>,
     /// Loaded unpacked extensions, their background runtimes and persistence.
     pub extensions: Rc<RefCell<ExtensionHost>>,
@@ -114,6 +117,8 @@ pub struct Browser {
 impl Browser {
     pub fn new(viewport: Size) -> Browser {
         let client = Arc::new(Client::new().unwrap_or_else(|_| Client::default()));
+        let port_hub = Arc::new(crate::worker::PortHub::default());
+        let shared_workers = Arc::new(crate::worker::SharedWorkerRegistry::new(port_hub.clone()));
         let mut browser = Browser {
             tabs: Vec::new(),
             active: 0,
@@ -122,6 +127,8 @@ impl Browser {
             viewport,
             dpr: 1.0,
             client,
+            port_hub,
+            shared_workers,
             profile: default_profile(),
             extensions: ExtensionHost::new(None),
             settings: Rc::new(RefCell::new(crate::settings::Settings::default())),
@@ -424,6 +431,8 @@ impl Browser {
             extension_host: Some(self.extensions.clone()),
             user_scripts,
             downloads: Some(self.downloads.clone()),
+            port_hub: Some(self.port_hub.clone()),
+            shared_workers: Some(self.shared_workers.clone()),
         }
     }
 
@@ -1608,6 +1617,8 @@ mod tests {
                 extension_host: None,
                 user_scripts: Vec::new(),
                 downloads: None,
+                port_hub: None,
+                shared_workers: None,
             },
         );
         browser.building = Some(page);

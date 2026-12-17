@@ -24,6 +24,12 @@
     Object.defineProperty(port, '__veyraPortStarted', {
       value: false, enumerable: false, writable: true, configurable: true
     });
+    Object.defineProperty(port, '__veyraPortRequireStart', {
+      value: false, enumerable: false, writable: true, configurable: true
+    });
+    Object.defineProperty(port, '__veyraPortPending', {
+      value: [], enumerable: false, writable: true, configurable: true
+    });
     Object.defineProperty(port, '__veyraPortListeners', {
       value: Object.create(null), enumerable: false, writable: true, configurable: true
     });
@@ -75,11 +81,21 @@
     return !ev.defaultPrevented;
   };
   MessagePort.prototype.start = function () {
-    if (!this.__veyraPortNeutered) this.__veyraPortStarted = true;
+    if (this.__veyraPortNeutered) return;
+    this.__veyraPortStarted = true;
+    var pending = this.__veyraPortPending;
+    if (pending && pending.length) {
+      this.__veyraPortPending = [];
+      for (var i = 0; i < pending.length; i++) {
+        if (this.__veyraPortClosed || this.__veyraPortNeutered) break;
+        dispatchToPort(this, makeEvent('message', pending[i].data, pending[i].ports, this));
+      }
+    }
   };
   MessagePort.prototype.close = function () {
     if (this.__veyraPortNeutered || this.__veyraPortClosed) return;
     this.__veyraPortClosed = true;
+    this.__veyraPortPending = [];
     if (typeof G.__veyraPortClose === 'function') {
       G.__veyraPortClose(this.__veyraPortId);
     }
@@ -164,6 +180,10 @@
       var port = ports[key];
       if (!port) return false;
       if (port.__veyraPortClosed || port.__veyraPortNeutered) return true;
+      if (port.__veyraPortRequireStart && !port.__veyraPortStarted) {
+        port.__veyraPortPending.push({ data: data, ports: portsArr || [] });
+        return true;
+      }
       dispatchToPort(port, makeEvent('message', data, portsArr, port));
       return true;
     },
@@ -182,6 +202,39 @@
     value: 'MessageChannel', configurable: true
   });
 
+  function SharedWorker(url, options) {
+    if (!(this instanceof SharedWorker)) {
+      throw new TypeError("Failed to construct 'SharedWorker': Please use the 'new' operator.");
+    }
+    if (arguments.length < 1) {
+      throw new TypeError("Failed to construct 'SharedWorker': 1 argument required, but only 0 present.");
+    }
+    var raw = String(url);
+    var name = '';
+    var type = 'classic';
+    if (options !== undefined && options !== null) {
+      if (typeof options !== 'object' && typeof options !== 'function') {
+        throw new TypeError("Failed to construct 'SharedWorker': The provided value is not of type 'WorkerOptions'.");
+      }
+      if (options.name !== undefined) name = String(options.name);
+      if (options.type !== undefined) type = String(options.type);
+    }
+    if (type !== 'classic' && type !== 'module') {
+      throw new TypeError("Failed to construct 'SharedWorker': The provided value '" + type + "' is not a valid enum value of type WorkerType.");
+    }
+    if (typeof G.__veyraSharedWorkerConnect !== 'function') {
+      throw domError('InvalidStateError', "Failed to construct 'SharedWorker': Shared workers are unavailable.");
+    }
+    var portId = G.__veyraSharedWorkerConnect(raw, name, type);
+    var port = G.__veyraMakePort(portId);
+    port.__veyraPortRequireStart = true;
+    this.port = port;
+    this.onerror = null;
+  }
+  Object.defineProperty(SharedWorker.prototype, Symbol.toStringTag, {
+    value: 'SharedWorker', configurable: true
+  });
+
   function define(name, value) {
     try {
       Object.defineProperty(G, name, {
@@ -193,4 +246,5 @@
   }
   define('MessagePort', MessagePort);
   define('MessageChannel', MessageChannel);
+  define('SharedWorker', SharedWorker);
 })();
