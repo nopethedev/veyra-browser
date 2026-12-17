@@ -10,6 +10,8 @@ use std::thread::JoinHandle;
 #[derive(Clone)]
 pub struct Route {
     pub path: String,
+    /// When set, the route only answers this HTTP method.
+    pub method: Option<String>,
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
@@ -20,6 +22,7 @@ impl Route {
     pub fn new(path: &str, status: u16, content_type: &str, body: impl Into<Vec<u8>>) -> Route {
         Route {
             path: path.to_string(),
+            method: None,
             status,
             headers: vec![("Content-Type".into(), content_type.into())],
             body: body.into(),
@@ -30,11 +33,17 @@ impl Route {
     pub fn redirect(path: &str, location: &str) -> Route {
         Route {
             path: path.into(),
+            method: None,
             status: 302,
             headers: vec![("Location".into(), location.into())],
             body: vec![],
             chunked: false,
         }
+    }
+
+    pub fn method(mut self, method: &str) -> Route {
+        self.method = Some(method.to_ascii_uppercase());
+        self
     }
 
     pub fn chunked(mut self) -> Route {
@@ -139,9 +148,12 @@ fn handle_conn(
     raw_log.lock().unwrap().push(head.to_string());
 
     let path = target.split('?').next().unwrap_or("/");
-    let route = routes.iter().find(|r| r.path == path).cloned().unwrap_or_else(|| {
-        Route::new("/", 404, "text/html", "<h1>404 Not Found</h1>")
-    });
+    let route = routes
+        .iter()
+        .find(|r| r.path == path && r.method.as_deref() == Some(method.as_str()))
+        .or_else(|| routes.iter().find(|r| r.path == path && r.method.is_none()))
+        .cloned()
+        .unwrap_or_else(|| Route::new("/", 404, "text/html", "<h1>404 Not Found</h1>"));
     let mut response = format!("HTTP/1.1 {} {}\r\n", route.status, status_text(route.status));
     for (k, v) in &route.headers {
         response.push_str(&format!("{}: {}\r\n", k, v));

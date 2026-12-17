@@ -735,7 +735,7 @@ fn webgl2_call(it: &mut Interp, gl: &Rc<RefCell<WebGLState>>, name: &str, args: 
                 n(4).max(0.0) as i64
             } else {
                 typed::view_of(&dst)
-                    .map(|v| (v.bytes.borrow().len().saturating_sub(v.offset + dst_offset)) as i64)
+                    .map(|v| (v.bytes.borrow().bytes.len().saturating_sub(v.offset + dst_offset)) as i64)
                     .unwrap_or(0)
             };
             let bytes = gl.borrow().buffer_range(target, offset, size);
@@ -1057,7 +1057,7 @@ fn write_pixels_at(value: &Value, offset: usize, bytes: &[u8]) {
         let mut data = view.bytes.borrow_mut();
         let start = view.offset + offset;
         for (i, b) in bytes.iter().enumerate() {
-            if let Some(slot) = data.get_mut(start + i) {
+            if let Some(slot) = data.bytes.get_mut(start + i) {
                 *slot = *b;
             }
         }

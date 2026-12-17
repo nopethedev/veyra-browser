@@ -116,6 +116,14 @@ pub trait Host {
         false
     }
     fn es_shutdown(&mut self) {}
+    /// Store a created `blob:` URL so page and workers share its bytes.
+    fn blob_url_put(&mut self, _url: &str, _bytes: &[u8], _mime: &str) -> bool {
+        false
+    }
+    fn blob_url_get(&mut self, _url: &str) -> Option<(Vec<u8>, String)> {
+        None
+    }
+    fn blob_url_revoke(&mut self, _url: &str) {}
 }
 
 /// A host for tests and headless evaluation.

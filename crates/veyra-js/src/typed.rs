@@ -13,7 +13,37 @@ use std::rc::Rc;
 use crate::runtime::Interp;
 use crate::value::*;
 
-pub type Bytes = Rc<RefCell<Vec<u8>>>;
+pub struct BufferData {
+    pub bytes: Vec<u8>,
+    pub detached: bool,
+}
+
+pub type Bytes = Rc<RefCell<BufferData>>;
+
+pub fn new_bytes(bytes: Vec<u8>) -> Bytes {
+    Rc::new(RefCell::new(BufferData { bytes, detached: false }))
+}
+
+pub fn buffer_is_detached(b: &Bytes) -> bool {
+    b.borrow().detached
+}
+
+pub fn buffer_len(b: &Bytes) -> usize {
+    let d = b.borrow();
+    if d.detached { 0 } else { d.bytes.len() }
+}
+
+pub fn buffer_bytes(b: &Bytes) -> Vec<u8> {
+    let d = b.borrow();
+    if d.detached { Vec::new() } else { d.bytes.clone() }
+}
+
+/// Detaches a buffer: its length becomes 0 and further operations reject it.
+pub fn detach_buffer(b: &Bytes) {
+    let mut d = b.borrow_mut();
+    d.detached = true;
+    d.bytes.clear();
+}
 
 /// Largest buffer a page may allocate.
 const MAX_BYTES: usize = 512 * 1024 * 1024;
@@ -168,14 +198,21 @@ pub struct View {
 }
 
 impl View {
+    pub fn is_detached(&self) -> bool {
+        self.bytes.borrow().detached
+    }
+
     pub fn get(&self, i: usize) -> Option<Value> {
         if i >= self.length {
             return None;
         }
         let s = self.kind.size();
         let b = self.bytes.borrow();
+        if b.detached {
+            return None;
+        }
         let at = self.offset + i * s;
-        b.get(at..at + s).map(|slice| self.kind.read(slice, true))
+        b.bytes.get(at..at + s).map(|slice| self.kind.read(slice, true))
     }
 
     pub fn set(&self, i: usize, v: &Value) {
@@ -185,8 +222,11 @@ impl View {
         let s = self.kind.size();
         let enc = self.kind.encode(v, true);
         let mut b = self.bytes.borrow_mut();
+        if b.detached {
+            return;
+        }
         let at = self.offset + i * s;
-        if let Some(slot) = b.get_mut(at..at + s) {
+        if let Some(slot) = b.bytes.get_mut(at..at + s) {
             slot.copy_from_slice(&enc[..s]);
         }
     }
@@ -198,8 +238,11 @@ impl View {
     /// The bytes this view covers.
     pub fn byte_vec(&self) -> Vec<u8> {
         let b = self.bytes.borrow();
-        let end = (self.offset + self.length * self.kind.size()).min(b.len());
-        b.get(self.offset..end).map(|s| s.to_vec()).unwrap_or_default()
+        if b.detached {
+            return Vec::new();
+        }
+        let end = (self.offset + self.length * self.kind.size()).min(b.bytes.len());
+        b.bytes.get(self.offset..end).map(|s| s.to_vec()).unwrap_or_default()
     }
 }
 
@@ -226,7 +269,7 @@ fn protos(it: &Interp) -> TypedProtos {
 
 /// A new, zeroed `ArrayBuffer` object.
 pub fn new_buffer(it: &mut Interp, bytes: Vec<u8>) -> (ObjRef, Bytes) {
-    let data: Bytes = Rc::new(RefCell::new(bytes));
+    let data: Bytes = new_bytes(bytes);
     let obj = it.object();
     let o = obj.as_object().unwrap().clone();
     {
@@ -317,7 +360,7 @@ fn data_view_of(v: &Value) -> Option<View> {
 pub fn buffer_source_bytes(v: &Value) -> Option<Vec<u8>> {
     match v {
         Value::Object(o) => match &o.borrow().kind {
-            ObjKind::ArrayBuffer(b) => Some(b.borrow().clone()),
+            ObjKind::ArrayBuffer(b) => Some(buffer_bytes(b)),
             ObjKind::TypedArray(view) | ObjKind::DataView(view) => Some(view.byte_vec()),
             _ => None,
         },
@@ -344,7 +387,12 @@ fn rel(v: &Value, len: usize, default: usize) -> usize {
 }
 
 fn this_view(this: &Value, method: &str) -> Result<View, JsError> {
-    view_of(this).ok_or_else(|| JsError::type_error(format!("{method}: receiver is not a typed array")))
+    let view = view_of(this)
+        .ok_or_else(|| JsError::type_error(format!("{method}: receiver is not a typed array")))?;
+    if view.is_detached() {
+        return Err(JsError::type_error(format!("{method}: buffer is detached")));
+    }
+    Ok(view)
 }
 
 pub fn install(it: &mut Interp, object_proto: &ObjRef, array_proto: &ObjRef, function_proto: &ObjRef) {
@@ -371,7 +419,7 @@ pub fn install(it: &mut Interp, object_proto: &ObjRef, array_proto: &ObjRef, fun
         if len > MAX_BYTES {
             return Err(JsError::range_error("Array buffer allocation failed"));
         }
-        let data: Bytes = Rc::new(RefCell::new(vec![0u8; len]));
+        let data: Bytes = new_bytes(vec![0u8; len]);
         let o = match this.as_object() {
             Some(o) if it.constructing => o.clone(),
             _ => return Ok(Value::Object(new_buffer(it, vec![0u8; len]).0)),
@@ -387,24 +435,35 @@ pub fn install(it: &mut Interp, object_proto: &ObjRef, array_proto: &ObjRef, fun
     }
     getter(it, &ab_proto, "byteLength", |_, this| match this {
         Value::Object(o) => match &o.borrow().kind {
-            ObjKind::ArrayBuffer(b) => Ok(Value::Number(b.borrow().len() as f64)),
+            ObjKind::ArrayBuffer(b) => Ok(Value::Number(buffer_len(b) as f64)),
             _ => Ok(Value::Number(0.0)),
         },
         _ => Ok(Value::Number(0.0)),
     });
     getter(it, &ab_proto, "maxByteLength", |_, this| match this {
         Value::Object(o) => match &o.borrow().kind {
-            ObjKind::ArrayBuffer(b) => Ok(Value::Number(b.borrow().len() as f64)),
+            ObjKind::ArrayBuffer(b) => Ok(Value::Number(buffer_len(b) as f64)),
             _ => Ok(Value::Number(0.0)),
         },
         _ => Ok(Value::Number(0.0)),
     });
     getter(it, &ab_proto, "resizable", |_, _| Ok(Value::Bool(false)));
-    getter(it, &ab_proto, "detached", |_, _| Ok(Value::Bool(false)));
+    getter(it, &ab_proto, "detached", |_, this| match this {
+        Value::Object(o) => match &o.borrow().kind {
+            ObjKind::ArrayBuffer(b) => Ok(Value::Bool(buffer_is_detached(b))),
+            _ => Ok(Value::Bool(false)),
+        },
+        _ => Ok(Value::Bool(false)),
+    });
     method(it, &ab_proto, "slice", 2, |it, this, args| {
         let bytes = match &this {
             Value::Object(o) => match &o.borrow().kind {
-                ObjKind::ArrayBuffer(b) => b.borrow().clone(),
+                ObjKind::ArrayBuffer(b) => {
+                    if buffer_is_detached(b) {
+                        return Err(JsError::type_error("ArrayBuffer.prototype.slice: buffer is detached"));
+                    }
+                    buffer_bytes(b)
+                }
                 _ => return Err(JsError::type_error("ArrayBuffer.prototype.slice: receiver is not an ArrayBuffer")),
             },
             _ => return Err(JsError::type_error("ArrayBuffer.prototype.slice: receiver is not an ArrayBuffer")),
@@ -564,11 +623,16 @@ pub fn install(it: &mut Interp, object_proto: &ObjRef, array_proto: &ObjRef, fun
             Ok(acc)
         });
     }
-    getter(it, &ta_proto, "length", |_, this| Ok(Value::Number(view_of(&this).map(|v| v.length).unwrap_or(0) as f64)));
+    fn view_len(v: &View) -> usize {
+        if v.is_detached() { 0 } else { v.length }
+    }
+    getter(it, &ta_proto, "length", |_, this| Ok(Value::Number(view_of(&this).map(|v| view_len(&v)).unwrap_or(0) as f64)));
     getter(it, &ta_proto, "byteLength", |_, this| {
-        Ok(Value::Number(view_of(&this).map(|v| v.length * v.kind.size()).unwrap_or(0) as f64))
+        Ok(Value::Number(view_of(&this).map(|v| view_len(&v) * v.kind.size()).unwrap_or(0) as f64))
     });
-    getter(it, &ta_proto, "byteOffset", |_, this| Ok(Value::Number(view_of(&this).map(|v| v.offset).unwrap_or(0) as f64)));
+    getter(it, &ta_proto, "byteOffset", |_, this| {
+        Ok(Value::Number(view_of(&this).filter(|v| !v.is_detached()).map(|v| v.offset).unwrap_or(0) as f64))
+    });
     getter(it, &ta_proto, "buffer", |_, this| Ok(view_of(&this).map(|v| Value::Object(v.buffer)).unwrap_or(Value::Undefined)));
     getter(it, &ta_proto, "@@symbol:Symbol.toStringTag", |_, this| {
         Ok(view_of(&this).map(|v| Value::string(v.kind.name())).unwrap_or(Value::Undefined))
@@ -600,7 +664,7 @@ pub fn install(it: &mut Interp, object_proto: &ObjRef, array_proto: &ObjRef, fun
         let a = rel(&arg(&args, 0), v.length, 0);
         let b = rel(&arg(&args, 1), v.length, v.length).max(a);
         let s = v.kind.size();
-        let bytes = v.bytes.borrow()[v.offset + a * s..v.offset + b * s].to_vec();
+        let bytes = v.bytes.borrow().bytes[v.offset + a * s..v.offset + b * s].to_vec();
         Ok(new_typed(it, v.kind, bytes))
     });
     method(it, &ta_proto, "fill", 1, |it, this, args| {
@@ -636,7 +700,7 @@ pub fn install(it: &mut Interp, object_proto: &ObjRef, array_proto: &ObjRef, fun
             let x = v.get(i).unwrap_or(Value::Undefined);
             if it.call_value(&f, this_arg.clone(), vec![x, Value::Number(i as f64), this.clone()])?.truthy() {
                 let b = v.bytes.borrow();
-                kept.extend_from_slice(&b[v.offset + i * s..v.offset + (i + 1) * s]);
+                kept.extend_from_slice(&b.bytes[v.offset + i * s..v.offset + (i + 1) * s]);
             }
         }
         Ok(new_typed(it, v.kind, kept))
@@ -715,7 +779,7 @@ pub fn install(it: &mut Interp, object_proto: &ObjRef, array_proto: &ObjRef, fun
         let s = v.kind.size();
         let mut b = v.bytes.borrow_mut();
         let src = v.offset + from * s;
-        b.copy_within(src..src + count * s, v.offset + to * s);
+        b.bytes.copy_within(src..src + count * s, v.offset + to * s);
         drop(b);
         Ok(this)
     });
@@ -775,7 +839,10 @@ pub fn install(it: &mut Interp, object_proto: &ObjRef, array_proto: &ObjRef, fun
             },
             _ => return Err(JsError::type_error("First argument to DataView constructor must be an ArrayBuffer")),
         };
-        let total = bytes.borrow().len();
+        if buffer_is_detached(&bytes) {
+            return Err(JsError::type_error("Cannot construct a DataView from a detached ArrayBuffer"));
+        }
+        let total = bytes.borrow().bytes.len();
         let offset = arg(&args, 1).to_index();
         if offset > total {
             return Err(JsError::range_error("Start offset is outside the bounds of the buffer"));
@@ -798,8 +865,8 @@ pub fn install(it: &mut Interp, object_proto: &ObjRef, array_proto: &ObjRef, fun
     });
     link_ctor(&dv_ctor, &dv_proto, function_proto);
     getter(it, &dv_proto, "buffer", |_, this| Ok(data_view_of(&this).map(|v| Value::Object(v.buffer)).unwrap_or(Value::Undefined)));
-    getter(it, &dv_proto, "byteLength", |_, this| Ok(Value::Number(data_view_of(&this).map(|v| v.length).unwrap_or(0) as f64)));
-    getter(it, &dv_proto, "byteOffset", |_, this| Ok(Value::Number(data_view_of(&this).map(|v| v.offset).unwrap_or(0) as f64)));
+    getter(it, &dv_proto, "byteLength", |_, this| Ok(Value::Number(data_view_of(&this).filter(|v| !v.is_detached()).map(|v| v.length).unwrap_or(0) as f64)));
+    getter(it, &dv_proto, "byteOffset", |_, this| Ok(Value::Number(data_view_of(&this).filter(|v| !v.is_detached()).map(|v| v.offset).unwrap_or(0) as f64)));
     for (kind, short) in [
         (TaKind::I8, "Int8"), (TaKind::U8, "Uint8"), (TaKind::I16, "Int16"), (TaKind::U16, "Uint16"),
         (TaKind::I32, "Int32"), (TaKind::U32, "Uint32"), (TaKind::F32, "Float32"), (TaKind::F64, "Float64"),
@@ -810,11 +877,14 @@ pub fn install(it: &mut Interp, object_proto: &ObjRef, array_proto: &ObjRef, fun
             let at = arg(&args, 0).to_index();
             let little = arg(&args, 1).truthy();
             let s = kind.size();
+            if v.is_detached() {
+                return Err(JsError::type_error("DataView buffer is detached"));
+            }
             if at + s > v.length {
                 return Err(JsError::range_error("Offset is outside the bounds of the DataView"));
             }
             let b = v.bytes.borrow();
-            Ok(kind.read(&b[v.offset + at..v.offset + at + s], little))
+            Ok(kind.read(&b.bytes[v.offset + at..v.offset + at + s], little))
         });
         method(it, &dv_proto, &format!("set{short}"), 2, move |it, this, args| {
             let v = data_view_of(&this).ok_or_else(|| JsError::type_error("receiver is not a DataView"))?;
@@ -822,11 +892,14 @@ pub fn install(it: &mut Interp, object_proto: &ObjRef, array_proto: &ObjRef, fun
             let value = if kind.is_bigint() { arg(&args, 1) } else { Value::Number(it.to_number_value(&arg(&args, 1))?) };
             let little = arg(&args, 2).truthy();
             let s = kind.size();
+            if v.is_detached() {
+                return Err(JsError::type_error("DataView buffer is detached"));
+            }
             if at + s > v.length {
                 return Err(JsError::range_error("Offset is outside the bounds of the DataView"));
             }
             let enc = kind.encode(&value, little);
-            v.bytes.borrow_mut()[v.offset + at..v.offset + at + s].copy_from_slice(&enc[..s]);
+            v.bytes.borrow_mut().bytes[v.offset + at..v.offset + at + s].copy_from_slice(&enc[..s]);
             Ok(Value::Undefined)
         });
     }
@@ -950,7 +1023,10 @@ fn construct(it: &mut Interp, kind: TaKind, args: &[Value], into: Option<ObjRef>
         _ => None,
     };
     let made = if let Some((bytes, buf_obj)) = buffer {
-        let total = bytes.borrow().len();
+        if buffer_is_detached(&bytes) {
+            return Err(JsError::type_error(format!("Cannot construct a {} from a detached ArrayBuffer", kind.name())));
+        }
+        let total = bytes.borrow().bytes.len();
         let offset = arg(args, 1).to_index();
         if offset % s != 0 {
             return Err(JsError::range_error(format!("start offset of {} should be a multiple of {s}", kind.name())));

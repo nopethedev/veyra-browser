@@ -639,7 +639,7 @@
     } else {
       throw new TypeError('createImageBitmap: unsupported source');
     }
-    def(c, 'close', function () {});
+    def(c, 'close', function () { c.width = 0; c.height = 0; });
     def(c, '_isImageBitmap', true);
     return c;
   }
@@ -648,7 +648,7 @@
     var cropped = document.createElement('canvas');
     cropped.width = Math.floor(sw); cropped.height = Math.floor(sh);
     cropped.getContext('2d').drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh);
-    def(cropped, 'close', function () {});
+    def(cropped, 'close', function () { cropped.width = 0; cropped.height = 0; });
     def(cropped, '_isImageBitmap', true);
     return cropped;
   }
@@ -1311,15 +1311,27 @@
       }
       var origin = location.origin && location.origin !== 'null' ? location.origin : 'null';
       var url = 'blob:' + origin + '/' + uuid();
-      registry.set(url, obj);
+      var bytes = obj && obj._bytes ? obj._bytes : new Uint8Array(0);
+      var stored = false;
+      if (typeof G.__veyraBlobUrlPut === 'function') {
+        stored = G.__veyraBlobUrlPut(url, bytes, obj.type || '');
+      }
+      if (!stored) registry.set(url, obj);
       return url;
     };
-    URL.revokeObjectURL = function (url) { registry.delete(String(url)); };
+    URL.revokeObjectURL = function (url) {
+      url = String(url);
+      registry.delete(url);
+      if (typeof G.__veyraBlobUrlRevoke === 'function') G.__veyraBlobUrlRevoke(url);
+    };
     // The engine reads blob: URL content through this (scripts, images).
     Object.defineProperty(G, '__veyraBlobBytes', {
       value: function (url) {
-        var b = registry.get(String(url).split('#')[0]);
-        return b && b._bytes ? b._bytes : undefined;
+        var u = String(url).split('#')[0];
+        var b = registry.get(u);
+        if (b && b._bytes) return b._bytes;
+        if (typeof G.__veyraBlobUrlGet === 'function') return G.__veyraBlobUrlGet(u);
+        return undefined;
       }
     });
     if (typeof G.fetch === 'function' && typeof G.Response === 'function') {
@@ -1365,14 +1377,6 @@
         return { bytes: out, type: 'multipart/form-data; boundary=' + boundary };
       }
       G.fetch = function fetch(input, init) {
-        var url = typeof input === 'string' ? input : input && (input.href || input.url);
-        if (typeof url === 'string' && url.slice(0, 5) === 'blob:') {
-          var b = registry.get(url.split('#')[0]);
-          if (!b) return Promise.reject(new TypeError('Failed to fetch'));
-          return b.text().then(function (text) {
-            return new Response(text, { status: 200, headers: { 'Content-Type': b.type, 'Content-Length': String(b.size) } });
-          });
-        }
         init = init || {};
         var signal = init.signal;
         if (typeof FormData === 'function' && init.body instanceof FormData) {
@@ -1460,6 +1464,69 @@
     FR.prototype.abort = function () { this.readyState = 2; fire(this, 'abort'); };
     FR.EMPTY = 0; FR.LOADING = 1; FR.DONE = 2;
     def(G, 'FileReader', FR);
+    Object.defineProperty(G, '__veyraMakeBlob', {
+      value: function (bytes, type) {
+        return new Blob([bytes], { type: type || '' });
+      }
+    });
+    Object.defineProperty(G, '__veyraMakeFile', {
+      value: function (bytes, name, type, lastModified) {
+        return new File([bytes], String(name), { type: type || '', lastModified: lastModified });
+      }
+    });
+    Object.defineProperty(G, '__veyraStructuredKind', {
+      value: function (v) {
+        if (v === null || typeof v !== 'object') return '';
+        if (typeof Blob === 'function' && v instanceof Blob) {
+          if (typeof File === 'function' && v instanceof File) return 'file';
+          return 'blob';
+        }
+        if (v._isImageBitmap) return 'imagebitmap';
+        if (Array.isArray(v) || v instanceof Date || v instanceof RegExp ||
+            (typeof Map === 'function' && v instanceof Map) ||
+            (typeof Set === 'function' && v instanceof Set) ||
+            (typeof Promise === 'function' && v instanceof Promise) ||
+            (typeof ArrayBuffer === 'function' && (v instanceof ArrayBuffer || ArrayBuffer.isView(v))) ||
+            v instanceof Error || v instanceof Number || v instanceof String || v instanceof Boolean) return '';
+        if (typeof WeakMap === 'function' && v instanceof WeakMap) return 'WeakMap';
+        if (typeof WeakSet === 'function' && v instanceof WeakSet) return 'WeakSet';
+        if (typeof Node === 'function' && v instanceof Node) return 'Node';
+        if (v === G || (typeof Window === 'function' && v instanceof Window)) return 'Window';
+        return '';
+      }
+    });
+    Object.defineProperty(G, '__veyraImageBitmapData', {
+      value: function (bitmap) {
+        var c = bitmap && bitmap._canvas ? bitmap._canvas : bitmap;
+        if (!c || typeof c.getContext !== 'function') return null;
+        var w = c.width | 0, h = c.height | 0;
+        var img = c.getContext('2d').getImageData(0, 0, w, h);
+        var out = new Uint8Array(img.data.length);
+        for (var i = 0; i < out.length; i++) out[i] = img.data[i];
+        return { width: w, height: h, bytes: out };
+      }
+    });
+    Object.defineProperty(G, '__veyraImageBitmapCreate', {
+      value: function (width, height, bytes) {
+        var c = document.createElement('canvas');
+        c.width = width; c.height = height;
+        var img = new ImageData(new Uint8ClampedArray(bytes), width, height);
+        c.getContext('2d').putImageData(img, 0, 0);
+        def(c, 'close', function () { c.width = 0; c.height = 0; });
+        def(c, '_isImageBitmap', true);
+        return c;
+      }
+    });
+    Object.defineProperty(G, '__veyraCloseImageBitmap', {
+      value: function (bitmap) {
+        if (bitmap && typeof bitmap.close === 'function') {
+          try { bitmap.close(); } catch (e) {}
+        }
+        if (bitmap && bitmap.width) {
+          try { bitmap.width = 0; bitmap.height = 0; } catch (e) {}
+        }
+      }
+    });
   }
 
   // DOMParser over a fresh HTML document; XMLSerializer over outerHTML.
@@ -2374,7 +2441,8 @@
       if (x.url.slice(0, 5) === 'blob:') {
         var bytes = G.__veyraBlobBytes && G.__veyraBlobBytes(x.url);
         if (!bytes) throw new TypeError('blob: URL not found');
-        resp = { status: 200, url: x.url, headers: '', text: new TextDecoder().decode(bytes), bytes: bytes };
+        var blobType = G.__veyraBlobUrlType ? G.__veyraBlobUrlType(x.url) : '';
+        resp = { status: 200, url: x.url, headers: blobType ? 'content-type: ' + blobType + '\r\n' : '', text: new TextDecoder().decode(bytes), bytes: bytes };
       } else {
         resp = http(x.method, x.url, x.headers, body, !!xhr.withCredentials);
       }
@@ -3582,8 +3650,18 @@
       out = new Ctor(v.message);
       if ('cause' in v) out.cause = clone(v.cause, memo);
       if (typeof v.stack === 'string') out.stack = v.stack;
-    } else if (typeof Blob === 'function' && v instanceof Blob) out = v;
-    else if ((typeof Promise === 'function' && v instanceof Promise) ||
+    } else if (typeof Blob === 'function' && v instanceof Blob) {
+      var bytes = v._bytes || new Uint8Array(0);
+      if (typeof File === 'function' && v instanceof File) {
+        out = new File([bytes], v.name, { type: v.type, lastModified: v.lastModified });
+      } else {
+        out = new Blob([bytes], { type: v.type });
+      }
+    } else if (v && v._isImageBitmap && typeof G.__veyraImageBitmapData === 'function') {
+      var parsed = G.__veyraImageBitmapData(v);
+      if (!parsed) throw fail('ImageBitmap');
+      out = G.__veyraImageBitmapCreate(parsed.width, parsed.height, parsed.bytes);
+    } else if ((typeof Promise === 'function' && v instanceof Promise) ||
              (typeof WeakMap === 'function' && v instanceof WeakMap) ||
              (typeof WeakSet === 'function' && v instanceof WeakSet) ||
              (typeof Node === 'function' && v instanceof Node) ||

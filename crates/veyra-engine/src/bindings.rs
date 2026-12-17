@@ -231,6 +231,33 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     // Blob is used for feature detection and for measuring serialised bodies;
     // pages only need its size/type surface in this engine.
     install_blob(it);
+    // Shared blob: URL registry: pages and dedicated workers read the same
+    // bytes, and revoke removes them for both sides.
+    it.set_global("__veyraBlobUrlPut", it.native("__veyraBlobUrlPut", 3, |it, _, args| {
+        let url = it.to_string(&arg(&args, 0)).unwrap_or_default();
+        let bytes = veyra_js::typed::buffer_source_bytes(&arg(&args, 1)).unwrap_or_default();
+        let mime = if args.len() > 2 { it.to_string(&arg(&args, 2)).unwrap_or_default() } else { String::new() };
+        Ok(Value::Bool(it.host.blob_url_put(&url, &bytes, &mime)))
+    }));
+    it.set_global("__veyraBlobUrlGet", it.native("__veyraBlobUrlGet", 1, |it, _, args| {
+        let url = it.to_string(&arg(&args, 0)).unwrap_or_default();
+        Ok(match it.host.blob_url_get(&url) {
+            Some((bytes, _)) => veyra_js::typed::uint8_array(it, bytes),
+            None => Value::Undefined,
+        })
+    }));
+    it.set_global("__veyraBlobUrlType", it.native("__veyraBlobUrlType", 1, |it, _, args| {
+        let url = it.to_string(&arg(&args, 0)).unwrap_or_default();
+        Ok(match it.host.blob_url_get(&url) {
+            Some((_, mime)) => Value::string(mime),
+            None => Value::Undefined,
+        })
+    }));
+    it.set_global("__veyraBlobUrlRevoke", it.native("__veyraBlobUrlRevoke", 1, |it, _, args| {
+        let url = it.to_string(&arg(&args, 0)).unwrap_or_default();
+        it.host.blob_url_revoke(&url);
+        Ok(Value::Undefined)
+    }));
     crate::ws_api::install(it);
     crate::es_api::install(it);
     it.set_global(

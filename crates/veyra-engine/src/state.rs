@@ -292,6 +292,8 @@ pub struct DomState {
     pub client: Option<std::sync::Arc<veyra_net::Client>>,
     /// Dedicated worker threads owned by this page.
     pub workers: Rc<RefCell<crate::worker::WorkerRegistry>>,
+    /// Blob URLs made by the page or its workers.
+    pub blob_urls: std::sync::Arc<crate::blob_urls::BlobUrls>,
     /// Set when script assigns a new image `src`; the page fetches it at the
     /// next pump.
     pub images_dirty: bool,
@@ -462,6 +464,7 @@ impl DomState {
             cookies: Vec::new(),
             client: None,
             workers: Rc::new(RefCell::new(crate::worker::WorkerRegistry::default())),
+            blob_urls: std::sync::Arc::new(crate::blob_urls::BlobUrls::new()),
             images_dirty: false,
             custom_elements: HashMap::new(),
             custom_element_waiters: HashMap::new(),

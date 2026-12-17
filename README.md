@@ -198,8 +198,10 @@ A hand-written lexer, Pratt parser and bytecode VM with a tree-walking fallback 
   `XMLHttpRequest`, `Image`, `structuredClone`, `setTimeout`/`setInterval`,
   `requestAnimationFrame`, `MutationObserver`, `performance`, console, cookies,
   and dedicated **Web Workers** on separate OS threads (structured-clone
-  `postMessage`, classic `importScripts`, module workers, `fetch`, timers,
-  `location`/`navigator`, `terminate()` and error events; transfer lists copy)
+  `postMessage` with real `ArrayBuffer`/`ImageBitmap` transfer and detach,
+  `Blob`/`File` cloning, classic `importScripts`, module workers, CORS-checked
+  `fetch`, shared `blob:` URLs, timers, `location`/`navigator`, `terminate()`
+  and error events)
 - Errors are reported with stack traces into `veyra dump`; a failing script does not
   abort the page
 
@@ -380,7 +382,7 @@ The fixtures live in `tests/fixtures/`:
   versionchange transactions. Not implemented: cursors, compound key paths, binary
   keys, multiEntry/unique enforcement, getKey/getAllKeys, onblocked/versionchange/
   close, and quota. A duplicate `add` reports `ConstraintError`.
-- **Dedicated Web Workers**: implemented end to end in `worker.rs` (`new Worker(url, {type})`, separate OS thread and JS global per worker, async structured-clone messaging both ways, `onmessage`/`onerror`/`addEventListener`, `terminate()`, `close()`, `importScripts`, module workers with relative imports, http(s)/blob:/data: script URLs, worker `fetch` over the shared network client, timers, console, `location`/`navigator`). Deferred: transfer-list ownership transfer (a copy is sent), `Blob`/`File`/`ImageBitmap` inside messages, `SharedWorker`/`ServiceWorker`/nested workers, blob URLs fetched from inside a worker, and cross-origin CORS enforcement on worker `fetch`.
+- **Dedicated Web Workers**: implemented end to end in `worker.rs` (`new Worker(url, {type})`, separate OS thread and JS global per worker, async structured-clone messaging both ways, `onmessage`/`onerror`/`addEventListener`, `terminate()`, `close()`, `importScripts`, module workers with relative imports, http(s)/blob:/data: script URLs, worker `fetch` over the shared network client, timers, console, `location`/`navigator`). `postMessage(message, transfer)` really transfers `ArrayBuffer` (sender detached: `byteLength` 0, `detached` true, further use throws) and `ImageBitmap` in both directions; `Blob` and `File` clone with bytes, name, type, `slice`, `text()`, `arrayBuffer()`, `FileReader` and `URL.createObjectURL` on either side; unsupported values throw `DataCloneError`. Page and workers share a `blob:` URL registry with `revokeObjectURL` cleanup, so worker `fetch` reads page- and worker-created URLs with the right Content-Type. Worker `fetch` enforces CORS like page fetch (Origin header, response checks, preflight for non-simple requests), and cross-origin worker scripts request CORS mode. Deferred: `MessageChannel`/`MessagePort` transfer, `SharedWorker`/`ServiceWorker`/nested workers, and worker `XMLHttpRequest` (not exposed in workers).
 - **Server-Sent Events**: `new EventSource(url, { withCredentials })` streams over
   the real HTTP/TLS/proxy stack with `CONNECTING`/`OPEN`/`CLOSED` states, `open`,
   `message`, custom named events and `error`; reconnects after a dropped stream honor

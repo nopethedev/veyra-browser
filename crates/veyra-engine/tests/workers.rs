@@ -374,3 +374,522 @@ fn blob_and_same_origin_data_worker_urls_load() {
     assert!(msgs.contains(r#""echo":"hi""#), "blob worker echo: {msgs}");
     assert!(msgs.contains(r#""which":"data""#), "data worker: {msgs}");
 }
+
+
+const TRANSFER_PAGE: &str = r#"<!doctype html><script>
+window.__msgs = [];
+window.__errs = [];
+window.w = new Worker('/transfer_worker.js');
+w.onmessage = function (e) { window.__msgs.push(e.data); };
+w.onerror = function (e) { window.__errs.push(e.message); };
+window.__buf = new ArrayBuffer(8);
+new Uint8Array(window.__buf).set([1, 2, 3, 4, 5, 6, 7, 8]);
+w.postMessage({ kind: 'page-to-worker', buf: window.__buf }, [window.__buf]);
+window.__pageLen = window.__buf.byteLength;
+window.__pageDetached = window.__buf.detached;
+window.__pageThrows = false;
+try { new Uint8Array(window.__buf); } catch (e) { window.__pageThrows = true; }
+window.__sliceThrows = false;
+try { window.__buf.slice(0); } catch (e) { window.__sliceThrows = true; }
+window.__cloneErr = '';
+try { w.postMessage({ fn: function () {} }); } catch (e) { window.__cloneErr = e.name; }
+window.__transferErr = '';
+try { w.postMessage({}, [{}]); } catch (e) { window.__transferErr = e.name; }
+w.postMessage({ kind: 'clone-test' });
+</script>"#;
+
+const TRANSFER_WORKER: &str = r#"
+self.onmessage = function (e) {
+  var d = e.data;
+  if (d.kind === 'page-to-worker') {
+    var buf = d.buf;
+    var out = {
+      kind: 'worker-got',
+      bytes: Array.from(new Uint8Array(buf)),
+      len: buf.byteLength,
+      isAB: buf instanceof ArrayBuffer
+    };
+    var back = new ArrayBuffer(4);
+    new Uint8Array(back).set([9, 8, 7, 6]);
+    self.postMessage({ kind: 'worker-to-page', buf: back, lenBefore: back.byteLength }, [back]);
+    out.workerDetached = back.byteLength === 0;
+    out.workerThrows = false;
+    try { new Uint8Array(back); } catch (err) { out.workerThrows = true; }
+    self.postMessage(out);
+  } else if (d.kind === 'clone-test') {
+    var a = '', b = '';
+    try { self.postMessage({ fn: function () {} }); } catch (err) { a = err.name; }
+    try { self.postMessage({}, [{}]); } catch (err) { b = err.name; }
+    self.postMessage({ kind: 'clone-result', fn: a, transfer: b });
+  }
+};
+"#;
+
+#[test]
+fn worker_transfer_detaches_buffers_both_directions_and_rejects_uncloneable() {
+    let server = TestServer::start(vec![
+        Route::new("/page.html", 200, "text/html", TRANSFER_PAGE),
+        Route::new("/transfer_worker.js", 200, "text/javascript", TRANSFER_WORKER),
+    ]);
+    let mut browser = open(&server, "/page.html");
+    let page = browser.active_page_mut().expect("page");
+    page.run_event_loop_for(500);
+
+    assert_eq!(js(page, "window.__pageLen"), "0", "sender buffer byteLength is 0");
+    assert_eq!(js(page, "window.__pageDetached"), "true", "sender buffer reports detached");
+    assert_eq!(js(page, "window.__pageThrows"), "true", "new view over detached buffer throws");
+    assert_eq!(js(page, "window.__sliceThrows"), "true", "slice on detached buffer throws");
+    assert_eq!(js(page, "window.__cloneErr"), "DataCloneError", "function message throws DataCloneError");
+    assert_eq!(js(page, "window.__transferErr"), "DataCloneError", "bad transfer entry throws DataCloneError");
+
+    let got = js(page, "JSON.stringify(window.__msgs.filter(function (m) { return m.kind === 'worker-got'; })[0])");
+    assert!(got.contains(r#""bytes":[1,2,3,4,5,6,7,8]"#), "worker received transferred bytes: {got}");
+    assert!(got.contains(r#""len":8"#), "worker buffer length: {got}");
+    assert!(got.contains(r#""isAB":true"#), "worker buffer is ArrayBuffer: {got}");
+    assert!(got.contains(r#""workerDetached":true"#), "worker sender detached: {got}");
+    assert!(got.contains(r#""workerThrows":true"#), "worker detached use throws: {got}");
+
+    let back = js(page, "JSON.stringify(window.__msgs.filter(function (m) { return m.kind === 'worker-to-page'; })[0])");
+    assert!(back.contains(r#""lenBefore":4"#), "worker buffer length before transfer: {back}");
+    assert_eq!(
+        js(page, "var m = window.__msgs.filter(function (x) { return x.kind === 'worker-to-page'; })[0]; m.buf instanceof ArrayBuffer && Array.from(new Uint8Array(m.buf)).join(',')"),
+        "9,8,7,6",
+        "page received working buffer over transferred bytes"
+    );
+    let clone = js(page, "JSON.stringify(window.__msgs.filter(function (m) { return m.kind === 'clone-result'; })[0])");
+    assert!(clone.contains(r#""fn":"DataCloneError""#), "worker function clone error: {clone}");
+    assert!(clone.contains(r#""transfer":"DataCloneError""#), "worker transfer error: {clone}");
+    assert_eq!(js(page, "window.__errs.length"), "0");
+}
+
+const BLOB_ROUNDTRIP_PAGE: &str = r#"<!doctype html><script>
+window.__msgs = [];
+window.__errs = [];
+window.w = new Worker('/blob_worker.js');
+w.onmessage = function (e) { window.__msgs.push(e.data); };
+w.onerror = function (e) { window.__errs.push(e.message); };
+var blob = new Blob(['hello blob'], { type: 'text/plain' });
+var file = new File(['file bytes'], 'note.txt', { type: 'text/plain', lastModified: 12345 });
+w.postMessage({ kind: 'blobs', blob: blob, file: file });
+</script>"#;
+
+const BLOB_WORKER: &str = r#"
+self.onmessage = function (e) {
+  var d = e.data;
+  if (d.kind !== 'blobs') return;
+  var blob = d.blob, file = d.file;
+  var out = {
+    kind: 'blob-result',
+    blobIsBlob: blob instanceof Blob,
+    blobSize: blob.size,
+    blobType: blob.type,
+    fileIsFile: file instanceof File,
+    fileIsBlob: file instanceof Blob,
+    fileName: file.name,
+    fileSize: file.size,
+    fileType: file.type,
+    fileLastModified: file.lastModified
+  };
+  Promise.all([
+    blob.text().then(function (t) { out.blobText = t; }),
+    blob.arrayBuffer().then(function (b) { out.blobArray = Array.from(new Uint8Array(b)); }),
+    blob.slice(0, 5).text().then(function (t) { out.sliceText = t; }),
+    file.text().then(function (t) { out.fileText = t; }),
+    file.arrayBuffer().then(function (b) { out.fileArray = Array.from(new Uint8Array(b)); })
+  ]).then(function () {
+    return new Promise(function (resolve) {
+      var fr = new FileReader();
+      fr.onload = function () { out.readerText = fr.result; resolve(); };
+      fr.readAsText(file);
+    });
+  }).then(function () {
+    return new Promise(function (resolve) {
+      var fr = new FileReader();
+      fr.onload = function () { out.readerBuffer = Array.from(new Uint8Array(fr.result)); resolve(); };
+      fr.readAsArrayBuffer(blob);
+    });
+  }).then(function () {
+    var url = URL.createObjectURL(blob);
+    return fetch(url).then(function (r) {
+      out.urlType = r.headers.get('content-type');
+      return r.text();
+    }).then(function (t) {
+      out.urlText = t;
+      URL.revokeObjectURL(url);
+    });
+  }).then(function () {
+    var wb = new Blob(['worker blob'], { type: 'application/octet-stream' });
+    var wf = new File(['worker file'], 'worker.txt', { type: 'text/plain', lastModified: 777 });
+    self.postMessage(out);
+    self.postMessage({ kind: 'worker-blobs', blob: wb, file: wf });
+  }, function (err) {
+    out.error = String(err);
+    self.postMessage(out);
+  });
+};
+"#;
+
+#[test]
+fn worker_blob_and_file_round_trip_with_bytes_and_readers() {
+    let server = TestServer::start(vec![
+        Route::new("/page.html", 200, "text/html", BLOB_ROUNDTRIP_PAGE),
+        Route::new("/blob_worker.js", 200, "text/javascript", BLOB_WORKER),
+    ]);
+    let mut browser = open(&server, "/page.html");
+    let page = browser.active_page_mut().expect("page");
+    page.run_event_loop_for(700);
+
+    let res = js(page, "JSON.stringify(window.__msgs.filter(function (m) { return m.kind === 'blob-result'; })[0])");
+    assert!(res.contains(r#""blobIsBlob":true"#), "worker got Blob: {res}");
+    assert!(res.contains(r#""blobSize":10"#), "worker Blob size: {res}");
+    assert!(res.contains(r#""blobType":"text/plain""#), "worker Blob type: {res}");
+    assert!(res.contains(r#""fileIsFile":true"#), "worker got File: {res}");
+    assert!(res.contains(r#""fileIsBlob":true"#), "File is a Blob: {res}");
+    assert!(res.contains(r#""fileName":"note.txt""#), "worker File name: {res}");
+    assert!(res.contains(r#""fileSize":10"#), "worker File size: {res}");
+    assert!(res.contains(r#""fileType":"text/plain""#), "worker File type: {res}");
+    assert!(res.contains(r#""fileLastModified":12345"#), "worker File lastModified: {res}");
+    assert!(res.contains(r#""blobText":"hello blob""#), "worker Blob text: {res}");
+    assert!(res.contains(r#""blobArray":[104,101,108,108,111,32,98,108,111,98]"#), "worker Blob arrayBuffer: {res}");
+    assert!(res.contains(r#""sliceText":"hello""#), "worker Blob slice: {res}");
+    assert!(res.contains(r#""fileText":"file bytes""#), "worker File text: {res}");
+    assert!(res.contains(r#""fileArray":[102,105,108,101,32,98,121,116,101,115]"#), "worker File arrayBuffer: {res}");
+    assert!(res.contains(r#""readerText":"file bytes""#), "worker FileReader text: {res}");
+    assert!(res.contains(r#""readerBuffer":[104,101,108,108,111,32,98,108,111,98]"#), "worker FileReader buffer: {res}");
+    assert!(res.contains(r#""urlType":"text/plain""#), "worker blob URL content type: {res}");
+    assert!(res.contains(r#""urlText":"hello blob""#), "worker blob URL fetch text: {res}");
+
+    js(page, r#"
+window.__wb = window.__msgs.filter(function (m) { return m.kind === 'worker-blobs'; })[0];
+window.__check = {};
+window.__check.blobIsBlob = window.__wb.blob instanceof Blob;
+window.__check.blobSize = window.__wb.blob.size;
+window.__check.blobType = window.__wb.blob.type;
+window.__check.fileIsFile = window.__wb.file instanceof File;
+window.__check.fileName = window.__wb.file.name;
+window.__check.fileSize = window.__wb.file.size;
+window.__check.fileType = window.__wb.file.type;
+window.__check.fileLastModified = window.__wb.file.lastModified;
+window.__wb.blob.text().then(function (t) { window.__check.blobText = t; });
+window.__wb.file.arrayBuffer().then(function (b) { window.__check.fileArray = Array.from(new Uint8Array(b)); });
+var fr = new FileReader();
+fr.onload = function () { window.__check.readerText = fr.result; };
+fr.readAsText(window.__wb.file);
+var url = URL.createObjectURL(window.__wb.blob);
+fetch(url).then(function (r) {
+  window.__check.urlType = r.headers.get('content-type');
+  return r.text();
+}).then(function (t) {
+  window.__check.urlText = t;
+  URL.revokeObjectURL(url);
+});
+"#);
+    page.run_event_loop_for(600);
+    let check = js(page, "JSON.stringify(window.__check)");
+    assert!(check.contains(r#""blobIsBlob":true"#), "page got worker Blob: {check}");
+    assert!(check.contains(r#""blobSize":11"#), "page worker Blob size: {check}");
+    assert!(check.contains(r#""blobType":"application/octet-stream""#), "page worker Blob type: {check}");
+    assert!(check.contains(r#""fileIsFile":true"#), "page got worker File: {check}");
+    assert!(check.contains(r#""fileName":"worker.txt""#), "page worker File name: {check}");
+    assert!(check.contains(r#""fileSize":11"#), "page worker File size: {check}");
+    assert!(check.contains(r#""fileType":"text/plain""#), "page worker File type: {check}");
+    assert!(check.contains(r#""fileLastModified":777"#), "page worker File lastModified: {check}");
+    assert!(check.contains(r#""blobText":"worker blob""#), "page worker Blob text: {check}");
+    assert!(check.contains(r#""fileArray":[119,111,114,107,101,114,32,102,105,108,101]"#), "page worker File arrayBuffer: {check}");
+    assert!(check.contains(r#""readerText":"worker file""#), "page FileReader on worker File: {check}");
+    assert!(check.contains(r#""urlType":"application/octet-stream""#), "page blob URL type: {check}");
+    assert!(check.contains(r#""urlText":"worker blob""#), "page blob URL fetch: {check}");
+    assert_eq!(js(page, "window.__errs.length"), "0");
+}
+
+const BLOB_URL_PAGE: &str = r#"<!doctype html><script>
+window.__msgs = [];
+window.__errs = [];
+window.w = new Worker('/bloburl_worker.js');
+w.onmessage = function (e) { window.__msgs.push(e.data); };
+w.onerror = function (e) { window.__errs.push(e.message); };
+window.__pageBlobUrl = URL.createObjectURL(new Blob(['page blob body'], { type: 'text/plain' }));
+w.postMessage({ kind: 'page-url', url: window.__pageBlobUrl });
+</script>"#;
+
+const BLOB_URL_WORKER: &str = r#"
+self.onmessage = function (e) {
+  var d = e.data;
+  if (d.kind === 'page-url') {
+    var out = { kind: 'page-url-result' };
+    fetch(d.url).then(function (r) {
+      out.status = r.status;
+      out.type = r.headers.get('content-type');
+      return r.text();
+    }).then(function (t) {
+      out.text = t;
+      var wb = new Blob(['worker blob body'], { type: 'text/plain' });
+      var wurl = URL.createObjectURL(wb);
+      out.workerUrl = wurl;
+      return fetch(wurl).then(function (r) {
+        out.selfStatus = r.status;
+        out.selfType = r.headers.get('content-type');
+        return r.text();
+      }).then(function (t) { out.selfText = t; });
+    }).then(function () {
+      self.postMessage(out);
+    }, function (err) {
+      out.error = String(err);
+      self.postMessage(out);
+    });
+  } else if (d.kind === 'revoke-page') {
+    fetch(d.url).then(function (r) { return r.text(); }).then(function (t) {
+      self.postMessage({ kind: 'revoked-page', ok: true, text: t });
+    }, function () {
+      self.postMessage({ kind: 'revoked-page', ok: false });
+    });
+  } else if (d.kind === 'revoke-worker') {
+    URL.revokeObjectURL(d.url);
+    fetch(d.url).then(function (r) { return r.text(); }).then(function () {
+      self.postMessage({ kind: 'revoked-worker', ok: true });
+    }, function () {
+      self.postMessage({ kind: 'revoked-worker', ok: false });
+    });
+  }
+};
+"#;
+
+#[test]
+fn worker_fetches_page_and_worker_blob_urls_and_revoke_removes_them() {
+    let server = TestServer::start(vec![
+        Route::new("/page.html", 200, "text/html", BLOB_URL_PAGE),
+        Route::new("/bloburl_worker.js", 200, "text/javascript", BLOB_URL_WORKER),
+    ]);
+    let mut browser = open(&server, "/page.html");
+    let page = browser.active_page_mut().expect("page");
+    page.run_event_loop_for(600);
+
+    let res = js(page, "JSON.stringify(window.__msgs.filter(function (m) { return m.kind === 'page-url-result'; })[0])");
+    assert!(res.contains(r#""status":200"#), "worker fetch page blob status: {res}");
+    assert!(res.contains(r#""type":"text/plain""#), "worker fetch page blob type: {res}");
+    assert!(res.contains(r#""text":"page blob body""#), "worker fetch page blob bytes: {res}");
+    assert!(res.contains(r#""selfStatus":200"#), "worker fetch own blob status: {res}");
+    assert!(res.contains(r#""selfType":"text/plain""#), "worker fetch own blob type: {res}");
+    assert!(res.contains(r#""selfText":"worker blob body""#), "worker fetch own blob bytes: {res}");
+
+    js(page, r#"
+window.__workerUrl = window.__msgs.filter(function (m) { return m.kind === 'page-url-result'; })[0].workerUrl;
+window.__pageFetch = {};
+fetch(window.__workerUrl).then(function (r) {
+  window.__pageFetch.status = r.status;
+  window.__pageFetch.type = r.headers.get('content-type');
+  return r.text();
+}).then(function (t) { window.__pageFetch.text = t; });
+"#);
+    page.run_event_loop_for(400);
+    let pf = js(page, "JSON.stringify(window.__pageFetch)");
+    assert!(pf.contains(r#""status":200"#), "page fetch worker blob status: {pf}");
+    assert!(pf.contains(r#""type":"text/plain""#), "page fetch worker blob type: {pf}");
+    assert!(pf.contains(r#""text":"worker blob body""#), "page fetch worker blob bytes: {pf}");
+
+    js(page, "URL.revokeObjectURL(window.__pageBlobUrl); w.postMessage({ kind: 'revoke-page', url: window.__pageBlobUrl });");
+    page.run_event_loop_for(400);
+    let rp = js(page, "JSON.stringify(window.__msgs.filter(function (m) { return m.kind === 'revoked-page'; })[0])");
+    assert!(rp.contains(r#""ok":false"#), "worker fetch after page revoke fails: {rp}");
+
+    js(page, "w.postMessage({ kind: 'revoke-worker', url: window.__workerUrl });");
+    page.run_event_loop_for(400);
+    let rw = js(page, "JSON.stringify(window.__msgs.filter(function (m) { return m.kind === 'revoked-worker'; })[0])");
+    assert!(rw.contains(r#""ok":false"#), "worker fetch after worker revoke fails: {rw}");
+
+    js(page, "window.__pageRevoked = false; fetch(window.__workerUrl).then(function () {}, function () { window.__pageRevoked = true; });");
+    page.run_event_loop_for(400);
+    assert_eq!(js(page, "window.__pageRevoked"), "true", "page fetch after worker revoke fails");
+    assert_eq!(js(page, "window.__errs.length"), "0");
+}
+
+const CORS_PAGE: &str = r#"<!doctype html><script>
+window.__msgs = [];
+window.__errs = [];
+window.__crossMsgs = [];
+window.__crossErrs = [];
+</script>"#;
+
+const CORS_WORKER: &str = r#"
+self.onmessage = function (e) {
+  var alt = e.data.alt;
+  var out = {};
+  function mark(name, p) {
+    return p.then(function (v) { out[name] = v; }, function () { out[name] = 'blocked'; });
+  }
+  Promise.all([
+    mark('noCors', fetch(alt + '/no-cors').then(function (r) { return r.text(); })),
+    mark('cors', fetch(alt + '/cors').then(function (r) { return r.text(); })),
+    mark('wrong', fetch(alt + '/wrong-origin').then(function (r) { return r.text(); })),
+    mark('preflight', fetch(alt + '/preflight', {
+      method: 'POST', headers: { 'X-Custom': '1' }, body: 'x'
+    }).then(function (r) { return r.text(); })),
+    mark('preflightDeny', fetch(alt + '/preflight-deny', {
+      method: 'POST', headers: { 'X-Custom': '1' }, body: 'x'
+    }).then(function (r) { return r.text(); }))
+  ]).then(function () { self.postMessage(out); });
+};
+"#;
+
+#[test]
+fn worker_fetch_and_cross_origin_worker_script_enforce_cors() {
+    let page_server = TestServer::start(vec![
+        Route::new("/page.html", 200, "text/html", CORS_PAGE),
+        Route::new("/worker.js", 200, "text/javascript", CORS_WORKER),
+    ]);
+    let allow = page_server.origin();
+    let cors_server = TestServer::start(vec![
+        Route::new("/worker-cors.js", 200, "text/javascript", "self.postMessage('cross-origin worker ok');")
+            .with_header("Access-Control-Allow-Origin", &allow),
+        Route::new("/worker-no-cors.js", 200, "text/javascript", "self.postMessage('should not run');"),
+        Route::new("/no-cors", 200, "text/plain", "secret"),
+        Route::new("/cors", 200, "text/plain", "allowed")
+            .with_header("Access-Control-Allow-Origin", &allow),
+        Route::new("/wrong-origin", 200, "text/plain", "wrong")
+            .with_header("Access-Control-Allow-Origin", "http://evil.example"),
+        Route::new("/preflight", 204, "text/plain", "")
+            .method("OPTIONS")
+            .with_header("Access-Control-Allow-Origin", &allow)
+            .with_header("Access-Control-Allow-Methods", "POST")
+            .with_header("Access-Control-Allow-Headers", "X-Custom"),
+        Route::new("/preflight", 200, "text/plain", "posted")
+            .method("POST")
+            .with_header("Access-Control-Allow-Origin", &allow),
+        Route::new("/preflight-deny", 204, "text/plain", "")
+            .method("OPTIONS")
+            .with_header("Access-Control-Allow-Origin", &allow)
+            .with_header("Access-Control-Allow-Methods", "POST"),
+        Route::new("/preflight-deny", 200, "text/plain", "should not post")
+            .method("POST")
+            .with_header("Access-Control-Allow-Origin", &allow),
+    ]);
+
+    let mut browser = open(&page_server, "/page.html");
+    let page = browser.active_page_mut().expect("page");
+    let alt = cors_server.origin();
+    js(page, &format!(r#"
+window.__alt = '{alt}';
+window.w = new Worker('/worker.js');
+w.onmessage = function (e) {{ window.__msgs.push(e.data); }};
+w.onerror = function (e) {{ window.__errs.push(e.message); }};
+w.postMessage({{ alt: window.__alt }});
+var wc = new Worker(window.__alt + '/worker-cors.js');
+wc.onmessage = function (e) {{ window.__crossMsgs.push(e.data); }};
+wc.onerror = function (e) {{ window.__crossErrs.push(e.message); }};
+var wn = new Worker(window.__alt + '/worker-no-cors.js');
+wn.onmessage = function (e) {{ window.__crossMsgs.push('bad:' + e.data); }};
+wn.onerror = function (e) {{ window.__crossErrs.push(e.message); }};
+"#));
+    page.run_event_loop_for(1800);
+
+    let res = js(page, "JSON.stringify(window.__msgs[0] || {})");
+    assert!(res.contains(r#""noCors":"blocked""#), "worker fetch without CORS headers is blocked: {res}");
+    assert!(res.contains(r#""cors":"allowed""#), "worker fetch with matching CORS headers succeeds: {res}");
+    assert!(res.contains(r#""wrong":"blocked""#), "worker fetch with wrong ACAO is blocked: {res}");
+    assert!(res.contains(r#""preflight":"posted""#), "worker preflight allows non-simple request: {res}");
+    assert!(res.contains(r#""preflightDeny":"blocked""#), "worker preflight denies missing allow-header: {res}");
+    assert_eq!(js(page, "window.__errs.length"), "0", "worker fetch errors are promise rejections");
+
+    let cross_msgs = js(page, "JSON.stringify(window.__crossMsgs)");
+    assert!(cross_msgs.contains("cross-origin worker ok"), "cross-origin worker script with CORS loads: {cross_msgs}");
+    assert!(!cross_msgs.contains("should not run"), "cross-origin worker script without CORS does not run: {cross_msgs}");
+    let cross_errs = js(page, "JSON.stringify(window.__crossErrs)");
+    assert!(cross_errs.contains("CORS") || cross_errs.contains("Failed to load worker script"), "cross-origin worker without CORS reports error: {cross_errs}");
+
+    let origin = page_server.origin().to_ascii_lowercase();
+    let raw = cors_server.raw_requests.lock().unwrap();
+    let has = |needle: &str| raw.iter().any(|r| r.to_ascii_lowercase().contains(needle));
+    assert!(has(&format!("origin: {origin}")), "worker requests send the page Origin header");
+    assert!(
+        raw.iter().any(|r| {
+            let l = r.to_ascii_lowercase();
+            l.starts_with("options /preflight ")
+                && l.contains("access-control-request-method: post")
+                && l.contains("access-control-request-headers: x-custom")
+        }),
+        "non-simple worker request sends a CORS preflight"
+    );
+    assert!(
+        raw.iter().any(|r| {
+            let l = r.to_ascii_lowercase();
+            l.starts_with("get /worker-cors.js ") && l.contains(&format!("origin: {origin}"))
+        }),
+        "cross-origin worker script requests CORS mode with Origin"
+    );
+    assert!(
+        raw.iter().any(|r| {
+            let l = r.to_ascii_lowercase();
+            l.starts_with("get /worker-no-cors.js ") && l.contains(&format!("origin: {origin}"))
+        }),
+        "cross-origin worker script without CORS still sends Origin"
+    );
+    assert!(
+        !raw.iter().any(|r| r.to_ascii_lowercase().starts_with("post /preflight-deny ")),
+        "denied preflight stops the actual request"
+    );
+}
+
+const BITMAP_PAGE: &str = r#"<!doctype html><script>
+window.__msgs = [];
+window.__errs = [];
+window.w = new Worker('/bitmap_worker.js');
+w.onmessage = function (e) { window.__msgs.push(e.data); };
+w.onerror = function (e) { window.__errs.push(e.message); };
+var c = document.createElement('canvas');
+c.width = 2; c.height = 2;
+var x = c.getContext('2d');
+x.fillStyle = 'rgb(10, 20, 30)';
+x.fillRect(0, 0, 2, 2);
+createImageBitmap(c).then(function (bitmap) {
+  window.__bmpBefore = bitmap.width;
+  w.postMessage({ kind: 'bitmap', bitmap: bitmap }, [bitmap]);
+  window.__bmpAfter = bitmap.width;
+});
+</script>"#;
+
+const BITMAP_WORKER: &str = r#"
+self.onmessage = function (e) {
+  if (e.data.kind !== 'bitmap') return;
+  var b = e.data.bitmap;
+  self.postMessage({
+    kind: 'bitmap-got',
+    width: b.width,
+    height: b.height,
+    isBitmap: b._isImageBitmap === true
+  });
+  self.postMessage({ kind: 'bitmap-back', bitmap: b }, [b]);
+  self.postMessage({ kind: 'bitmap-after', width: b.width });
+};
+"#;
+
+#[test]
+fn worker_image_bitmap_transfer_round_trips_pixels() {
+    let server = TestServer::start(vec![
+        Route::new("/page.html", 200, "text/html", BITMAP_PAGE),
+        Route::new("/bitmap_worker.js", 200, "text/javascript", BITMAP_WORKER),
+    ]);
+    let mut browser = open(&server, "/page.html");
+    let page = browser.active_page_mut().expect("page");
+    page.run_event_loop_for(600);
+    assert_eq!(js(page, "window.__bmpBefore"), "2", "bitmap width before transfer");
+    assert_eq!(js(page, "window.__bmpAfter"), "0", "bitmap detached after transfer");
+    let got = js(page, "JSON.stringify(window.__msgs.filter(function (m) { return m.kind === 'bitmap-got'; })[0])");
+    assert!(got.contains(r#""width":2"#), "worker bitmap width: {got}");
+    assert!(got.contains(r#""height":2"#), "worker bitmap height: {got}");
+    assert!(got.contains(r#""isBitmap":true"#), "worker bitmap type: {got}");
+    assert_eq!(js(page, "JSON.stringify(window.__msgs.filter(function (m) { return m.kind === 'bitmap-after'; })[0])"), r#"{"kind":"bitmap-after","width":0}"#, "worker bitmap detached after transfer");
+    js(page, r#"
+window.__back = window.__msgs.filter(function (m) { return m.kind === 'bitmap-back'; })[0];
+window.__pixel = null;
+if (window.__back) {
+  var out = document.createElement('canvas');
+  out.width = 2; out.height = 2;
+  var o = out.getContext('2d');
+  o.drawImage(window.__back.bitmap, 0, 0);
+  var p = o.getImageData(0, 0, 1, 1).data;
+  window.__pixel = [p[0], p[1], p[2]];
+}
+"#);
+    assert_eq!(js(page, "JSON.stringify(window.__pixel)"), "[10,20,30]", "page got bitmap pixels back");
+    assert_eq!(js(page, "window.__errs.length"), "0");
+}

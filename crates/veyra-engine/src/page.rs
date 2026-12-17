@@ -335,6 +335,7 @@ static REBUILD_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 
 struct PageHost {
     client: Arc<Client>,
+    blobs: Arc<crate::blob_urls::BlobUrls>,
     logs: Rc<RefCell<Vec<String>>>,
     start: Instant,
     seed: u64,
@@ -360,7 +361,7 @@ const CORS_SAFELISTED_RESPONSE_HEADERS: &[&str] = &[
     "pragma",
 ];
 
-fn origin_of(url: &str) -> String {
+pub(crate) fn origin_of(url: &str) -> String {
     let Some(url) = Url::parse(url) else {
         return "null".to_string();
     };
@@ -379,11 +380,11 @@ fn origin_of(url: &str) -> String {
     }
 }
 
-fn is_simple_method(method: &str) -> bool {
+pub(crate) fn is_simple_method(method: &str) -> bool {
     matches!(method, "GET" | "HEAD" | "POST")
 }
 
-fn is_safelisted_header(name: &str, value: &str) -> bool {
+pub(crate) fn is_safelisted_header(name: &str, value: &str) -> bool {
     match name.to_ascii_lowercase().as_str() {
         "accept" | "accept-language" | "content-language" | "range" => true,
         "content-type" => {
@@ -397,14 +398,14 @@ fn is_safelisted_header(name: &str, value: &str) -> bool {
     }
 }
 
-fn needs_preflight(method: &str, headers: &[(String, String)]) -> bool {
+pub(crate) fn needs_preflight(method: &str, headers: &[(String, String)]) -> bool {
     !is_simple_method(method)
         || headers
             .iter()
             .any(|(k, v)| !is_safelisted_header(k, v))
 }
 
-fn cors_allows(
+pub(crate) fn cors_allows(
     headers: &[(String, String)],
     origin: &str,
     credentials: bool,
@@ -434,7 +435,7 @@ fn cors_allows(
     Ok(())
 }
 
-fn exposed_cors_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+pub(crate) fn exposed_cors_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
     let extra: Vec<String> = header_get(headers, "access-control-expose-headers")
         .map(|v| {
             v.split(',')
@@ -456,7 +457,85 @@ fn exposed_cors_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Runs a CORS preflight against `target` for a cross-origin non-simple
+/// request. Shared by page fetch and worker fetch so both enforce the same
+/// rules.
+pub(crate) fn cors_preflight(
+    client: &Client,
+    target: &Url,
+    origin: &str,
+    include_credentials: bool,
+    method: &str,
+    headers: &[(String, String)],
+) -> Result<(), String> {
+    let mut req = Request::get(target.to_string())
+        .kind(ResourceType::Fetch)
+        .redirect(veyra_net::RedirectMode::Manual)
+        .initiator(origin);
+    req.method = "OPTIONS".into();
+    req.credentials = if include_credentials {
+        veyra_net::Credentials::Include
+    } else {
+        veyra_net::Credentials::Omit
+    };
+    req = req
+        .header("Origin", origin)
+        .header("Access-Control-Request-Method", method);
+    let requested: Vec<String> = headers
+        .iter()
+        .filter(|(k, v)| !is_safelisted_header(k, v))
+        .map(|(k, _)| k.to_ascii_lowercase())
+        .collect();
+    if !requested.is_empty() {
+        req = req.header("Access-Control-Request-Headers", &requested.join(","));
+    }
+    let resp = client
+        .fetch(req)
+        .map_err(|e| format!("CORS preflight for {target}: {e}"))?;
+    if !(200..300).contains(&resp.status) {
+        return Err(format!("CORS preflight for {target} returned HTTP {}", resp.status));
+    }
+    cors_allows(&resp.headers, origin, include_credentials)?;
+    let allowed_method = header_get(&resp.headers, "access-control-allow-methods")
+        .map(|v| {
+            v.split(',').any(|m| {
+                let m = m.trim();
+                m.eq_ignore_ascii_case(method) || (m == "*" && !include_credentials)
+            })
+        })
+        .unwrap_or(false);
+    if !allowed_method {
+        return Err(format!("CORS preflight for {target} does not allow method {method}"));
+    }
+    if !requested.is_empty() {
+        let allowed_headers = header_get(&resp.headers, "access-control-allow-headers")
+            .map(|v| {
+                v.split(',')
+                    .map(|h| h.trim().to_ascii_lowercase())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for name in &requested {
+            if !allowed_headers.iter().any(|h| h == name) {
+                return Err(format!("CORS preflight for {target} does not allow header {name}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Host for PageHost {
+    fn blob_url_put(&mut self, url: &str, bytes: &[u8], mime: &str) -> bool {
+        self.blobs.put(url, bytes.to_vec(), mime);
+        true
+    }
+    fn blob_url_get(&mut self, url: &str) -> Option<(Vec<u8>, String)> {
+        self.blobs.get(url).map(|e| (e.bytes, e.mime))
+    }
+    fn blob_url_revoke(&mut self, url: &str) {
+        self.blobs.revoke(url);
+    }
+
     fn log(&mut self, level: &str, message: &str) {
         let mut logs = self.logs.borrow_mut();
         if logs.len() < 2000 {
@@ -493,6 +572,25 @@ impl Host for PageHost {
         };
         if !matches!(credentials, "" | "omit" | "same-origin" | "include") {
             return Err(format!("fetch: invalid credentials mode {credentials:?}"));
+        }
+        if target.scheme == "blob" {
+            let entry = self.blobs.get(&target.to_string()).ok_or_else(|| {
+                format!("Failed to fetch: revoked or unknown blob: URL {url}")
+            })?;
+            let mut headers = Vec::new();
+            if !entry.mime.is_empty() {
+                headers.push(("content-type".to_string(), entry.mime));
+            }
+            headers.push(("content-length".to_string(), entry.bytes.len().to_string()));
+            return Ok(FetchResponse {
+                status: 200,
+                url: target.to_string(),
+                headers,
+                body: String::from_utf8_lossy(&entry.bytes).to_string(),
+                bytes: std::rc::Rc::new(entry.bytes),
+                redirected: false,
+                response_type: "basic".into(),
+            });
         }
         if mode == "same-origin" && cross {
             return Err(format!(
@@ -2348,6 +2446,7 @@ impl Page {
         let logs = Rc::new(RefCell::new(Vec::new()));
         let host = PageHost {
             client: client.clone(),
+            blobs: state.borrow().blob_urls.clone(),
             logs: logs.clone(),
             start: started,
             seed: 0x9e3779b97f4a7c15,
@@ -7116,15 +7215,14 @@ impl Page {
     /// decoded in place for a `data:` URL (Facebook and Instagram inline
     /// their bootstrap code that way, and the network client rejected the
     /// scheme).
-    /// Content of a `blob:` URL the page made with `URL.createObjectURL`.
+    /// Content of a `blob:` URL made with `URL.createObjectURL` on the page or
+    /// in one of its workers.
     fn blob_url_bytes(&mut self, url: &Url) -> Option<Vec<u8>> {
-        let lookup = self
-            .js
-            .get_member(Value::Object(self.js.global.clone()), "__veyraBlobBytes")
-            .ok()
-            .filter(|f| f.is_callable())?;
-        let bytes = self.js.call_value(&lookup, Value::Undefined, vec![Value::string(url.to_string())]).ok()?;
-        veyra_js::typed::view_of(&bytes).map(|v| v.byte_vec())
+        self.state
+            .borrow()
+            .blob_urls
+            .get(&url.to_string())
+            .map(|e| e.bytes)
     }
 
     fn fetch_script(&mut self, url: &Url) -> Result<String, String> {

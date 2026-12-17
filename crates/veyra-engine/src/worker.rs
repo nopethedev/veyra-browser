@@ -2,7 +2,7 @@
 //! and global scope, structured-clone message channels, and lifecycle events.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
@@ -10,13 +10,14 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use veyra_common::util::parse_data_url;
+use veyra_common::util::{header_get, parse_data_url};
 use veyra_common::{Url, USER_AGENT};
 use veyra_js::typed::{self, TaKind};
 use veyra_js::value::{array_values, define, new_object, own_key_values, strict_eq, ObjKind};
 use veyra_js::{FetchResponse, Host, Interp, JsError, ObjRef, Value};
-use veyra_net::{CacheMode, Client, Credentials, RedirectMode, Request, ResourceType};
+use veyra_net::{Client, Credentials, RedirectMode, Request, ResourceType};
 
+use crate::blob_urls::BlobUrls;
 use crate::state::DomState;
 
 const WORKER_PRELUDE_JS: &str = include_str!("worker_prelude.js");
@@ -71,6 +72,19 @@ pub enum WireValue {
     DataView {
         bytes: Vec<u8>,
     },
+    Blob {
+        id: u32,
+        bytes: Vec<u8>,
+        mime: String,
+        name: Option<String>,
+        last_modified: Option<f64>,
+    },
+    ImageBitmap {
+        id: u32,
+        width: f64,
+        height: f64,
+        bytes: Vec<u8>,
+    },
     Ref(u32),
 }
 
@@ -82,6 +96,10 @@ struct EncodeCtx {
     next_id: u32,
     memo: HashMap<usize, u32>,
     depth: usize,
+    transfers: HashMap<usize, typed::Bytes>,
+    transfer_bitmaps: Vec<Value>,
+    transfer_bitmap_ptrs: HashSet<usize>,
+    kind_helper: Option<Value>,
 }
 
 impl EncodeCtx {
@@ -98,8 +116,95 @@ impl EncodeCtx {
 }
 
 pub fn wire_from_value(it: &mut Interp, v: &Value) -> Result<WireValue, String> {
-    let mut ctx = EncodeCtx { next_id: 1, memo: HashMap::new(), depth: 0 };
-    encode_value(it, v, &mut ctx)
+    wire_from_message(it, v, &Value::Undefined)
+}
+
+/// Encodes a message and its optional transfer list. Transferables are only
+/// detached after the whole object graph cloned successfully.
+pub fn wire_from_message(it: &mut Interp, v: &Value, transfer: &Value) -> Result<WireValue, String> {
+    let mut ctx = EncodeCtx {
+        next_id: 1,
+        memo: HashMap::new(),
+        depth: 0,
+        transfers: HashMap::new(),
+        transfer_bitmaps: Vec::new(),
+        transfer_bitmap_ptrs: HashSet::new(),
+        kind_helper: it.get_global("__veyraStructuredKind"),
+    };
+    if !transfer.is_undefined() && !transfer.is_null() {
+        let items = match array_values(transfer) {
+            Some(items) => items,
+            None => it
+                .iterate(transfer)
+                .map_err(|_| "The transfer list could not be read.".to_string())?,
+        };
+        for item in items {
+            let Value::Object(o) = &item else {
+                return Err("Value could not be cloned.".into());
+            };
+            let buffer = match &o.borrow().kind {
+                ObjKind::ArrayBuffer(b) => Some(b.clone()),
+                _ => None,
+            };
+            if let Some(bytes) = buffer {
+                let key = Rc::as_ptr(&bytes) as usize;
+                if ctx.transfers.contains_key(&key) {
+                    return Err("ArrayBuffer is already in the transfer list.".into());
+                }
+                if typed::buffer_is_detached(&bytes) {
+                    return Err("ArrayBuffer is detached.".into());
+                }
+                ctx.transfers.insert(key, bytes);
+                continue;
+            }
+            let is_bitmap = it
+                .get_member(item.clone(), "_isImageBitmap")
+                .map(|x| x.truthy())
+                .unwrap_or(false);
+            if is_bitmap {
+                let key = Rc::as_ptr(o) as usize;
+                if !ctx.transfer_bitmap_ptrs.insert(key) {
+                    return Err("ImageBitmap is already in the transfer list.".into());
+                }
+                ctx.transfer_bitmaps.push(item.clone());
+                continue;
+            }
+            return Err("Value could not be cloned.".into());
+        }
+    }
+    let out = encode_value(it, v, &mut ctx)?;
+    for bytes in ctx.transfers.values() {
+        typed::detach_buffer(bytes);
+    }
+    if !ctx.transfer_bitmaps.is_empty() {
+        let close = it.get_global("__veyraCloseImageBitmap");
+        for bitmap in ctx.transfer_bitmaps {
+            if let Some(close) = &close {
+                if close.is_callable() {
+                    let _ = it.call_value(close, Value::Undefined, vec![bitmap]);
+                    continue;
+                }
+            }
+            let close_fn = it.get_member(bitmap.clone(), "close").unwrap_or(Value::Undefined);
+            let _ = it.call_value(&close_fn, bitmap, vec![]);
+        }
+    }
+    Ok(out)
+}
+
+fn data_clone_error(it: &mut Interp, msg: impl Into<String>) -> JsError {
+    let msg = msg.into();
+    if let Some(ctor) = it.get_global("DOMException") {
+        if ctor.is_callable() {
+            if let Ok(v) = it.construct(
+                &ctor,
+                vec![Value::string(msg.clone()), Value::string("DataCloneError")],
+            ) {
+                return JsError::throw(v);
+            }
+        }
+    }
+    JsError::type_error(format!("DataCloneError: {msg}"))
 }
 
 fn encode_value(it: &mut Interp, v: &Value, ctx: &mut EncodeCtx) -> Result<WireValue, String> {
@@ -129,6 +234,74 @@ fn encode_value(it: &mut Interp, v: &Value, ctx: &mut EncodeCtx) -> Result<WireV
             if o.borrow().proxy.is_some() {
                 return Err(clone_error("Proxy object could not be cloned"));
             }
+            if let Some(helper) = ctx.kind_helper.clone() {
+                if helper.is_callable() {
+                    if let Ok(kind) = it.call_value(&helper, Value::Undefined, vec![v.clone()]) {
+                        if let Some(kind) = kind.as_str() {
+                            match kind {
+                                "" => {}
+                                "blob" | "file" => {
+                                    let (id, seen) = ctx.id_for(o);
+                                    if seen {
+                                        return Ok(WireValue::Ref(id));
+                                    }
+                                    let bytes_val = it
+                                        .get_member(v.clone(), "_bytes")
+                                        .unwrap_or(Value::Undefined);
+                                    let bytes = typed::view_of(&bytes_val)
+                                        .map(|view| view.byte_vec())
+                                        .unwrap_or_default();
+                                    let mime = it
+                                        .get_member(v.clone(), "type")
+                                        .ok()
+                                        .and_then(|m| m.as_str().map(str::to_string))
+                                        .unwrap_or_default();
+                                    let (name, last_modified) = if kind == "file" {
+                                        let name = it
+                                            .get_member(v.clone(), "name")
+                                            .ok()
+                                            .and_then(|m| m.as_str().map(str::to_string))
+                                            .unwrap_or_default();
+                                        let lm = it
+                                            .get_member(v.clone(), "lastModified")
+                                            .ok()
+                                            .map(|m| m.to_number())
+                                            .filter(|n| n.is_finite());
+                                        (Some(name), lm)
+                                    } else {
+                                        (None, None)
+                                    };
+                                    return Ok(WireValue::Blob { id, bytes, mime, name, last_modified });
+                                }
+                                "imagebitmap" => {
+                                    let (id, seen) = ctx.id_for(o);
+                                    if seen {
+                                        return Ok(WireValue::Ref(id));
+                                    }
+                                    let helper = it
+                                        .get_global("__veyraImageBitmapData")
+                                        .filter(|f| f.is_callable())
+                                        .ok_or_else(|| "ImageBitmap could not be cloned.".to_string())?;
+                                    let data = it
+                                        .call_value(&helper, Value::Undefined, vec![v.clone()])
+                                        .map_err(|_| "ImageBitmap could not be cloned.".to_string())?;
+                                    if data.is_nullish() {
+                                        return Err("ImageBitmap could not be cloned.".into());
+                                    }
+                                    let width = it.get_member(data.clone(), "width").map(|x| x.to_number()).unwrap_or(0.0);
+                                    let height = it.get_member(data.clone(), "height").map(|x| x.to_number()).unwrap_or(0.0);
+                                    let bytes_val = it.get_member(data, "bytes").unwrap_or(Value::Undefined);
+                                    let bytes = typed::view_of(&bytes_val)
+                                        .map(|view| view.byte_vec())
+                                        .unwrap_or_default();
+                                    return Ok(WireValue::ImageBitmap { id, width, height, bytes });
+                                }
+                                other => return Err(format!("{other} could not be cloned.")),
+                            }
+                        }
+                    }
+                }
+            }
             enum Enc {
                 Function,
                 Promise,
@@ -145,6 +318,7 @@ fn encode_value(it: &mut Interp, v: &Value, ctx: &mut EncodeCtx) -> Result<WireV
                 ArrayBuffer(Vec<u8>),
                 TypedArray(u8, Vec<u8>),
                 DataView(Vec<u8>),
+                DetachedBuffer,
                 Ordinary,
             }
             let enc = {
@@ -162,15 +336,31 @@ fn encode_value(it: &mut Interp, v: &Value, ctx: &mut EncodeCtx) -> Result<WireV
                     ObjKind::BooleanObj(v) => Enc::BoxedBool(*v),
                     ObjKind::NumberObj(v) => Enc::BoxedNumber(*v),
                     ObjKind::StringObj(v) => Enc::BoxedString(v.clone()),
-                    ObjKind::ArrayBuffer(bytes) => Enc::ArrayBuffer(bytes.borrow().clone()),
-                    ObjKind::TypedArray(view) => {
-                        let kind = TaKind::ALL
-                            .iter()
-                            .position(|k| *k == view.kind)
-                            .unwrap_or(1) as u8;
-                        Enc::TypedArray(kind, view.byte_vec())
+                    ObjKind::ArrayBuffer(bytes) => {
+                        if typed::buffer_is_detached(bytes) {
+                            Enc::DetachedBuffer
+                        } else {
+                            Enc::ArrayBuffer(typed::buffer_bytes(bytes))
+                        }
                     }
-                    ObjKind::DataView(view) => Enc::DataView(view.byte_vec()),
+                    ObjKind::TypedArray(view) => {
+                        if view.is_detached() {
+                            Enc::DetachedBuffer
+                        } else {
+                            let kind = TaKind::ALL
+                                .iter()
+                                .position(|k| *k == view.kind)
+                                .unwrap_or(1) as u8;
+                            Enc::TypedArray(kind, view.byte_vec())
+                        }
+                    }
+                    ObjKind::DataView(view) => {
+                        if view.is_detached() {
+                            Enc::DetachedBuffer
+                        } else {
+                            Enc::DataView(view.byte_vec())
+                        }
+                    }
                     ObjKind::Ordinary | ObjKind::Arguments => Enc::Ordinary,
                 }
             };
@@ -178,6 +368,7 @@ fn encode_value(it: &mut Interp, v: &Value, ctx: &mut EncodeCtx) -> Result<WireV
                 Enc::Function => Err(clone_error("function could not be cloned")),
                 Enc::Promise => Err(clone_error("Promise object could not be cloned")),
                 Enc::Generator => Err(clone_error("generator could not be cloned")),
+                Enc::DetachedBuffer => Err(clone_error("ArrayBuffer is detached")),
                 Enc::Array(values, holes) => {
                     let (id, seen) = ctx.id_for(o);
                     if seen {
@@ -381,6 +572,51 @@ fn decode_value(it: &mut Interp, wire: &WireValue, ctx: &mut DecodeCtx) -> Resul
             Ok(typed::new_typed(it, k, bytes.clone()))
         }
         WireValue::DataView { bytes } => Ok(typed::new_data_view(it, bytes.clone())),
+        WireValue::Blob { id, bytes, mime, name, last_modified } => {
+            let bytes_val = typed::uint8_array(it, bytes.clone());
+            let val = if let Some(name) = name {
+                let helper = it
+                    .get_global("__veyraMakeFile")
+                    .filter(|f| f.is_callable())
+                    .ok_or_else(|| JsError::type_error("File constructor is unavailable"))?;
+                it.call_value(
+                    &helper,
+                    Value::Undefined,
+                    vec![
+                        bytes_val,
+                        Value::string(name.clone()),
+                        Value::string(mime.clone()),
+                        Value::Number(last_modified.unwrap_or(0.0)),
+                    ],
+                )?
+            } else {
+                let helper = it
+                    .get_global("__veyraMakeBlob")
+                    .filter(|f| f.is_callable())
+                    .ok_or_else(|| JsError::type_error("Blob constructor is unavailable"))?;
+                it.call_value(
+                    &helper,
+                    Value::Undefined,
+                    vec![bytes_val, Value::string(mime.clone())],
+                )?
+            };
+            ctx.memo.insert(*id, val.clone());
+            Ok(val)
+        }
+        WireValue::ImageBitmap { id, width, height, bytes } => {
+            let bytes_val = typed::uint8_array(it, bytes.clone());
+            let helper = it
+                .get_global("__veyraImageBitmapCreate")
+                .filter(|f| f.is_callable())
+                .ok_or_else(|| JsError::type_error("ImageBitmap constructor is unavailable"))?;
+            let val = it.call_value(
+                &helper,
+                Value::Undefined,
+                vec![Value::Number(*width), Value::Number(*height), bytes_val],
+            )?;
+            ctx.memo.insert(*id, val.clone());
+            Ok(val)
+        }
     }
 }
 
@@ -523,6 +759,8 @@ fn terminate_entry(entry: WorkerEntry) {
 
 struct WorkerStart {
     client: Arc<Client>,
+    blobs: Arc<BlobUrls>,
+    seed: u64,
     script_url: String,
     fetch_base: String,
     doc_base: String,
@@ -532,6 +770,7 @@ struct WorkerStart {
 
 struct WorkerHost {
     client: Arc<Client>,
+    blobs: Arc<BlobUrls>,
     base: String,
     origin: String,
     start: Instant,
@@ -542,6 +781,17 @@ struct WorkerHost {
 }
 
 impl Host for WorkerHost {
+    fn blob_url_put(&mut self, url: &str, bytes: &[u8], mime: &str) -> bool {
+        self.blobs.put(url, bytes.to_vec(), mime);
+        true
+    }
+    fn blob_url_get(&mut self, url: &str) -> Option<(Vec<u8>, String)> {
+        self.blobs.get(url).map(|e| (e.bytes, e.mime))
+    }
+    fn blob_url_revoke(&mut self, url: &str) {
+        self.blobs.revoke(url);
+    }
+
     fn log(&mut self, level: &str, message: &str) {
         self.logs.push(format!("{level}: {message}"));
     }
@@ -553,18 +803,54 @@ impl Host for WorkerHost {
         headers: &[(String, String)],
         body: Option<&[u8]>,
         redirect: &str,
-        _mode: &str,
+        mode: &str,
         credentials: &str,
     ) -> Result<FetchResponse, String> {
-        let target = resolve_against(&self.base, url);
-        let parsed = Url::parse(&target)
+        let target_str = resolve_against(&self.base, url);
+        let target = Url::parse(&target_str)
             .ok_or_else(|| format!("{}: invalid URL {url}", method.to_uppercase()))?;
-        if parsed.scheme == "data" {
-            let d = parse_data_url(&target).ok_or_else(|| format!("Failed to fetch: bad data URL"))?;
+        let mode = match mode {
+            "cors" | "no-cors" | "same-origin" => mode,
+            _ => return Err(format!("fetch: invalid mode {mode:?}")),
+        };
+        if !matches!(credentials, "" | "omit" | "same-origin" | "include") {
+            return Err(format!("fetch: invalid credentials mode {credentials:?}"));
+        }
+        if target.scheme == "blob" {
+            let entry = self.blobs.get(&target_str).or_else(|| {
+                if self.preloaded_url.as_deref() == Some(target_str.as_str()) {
+                    self.preloaded.clone().map(|bytes| crate::blob_urls::BlobEntry {
+                        bytes,
+                        mime: String::new(),
+                    })
+                } else {
+                    None
+                }
+            });
+            let entry = entry.ok_or_else(|| {
+                format!("Failed to fetch: revoked or unknown blob: URL {target_str}")
+            })?;
+            let mut out_headers = Vec::new();
+            if !entry.mime.is_empty() {
+                out_headers.push(("content-type".to_string(), entry.mime));
+            }
+            out_headers.push(("content-length".to_string(), entry.bytes.len().to_string()));
+            return Ok(FetchResponse {
+                status: 200,
+                url: target_str,
+                headers: out_headers,
+                body: String::from_utf8_lossy(&entry.bytes).to_string(),
+                bytes: Rc::new(entry.bytes),
+                redirected: false,
+                response_type: "basic".into(),
+            });
+        }
+        if target.scheme == "data" {
+            let d = parse_data_url(&target_str).ok_or_else(|| format!("Failed to fetch: bad data URL"))?;
             let body = String::from_utf8_lossy(&d.bytes).to_string();
             return Ok(FetchResponse {
                 status: 200,
-                url: target,
+                url: target_str,
                 headers: vec![("content-type".into(), d.mime)],
                 body,
                 bytes: Rc::new(d.bytes),
@@ -572,12 +858,12 @@ impl Host for WorkerHost {
                 response_type: "basic".into(),
             });
         }
-        if parsed.scheme == "file" {
-            let bytes = read_file_url(&parsed)?;
+        if target.scheme == "file" {
+            let bytes = read_file_url(&target)?;
             let body = String::from_utf8_lossy(&bytes).to_string();
             return Ok(FetchResponse {
                 status: 200,
-                url: target,
+                url: target_str,
                 headers: Vec::new(),
                 body,
                 bytes: Rc::new(bytes),
@@ -585,60 +871,159 @@ impl Host for WorkerHost {
                 response_type: "basic".into(),
             });
         }
-        if parsed.scheme == "blob" {
-            if self.preloaded_url.as_deref() == Some(target.as_str()) {
-                if let Some(bytes) = &self.preloaded {
-                    let body = String::from_utf8_lossy(bytes).to_string();
-                    return Ok(FetchResponse {
-                        status: 200,
-                        url: target,
-                        headers: Vec::new(),
-                        body,
-                        bytes: Rc::new(bytes.clone()),
-                        redirected: false,
-                        response_type: "basic".into(),
-                    });
-                }
+        if target.scheme != "http" && target.scheme != "https" {
+            return Err(format!("Failed to fetch: unsupported URL scheme '{}'", target.scheme));
+        }
+        let cross = crate::page::origin_of(&target_str) != self.origin;
+        if mode == "same-origin" && cross {
+            return Err(format!(
+                "CORS request blocked: {url} is cross-origin in same-origin mode"
+            ));
+        }
+        let mut method = method.to_ascii_uppercase();
+        let mut body = body.map(|b| b.to_vec());
+        let include_credentials = credentials == "include"
+            || (credentials == "same-origin" && !cross)
+            || credentials.is_empty();
+        let mut request_headers: Vec<(String, String)> = headers
+            .iter()
+            .filter(|(k, _)| {
+                !matches!(
+                    k.to_ascii_lowercase().as_str(),
+                    "host" | "content-length" | "connection" | "origin" | "cookie"
+                )
+            })
+            .cloned()
+            .collect();
+        if mode == "no-cors" {
+            if !crate::page::is_simple_method(&method) {
+                return Err(format!("fetch: {method} is not allowed in no-cors mode"));
             }
-            return Err(format!("Failed to fetch: blob URL not available in worker: {target}"));
+            request_headers.retain(|(k, v)| crate::page::is_safelisted_header(k, v));
         }
-        if parsed.scheme != "http" && parsed.scheme != "https" {
-            return Err(format!("Failed to fetch: unsupported URL scheme '{}'", parsed.scheme));
+        if mode == "cors" && cross && crate::page::needs_preflight(&method, &request_headers) {
+            crate::page::cors_preflight(
+                &self.client,
+                &target,
+                &self.origin,
+                include_credentials,
+                &method,
+                &request_headers,
+            )?;
         }
-        let req = Request {
-            url: target.clone(),
-            method: method.to_ascii_uppercase(),
-            headers: headers.to_vec(),
-            body: body.map(|b| b.to_vec()),
-            resource_type: ResourceType::Fetch,
-            initiator: Some(self.origin.clone()),
-            top_level: false,
-            credentials: if credentials == "omit" {
-                Credentials::Omit
+        let mut current = target;
+        let mut redirected = false;
+        for _hop in 0..=20 {
+            let current_str = current.to_string();
+            let cross_here = crate::page::origin_of(&current_str) != self.origin;
+            let same_here = !cross_here;
+            let mut req = if method == "POST" {
+                Request::post(current_str.clone(), body.clone().unwrap_or_default())
             } else {
+                Request::get(current_str.clone())
+            };
+            req.method = method.clone();
+            req = req
+                .kind(ResourceType::Fetch)
+                .redirect(RedirectMode::Manual)
+                .initiator(&self.origin);
+            req.credentials = if include_credentials && (credentials == "include" || same_here) {
                 Credentials::Include
-            },
-            cache_mode: CacheMode::Default,
-            redirect: match redirect {
-                "manual" => RedirectMode::Manual,
-                "error" => RedirectMode::Error,
-                _ => RedirectMode::Follow,
-            },
-        };
-        let resp = self
-            .client
-            .fetch(req)
-            .map_err(|e| format!("Failed to fetch: {e}"))?;
-        let body = String::from_utf8_lossy(&resp.body).to_string();
-        Ok(FetchResponse {
-            status: resp.status,
-            url: resp.url.to_string(),
-            headers: resp.headers,
-            body,
-            bytes: Rc::new(resp.body),
-            redirected: !resp.redirects.is_empty(),
-            response_type: "basic".into(),
-        })
+            } else {
+                Credentials::Omit
+            };
+            for (k, v) in &request_headers {
+                req = req.header(k, v);
+            }
+            if mode == "cors" && cross_here {
+                req = req.header("Origin", &self.origin);
+            } else if mode == "no-cors" && method != "GET" && method != "HEAD" {
+                req = req.header("Origin", &self.origin);
+            }
+            let resp = self
+                .client
+                .fetch(req)
+                .map_err(|e| format!("{} {url}: {e}", method.to_uppercase()))?;
+            if mode == "cors" && cross_here {
+                crate::page::cors_allows(&resp.headers, &self.origin, include_credentials)?;
+            }
+            let location = if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+                header_get(&resp.headers, "location").map(|s| s.to_string())
+            } else {
+                None
+            };
+            if let Some(loc) = location {
+                match redirect {
+                    "error" => {
+                        return Err(format!("fetch: redirect to {loc} not allowed in redirect=error mode"));
+                    }
+                    "manual" => {
+                        return Ok(FetchResponse {
+                            status: 0,
+                            url: String::new(),
+                            headers: vec![],
+                            body: String::new(),
+                            bytes: Rc::new(Vec::new()),
+                            redirected: false,
+                            response_type: "opaqueredirect".into(),
+                        });
+                    }
+                    _ => {}
+                }
+                let next = current.resolve(&loc);
+                if mode == "same-origin" && crate::page::origin_of(&next.to_string()) != self.origin {
+                    return Err(format!("CORS request blocked: redirect to {next} leaves same-origin mode"));
+                }
+                if crate::page::origin_of(&next.to_string()) != crate::page::origin_of(&current_str) {
+                    request_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+                }
+                if resp.status == 303
+                    || (matches!(resp.status, 301 | 302) && method != "GET" && method != "HEAD")
+                {
+                    method = "GET".into();
+                    body = None;
+                }
+                current = next;
+                redirected = true;
+                continue;
+            }
+            if mode == "no-cors" && cross_here {
+                return Ok(FetchResponse {
+                    status: 0,
+                    url: String::new(),
+                    headers: vec![],
+                    body: String::new(),
+                    bytes: Rc::new(Vec::new()),
+                    redirected: false,
+                    response_type: "opaque".into(),
+                });
+            }
+            let exposed = if mode == "cors" && cross_here {
+                crate::page::exposed_cors_headers(&resp.headers)
+            } else {
+                resp.headers
+                    .iter()
+                    .filter(|(k, _)| {
+                        !matches!(k.to_ascii_lowercase().as_str(), "set-cookie" | "set-cookie2")
+                    })
+                    .cloned()
+                    .collect()
+            };
+            return Ok(FetchResponse {
+                status: resp.status,
+                url: resp.url.to_string(),
+                headers: exposed,
+                body: String::from_utf8_lossy(&resp.body).to_string(),
+                bytes: Rc::new(resp.body),
+                redirected,
+                response_type: if mode == "cors" && cross_here {
+                    "cors".into()
+                } else {
+                    "basic".into()
+                },
+            });
+        }
+        Err(format!("{} {url}: too many redirects", method.to_uppercase()))
     }
 
     fn now_ms(&mut self) -> f64 {
@@ -673,6 +1058,8 @@ fn read_file_url(url: &Url) -> Result<Vec<u8>, String> {
 
 fn load_url_bytes(
     client: &Client,
+    blobs: &Arc<BlobUrls>,
+    origin: &str,
     url: &Url,
     preloaded_url: Option<&str>,
     preloaded: Option<&[u8]>,
@@ -688,14 +1075,26 @@ fn load_url_bytes(
                 .ok_or_else(|| "malformed data: URL".to_string())?;
             Ok((d.bytes, url.to_string()))
         }
-        "blob" => Err("blob: URL is not available inside the worker".into()),
+        "blob" => blobs
+            .get(&url.to_string())
+            .map(|e| (e.bytes, url.to_string()))
+            .ok_or_else(|| "revoked or unknown blob: URL".to_string()),
         "file" => Ok((read_file_url(url)?, url.to_string())),
         "http" | "https" => {
-            let resp = client
-                .fetch(Request::get(url.to_string()).kind(ResourceType::Script))
-                .map_err(|e| e.to_string())?;
+            let cross = crate::page::origin_of(&url.to_string()) != origin;
+            let mut req = Request::get(url.to_string())
+                .kind(ResourceType::Script)
+                .initiator(origin);
+            if cross {
+                req = req.header("Origin", origin);
+            }
+            let resp = client.fetch(req).map_err(|e| e.to_string())?;
             if resp.status >= 400 {
                 return Err(format!("HTTP {}", resp.status));
+            }
+            if cross {
+                crate::page::cors_allows(&resp.headers, origin, false)
+                    .map_err(|e| format!("CORS blocked script {url}: {e}"))?;
             }
             if resp.body.len() > MAX_SCRIPT_BYTES {
                 return Err("script is too large".into());
@@ -783,13 +1182,12 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     define(
         &proto,
         "postMessage",
-        it.native("postMessage", 1, move |it, this, args| {
+        it.native("postMessage", 2, move |it, this, args| {
             let id = worker_id_of(it, &this)?;
             let value = args.first().cloned().unwrap_or(Value::Undefined);
-            let wire = wire_from_value(it, &value).map_err(|e| {
-                JsError::type_error(format!(
-                    "Failed to execute 'postMessage' on 'Worker': {e}"
-                ))
+            let transfer = args.get(1).cloned().unwrap_or(Value::Undefined);
+            let wire = wire_from_message(it, &value, &transfer).map_err(|e| {
+                data_clone_error(it, format!("Failed to execute 'postMessage' on 'Worker': {e}"))
             })?;
             let reg = st.borrow().workers.clone();
             reg.borrow_mut().post(id, wire);
@@ -920,14 +1318,14 @@ fn construct_worker(
         }
     }
 
-    let (base, client) = {
+    let (base, client, blobs) = {
         let s = state.borrow();
         let base = s.base.clone();
         let client = s
             .client
             .clone()
             .unwrap_or_else(|| Arc::new(Client::new().unwrap_or_default()));
-        (base, client)
+        (base, client, s.blob_urls.clone())
     };
     let base_str = base.to_string();
     let resolved = resolve_against(&base_str, &raw_url);
@@ -940,19 +1338,10 @@ fn construct_worker(
     } else {
         base_str.clone()
     };
-    let origin = origin_string(&base);
-
     let mut preloaded: Option<Vec<u8>> = None;
     let mut immediate_error: Option<String> = None;
     match parsed.scheme.as_str() {
-        "http" | "https" => {
-            if !base.same_origin(&parsed) {
-                immediate_error = Some(format!(
-                    "Failed to construct 'Worker': Script at '{}' cannot be accessed from origin '{}'.",
-                    script_url, origin
-                ));
-            }
-        }
+        "http" | "https" => {}
         "data" => match parse_data_url(&script_url) {
             Some(d) => preloaded = Some(d.bytes),
             None => {
@@ -961,24 +1350,14 @@ fn construct_worker(
                 ))
             }
         },
-        "blob" => {
-            let lookup = it.get_global("__veyraBlobBytes").filter(|f| f.is_callable());
-            let bytes = match lookup {
-                Some(f) => it
-                    .call_value(&f, Value::Undefined, vec![Value::string(script_url.clone())])
-                    .ok()
-                    .and_then(|v| typed::view_of(&v).map(|view| view.byte_vec())),
-                None => None,
-            };
-            match bytes {
-                Some(b) => preloaded = Some(b),
-                None => {
-                    immediate_error = Some(format!(
-                        "Failed to load worker script: revoked or unknown blob URL '{script_url}'"
-                    ))
-                }
+        "blob" => match blobs.get(&script_url) {
+            Some(entry) => preloaded = Some(entry.bytes),
+            None => {
+                immediate_error = Some(format!(
+                    "Failed to load worker script: revoked or unknown blob URL '{script_url}'"
+                ))
             }
-        }
+        },
         "file" => {}
         other => {
             immediate_error = Some(format!(
@@ -1023,6 +1402,8 @@ fn construct_worker(
         let abort = Arc::new(AtomicBool::new(false));
         let start = WorkerStart {
             client,
+            blobs,
+            seed: 0x9e3779b97f4a7c15u64.wrapping_add((id as u64).wrapping_mul(0x9e3779b97f4a7c15)),
             script_url: script_url.clone(),
             fetch_base,
             doc_base: base_str.clone(),
@@ -1165,14 +1546,16 @@ fn worker_thread_main(
     abort: Arc<AtomicBool>,
 ) {
     let loop_start = Instant::now();
+    let worker_origin = origin_string(
+        &Url::parse(&start.doc_base).unwrap_or_else(|| Url::parse("http://localhost/").unwrap()),
+    );
     let host = WorkerHost {
         client: start.client.clone(),
+        blobs: start.blobs.clone(),
         base: start.fetch_base.clone(),
-        origin: origin_string(
-            &Url::parse(&start.doc_base).unwrap_or_else(|| Url::parse("http://localhost/").unwrap()),
-        ),
+        origin: worker_origin.clone(),
         start: loop_start,
-        seed: 0x9e3779b97f4a7c15,
+        seed: start.seed,
         logs: Vec::new(),
         preloaded_url: Some(start.script_url.clone()),
         preloaded: start.preloaded.clone(),
@@ -1186,15 +1569,14 @@ fn worker_thread_main(
         let closed_c = closed.clone();
         let stop_c = stop.clone();
         let tx_c = tx.clone();
-        let pm = it.native("postMessage", 1, move |it, _, args| {
+        let pm = it.native("postMessage", 2, move |it, _, args| {
             if closed_c.load(Ordering::SeqCst) || stop_c.load(Ordering::SeqCst) {
                 return Ok(Value::Undefined);
             }
             let value = args.first().cloned().unwrap_or(Value::Undefined);
-            let wire = wire_from_value(it, &value).map_err(|e| {
-                JsError::type_error(format!(
-                    "Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': {e}"
-                ))
+            let transfer = args.get(1).cloned().unwrap_or(Value::Undefined);
+            let wire = wire_from_message(it, &value, &transfer).map_err(|e| {
+                data_clone_error(it, format!("Failed to execute 'postMessage' on 'DedicatedWorkerGlobalScope': {e}"))
             })?;
             let _ = tx_c.send(WorkerEvent::Message(wire));
             Ok(Value::Undefined)
@@ -1211,6 +1593,8 @@ fn worker_thread_main(
     }
     {
         let client = start.client.clone();
+        let blobs = start.blobs.clone();
+        let origin = worker_origin.clone();
         let base = start.fetch_base.clone();
         let preloaded_url = start.script_url.clone();
         let preloaded = start.preloaded.clone();
@@ -1229,6 +1613,8 @@ fn worker_thread_main(
                 })?;
                 let (bytes, _) = load_url_bytes(
                     &client,
+                    &blobs,
+                    &origin,
                     &url,
                     Some(preloaded_url.as_str()),
                     preloaded.as_deref(),
@@ -1257,6 +1643,52 @@ fn worker_thread_main(
     set_worker_global(&mut it, "onerror", Value::Null);
     set_worker_global(&mut it, "onmessageerror", Value::Null);
 
+    {
+        it.set_global("__veyraBlobUrlPut", it.native("__veyraBlobUrlPut", 3, |it, _, args| {
+            let url = match args.first() {
+                Some(v) => it.to_string(v).unwrap_or_default(),
+                None => String::new(),
+            };
+            let bytes = args
+                .get(1)
+                .and_then(|v| typed::buffer_source_bytes(v))
+                .unwrap_or_default();
+            let mime = match args.get(2) {
+                Some(v) => it.to_string(v).unwrap_or_default(),
+                None => String::new(),
+            };
+            Ok(Value::Bool(it.host.blob_url_put(&url, &bytes, &mime)))
+        }));
+        it.set_global("__veyraBlobUrlGet", it.native("__veyraBlobUrlGet", 1, |it, _, args| {
+            let url = match args.first() {
+                Some(v) => it.to_string(v).unwrap_or_default(),
+                None => String::new(),
+            };
+            Ok(match it.host.blob_url_get(&url) {
+                Some((bytes, _)) => typed::uint8_array(it, bytes),
+                None => Value::Undefined,
+            })
+        }));
+        it.set_global("__veyraBlobUrlType", it.native("__veyraBlobUrlType", 1, |it, _, args| {
+            let url = match args.first() {
+                Some(v) => it.to_string(v).unwrap_or_default(),
+                None => String::new(),
+            };
+            Ok(match it.host.blob_url_get(&url) {
+                Some((_, mime)) => Value::string(mime),
+                None => Value::Undefined,
+            })
+        }));
+        it.set_global("__veyraBlobUrlRevoke", it.native("__veyraBlobUrlRevoke", 1, |it, _, args| {
+            let url = match args.first() {
+                Some(v) => it.to_string(v).unwrap_or_default(),
+                None => String::new(),
+            };
+            it.host.blob_url_revoke(&url);
+            Ok(Value::Undefined)
+        }));
+    }
+
     if let Err(e) = it.eval_script(WORKER_PRELUDE_JS) {
         send_worker_error(&mut it, &tx, &stop, &closed, &start.script_url, &e);
         return;
@@ -1275,10 +1707,17 @@ fn worker_thread_main(
             entry_url.clone(),
             start.preloaded.clone(),
             start.doc_base.clone(),
+            start.blobs.clone(),
         );
-        loader.load_root(&mut it, &start.client, &origin_string(&loc_url))
+        loader.load_root(&mut it, &start.client, &worker_origin)
     } else {
-        match load_url_bytes_parse(&start.client, &entry_url, start.preloaded.as_deref()) {
+        match load_url_bytes_parse(
+            &start.client,
+            &start.blobs,
+            &worker_origin,
+            &entry_url,
+            start.preloaded.as_deref(),
+        ) {
             Ok((bytes, final_url)) => {
                 let source = String::from_utf8_lossy(&bytes).to_string();
                 let prev = it.current_source.replace(final_url.clone());
@@ -1366,6 +1805,8 @@ fn worker_thread_main(
 
 fn load_url_bytes_parse(
     client: &Client,
+    blobs: &Arc<BlobUrls>,
+    origin: &str,
     entry_url: &str,
     preloaded: Option<&[u8]>,
 ) -> Result<(Vec<u8>, String), String> {
@@ -1373,7 +1814,7 @@ fn load_url_bytes_parse(
         return Ok((bytes.to_vec(), entry_url.to_string()));
     }
     let url = Url::parse(entry_url).ok_or_else(|| format!("invalid URL '{entry_url}'"))?;
-    load_url_bytes(client, &url, None, None)
+    load_url_bytes(client, blobs, origin, &url, None, None)
 }
 
 fn deliver_worker_message(it: &mut Interp, wire: &WireValue) -> Result<(), JsError> {
@@ -1423,6 +1864,7 @@ struct WorkerModuleLoader {
     root_source: Option<Vec<u8>>,
     root_used: bool,
     doc_base: String,
+    blobs: Arc<BlobUrls>,
     cache: HashMap<String, HashMap<String, Value>>,
     namespaces: HashMap<String, ObjRef>,
     stack: Vec<String>,
@@ -1430,12 +1872,13 @@ struct WorkerModuleLoader {
 }
 
 impl WorkerModuleLoader {
-    fn new(root_key: String, root_source: Option<Vec<u8>>, doc_base: String) -> Self {
+    fn new(root_key: String, root_source: Option<Vec<u8>>, doc_base: String, blobs: Arc<BlobUrls>) -> Self {
         WorkerModuleLoader {
             root_key,
             root_source,
             root_used: false,
             doc_base,
+            blobs,
             cache: HashMap::new(),
             namespaces: HashMap::new(),
             stack: Vec::new(),
@@ -1479,18 +1922,17 @@ impl WorkerModuleLoader {
             } else {
                 let url = Url::parse(key)
                     .ok_or_else(|| (format!("module {key}: bad URL"), key.to_string(), 0))?;
-                load_url_bytes(client, &url, None, None)
+                load_url_bytes(client, &self.blobs, origin, &url, None, None)
                     .map_err(|e| (format!("Failed to load module script '{key}': {e}"), key.to_string(), 0))?
                     .0
             }
         } else {
             let url = Url::parse(key)
                 .ok_or_else(|| (format!("module {key}: bad URL"), key.to_string(), 0))?;
-            load_url_bytes(client, &url, Some(key), None)
+            load_url_bytes(client, &self.blobs, origin, &url, Some(key), None)
                 .map_err(|e| (format!("Failed to load module script '{key}': {e}"), key.to_string(), 0))?
                 .0
         };
-        let _ = origin;
         Ok(String::from_utf8_lossy(&bytes).to_string())
     }
 

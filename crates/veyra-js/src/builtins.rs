@@ -4076,8 +4076,11 @@ pub fn install(it: &mut Interp) {
                     return Err(JsError::range_error("The ArrayBufferView's byte length exceeds the number of bytes of entropy available via this API (65536)"));
                 }
                 let mut b = view.bytes.borrow_mut();
+                if b.detached {
+                    return Err(JsError::type_error("ArrayBufferView's buffer is detached"));
+                }
                 for i in 0..n {
-                    b[view.offset + i] = (it.random() * 256.0).floor() as u8;
+                    b.bytes[view.offset + i] = (it.random() * 256.0).floor() as u8;
                 }
                 return Ok(target);
             }
