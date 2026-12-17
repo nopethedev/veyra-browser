@@ -208,8 +208,23 @@ JavaScript and CSS APIs:
   `ArrayBufferView`, `Blob`), `binaryType` (`blob`/`arraybuffer`), `protocol`,
   `extensions`, `bufferedAmount`, ping/pong, fragmented frames and the close
   handshake with standard close codes and `CloseEvent`. Failed connections fire
-  `error` then `close(1006, false)` and page teardown shuts sockets down.
-  `permessage-deflate` is not offered (no compression extension).
+  `error` then `close(1006, false)` and page teardown shuts sockets down. The
+  client offers `permessage-deflate` and honors negotiated responses for incoming
+  text/binary/fragmented messages (context takeover, `server_no_context_takeover`
+  and window-bits parameters are parsed and validated); outgoing messages are sent
+  uncompressed, which the extension permits. Pinned over plain `ws://` and TLS
+  `wss://` loopback servers with a self-signed test certificate.
+- **Server-Sent Events.** `new EventSource(url, { withCredentials })` streams over
+  the browser's HTTP/TLS/proxy stack through `eventsource.rs`: `readyState`
+  (`CONNECTING`/`OPEN`/`CLOSED`), `open`/`message`/`error`, custom named events,
+  `onmessage` and `addEventListener`. The incremental parser handles UTF-8, an
+  initial BOM, `\r\n`/`\r`/`\n` line endings, comments, multi-line `data:` joined
+  with `\n`, `event:`, `id:` and `retry:` fields, plus chunked transfer frames.
+  A dropped stream fires a non-fatal `error`, enters `CONNECTING` and reconnects
+  after the server's `retry:` delay (default 3 s) with `Last-Event-ID`; HTTP error
+  statuses, wrong content types and network failures end at `CLOSED` with `error`
+  and no retry. `close()` stops reconnecting and page teardown closes the socket.
+  Deferred: cross-origin CORS enforcement and compressed SSE response bodies.
 - **`file:` resources** load on pages opened from disk. `@font-face` sources,
   CSS `background-image` and `<img>` all used to be dropped: the URL parser
   only accepted `data:` and http(s), and the loaders only spoke to the network
@@ -298,18 +313,15 @@ Ordered by how much they cost on real pages.
    a module with top-level await aborts that module (`__Suspend: await`), so a
    framework entry module that lazily loads a chunk stops there. `import()`
    followed by `.then()` works.
-3. **`EventSource` transport.** `EventSource` still fails asynchronously through
-   its error path; there is no streaming HTTP event transport yet. `WebSocket`
-   is now real (see Completed).
-4. **Grid intrinsic sizing** still ignores `auto-fill`/`auto-fit` minimums (one
+3. **Grid intrinsic sizing** still ignores `auto-fill`/`auto-fit` minimums (one
    repetition is assumed) and a `fr` track's automatic minimum when a grid is
    sized by its content.
-5. **Collapsed table borders** are counted per cell (a 2px border adds 2px on
+4. **Collapsed table borders** are counted per cell (a 2px border adds 2px on
    every edge), so `border-collapse: collapse` tables come out a few pixels
    wide.
-6. **`compare_sites.mjs`** prints deltas but asserts nothing, so a rendering
+5. **`compare_sites.mjs`** prints deltas but asserts nothing, so a rendering
    regression does not fail a run.
-7. **CI packaging** (fixed this pass): the alpha workflow staged the fresh
+6. **CI packaging** (fixed this pass): the alpha workflow staged the fresh
    binary inside the repository's committed `dist/` and archived the directory,
    so every archive shipped the stale Windows binaries. It now stages outside
    the checkout, smoke-tests each freshly built binary (`veyra version`), checks

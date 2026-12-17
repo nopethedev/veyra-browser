@@ -347,6 +347,7 @@ struct PageHost {
     extension_packages: Vec<(String, PathBuf)>,
     extension_war: Vec<(String, Vec<veyra_ext::WebAccessibleResource>)>,
     ws: veyra_net::WebSocketManager,
+    es: veyra_net::EventSourceManager,
 }
 
 const CORS_SAFELISTED_RESPONSE_HEADERS: &[&str] = &[
@@ -806,6 +807,66 @@ impl Host for PageHost {
     fn ws_shutdown(&mut self) {
         self.ws.shutdown();
     }
+
+    fn es_open(&mut self, url: &str, with_credentials: bool) -> Result<u64, String> {
+        let base = Url::parse(&self.base)
+            .unwrap_or_else(|| Url::parse("about:blank").expect("blank"));
+        let target = base.resolve(url);
+        match target.scheme.as_str() {
+            "http" | "https" => {}
+            other => {
+                return Err(format!(
+                    "Failed to construct 'EventSource': The URL's scheme must be http or https, not {other:?}"
+                ));
+            }
+        }
+        let origin = origin_of(&self.base);
+        self.es.open(&target.to_string(), &origin, with_credentials)
+    }
+
+    fn es_close(&mut self, id: u64) {
+        self.es.close(id);
+    }
+
+    fn es_poll(&mut self) -> Vec<veyra_js::EsEvent> {
+        self.es
+            .poll()
+            .into_iter()
+            .map(|ev| match ev {
+                veyra_net::EventSourceEvent::Open { id } => veyra_js::EsEvent::Open { id },
+                veyra_net::EventSourceEvent::Message {
+                    id,
+                    event,
+                    data,
+                    last_event_id,
+                    origin,
+                } => veyra_js::EsEvent::Message {
+                    id,
+                    event,
+                    data,
+                    last_event_id,
+                    origin,
+                },
+                veyra_net::EventSourceEvent::Error {
+                    id,
+                    message,
+                    fatal,
+                } => veyra_js::EsEvent::Error {
+                    id,
+                    message,
+                    fatal,
+                },
+            })
+            .collect()
+    }
+
+    fn es_has_pending(&self) -> bool {
+        self.es.has_pending()
+    }
+
+    fn es_shutdown(&mut self) {
+        self.es.shutdown();
+    }
 }
 
 impl PageHost {
@@ -1004,6 +1065,8 @@ pub struct Page {
     pub extension_war: Vec<(String, Vec<veyra_ext::WebAccessibleResource>)>,
     /// Cached prelude function that delivers WebSocket events into JS.
     ws_pump: Value,
+    /// Cached prelude function that delivers EventSource events into JS.
+    es_pump: Value,
     /// The host that content scripts talk to. Deferred scripts run from
     /// `finish_load`, which needs it.
     pub extension_host: Option<Rc<RefCell<crate::extensions::ExtensionHost>>>,
@@ -1959,6 +2022,7 @@ impl Drop for Page {
             workers.borrow_mut().terminate_all();
         }
         self.js.host.ws_shutdown();
+        self.js.host.es_shutdown();
         // Collect the JS values the engine holds outside the interpreter (DOM
         // wrappers, listeners, observers, custom-element constructors) before
         // clearing them, so the interpreter's graph walk can detach them too.
@@ -2292,6 +2356,7 @@ impl Page {
             extension_packages: opts.extensions.clone(),
             extension_war: opts.extensions_war.clone(),
             ws: veyra_net::WebSocketManager::new(client.tls_config()),
+            es: veyra_net::EventSourceManager::new(client.clone()),
         };
         let mut js = Interp::new(Box::new(host));
         js.set_now(0.0);
@@ -2321,6 +2386,7 @@ impl Page {
         let prelude_error = run_prelude(&mut js).err().map(|e| format!("prelude: {e}"));
         startup("prelude");
         let ws_pump = js.get_global("__veyraWebSocketPump").unwrap_or(Value::Null);
+        let es_pump = js.get_global("__veyraEventSourcePump").unwrap_or(Value::Null);
 
         let mut page = Page {
             url: url.clone(),
@@ -2332,6 +2398,7 @@ impl Page {
             state,
             js,
             ws_pump,
+            es_pump,
             extension_worlds: Vec::new(),
             extension_errors: Vec::new(),
             extension_packages: opts.extensions.clone(),
@@ -5521,6 +5588,23 @@ impl Page {
         }
     }
 
+    fn pump_eventsource_events(&mut self) -> bool {
+        if !self.js.host.es_has_pending() {
+            return false;
+        }
+        if !self.es_pump.is_callable() {
+            return false;
+        }
+        let f = self.es_pump.clone();
+        match self.js.call_value(&f, Value::Undefined, Vec::new()) {
+            Ok(v) => v.as_f64().map(|n| n > 0.0).unwrap_or(false),
+            Err(e) => {
+                self.errors.push(format!("eventsource: {e}"));
+                false
+            }
+        }
+    }
+
     fn pump_within(&mut self, budget: Option<Duration>) {
         let pt0 = Instant::now();
         self.drain_image_fetches();
@@ -5528,8 +5612,9 @@ impl Page {
         let deadline = budget.map(|b| Instant::now() + b);
         let expired = |d: Option<Instant>| d.map(|d| Instant::now() >= d).unwrap_or(false);
         let ws_initial = self.pump_websocket_events();
+        let es_initial = self.pump_eventsource_events();
         let worker_initial = crate::worker::deliver_events(&mut self.js, &self.state);
-        if ws_initial || worker_initial {
+        if ws_initial || es_initial || worker_initial {
             self.drain_script_errors();
         }
         // Errors raised from promises, timers and observers used to vanish
@@ -5553,6 +5638,7 @@ impl Page {
                 break;
             }
             let ws_ran = self.pump_websocket_events();
+            let es_ran = self.pump_eventsource_events();
             let worker_ran = crate::worker::deliver_events(&mut self.js, &self.state);
             self.flush_pending_imports();
             let scripts_ran = self.run_pending_scripts();
@@ -5588,7 +5674,7 @@ impl Page {
                 crate::bindings::run_custom_element_lifecycle(&mut self.js, &self.state);
             }
             let mutated = self.flush_observers();
-            if ran == 0 && !mutated && !scripts_ran && !ws_ran && !worker_ran {
+            if ran == 0 && !mutated && !scripts_ran && !ws_ran && !es_ran && !worker_ran {
                 break;
             }
         }

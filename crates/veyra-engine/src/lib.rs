@@ -8,6 +8,7 @@ pub mod browser_compat;
 pub mod canvas_api;
 pub mod devtools;
 pub mod dom_api;
+pub mod es_api;
 pub mod downloads;
 pub mod event_api;
 pub mod extensions;

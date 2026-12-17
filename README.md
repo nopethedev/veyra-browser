@@ -97,8 +97,14 @@ and verified without a display.
 - Real RFC 6455 `WebSocket` client for `ws://` and `wss://` over the same proxy and
   TLS configuration as HTTP: subprotocol negotiation, masked client frames, text and
   binary messages, ping/pong and fragmented frames, `binaryType`, `bufferedAmount`,
-  close handshakes and page-teardown socket shutdown. `permessage-deflate` is not
-  offered.
+  close handshakes and page-teardown socket shutdown. `permessage-deflate` is offered
+  and negotiated responses decode incoming compressed text, binary and fragmented
+  messages, including context takeover and `server_no_context_takeover`.
+- Real `EventSource` over HTTP/TLS/proxy (`eventsource.rs`): streaming SSE parsing
+  (UTF-8, BOM, CR/CRLF/LF, comments, multi-line data, named events, `id`, `retry`),
+  `withCredentials`, auto-reconnect with `Last-Event-ID` and server `retry:` delay,
+  fatal error/CLOSED on HTTP status, wrong content type or network failure, `close()`
+  and page-teardown socket shutdown.
 - `file://`, `about:newtab` and `veyra://settings` document loading
 - 3 MB per-script cap, response size caps, timeouts
 
@@ -375,7 +381,13 @@ The fixtures live in `tests/fixtures/`:
   keys, multiEntry/unique enforcement, getKey/getAllKeys, onblocked/versionchange/
   close, and quota. A duplicate `add` reports `ConstraintError`.
 - **Dedicated Web Workers**: implemented end to end in `worker.rs` (`new Worker(url, {type})`, separate OS thread and JS global per worker, async structured-clone messaging both ways, `onmessage`/`onerror`/`addEventListener`, `terminate()`, `close()`, `importScripts`, module workers with relative imports, http(s)/blob:/data: script URLs, worker `fetch` over the shared network client, timers, console, `location`/`navigator`). Deferred: transfer-list ownership transfer (a copy is sent), `Blob`/`File`/`ImageBitmap` inside messages, `SharedWorker`/`ServiceWorker`/nested workers, blob URLs fetched from inside a worker, and cross-origin CORS enforcement on worker `fetch`.
-- **Iframes, shared/service workers, EventSource**: not implemented.
+- **Server-Sent Events**: `new EventSource(url, { withCredentials })` streams over
+  the real HTTP/TLS/proxy stack with `CONNECTING`/`OPEN`/`CLOSED` states, `open`,
+  `message`, custom named events and `error`; reconnects after a dropped stream honor
+  the last `retry:` value and send `Last-Event-ID`. HTTP errors, wrong content types
+  and network failures close without retrying; `close()` and page teardown shut the
+  socket down. Deferred: cross-origin CORS enforcement and compressed SSE responses.
+- **Iframes, shared/service workers**: not implemented.
 - **Fonts**: bundled DejaVu faces plus system CJK fallbacks; webfont files are parsed
   but not downloaded as font resources.
 - **Forms**: inputs, textareas, selects and buttons lay out and accept text; they do

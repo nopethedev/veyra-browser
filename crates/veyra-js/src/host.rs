@@ -44,6 +44,26 @@ pub enum WsEvent {
     },
 }
 
+/// An event published by a host EventSource connection.
+#[derive(Debug, Clone)]
+pub enum EsEvent {
+    Open {
+        id: u64,
+    },
+    Message {
+        id: u64,
+        event: String,
+        data: String,
+        last_event_id: String,
+        origin: String,
+    },
+    Error {
+        id: u64,
+        message: String,
+        fatal: bool,
+    },
+}
+
 /// Services provided by the embedding browser.
 pub trait Host {
     fn log(&mut self, level: &str, message: &str);
@@ -85,6 +105,17 @@ pub trait Host {
         false
     }
     fn ws_shutdown(&mut self) {}
+    fn es_open(&mut self, _url: &str, _with_credentials: bool) -> Result<u64, String> {
+        Err("EventSource is unavailable without a browser host".into())
+    }
+    fn es_close(&mut self, _id: u64) {}
+    fn es_poll(&mut self) -> Vec<EsEvent> {
+        Vec::new()
+    }
+    fn es_has_pending(&self) -> bool {
+        false
+    }
+    fn es_shutdown(&mut self) {}
 }
 
 /// A host for tests and headless evaluation.

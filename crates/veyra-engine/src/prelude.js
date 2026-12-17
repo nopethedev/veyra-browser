@@ -7,9 +7,8 @@
 // that feature-detects it: a library that finds `FormData` or
 // `Object.groupBy` will call it, so a stub that returns the wrong shape is
 // worse than none. Where a real implementation is impossible here (no
-// EventSource transport or service workers), the object behaves like a
-// browser where the operation failed, asynchronously and through the normal
-// error path.
+// service workers), the object behaves like a browser where the operation
+// failed, asynchronously and through the normal error path.
 (function () {
   'use strict';
   var G = globalThis;
@@ -1022,17 +1021,157 @@
     });
   })();
 
-  // No EventSource transport: it fails the way an unreachable server does,
-  // asynchronously, so page code reaches its error handlers.
-  var ES = eventTargetClass('EventSource', function (url, opts) {
-    this.url = String(url); this.withCredentials = !!(opts && opts.withCredentials); this.readyState = 0;
-    this.onopen = this.onmessage = this.onerror = null;
-    var self = this;
-    setTimeout(function () { self.readyState = 2; fire(self, 'error'); }, 0);
-  });
-  ES.prototype.close = function () { this.readyState = 2; };
-  ES.CONNECTING = 0; ES.OPEN = 1; ES.CLOSED = 2;
-  def(G, 'EventSource', ES);
+  // ---- EventSource: real SSE stream through the host bridge ---------------
+  (function () {
+    var registry = {};
+    function esError(name, message) {
+      try { return new DOMException(message, name); }
+      catch (e) { var err = new Error(message); err.name = name; return err; }
+    }
+    function esEvent(type) {
+      try { return new Event(type); } catch (e) { return { type: type }; }
+    }
+    function esMessageEvent(type, data, origin, lastEventId) {
+      try {
+        if (typeof MessageEvent === 'function') {
+          return new MessageEvent(type, { data: data, origin: origin, lastEventId: lastEventId });
+        }
+      } catch (e) {}
+      var ev = esEvent(type);
+      try {
+        Object.defineProperty(ev, 'data', { value: data, enumerable: true, configurable: true });
+        Object.defineProperty(ev, 'origin', { value: origin, enumerable: true, configurable: true });
+        Object.defineProperty(ev, 'lastEventId', { value: lastEventId, enumerable: true, configurable: true });
+      } catch (e) {}
+      return ev;
+    }
+    function EventSource(url, opts) {
+      if (!(this instanceof EventSource)) {
+        throw new TypeError("Failed to construct 'EventSource': Please use the 'new' operator.");
+      }
+      if (arguments.length === 0) {
+        throw new TypeError("Failed to construct 'EventSource': 1 argument required, but only 0 present.");
+      }
+      var raw = String(url);
+      var parsed;
+      try { parsed = new URL(raw, G.location && G.location.href ? G.location.href : 'about:blank'); }
+      catch (e) {
+        throw esError('SyntaxError', "Failed to construct 'EventSource': The URL '" + raw + "' is invalid.");
+      }
+      var href = parsed.href;
+      if (!/^https?:\/\//i.test(href)) {
+        throw esError('SyntaxError', "Failed to construct 'EventSource': The URL's scheme must be either 'http' or 'https'. '" + raw + "' is not allowed.");
+      }
+      this._listeners = {};
+      this.url = href;
+      this.withCredentials = !!(opts && opts.withCredentials);
+      this.readyState = 0;
+      this.onopen = null;
+      this.onmessage = null;
+      this.onerror = null;
+      var id;
+      if (typeof __veyraEsOpen !== 'function') {
+        var self = this;
+        setTimeout(function () {
+          if (self.readyState === 2) return;
+          self.readyState = 2;
+          self.dispatchEvent(esEvent('error'));
+        }, 0);
+        return;
+      }
+      id = __veyraEsOpen(href, this.withCredentials);
+      this._id = id;
+      registry[id] = this;
+    }
+    EventSource.prototype.addEventListener = function (type, fn, options) {
+      if (fn === null || fn === undefined) return;
+      var list = this._listeners[type] || (this._listeners[type] = []);
+      for (var i = 0; i < list.length; i++) if (list[i].fn === fn) return;
+      var once = !!(options && typeof options === 'object' && options.once);
+      list.push({ fn: fn, once: once });
+      if (options && typeof options === 'object' && options.signal) {
+        var self = this;
+        try {
+          options.signal.addEventListener('abort', function () { self.removeEventListener(type, fn); }, { once: true });
+        } catch (e) {}
+      }
+    };
+    EventSource.prototype.removeEventListener = function (type, fn) {
+      var list = this._listeners[type];
+      if (!list) return;
+      this._listeners[type] = list.filter(function (entry) { return entry.fn !== fn; });
+    };
+    EventSource.prototype.dispatchEvent = function (ev) {
+      if (!ev || typeof ev.type !== 'string') throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
+      try { Object.defineProperty(ev, 'target', { value: this, configurable: true }); } catch (e) {}
+      try { Object.defineProperty(ev, 'currentTarget', { value: this, configurable: true }); } catch (e) {}
+      var self = this;
+      var list = (this._listeners[ev.type] || []).slice();
+      for (var i = 0; i < list.length; i++) {
+        var entry = list[i];
+        if (entry.once) this.removeEventListener(ev.type, entry.fn);
+        try {
+          if (typeof entry.fn === 'function') entry.fn.call(self, ev);
+          else if (entry.fn && typeof entry.fn.handleEvent === 'function') entry.fn.handleEvent(ev);
+        } catch (e) { setTimeout(function () { throw e; }); }
+      }
+      var handler = this['on' + ev.type];
+      if (typeof handler === 'function') {
+        try { handler.call(self, ev); } catch (e) { setTimeout(function () { throw e; }); }
+      }
+      return !ev.defaultPrevented;
+    };
+    EventSource.prototype.close = function () {
+      if (this.readyState === 2) return;
+      this.readyState = 2;
+      if (this._id !== undefined) {
+        delete registry[this._id];
+        if (typeof __veyraEsClose === 'function') __veyraEsClose(this._id);
+      }
+    };
+    EventSource.CONNECTING = EventSource.prototype.CONNECTING = 0;
+    EventSource.OPEN = EventSource.prototype.OPEN = 1;
+    EventSource.CLOSED = EventSource.prototype.CLOSED = 2;
+    Object.defineProperty(EventSource.prototype, 'constructor', { value: EventSource, writable: true, configurable: true });
+    Object.defineProperty(EventSource.prototype, Symbol.toStringTag, { value: 'EventSource', configurable: true });
+    try { Object.setPrototypeOf(EventSource.prototype, (G.EventTarget || Object).prototype); } catch (e) {}
+    def(G, 'EventSource', EventSource);
+
+    // Called by the page event loop whenever the host has queued SSE events.
+    def(G, '__veyraEventSourcePump', function () {
+      if (typeof __veyraEsPoll !== 'function') return 0;
+      var events;
+      try { events = __veyraEsPoll(); } catch (e) { return 0; }
+      var count = 0;
+      for (var i = 0; i < events.length; i++) {
+        var ev = events[i];
+        var es = registry[ev.id];
+        if (!es) continue;
+        count++;
+        if (ev.type === 'open') {
+          if (es.readyState === 2) continue;
+          es.readyState = 1;
+          es.dispatchEvent(esEvent('open'));
+        } else if (ev.type === 'message') {
+          if (es.readyState === 2) continue;
+          es.dispatchEvent(esMessageEvent(ev.event || 'message', ev.data || '', ev.origin || '', ev.lastEventId || ''));
+        } else if (ev.type === 'error') {
+          if (es.readyState === 2) continue;
+          if (ev.fatal) {
+            es.readyState = 2;
+            delete registry[ev.id];
+            if (typeof __veyraEsClose === 'function') __veyraEsClose(ev.id);
+            es.dispatchEvent(esEvent('error'));
+          } else {
+            es.readyState = 0;
+            es.dispatchEvent(esEvent('error'));
+          }
+        }
+      }
+      return count;
+    });
+  })();
+
   var BC = eventTargetClass('BroadcastChannel', function (name) { this.name = String(name); this.onmessage = null; });
   BC.prototype.postMessage = function () {};
   BC.prototype.close = function () {};

@@ -13,6 +13,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use flate2::{Decompress, FlushDecompress};
 use rustls::ClientConfig;
 use veyra_common::util::base64_encode;
 use veyra_common::Url;
@@ -344,7 +345,7 @@ fn run_worker(
         host.clone()
     };
     let mut req = format!(
-        "GET {} HTTP/1.1\r\nHost: {host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n",
+        "GET {} HTTP/1.1\r\nHost: {host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n",
         target.request_target()
     );
     if !protocols.is_empty() {
@@ -422,12 +423,26 @@ fn run_worker(
         }
         return;
     }
-    if header("sec-websocket-extensions").is_some() {
-        if !shared.shutdown.load(Ordering::Relaxed) {
-            shared.fail(id, "WebSocket server selected an unrequested extension", true);
-        }
-        return;
-    }
+    let extension_values: Vec<String> = headers
+        .iter()
+        .filter(|(k, _)| k == "sec-websocket-extensions")
+        .map(|(_, v)| v.clone())
+        .collect();
+    let extension_header = if extension_values.is_empty() {
+        None
+    } else {
+        Some(extension_values.join(", "))
+    };
+    let (extensions_value, pmd) =
+        match parse_permessage_deflate(extension_header.as_deref()) {
+            Ok(v) => v,
+            Err(msg) => {
+                if !shared.shutdown.load(Ordering::Relaxed) {
+                    shared.fail(id, format!("WebSocket handshake failed: {msg}"), true);
+                }
+                return;
+            }
+        };
     let selected_protocol = match header("sec-websocket-protocol") {
         Some(p) => {
             let p = p.trim().to_string();
@@ -459,11 +474,159 @@ fn run_worker(
     shared.push(WsEvent::Open {
         id,
         protocol: selected_protocol,
-        extensions: String::new(),
+        extensions: extensions_value,
     });
 
     let (transport, leftover) = conn.into_parts();
-    run_loop(shared, id, transport, leftover, rx);
+    run_loop(shared, id, transport, leftover, rx, pmd);
+}
+
+/// Negotiated `permessage-deflate` state for incoming messages.
+struct PerMessageDeflate {
+    server_no_context_takeover: bool,
+    inflater: Decompress,
+}
+
+impl PerMessageDeflate {
+    fn new(server_no_context_takeover: bool) -> PerMessageDeflate {
+        PerMessageDeflate {
+            server_no_context_takeover,
+            inflater: Decompress::new(false),
+        }
+    }
+
+    /// Inflates one RFC 7692 message payload. The sender removes the trailing
+    /// `00 00 ff ff` sync marker, so the decoder appends it back before
+    /// inflating with the shared (or reset) raw-deflate stream.
+    fn decode(&mut self, payload: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
+        if self.server_no_context_takeover {
+            self.inflater.reset(false);
+        }
+        let mut input = Vec::with_capacity(payload.len() + 4);
+        input.extend_from_slice(payload);
+        input.extend_from_slice(&[0x00, 0x00, 0xff, 0xff]);
+        let mut out = Vec::new();
+        let mut pos = 0usize;
+        loop {
+            if out.len() > max_out {
+                return Err("permessage-deflate message is too large".into());
+            }
+            if out.capacity() - out.len() < 4096 {
+                out.reserve(32 * 1024);
+            }
+            let before_in = self.inflater.total_in();
+            let before_out = self.inflater.total_out();
+            if let Err(e) =
+                self.inflater
+                    .decompress_vec(&input[pos..], &mut out, FlushDecompress::Sync)
+            {
+                return Err(format!("permessage-deflate inflate failed: {e}"));
+            }
+            let consumed = (self.inflater.total_in() - before_in) as usize;
+            let produced = (self.inflater.total_out() - before_out) as usize;
+            pos += consumed;
+            if out.len() > max_out {
+                return Err("permessage-deflate message is too large".into());
+            }
+            if pos >= input.len() && produced == 0 {
+                break;
+            }
+            if consumed == 0 && produced == 0 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Parses the server's `Sec-WebSocket-Extensions` response. The client only
+/// offers `permessage-deflate`; anything else fails the handshake.
+fn parse_permessage_deflate(
+    response: Option<&str>,
+) -> Result<(String, Option<PerMessageDeflate>), String> {
+    let Some(raw) = response else {
+        return Ok((String::new(), None));
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok((String::new(), None));
+    }
+    if trimmed.contains(',') {
+        return Err("server selected an unrequested or multiple extensions".into());
+    }
+    let mut parts = trimmed.split(';');
+    let name = parts.next().unwrap_or("").trim();
+    if !name.eq_ignore_ascii_case("permessage-deflate") {
+        return Err(format!("server selected an unrequested extension {name:?}"));
+    }
+    let mut server_no_context_takeover = false;
+    let mut seen_server_nct = false;
+    let mut seen_client_nct = false;
+    let mut seen_server_bits = false;
+    let mut seen_client_bits = false;
+    for part in parts {
+        let part = part.trim();
+        if part.is_empty() {
+            return Err("invalid permessage-deflate parameter".into());
+        }
+        let (raw_name, raw_value) = match part.split_once('=') {
+            Some((k, v)) => (k.trim(), Some(v.trim())),
+            None => (part, None),
+        };
+        let key = raw_name.to_ascii_lowercase();
+        match key.as_str() {
+            "server_no_context_takeover" => {
+                if raw_value.is_some() || seen_server_nct {
+                    return Err("invalid server_no_context_takeover parameter".into());
+                }
+                seen_server_nct = true;
+                server_no_context_takeover = true;
+            }
+            "client_no_context_takeover" => {
+                if raw_value.is_some() || seen_client_nct {
+                    return Err("invalid client_no_context_takeover parameter".into());
+                }
+                seen_client_nct = true;
+            }
+            "server_max_window_bits" => {
+                if seen_server_bits {
+                    return Err("duplicate server_max_window_bits parameter".into());
+                }
+                let Some(v) = raw_value else {
+                    return Err("server_max_window_bits needs a value".into());
+                };
+                let bits: u8 = v
+                    .parse()
+                    .map_err(|_| "invalid server_max_window_bits value".to_string())?;
+                if !(8..=15).contains(&bits) {
+                    return Err("server_max_window_bits is out of range".into());
+                }
+                seen_server_bits = true;
+            }
+            "client_max_window_bits" => {
+                if seen_client_bits {
+                    return Err("duplicate client_max_window_bits parameter".into());
+                }
+                let Some(v) = raw_value else {
+                    return Err("client_max_window_bits needs a value in a response".into());
+                };
+                let bits: u8 = v
+                    .parse()
+                    .map_err(|_| "invalid client_max_window_bits value".to_string())?;
+                if !(8..=15).contains(&bits) {
+                    return Err("client_max_window_bits is out of range".into());
+                }
+                seen_client_bits = true;
+            }
+            _ => {
+                return Err(format!("unsupported permessage-deflate parameter {raw_name:?}"));
+            }
+        }
+    }
+    Ok((
+        trimmed.to_string(),
+        Some(PerMessageDeflate::new(server_no_context_takeover)),
+    ))
 }
 
 struct WsIo {
@@ -493,11 +656,14 @@ fn run_loop(
     transport: Transport,
     leftover: Vec<u8>,
     rx: Receiver<OutMsg>,
+    mut pmd: Option<PerMessageDeflate>,
 ) {
     let mut io = WsIo::new(transport, leftover);
+    let allow_rsv1 = pmd.is_some();
     let mut close_sent = false;
     let mut close_sent_at: Option<Instant> = None;
     let mut frag_opcode: u8 = 0;
+    let mut frag_compressed = false;
     let mut frag: Vec<u8> = Vec::new();
 
     loop {
@@ -537,7 +703,7 @@ fn run_loop(
 
         // Parse any complete frames already buffered.
         loop {
-            match parse_server_frame(&mut io.buf) {
+            match parse_server_frame(&mut io.buf, allow_rsv1) {
                 FrameParse::Incomplete => break,
                 FrameParse::Error(msg, code) => {
                     protocol_fail(&mut io, &shared, id, msg, code);
@@ -568,10 +734,12 @@ fn run_loop(
                     match handle_data_frame(
                         &frame,
                         &mut frag_opcode,
+                        &mut frag_compressed,
                         &mut frag,
                         &mut io,
                         &shared,
                         id,
+                        pmd.as_mut(),
                     ) {
                         FrameAction::Continue => {}
                         FrameAction::Deliver { opcode, payload } => {
@@ -649,13 +817,47 @@ enum FrameAction {
     ProtocolError(&'static str, u16),
 }
 
+fn deliver_payload(
+    opcode: u8,
+    payload: Vec<u8>,
+    compressed: bool,
+    pmd: Option<&mut PerMessageDeflate>,
+) -> FrameAction {
+    let payload = if compressed {
+        let Some(dec) = pmd else {
+            return FrameAction::ProtocolError(
+                "WebSocket compressed frame without a negotiated extension",
+                1002,
+            );
+        };
+        match dec.decode(&payload, MAX_MESSAGE) {
+            Ok(v) => v,
+            Err(_) => {
+                return FrameAction::ProtocolError(
+                    "WebSocket compressed message could not be decoded",
+                    1007,
+                );
+            }
+        }
+    } else {
+        payload
+    };
+    if payload.len() > MAX_MESSAGE {
+        return FrameAction::ProtocolError("WebSocket message is too large", 1009);
+    }
+    FrameAction::Deliver { opcode, payload }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn handle_data_frame(
     frame: &Frame,
     frag_opcode: &mut u8,
+    frag_compressed: &mut bool,
     frag: &mut Vec<u8>,
     io: &mut WsIo,
     shared: &Shared,
     id: u64,
+    pmd: Option<&mut PerMessageDeflate>,
 ) -> FrameAction {
     match frame.opcode {
         0x9 => {
@@ -674,6 +876,12 @@ fn handle_data_frame(
                     1002,
                 );
             }
+            if frame.rsv1 {
+                return FrameAction::ProtocolError(
+                    "WebSocket continuation frame has RSV1 set",
+                    1002,
+                );
+            }
             if frag.len() + frame.payload.len() > MAX_MESSAGE {
                 return FrameAction::ProtocolError("WebSocket message is too large", 1009);
             }
@@ -681,8 +889,10 @@ fn handle_data_frame(
             if frame.fin {
                 let opcode = *frag_opcode;
                 let payload = std::mem::take(frag);
+                let compressed = *frag_compressed;
                 *frag_opcode = 0;
-                FrameAction::Deliver { opcode, payload }
+                *frag_compressed = false;
+                deliver_payload(opcode, payload, compressed, pmd)
             } else {
                 FrameAction::Continue
             }
@@ -694,16 +904,15 @@ fn handle_data_frame(
                     1002,
                 );
             }
+            let compressed = frame.rsv1;
             if frame.fin {
-                FrameAction::Deliver {
-                    opcode: frame.opcode,
-                    payload: frame.payload.clone(),
-                }
+                deliver_payload(frame.opcode, frame.payload.clone(), compressed, pmd)
             } else {
                 if frame.payload.len() > MAX_MESSAGE {
                     return FrameAction::ProtocolError("WebSocket message is too large", 1009);
                 }
                 *frag_opcode = frame.opcode;
+                *frag_compressed = compressed;
                 *frag = frame.payload.clone();
                 FrameAction::Continue
             }
@@ -764,6 +973,7 @@ fn close_payload(code: Option<u16>, reason: &str) -> Vec<u8> {
 
 struct Frame {
     fin: bool,
+    rsv1: bool,
     opcode: u8,
     payload: Vec<u8>,
 }
@@ -774,17 +984,21 @@ enum FrameParse {
     Error(&'static str, u16),
 }
 
-fn parse_server_frame(buf: &mut Vec<u8>) -> FrameParse {
+fn parse_server_frame(buf: &mut Vec<u8>, allow_rsv1: bool) -> FrameParse {
     if buf.len() < 2 {
         return FrameParse::Incomplete;
     }
     let b0 = buf[0];
     let b1 = buf[1];
     let fin = b0 & 0x80 != 0;
-    if b0 & 0x70 != 0 {
+    let rsv1 = b0 & 0x40 != 0;
+    if b0 & 0x30 != 0 || (rsv1 && !allow_rsv1) {
         return FrameParse::Error("WebSocket reserved bits are set", 1002);
     }
     let opcode = b0 & 0x0f;
+    if opcode >= 0x8 && rsv1 {
+        return FrameParse::Error("WebSocket control frame must not be compressed", 1002);
+    }
     if b1 & 0x80 != 0 {
         return FrameParse::Error("WebSocket server frame is masked", 1002);
     }
@@ -821,6 +1035,7 @@ fn parse_server_frame(buf: &mut Vec<u8>) -> FrameParse {
     buf.drain(..header + len);
     FrameParse::Frame(Frame {
         fin,
+        rsv1,
         opcode,
         payload,
     })
@@ -976,5 +1191,97 @@ mod tests {
         assert!(mgr
             .open("ws://127.0.0.1:1/", &["a".into(), "a".into()], "null")
             .is_err());
+    }
+
+    #[test]
+    fn permessage_deflate_negotiation() {
+        assert_eq!(parse_permessage_deflate(None).unwrap().0, "");
+        let (ext, pmd) = parse_permessage_deflate(Some("permessage-deflate")).unwrap();
+        assert_eq!(ext, "permessage-deflate");
+        assert!(pmd.is_some());
+        let (_, pmd) = parse_permessage_deflate(Some(
+            "permessage-deflate; server_no_context_takeover; client_no_context_takeover; server_max_window_bits=12; client_max_window_bits=14",
+        ))
+        .unwrap();
+        assert!(pmd.unwrap().server_no_context_takeover);
+        assert!(parse_permessage_deflate(Some("x-custom")).is_err());
+        assert!(parse_permessage_deflate(Some("permessage-deflate, x-custom")).is_err());
+        assert!(parse_permessage_deflate(Some("permessage-deflate; unknown=1")).is_err());
+        assert!(
+            parse_permessage_deflate(Some("permessage-deflate; server_max_window_bits=7")).is_err()
+        );
+    }
+
+    #[test]
+    fn permessage_deflate_decodes_with_and_without_context_takeover() {
+        // Raw DEFLATE payloads generated by zlib with Z_SYNC_FLUSH and the
+        // 00 00 ff ff tail stripped: "hello compressed" then "takeover message"
+        // using one compressor with context takeover.
+        let wire_first = [
+            0xca, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x48, 0xce, 0xcf, 0x2d, 0x28, 0x4a, 0x2d, 0x2e,
+            0x4e, 0x4d, 0x01, 0x00,
+        ];
+        let wire_second = [
+            0x2a, 0x49, 0xcc, 0x4e, 0xcd, 0x2f, 0x4b, 0x2d, 0x52, 0xc8, 0x05, 0x72, 0x13, 0xd3,
+            0x53, 0x01, 0x00,
+        ];
+        let mut dec = PerMessageDeflate::new(false);
+        assert_eq!(
+            dec.decode(&wire_first, MAX_MESSAGE).unwrap(),
+            b"hello compressed"
+        );
+        assert_eq!(
+            dec.decode(&wire_second, MAX_MESSAGE).unwrap(),
+            b"takeover message"
+        );
+        let mut reset_dec = PerMessageDeflate::new(true);
+        assert_eq!(
+            reset_dec.decode(&wire_first, MAX_MESSAGE).unwrap(),
+            b"hello compressed"
+        );
+        assert_eq!(
+            reset_dec.decode(&wire_first, MAX_MESSAGE).unwrap(),
+            b"hello compressed"
+        );
+        // Corrupt payloads fail instead of producing data.
+        assert!(dec.decode(&[0xff, 0xff, 0xff], MAX_MESSAGE).is_err());
+        // Oversized output is rejected.
+        assert!(reset_dec
+            .decode(&wire_first, 3)
+            .is_err());
+        // 70 KB of 'A' compressed to 86 bytes exercises multi-buffer output.
+        let big: Vec<u8> = vec![
+            0xec, 0xc1, 0x31, 0x01, 0x00, 0x00, 0x00, 0xc2, 0xa0, 0x6c, 0xeb, 0x5f, 0xca, 0x12,
+            0x9e, 0x40, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x6f, 0x03,
+        ];
+        let mut big_dec = PerMessageDeflate::new(true);
+        let decoded = big_dec.decode(&big, MAX_MESSAGE).unwrap();
+        assert_eq!(decoded.len(), 70000);
+        assert!(decoded.iter().all(|b| *b == b'A'));
+    }
+
+    #[test]
+    fn rsv1_frames_need_negotiated_extension() {
+        let frame = [0xc1u8, 0x02, 0x61, 0x62];
+        let mut buf = frame.to_vec();
+        assert!(matches!(
+            parse_server_frame(&mut buf, false),
+            FrameParse::Error(_, 1002)
+        ));
+        let mut buf = frame.to_vec();
+        match parse_server_frame(&mut buf, true) {
+            FrameParse::Frame(f) => assert!(f.rsv1 && f.opcode == 1),
+            _ => panic!("expected frame"),
+        }
+        let mut control = vec![0xc9u8, 0x00];
+        assert!(matches!(
+            parse_server_frame(&mut control, true),
+            FrameParse::Error(_, 1002)
+        ));
     }
 }

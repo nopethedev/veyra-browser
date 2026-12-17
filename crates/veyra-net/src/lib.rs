@@ -11,6 +11,7 @@ pub mod cookie;
 pub mod dns;
 pub mod proxy;
 pub mod download;
+pub mod eventsource;
 pub mod intercept;
 pub mod testserver;
 pub mod websocket;
@@ -22,4 +23,5 @@ pub use client::{
 };
 pub use cookie::{Cookie, CookieJar, SameSite};
 pub use download::{Download, DownloadManager, DownloadStatus};
+pub use eventsource::{EventSourceEvent, EventSourceManager};
 pub use websocket::{WsEvent as NetWsEvent, WebSocketManager};

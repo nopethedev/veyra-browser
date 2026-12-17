@@ -182,3 +182,139 @@ fn status_text(status: u16) -> &'static str {
         _ => "Unknown",
     }
 }
+
+
+// ---------------------------------------------------------------------------
+// TLS loopback test server
+// ---------------------------------------------------------------------------
+
+/// A server-side TLS stream over a loopback TCP connection. Tests use it to
+/// speak HTTP or WebSocket over a real `https://`/`wss://` connection.
+pub struct TlsTestStream {
+    inner: rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
+}
+
+impl TlsTestStream {
+    pub fn set_read_timeout(&self, timeout: std::time::Duration) -> std::io::Result<()> {
+        self.inner.sock.set_read_timeout(Some(timeout))
+    }
+
+    pub fn tcp(&self) -> &TcpStream {
+        &self.inner.sock
+    }
+}
+
+impl Read for TlsTestStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Write for TlsTestStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// A loopback HTTPS/WSS test server using a caller-supplied PEM certificate
+/// and PKCS#8 private key.
+pub struct TlsTestServer {
+    pub addr: SocketAddr,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl TlsTestServer {
+    pub fn start<F>(
+        cert_pem: &str,
+        key_pem: &str,
+        handler: F,
+    ) -> Result<TlsTestServer, String>
+    where
+        F: Fn(TlsTestStream, usize, Arc<AtomicBool>) + Send + Sync + 'static,
+    {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+
+        let certs: Vec<CertificateDer<'static>> = crate::proxy::pem_certificates(cert_pem)
+            .into_iter()
+            .map(CertificateDer::from)
+            .collect();
+        if certs.is_empty() {
+            return Err("TLS test certificate PEM contains no CERTIFICATE block".into());
+        }
+        let key_der = pem_pkcs8_key(key_pem)
+            .ok_or_else(|| "TLS test key PEM contains no PRIVATE KEY block".to_string())?;
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der));
+        let config = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .map_err(|e| format!("TLS test server config failed: {e}"))?;
+        let config = Arc::new(config);
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let stop = shutdown.clone();
+        let handler = Arc::new(handler);
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(stream) = stream else { break };
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let _ = stream.set_nodelay(true);
+                let config = config.clone();
+                let handler = handler.clone();
+                let stop = stop.clone();
+                let idx = count.fetch_add(1, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let Ok(conn) = rustls::ServerConnection::new(config) else {
+                        return;
+                    };
+                    let tls = TlsTestStream {
+                        inner: rustls::StreamOwned::new(conn, stream),
+                    };
+                    handler(tls, idx, stop);
+                });
+            }
+        });
+        Ok(TlsTestServer { addr, shutdown })
+    }
+
+    pub fn origin(&self) -> String {
+        format!("https://{}", self.addr)
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("{}{}", self.origin(), path)
+    }
+}
+
+impl Drop for TlsTestServer {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.addr);
+    }
+}
+
+fn pem_pkcs8_key(pem: &str) -> Option<Vec<u8>> {
+    let mut body: Option<String> = None;
+    for line in pem.lines() {
+        let line = line.trim();
+        if line == "-----BEGIN PRIVATE KEY-----" {
+            body = Some(String::new());
+        } else if line == "-----END PRIVATE KEY-----" {
+            let b = body.take()?;
+            return veyra_common::util::base64_decode(&b);
+        } else if let Some(b) = body.as_mut() {
+            b.push_str(line);
+        }
+    }
+    None
+}

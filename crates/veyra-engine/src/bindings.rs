@@ -232,6 +232,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     // pages only need its size/type surface in this engine.
     install_blob(it);
     crate::ws_api::install(it);
+    crate::es_api::install(it);
     it.set_global(
         "Image",
         it.native("Image", 2, move |it, _, args| {
