@@ -703,6 +703,131 @@ pub struct TransitionEvent {
     pub elapsed_ms: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimationEventKind {
+    Start,
+    End,
+    Iteration,
+    Cancel,
+}
+
+impl AnimationEventKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            AnimationEventKind::Start => "animationstart",
+            AnimationEventKind::End => "animationend",
+            AnimationEventKind::Iteration => "animationiteration",
+            AnimationEventKind::Cancel => "animationcancel",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AnimationEvent {
+    pub node: NodeId,
+    pub kind: AnimationEventKind,
+    pub name: String,
+    pub elapsed_ms: f64,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveAnimation {
+    node: NodeId,
+    slot: usize,
+    name: String,
+    duration_ms: f32,
+    delay_ms: f32,
+    iteration_count: f32,
+    direction: crate::style::AnimationDirection,
+    fill_mode: crate::style::AnimationFillMode,
+    play_state: crate::style::AnimationPlayState,
+    timing: crate::style::TransitionTiming,
+    steps: Vec<crate::parser::KeyframeStep>,
+    elapsed_ms: f64,
+    last_tick: Instant,
+    started: bool,
+    finished: bool,
+    iteration_fired: u32,
+}
+
+impl ActiveAnimation {
+    fn elapsed_at(&self, now: Instant) -> f64 {
+        if self.play_state == crate::style::AnimationPlayState::Running && !self.finished {
+            self.elapsed_ms + now.saturating_duration_since(self.last_tick).as_secs_f64() * 1000.0
+        } else {
+            self.elapsed_ms
+        }
+    }
+
+    fn active_time_at(&self, now: Instant) -> f64 {
+        self.elapsed_at(now) - self.delay_ms as f64
+    }
+}
+
+#[derive(Debug, Clone)]
+struct DesiredAnimation {
+    slot: usize,
+    name: String,
+    duration_ms: f32,
+    delay_ms: f32,
+    iteration_count: f32,
+    direction: crate::style::AnimationDirection,
+    fill_mode: crate::style::AnimationFillMode,
+    play_state: crate::style::AnimationPlayState,
+    timing: crate::style::TransitionTiming,
+}
+
+fn desired_animations(style: &ComputedStyle) -> Vec<DesiredAnimation> {
+    let at = |len: usize, i: usize| if len == 0 { 0 } else { i % len };
+    let mut out = Vec::new();
+    for (slot, raw_name) in style.animation_names.iter().enumerate() {
+        let name = raw_name.trim();
+        if name.is_empty() || name.eq_ignore_ascii_case("none") {
+            continue;
+        }
+        out.push(DesiredAnimation {
+            slot,
+            name: name.to_string(),
+            duration_ms: style
+                .animation_durations
+                .get(at(style.animation_durations.len(), slot))
+                .copied()
+                .unwrap_or(0.0),
+            delay_ms: style
+                .animation_delays
+                .get(at(style.animation_delays.len(), slot))
+                .copied()
+                .unwrap_or(0.0),
+            iteration_count: style
+                .animation_iteration_counts
+                .get(at(style.animation_iteration_counts.len(), slot))
+                .copied()
+                .unwrap_or(1.0),
+            direction: style
+                .animation_directions
+                .get(at(style.animation_directions.len(), slot))
+                .copied()
+                .unwrap_or(crate::style::AnimationDirection::Normal),
+            fill_mode: style
+                .animation_fill_modes
+                .get(at(style.animation_fill_modes.len(), slot))
+                .copied()
+                .unwrap_or(crate::style::AnimationFillMode::None),
+            play_state: style
+                .animation_play_states
+                .get(at(style.animation_play_states.len(), slot))
+                .copied()
+                .unwrap_or(crate::style::AnimationPlayState::Running),
+            timing: style
+                .animation_timings
+                .get(at(style.animation_timings.len(), slot))
+                .copied()
+                .unwrap_or(crate::style::TransitionTiming::Ease),
+        });
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 struct ActiveTransition {
     node: NodeId,
@@ -782,6 +907,8 @@ pub struct StyleEngine {
     transition_targets: HashMap<NodeId, Rc<ComputedStyle>>,
     active_transitions: Vec<ActiveTransition>,
     pending_transition_events: Vec<TransitionEvent>,
+    active_animations: Vec<ActiveAnimation>,
+    pending_animation_events: Vec<AnimationEvent>,
     pub changed_style_nodes: Vec<NodeId>,
     pub changed_style_pseudos: Vec<(NodeId, PseudoElement)>,
 }
@@ -1059,6 +1186,8 @@ impl StyleEngine {
             transition_targets: HashMap::default(),
             active_transitions: Vec::new(),
             pending_transition_events: Vec::new(),
+            active_animations: Vec::new(),
+            pending_animation_events: Vec::new(),
             changed_style_nodes: Vec::new(),
             changed_style_pseudos: Vec::new(),
         }
@@ -1090,6 +1219,7 @@ impl StyleEngine {
 
     fn put_style(&mut self, node: NodeId, style: Rc<ComputedStyle>) {
         let now = std::time::Instant::now();
+        self.sync_animations(node, &style, now);
         let old = self.styles.get(&node).cloned();
         let prev_target = self.transition_targets.get(&node).cloned();
         if old.is_some() || prev_target.is_some() {
@@ -1168,11 +1298,12 @@ impl StyleEngine {
             }
         }
         self.transition_targets.insert(node, style.clone());
+        let animated = self.render_animation_style(node, &style, now);
         let has_active = self.active_transitions.iter().any(|t| t.node == node);
         let displayed = if has_active {
-            self.render_transition_style(node, &style, now)
+            self.render_transition_style(node, &animated, now)
         } else {
-            style.clone()
+            animated
         };
         if old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &displayed) || **o == *displayed) {
             return;
@@ -1181,6 +1312,331 @@ impl StyleEngine {
         if !self.style_changes_all {
             self.changed_style_nodes.push(node);
         }
+    }
+
+    fn keyframe_steps_for(&self, name: &str) -> Option<Vec<crate::parser::KeyframeStep>> {
+        std::iter::once(&self.ua)
+            .chain(self.author.iter())
+            .rev()
+            .find_map(|sheet| {
+                sheet
+                    .keyframes
+                    .iter()
+                    .rev()
+                    .find(|k| k.name == name)
+                    .map(|k| k.steps.clone())
+            })
+    }
+
+    fn sync_animations(&mut self, node: NodeId, style: &ComputedStyle, now: Instant) {
+        let desired = desired_animations(style);
+        let mut existing = Vec::new();
+        let mut others = Vec::with_capacity(self.active_animations.len());
+        for anim in self.active_animations.drain(..) {
+            if anim.node == node {
+                existing.push(anim);
+            } else {
+                others.push(anim);
+            }
+        }
+        self.active_animations = others;
+        let mut kept = Vec::new();
+        for spec in desired {
+            if let Some(pos) = existing
+                .iter()
+                .position(|a| a.slot == spec.slot && a.name == spec.name)
+            {
+                let mut a = existing.remove(pos);
+                a.elapsed_ms = a.elapsed_at(now);
+                a.last_tick = now;
+                a.duration_ms = spec.duration_ms;
+                a.delay_ms = spec.delay_ms;
+                a.iteration_count = spec.iteration_count;
+                a.direction = spec.direction;
+                a.fill_mode = spec.fill_mode;
+                a.play_state = spec.play_state;
+                a.timing = spec.timing;
+                kept.push(a);
+            } else if let Some(steps) = self.keyframe_steps_for(&spec.name) {
+                kept.push(ActiveAnimation {
+                    node,
+                    slot: spec.slot,
+                    name: spec.name,
+                    duration_ms: spec.duration_ms,
+                    delay_ms: spec.delay_ms,
+                    iteration_count: spec.iteration_count,
+                    direction: spec.direction,
+                    fill_mode: spec.fill_mode,
+                    play_state: spec.play_state,
+                    timing: spec.timing,
+                    steps,
+                    elapsed_ms: 0.0,
+                    last_tick: now,
+                    started: false,
+                    finished: false,
+                    iteration_fired: 0,
+                });
+            }
+        }
+        for a in existing {
+            let elapsed = a.elapsed_at(now);
+            self.pending_animation_events.push(AnimationEvent {
+                node,
+                kind: AnimationEventKind::Cancel,
+                name: a.name,
+                elapsed_ms: elapsed + a.delay_ms as f64,
+            });
+        }
+        self.active_animations.extend(kept);
+    }
+
+    fn animation_progress(anim: &ActiveAnimation, now: Instant) -> Option<f32> {
+        use crate::style::{AnimationDirection, AnimationFillMode};
+        let backwards = matches!(anim.fill_mode, AnimationFillMode::Backwards | AnimationFillMode::Both);
+        let forwards = matches!(anim.fill_mode, AnimationFillMode::Forwards | AnimationFillMode::Both);
+        let active = anim.active_time_at(now);
+        let dur = anim.duration_ms.max(0.0) as f64;
+        let iters = anim.iteration_count as f64;
+        let sample_time = if active < 0.0 {
+            if !backwards {
+                return None;
+            }
+            0.0
+        } else if dur <= 0.0 {
+            if !forwards {
+                return None;
+            }
+            0.0
+        } else if iters.is_finite() && active >= iters * dur - 1e-9 {
+            if !forwards || iters <= 0.0 {
+                return None;
+            }
+            iters * dur
+        } else {
+            active
+        };
+        let (iteration_index, local) = if dur <= 0.0 {
+            (0.0, 1.0)
+        } else if iters.is_finite() && sample_time >= iters * dur - 1e-9 {
+            if iters <= 0.0 {
+                return None;
+            }
+            let idx = (iters.ceil() - 1.0).max(0.0);
+            let frac = if (iters - iters.floor()).abs() < 1e-6 {
+                1.0
+            } else {
+                iters - iters.floor()
+            };
+            (idx, frac)
+        } else {
+            let total = (sample_time / dur).max(0.0);
+            (total.floor(), total - total.floor())
+        };
+        let progress = match anim.direction {
+            AnimationDirection::Normal => local,
+            AnimationDirection::Reverse => 1.0 - local,
+            AnimationDirection::Alternate => {
+                if (iteration_index as u64) % 2 == 0 {
+                    local
+                } else {
+                    1.0 - local
+                }
+            }
+            AnimationDirection::AlternateReverse => {
+                if (iteration_index as u64) % 2 == 0 {
+                    1.0 - local
+                } else {
+                    local
+                }
+            }
+        };
+        Some(progress.clamp(0.0, 1.0) as f32)
+    }
+
+    fn animation_keyframe_style(
+        &self,
+        base: &ComputedStyle,
+        anim: &ActiveAnimation,
+        progress: f32,
+    ) -> ComputedStyle {
+        let base_url = self
+            .memo_base
+            .clone()
+            .unwrap_or_else(|| Url::parse("about:blank").unwrap());
+        let mut entries: Vec<(f32, usize, &Declaration)> = Vec::new();
+        for (step_idx, step) in anim.steps.iter().enumerate() {
+            for offset in &step.offsets {
+                for d in &step.declarations {
+                    if !d.important {
+                        entries.push((*offset, step_idx, d));
+                    }
+                }
+            }
+        }
+        entries.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.1.cmp(&b.1))
+        });
+        let mut offsets: Vec<f32> = entries.iter().map(|e| e.0).collect();
+        offsets.push(0.0);
+        offsets.push(1.0);
+        offsets.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        offsets.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        let style_at = |offset: f32| -> ComputedStyle {
+            let mut style = base.clone();
+            for (_, _, d) in entries.iter().filter(|e| (e.0 - offset).abs() < 1e-6) {
+                let value = resolve_vars(&d.value, &base.custom_properties, 0);
+                let ctx = StyleCtx {
+                    font_size: base.font_size,
+                    root_font_size: self.root_font_size,
+                    viewport: self.media.viewport,
+                    current_color: base.color,
+                    base_url: base_url.clone(),
+                };
+                apply_declaration(&mut style, base, &d.name, &value, ctx);
+            }
+            style
+        };
+        if offsets.len() < 2 {
+            return style_at(0.0);
+        }
+        let mut seg = 0usize;
+        while seg + 1 < offsets.len() && progress > offsets[seg + 1] + 1e-6 {
+            seg += 1;
+        }
+        if seg + 1 >= offsets.len() {
+            return style_at(offsets[offsets.len() - 1]);
+        }
+        let a_off = offsets[seg];
+        let b_off = offsets[seg + 1];
+        let a = style_at(a_off);
+        let b = style_at(b_off);
+        let raw = ((progress - a_off) / (b_off - a_off).max(1e-6)).clamp(0.0, 1.0);
+        let eased = anim.timing.apply(raw);
+        let mut out = b.clone();
+        for key in crate::style::changed_transition_properties(&a, &b) {
+            crate::style::apply_interpolated_property(&mut out, &key, &a, &b, eased);
+        }
+        out
+    }
+
+    fn render_animation_style(
+        &self,
+        node: NodeId,
+        target: &Rc<ComputedStyle>,
+        now: Instant,
+    ) -> Rc<ComputedStyle> {
+        if !self.active_animations.iter().any(|a| a.node == node) {
+            return target.clone();
+        }
+        let mut out = (**target).clone();
+        let mut touched = false;
+        for anim in self.active_animations.iter().filter(|a| a.node == node) {
+            let Some(progress) = Self::animation_progress(anim, now) else { continue };
+            let frame = self.animation_keyframe_style(target, anim, progress);
+            for key in crate::style::changed_transition_properties(target, &frame) {
+                crate::style::apply_interpolated_property(&mut out, &key, &frame, &frame, 1.0);
+                touched = true;
+            }
+        }
+        if touched {
+            Rc::new(out)
+        } else {
+            target.clone()
+        }
+    }
+
+    pub fn has_running_animations(&self) -> bool {
+        self.active_animations
+            .iter()
+            .any(|a| !a.finished && a.play_state == crate::style::AnimationPlayState::Running)
+    }
+
+    pub fn rendering_animation_nodes(&self, _now: Instant) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for a in &self.active_animations {
+            if !a.finished
+                && a.play_state == crate::style::AnimationPlayState::Running
+                && !out.contains(&a.node)
+            {
+                out.push(a.node);
+            }
+        }
+        out
+    }
+
+    pub fn advance_animations(&mut self, now: Instant) -> Vec<AnimationEvent> {
+        let mut events = std::mem::take(&mut self.pending_animation_events);
+        for a in &mut self.active_animations {
+            if a.finished {
+                continue;
+            }
+            let raw = a.elapsed_at(now);
+            a.elapsed_ms = raw;
+            a.last_tick = now;
+            let active = raw - a.delay_ms as f64;
+            if !a.started && active >= 0.0 {
+                a.started = true;
+                events.push(AnimationEvent {
+                    node: a.node,
+                    kind: AnimationEventKind::Start,
+                    name: a.name.clone(),
+                    elapsed_ms: 0.0,
+                });
+            }
+            if !a.started {
+                continue;
+            }
+            let dur = a.duration_ms.max(0.0) as f64;
+            let iters = a.iteration_count as f64;
+            if dur <= 0.0 {
+                if iters.is_finite() {
+                    a.finished = true;
+                    events.push(AnimationEvent {
+                        node: a.node,
+                        kind: AnimationEventKind::End,
+                        name: a.name.clone(),
+                        elapsed_ms: 0.0,
+                    });
+                }
+                continue;
+            }
+            if iters.is_infinite() {
+                let completed = (active / dur).floor().max(0.0) as u32;
+                while a.iteration_fired < completed {
+                    a.iteration_fired += 1;
+                    events.push(AnimationEvent {
+                        node: a.node,
+                        kind: AnimationEventKind::Iteration,
+                        name: a.name.clone(),
+                        elapsed_ms: a.iteration_fired as f64 * dur,
+                    });
+                }
+            } else {
+                while ((a.iteration_fired + 1) as f64) * dur <= active + 1e-6
+                    && ((a.iteration_fired + 1) as f64) < iters - 1e-6
+                {
+                    a.iteration_fired += 1;
+                    events.push(AnimationEvent {
+                        node: a.node,
+                        kind: AnimationEventKind::Iteration,
+                        name: a.name.clone(),
+                        elapsed_ms: a.iteration_fired as f64 * dur,
+                    });
+                }
+                if active >= iters * dur - 1e-9 {
+                    a.finished = true;
+                    events.push(AnimationEvent {
+                        node: a.node,
+                        kind: AnimationEventKind::End,
+                        name: a.name.clone(),
+                        elapsed_ms: iters * dur,
+                    });
+                }
+            }
+        }
+        events
     }
 
     fn render_transition_style(
@@ -2571,36 +3027,6 @@ impl StyleEngine {
                 let value = resolve_vars(&d.value, &style.custom_properties, 0);
                 let ctx = self.ctx(&style, doc);
                 apply_declaration(&mut style, parent, &d.name, &value, ctx);
-            }
-        }
-        // A static page has no animation clock. Paint finite animations at
-        // their final keyframe so content that starts at `opacity:.01` or a
-        // transform (Dawn's product info) is visible, as it is in Chromium
-        // after the animation finishes. Infinite animations (spinners) are left
-        // alone: their final frame is not a resting state.
-        if let Some(name) = style.animation_name.clone() {
-            if !style.animation_infinite {
-                let final_declarations = std::iter::once(&self.ua)
-                    .chain(self.author.iter())
-                    .rev()
-                    .find_map(|sheet| {
-                        sheet
-                            .keyframes
-                            .iter()
-                            .rev()
-                            .find(|k| k.name == name)
-                            .map(|k| k.final_declarations.clone())
-                    });
-                if let Some(declarations) = final_declarations {
-                    for d in declarations {
-                        if d.important {
-                            continue;
-                        }
-                        let value = resolve_vars(&d.value, &style.custom_properties, 0);
-                        let ctx = self.ctx(&style, doc);
-                        apply_declaration(&mut style, parent, &d.name, &value, ctx);
-                    }
-                }
             }
         }
         style.resolve_medium_monospace();

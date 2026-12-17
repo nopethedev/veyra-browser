@@ -477,11 +477,23 @@ pub struct ComputedStyle {
     pub content: Option<String>,
     pub transform: Option<Transform2D>,
     pub transform_origin: (Length, Length),
-    /// First animation name, and whether any animation repeats forever. A
-    /// finite animation is painted at its final keyframe because the engine has
-    /// no animation clock; an infinite one is left at its declared style.
-    pub animation_name: Option<String>,
-    pub animation_infinite: bool,
+    /// `animation-name` list. Entries are names, or `none` for a list slot
+    /// that runs no animation. An empty list is the initial `none`.
+    pub animation_names: Vec<String>,
+    /// `animation-duration` values in milliseconds; empty means `0s`.
+    pub animation_durations: Vec<f32>,
+    /// `animation-delay` values in milliseconds; empty means `0s`.
+    pub animation_delays: Vec<f32>,
+    /// `animation-iteration-count` values; `f32::INFINITY` for `infinite`.
+    pub animation_iteration_counts: Vec<f32>,
+    /// `animation-direction` list; empty means `normal`.
+    pub animation_directions: Vec<AnimationDirection>,
+    /// `animation-fill-mode` list; empty means `none`.
+    pub animation_fill_modes: Vec<AnimationFillMode>,
+    /// `animation-play-state` list; empty means `running`.
+    pub animation_play_states: Vec<AnimationPlayState>,
+    /// `animation-timing-function` list; empty means `ease`.
+    pub animation_timings: Vec<TransitionTiming>,
     /// `transition-property` list; empty means the initial `all`.
     pub transition_properties: Vec<String>,
     /// `transition-duration` values in milliseconds; empty means `0s`.
@@ -827,6 +839,14 @@ impl ComputedStyle {
         c.transition_durations = self.transition_durations.clone();
         c.transition_delays = self.transition_delays.clone();
         c.transition_timings = self.transition_timings.clone();
+        c.animation_names = self.animation_names.clone();
+        c.animation_durations = self.animation_durations.clone();
+        c.animation_delays = self.animation_delays.clone();
+        c.animation_iteration_counts = self.animation_iteration_counts.clone();
+        c.animation_directions = self.animation_directions.clone();
+        c.animation_fill_modes = self.animation_fill_modes.clone();
+        c.animation_play_states = self.animation_play_states.clone();
+        c.animation_timings = self.animation_timings.clone();
         c.custom_properties = self.custom_properties.clone();
         c == *self
     }
@@ -960,8 +980,14 @@ impl ComputedStyle {
             content: None,
             transform: None,
             transform_origin: (Length::percent(50.0), Length::percent(50.0)),
-            animation_name: None,
-            animation_infinite: false,
+            animation_names: Vec::new(),
+            animation_durations: Vec::new(),
+            animation_delays: Vec::new(),
+            animation_iteration_counts: Vec::new(),
+            animation_directions: Vec::new(),
+            animation_fill_modes: Vec::new(),
+            animation_play_states: Vec::new(),
+            animation_timings: Vec::new(),
             transition_properties: Vec::new(),
             transition_durations: Vec::new(),
             transition_delays: Vec::new(),
@@ -1889,17 +1915,13 @@ impl ComputedStyle {
                 parse_flex_shorthand(self, v, ctx);
             }
             "animation-name" => {
-                let first = v.split(',').next().unwrap_or("").trim();
-                self.animation_name = if first.is_empty() || first == "none" {
-                    None
-                } else {
-                    Some(first.trim_matches(|c| c == '"' || c == '\'').to_string())
-                };
+                self.animation_names = split_commas(v)
+                    .into_iter()
+                    .map(|t| t.trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+                    .collect();
             }
             "animation" => {
-                let first = v.split(',').next().unwrap_or("").trim();
-                self.animation_infinite = first.split_whitespace().any(|t| t == "infinite");
-                self.animation_name = animation_name(first);
+                parse_animation_shorthand(self, v);
             }
             "order" => self.order = v.parse::<i32>().unwrap_or(0),
             "gap" | "grid-gap" => {
@@ -2263,9 +2285,80 @@ impl ComputedStyle {
                     self.transition_timings = timings;
                 }
             }
+            "animation-duration" => {
+                let list: Vec<f32> = split_commas(v)
+                    .iter()
+                    .filter_map(|t| parse_transition_time_ms(t))
+                    .map(|ms| ms.max(0.0))
+                    .collect();
+                if !list.is_empty() {
+                    self.animation_durations = list;
+                }
+            }
+            "animation-delay" => {
+                let list: Vec<f32> = split_commas(v)
+                    .iter()
+                    .filter_map(|t| parse_transition_time_ms(t))
+                    .collect();
+                if !list.is_empty() {
+                    self.animation_delays = list;
+                }
+            }
+            "animation-iteration-count" => {
+                let list: Vec<f32> = split_commas(v)
+                    .iter()
+                    .filter_map(|t| {
+                        let low = t.trim().to_ascii_lowercase();
+                        if low == "infinite" {
+                            Some(f32::INFINITY)
+                        } else {
+                            low.parse::<f32>().ok().filter(|n| *n >= 0.0)
+                        }
+                    })
+                    .collect();
+                if !list.is_empty() {
+                    self.animation_iteration_counts = list;
+                }
+            }
+            "animation-direction" => {
+                let list: Vec<AnimationDirection> = split_commas(v)
+                    .iter()
+                    .filter_map(|t| AnimationDirection::parse(t))
+                    .collect();
+                if !list.is_empty() {
+                    self.animation_directions = list;
+                }
+            }
+            "animation-fill-mode" => {
+                let list: Vec<AnimationFillMode> = split_commas(v)
+                    .iter()
+                    .filter_map(|t| AnimationFillMode::parse(t))
+                    .collect();
+                if !list.is_empty() {
+                    self.animation_fill_modes = list;
+                }
+            }
+            "animation-play-state" => {
+                let list: Vec<AnimationPlayState> = split_commas(v)
+                    .iter()
+                    .filter_map(|t| AnimationPlayState::parse(t))
+                    .collect();
+                if !list.is_empty() {
+                    self.animation_play_states = list;
+                }
+            }
+            "animation-timing-function" => {
+                let list: Vec<TransitionTiming> = split_commas(v)
+                    .iter()
+                    .filter_map(|t| parse_transition_timing(t))
+                    .collect();
+                if !list.is_empty() {
+                    self.animation_timings = list;
+                }
+            }
+            "animation-composition" | "animation-range" | "animation-range-start" | "animation-range-end" | "animation-timeline" => {}
             // Properties we knowingly ignore but do not treat as errors.
-            "animation-duration"
-            | "text-shadow" | "filter" | "backdrop-filter" | "will-change"
+            "text-shadow" | "filter" | "backdrop-filter" | "will-change"
             | "user-select" | "-webkit-user-select" | "pointer-events" | "outline" | "outline-offset"
             | "outline-color" | "outline-style" | "outline-width" | "caret-color" | "resize" | "scroll-behavior" | "touch-action"
             | "content-visibility" | "clip-path" | "isolation" | "mix-blend-mode"
@@ -2456,6 +2549,24 @@ impl ComputedStyle {
             "content" => self.content = src.content.clone(),
             "transform" => self.transform = src.transform,
             "transform-origin" => self.transform_origin = src.transform_origin,
+            "animation-name" => self.animation_names = src.animation_names.clone(),
+            "animation-duration" => self.animation_durations = src.animation_durations.clone(),
+            "animation-delay" => self.animation_delays = src.animation_delays.clone(),
+            "animation-iteration-count" => self.animation_iteration_counts = src.animation_iteration_counts.clone(),
+            "animation-direction" => self.animation_directions = src.animation_directions.clone(),
+            "animation-fill-mode" => self.animation_fill_modes = src.animation_fill_modes.clone(),
+            "animation-play-state" => self.animation_play_states = src.animation_play_states.clone(),
+            "animation-timing-function" => self.animation_timings = src.animation_timings.clone(),
+            "animation" => {
+                self.animation_names = src.animation_names.clone();
+                self.animation_durations = src.animation_durations.clone();
+                self.animation_delays = src.animation_delays.clone();
+                self.animation_iteration_counts = src.animation_iteration_counts.clone();
+                self.animation_directions = src.animation_directions.clone();
+                self.animation_fill_modes = src.animation_fill_modes.clone();
+                self.animation_play_states = src.animation_play_states.clone();
+                self.animation_timings = src.animation_timings.clone();
+            }
             "box-shadow" => self.box_shadows = src.box_shadows.clone(),
             other if other.starts_with("--") => {
                 if let Some(v) = src.custom_properties.get(other).cloned() {
@@ -2702,44 +2813,157 @@ impl EdgesLength {
     }
 }
 
-/// Picks the animation-name out of an `animation` shorthand. Timing
-/// functions, durations, counts and the other keywords are not names; an
-/// unresolved `var()` is skipped rather than treated as one.
-fn animation_name(value: &str) -> Option<String> {
-    const KEYWORDS: &[&str] = &[
-        "none",
-        "normal",
-        "reverse",
-        "alternate",
-        "alternate-reverse",
-        "forwards",
-        "backwards",
-        "both",
-        "running",
-        "paused",
-        "infinite",
-        "linear",
-        "ease",
-        "ease-in",
-        "ease-out",
-        "ease-in-out",
-        "step-start",
-        "step-end",
-    ];
-    for token in value.split_whitespace() {
-        let lower = token.to_ascii_lowercase();
-        if KEYWORDS.contains(&lower.as_str())
-            || token.contains('(')
-            || token.parse::<f32>().is_ok()
-            || token.ends_with("ms")
-            || (token.ends_with('s') && token[..token.len() - 1].parse::<f32>().is_ok())
-        {
-            continue;
-        }
-        return Some(token.trim_matches(|c| c == '"' || c == '\'').to_string());
-    }
-    None
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimationDirection {
+    Normal,
+    Reverse,
+    Alternate,
+    AlternateReverse,
 }
+
+impl AnimationDirection {
+    pub fn parse(s: &str) -> Option<AnimationDirection> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "normal" => Some(AnimationDirection::Normal),
+            "reverse" => Some(AnimationDirection::Reverse),
+            "alternate" => Some(AnimationDirection::Alternate),
+            "alternate-reverse" => Some(AnimationDirection::AlternateReverse),
+            _ => None,
+        }
+    }
+    pub fn css(self) -> &'static str {
+        match self {
+            AnimationDirection::Normal => "normal",
+            AnimationDirection::Reverse => "reverse",
+            AnimationDirection::Alternate => "alternate",
+            AnimationDirection::AlternateReverse => "alternate-reverse",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimationFillMode {
+    None,
+    Forwards,
+    Backwards,
+    Both,
+}
+
+impl AnimationFillMode {
+    pub fn parse(s: &str) -> Option<AnimationFillMode> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(AnimationFillMode::None),
+            "forwards" => Some(AnimationFillMode::Forwards),
+            "backwards" => Some(AnimationFillMode::Backwards),
+            "both" => Some(AnimationFillMode::Both),
+            _ => None,
+        }
+    }
+    pub fn css(self) -> &'static str {
+        match self {
+            AnimationFillMode::None => "none",
+            AnimationFillMode::Forwards => "forwards",
+            AnimationFillMode::Backwards => "backwards",
+            AnimationFillMode::Both => "both",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimationPlayState {
+    Running,
+    Paused,
+}
+
+impl AnimationPlayState {
+    pub fn parse(s: &str) -> Option<AnimationPlayState> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "running" => Some(AnimationPlayState::Running),
+            "paused" => Some(AnimationPlayState::Paused),
+            _ => None,
+        }
+    }
+    pub fn css(self) -> &'static str {
+        match self {
+            AnimationPlayState::Running => "running",
+            AnimationPlayState::Paused => "paused",
+        }
+    }
+}
+
+fn parse_animation_shorthand(style: &mut ComputedStyle, value: &str) {
+    let mut names = Vec::new();
+    let mut durations = Vec::new();
+    let mut delays = Vec::new();
+    let mut counts = Vec::new();
+    let mut directions = Vec::new();
+    let mut fills = Vec::new();
+    let mut states = Vec::new();
+    let mut timings = Vec::new();
+    for part in split_commas(value) {
+        let mut name: Option<String> = None;
+        let mut duration = 0.0f32;
+        let mut delay = 0.0f32;
+        let mut seen_time = false;
+        let mut count = 1.0f32;
+        let mut direction = AnimationDirection::Normal;
+        let mut fill = AnimationFillMode::None;
+        let mut state = AnimationPlayState::Running;
+        let mut timing = TransitionTiming::Ease;
+        let mut seen_fill = false;
+        for tok in crate::values::split_top_level_ws(&part) {
+            let low = tok.to_ascii_lowercase();
+            if let Some(ms) = parse_transition_time_ms(tok) {
+                if !seen_time {
+                    duration = ms.max(0.0);
+                    seen_time = true;
+                } else {
+                    delay = ms;
+                }
+            } else if let Some(t) = parse_transition_timing(tok) {
+                timing = t;
+            } else if low == "infinite" {
+                count = f32::INFINITY;
+            } else if let Some(d) = AnimationDirection::parse(&low) {
+                direction = d;
+            } else if let Some(f) = AnimationFillMode::parse(&low) {
+                if low == "none" && name.is_none() && !seen_fill {
+                    name = Some("none".to_string());
+                } else {
+                    fill = f;
+                    seen_fill = true;
+                }
+            } else if let Some(p) = AnimationPlayState::parse(&low) {
+                state = p;
+            } else if let Ok(n) = low.parse::<f32>() {
+                if n >= 0.0 {
+                    count = n;
+                }
+            } else if name.is_none() {
+                name = Some(tok.trim_matches(|c| c == '"' || c == '\'').to_string());
+            }
+        }
+        names.push(name.unwrap_or_else(|| "none".to_string()));
+        durations.push(duration);
+        delays.push(delay);
+        counts.push(count);
+        directions.push(direction);
+        fills.push(fill);
+        states.push(state);
+        timings.push(timing);
+    }
+    if !names.is_empty() {
+        style.animation_names = names;
+        style.animation_durations = durations;
+        style.animation_delays = delays;
+        style.animation_iteration_counts = counts;
+        style.animation_directions = directions;
+        style.animation_fill_modes = fills;
+        style.animation_play_states = states;
+        style.animation_timings = timings;
+    }
+}
+
 
 fn parse_flex_shorthand(style: &mut ComputedStyle, value: &str, ctx: &StyleCtx) {
     let tokens = split_tokens(value);

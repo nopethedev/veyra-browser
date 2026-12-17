@@ -172,11 +172,16 @@ pub struct ImportRule {
 /// One `@font-face` rule. The engine fetches `urls` in order and registers the
 /// first one it can decode under `family`.
 #[derive(Debug, Clone)]
+pub struct KeyframeStep {
+    /// Keyframe selectors: `from` is 0.0, `to` is 1.0, percentages are n/100.
+    pub offsets: Vec<f32>,
+    pub declarations: Vec<Declaration>,
+}
+
+#[derive(Debug, Clone)]
 pub struct KeyframesRule {
     pub name: String,
-    /// Declarations of the final (`to`/`100%`) step. Veyra has no animation
-    /// clock, so a finite animation is rendered at its end state.
-    pub final_declarations: Vec<Declaration>,
+    pub steps: Vec<KeyframeStep>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1025,9 +1030,9 @@ impl<'a> Scanner<'a> {
                             .trim()
                             .trim_matches(|c| c == '"' || c == '\'')
                             .to_string();
-                        let final_declarations = final_keyframe_declarations(&block);
-                        if !name.is_empty() && !final_declarations.is_empty() {
-                            sheet.keyframes.push(KeyframesRule { name, final_declarations });
+                        let steps = parse_keyframe_steps(&block);
+                        if !name.is_empty() && !steps.is_empty() {
+                            sheet.keyframes.push(KeyframesRule { name, steps });
                         }
                     }
                     "page" | "property" | "counter-style" => {
@@ -1042,18 +1047,16 @@ impl<'a> Scanner<'a> {
     }
 }
 
-/// Declarations of the last step of an `@keyframes` block. Only the end state
-/// is kept: Veyra paints a static page, so a finite animation is shown after it
-/// has finished (Dawn's product info starts at `opacity:.01` and is only made
-/// visible by its `slideIn` animation).
-fn final_keyframe_declarations(block: &str) -> Vec<Declaration> {
+/// Parses every step of an `@keyframes` block: selectors may be `from`, `to`,
+/// percentages, or comma-separated lists of them.
+fn parse_keyframe_steps(block: &str) -> Vec<KeyframeStep> {
     let bytes = block.as_bytes();
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < bytes.len() {
         let Some(open_rel) = block[i..].find('{') else { break };
         let open = i + open_rel;
-        let selector = block[i..open].trim().trim_end_matches(',').trim();
+        let selector = block[i..open].trim();
         let mut depth = 0i32;
         let mut quote: Option<u8> = None;
         let mut close = None;
@@ -1084,12 +1087,26 @@ fn final_keyframe_declarations(block: &str) -> Vec<Declaration> {
             j += 1;
         }
         let Some(close) = close else { break };
-        let last = selector
+        let offsets: Vec<f32> = selector
             .split(',')
-            .map(|s| s.trim())
-            .any(|s| s == "to" || s == "100%");
-        if last {
-            out = parse_declarations(&block[open + 1..close]);
+            .filter_map(|part| {
+                let s = part.trim().to_ascii_lowercase();
+                if s == "from" {
+                    Some(0.0)
+                } else if s == "to" {
+                    Some(1.0)
+                } else if let Some(num) = s.strip_suffix('%') {
+                    num.trim().parse::<f32>().ok().map(|n| (n / 100.0).clamp(0.0, 1.0))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !offsets.is_empty() {
+            let declarations = parse_declarations(&block[open + 1..close]);
+            if !declarations.is_empty() {
+                out.push(KeyframeStep { offsets, declarations });
+            }
         }
         i = close + 1;
     }

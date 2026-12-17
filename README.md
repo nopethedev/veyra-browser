@@ -304,8 +304,14 @@ The fixtures live in `tests/fixtures/`:
 - **CSS transitions**: property duration, delay, timing functions
   (`linear`, `ease*`, `cubic-bezier()`, `steps()`), computed values, painting in
   the frame loop, and `transitionrun`/`transitionstart`/`transitionend`/
-  `transitioncancel` events. CSS `@keyframes` animations are still parsed and
-  exposed, with finite animations painted at their final keyframe.
+  `transitioncancel` events. **CSS `@keyframes` animations** run on the same
+  frame-loop clock, with `animation-name`, `animation-duration`,
+  `animation-delay`, `animation-iteration-count`, `animation-direction`,
+  `animation-fill-mode`, `animation-play-state`, `animation-timing-function`,
+  the `animation` shorthand, percentage and `from`/`to` keyframes, multiple
+  animations, computed values, and `animationstart`/`animationiteration`/
+  `animationend`/`animationcancel` events. Web Animations objects from
+  `getAnimations()` and animation composition are still missing.
 - **`<canvas>`**: software Canvas 2D with real clip paths, line dash, patterns,
   shadows, compositing modes, `arcTo`/`ellipse`, image drawing and PNG `toDataURL`;
   WebGL 1 is GPU-backed through wgpu, including points, VAOs, cube maps and a

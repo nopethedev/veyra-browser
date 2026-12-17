@@ -5426,6 +5426,33 @@ impl Page {
                 }
             }
         }
+        // CSS `@keyframes` animations run on the same clock as transitions.
+        let (_, animation_events) = {
+            let mut s = self.state.borrow_mut();
+            s.tick_animations()
+        };
+        if !animation_events.is_empty() {
+            for ev in animation_events {
+                let event = self.js.object();
+                if let Some(o) = event.as_object() {
+                    define(o, "animationName", Value::string(ev.name.clone()));
+                    define(o, "elapsedTime", Value::Number(ev.elapsed_ms / 1000.0));
+                    define(o, "pseudoElement", Value::string(""));
+                }
+                if self.loading {
+                    continue;
+                }
+                if let Err(e) = dispatch_event_object(
+                    &mut self.js,
+                    &self.state,
+                    ev.node,
+                    ev.kind.name(),
+                    Some(event),
+                ) {
+                    self.errors.push(format!("{}: {e}", ev.kind.name()));
+                }
+            }
+        }
         if self.state.borrow().dirty && !self.loading {
             self.refresh();
         }

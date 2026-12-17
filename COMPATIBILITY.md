@@ -100,8 +100,13 @@ JavaScript and CSS APIs:
   font size and letter spacing), with duration, delay, timing functions, computed
   values and `transitionrun`/`transitionstart`/`transitionend`/`transitioncancel`
   events. **`getAnimations()`** still returns `[]`: transitions are not exposed
-  as `CSSTransition` objects, and `@keyframes` animations are not clocked (a
-  finite animation paints its final keyframe).
+  as `CSSTransition` objects, and `getAnimations()` returns an empty list for
+  transitions and `@keyframes` animations. `@keyframes` animations are clocked
+  by the frame loop with name, duration, delay, iteration count, direction,
+  fill mode, play state, timing function, multiple animations and
+  `animationstart`/`animationiteration`/`animationend`/`animationcancel`
+  events; CSS animation composition and timeline-driven animations are not
+  implemented.
 - Positioned `::before`/`::after` boxes in **block containers** get their own
   absolute layout pass, like flex and grid containers already did.
 - **Generated content alone makes a line box.** An icon-only button is a

@@ -185,7 +185,11 @@ const STYLE_PROPS: &[&str] = &[
     "color", "backgroundColor", "background", "backgroundImage", "fontSize", "fontWeight",
     "fontFamily", "lineHeight", "letterSpacing", "textAlign", "textDecoration", "border",
     "borderWidth", "borderStyle", "borderColor", "borderRadius", "boxShadow", "opacity",
-    "transform", "transformOrigin", "transition", "animation", "zIndex", "flex", "flexDirection",
+    "transform", "transformOrigin", "transition", "animation", "animationName",
+    "animationDuration", "animationDelay", "animationIterationCount", "animationDirection",
+    "animationFillMode", "animationPlayState", "animationTimingFunction",
+    "transitionProperty", "transitionDuration", "transitionDelay", "transitionTimingFunction",
+    "zIndex", "flex", "flexDirection",
     "justifyContent", "alignItems", "gap", "overflow", "overflowX", "overflowY", "cursor",
     "visibility", "objectFit", "whiteSpace", "wordBreak", "gridTemplateColumns", "order",
 ];
@@ -385,6 +389,9 @@ fn ensure_styles(st: &Rc<RefCell<DomState>>) {
         if s.styles.has_active_transitions() {
             s.render_transitions_now();
         }
+        if s.styles.has_running_animations() {
+            s.render_animations_now();
+        }
         s.styles_seq != s.mutation_seq
     };
     if stale {
@@ -446,7 +453,9 @@ pub fn make_computed_style(
         "flexGrow", "flexShrink", "flexBasis", "minWidth", "maxWidth", "minHeight", "maxHeight",
         "boxSizing", "objectFit", "cursor", "border", "borderWidth", "borderStyle", "borderColor",
         "transitionProperty", "transitionDuration", "transitionDelay", "transitionTimingFunction",
-        "transition", "content",
+        "transition", "animationName", "animationDuration", "animationDelay",
+        "animationIterationCount", "animationDirection", "animationFillMode",
+        "animationPlayState", "animationTimingFunction", "animation", "content",
     ] {
         let kebab = camel_to_kebab(prop);
         getter(it, &o, prop, state, node, move |_, st, n| {
@@ -871,6 +880,129 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
                     part.push_str(&time_css_ms(delay));
                 }
                 out.push(part);
+            }
+            out.join(", ")
+        }
+        "animation-name" => {
+            if style.animation_names.is_empty() {
+                "none".into()
+            } else {
+                style.animation_names.join(", ")
+            }
+        }
+        "animation-duration" => {
+            let d = if style.animation_durations.is_empty() {
+                vec![0.0]
+            } else {
+                style.animation_durations.clone()
+            };
+            d.iter().map(|ms| time_css_ms(*ms)).collect::<Vec<_>>().join(", ")
+        }
+        "animation-delay" => {
+            let d = if style.animation_delays.is_empty() {
+                vec![0.0]
+            } else {
+                style.animation_delays.clone()
+            };
+            d.iter().map(|ms| time_css_ms(*ms)).collect::<Vec<_>>().join(", ")
+        }
+        "animation-iteration-count" => {
+            let d = if style.animation_iteration_counts.is_empty() {
+                vec![1.0]
+            } else {
+                style.animation_iteration_counts.clone()
+            };
+            d.iter()
+                .map(|n| {
+                    if n.is_infinite() {
+                        "infinite".to_string()
+                    } else {
+                        css_num(*n)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+        "animation-direction" => {
+            if style.animation_directions.is_empty() {
+                "normal".into()
+            } else {
+                style
+                    .animation_directions
+                    .iter()
+                    .map(|d| d.css())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        }
+        "animation-fill-mode" => {
+            if style.animation_fill_modes.is_empty() {
+                "none".into()
+            } else {
+                style
+                    .animation_fill_modes
+                    .iter()
+                    .map(|d| d.css())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        }
+        "animation-play-state" => {
+            if style.animation_play_states.is_empty() {
+                "running".into()
+            } else {
+                style
+                    .animation_play_states
+                    .iter()
+                    .map(|d| d.css())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        }
+        "animation-timing-function" => {
+            if style.animation_timings.is_empty() {
+                "ease".into()
+            } else {
+                style
+                    .animation_timings
+                    .iter()
+                    .map(|t| t.css())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        }
+        "animation" => {
+            let names: Vec<String> = if style.animation_names.is_empty() {
+                vec!["none".into()]
+            } else {
+                style.animation_names.clone()
+            };
+            let n = names
+                .len()
+                .max(style.animation_durations.len())
+                .max(style.animation_delays.len())
+                .max(style.animation_iteration_counts.len())
+                .max(style.animation_directions.len())
+                .max(style.animation_fill_modes.len())
+                .max(style.animation_play_states.len())
+                .max(style.animation_timings.len())
+                .max(1);
+            let mut out = Vec::new();
+            for i in 0..n {
+                let name = &names[i % names.len()];
+                let dur = style.animation_durations.get(i % style.animation_durations.len().max(1)).copied().unwrap_or(0.0);
+                let delay = style.animation_delays.get(i % style.animation_delays.len().max(1)).copied().unwrap_or(0.0);
+                let timing = style.animation_timings.get(i % style.animation_timings.len().max(1)).copied().unwrap_or(veyra_css::style::TransitionTiming::Ease);
+                let count = style.animation_iteration_counts.get(i % style.animation_iteration_counts.len().max(1)).copied().unwrap_or(1.0);
+                let direction = style.animation_directions.get(i % style.animation_directions.len().max(1)).copied().unwrap_or(veyra_css::style::AnimationDirection::Normal);
+                let fill = style.animation_fill_modes.get(i % style.animation_fill_modes.len().max(1)).copied().unwrap_or(veyra_css::style::AnimationFillMode::None);
+                let state = style.animation_play_states.get(i % style.animation_play_states.len().max(1)).copied().unwrap_or(veyra_css::style::AnimationPlayState::Running);
+                let count_text = if count.is_infinite() { "infinite".to_string() } else { css_num(count) };
+                out.push(format!(
+                    "{} {} {} {} {} {} {} {}",
+                    time_css_ms(dur), timing.css(), time_css_ms(delay), count_text,
+                    direction.css(), fill.css(), state.css(), name
+                ));
             }
             out.join(", ")
         }

@@ -96,22 +96,45 @@ fn inline_anchor_holding_a_block_child_keeps_its_bottom_margin() {
 }
 
 #[test]
-fn finite_animation_renders_at_its_final_keyframe() {
+fn finite_animation_runs_on_the_clock_and_fills_forward() {
     let mut page = fixture("animation-final-state.html");
-    let out = eval(
+    let start = eval(
         &mut page,
         r#"
         (function () {
             return JSON.stringify([
-                getComputedStyle(document.getElementById('box')).opacity,
-                getComputedStyle(document.getElementById('spin')).opacity,
+                Math.round(parseFloat(getComputedStyle(document.getElementById('box')).opacity) * 100),
+                Math.round(parseFloat(getComputedStyle(document.getElementById('spin')).opacity) * 100),
             ]);
         })();
         "#,
     );
-    // The finite fade ends at opacity 1; the infinite spinner stays at the
-    // declared resting opacity.
-    assert_eq!(out, r#"["1","0.2"]"#, "animation final state");
+    let nums: Vec<f64> = start
+        .trim_matches(&['[', ']'][..])
+        .split(',')
+        .map(|s| s.trim().parse().unwrap_or(-1.0))
+        .collect();
+    assert!((0.0..=15.0).contains(&nums[0]), "finite fade starts at from: {start}");
+    assert!((19.0..=35.0).contains(&nums[1]), "infinite spinner starts at from: {start}");
+    page.run_event_loop_for(700);
+    let end = eval(
+        &mut page,
+        r#"
+        (function () {
+            return JSON.stringify([
+                Math.round(parseFloat(getComputedStyle(document.getElementById('box')).opacity) * 100),
+                Math.round(parseFloat(getComputedStyle(document.getElementById('spin')).opacity) * 100),
+            ]);
+        })();
+        "#,
+    );
+    let nums: Vec<f64> = end
+        .trim_matches(&['[', ']'][..])
+        .split(',')
+        .map(|s| s.trim().parse().unwrap_or(-1.0))
+        .collect();
+    assert_eq!(nums[0], 100.0, "forwards fill holds final keyframe: {end}");
+    assert!(nums[1] > 50.0, "infinite animation advanced with the clock: {end}");
 }
 
 #[test]

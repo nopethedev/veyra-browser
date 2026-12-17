@@ -761,6 +761,46 @@ impl DomState {
         }
     }
 
+    pub fn tick_animations(&mut self) -> (bool, Vec<veyra_css::cascade::AnimationEvent>) {
+        let now = std::time::Instant::now();
+        let nodes = self.styles.rendering_animation_nodes(now);
+        let events = self.styles.advance_animations(now);
+        let mut render = false;
+        for node in nodes {
+            if self.doc.is_in_document(node) {
+                self.dirty_nodes.insert(node);
+                self.element_only.remove(&node);
+                render = true;
+            }
+        }
+        if render {
+            self.mutation_seq = self.mutation_seq.wrapping_add(1);
+            self.dirty = true;
+            self.transition_layout_frame = true;
+        }
+        (render, events)
+    }
+
+    /// Refreshes animated computed values for a style read without consuming
+    /// the animation event queue.
+    pub fn render_animations_now(&mut self) {
+        let now = std::time::Instant::now();
+        let nodes = self.styles.rendering_animation_nodes(now);
+        let mut render = false;
+        for node in nodes {
+            if self.doc.is_in_document(node) {
+                self.dirty_nodes.insert(node);
+                self.element_only.remove(&node);
+                render = true;
+            }
+        }
+        if render {
+            self.mutation_seq = self.mutation_seq.wrapping_add(1);
+            self.dirty = true;
+            self.transition_layout_frame = true;
+        }
+    }
+
     pub fn restyle_dirty(&mut self) {
         if self.styles_seq == self.mutation_seq {
             return;
