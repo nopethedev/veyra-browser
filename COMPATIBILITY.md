@@ -117,8 +117,18 @@ JavaScript and CSS APIs:
   animations, honoring duration, delay, iterations, direction, fill, easing,
   keyframe offsets and property-indexed keyframes, `play()`/`pause()`/`cancel()`/
   `finish()`/`reverse()`, `currentTime`, `playbackRate`, and live
-  `effect.updateTiming()`. Animation composition, scroll/view-driven timelines,
-  and `persist()`'s replacement protection are not implemented.
+  `effect.updateTiming()`. Scroll/view-driven animations use
+  `animation-timeline: scroll()`/`view()` (axes `block`, `inline`, `x`, `y`;
+  scroller `root`/`nearest`/`self` keywords), named timelines from
+  `scroll-timeline-name`/`-axis` and `view-timeline-name`/`-axis`/`-inset`
+  (and shorthands), and `animation-range`/`-start`/`-end` named ranges
+  (`cover`, `contain`, `entry`, `exit`, crossings) with percentages/lengths;
+  progress updates restyle, layout, damage and paint as the scroller moves.
+  Script `ScrollTimeline`/`ViewTimeline` constructors attach via
+  `element.animate()` options or `new Animation(effect, timeline)`, and
+  `animation.timeline`/`getAnimations()` return live timeline objects.
+  Animation composition, `timeline-scope`, and `persist()`'s replacement
+  protection are not implemented.
 - Positioned `::before`/`::after` boxes in **block containers** get their own
   absolute layout pass, like flex and grid containers already did.
 - **Generated content alone makes a line box.** An icon-only button is a

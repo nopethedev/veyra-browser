@@ -188,6 +188,9 @@ const STYLE_PROPS: &[&str] = &[
     "transform", "transformOrigin", "transition", "animation", "animationName",
     "animationDuration", "animationDelay", "animationIterationCount", "animationDirection",
     "animationFillMode", "animationPlayState", "animationTimingFunction",
+    "animationTimeline", "animationRange", "animationRangeStart", "animationRangeEnd",
+    "scrollTimelineName", "scrollTimelineAxis", "scrollTimeline",
+    "viewTimelineName", "viewTimelineAxis", "viewTimelineInset", "viewTimeline",
     "transitionProperty", "transitionDuration", "transitionDelay", "transitionTimingFunction",
     "zIndex", "flex", "flexDirection",
     "justifyContent", "alignItems", "gap", "overflow", "overflowX", "overflowY", "cursor",
@@ -384,6 +387,10 @@ pub fn make_dataset(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId
 /// script turn is already visible to `getComputedStyle`. The style cache is
 /// only rebuilt between turns, so refresh it when the DOM moved on.
 pub(crate) fn ensure_styles(st: &Rc<RefCell<DomState>>) {
+    let vp = st.borrow().viewport;
+    if st.borrow().styles.has_scroll_timeline_animations() && st.borrow().styles.timeline_env.is_none() {
+        crate::page::update_timeline_env_from_state(st, vp);
+    }
     let stale = {
         let mut s = st.borrow_mut();
         if s.styles.has_active_transitions() {
@@ -396,6 +403,17 @@ pub(crate) fn ensure_styles(st: &Rc<RefCell<DomState>>) {
     };
     if stale {
         st.borrow_mut().restyle_dirty();
+    }
+    // A stylesheet or inline edit can create a scroll-driven animation during
+    // the restyle above. Build its geometry and apply it on this same read.
+    if st.borrow().styles.has_scroll_timeline_animations()
+        && st.borrow().styles.timeline_env.is_none()
+    {
+        let before = st.borrow().mutation_seq;
+        crate::page::update_timeline_env_from_state(st, vp);
+        if st.borrow().mutation_seq != before || st.borrow().styles_seq != st.borrow().mutation_seq {
+            st.borrow_mut().restyle_dirty();
+        }
     }
 }
 
@@ -456,6 +474,9 @@ pub fn make_computed_style(
         "transition", "animationName", "animationDuration", "animationDelay",
         "animationIterationCount", "animationDirection", "animationFillMode",
         "animationPlayState", "animationTimingFunction", "animation", "content",
+        "animationTimeline", "animationRange", "animationRangeStart", "animationRangeEnd",
+        "scrollTimelineName", "scrollTimelineAxis", "scrollTimeline",
+        "viewTimelineName", "viewTimelineAxis", "viewTimelineInset", "viewTimeline",
     ] {
         let kebab = camel_to_kebab(prop);
         getter(it, &o, prop, state, node, move |_, st, n| {
@@ -575,8 +596,138 @@ fn transform_value(style: &ComputedStyle, rect: Option<veyra_common::Rect>) -> S
     }
 }
 
+fn timeline_spec_css(spec: &veyra_css::style::AnimationTimelineSpec) -> String {
+    use veyra_css::style::AnimationTimelineSpec;
+    match spec {
+        AnimationTimelineSpec::Auto => "auto".into(),
+        AnimationTimelineSpec::None => "none".into(),
+        AnimationTimelineSpec::Named(n) => n.clone(),
+        AnimationTimelineSpec::Scroll { scroller, axis } => {
+            let s = match scroller {
+                veyra_css::style::ScrollScroller::Nearest => "nearest",
+                veyra_css::style::ScrollScroller::Root => "root",
+                veyra_css::style::ScrollScroller::SelfElement => "self",
+            };
+            if *axis == veyra_css::style::TimelineAxis::Block && *scroller == veyra_css::style::ScrollScroller::Nearest {
+                "scroll()".into()
+            } else if *scroller == veyra_css::style::ScrollScroller::Nearest {
+                format!("scroll({})", axis.css())
+            } else {
+                format!("scroll({} {})", s, axis.css())
+            }
+        }
+        AnimationTimelineSpec::View { axis, inset_start, inset_end } => {
+            let mut parts = Vec::new();
+            if *axis != veyra_css::style::TimelineAxis::Block {
+                parts.push(axis.css().to_string());
+            }
+            if *inset_start != veyra_css::style::TimelineInset::Auto
+                || *inset_end != veyra_css::style::TimelineInset::Auto
+            {
+                parts.push(inset_start.css());
+                if inset_end != inset_start {
+                    parts.push(inset_end.css());
+                }
+            }
+            if parts.is_empty() {
+                "view()".into()
+            } else {
+                format!("view({})", parts.join(" "))
+            }
+        }
+    }
+}
+
+fn range_edge_css(edge: veyra_css::style::AnimationRangeEdge, end: bool) -> String {
+    use veyra_css::style::{AnimationRangeEdge, TimelineInset};
+    let _ = TimelineInset::Auto;
+    match edge {
+        AnimationRangeEdge::Normal => "normal".into(),
+        AnimationRangeEdge::Offset { name, percent, px } => {
+            let mut out = String::new();
+            if let Some(n) = name {
+                out.push_str(n.css());
+            }
+            if let Some(p) = percent {
+                if !out.is_empty() { out.push(' '); }
+                out.push_str(&format!("{}%", css_num(p * 100.0)));
+            } else if let Some(v) = px {
+                if !out.is_empty() { out.push(' '); }
+                out.push_str(&format!("{}px", css_num(v)));
+            } else if let Some(n) = name {
+                let _ = end;
+                // Named range without an offset keeps the default edge percent.
+                let _ = n;
+            }
+            if out.is_empty() { "normal".into() } else { out }
+        }
+    }
+}
+
 fn computed_value(style: &ComputedStyle, name: &str) -> String {
     match name {
+        "animation-timeline" => {
+            if style.animation_timelines.is_empty() {
+                "auto".into()
+            } else {
+                style.animation_timelines.iter().map(timeline_spec_css).collect::<Vec<_>>().join(", ")
+            }
+        }
+        "animation-range-start" => {
+            if style.animation_range_starts.is_empty() {
+                "normal".into()
+            } else {
+                style.animation_range_starts.iter().map(|e| range_edge_css(*e, false)).collect::<Vec<_>>().join(", ")
+            }
+        }
+        "animation-range-end" => {
+            if style.animation_range_ends.is_empty() {
+                "normal".into()
+            } else {
+                style.animation_range_ends.iter().map(|e| range_edge_css(*e, true)).collect::<Vec<_>>().join(", ")
+            }
+        }
+        "animation-range" => {
+            let starts = if style.animation_range_starts.is_empty() {
+                vec![veyra_css::style::AnimationRangeEdge::Normal]
+            } else { style.animation_range_starts.clone() };
+            let ends = if style.animation_range_ends.is_empty() {
+                vec![veyra_css::style::AnimationRangeEdge::Normal]
+            } else { style.animation_range_ends.clone() };
+            let n = starts.len().max(ends.len());
+            (0..n)
+                .map(|i| {
+                    let s = range_edge_css(starts[i % starts.len()], false);
+                    let e = range_edge_css(ends[i % ends.len()], true);
+                    if s == e { s } else { format!("{s} {e}") }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+        "scroll-timeline-name" => {
+            if style.scroll_timeline_names.is_empty() { "none".into() }
+            else { style.scroll_timeline_names.join(", ") }
+        }
+        "scroll-timeline-axis" => {
+            if style.scroll_timeline_axes.is_empty() { "block".into() }
+            else { style.scroll_timeline_axes.iter().map(|a| a.css()).collect::<Vec<_>>().join(", ") }
+        }
+        "view-timeline-name" => {
+            if style.view_timeline_names.is_empty() { "none".into() }
+            else { style.view_timeline_names.join(", ") }
+        }
+        "view-timeline-axis" => {
+            if style.view_timeline_axes.is_empty() { "block".into() }
+            else { style.view_timeline_axes.iter().map(|a| a.css()).collect::<Vec<_>>().join(", ") }
+        }
+        "view-timeline-inset" => {
+            if style.view_timeline_insets.is_empty() { "auto".into() }
+            else {
+                style.view_timeline_insets.iter().map(|(a, b)| {
+                    if a == b { a.css() } else { format!("{} {}", a.css(), b.css()) }
+                }).collect::<Vec<_>>().join(", ")
+            }
+        }
         "display" => display_name(style.display).into(),
         "container-type" => match style.container_type {
             veyra_css::style::ContainerType::Normal => "normal".into(),

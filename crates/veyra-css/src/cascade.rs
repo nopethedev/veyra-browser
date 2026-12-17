@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use veyra_common::{Color, Url};
+use veyra_common::{Color, Point, Rect, Url};
 use veyra_dom::selector::{CompoundSelector, PseudoClass, SiblingPosition, SimpleSelector, StructuralTest};
 use veyra_dom::{matcher, Combinator, Document, MatchContext, NodeId, Selector, Specificity};
 use veyra_common::Size;
@@ -746,6 +746,40 @@ pub struct WaapiTiming {
     pub easing: String,
 }
 
+/// A snapshot of one laid-out box for scroll/view timeline evaluation.
+#[derive(Debug, Clone)]
+pub struct TimelineNode {
+    pub parent: Option<NodeId>,
+    /// Padding box in document coordinates: the scrollport for a scroller.
+    pub rect: Rect,
+    pub scroll_size: Size,
+    pub is_scroll_container: bool,
+    pub root_scroller: bool,
+    pub scroll: Point,
+}
+
+/// Geometry the style engine needs to resolve scroll and view timelines.
+/// Built from layout after it runs; empty when the page has no scroll-driven
+/// animations, so ordinary pages pay nothing for it.
+#[derive(Debug, Clone)]
+pub struct TimelineEnv {
+    pub viewport: Size,
+    pub root_scroll: Point,
+    pub root_content_size: Size,
+    pub root_node: Option<NodeId>,
+    pub nodes: HashMap<NodeId, TimelineNode>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WaapiTimelineInfo {
+    pub kind: &'static str,
+    pub source: Option<NodeId>,
+    pub subject: Option<NodeId>,
+    pub axis: &'static str,
+    pub inset: String,
+    pub progress: Option<f32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct WaapiAnimationInfo {
     pub kind: WaapiKind,
@@ -761,6 +795,7 @@ pub struct WaapiAnimationInfo {
     pub end_time_ms: f64,
     pub playback_rate: f64,
     pub is_css: bool,
+    pub timeline: Option<WaapiTimelineInfo>,
 }
 
 #[derive(Debug, Clone)]
@@ -774,6 +809,28 @@ struct RetiredWaapi {
     end_time_ms: f64,
     playback_rate: f64,
     is_css: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineScroller {
+    Root,
+    Nearest,
+    Node(NodeId),
+}
+
+/// A resolved (or still named) scroll/view timeline binding on an animation.
+#[derive(Debug, Clone)]
+pub enum TimelineBinding {
+    Scroll { scroller: TimelineScroller, axis: crate::style::TimelineAxis },
+    View {
+        subject: NodeId,
+        scroller: TimelineScroller,
+        axis: crate::style::TimelineAxis,
+        inset_start: crate::style::TimelineInset,
+        inset_end: crate::style::TimelineInset,
+    },
+    Named(String),
+    Inactive,
 }
 
 #[derive(Debug, Clone)]
@@ -799,6 +856,9 @@ struct ActiveAnimation {
     iteration_fired: u32,
     scripted: bool,
     idle: bool,
+    timeline: Option<TimelineBinding>,
+    range_start: crate::style::AnimationRangeEdge,
+    range_end: crate::style::AnimationRangeEdge,
 }
 
 impl ActiveAnimation {
@@ -851,6 +911,16 @@ fn animation_waapi_timing(a: &ActiveAnimation) -> WaapiTiming {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ViewRanges {
+    cover: [f32; 2],
+    contain: [f32; 2],
+    entry: [f32; 2],
+    exit: [f32; 2],
+    entry_crossing: [f32; 2],
+    exit_crossing: [f32; 2],
+}
+
 #[derive(Debug, Clone)]
 struct DesiredAnimation {
     slot: usize,
@@ -862,6 +932,9 @@ struct DesiredAnimation {
     fill_mode: crate::style::AnimationFillMode,
     play_state: crate::style::AnimationPlayState,
     timing: crate::style::TransitionTiming,
+    timeline_spec: Option<crate::style::AnimationTimelineSpec>,
+    range_start: crate::style::AnimationRangeEdge,
+    range_end: crate::style::AnimationRangeEdge,
 }
 
 fn desired_animations(style: &ComputedStyle) -> Vec<DesiredAnimation> {
@@ -910,6 +983,20 @@ fn desired_animations(style: &ComputedStyle) -> Vec<DesiredAnimation> {
                 .get(at(style.animation_timings.len(), slot))
                 .copied()
                 .unwrap_or(crate::style::TransitionTiming::Ease),
+            timeline_spec: style
+                .animation_timelines
+                .get(at(style.animation_timelines.len(), slot))
+                .cloned(),
+            range_start: style
+                .animation_range_starts
+                .get(at(style.animation_range_starts.len(), slot))
+                .copied()
+                .unwrap_or(crate::style::AnimationRangeEdge::Normal),
+            range_end: style
+                .animation_range_ends
+                .get(at(style.animation_range_ends.len(), slot))
+                .copied()
+                .unwrap_or(crate::style::AnimationRangeEdge::Normal),
         });
     }
     out
@@ -1028,6 +1115,8 @@ pub struct StyleEngine {
     active_transitions: Vec<ActiveTransition>,
     pending_transition_events: Vec<TransitionEvent>,
     active_animations: Vec<ActiveAnimation>,
+    /// Layout snapshot for scroll-driven animations; `None` unless needed.
+    pub timeline_env: Option<TimelineEnv>,
     pending_animation_events: Vec<AnimationEvent>,
     next_waapi_id: u64,
     cancelled_animations: Vec<(NodeId, usize, String)>,
@@ -1310,6 +1399,7 @@ impl StyleEngine {
             active_transitions: Vec::new(),
             pending_transition_events: Vec::new(),
             active_animations: Vec::new(),
+            timeline_env: None,
             pending_animation_events: Vec::new(),
             next_waapi_id: 1,
             cancelled_animations: Vec::new(),
@@ -1487,15 +1577,495 @@ impl StyleEngine {
             })
     }
 
+    /// Updates the layout geometry snapshot. Returns true when the snapshot
+    /// changed and active scroll-driven animations need a restyle.
+    pub fn set_timeline_env(&mut self, env: TimelineEnv) -> bool {
+        let changed = match &self.timeline_env {
+            None => true,
+            Some(old) => {
+                old.viewport != env.viewport
+                    || old.root_scroll != env.root_scroll
+                    || old.root_content_size != env.root_content_size
+                    || old.root_node != env.root_node
+                    || old.nodes.len() != env.nodes.len()
+                    || old.nodes.iter().any(|(n, a)| {
+                        env.nodes.get(n).map_or(true, |b| {
+                            a.parent != b.parent
+                                || a.rect != b.rect
+                                || a.scroll_size != b.scroll_size
+                                || a.is_scroll_container != b.is_scroll_container
+                                || a.root_scroller != b.root_scroller
+                                || a.scroll != b.scroll
+                        })
+                    })
+            }
+        };
+        self.timeline_env = Some(env);
+        if changed { self.has_scroll_timeline_animations() } else { false }
+    }
+
+    pub fn clear_timeline_env(&mut self) {
+        self.timeline_env = None;
+    }
+
+    pub fn has_scroll_timeline_animations(&self) -> bool {
+        self.active_animations.iter().any(|a| a.timeline.is_some())
+    }
+
+    /// Nodes with active animations whose progress depends on scroll geometry.
+    pub fn scroll_timeline_animation_nodes(&self) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for a in &self.active_animations {
+            if a.timeline.is_some() && !a.idle && !out.contains(&a.node) {
+                out.push(a.node);
+            }
+        }
+        out
+    }
+
+    /// Live root-scroll update without rebuilding geometry.
+    pub fn set_root_scroll(&mut self, scroll: Point) -> bool {
+        let Some(env) = self.timeline_env.as_mut() else { return false };
+        if env.root_scroll == scroll {
+            return false;
+        }
+        env.root_scroll = scroll;
+        self.has_scroll_timeline_animations()
+    }
+
+    /// Live nested-scroller offset update without rebuilding geometry.
+    pub fn set_node_scroll(&mut self, node: NodeId, scroll: Point) -> bool {
+        let Some(env) = self.timeline_env.as_mut() else { return false };
+        let Some(n) = env.nodes.get_mut(&node) else { return false };
+        if n.scroll == scroll {
+            return false;
+        }
+        n.scroll = scroll;
+        self.has_scroll_timeline_animations()
+    }
+
+    fn style_for_lookup(&self, node: NodeId, self_node: NodeId, self_style: &ComputedStyle) -> Option<Rc<ComputedStyle>> {
+        if node == self_node {
+            return Some(Rc::new(self_style.clone()));
+        }
+        self.styles.get(&node).cloned()
+    }
+
+    fn binding_from_declaring_style(
+        &self,
+        declaring: NodeId,
+        style: &ComputedStyle,
+        name: &str,
+    ) -> Option<TimelineBinding> {
+        if let Some(idx) = style.scroll_timeline_names.iter().position(|n| n == name) {
+            let axis = style
+                .scroll_timeline_axes
+                .get(if style.scroll_timeline_axes.is_empty() { 0 } else { idx % style.scroll_timeline_axes.len() })
+                .copied()
+                .unwrap_or(crate::style::TimelineAxis::Block);
+            return Some(TimelineBinding::Scroll { scroller: TimelineScroller::Node(declaring), axis });
+        }
+        if let Some(idx) = style.view_timeline_names.iter().position(|n| n == name) {
+            let at = |len: usize, i: usize| if len == 0 { 0 } else { i % len };
+            let axis = style
+                .view_timeline_axes
+                .get(at(style.view_timeline_axes.len(), idx))
+                .copied()
+                .unwrap_or(crate::style::TimelineAxis::Block);
+            let (inset_start, inset_end) = style
+                .view_timeline_insets
+                .get(at(style.view_timeline_insets.len(), idx))
+                .copied()
+                .unwrap_or((crate::style::TimelineInset::Auto, crate::style::TimelineInset::Auto));
+            return Some(TimelineBinding::View {
+                subject: declaring,
+                scroller: TimelineScroller::Nearest,
+                axis,
+                inset_start,
+                inset_end,
+            });
+        }
+        None
+    }
+
+    fn binding_for(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        spec: &crate::style::AnimationTimelineSpec,
+    ) -> TimelineBinding {
+        use crate::style::{AnimationTimelineSpec, ScrollScroller, TimelineAxis};
+        match spec {
+            AnimationTimelineSpec::Auto => TimelineBinding::Inactive,
+            AnimationTimelineSpec::None => TimelineBinding::Inactive,
+            AnimationTimelineSpec::Scroll { scroller, axis } => {
+                let scroller = match scroller {
+                    ScrollScroller::Root => TimelineScroller::Root,
+                    ScrollScroller::Nearest => TimelineScroller::Nearest,
+                    ScrollScroller::SelfElement => TimelineScroller::Node(node),
+                };
+                TimelineBinding::Scroll { scroller, axis: *axis }
+            }
+            AnimationTimelineSpec::View { axis, inset_start, inset_end } => TimelineBinding::View {
+                subject: node,
+                scroller: TimelineScroller::Nearest,
+                axis: *axis,
+                inset_start: *inset_start,
+                inset_end: *inset_end,
+            },
+            AnimationTimelineSpec::Named(name) => {
+                if let Some(b) = self.binding_from_declaring_style(node, style, name) {
+                    return b;
+                }
+                if let Some(env) = &self.timeline_env {
+                    let mut cur = env.nodes.get(&node).and_then(|n| n.parent);
+                    while let Some(anc) = cur {
+                        if let Some(st) = self.styles.get(&anc) {
+                            if let Some(b) = self.binding_from_declaring_style(anc, st, name) {
+                                return b;
+                            }
+                        }
+                        cur = env.nodes.get(&anc).and_then(|n| n.parent);
+                    }
+                }
+                TimelineBinding::Named(name.clone())
+            }
+        }
+    }
+
+    fn resolve_named_binding(&self, owner: NodeId, name: &str) -> Option<TimelineBinding> {
+        let env = self.timeline_env.as_ref()?;
+        // A named timeline declared on the animated element itself.
+        if let Some(st) = self.styles.get(&owner) {
+            if let Some(b) = self.binding_from_declaring_style(owner, st, name) {
+                return Some(b);
+            }
+        }
+        let mut cur = env.nodes.get(&owner).and_then(|n| n.parent);
+        while let Some(anc) = cur {
+            if let Some(st) = self.styles.get(&anc) {
+                if let Some(b) = self.binding_from_declaring_style(anc, st, name) {
+                    return Some(b);
+                }
+            }
+            cur = env.nodes.get(&anc).and_then(|n| n.parent);
+        }
+        None
+    }
+
+    fn resolve_scroller(
+        &self,
+        env: &TimelineEnv,
+        start: NodeId,
+        scroller: TimelineScroller,
+        include_self: bool,
+    ) -> Option<TimelineScroller> {
+        match scroller {
+            TimelineScroller::Root => return Some(TimelineScroller::Root),
+            TimelineScroller::Node(n) => {
+                if env.nodes.get(&n).map_or(false, |node| node.root_scroller) {
+                    return Some(TimelineScroller::Root);
+                }
+                return Some(TimelineScroller::Node(n));
+            }
+            TimelineScroller::Nearest => {}
+        }
+        let mut cur = if include_self {
+            Some(start)
+        } else {
+            env.nodes.get(&start).and_then(|n| n.parent)
+        };
+        while let Some(n) = cur {
+            if let Some(node) = env.nodes.get(&n) {
+                if node.root_scroller {
+                    return Some(TimelineScroller::Root);
+                }
+                if node.is_scroll_container {
+                    return Some(TimelineScroller::Node(n));
+                }
+                cur = node.parent;
+            } else {
+                break;
+            }
+        }
+        Some(TimelineScroller::Root)
+    }
+
+    fn inset_px(inset: crate::style::TimelineInset, extent: f32) -> f32 {
+        match inset {
+            crate::style::TimelineInset::Auto => 0.0,
+            crate::style::TimelineInset::Percent(p) => p * extent,
+            crate::style::TimelineInset::Px(v) => v,
+        }
+    }
+
+    fn evaluate_timeline(&self, anim: &ActiveAnimation) -> Option<(f32, f32, Option<ViewRanges>)> {
+        let env = self.timeline_env.as_ref()?;
+        let binding = match anim.timeline.as_ref()? {
+            TimelineBinding::Inactive => return None,
+            TimelineBinding::Named(name) => self.resolve_named_binding(anim.node, name)?,
+            b => b.clone(),
+        };
+        let axis_vertical = |axis: crate::style::TimelineAxis| -> bool {
+            matches!(axis, crate::style::TimelineAxis::Block | crate::style::TimelineAxis::Y)
+        };
+        match binding {
+            TimelineBinding::Scroll { scroller, axis } => {
+                let scroller = self.resolve_scroller(env, anim.node, scroller, false)?;
+                let vertical = axis_vertical(axis);
+                let (offset, viewport, scroll_size) = match scroller {
+                    TimelineScroller::Root => {
+                        if vertical {
+                            (env.root_scroll.y, env.viewport.h, env.root_content_size.h)
+                        } else {
+                            (env.root_scroll.x, env.viewport.w, env.root_content_size.w)
+                        }
+                    }
+                    TimelineScroller::Node(n) => {
+                        let node = env.nodes.get(&n)?;
+                        if !node.is_scroll_container {
+                            return None;
+                        }
+                        if vertical {
+                            (node.scroll.y, node.rect.h, node.scroll_size.h)
+                        } else {
+                            (node.scroll.x, node.rect.w, node.scroll_size.w)
+                        }
+                    }
+                    TimelineScroller::Nearest => return None,
+                };
+                let max = (scroll_size - viewport).max(0.0);
+                if max <= 0.0 {
+                    return None;
+                }
+                let t = (offset / max).clamp(0.0, 1.0);
+                Some((t, max, None))
+            }
+            TimelineBinding::View { subject, scroller, axis, inset_start, inset_end } => {
+                let scroller = self.resolve_scroller(env, subject, scroller, false)?;
+                let vertical = axis_vertical(axis);
+                let subj = env.nodes.get(&subject)?;
+                let (offset, viewport_size, scroller_origin, scroll_size) = match scroller {
+                    TimelineScroller::Root => {
+                        if vertical {
+                            (env.root_scroll.y, env.viewport.h, 0.0, env.root_content_size.h)
+                        } else {
+                            (env.root_scroll.x, env.viewport.w, 0.0, env.root_content_size.w)
+                        }
+                    }
+                    TimelineScroller::Node(n) => {
+                        let node = env.nodes.get(&n)?;
+                        if vertical {
+                            (node.scroll.y, node.rect.h, node.rect.y, node.scroll_size.h)
+                        } else {
+                            (node.scroll.x, node.rect.w, node.rect.x, node.scroll_size.w)
+                        }
+                    }
+                    TimelineScroller::Nearest => return None,
+                };
+                let (b, h) = if vertical {
+                    (subj.rect.y - scroller_origin, subj.rect.h)
+                } else {
+                    (subj.rect.x - scroller_origin, subj.rect.w)
+                };
+                let ins_start = Self::inset_px(inset_start, viewport_size);
+                let ins_end = Self::inset_px(inset_end, viewport_size);
+                let v_eff = viewport_size - ins_start - ins_end;
+                if v_eff <= 0.0 { return None; }
+                let s_eff = offset + ins_start;
+                let cover0 = b - v_eff;
+                let cover_len = v_eff + h;
+                if cover_len <= 1e-6 { return None; }
+                let t = (s_eff - cover0) / cover_len;
+                let f = |x: f32| (x - cover0) / cover_len;
+                let contain_a = b.min(b + h - v_eff);
+                let contain_b = b.max(b + h - v_eff);
+                let ranges = ViewRanges {
+                    cover: [0.0, 1.0],
+                    contain: [f(contain_a), f(contain_b)],
+                    entry: [0.0, f(contain_a)],
+                    exit: [f(contain_b), 1.0],
+                    entry_crossing: [0.0, f(b + h - v_eff)],
+                    exit_crossing: [f(b), 1.0],
+                };
+                // A timeline with no scrollable overflow is still valid when
+                // the document is not scrollable at all; its progress is fixed
+                // at the clamped fraction.
+                let _ = scroll_size;
+                Some((t, cover_len, Some(ranges)))
+            }
+            TimelineBinding::Named(_) | TimelineBinding::Inactive => None,
+        }
+    }
+
+    fn resolve_range_edge(
+        edge: crate::style::AnimationRangeEdge,
+        end: bool,
+        cover_px: f32,
+        ranges: Option<&ViewRanges>,
+    ) -> f32 {
+        use crate::style::{AnimationRangeEdge, TimelineRangeName};
+        match edge {
+            AnimationRangeEdge::Normal => {
+                if end { 1.0 } else { 0.0 }
+            }
+            AnimationRangeEdge::Offset { name, percent, px } => {
+                let (base_start, base_end) = match (name, ranges) {
+                    (Some(TimelineRangeName::Cover), Some(r)) => (r.cover[0], r.cover[1]),
+                    (Some(TimelineRangeName::Contain), Some(r)) => (r.contain[0], r.contain[1]),
+                    (Some(TimelineRangeName::Entry), Some(r)) => (r.entry[0], r.entry[1]),
+                    (Some(TimelineRangeName::Exit), Some(r)) => (r.exit[0], r.exit[1]),
+                    (Some(TimelineRangeName::EntryCrossing), Some(r)) => (r.entry_crossing[0], r.entry_crossing[1]),
+                    (Some(TimelineRangeName::ExitCrossing), Some(r)) => (r.exit_crossing[0], r.exit_crossing[1]),
+                    _ => (0.0, 1.0),
+                };
+                if let Some(p) = percent {
+                    base_start + (base_end - base_start) * p
+                } else if let Some(v) = px {
+                    base_start + if cover_px > 0.0 { v / cover_px } else { 0.0 }
+                } else if end {
+                    base_end
+                } else {
+                    base_start
+                }
+            }
+        }
+    }
+
+    fn scroll_progress(&self, anim: &ActiveAnimation) -> Option<f32> {
+        use crate::style::{AnimationDirection, AnimationFillMode};
+        let (t, cover_px, ranges) = self.evaluate_timeline(anim)?;
+        let start = Self::resolve_range_edge(anim.range_start, false, cover_px, ranges.as_ref());
+        let end = Self::resolve_range_edge(anim.range_end, true, cover_px, ranges.as_ref());
+        let backwards = matches!(anim.fill_mode, AnimationFillMode::Backwards | AnimationFillMode::Both);
+        let forwards = matches!(anim.fill_mode, AnimationFillMode::Forwards | AnimationFillMode::Both);
+        let iters = anim.iteration_count as f64;
+        let active_frac: f32;
+        if end <= start + 1e-9 {
+            if (t - start).abs() < 1e-6 {
+                active_frac = 0.0;
+            } else if t < start {
+                if !backwards { return None; }
+                active_frac = 0.0;
+            } else {
+                if !forwards { return None; }
+                active_frac = 1.0;
+            }
+        } else if t < start - 1e-7 {
+            if !backwards { return None; }
+            active_frac = 0.0;
+        } else if t >= end - 1e-7 {
+            if !forwards { return None; }
+            active_frac = 1.0;
+        } else {
+            active_frac = ((t - start) / (end - start)).clamp(0.0, 1.0);
+        }
+        let (iteration_index, local) = if active_frac >= 1.0 {
+            if iters.is_finite() {
+                if iters <= 0.0 { return None; }
+                let idx = (iters.ceil() - 1.0).max(0.0);
+                let frac = if (iters - iters.floor()).abs() < 1e-6 { 1.0 } else { iters - iters.floor() };
+                (idx, frac as f32)
+            } else {
+                (0.0, 0.0)
+            }
+        } else {
+            let iters = if iters.is_finite() && iters > 0.0 { iters } else { 1.0 };
+            let total = (active_frac as f64 * iters).max(0.0);
+            let idx = total.floor();
+            (idx, (total - idx) as f32)
+        };
+        let progress = match anim.direction {
+            AnimationDirection::Normal => local,
+            AnimationDirection::Reverse => 1.0 - local,
+            AnimationDirection::Alternate => {
+                if (iteration_index as u64) % 2 == 0 { local } else { 1.0 - local }
+            }
+            AnimationDirection::AlternateReverse => {
+                if (iteration_index as u64) % 2 == 0 { 1.0 - local } else { local }
+            }
+        };
+        Some(progress.clamp(0.0, 1.0))
+    }
+
+    fn animation_progress(&self, anim: &ActiveAnimation, now: Instant) -> Option<f32> {
+        match &anim.timeline {
+            Some(TimelineBinding::Inactive) => None,
+            Some(_) => self.scroll_progress(anim),
+            None => Self::time_animation_progress(anim, now),
+        }
+    }
+
+    fn timeline_info_for(&self, anim: &ActiveAnimation) -> Option<WaapiTimelineInfo> {
+        let env = self.timeline_env.as_ref()?;
+        let binding = match anim.timeline.as_ref()? {
+            TimelineBinding::Inactive => return None,
+            TimelineBinding::Named(name) => self.resolve_named_binding(anim.node, name)?,
+            b => b.clone(),
+        };
+        let progress = self.evaluate_timeline(anim).map(|(t, _, _)| t);
+        match binding {
+            TimelineBinding::Scroll { scroller, axis } => {
+                let resolved = self.resolve_scroller(env, anim.node, scroller, false);
+                let source = match resolved {
+                    Some(TimelineScroller::Node(n)) => Some(n),
+                    Some(TimelineScroller::Root) => env.root_node,
+                    _ => None,
+                };
+                Some(WaapiTimelineInfo {
+                    kind: "scroll",
+                    source,
+                    subject: None,
+                    axis: axis.css(),
+                    inset: "auto".into(),
+                    progress,
+                })
+            }
+            TimelineBinding::View { subject, scroller, axis, inset_start, inset_end } => {
+                let resolved = self.resolve_scroller(env, subject, scroller, false);
+                let source = match resolved {
+                    Some(TimelineScroller::Node(n)) => Some(n),
+                    Some(TimelineScroller::Root) => env.root_node,
+                    _ => None,
+                };
+                let inset = if inset_start == inset_end {
+                    inset_start.css()
+                } else {
+                    format!("{} {}", inset_start.css(), inset_end.css())
+                };
+                Some(WaapiTimelineInfo {
+                    kind: "view",
+                    source,
+                    subject: Some(subject),
+                    axis: axis.css(),
+                    inset,
+                    progress,
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn sync_animations(&mut self, node: NodeId, style: &ComputedStyle, now: Instant) {
         let desired = desired_animations(style);
+        let desired: Vec<(DesiredAnimation, Option<TimelineBinding>)> = desired
+            .into_iter()
+            .map(|spec| {
+                let binding = match &spec.timeline_spec {
+                    None | Some(crate::style::AnimationTimelineSpec::Auto) => None,
+                    Some(crate::style::AnimationTimelineSpec::None) => Some(TimelineBinding::Inactive),
+                    Some(spec) => Some(self.binding_for(node, style, spec)),
+                };
+                (spec, binding)
+            })
+            .collect();
         // Forget cancellation records once the CSS animation list stops naming
         // them, so adding the same name again later starts a new animation.
         self.cancelled_animations.retain(|(n, slot, name)| {
             *n != node
                 || desired
                     .iter()
-                    .any(|s| s.slot == *slot && s.name == *name)
+                    .any(|(s, _)| s.slot == *slot && s.name == *name)
         });
         let mut existing = Vec::new();
         let mut others = Vec::with_capacity(self.active_animations.len());
@@ -1508,7 +2078,7 @@ impl StyleEngine {
         }
         self.active_animations = others;
         let mut kept = Vec::new();
-        for spec in desired {
+        for (spec, binding) in desired {
             if self
                 .cancelled_animations
                 .iter()
@@ -1530,6 +2100,9 @@ impl StyleEngine {
                 a.fill_mode = spec.fill_mode;
                 a.play_state = a.script_override.unwrap_or(spec.play_state);
                 a.timing = spec.timing;
+                a.timeline = binding;
+                a.range_start = spec.range_start;
+                a.range_end = spec.range_end;
                 kept.push(a);
             } else if let Some(steps) = self.keyframe_steps_for(&spec.name) {
                 let id = self.next_waapi_id;
@@ -1556,6 +2129,9 @@ impl StyleEngine {
                     iteration_fired: 0,
                     scripted: false,
                     idle: false,
+                    timeline: binding,
+                    range_start: spec.range_start,
+                    range_end: spec.range_end,
                 });
             }
         }
@@ -1611,7 +2187,7 @@ impl StyleEngine {
         });
     }
 
-    fn animation_progress(anim: &ActiveAnimation, now: Instant) -> Option<f32> {
+    fn time_animation_progress(anim: &ActiveAnimation, now: Instant) -> Option<f32> {
         if anim.idle {
             return None;
         }
@@ -1757,7 +2333,7 @@ impl StyleEngine {
         let mut out = (**target).clone();
         let mut touched = false;
         for anim in self.active_animations.iter().filter(|a| a.node == node) {
-            let Some(progress) = Self::animation_progress(anim, now) else { continue };
+            let Some(progress) = self.animation_progress(anim, now) else { continue };
             let frame = self.animation_keyframe_style(target, anim, progress);
             let mut keys = animation_affected_properties(target, &frame, anim);
             keys.sort();
@@ -1777,13 +2353,14 @@ impl StyleEngine {
     pub fn has_running_animations(&self) -> bool {
         self.active_animations
             .iter()
-            .any(|a| !a.finished && !a.idle && a.play_state == crate::style::AnimationPlayState::Running)
+            .any(|a| a.timeline.is_none() && !a.finished && !a.idle && a.play_state == crate::style::AnimationPlayState::Running)
     }
 
     pub fn rendering_animation_nodes(&self, _now: Instant) -> Vec<NodeId> {
         let mut out = Vec::new();
         for a in &self.active_animations {
-            if !a.finished
+            if a.timeline.is_none()
+                && !a.finished
                 && !a.idle
                 && a.play_state == crate::style::AnimationPlayState::Running
                 && !out.contains(&a.node)
@@ -1797,6 +2374,9 @@ impl StyleEngine {
     pub fn advance_animations(&mut self, now: Instant) -> Vec<AnimationEvent> {
         let mut events = std::mem::take(&mut self.pending_animation_events);
         for a in &mut self.active_animations {
+            if a.timeline.is_some() {
+                continue;
+            }
             if a.finished || a.idle {
                 continue;
             }
@@ -2020,21 +2600,24 @@ impl StyleEngine {
         events
     }
 
-    fn animation_info(a: &ActiveAnimation, now: Instant) -> WaapiAnimationInfo {
+    fn animation_info(&self, a: &ActiveAnimation, now: Instant) -> WaapiAnimationInfo {
         let raw = a.elapsed_at(now);
         let end = a.end_time_ms();
         let current = if end.is_finite() { raw.min(end).max(0.0) } else { raw.max(0.0) };
-        let play_state = if a.idle {
+        let is_scroll = a.timeline.is_some();
+        let play_state = if a.idle || matches!(a.timeline, Some(TimelineBinding::Inactive)) {
             "idle"
-        } else if a.finished {
+        } else if a.finished && !is_scroll {
             "finished"
         } else if a.play_state == crate::style::AnimationPlayState::Paused {
             "paused"
         } else {
             "running"
         };
-        let progress = Self::animation_progress(a, now);
-        let current_iteration = progress.and_then(|_| {
+        let progress = self.animation_progress(a, now);
+        let current_iteration = if is_scroll {
+            progress.map(|_| 0.0)
+        } else { progress.and_then(|_| {
             let dur = a.duration_ms.max(0.0) as f64;
             if dur <= 0.0 {
                 return Some(0.0);
@@ -2052,21 +2635,30 @@ impl StyleEngine {
             } else {
                 Some((active / dur).floor().max(0.0))
             }
-        });
+        }) };
+        let timeline = if is_scroll { self.timeline_info_for(a) } else { None };
+        let current_time_ms = if is_scroll {
+            timeline.as_ref().and_then(|t| t.progress).map(|p| p as f64 * 1000.0)
+        } else if a.idle {
+            None
+        } else {
+            Some(current)
+        };
         WaapiAnimationInfo {
             kind: WaapiKind::Animation,
             id: a.id,
             node: a.node,
             name: a.name.clone(),
             play_state,
-            current_time_ms: if a.idle { None } else { Some(current) },
+            current_time_ms,
             timing: animation_waapi_timing(a),
-            active_time_ms: if a.idle { 0.0 } else { a.active_time_at(now) },
+            active_time_ms: if is_scroll { 0.0 } else if a.idle { 0.0 } else { a.active_time_at(now) },
             progress,
             current_iteration,
             end_time_ms: end,
             playback_rate: a.playback_rate as f64,
             is_css: !a.scripted,
+            timeline,
         }
     }
 
@@ -2094,6 +2686,7 @@ impl StyleEngine {
             end_time_ms: end,
             playback_rate: t.playback_rate as f64,
             is_css: false,
+            timeline: None,
         }
     }
 
@@ -2117,6 +2710,7 @@ impl StyleEngine {
             end_time_ms: r.end_time_ms,
             playback_rate: r.playback_rate,
             is_css: r.is_css,
+            timeline: None,
         }
     }
 
@@ -2137,7 +2731,7 @@ impl StyleEngine {
                 true
             };
             if relevant {
-                out.push(Self::animation_info(a, now));
+                out.push(self.animation_info(a, now));
             }
         }
         for t in &self.active_transitions {
@@ -2161,7 +2755,7 @@ impl StyleEngine {
         match kind {
             WaapiKind::Animation => {
                 let a = self.active_animations.iter().find(|a| a.id == id)?;
-                let progress = Self::animation_progress(a, now)?;
+                let progress = self.animation_progress(a, now)?;
                 let frame = self.animation_keyframe_style(target, a, progress);
                 let mut keys = animation_affected_properties(target, &frame, a);
                 keys.sort();
@@ -2181,7 +2775,7 @@ impl StyleEngine {
         match kind {
             WaapiKind::Animation => {
                 if let Some(a) = self.active_animations.iter().find(|a| a.id == id) {
-                    return Some(Self::animation_info(a, now));
+                    return Some(self.animation_info(a, now));
                 }
             }
             WaapiKind::Transition => {
@@ -2206,6 +2800,7 @@ impl StyleEngine {
         steps: Vec<crate::parser::KeyframeStep>,
         timing: WaapiTiming,
         idle: bool,
+        timeline: Option<TimelineBinding>,
         now: Instant,
     ) -> u64 {
         let id = self.next_waapi_id;
@@ -2242,6 +2837,9 @@ impl StyleEngine {
             iteration_fired: 0,
             scripted: true,
             idle,
+            timeline,
+            range_start: crate::style::AnimationRangeEdge::Normal,
+            range_end: crate::style::AnimationRangeEdge::Normal,
         });
         id
     }

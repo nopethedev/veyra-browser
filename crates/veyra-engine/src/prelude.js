@@ -1175,12 +1175,54 @@
     if (typeof options === 'number') return waapiCopyTiming({ duration: options });
     return waapiCopyTiming(options);
   }
-  def(G, 'Animation', function Animation(effect) {
+  function ScrollTimeline(options) {
+    if (!(this instanceof ScrollTimeline)) throw new TypeError("Failed to construct 'ScrollTimeline': Please use the 'new' operator.");
+    options = options || {};
+    this._kind = 'scroll';
+    this._source = options.source === undefined ? null : options.source;
+    this._axis = options.axis || 'block';
+    this._inset = 'auto';
+  }
+  if (ScrollTimeline.prototype) {
+    Object.defineProperty(ScrollTimeline.prototype, 'source', {
+      get: function () { return this._source || null; }, configurable: true, enumerable: true
+    });
+    Object.defineProperty(ScrollTimeline.prototype, 'axis', {
+      get: function () { return this._axis || 'block'; }, configurable: true, enumerable: true
+    });
+    Object.defineProperty(ScrollTimeline.prototype, 'currentTime', {
+      get: function () { return null; }, configurable: true, enumerable: true
+    });
+  }
+  def(G, 'ScrollTimeline', ScrollTimeline);
+  function ViewTimeline(options) {
+    if (!(this instanceof ViewTimeline)) throw new TypeError("Failed to construct 'ViewTimeline': Please use the 'new' operator.");
+    options = options || {};
+    this._kind = 'view';
+    this._source = options.source === undefined ? null : options.source;
+    this._subject = options.subject === undefined ? null : options.subject;
+    this._axis = options.axis || 'block';
+    this._inset = options.inset === undefined ? 'auto' : String(options.inset);
+  }
+  if (ViewTimeline.prototype) {
+    if (G.ScrollTimeline) { try { Object.setPrototypeOf(ViewTimeline.prototype, G.ScrollTimeline.prototype); } catch (e) {} }
+    Object.defineProperty(ViewTimeline.prototype, 'subject', {
+      get: function () { return this._subject || null; }, configurable: true, enumerable: true
+    });
+    Object.defineProperty(ViewTimeline.prototype, 'inset', {
+      get: function () { return this._inset || 'auto'; }, configurable: true, enumerable: true
+    });
+    Object.defineProperty(ViewTimeline.prototype, 'currentTime', {
+      get: function () { return null; }, configurable: true, enumerable: true
+    });
+  }
+  def(G, 'ViewTimeline', ViewTimeline);
+  def(G, 'Animation', function Animation(effect, timeline) {
     if (!(this instanceof Animation)) throw new TypeError("Failed to construct 'Animation': Please use the 'new' operator.");
     if (effect && typeof G.__veyraCreateAnimation === 'function') {
       var target = effect._target !== undefined ? effect._target : effect.target;
       if (target && typeof target.__node === 'number') {
-        var made = G.__veyraCreateAnimation(effect);
+        var made = G.__veyraCreateAnimation(effect, timeline === undefined ? null : timeline);
         if (made) {
           try { effect._animation = made; } catch (e) {}
           return made;
@@ -1238,6 +1280,7 @@
     this._target = target || null;
     this._keyframes = keyframes === undefined ? [] : keyframes;
     this._timing = waapiNormalizeTiming(options);
+    this._timelineOption = (options && typeof options === 'object' && options.timeline !== undefined) ? options.timeline : null;
     this._animation = null;
   });
   if (G.KeyframeEffect) {

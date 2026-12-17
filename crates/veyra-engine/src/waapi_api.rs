@@ -8,7 +8,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use veyra_css::cascade::{WaapiAnimationInfo, WaapiKind, WaapiTiming};
+use veyra_css::cascade::{TimelineBinding, TimelineScroller, WaapiAnimationInfo, WaapiKind, WaapiTimelineInfo, WaapiTiming};
+use veyra_css::style::{AnimationTimelineSpec, ScrollScroller, TimelineAxis, TimelineInset};
 use veyra_css::parser::{Declaration, KeyframeStep};
 use veyra_dom::NodeId;
 use veyra_js::value::{array_values, define, define_accessor, define_with, is_array};
@@ -189,6 +190,7 @@ fn effect_object(
                     end_time_ms: 0.0,
                     playback_rate: 1.0,
                     is_css: true,
+                    timeline: None,
                 };
                 Ok(computed_timing_value(it, Some(&info)))
             }
@@ -257,6 +259,60 @@ fn finish_error(it: &mut Interp, message: &str) -> JsError {
     let err = it.make_error("Error", message);
     let _ = it.set_member(err.clone(), "name", Value::string("InvalidStateError"));
     JsError::throw(err)
+}
+
+fn timeline_object(
+    it: &mut Interp,
+    st: &Rc<RefCell<DomState>>,
+    info: &WaapiTimelineInfo,
+    kind: WaapiKind,
+    id: u64,
+) -> Value {
+    let obj = it.object();
+    let Some(o) = obj.as_object().cloned() else { return obj };
+    let ctor_name = if info.kind == "view" { "ViewTimeline" } else { "ScrollTimeline" };
+    if let Some(ctor) = it.get_global(ctor_name) {
+        if let Ok(Value::Object(proto)) = it.get_member(ctor, "prototype") {
+            o.borrow_mut().proto = Some(proto);
+        }
+    }
+    define(&o, "_kind", Value::string(info.kind));
+    define(&o, "_axis", Value::string(info.axis));
+    define(&o, "_inset", Value::string(info.inset.clone()));
+    let source = match info.source {
+        Some(n) => wrap(it, st, n),
+        None => Value::Null,
+    };
+    define(&o, "_source", source.clone());
+    define(&o, "source", source);
+    let subject = match (info.kind == "view", info.subject) {
+        (true, Some(n)) => wrap(it, st, n),
+        _ => Value::Null,
+    };
+    define(&o, "_subject", subject.clone());
+    define(&o, "subject", subject);
+    define(&o, "axis", Value::string(info.axis));
+    define(&o, "inset", Value::string(info.inset.clone()));
+    let st_cur = st.clone();
+    define_accessor(
+        &o,
+        "currentTime",
+        Some(it.native("get currentTime", 0, move |it, _, _| {
+            let progress = info_at(&st_cur, kind, id)
+                .and_then(|i| i.timeline)
+                .and_then(|t| t.progress);
+            let Some(p) = progress else { return Ok(Value::Null) };
+            let v = it.object();
+            if let Some(vo) = v.as_object() {
+                define(vo, "value", Value::Number(p as f64 * 100.0));
+                define(vo, "unit", Value::string("percent"));
+            }
+            Ok(v)
+        })),
+        None,
+        true,
+    );
+    obj
 }
 
 fn animation_object(it: &mut Interp, st: &Rc<RefCell<DomState>>, info: &WaapiAnimationInfo) -> Value {
@@ -418,6 +474,27 @@ fn animation_object(it: &mut Interp, st: &Rc<RefCell<DomState>>, info: &WaapiAni
             Ok(Value::Number(start))
         })),
         Some(set_start),
+        true,
+    );
+
+    let st_tl = st.clone();
+    define_accessor(
+        &o,
+        "timeline",
+        Some(it.native("get timeline", 0, move |it, this, _| {
+            let Some(tl) = info_at(&st_tl, kind, id).and_then(|i| i.timeline) else {
+                return Ok(Value::Null);
+            };
+            if let Ok(cached) = it.get_member(this.clone(), "__veyra_timeline_obj") {
+                if cached.is_object() {
+                    return Ok(cached);
+                }
+            }
+            let obj = timeline_object(it, &st_tl, &tl, kind, id);
+            let _ = it.set_member(this.clone(), "__veyra_timeline_obj", obj.clone());
+            Ok(obj)
+        })),
+        None,
         true,
     );
 
@@ -964,11 +1041,70 @@ fn parse_script_keyframes(
 /// Creates a live script-driven animation record from a KeyframeEffect object
 /// and returns its cached `Animation` object. Returns null if the effect has no
 /// target element.
+fn parse_script_timeline(
+    it: &mut Interp,
+    timeline: &Value,
+) -> Option<TimelineBinding> {
+    if timeline.is_nullish() || timeline.is_undefined() || timeline.as_object().is_none() {
+        return None;
+    }
+    let kind = it
+        .get_member(timeline.clone(), "_kind")
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))?;
+    let axis = it
+        .get_member(timeline.clone(), "_axis")
+        .ok()
+        .and_then(|v| v.as_str().and_then(TimelineAxis::parse))
+        .unwrap_or(TimelineAxis::Block);
+    let inset_s = it
+        .get_member(timeline.clone(), "_inset")
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| "auto".into());
+    let (inset_start, inset_end) = veyra_css::style::parse_timeline_inset_pair_str(&inset_s);
+    if kind == "view" {
+        let subj = it
+            .get_member(timeline.clone(), "_subject")
+            .ok()
+            .or_else(|| it.get_member(timeline.clone(), "subject").ok())
+            .unwrap_or(Value::Null);
+        if subj.is_nullish() || subj.is_undefined() {
+            return None;
+        }
+        let node = crate::bindings::node_of(it, &subj).ok()?;
+        return Some(TimelineBinding::View {
+            subject: node,
+            scroller: TimelineScroller::Nearest,
+            axis,
+            inset_start,
+            inset_end,
+        });
+    }
+    if kind == "scroll" {
+        let src = it
+            .get_member(timeline.clone(), "_source")
+            .ok()
+            .or_else(|| it.get_member(timeline.clone(), "source").ok())
+            .unwrap_or(Value::Null);
+        let scroller = if src.is_nullish() || src.is_undefined() {
+            TimelineScroller::Root
+        } else if let Ok(n) = crate::bindings::node_of(it, &src) {
+            TimelineScroller::Node(n)
+        } else {
+            TimelineScroller::Root
+        };
+        return Some(TimelineBinding::Scroll { scroller, axis });
+    }
+    None
+}
+
 pub fn create_animation_from_effect(
     it: &mut Interp,
     st: &Rc<RefCell<DomState>>,
     effect: Value,
     idle: bool,
+    timeline_arg: Value,
 ) -> Result<Value, JsError> {
     let target = match it.get_member(effect.clone(), "_target") {
         Ok(v) => v,
@@ -990,16 +1126,28 @@ pub fn create_animation_from_effect(
     let steps = parse_script_keyframes(it, &keyframes)?;
     let mut timing = default_timing();
     apply_timing_value(it, &timing_val, &mut timing, true)?;
+    let mut timeline_val = timeline_arg;
+    if timeline_val.is_nullish() || timeline_val.is_undefined() {
+        timeline_val = it
+            .get_member(effect.clone(), "_timelineOption")
+            .unwrap_or(Value::Undefined);
+    }
+    let timeline = parse_script_timeline(it, &timeline_val);
+    let has_timeline = timeline.is_some();
     let now = Instant::now();
     let id = {
         let mut s = st.borrow_mut();
         let id = s
             .styles
-            .create_script_animation(node, steps, timing, idle, now);
+            .create_script_animation(node, steps, timing, idle, timeline, now);
         s.waapi_effects.insert((0, id), effect.clone());
         s.mark_style_dirty(node);
         id
     };
+    if has_timeline {
+        let vp = st.borrow().viewport;
+        crate::page::update_timeline_env_from_state(st, vp);
+    }
     let info = {
         let s = st.borrow();
         s.styles.waapi_info(WaapiKind::Animation, id, Instant::now())
@@ -1026,7 +1174,7 @@ pub fn element_animate(
         None => return Ok(Value::Null),
     };
     let effect = it.construct(&ctor, vec![target, keyframes, options])?;
-    let anim = create_animation_from_effect(it, st, effect.clone(), false)?;
+    let anim = create_animation_from_effect(it, st, effect.clone(), false, Value::Undefined)?;
     if anim.is_object() {
         Ok(anim)
     } else {
@@ -1052,9 +1200,10 @@ pub fn element_animate(
 /// Installs native helpers used by the prelude's Animation constructor.
 pub fn install(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
     let st = state.clone();
-    let create = it.native("__veyraCreateAnimation", 1, move |it, _, args| {
+    let create = it.native("__veyraCreateAnimation", 2, move |it, _, args| {
         let effect = arg(&args, 0);
-        create_animation_from_effect(it, &st, effect, true)
+        let timeline = arg(&args, 1);
+        create_animation_from_effect(it, &st, effect, true, timeline)
     });
     define_with(
         &it.global.clone(),

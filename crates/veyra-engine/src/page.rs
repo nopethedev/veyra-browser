@@ -1960,6 +1960,97 @@ impl Drop for Page {
     }
 }
 
+/// Builds the scroll/view timeline geometry snapshot from the last layout's
+/// boxes and metrics, then stores it in the style engine. Returns true when
+/// the snapshot changed and animated targets were queued for restyle.
+pub(crate) fn update_timeline_env_from_state(
+    st: &Rc<RefCell<DomState>>,
+    viewport: Size,
+) -> bool {
+    let env = {
+        let s = st.borrow();
+        if !s.styles.has_scroll_timeline_animations() {
+            drop(s);
+            st.borrow_mut().styles.clear_timeline_env();
+            return false;
+        }
+        let mut nodes: HashMap<veyra_dom::NodeId, veyra_css::cascade::TimelineNode> =
+            HashMap::new();
+        for n in s.doc.elements_in_document_order() {
+            let Some(m) = s.metrics.get(&n) else { continue };
+            let rect = m.border_box;
+            if rect.w <= 0.0 && rect.h <= 0.0 && s.boxes.get(&n).is_none() {
+                continue;
+            }
+            let pad = rect.inset(&m.border);
+            let style = s.styles.style(n);
+            use veyra_css::values::Overflow;
+            let is_scroll = matches!(
+                style.overflow_x,
+                Overflow::Auto | Overflow::Scroll | Overflow::Hidden
+            ) || matches!(
+                style.overflow_y,
+                Overflow::Auto | Overflow::Scroll | Overflow::Hidden
+            );
+            let tag = s.doc.tag_name(n);
+            nodes.insert(
+                n,
+                veyra_css::cascade::TimelineNode {
+                    parent: None,
+                    rect: pad,
+                    scroll_size: Size::new(pad.w.max(m.scroll.w), pad.h.max(m.scroll.h)),
+                    is_scroll_container: is_scroll,
+                    root_scroller: tag == "html" || tag == "body",
+                    scroll: s
+                        .element_scroll
+                        .get(&n)
+                        .copied()
+                        .unwrap_or(Point::ZERO),
+                },
+            );
+        }
+        let mut parents: Vec<(veyra_dom::NodeId, Option<veyra_dom::NodeId>)> = Vec::new();
+        for n in nodes.keys().copied().collect::<Vec<_>>() {
+            let mut cur = s.doc.parent(n);
+            let mut found = None;
+            while let Some(p) = cur {
+                if nodes.contains_key(&p) {
+                    found = Some(p);
+                    break;
+                }
+                cur = s.doc.parent(p);
+            }
+            parents.push((n, found));
+        }
+        for (n, p) in parents {
+            if let Some(node) = nodes.get_mut(&n) {
+                node.parent = p;
+            }
+        }
+        let root_node = nodes
+            .iter()
+            .find(|(n, node)| node.root_scroller && s.doc.tag_name(**n) == "html")
+            .map(|(n, _)| *n);
+        veyra_css::cascade::TimelineEnv {
+            viewport,
+            root_scroll: s.scroll,
+            root_content_size: s.content_size,
+            root_node,
+            nodes,
+        }
+    };
+    let mut s = st.borrow_mut();
+    if s.styles.set_timeline_env(env) {
+        let targets = s.styles.scroll_timeline_animation_nodes();
+        for n in targets {
+            s.mark_style_dirty(n);
+        }
+        true
+    } else {
+        false
+    }
+}
+
 impl Page {
     pub fn load(url: &str, opts: LoadOptions) -> Page {
         Self::load_with_client(
@@ -2437,7 +2528,11 @@ impl Page {
             p.x.clamp(0.0, max.x.floor()).round(),
             p.y.clamp(0.0, max.y.floor()).round(),
         );
-        self.state.borrow_mut().scroll = p;
+        {
+            let mut s = self.state.borrow_mut();
+            s.scroll = p;
+            s.notify_timeline_scroll(Some(p), None);
+        }
     }
 
     pub fn scroll_by(&mut self, dx: f32, dy: f32) {
@@ -2491,6 +2586,12 @@ impl Page {
         self.recorded = None;
         self.paint_stale = true;
         self.layout_generation += 1;
+    }
+
+    /// Rebuilds the scroll/view timeline geometry snapshot after layout and
+    /// marks animated targets dirty when the snapshot moved.
+    fn refresh_timeline_env(&mut self) {
+        update_timeline_env_from_state(&self.state, self.viewport);
     }
 
     pub fn rebuild(&mut self) {
@@ -3268,6 +3369,7 @@ impl Page {
             fixed_epoch_ops += 5;
             s.styles_seq
         };
+        self.refresh_timeline_env();
         if std::env::var_os("VEYRA_DEBUG_PUMP").is_some() {
             eprintln!("REBUILD tail damage={:?} since_start={:?}", t_tail.elapsed(), t0.elapsed());
         }
@@ -3598,6 +3700,12 @@ impl Page {
             let s = state.borrow();
             let key = (s.mutation_seq, s.styles_seq);
             if s.layout_key == Some(key) {
+                let need_env = s.styles.has_scroll_timeline_animations();
+                let vp = s.viewport;
+                drop(s);
+                if need_env {
+                    update_timeline_env_from_state(state, vp);
+                }
                 return;
             }
             match &s.fonts {
@@ -3620,6 +3728,10 @@ impl Page {
             // that only recolors, an aria attribute): the geometry stands.
             if s.geom_epoch == s.boxes_epoch {
                 s.layout_key = Some((s.mutation_seq, s.styles_seq));
+                drop(s);
+                if state.borrow().styles.has_scroll_timeline_animations() {
+                    update_timeline_env_from_state(state, viewport);
+                }
                 return;
             }
         }
@@ -3650,6 +3762,10 @@ impl Page {
         s.content_size = tree.content_size;
         s.layout_key = Some((s.mutation_seq, s.styles_seq));
         s.boxes_epoch = s.geom_epoch;
+        drop(s);
+        if state.borrow().styles.has_scroll_timeline_animations() {
+            update_timeline_env_from_state(state, viewport);
+        }
     }
 
     /// Bounding box of an element nested inside an `<svg>`. Those elements have

@@ -324,8 +324,17 @@ The fixtures live in `tests/fixtures/`:
   iterations, direction, fill, easing), keyframe offsets and property-indexed
   keyframes, `play()`/`pause()`/`cancel()`/`finish()`/`reverse()`, setting
   `currentTime`, `playbackRate`, and live `effect.updateTiming()` changes are
-  applied. Animation composition, scroll/view-driven timelines, and
-  `persist()`'s replacement protection are still missing.
+  applied. **Scroll-driven animations** progress with scroll position through
+  restyle, layout, damage and paint: `animation-timeline: scroll()`/`view()`
+  with `block`/`inline`/`x`/`y` axes and scroller keywords, named timelines via
+  `scroll-timeline-name`/`-axis`, `view-timeline-name`/`-axis`/`-inset` and
+  their shorthands, plus `animation-range`/`-start`/`-end` with named ranges
+  (`cover`, `contain`, `entry`, `exit`, `entry-crossing`, `exit-crossing`) and
+  length/percentage offsets. Script `ScrollTimeline` and `ViewTimeline`
+  constructors attach through `element.animate()` timing, `new Animation(...)`,
+  and `getAnimations()`/`animation.timeline` expose the live timeline object.
+  Animation composition, `timeline-scope`, and `persist()`'s replacement
+  protection are still missing.
 - **`<canvas>`**: software Canvas 2D with real clip paths, line dash, patterns,
   shadows, compositing modes, `arcTo`/`ellipse`, image drawing and PNG `toDataURL`;
   WebGL 1 is GPU-backed through wgpu, including points, VAOs, cube maps and a

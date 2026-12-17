@@ -494,6 +494,22 @@ pub struct ComputedStyle {
     pub animation_play_states: Vec<AnimationPlayState>,
     /// `animation-timing-function` list; empty means `ease`.
     pub animation_timings: Vec<TransitionTiming>,
+    /// `animation-timeline` list; empty means `auto`.
+    pub animation_timelines: Vec<AnimationTimelineSpec>,
+    /// `animation-range-start` list; empty means `normal`.
+    pub animation_range_starts: Vec<AnimationRangeEdge>,
+    /// `animation-range-end` list; empty means `normal`.
+    pub animation_range_ends: Vec<AnimationRangeEdge>,
+    /// `scroll-timeline-name` list; empty means `none`.
+    pub scroll_timeline_names: Vec<String>,
+    /// `scroll-timeline-axis` list; empty means `block`.
+    pub scroll_timeline_axes: Vec<TimelineAxis>,
+    /// `view-timeline-name` list; empty means `none`.
+    pub view_timeline_names: Vec<String>,
+    /// `view-timeline-axis` list; empty means `block`.
+    pub view_timeline_axes: Vec<TimelineAxis>,
+    /// `view-timeline-inset` list of (start, end) pairs; empty means auto.
+    pub view_timeline_insets: Vec<(TimelineInset, TimelineInset)>,
     /// `transition-property` list; empty means the initial `all`.
     pub transition_properties: Vec<String>,
     /// `transition-duration` values in milliseconds; empty means `0s`.
@@ -847,6 +863,9 @@ impl ComputedStyle {
         c.animation_fill_modes = self.animation_fill_modes.clone();
         c.animation_play_states = self.animation_play_states.clone();
         c.animation_timings = self.animation_timings.clone();
+        c.animation_timelines = self.animation_timelines.clone();
+        c.animation_range_starts = self.animation_range_starts.clone();
+        c.animation_range_ends = self.animation_range_ends.clone();
         c.custom_properties = self.custom_properties.clone();
         c == *self
     }
@@ -988,6 +1007,14 @@ impl ComputedStyle {
             animation_fill_modes: Vec::new(),
             animation_play_states: Vec::new(),
             animation_timings: Vec::new(),
+            animation_timelines: Vec::new(),
+            animation_range_starts: Vec::new(),
+            animation_range_ends: Vec::new(),
+            scroll_timeline_names: Vec::new(),
+            scroll_timeline_axes: Vec::new(),
+            view_timeline_names: Vec::new(),
+            view_timeline_axes: Vec::new(),
+            view_timeline_insets: Vec::new(),
             transition_properties: Vec::new(),
             transition_durations: Vec::new(),
             transition_delays: Vec::new(),
@@ -2356,7 +2383,90 @@ impl ComputedStyle {
                     self.animation_timings = list;
                 }
             }
-            "animation-composition" | "animation-range" | "animation-range-start" | "animation-range-end" | "animation-timeline" => {}
+            "animation-timeline" => {
+                let list: Vec<AnimationTimelineSpec> = split_commas(v)
+                    .iter()
+                    .map(|part| parse_animation_timeline(part))
+                    .collect();
+                if !list.is_empty() {
+                    self.animation_timelines = list;
+                }
+            }
+            "animation-range-start" => {
+                let list: Vec<AnimationRangeEdge> = split_commas(v)
+                    .iter()
+                    .map(|part| parse_range_edge(part, false))
+                    .collect();
+                if !list.is_empty() {
+                    self.animation_range_starts = list;
+                }
+            }
+            "animation-range-end" => {
+                let list: Vec<AnimationRangeEdge> = split_commas(v)
+                    .iter()
+                    .map(|part| parse_range_edge(part, true))
+                    .collect();
+                if !list.is_empty() {
+                    self.animation_range_ends = list;
+                }
+            }
+            "animation-range" => {
+                let (starts, ends) = parse_animation_range_shorthand(v);
+                if !starts.is_empty() {
+                    self.animation_range_starts = starts;
+                }
+                if !ends.is_empty() {
+                    self.animation_range_ends = ends;
+                }
+            }
+            "scroll-timeline-name" => {
+                self.scroll_timeline_names = parse_timeline_names(v);
+            }
+            "scroll-timeline-axis" => {
+                let list: Vec<TimelineAxis> = split_commas(v)
+                    .iter()
+                    .filter_map(|t| TimelineAxis::parse(t))
+                    .collect();
+                if !list.is_empty() {
+                    self.scroll_timeline_axes = list;
+                }
+            }
+            "scroll-timeline" => {
+                let (names, axes) = parse_timeline_shorthand(v, false);
+                self.scroll_timeline_names = names;
+                if !axes.is_empty() {
+                    self.scroll_timeline_axes = axes;
+                }
+            }
+            "view-timeline-name" => {
+                self.view_timeline_names = parse_timeline_names(v);
+            }
+            "view-timeline-axis" => {
+                let list: Vec<TimelineAxis> = split_commas(v)
+                    .iter()
+                    .filter_map(|t| TimelineAxis::parse(t))
+                    .collect();
+                if !list.is_empty() {
+                    self.view_timeline_axes = list;
+                }
+            }
+            "view-timeline-inset" => {
+                let list: Vec<(TimelineInset, TimelineInset)> = split_commas(v)
+                    .iter()
+                    .map(|part| parse_inset_pair(part))
+                    .collect();
+                if !list.is_empty() {
+                    self.view_timeline_insets = list;
+                }
+            }
+            "view-timeline" => {
+                let (names, axes) = parse_timeline_shorthand(v, true);
+                self.view_timeline_names = names;
+                if !axes.is_empty() {
+                    self.view_timeline_axes = axes;
+                }
+            }
+            "animation-composition" => {}
             // Properties we knowingly ignore but do not treat as errors.
             "text-shadow" | "filter" | "backdrop-filter" | "will-change"
             | "user-select" | "-webkit-user-select" | "pointer-events" | "outline" | "outline-offset"
@@ -2557,6 +2667,26 @@ impl ComputedStyle {
             "animation-fill-mode" => self.animation_fill_modes = src.animation_fill_modes.clone(),
             "animation-play-state" => self.animation_play_states = src.animation_play_states.clone(),
             "animation-timing-function" => self.animation_timings = src.animation_timings.clone(),
+            "animation-timeline" => self.animation_timelines = src.animation_timelines.clone(),
+            "animation-range-start" => self.animation_range_starts = src.animation_range_starts.clone(),
+            "animation-range-end" => self.animation_range_ends = src.animation_range_ends.clone(),
+            "animation-range" => {
+                self.animation_range_starts = src.animation_range_starts.clone();
+                self.animation_range_ends = src.animation_range_ends.clone();
+            }
+            "scroll-timeline-name" => self.scroll_timeline_names = src.scroll_timeline_names.clone(),
+            "scroll-timeline-axis" => self.scroll_timeline_axes = src.scroll_timeline_axes.clone(),
+            "scroll-timeline" => {
+                self.scroll_timeline_names = src.scroll_timeline_names.clone();
+                self.scroll_timeline_axes = src.scroll_timeline_axes.clone();
+            }
+            "view-timeline-name" => self.view_timeline_names = src.view_timeline_names.clone(),
+            "view-timeline-axis" => self.view_timeline_axes = src.view_timeline_axes.clone(),
+            "view-timeline-inset" => self.view_timeline_insets = src.view_timeline_insets.clone(),
+            "view-timeline" => {
+                self.view_timeline_names = src.view_timeline_names.clone();
+                self.view_timeline_axes = src.view_timeline_axes.clone();
+            }
             "animation" => {
                 self.animation_names = src.animation_names.clone();
                 self.animation_durations = src.animation_durations.clone();
@@ -2566,6 +2696,9 @@ impl ComputedStyle {
                 self.animation_fill_modes = src.animation_fill_modes.clone();
                 self.animation_play_states = src.animation_play_states.clone();
                 self.animation_timings = src.animation_timings.clone();
+                self.animation_timelines = src.animation_timelines.clone();
+                self.animation_range_starts = src.animation_range_starts.clone();
+                self.animation_range_ends = src.animation_range_ends.clone();
             }
             "box-shadow" => self.box_shadows = src.box_shadows.clone(),
             other if other.starts_with("--") => {
@@ -2891,7 +3024,343 @@ impl AnimationPlayState {
     }
 }
 
+/// Scroll/view timeline axis. In the engine's horizontal writing mode `block`
+/// is vertical and `inline` is horizontal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineAxis {
+    Block,
+    Inline,
+    X,
+    Y,
+}
+
+impl TimelineAxis {
+    pub fn parse(s: &str) -> Option<TimelineAxis> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "block" => Some(TimelineAxis::Block),
+            "inline" => Some(TimelineAxis::Inline),
+            "x" => Some(TimelineAxis::X),
+            "y" => Some(TimelineAxis::Y),
+            _ => None,
+        }
+    }
+    pub fn css(self) -> &'static str {
+        match self {
+            TimelineAxis::Block => "block",
+            TimelineAxis::Inline => "inline",
+            TimelineAxis::X => "x",
+            TimelineAxis::Y => "y",
+        }
+    }
+}
+
+/// A `view-timeline-inset` value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TimelineInset {
+    Auto,
+    Percent(f32),
+    Px(f32),
+}
+
+impl TimelineInset {
+    pub fn parse(s: &str) -> Option<TimelineInset> {
+        let t = s.trim().to_ascii_lowercase();
+        if t == "auto" {
+            return Some(TimelineInset::Auto);
+        }
+        if let Some(n) = t.strip_suffix('%') {
+            return n.trim().parse::<f32>().ok().map(|v| TimelineInset::Percent(v));
+        }
+        if let Some(n) = t.strip_suffix("px") {
+            return n.trim().parse::<f32>().ok().map(|v| TimelineInset::Px(v));
+        }
+        if t == "0" {
+            return Some(TimelineInset::Px(0.0));
+        }
+        None
+    }
+    pub fn css(self) -> String {
+        match self {
+            TimelineInset::Auto => "auto".into(),
+            TimelineInset::Percent(p) => format!("{p}%"),
+            TimelineInset::Px(v) => format!("{v}px"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollScroller {
+    Nearest,
+    Root,
+    SelfElement,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AnimationTimelineSpec {
+    Auto,
+    None,
+    Scroll { scroller: ScrollScroller, axis: TimelineAxis },
+    View { axis: TimelineAxis, inset_start: TimelineInset, inset_end: TimelineInset },
+    Named(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineRangeName {
+    Cover,
+    Contain,
+    Entry,
+    Exit,
+    EntryCrossing,
+    ExitCrossing,
+}
+
+impl TimelineRangeName {
+    pub fn parse(s: &str) -> Option<TimelineRangeName> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cover" => Some(TimelineRangeName::Cover),
+            "contain" => Some(TimelineRangeName::Contain),
+            "entry" => Some(TimelineRangeName::Entry),
+            "exit" => Some(TimelineRangeName::Exit),
+            "entry-crossing" => Some(TimelineRangeName::EntryCrossing),
+            "exit-crossing" => Some(TimelineRangeName::ExitCrossing),
+            _ => None,
+        }
+    }
+    pub fn css(self) -> &'static str {
+        match self {
+            TimelineRangeName::Cover => "cover",
+            TimelineRangeName::Contain => "contain",
+            TimelineRangeName::Entry => "entry",
+            TimelineRangeName::Exit => "exit",
+            TimelineRangeName::EntryCrossing => "entry-crossing",
+            TimelineRangeName::ExitCrossing => "exit-crossing",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AnimationRangeEdge {
+    Normal,
+    Offset { name: Option<TimelineRangeName>, percent: Option<f32>, px: Option<f32> },
+}
+
+fn parse_timeline_offset(tok: &str) -> Option<(Option<f32>, Option<f32>)> {
+    let t = tok.trim().to_ascii_lowercase();
+    if let Some(n) = t.strip_suffix('%') {
+        return n.trim().parse::<f32>().ok().map(|v| (Some(v / 100.0), None));
+    }
+    if let Some(n) = t.strip_suffix("px") {
+        return n.trim().parse::<f32>().ok().map(|v| (None, Some(v)));
+    }
+    if t == "0" {
+        return Some((Some(0.0), None));
+    }
+    None
+}
+
+pub fn parse_timeline_inset_pair_str(s: &str) -> (TimelineInset, TimelineInset) {
+    parse_inset_pair(s)
+}
+
+fn parse_inset_pair(part: &str) -> (TimelineInset, TimelineInset) {
+    let toks = crate::values::split_top_level_ws(part.trim());
+    let a = toks.first().and_then(|t| TimelineInset::parse(t)).unwrap_or(TimelineInset::Auto);
+    let b = toks.get(1).and_then(|t| TimelineInset::parse(t)).unwrap_or(a);
+    (a, b)
+}
+
+fn parse_timeline_names(v: &str) -> Vec<String> {
+    split_commas(v)
+        .into_iter()
+        .filter_map(|t| {
+            let t = t.trim().trim_matches(|c| c == '"' || c == '\'');
+            let low = t.to_ascii_lowercase();
+            if t.is_empty() || low == "none" {
+                None
+            } else if t.starts_with("--") {
+                Some(t.to_string())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn parse_timeline_shorthand(v: &str, _view: bool) -> (Vec<String>, Vec<TimelineAxis>) {
+    let mut names = Vec::new();
+    let mut axes = Vec::new();
+    for part in split_commas(v) {
+        let toks = crate::values::split_top_level_ws(&part);
+        let mut name = None;
+        let mut axis = TimelineAxis::Block;
+        for tok in toks {
+            if let Some(a) = TimelineAxis::parse(&tok) {
+                axis = a;
+            } else {
+                let t = tok.trim_matches(|c| c == '"' || c == '\'');
+                let low = t.to_ascii_lowercase();
+                if low == "none" {
+                    name = None;
+                } else if t.starts_with("--") {
+                    name = Some(t.to_string());
+                }
+            }
+        }
+        if let Some(n) = name {
+            names.push(n);
+        }
+        axes.push(axis);
+    }
+    (names, axes)
+}
+
+fn parse_animation_timeline(part: &str) -> AnimationTimelineSpec {
+    let t = part.trim();
+    let low = t.to_ascii_lowercase();
+    if low == "auto" {
+        return AnimationTimelineSpec::Auto;
+    }
+    if low == "none" {
+        return AnimationTimelineSpec::None;
+    }
+    if t.starts_with("--") {
+        return AnimationTimelineSpec::Named(t.to_string());
+    }
+    if let Some(inner) = t.strip_prefix("scroll(").and_then(|x| x.strip_suffix(')')) {
+        let mut scroller = ScrollScroller::Nearest;
+        let mut axis = TimelineAxis::Block;
+        for tok in crate::values::split_top_level_ws(inner.trim()) {
+            match tok.to_ascii_lowercase().as_str() {
+                "root" => scroller = ScrollScroller::Root,
+                "nearest" => scroller = ScrollScroller::Nearest,
+                "self" => scroller = ScrollScroller::SelfElement,
+                other => {
+                    if let Some(a) = TimelineAxis::parse(other) {
+                        axis = a;
+                    }
+                }
+            }
+        }
+        return AnimationTimelineSpec::Scroll { scroller, axis };
+    }
+    if let Some(inner) = t.strip_prefix("view(").and_then(|x| x.strip_suffix(')')) {
+        let toks = crate::values::split_top_level_ws(inner.trim());
+        let mut axis = TimelineAxis::Block;
+        let mut start = TimelineInset::Auto;
+        let mut end = TimelineInset::Auto;
+        let mut inset_toks: Vec<&str> = Vec::new();
+        for tok in &toks {
+            if let Some(a) = TimelineAxis::parse(tok) {
+                axis = a;
+            } else {
+                inset_toks.push(*tok);
+            }
+        }
+        if let Some(t) = inset_toks.first().and_then(|t| TimelineInset::parse(t)) {
+            start = t;
+        }
+        if let Some(t) = inset_toks.get(1).and_then(|t| TimelineInset::parse(t)) {
+            end = t;
+        } else if !inset_toks.is_empty() {
+            end = start;
+        }
+        return AnimationTimelineSpec::View { axis, inset_start: start, inset_end: end };
+    }
+    AnimationTimelineSpec::Auto
+}
+
+fn parse_range_edge(part: &str, _end: bool) -> AnimationRangeEdge {
+    let toks = crate::values::split_top_level_ws(part.trim());
+    if toks.is_empty() || toks[0].eq_ignore_ascii_case("normal") {
+        return AnimationRangeEdge::Normal;
+    }
+    let mut name = None;
+    let mut percent = None;
+    let mut px = None;
+    for tok in toks {
+        if name.is_none() {
+            if let Some(r) = TimelineRangeName::parse(&tok) {
+                name = Some(r);
+                continue;
+            }
+        }
+        if let Some((p, x)) = parse_timeline_offset(&tok) {
+            if percent.is_none() && px.is_none() {
+                percent = p;
+                px = x;
+            }
+        }
+    }
+    AnimationRangeEdge::Offset { name, percent, px }
+}
+
+fn parse_range_edges(v: &str, end: bool) -> Vec<AnimationRangeEdge> {
+    split_commas(v).iter().map(|part| parse_range_edge(part, end)).collect()
+}
+
+fn parse_animation_range_shorthand(v: &str) -> (Vec<AnimationRangeEdge>, Vec<AnimationRangeEdge>) {
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    for part in split_commas(v) {
+        let toks = crate::values::split_top_level_ws(part.trim());
+        if toks.is_empty() {
+            continue;
+        }
+        if toks.len() == 1 && toks[0].eq_ignore_ascii_case("normal") {
+            starts.push(AnimationRangeEdge::Normal);
+            ends.push(AnimationRangeEdge::Normal);
+            continue;
+        }
+        let mut edges: Vec<AnimationRangeEdge> = Vec::new();
+        let mut i = 0usize;
+        while i < toks.len() {
+            let tok = &toks[i];
+            if let Some(r) = TimelineRangeName::parse(tok) {
+                let mut percent = None;
+                let mut px = None;
+                if i + 1 < toks.len() {
+                    if let Some((p, x)) = parse_timeline_offset(&toks[i + 1]) {
+                        percent = p;
+                        px = x;
+                        i += 1;
+                    }
+                }
+                edges.push(AnimationRangeEdge::Offset { name: Some(r), percent, px });
+            } else if let Some((p, x)) = parse_timeline_offset(tok) {
+                edges.push(AnimationRangeEdge::Offset { name: None, percent: p, px: x });
+            }
+            i += 1;
+        }
+        match edges.len() {
+            0 => {
+                starts.push(AnimationRangeEdge::Normal);
+                ends.push(AnimationRangeEdge::Normal);
+            }
+            1 => {
+                let e = edges[0];
+                starts.push(e);
+                match e {
+                    AnimationRangeEdge::Offset { name: Some(r), .. } => {
+                        ends.push(AnimationRangeEdge::Offset { name: Some(r), percent: None, px: None });
+                    }
+                    _ => ends.push(AnimationRangeEdge::Normal),
+                }
+            }
+            _ => {
+                starts.push(edges[0]);
+                ends.push(edges[1]);
+            }
+        }
+    }
+    (starts, ends)
+}
+
 fn parse_animation_shorthand(style: &mut ComputedStyle, value: &str) {
+    // The `animation` shorthand resets the reset-only timeline and range
+    // longhands to their initial values.
+    style.animation_timelines.clear();
+    style.animation_range_starts.clear();
+    style.animation_range_ends.clear();
     let mut names = Vec::new();
     let mut durations = Vec::new();
     let mut delays = Vec::new();

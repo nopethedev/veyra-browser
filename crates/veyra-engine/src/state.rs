@@ -265,6 +265,8 @@ pub struct DomState {
     /// painting, screenshots and `devicePixelRatio` do.
     pub dpr: f32,
     pub scroll: Point,
+    /// Scroll offsets of nested scroll containers (scroller node -> offset).
+    pub element_scroll: HashMap<NodeId, Point>,
     pub storage: HashMap<String, String>,
     pub session_storage: HashMap<String, String>,
     pub focused: Option<NodeId>,
@@ -442,6 +444,7 @@ impl DomState {
             viewport,
             dpr: 1.0,
             scroll: Point::ZERO,
+            element_scroll: HashMap::new(),
             storage: HashMap::new(),
             session_storage: HashMap::new(),
             focused: None,
@@ -809,6 +812,30 @@ impl DomState {
             self.dirty = true;
             self.transition_layout_frame = true;
         }
+    }
+
+    /// Updates live scroll offsets in the style engine's timeline geometry
+    /// and marks animated targets dirty when a scroll-driven timeline moved.
+    pub fn notify_timeline_scroll(
+        &mut self,
+        root: Option<Point>,
+        node: Option<(NodeId, Point)>,
+    ) -> bool {
+        let mut changed = false;
+        if let Some(p) = root {
+            changed |= self.styles.set_root_scroll(p);
+        }
+        if let Some((n, p)) = node {
+            changed |= self.styles.set_node_scroll(n, p);
+        }
+        if !changed {
+            return false;
+        }
+        let targets = self.styles.scroll_timeline_animation_nodes();
+        for n in &targets {
+            self.mark_style_dirty(*n);
+        }
+        !targets.is_empty()
     }
 
     pub fn restyle_dirty(&mut self) {

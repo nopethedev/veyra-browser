@@ -1055,7 +1055,10 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     define(&g, "scrollTo", it.native("scrollTo", 2, move |it, _, args| {
         let x = it.to_number_value(&arg(&args, 0)).unwrap_or(0.0);
         let y = it.to_number_value(&arg(&args, 1)).unwrap_or(0.0);
-        st.borrow_mut().scroll = Point::new(x as f32, y as f32);
+        let mut s = st.borrow_mut();
+        let p = Point::new(x as f32, y as f32);
+        s.scroll = p;
+        s.notify_timeline_scroll(Some(p), None);
         Ok(Value::Undefined)
     }));
     let st = state.clone();
@@ -1063,7 +1066,9 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         let x = it.to_number_value(&arg(&args, 0)).unwrap_or(0.0) as f32;
         let y = it.to_number_value(&arg(&args, 1)).unwrap_or(0.0) as f32;
         let mut s = st.borrow_mut();
-        s.scroll = Point::new(s.scroll.x + x, s.scroll.y + y);
+        let p = Point::new(s.scroll.x + x, s.scroll.y + y);
+        s.scroll = p;
+        s.notify_timeline_scroll(Some(p), None);
         Ok(Value::Undefined)
     }));
     define(&g, "alert", it.native("alert", 1, |it, _, args| {

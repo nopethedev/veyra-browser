@@ -13,6 +13,60 @@ use crate::bindings::{arg, getset, getter, method, node_of, set_attribute, wrap,
 use crate::event_api::dispatch_event;
 use crate::state::{DomState, Mutation};
 
+fn is_document_scroller(s: &DomState, n: NodeId) -> bool {
+    s.doc.document_element() == Some(n) || s.doc.tag_name(n) == "body"
+}
+
+fn element_scroll_state(
+    st: &Rc<RefCell<DomState>>,
+    n: NodeId,
+) -> (bool, Point, Point) {
+    let s = st.borrow();
+    if is_document_scroller(&s, n) {
+        let max = Point::new(
+            (s.content_size.w - s.viewport.w).max(0.0),
+            (s.content_size.h - s.viewport.h).max(0.0),
+        );
+        return (true, s.scroll, max);
+    }
+    let m = s.metrics.get(&n).copied().unwrap_or_default();
+    let pad = m.border_box.inset(&m.border);
+    let cw = pad.w.max(0.0);
+    let ch = pad.h.max(0.0);
+    let sw = cw.max(m.scroll.w);
+    let sh = ch.max(m.scroll.h);
+    let cur = s
+        .element_scroll
+        .get(&n)
+        .copied()
+        .unwrap_or(Point::ZERO);
+    (false, cur, Point::new((sw - cw).max(0.0), (sh - ch).max(0.0)))
+}
+
+fn set_element_scroll(
+    st: &Rc<RefCell<DomState>>,
+    n: NodeId,
+    left: Option<f32>,
+    top: Option<f32>,
+    relative: bool,
+) {
+    crate::page::Page::flush_layout(st);
+    let (is_root, cur, max) = element_scroll_state(st, n);
+    let mut want_x = left.map(|v| if relative { cur.x + v } else { v }).unwrap_or(cur.x);
+    let mut want_y = top.map(|v| if relative { cur.y + v } else { v }).unwrap_or(cur.y);
+    want_x = want_x.clamp(0.0, max.x.floor().max(0.0));
+    want_y = want_y.clamp(0.0, max.y.floor().max(0.0));
+    let p = Point::new(want_x, want_y);
+    let mut s = st.borrow_mut();
+    if is_root {
+        s.scroll = p;
+        s.notify_timeline_scroll(Some(p), None);
+    } else {
+        s.element_scroll.insert(n, p);
+        s.notify_timeline_scroll(None, Some((n, p)));
+    }
+}
+
 /// Writes character data in place and reports it as a mutation, so style and
 /// layout see the new text on the next read (pages edit `<style>` rules by
 /// assigning `firstChild.data`).
@@ -1251,7 +1305,13 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         ("scrollTop", 8),
         ("scrollLeft", 9),
     ] {
-        getter(it, obj, name, state, node, move |_, st, n| {
+        getset(
+            it,
+            obj,
+            name,
+            state,
+            node,
+            move |_, st, n| {
             crate::page::Page::flush_layout(st);
             let s = st.borrow();
             let metrics = s.metrics.get(&n).copied().unwrap_or_default();
@@ -1297,8 +1357,14 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             };
             // Chromium's metrics are integers: the layout unit is rounded.
             let px = |v: f32| v.round() as f64;
-            let scroll_top = if is_root { s.scroll.y as f64 } else { 0.0 };
-            let scroll_left = if is_root { s.scroll.x as f64 } else { 0.0 };
+            let scroller = is_document_scroller(&s, n);
+            let off = if scroller {
+                s.scroll
+            } else {
+                s.element_scroll.get(&n).copied().unwrap_or(Point::ZERO)
+            };
+            let scroll_top = off.y as f64;
+            let scroll_left = off.x as f64;
             Ok(Value::Number(match field {
                 0 => px(rect.w),
                 1 => px(rect.h),
@@ -1308,13 +1374,23 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                 5 => px(client_h),
                 6 => px(scroll_w),
                 7 => px(scroll_h),
-                // The root element scrolls the page; anything else has no
-                // scroll offset Veyra tracks yet.
                 8 => scroll_top,
                 9 => scroll_left,
                 _ => 0.0,
             }))
-        });
+            },
+            move |it, st, n, v| {
+                if field == 8 || field == 9 {
+                    let val = it.to_number_value(&v).unwrap_or(0.0) as f32;
+                    if field == 8 {
+                        set_element_scroll(st, n, None, Some(val), false);
+                    } else {
+                        set_element_scroll(st, n, Some(val), None, false);
+                    }
+                }
+                Ok(())
+            },
+        );
     }
 
     method(it, obj, "getAttribute", 1, state, node, |it, st, n, args| {
@@ -1876,10 +1952,29 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         Ok(Value::Undefined)
     });
     method(it, obj, "scrollIntoView", 0, state, node, |_, _, _, _| Ok(Value::Undefined));
-    // Element scrolling APIs. Veyra paints a whole document, so these are
-    // accepted no-ops rather than missing methods that abort page code.
-    for name in ["scrollTo", "scrollBy", "scroll"] {
-        method(it, obj, name, 2, state, node, |_, _, _, _| Ok(Value::Undefined));
+    for (name, relative) in [("scrollTo", false), ("scrollBy", true), ("scroll", false)] {
+        method(it, obj, name, 2, state, node, move |it, st, n, args| {
+            let a0 = arg(&args, 0);
+            let (left, top) = if a0.as_object().is_some() && a0.as_str().is_none() {
+                let l = it
+                    .get_member(a0.clone(), "left")
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v as f32);
+                let t = it
+                    .get_member(a0, "top")
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .map(|v| v as f32);
+                (l, t)
+            } else {
+                let l = a0.as_f64().map(|v| v as f32);
+                let t = arg(&args, 1).as_f64().map(|v| v as f32);
+                (l, t)
+            };
+            set_element_scroll(st, n, left, top, relative);
+            Ok(Value::Undefined)
+        });
     }
     method(it, obj, "animate", 1, state, node, |it, st, n, args| {
         crate::waapi_api::element_animate(it, st, n, args)
