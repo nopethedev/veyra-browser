@@ -986,6 +986,48 @@ x</pre></div>`),
        <div data-t=b class="b"><div data-t=y class="y"></div><div data-t=z2 class="z"></div></div>`),
   },
 
+  // ---- modern CSS colours ---------------------------------------------
+  {
+    name: 'modern-colour-spaces', group: 'color',
+    html: page(`
+      .oklch { background-color: oklch(0.7 0.1 120); color: oklab(0.7 -0.1 0.1); }
+      .lab { background-color: lab(50% 40 30); color: lch(50% 40 30); }
+      .p3 { background-color: color(display-p3 0.5 0.4 0.3); color: color(srgb-linear 0.2 0.4 0.6); }
+      .linear { background-color: color(srgb-linear 0.2 0.4 0.6); color: color(srgb 1 0 0); }
+      .oklch, .lab, .p3, .linear { width: 30px; height: 20px; }`,
+      `<div data-t=a data-c=a class=oklch></div>
+       <div data-t=b data-c=b class=lab></div>
+       <div data-t=c data-c=c class=p3></div>
+       <div data-t=d data-c=d class=linear></div>`),
+  },
+  {
+    name: 'colour-mix-spaces', group: 'color',
+    html: page(`
+      .a { background-color: color-mix(in srgb, red 30%, blue); }
+      .b { background-color: color-mix(in oklch, red, blue); }
+      .c { background-color: color-mix(in oklab, red, blue); }
+      .d { background-color: color-mix(in lab, red, blue); }
+      .e { background-color: color-mix(in lch, red, blue); }
+      .f { background-color: color-mix(in srgb, red 20%, blue 20%); }
+      .g { color: #333; background-color: color-mix(in srgb, currentColor 25%, white); }
+      .h { background-color: color-mix(in srgb, color-mix(in srgb, red, white) 50%, blue); }
+      .i { background-color: color-mix(in oklch longer hue, red, blue); }
+      .j { background-color: color-mix(in hsl, red, blue); }
+      .k { background-color: color-mix(in display-p3, red, blue); }
+      .a, .b, .c, .d, .e, .f, .g, .h, .i, .j, .k { width: 30px; height: 20px; }`,
+      `<div data-t=a data-c=a class=a></div>
+       <div data-t=b data-c=b class=b></div>
+       <div data-t=c data-c=c class=c></div>
+       <div data-t=d data-c=d class=d></div>
+       <div data-t=e data-c=e class=e></div>
+       <div data-t=f data-c=f class=f></div>
+       <div data-t=g data-c=g class=g></div>
+       <div data-t=h data-c=h class=h></div>
+       <div data-t=i data-c=i class=i></div>
+       <div data-t=j data-c=j class=j></div>
+       <div data-t=k data-c=k class=k></div>`),
+  },
+
 ];
 
 const wanted = process.argv.slice(2);
@@ -1008,6 +1050,26 @@ const SAMPLE = `(function () {
       cw: el.clientWidth, ch: el.clientHeight,
       sw: el.scrollWidth, sh: el.scrollHeight,
     };
+  }
+  const probes = document.querySelectorAll('[data-c]');
+  if (probes.length) {
+    const cv = document.createElement('canvas');
+    cv.width = 1; cv.height = 1;
+    const ctx = cv.getContext('2d');
+    const sample = (css) => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = css;
+      ctx.fillRect(0, 0, 1, 1);
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+    };
+    out.colors = {};
+    for (const el of probes) {
+      const cs = getComputedStyle(el);
+      out.colors[el.getAttribute('data-c')] = {
+        bg: sample(cs.backgroundColor),
+        fg: sample(cs.color),
+      };
+    }
   }
   const de = document.documentElement;
   out.doc = { clientWidth: de.clientWidth, scrollWidth: de.scrollWidth, scrollHeight: de.scrollHeight };
@@ -1057,6 +1119,25 @@ for (const c of selected) {
         const d = Math.abs(a[k] - b[k]);
         if (d > TOLERANCE) {
           entry.diffs.push({ key, kind: k, chrome: round(a[k]), veyra: round(b[k]), delta: round(d) });
+        }
+      }
+    }
+    for (const key of Object.keys(entry.chrome.colors || {})) {
+      const a = entry.chrome.colors[key];
+      const b = entry.veyra.colors && entry.veyra.colors[key];
+      if (!b) {
+        entry.diffs.push({ key, kind: 'color-missing' });
+        continue;
+      }
+      for (const ch of ['bg', 'fg']) {
+        for (let i = 0; i < 4; i++) {
+          const delta = Math.abs(a[ch][i] - b[ch][i]);
+          if (delta > 2) {
+            entry.diffs.push({
+              key: `${key}.${ch}[${i}]`, kind: 'color',
+              chrome: a[ch].join(','), veyra: b[ch].join(','), delta,
+            });
+          }
         }
       }
     }

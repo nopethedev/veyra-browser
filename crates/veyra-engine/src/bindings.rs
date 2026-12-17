@@ -281,9 +281,8 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             }),
         );
         // Answering `true` to everything made feature detection useless: a
-        // page took the modern path (`subgrid`, `color-mix()`, `&` nesting)
-        // and Veyra then failed to render it. `supports` reports what the
-        // style engine actually implements.
+        // page took a modern path Veyra could not render (such as `subgrid`).
+        // `supports` reports what the style engine actually implements.
         define(
             &css_obj,
             "supports",

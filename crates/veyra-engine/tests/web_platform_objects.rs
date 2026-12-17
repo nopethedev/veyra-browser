@@ -440,6 +440,26 @@ fn css_nesting_applies_to_stylesheets_and_supports_reports_it() {
 }
 
 #[test]
+fn modern_colours_paint_and_supports_reports_them() {
+    let mut page = page_with(
+        "<!doctype html><style>body{margin:0}.a{width:30px;height:20px;background-color:oklch(0.7 0.1 120);color:color-mix(in srgb, red, blue)}.b{width:30px;height:20px;background-color:color(display-p3 0.5 0.4 0.3);border:1px solid lab(50% 40 30)}</style><div class=a></div><div class=b></div>"
+    );
+    assert_eq!(
+        eval(
+            &mut page,
+            r#"var a = getComputedStyle(document.querySelector('.a'));
+            var b = getComputedStyle(document.querySelector('.b'));
+            [a.backgroundColor, a.color, b.backgroundColor, b.borderColor,
+             CSS.supports('color', 'oklch(0.7 0.1 120)'),
+             CSS.supports('background-color', 'color-mix(in srgb, red, blue)'),
+             CSS.supports('color', 'oklch(50% 0.1)'),
+             CSS.supports('color', 'oklch(from red l c h)')].join('|')"#
+        ),
+        "rgb(150, 168, 94)|rgb(128, 0, 128)|rgb(132, 101, 73)|rgb(187, 88, 70)|true|true|false|false"
+    );
+}
+
+#[test]
 fn grid_row_span_from_the_start_line_is_honoured_by_auto_placement() {
     let mut page = page_with(
         "<!doctype html><style>body{margin:0}.g{display:grid;grid-template-columns:1fr 2fr 1fr;grid-template-rows:20px 20px;gap:4px;width:300px}\

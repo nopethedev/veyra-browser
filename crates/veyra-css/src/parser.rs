@@ -1313,15 +1313,14 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         return false;
     }
     for unsupported in [
-        "lab(",
-        "lch(",
-        "oklab(",
-        "oklch(",
-        "color-mix(",
-        "color(",
         "light-dark(",
         "rgb(from ",
         "hsl(from ",
+        "lab(from ",
+        "lch(from ",
+        "oklab(from ",
+        "oklch(from ",
+        "color(from ",
         "anchor(",
         "anchor-size(",
         "calc-size(",
@@ -1336,6 +1335,18 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         if value.contains(unsupported) {
             return false;
         }
+    }
+    let modern_color = ["color-mix(", "lab(", "lch(", "oklab(", "oklch(", "color("]
+        .iter()
+        .any(|f| value.contains(f));
+    if modern_color
+        && (prop == "color"
+            || prop.ends_with("-color")
+            || matches!(prop.as_str(), "fill" | "stroke" | "caret-color" | "accent-color"))
+        && value != "currentcolor"
+        && veyra_common::Color::parse(&value).is_none()
+    {
+        return false;
     }
     keyword_value_valid(&prop, &value)
 }
@@ -1905,13 +1916,24 @@ mod tests {
             @supports (display: grid) { a { display: grid } }
             @supports (color: lab(50% 0 0)) { a { color: lab(50% 0 0) } }
             @supports not (color: lab(50% 0 0)) { a { color: blue } }
+            @supports not (color: oklch(from red l c h)) { a { color: green } }
+            @supports not (color: oklch(50% 0.1)) { a { color: purple } }
+            @supports not (display: subgrid) { a { display: block } }
         "#;
         let sheet = parse_stylesheet(css, &base(), Origin::Author);
-        assert_eq!(sheet.rules.len(), 3);
         let values: Vec<&str> = sheet.rules.iter().flat_map(|r| r.declarations.iter().map(|d| d.value.as_str())).collect();
         assert!(values.contains(&"grid"));
-        assert!(values.contains(&"blue"));
-        assert!(!values.iter().any(|v| v.starts_with("lab(")));
+        assert!(values.contains(&"lab(50% 0 0)"));
+        assert!(values.contains(&"green"));
+        assert!(values.contains(&"purple"));
+        assert!(values.contains(&"block"));
+        assert!(!values.contains(&"blue"));
+        assert!(!values.contains(&"oklch(from red l c h)"));
+        assert!(!values.contains(&"oklch(50% 0.1)"));
+        assert!(!values.contains(&"subgrid"));
+        assert!(supports_declaration("color", "color-mix(in srgb, red, blue)"));
+        assert!(supports_declaration("background-color", "oklch(0.7 0.1 120)"));
+        assert!(!supports_declaration("color", "color-mix(in srgb, red)"));
     }
 
     #[test]

@@ -50,8 +50,17 @@ Layout, measured with `scripts/layout_conformance.mjs` (case count in brackets):
 JavaScript and CSS APIs:
 
 - `CSS.supports()` answers from the same evaluator as `@supports`, so the two
-  cannot disagree; `subgrid`, `color-mix()`, `oklch()`, anchors, view/scroll
-  timelines and `font-variation-settings` report unsupported.
+  cannot disagree; `subgrid`, anchors, view/scroll timelines,
+  `font-variation-settings` and relative colour syntax report unsupported.
+- **Modern CSS colours** `oklch()`, `oklab()`, `lab()`, `lch()`, `color()`
+  (`srgb`, `srgb-linear`, `display-p3`) and `color-mix()` in `srgb`,
+  `srgb-linear`, `display-p3`, `hsl`, `lab`, `lch`, `oklab` and `oklch`
+  (including hue interpolation methods and alpha premultiplication) are parsed and converted to sRGB for
+  painting, gradients, borders, shadows and canvas/SVG. `currentcolor` works
+  inside `color-mix()`, and `CSS.supports` validates these values. Pinned by
+  colour-space unit tests, a style test, an engine test and Chromium
+  conformance cases `color/modern-colour-spaces` and `color/colour-mix-spaces`.
+  Relative colour syntax (`oklch(from ...)`) is still unsupported.
 - **CSS nesting** (`&`, implicit descendant selectors, nested selector lists,
   and nested `@media`/`@supports`/`@container`/`@layer`) is expanded when the
   stylesheet is parsed into ordinary selectors, with the parent wrapped in

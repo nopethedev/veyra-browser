@@ -1623,11 +1623,7 @@ pub fn strip_quotes(s: &str) -> String {
 }
 
 pub fn parse_color_value(text: &str, current_color: Color) -> Option<Color> {
-    let t = text.trim();
-    if t.eq_ignore_ascii_case("currentcolor") {
-        return Some(current_color);
-    }
-    Color::parse(t)
+    Color::parse_with_current(text.trim(), current_color)
 }
 
 /// Basic CSS colour functions used by gradients (returns stop list).

@@ -3089,6 +3089,7 @@ mod tests {
     fn light_dark_follows_color_scheme() {
         let c = ctx();
         let mut s = ComputedStyle::initial();
+
         s.apply("color", "light-dark(#eee, #222)", &c);
         assert_eq!(s.color, Color::rgb(238, 238, 238));
         s.apply("color-scheme", "dark", &c);
@@ -3098,6 +3099,28 @@ mod tests {
         assert_eq!(s.background_color, Color::rgb(0, 0, 0));
     }
 
+    #[test]
+    fn modern_colours_apply_to_paint_properties() {
+        let c = ctx();
+        let mut s = ComputedStyle::initial();
+        s.apply("color", "oklch(0.7 0.1 120)", &c);
+        s.apply("background-color", "color-mix(in srgb, red, blue)", &c);
+        s.apply("border", "2px solid lab(50% 40 30)", &c);
+        s.apply("background-image", "linear-gradient(color-mix(in oklch, red, blue), color(display-p3 0.5 0.4 0.3))", &c);
+        let close = |got: Color, r: u8, g: u8, b: u8| {
+            let d = |a: u8, b: u8| (a as i32 - b as i32).abs();
+            assert!(d(got.r, r) <= 1 && d(got.g, g) <= 1 && d(got.b, b) <= 1,
+                "{got:?} vs ({r},{g},{b})");
+        };
+        close(s.color, 150, 168, 94);
+        close(s.background_color, 128, 0, 128);
+        close(s.border_color[0], 187, 88, 70);
+        let layer = &s.background_layers[0];
+        let grad = layer.gradient.as_ref().expect("gradient");
+        assert_eq!(grad.1.len(), 2);
+        close(grad.1[0].color, 186, 0, 194);
+        close(grad.1[1].color, 132, 101, 73);
+    }
     #[test]
     fn unitless_calc_line_height_inherits_as_factor() {
         let c = ctx();
