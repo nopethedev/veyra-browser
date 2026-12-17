@@ -1785,11 +1785,8 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         }
         Ok(obj)
     });
-    // Veyra does not implement CSS animations or transitions yet, so an element
-    // has no running animations. Page code calls this to cancel or wait for
-    // them; an empty list is what a page with no active animations sees.
-    method(it, obj, "getAnimations", 0, state, node, |it, _, _, _| {
-        Ok(it.array_from(vec![]))
+    method(it, obj, "getAnimations", 0, state, node, |it, st, n, _| {
+        crate::waapi_api::get_animations(it, st, Some(n))
     });
     // Chromium's DOMRect exposes toJSON(); libraries snapshot geometry with it
     // (and `JSON.stringify(rect)` relies on it). Without it they throw.
@@ -1885,23 +1882,12 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         method(it, obj, name, 2, state, node, |_, _, _, _| Ok(Value::Undefined));
     }
     method(it, obj, "animate", 1, state, node, |it, _, _, _| {
-        let animation = it.object();
-        if let Some(o) = animation.as_object() {
-            define(o, "currentTime", Value::Number(0.0));
-            define(o, "playState", Value::string("finished"));
-            define(o, "onfinish", Value::Null);
-            define(o, "oncancel", Value::Null);
-            define(o, "effect", it.object());
-            for name in ["play", "pause", "cancel", "finish", "reverse", "commitStyles", "persist"] {
-                define(o, name, it.native(name, 0, |_, _, _| Ok(Value::Undefined)));
-            }
-            let (p, d) = it.new_promise();
-            it.resolve_promise(&d, animation.clone());
-            define(o, "finished", p);
-        }
-        Ok(animation)
+        let effect = it.object();
+        Ok(crate::waapi_api::script_animation(it, effect))
     });
-    method(it, obj, "getAnimations", 0, state, node, |it, _, _, _| Ok(it.array_from(vec![])));
+    method(it, obj, "getAnimations", 0, state, node, |it, st, n, _| {
+        crate::waapi_api::get_animations(it, st, Some(n))
+    });
 
     let tag = state.borrow().doc.tag_name(node).to_string();
     // `HTMLMediaElement` surface: pages drive autoplaying hero videos through
@@ -2052,9 +2038,8 @@ pub fn define_document_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<Dom
     }
     define(obj, "fonts", fonts);
 
-    // No animations are running (see `Element.prototype.getAnimations`).
-    method(it, obj, "getAnimations", 0, state, root, |it, _, _, _| {
-        Ok(it.array_from(vec![]))
+    method(it, obj, "getAnimations", 0, state, root, |it, st, _, _| {
+        crate::waapi_api::get_animations(it, st, None)
     });
     method(it, obj, "getElementById", 1, state, root, |it, st, _, args| {
         let id = it.to_string(&arg(&args, 0))?;

@@ -730,8 +730,53 @@ pub struct AnimationEvent {
     pub elapsed_ms: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaapiKind {
+    Animation,
+    Transition,
+}
+
+#[derive(Debug, Clone)]
+pub struct WaapiTiming {
+    pub delay_ms: f64,
+    pub duration_ms: f64,
+    pub iterations: f64,
+    pub direction: &'static str,
+    pub fill: &'static str,
+    pub easing: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct WaapiAnimationInfo {
+    pub kind: WaapiKind,
+    pub id: u64,
+    pub node: NodeId,
+    pub name: String,
+    pub play_state: &'static str,
+    pub current_time_ms: Option<f64>,
+    pub timing: WaapiTiming,
+    pub active_time_ms: f64,
+    pub progress: Option<f32>,
+    pub current_iteration: Option<f64>,
+    pub end_time_ms: f64,
+    pub playback_rate: f64,
+}
+
+#[derive(Debug, Clone)]
+struct RetiredWaapi {
+    kind: WaapiKind,
+    id: u64,
+    node: NodeId,
+    name: String,
+    play_state: &'static str,
+    timing: WaapiTiming,
+    end_time_ms: f64,
+    playback_rate: f64,
+}
+
 #[derive(Debug, Clone)]
 struct ActiveAnimation {
+    id: u64,
     node: NodeId,
     slot: usize,
     name: String,
@@ -745,6 +790,8 @@ struct ActiveAnimation {
     steps: Vec<crate::parser::KeyframeStep>,
     elapsed_ms: f64,
     last_tick: Instant,
+    playback_rate: f32,
+    script_override: Option<crate::style::AnimationPlayState>,
     started: bool,
     finished: bool,
     iteration_fired: u32,
@@ -753,7 +800,11 @@ struct ActiveAnimation {
 impl ActiveAnimation {
     fn elapsed_at(&self, now: Instant) -> f64 {
         if self.play_state == crate::style::AnimationPlayState::Running && !self.finished {
-            self.elapsed_ms + now.saturating_duration_since(self.last_tick).as_secs_f64() * 1000.0
+            (self.elapsed_ms
+                + now.saturating_duration_since(self.last_tick).as_secs_f64()
+                    * 1000.0
+                    * self.playback_rate as f64)
+                .max(0.0)
         } else {
             self.elapsed_ms
         }
@@ -761,6 +812,38 @@ impl ActiveAnimation {
 
     fn active_time_at(&self, now: Instant) -> f64 {
         self.elapsed_at(now) - self.delay_ms as f64
+    }
+
+    fn end_time_ms(&self) -> f64 {
+        if self.iteration_count.is_infinite() {
+            f64::INFINITY
+        } else {
+            self.delay_ms as f64
+                + self.iteration_count as f64 * self.duration_ms.max(0.0) as f64
+        }
+    }
+}
+
+fn animation_waapi_timing(a: &ActiveAnimation) -> WaapiTiming {
+    let direction = match a.direction {
+        crate::style::AnimationDirection::Normal => "normal",
+        crate::style::AnimationDirection::Reverse => "reverse",
+        crate::style::AnimationDirection::Alternate => "alternate",
+        crate::style::AnimationDirection::AlternateReverse => "alternate-reverse",
+    };
+    let fill = match a.fill_mode {
+        crate::style::AnimationFillMode::None => "none",
+        crate::style::AnimationFillMode::Forwards => "forwards",
+        crate::style::AnimationFillMode::Backwards => "backwards",
+        crate::style::AnimationFillMode::Both => "both",
+    };
+    WaapiTiming {
+        delay_ms: a.delay_ms as f64,
+        duration_ms: a.duration_ms.max(0.0) as f64,
+        iterations: a.iteration_count as f64,
+        direction,
+        fill,
+        easing: a.timing.css(),
     }
 }
 
@@ -830,15 +913,48 @@ fn desired_animations(style: &ComputedStyle) -> Vec<DesiredAnimation> {
 
 #[derive(Debug, Clone)]
 struct ActiveTransition {
+    id: u64,
     node: NodeId,
     property: String,
     start_style: Rc<ComputedStyle>,
-    start_at: std::time::Instant,
+    elapsed_ms: f64,
+    last_tick: std::time::Instant,
+    playback_rate: f32,
+    paused: bool,
     duration_ms: f32,
     delay_ms: f32,
     timing: crate::style::TransitionTiming,
     run_fired: bool,
     start_fired: bool,
+}
+
+impl ActiveTransition {
+    fn elapsed_at(&self, now: Instant) -> f64 {
+        if self.paused {
+            self.elapsed_ms
+        } else {
+            (self.elapsed_ms
+                + now.saturating_duration_since(self.last_tick).as_secs_f64()
+                    * 1000.0
+                    * self.playback_rate as f64)
+                .max(0.0)
+        }
+    }
+
+    fn end_time_ms(&self) -> f64 {
+        self.delay_ms as f64 + self.duration_ms.max(0.0) as f64
+    }
+}
+
+fn transition_waapi_timing(t: &ActiveTransition) -> WaapiTiming {
+    WaapiTiming {
+        delay_ms: t.delay_ms as f64,
+        duration_ms: t.duration_ms.max(0.0) as f64,
+        iterations: 1.0,
+        direction: "normal",
+        fill: "backwards",
+        easing: t.timing.css(),
+    }
 }
 
 pub struct StyleEngine {
@@ -909,6 +1025,9 @@ pub struct StyleEngine {
     pending_transition_events: Vec<TransitionEvent>,
     active_animations: Vec<ActiveAnimation>,
     pending_animation_events: Vec<AnimationEvent>,
+    next_waapi_id: u64,
+    cancelled_animations: Vec<(NodeId, usize, String)>,
+    retired_waapi: Vec<RetiredWaapi>,
     pub changed_style_nodes: Vec<NodeId>,
     pub changed_style_pseudos: Vec<(NodeId, PseudoElement)>,
 }
@@ -1188,6 +1307,9 @@ impl StyleEngine {
             pending_transition_events: Vec::new(),
             active_animations: Vec::new(),
             pending_animation_events: Vec::new(),
+            next_waapi_id: 1,
+            cancelled_animations: Vec::new(),
+            retired_waapi: Vec::new(),
             changed_style_nodes: Vec::new(),
             changed_style_pseudos: Vec::new(),
         }
@@ -1239,21 +1361,38 @@ impl StyleEngine {
                 };
                 let mut cancelled: Vec<(NodeId, String, f64)> = Vec::new();
                 for key in changed {
-                    let elapsed = self
+                    let old = self
                         .active_transitions
                         .iter()
                         .find(|t| t.node == node && t.property == key)
-                        .map(|t| now.duration_since(t.start_at).as_secs_f64() * 1000.0);
-                    self.active_transitions.retain(|t| !(t.node == node && t.property == key));
-                    if let Some(ms) = elapsed {
-                        cancelled.push((node, key.clone(), ms));
+                        .cloned();
+                    if let Some(t) = &old {
+                        let elapsed = t.elapsed_at(now);
+                        cancelled.push((node, key.clone(), elapsed));
+                        self.retire_waapi(
+                            WaapiKind::Transition,
+                            t.id,
+                            t.node,
+                            t.property.clone(),
+                            "idle",
+                            transition_waapi_timing(t),
+                            t.end_time_ms(),
+                            t.playback_rate as f64,
+                        );
                     }
+                    self.active_transitions.retain(|t| !(t.node == node && t.property == key));
                     if let Some((duration_ms, delay_ms, timing)) = style.transition_for(&key) {
+                        let id = self.next_waapi_id;
+                        self.next_waapi_id += 1;
                         self.active_transitions.push(ActiveTransition {
+                            id,
                             node,
                             property: key.clone(),
                             start_style: current.clone(),
-                            start_at: now,
+                            elapsed_ms: 0.0,
+                            last_tick: now,
+                            playback_rate: 1.0,
+                            paused: false,
                             duration_ms,
                             delay_ms,
                             timing,
@@ -1289,12 +1428,26 @@ impl StyleEngine {
                 }
             });
             for t in removed {
+                let elapsed = t.elapsed_at(now);
                 self.pending_transition_events.push(TransitionEvent {
                     node,
                     kind: TransitionEventKind::Cancel,
-                    property: t.property,
-                    elapsed_ms: now.duration_since(t.start_at).as_secs_f64() * 1000.0,
+                    property: t.property.clone(),
+                    elapsed_ms: elapsed,
                 });
+                let timing = transition_waapi_timing(&t);
+                let end_time = t.end_time_ms();
+                let rate = t.playback_rate as f64;
+                self.retire_waapi(
+                    WaapiKind::Transition,
+                    t.id,
+                    t.node,
+                    t.property,
+                    "idle",
+                    timing,
+                    end_time,
+                    rate,
+                );
             }
         }
         self.transition_targets.insert(node, style.clone());
@@ -1330,6 +1483,14 @@ impl StyleEngine {
 
     fn sync_animations(&mut self, node: NodeId, style: &ComputedStyle, now: Instant) {
         let desired = desired_animations(style);
+        // Forget cancellation records once the CSS animation list stops naming
+        // them, so adding the same name again later starts a new animation.
+        self.cancelled_animations.retain(|(n, slot, name)| {
+            *n != node
+                || desired
+                    .iter()
+                    .any(|s| s.slot == *slot && s.name == *name)
+        });
         let mut existing = Vec::new();
         let mut others = Vec::with_capacity(self.active_animations.len());
         for anim in self.active_animations.drain(..) {
@@ -1342,6 +1503,13 @@ impl StyleEngine {
         self.active_animations = others;
         let mut kept = Vec::new();
         for spec in desired {
+            if self
+                .cancelled_animations
+                .iter()
+                .any(|(n, slot, name)| *n == node && *slot == spec.slot && *name == spec.name)
+            {
+                continue;
+            }
             if let Some(pos) = existing
                 .iter()
                 .position(|a| a.slot == spec.slot && a.name == spec.name)
@@ -1354,11 +1522,14 @@ impl StyleEngine {
                 a.iteration_count = spec.iteration_count;
                 a.direction = spec.direction;
                 a.fill_mode = spec.fill_mode;
-                a.play_state = spec.play_state;
+                a.play_state = a.script_override.unwrap_or(spec.play_state);
                 a.timing = spec.timing;
                 kept.push(a);
             } else if let Some(steps) = self.keyframe_steps_for(&spec.name) {
+                let id = self.next_waapi_id;
+                self.next_waapi_id += 1;
                 kept.push(ActiveAnimation {
+                    id,
                     node,
                     slot: spec.slot,
                     name: spec.name,
@@ -1372,6 +1543,8 @@ impl StyleEngine {
                     steps,
                     elapsed_ms: 0.0,
                     last_tick: now,
+                    playback_rate: 1.0,
+                    script_override: None,
                     started: false,
                     finished: false,
                     iteration_fired: 0,
@@ -1380,6 +1553,17 @@ impl StyleEngine {
         }
         for a in existing {
             let elapsed = a.elapsed_at(now);
+            let timing = animation_waapi_timing(&a);
+            self.retire_waapi(
+                WaapiKind::Animation,
+                a.id,
+                a.node,
+                a.name.clone(),
+                "idle",
+                timing,
+                a.end_time_ms(),
+                a.playback_rate as f64,
+            );
             self.pending_animation_events.push(AnimationEvent {
                 node,
                 kind: AnimationEventKind::Cancel,
@@ -1388,6 +1572,32 @@ impl StyleEngine {
             });
         }
         self.active_animations.extend(kept);
+    }
+
+    fn retire_waapi(
+        &mut self,
+        kind: WaapiKind,
+        id: u64,
+        node: NodeId,
+        name: String,
+        play_state: &'static str,
+        timing: WaapiTiming,
+        end_time_ms: f64,
+        playback_rate: f64,
+    ) {
+        if self.retired_waapi.len() > 1024 {
+            self.retired_waapi.drain(..256);
+        }
+        self.retired_waapi.push(RetiredWaapi {
+            kind,
+            id,
+            node,
+            name,
+            play_state,
+            timing,
+            end_time_ms,
+            playback_rate,
+        });
     }
 
     fn animation_progress(anim: &ActiveAnimation, now: Instant) -> Option<f32> {
@@ -1575,6 +1785,22 @@ impl StyleEngine {
             let raw = a.elapsed_at(now);
             a.elapsed_ms = raw;
             a.last_tick = now;
+            if a.play_state == crate::style::AnimationPlayState::Paused {
+                continue;
+            }
+            if a.playback_rate < 0.0 {
+                if raw <= 1e-9 {
+                    a.elapsed_ms = 0.0;
+                    a.finished = true;
+                    events.push(AnimationEvent {
+                        node: a.node,
+                        kind: AnimationEventKind::End,
+                        name: a.name.clone(),
+                        elapsed_ms: 0.0,
+                    });
+                }
+                continue;
+            }
             let active = raw - a.delay_ms as f64;
             if !a.started && active >= 0.0 {
                 a.started = true;
@@ -1593,6 +1819,7 @@ impl StyleEngine {
             if dur <= 0.0 {
                 if iters.is_finite() {
                     a.finished = true;
+                    a.elapsed_ms = (a.delay_ms.max(0.0) as f64).max(0.0);
                     events.push(AnimationEvent {
                         node: a.node,
                         kind: AnimationEventKind::End,
@@ -1627,6 +1854,7 @@ impl StyleEngine {
                 }
                 if active >= iters * dur - 1e-9 {
                     a.finished = true;
+                    a.elapsed_ms = a.delay_ms.max(0.0) as f64 + iters * dur;
                     events.push(AnimationEvent {
                         node: a.node,
                         kind: AnimationEventKind::End,
@@ -1650,7 +1878,7 @@ impl StyleEngine {
         }
         let mut out = (**target).clone();
         for tr in self.active_transitions.iter().filter(|t| t.node == node) {
-            let elapsed = now.duration_since(tr.start_at).as_secs_f64() as f32 * 1000.0;
+            let elapsed = tr.elapsed_at(now) as f32;
             let raw = if elapsed <= tr.delay_ms {
                 0.0
             } else {
@@ -1687,7 +1915,10 @@ impl StyleEngine {
     pub fn rendering_transition_nodes(&self, now: std::time::Instant) -> Vec<NodeId> {
         let mut out = Vec::new();
         for tr in &self.active_transitions {
-            let elapsed = now.duration_since(tr.start_at).as_secs_f64() as f32 * 1000.0;
+            if tr.paused {
+                continue;
+            }
+            let elapsed = tr.elapsed_at(now) as f32;
             if elapsed >= tr.delay_ms && !out.contains(&tr.node) {
                 out.push(tr.node);
             }
@@ -1700,7 +1931,7 @@ impl StyleEngine {
         self.active_transitions
             .iter()
             .filter(|t| t.node == node)
-            .map(|t| (t.property.clone(), now.duration_since(t.start_at).as_secs_f64()))
+            .map(|t| (t.property.clone(), t.elapsed_at(now) / 1000.0))
             .collect()
     }
 
@@ -1710,8 +1941,13 @@ impl StyleEngine {
     pub fn advance_transitions(&mut self, now: std::time::Instant) -> Vec<TransitionEvent> {
         let mut events = std::mem::take(&mut self.pending_transition_events);
         let mut i = 0;
+        let mut retired = Vec::new();
         while i < self.active_transitions.len() {
-            let elapsed = now.duration_since(self.active_transitions[i].start_at).as_secs_f64() as f32 * 1000.0;
+            if self.active_transitions[i].paused {
+                i += 1;
+                continue;
+            }
+            let elapsed = self.active_transitions[i].elapsed_at(now) as f32;
             if !self.active_transitions[i].start_fired && elapsed >= self.active_transitions[i].delay_ms {
                 self.active_transitions[i].start_fired = true;
                 let tr = &self.active_transitions[i];
@@ -1722,19 +1958,435 @@ impl StyleEngine {
                     elapsed_ms: 0.0,
                 });
             }
-            if elapsed >= self.active_transitions[i].delay_ms + self.active_transitions[i].duration_ms {
+            let end = self.active_transitions[i].delay_ms + self.active_transitions[i].duration_ms;
+            let finished = elapsed >= end
+                || (self.active_transitions[i].playback_rate < 0.0 && elapsed <= 0.0);
+            if finished {
                 let tr = self.active_transitions.remove(i);
                 events.push(TransitionEvent {
                     node: tr.node,
                     kind: TransitionEventKind::End,
-                    property: tr.property,
+                    property: tr.property.clone(),
                     elapsed_ms: tr.duration_ms as f64,
                 });
+                retired.push(tr);
             } else {
                 i += 1;
             }
         }
+        for tr in retired {
+            self.retire_waapi(
+                WaapiKind::Transition,
+                tr.id,
+                tr.node,
+                tr.property.clone(),
+                "finished",
+                transition_waapi_timing(&tr),
+                tr.end_time_ms(),
+                tr.playback_rate as f64,
+            );
+        }
         events
+    }
+
+    fn animation_info(a: &ActiveAnimation, now: Instant) -> WaapiAnimationInfo {
+        let raw = a.elapsed_at(now);
+        let end = a.end_time_ms();
+        let current = if end.is_finite() { raw.min(end).max(0.0) } else { raw.max(0.0) };
+        let play_state = if a.finished {
+            "finished"
+        } else if a.play_state == crate::style::AnimationPlayState::Paused {
+            "paused"
+        } else {
+            "running"
+        };
+        let progress = Self::animation_progress(a, now);
+        let current_iteration = progress.and_then(|_| {
+            let dur = a.duration_ms.max(0.0) as f64;
+            if dur <= 0.0 {
+                return Some(0.0);
+            }
+            let active = a.active_time_at(now);
+            let iters = a.iteration_count as f64;
+            if active < 0.0 {
+                Some(0.0)
+            } else if iters.is_finite() && active >= iters * dur - 1e-9 {
+                if iters <= 0.0 {
+                    None
+                } else {
+                    Some((iters.ceil() - 1.0).max(0.0))
+                }
+            } else {
+                Some((active / dur).floor().max(0.0))
+            }
+        });
+        WaapiAnimationInfo {
+            kind: WaapiKind::Animation,
+            id: a.id,
+            node: a.node,
+            name: a.name.clone(),
+            play_state,
+            current_time_ms: Some(current),
+            timing: animation_waapi_timing(a),
+            active_time_ms: a.active_time_at(now),
+            progress,
+            current_iteration,
+            end_time_ms: end,
+            playback_rate: a.playback_rate as f64,
+        }
+    }
+
+    fn transition_info(t: &ActiveTransition, now: Instant) -> WaapiAnimationInfo {
+        let raw = t.elapsed_at(now);
+        let end = t.end_time_ms();
+        let current = raw.min(end).max(0.0);
+        let active_time = current - t.delay_ms as f64;
+        let progress = if raw <= t.delay_ms as f64 {
+            Some(0.0)
+        } else {
+            Some(((raw - t.delay_ms as f64) / t.duration_ms.max(0.001) as f64).clamp(0.0, 1.0) as f32)
+        };
+        WaapiAnimationInfo {
+            kind: WaapiKind::Transition,
+            id: t.id,
+            node: t.node,
+            name: t.property.clone(),
+            play_state: if t.paused { "paused" } else { "running" },
+            current_time_ms: Some(current),
+            timing: transition_waapi_timing(t),
+            active_time_ms: active_time,
+            progress,
+            current_iteration: Some(0.0),
+            end_time_ms: end,
+            playback_rate: t.playback_rate as f64,
+        }
+    }
+
+    fn retired_info(r: &RetiredWaapi) -> WaapiAnimationInfo {
+        let finished = r.play_state == "finished";
+        WaapiAnimationInfo {
+            kind: r.kind,
+            id: r.id,
+            node: r.node,
+            name: r.name.clone(),
+            play_state: r.play_state,
+            current_time_ms: if finished { Some(r.end_time_ms) } else { None },
+            timing: r.timing.clone(),
+            active_time_ms: if finished {
+                r.end_time_ms - r.timing.delay_ms
+            } else {
+                0.0
+            },
+            progress: if finished { Some(1.0) } else { None },
+            current_iteration: if finished { Some(0.0) } else { None },
+            end_time_ms: r.end_time_ms,
+            playback_rate: r.playback_rate,
+        }
+    }
+
+    /// Animations that `getAnimations()` exposes as relevant: running or paused
+    /// animations, filling finished animations, and active transitions.
+    pub fn waapi_animations(&self, node: Option<NodeId>, now: Instant) -> Vec<WaapiAnimationInfo> {
+        let mut out = Vec::new();
+        for a in &self.active_animations {
+            if node.is_some_and(|n| n != a.node) {
+                continue;
+            }
+            let relevant = if a.finished {
+                matches!(
+                    a.fill_mode,
+                    crate::style::AnimationFillMode::Forwards | crate::style::AnimationFillMode::Both
+                )
+            } else {
+                true
+            };
+            if relevant {
+                out.push(Self::animation_info(a, now));
+            }
+        }
+        for t in &self.active_transitions {
+            if node.is_some_and(|n| n != t.node) {
+                continue;
+            }
+            out.push(Self::transition_info(t, now));
+        }
+        out
+    }
+
+    pub fn waapi_info(&self, kind: WaapiKind, id: u64, now: Instant) -> Option<WaapiAnimationInfo> {
+        match kind {
+            WaapiKind::Animation => {
+                if let Some(a) = self.active_animations.iter().find(|a| a.id == id) {
+                    return Some(Self::animation_info(a, now));
+                }
+            }
+            WaapiKind::Transition => {
+                if let Some(t) = self.active_transitions.iter().find(|t| t.id == id) {
+                    return Some(Self::transition_info(t, now));
+                }
+            }
+        }
+        self.retired_waapi
+            .iter()
+            .rev()
+            .find(|r| r.kind == kind && r.id == id)
+            .map(Self::retired_info)
+    }
+
+    pub fn waapi_pause(&mut self, kind: WaapiKind, id: u64, now: Instant) -> Option<NodeId> {
+        match kind {
+            WaapiKind::Animation => {
+                let a = self.active_animations.iter_mut().find(|a| a.id == id)?;
+                a.elapsed_ms = a.elapsed_at(now);
+                a.last_tick = now;
+                a.play_state = crate::style::AnimationPlayState::Paused;
+                a.script_override = Some(crate::style::AnimationPlayState::Paused);
+                Some(a.node)
+            }
+            WaapiKind::Transition => {
+                let t = self.active_transitions.iter_mut().find(|t| t.id == id)?;
+                t.elapsed_ms = t.elapsed_at(now);
+                t.last_tick = now;
+                t.paused = true;
+                Some(t.node)
+            }
+        }
+    }
+
+    pub fn waapi_play(&mut self, kind: WaapiKind, id: u64, now: Instant) -> Option<NodeId> {
+        match kind {
+            WaapiKind::Animation => {
+                let a = self.active_animations.iter_mut().find(|a| a.id == id)?;
+                let elapsed = a.elapsed_at(now);
+                a.elapsed_ms = elapsed;
+                a.last_tick = now;
+                if a.finished {
+                    a.finished = false;
+                    a.iteration_fired = 0;
+                    a.started = false;
+                    if a.playback_rate >= 0.0 {
+                        a.elapsed_ms = 0.0;
+                    } else {
+                        let end = a.end_time_ms();
+                        if end.is_finite() {
+                            a.elapsed_ms = end.max(0.0);
+                        }
+                    }
+                }
+                a.play_state = crate::style::AnimationPlayState::Running;
+                a.script_override = Some(crate::style::AnimationPlayState::Running);
+                Some(a.node)
+            }
+            WaapiKind::Transition => {
+                let t = self.active_transitions.iter_mut().find(|t| t.id == id)?;
+                t.elapsed_ms = t.elapsed_at(now);
+                t.last_tick = now;
+                t.paused = false;
+                Some(t.node)
+            }
+        }
+    }
+
+    pub fn waapi_cancel(&mut self, kind: WaapiKind, id: u64, now: Instant) -> Option<NodeId> {
+        match kind {
+            WaapiKind::Animation => {
+                let idx = self.active_animations.iter().position(|a| a.id == id)?;
+                let a = self.active_animations.remove(idx);
+                let elapsed = a.elapsed_at(now);
+                self.pending_animation_events.push(AnimationEvent {
+                    node: a.node,
+                    kind: AnimationEventKind::Cancel,
+                    name: a.name.clone(),
+                    elapsed_ms: elapsed + a.delay_ms as f64,
+                });
+                self.cancelled_animations.push((a.node, a.slot, a.name.clone()));
+                let timing = animation_waapi_timing(&a);
+                let end_time = a.end_time_ms();
+                let rate = a.playback_rate as f64;
+                self.retire_waapi(
+                    WaapiKind::Animation,
+                    a.id,
+                    a.node,
+                    a.name,
+                    "idle",
+                    timing,
+                    end_time,
+                    rate,
+                );
+                Some(a.node)
+            }
+            WaapiKind::Transition => {
+                let idx = self.active_transitions.iter().position(|t| t.id == id)?;
+                let t = self.active_transitions.remove(idx);
+                let elapsed = t.elapsed_at(now);
+                self.pending_transition_events.push(TransitionEvent {
+                    node: t.node,
+                    kind: TransitionEventKind::Cancel,
+                    property: t.property.clone(),
+                    elapsed_ms: elapsed,
+                });
+                let timing = transition_waapi_timing(&t);
+                let end_time = t.end_time_ms();
+                let rate = t.playback_rate as f64;
+                self.retire_waapi(
+                    WaapiKind::Transition,
+                    t.id,
+                    t.node,
+                    t.property,
+                    "idle",
+                    timing,
+                    end_time,
+                    rate,
+                );
+                Some(t.node)
+            }
+        }
+    }
+
+    pub fn waapi_finish(
+        &mut self,
+        kind: WaapiKind,
+        id: u64,
+        now: Instant,
+    ) -> Result<Option<NodeId>, &'static str> {
+        match kind {
+            WaapiKind::Animation => {
+                let idx = self
+                    .active_animations
+                    .iter()
+                    .position(|a| a.id == id)
+                    .ok_or("NotFound")?;
+                if self.active_animations[idx].iteration_count.is_infinite() {
+                    return Err("InvalidStateError");
+                }
+                let a = &mut self.active_animations[idx];
+                let was_finished = a.finished;
+                let end = a.end_time_ms().max(0.0);
+                a.elapsed_ms = end;
+                a.last_tick = now;
+                a.finished = true;
+                a.started = true;
+                a.play_state = crate::style::AnimationPlayState::Running;
+                a.script_override = None;
+                let node = a.node;
+                if !was_finished {
+                    let elapsed_ms = a.iteration_count as f64 * a.duration_ms.max(0.0) as f64;
+                    self.pending_animation_events.push(AnimationEvent {
+                        node,
+                        kind: AnimationEventKind::End,
+                        name: a.name.clone(),
+                        elapsed_ms,
+                    });
+                }
+                Ok(Some(node))
+            }
+            WaapiKind::Transition => {
+                let idx = self
+                    .active_transitions
+                    .iter()
+                    .position(|t| t.id == id)
+                    .ok_or("NotFound")?;
+                let t = self.active_transitions.remove(idx);
+                self.pending_transition_events.push(TransitionEvent {
+                    node: t.node,
+                    kind: TransitionEventKind::End,
+                    property: t.property.clone(),
+                    elapsed_ms: t.duration_ms as f64,
+                });
+                let node = t.node;
+                self.retire_waapi(
+                    WaapiKind::Transition,
+                    t.id,
+                    node,
+                    t.property.clone(),
+                    "finished",
+                    transition_waapi_timing(&t),
+                    t.end_time_ms(),
+                    t.playback_rate as f64,
+                );
+                Ok(Some(node))
+            }
+        }
+    }
+
+    pub fn waapi_reverse(&mut self, kind: WaapiKind, id: u64, now: Instant) -> Option<NodeId> {
+        match kind {
+            WaapiKind::Animation => {
+                let a = self.active_animations.iter_mut().find(|a| a.id == id)?;
+                let old_rate = a.playback_rate;
+                a.elapsed_ms = a.elapsed_at(now);
+                a.last_tick = now;
+                a.playback_rate = if old_rate == 0.0 { -1.0 } else { -old_rate };
+                if a.finished {
+                    a.finished = false;
+                    a.iteration_fired = 0;
+                    if a.playback_rate < 0.0 {
+                        let end = a.end_time_ms();
+                        if end.is_finite() {
+                            a.elapsed_ms = end.max(0.0);
+                        }
+                        a.started = true;
+                    } else {
+                        a.elapsed_ms = 0.0;
+                        a.started = false;
+                    }
+                }
+                a.play_state = crate::style::AnimationPlayState::Running;
+                a.script_override = Some(crate::style::AnimationPlayState::Running);
+                Some(a.node)
+            }
+            WaapiKind::Transition => {
+                let t = self.active_transitions.iter_mut().find(|t| t.id == id)?;
+                t.elapsed_ms = t.elapsed_at(now);
+                t.last_tick = now;
+                t.playback_rate = if t.playback_rate == 0.0 { -1.0 } else { -t.playback_rate };
+                t.paused = false;
+                Some(t.node)
+            }
+        }
+    }
+
+    pub fn waapi_set_current_time(
+        &mut self,
+        kind: WaapiKind,
+        id: u64,
+        time_ms: Option<f64>,
+        now: Instant,
+    ) -> Option<NodeId> {
+        let Some(ms) = time_ms else {
+            return None;
+        };
+        match kind {
+            WaapiKind::Animation => {
+                let a = self.active_animations.iter_mut().find(|a| a.id == id)?;
+                let mut elapsed = ms.max(0.0);
+                let end = a.end_time_ms();
+                let active = elapsed - a.delay_ms as f64;
+                let dur = a.duration_ms.max(0.0) as f64;
+                let iters = a.iteration_count as f64;
+                if end.is_finite() && elapsed >= end {
+                    elapsed = end.max(0.0);
+                    a.finished = true;
+                    a.started = true;
+                } else {
+                    a.finished = false;
+                    a.started = active >= 0.0;
+                }
+                a.elapsed_ms = elapsed;
+                a.last_tick = now;
+                if dur > 0.0 {
+                    a.iteration_fired = (active / dur).floor().clamp(0.0, iters.min(u32::MAX as f64)) as u32;
+                }
+                Some(a.node)
+            }
+            WaapiKind::Transition => {
+                let t = self.active_transitions.iter_mut().find(|t| t.id == id)?;
+                let end = t.end_time_ms();
+                t.elapsed_ms = ms.max(0.0).min(end);
+                t.last_tick = now;
+                Some(t.node)
+            }
+        }
     }
 
     /// Drops every memo entry. Call it whenever something the key cannot hold

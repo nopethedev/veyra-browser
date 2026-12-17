@@ -1158,8 +1158,58 @@
   abstract('CSSStyleRule');
   abstract('CSSMediaRule');
   abstract('CSSStyleDeclaration');
-  abstract('Animation');
-  abstract('KeyframeEffect');
+  def(G, 'Animation', function Animation(effect) {
+    if (!(this instanceof Animation)) throw new TypeError("Failed to construct 'Animation': Please use the 'new' operator.");
+    this.effect = effect || null;
+    this.currentTime = 0;
+    this.startTime = null;
+    this.playState = 'idle';
+    this.playbackRate = 1;
+    this.pending = false;
+    this.onfinish = null;
+    this.oncancel = null;
+    this.finished = Promise.resolve(this);
+    this.ready = Promise.resolve(this);
+  });
+  if (G.Animation) {
+    def(G.Animation.prototype, 'play', function () { this.playState = 'running'; this.startTime = performance.now() - (this.currentTime || 0); });
+    def(G.Animation.prototype, 'pause', function () { this.playState = 'paused'; this.startTime = null; });
+    def(G.Animation.prototype, 'cancel', function () { this.playState = 'idle'; this.currentTime = null; this.startTime = null; });
+    def(G.Animation.prototype, 'finish', function () { this.playState = 'finished'; this.currentTime = 0; });
+    def(G.Animation.prototype, 'reverse', function () { this.playbackRate = -this.playbackRate; this.playState = 'running'; });
+    def(G.Animation.prototype, 'commitStyles', function () {});
+    def(G.Animation.prototype, 'persist', function () {});
+    def(G.Animation.prototype, 'updatePlaybackRate', function () {});
+    if (G.EventTarget) { try { Object.setPrototypeOf(G.Animation.prototype, G.EventTarget.prototype); } catch (e) {} }
+  }
+  def(G, 'KeyframeEffect', function KeyframeEffect(target, keyframes, options) {
+    if (!(this instanceof KeyframeEffect)) throw new TypeError("Failed to construct 'KeyframeEffect': Please use the 'new' operator.");
+    this.target = target || null;
+    this.pseudoElement = null;
+    this.composite = 'replace';
+    this._keyframes = keyframes || [];
+    var o = options || {};
+    if (typeof o === 'number') o = { duration: o };
+    this._timing = {
+      delay: o.delay || 0,
+      endDelay: o.endDelay || 0,
+      iterationStart: o.iterationStart || 0,
+      iterations: o.iterations === undefined ? 1 : o.iterations,
+      duration: o.duration === undefined ? 0 : o.duration,
+      direction: o.direction || 'normal',
+      fill: o.fill || 'none',
+      easing: o.easing || 'linear'
+    };
+  });
+  if (G.KeyframeEffect) {
+    def(G.KeyframeEffect.prototype, 'getTiming', function () { var t = this._timing || {}; return { delay: t.delay||0, endDelay: t.endDelay||0, iterationStart: t.iterationStart||0, iterations: t.iterations===undefined?1:t.iterations, duration: t.duration||0, direction: t.direction||'normal', fill: t.fill||'none', easing: t.easing||'linear' }; });
+    def(G.KeyframeEffect.prototype, 'getComputedTiming', function () { var t = this.getTiming(); var d = Number(t.duration) || 0; var it = Number(t.iterations); var a = it === Infinity ? Infinity : d * it; return Object.assign({}, t, { activeDuration: a, endTime: (Number(t.delay)||0) + a, localTime: null, progress: null, currentIteration: null }); });
+    def(G.KeyframeEffect.prototype, 'updateTiming', function () {});
+  }
+  abstract('CSSAnimation');
+  abstract('CSSTransition');
+  if (G.CSSAnimation && G.Animation) { try { Object.setPrototypeOf(G.CSSAnimation.prototype, G.Animation.prototype); } catch (e) {} }
+  if (G.CSSTransition && G.Animation) { try { Object.setPrototypeOf(G.CSSTransition.prototype, G.Animation.prototype); } catch (e) {} }
   abstract('ViewTransition');
   abstract('CanvasRenderingContext2D');
   if (G.MediaQueryList && G.matchMedia) {

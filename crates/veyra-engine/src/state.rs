@@ -142,6 +142,12 @@ pub struct DomState {
     /// ~86us and ~15 KB, and a script that builds 64,000 table cells (IANA)
     /// spent seconds and a gigabyte on them.
     pub dom_api_objects: HashMap<(String, usize), veyra_js::value::ObjRef>,
+    /// Live Web Animations objects and effects, keyed by (kind byte, id).
+    pub waapi_objects: HashMap<(u8, u64), Value>,
+    pub waapi_effects: HashMap<(u8, u64), Value>,
+    pub waapi_promises: HashMap<(u8, u64), Value>,
+    /// Pending `animation.finished` promises as (kind, id, animation, promise).
+    pub waapi_waiters: Vec<(u8, u64, Value, Rc<RefCell<PromiseData>>)>,
     pub listeners: Vec<Listener>,
     pub observers: Vec<Observer>,
     pub next_observer: u64,
@@ -376,6 +382,10 @@ impl DomState {
             gl_canvases: HashMap::new(),
             gl_pending: HashSet::new(),
             dom_api_objects: HashMap::new(),
+            waapi_objects: HashMap::new(),
+            waapi_effects: HashMap::new(),
+            waapi_promises: HashMap::new(),
+            waapi_waiters: Vec::new(),
             constructing_element: None,
             listeners: Vec::new(),
             observers: Vec::new(),

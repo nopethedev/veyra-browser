@@ -5453,6 +5453,35 @@ impl Page {
                 }
             }
         }
+        let waiters = {
+            let mut s = self.state.borrow_mut();
+            std::mem::take(&mut s.waapi_waiters)
+        };
+        if !waiters.is_empty() {
+            let now = std::time::Instant::now();
+            let mut keep = Vec::new();
+            for (kind_byte, id, obj, data) in waiters {
+                let kind = if kind_byte == 0 {
+                    veyra_css::cascade::WaapiKind::Animation
+                } else {
+                    veyra_css::cascade::WaapiKind::Transition
+                };
+                let state = {
+                    let s = self.state.borrow();
+                    s.styles.waapi_info(kind, id, now).map(|i| i.play_state)
+                };
+                match state {
+                    Some("finished") => self.js.resolve_promise(&data, obj),
+                    Some("idle") | None => {
+                        let err = self.js.make_error("Error", "The animation was cancelled");
+                        let _ = self.js.set_member(err.clone(), "name", Value::string("AbortError"));
+                        self.js.reject_promise(&data, err);
+                    }
+                    _ => keep.push((kind_byte, id, obj, data)),
+                }
+            }
+            self.state.borrow_mut().waapi_waiters.extend(keep);
+        }
         if self.state.borrow().dirty && !self.loading {
             self.refresh();
         }

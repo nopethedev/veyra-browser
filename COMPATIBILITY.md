@@ -99,14 +99,22 @@ JavaScript and CSS APIs:
   (opacity, colors, borders, radii, transforms, sizes, insets, margins, padding,
   font size and letter spacing), with duration, delay, timing functions, computed
   values and `transitionrun`/`transitionstart`/`transitionend`/`transitioncancel`
-  events. **`getAnimations()`** still returns `[]`: transitions are not exposed
-  as `CSSTransition` objects, and `getAnimations()` returns an empty list for
-  transitions and `@keyframes` animations. `@keyframes` animations are clocked
-  by the frame loop with name, duration, delay, iteration count, direction,
-  fill mode, play state, timing function, multiple animations and
+  events. `@keyframes` animations are clocked by the frame loop with name,
+  duration, delay, iteration count, direction, fill mode, play state, timing
+  function, multiple animations and
   `animationstart`/`animationiteration`/`animationend`/`animationcancel`
-  events; CSS animation composition and timeline-driven animations are not
-  implemented.
+  events. **Web Animations API**: `document.getAnimations()` and
+  `element.getAnimations()` return live `CSSAnimation` and `CSSTransition`
+  objects (stable per-record identity, `animationName`/`transitionProperty`,
+  `playState`, `currentTime`, `startTime`, `effect` with `target`,
+  `getTiming()` and `getComputedTiming()`, `finished` promise, and
+  `pause()`/`play()`/`cancel()`/`finish()`/`reverse()` controls that drive the
+  live CSS style and clock; finishing/cancelling retires the object with a
+  stable idle/finished state). Script-created `Animation`, `KeyframeEffect`
+  and `element.animate()` callers get safe objects and methods without
+  crashing, but they are not applied to the style engine or rendered.
+  Animation composition, scroll/view-driven timelines, `commitStyles()` and
+  `persist()` effects are not implemented.
 - Positioned `::before`/`::after` boxes in **block containers** get their own
   absolute layout pass, like flex and grid containers already did.
 - **Generated content alone makes a line box.** An icon-only button is a

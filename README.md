@@ -310,8 +310,17 @@ The fixtures live in `tests/fixtures/`:
   `animation-fill-mode`, `animation-play-state`, `animation-timing-function`,
   the `animation` shorthand, percentage and `from`/`to` keyframes, multiple
   animations, computed values, and `animationstart`/`animationiteration`/
-  `animationend`/`animationcancel` events. Web Animations objects from
-  `getAnimations()` and animation composition are still missing.
+  `animationend`/`animationcancel` events. **Web Animations API**:
+  `document.getAnimations()` and `element.getAnimations()` return live
+  `CSSAnimation` and `CSSTransition` objects backed by the running style
+  records (stable identity, `animationName`/`transitionProperty`, `playState`,
+  `currentTime`, `startTime`, `effect` with `target`, `getTiming()` and
+  `getComputedTiming()`, `finished` promise, and `pause()`/`play()`/`cancel()`/
+  `finish()`/`reverse()` controls). `Animation`, `KeyframeEffect`,
+  `CSSAnimation` and `CSSTransition` constructors exist so script-created
+  animations and `element.animate()` do not crash. Animation composition,
+  scroll/view-driven timelines, custom keyframe application from script, and
+  `commitStyles()`/`persist()` effects are still missing.
 - **`<canvas>`**: software Canvas 2D with real clip paths, line dash, patterns,
   shadows, compositing modes, `arcTo`/`ellipse`, image drawing and PNG `toDataURL`;
   WebGL 1 is GPU-backed through wgpu, including points, VAOs, cube maps and a

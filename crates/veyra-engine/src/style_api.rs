@@ -383,7 +383,7 @@ pub fn make_dataset(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId
 /// Browsers recalculate style on demand: a style written earlier in the same
 /// script turn is already visible to `getComputedStyle`. The style cache is
 /// only rebuilt between turns, so refresh it when the DOM moved on.
-fn ensure_styles(st: &Rc<RefCell<DomState>>) {
+pub(crate) fn ensure_styles(st: &Rc<RefCell<DomState>>) {
     let stale = {
         let mut s = st.borrow_mut();
         if s.styles.has_active_transitions() {
