@@ -172,6 +172,37 @@ fn normal_line_height_uses_integer_font_metrics() {
 }
 
 #[test]
+fn grid_leftovers_inline_grid_minmax_spans_and_resolved_tracks() {
+    let mut page = fixture("grid-leftovers.html");
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const r = {};
+            for (const el of document.querySelectorAll('#ig1,#ig2,#after,#iga1,#after2,#fr1,#fr2,#pct1,#pct2,#sf1,#sf2,#sa1,#sa2,#sa3,#in1,#in2,#after3,#ra,#rb')) {
+                const q = el.getBoundingClientRect();
+                r[el.id] = [q.x, q.y, q.width, q.height].map(v => Math.round(v * 100) / 100);
+            }
+            for (const id of ['ig','igauto','fr','pct','spanf','spana','intrin','rows']) {
+                r[id + 'C'] = getComputedStyle(document.getElementById(id)).gridTemplateColumns;
+                r[id + 'R'] = getComputedStyle(document.getElementById(id)).gridTemplateRows;
+            }
+            return JSON.stringify(r);
+        })();
+        "#,
+    );
+    // Chromium boxes and resolved track lists for the same fixture: inline-grid
+    // is an atomic shrink-to-fit grid, minmax() keeps its flex factor and
+    // container-relative percentage bounds, spanning intrinsic items respect
+    // fixed growth limits, and getComputedStyle returns pixel tracks.
+    assert_eq!(
+        out,
+        r#"{"ig1":[0,0,100,20],"ig2":[110,0,100,20],"after":[210,0,9,19],"iga1":[224,0,100,20],"after2":[334,0,9,19],"fr1":[0,20,200,20],"fr2":[200,20,100,20],"pct1":[0,40,150,20],"pct2":[150,40,450,20],"sf1":[0,60,100,20],"sf2":[0,80,300,20],"sa1":[0,100,100,20],"sa2":[125,100,50,20],"sa3":[0,120,200,20],"in1":[0,140,100,20],"in2":[100,140,50,20],"after3":[200,140,8,19],"ra":[0,160,100,20],"rb":[100,160,200,20],"igC":"100px 100px","igR":"20px","igautoC":"100px 0px","igautoR":"20px","frC":"200px 100px","frR":"20px","pctC":"150px 450px","pctR":"20px","spanfC":"100px 200px","spanfR":"20px 20px","spanaC":"125px 75px","spanaR":"20px 20px","intrinC":"100px 100px","intrinR":"20px","rowsC":"100px 200px","rowsR":"30px 80px"}"#,
+        "grid leftovers fixture"
+    );
+}
+
+#[test]
 fn grid_auto_repeat_collapses_fits_bounded_maxima_and_keeps_fr_minimums() {
     let mut page = fixture("grid-auto-repeat.html");
     let out = eval(

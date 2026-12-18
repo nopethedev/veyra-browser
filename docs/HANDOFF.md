@@ -5082,6 +5082,74 @@ serialize declarations such as `1fr` rather than resolved pixel sizes);
 `display: inline-grid` still uses the generic inline intrinsic measurement
 path; repeat counts are capped at 1000.
 
+### Round 117: CSS Grid leftovers: inline-grid, minmax(), spanning tracks and resolved computed tracks (2026-12-18)
+
+**Target picked:** the CSS Grid leftovers, because probes showed three real
+layout breakages that hit ordinary responsive patterns: `display: inline-grid`
+collapsed fixed columns and its inline line advance to zero, `minmax(100px, 2fr)`
+lost its flex factor and split like `1fr 1fr`, and `minmax(150px, 25%)`
+resolved its percentage maximum against the viewport (320px) instead of the grid
+container (150px at 600px wide). A probe of the remaining collapsed-table-border
+ledger entry matched Chromium within 0.02px, so it does not outweigh these grid
+cases.
+
+**What changed.** `GridTrack` gained `MinMaxPct { min_px, min_pct, max_px,
+max_pct }` and `MinMaxFlex { min_px, min_pct, auto_min, flex }`, with helpers
+`fixed_min(basis)`, `bounded_max(basis)` and `flex_factor()`. The parser keeps
+percentage bounds and `<fr>` factors instead of resolving percentages against
+the viewport or turning flex maxima into `1fr`. Column track sizing and row
+sizing resolve bound percentages against the grid content width (definite
+height for rows), grow bounded tracks to their resolved maxima, and include
+`minmax(100px, 2fr)` in the flex-factor solve with its floor preserved.
+`display: inline-grid` now enters the same grid intrinsic max/min-content sizing
+branches as `display: grid`, so shrink-to-fit inline grids measure from their
+tracks and gaps and sit as atomic inlines. Intrinsic spanning items record their
+span (including `grid-column: 1 / span N` end placements), then
+`distribute_intrinsic_spans` processes narrower spans first, freezes tracks at
+fixed/`minmax` maxima (counting gaps inside the span), and shares leftover
+space equally among the tracks that can still grow. `layout_grid` records its
+used column/row sizes in `GridTracks` on the container `LayoutBox`, `finish_tree`
+collects them on `LayoutTree`, and `DomState.grid_tracks` carries them to
+`getComputedStyle` (both property getters and `getPropertyValue`), which now
+returns resolved pixel lists such as `"200px 100px"` instead of declarations.
+The flush-layout path also copies the track map, so synchronous `getComputedStyle`
+reads after script layout see pixels. Explicit `grid-template-rows` tracks are
+included even when empty.
+
+**Covered by tests.** Parser unit test (`auto_repeat_keeps_inner_track_and_fit_flag`)
+now asserts `minmax(100px, 2fr)` and `minmax(150px, 25%)` keep their flex
+factor and percentage bound. Engine regression
+`grid_leftovers_inline_grid_minmax_spans_and_resolved_tracks` against
+`tests/fixtures/grid-leftovers.html` compares 20 boxes and 16 resolved track
+strings with Chromium, covering inline-grid fixed/auto/`1fr` intrinsic sizing,
+`minmax()` flex factor and percentage bound, spanning items over fixed/auto
+tracks, and resolved columns/rows including a definite-height percentage row.
+The same geometry and computed strings were also checked in Chromium probes for
+gap-containing spanning grids and the earlier probe page.
+
+**Round 117 gate (measured):** `cargo test --release --locked --workspace`
+**879 passed, 0 failed** (1 new engine fixture test plus expanded parser
+assertions); layout conformance **155/155** cases match Chromium; testsite
+**164/164 in Veyra and 164/164 in Chromium**; `scroll_repaint` **9/9** (in the
+workspace suite). Perf on the testsite at 1024x768, direct normal-mode run:
+`paint_overdraw_px=388940`, `paint_overdraw_extra_px=408725`,
+`full_frame_paints=1`, `damage_only_paints=200`, all diffs 0,
+`scroll_check_maxdiff=0`. Checks run `paint_overdraw_px=388431`,
+`paint_overdraw_extra_px=408216`, `full_frame_paints=4`,
+`damage_only_paints=199`, row box/metric/text/image/content diffs 0
+(`max_delta=0.0002`), bottom check `differing_bytes=0`, paint diff 0, scroll
+check 24 steps `maxdiff=0`. The direct run landed in normal mode, so no slow-mode
+number was produced this round; document height stayed 11409.
+
+**Limits (also in `COMPATIBILITY.md`).** `minmax(<min>, auto|min-content|max-content)`
+still collapses its maximum to its minimum; percentage `grid-template-rows` in
+an indefinite-height grid are approximated from the zero basis; intrinsic
+spanning distribution uses equal increments after freezing finite growth limits,
+not the full CSS space-to-tracks ordering for keyword max tracks;
+`getComputedStyle(grid-template-columns/rows)` returns resolved pixels only for
+laid-out grids (pseudo-elements, subgrids, detached or unlaid-out elements keep
+declaration serialization); repeat counts remain capped at 1000 tracks.
+
 ## Known gaps, ranked by impact
 
 Ranked by how many of the 31 sweep pages each one visibly affects.

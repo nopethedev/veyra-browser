@@ -358,6 +358,17 @@ What was wrong and what changed:
   did a glyph lookup and a kern pair per character, and opaque pixels went
   through three float divisions; all three now take the cheap path.
 
+- **Grid leftovers (Round 117).** `display: inline-grid` now uses the grid
+  intrinsic max/min-content sizing path and lays out as a shrink-to-fit atomic
+  inline. `minmax()` keeps its flex factor (`minmax(100px, 2fr)`), keeps
+  percentage bounds for resolution against the grid container width
+  (`minmax(150px, 25%)`), and supports mixed percentage/length floors. Spanning
+  items distribute intrinsic contributions in span order, freezing fixed and
+  bounded tracks at their growth limits before sharing the rest. `getComputedStyle`
+  for `grid-template-columns`/`grid-template-rows` returns the resolved pixel
+  track list from layout. Pinned by `tests/fixtures/grid-leftovers.html` and the
+  engine regression test of the same name, plus the parser unit test.
+
 No tracing collector: a page's JS object graph can still retain a small amount
 of bookkeeping after teardown, but not its DOM, styles, images or glyphs. A
 scroll delta that is not a whole number of pixels falls back to a full repaint
@@ -376,19 +387,20 @@ Ordered by how much they cost on real pages.
    therefore wrap one word earlier or later. Most of what the ledger blamed on
    shaping was really the `file:` fallback: local pages fell back to DejaVu
    Sans and measured 6–17% wide.
-2. **Grid repeated-track and intrinsic-sizing leftovers.** `repeat(auto-fill|
-   auto-fit, ...)`, fixed/bounded/flexible repeated tracks, `auto-fit`
-   empty-track collapse, `fr` automatic minimums and intrinsic grid
-   min/max-content widths are now implemented (see Completed). Remaining narrow
-   cases: `minmax()` with a flexible maximum (`minmax(10px, 2fr)`) loses the
-   flex factor and acts as `1fr`; percentage bounds inside `minmax()` resolve
-   against the viewport as before; spanning items split their intrinsic
-   contribution equally across the tracks they cover; collapsed `auto-fit`
-   tracks disappear visually but `getComputedStyle(grid-template-columns)`
-   serializes declarations rather than Chromium's resolved pixel track list
-   (including the expanded zero-width `auto-fit` tracks); `display: inline-grid`
-   still uses the generic inline intrinsic measurement path; and repeat counts
-   are capped at 1000 tracks.
+2. **Narrow grid leftovers.** Repeated tracks (`repeat(auto-fill|auto-fit,
+   ...)`), `inline-grid` intrinsic/layout sizing, `minmax()` flex factors and
+   percentage bounds, spanning-item intrinsic distribution with finite growth
+   limits, resolved pixel track lists in `getComputedStyle`, and automatic
+   minimums for `1fr`/`auto` are now implemented (see Completed). Remaining
+   narrow cases: `minmax(<min>, auto|min-content|max-content)` still collapses
+   its maximum to its minimum; percentage `grid-template-rows` in an
+   indefinite-height grid are approximated from the zero basis; intrinsic
+   spanning distribution uses equal increments after freezing finite growth
+   limits rather than the full CSS space-to-tracks ordering for keyword max
+   tracks; `getComputedStyle(grid-template-columns/rows)` reports resolved
+   tracks only for laid-out grids (pseudo-elements, subgrids and unlaid-out or
+   detached elements fall back to declaration serialization); and repeat counts
+   remain capped at 1000 tracks.
 3. **Collapsed table borders** are counted per cell (a 2px border adds 2px on
    every edge), so `border-collapse: collapse` tables come out a few pixels
    wide.

@@ -448,6 +448,13 @@ pub fn make_computed_style(
         let name = it.to_string(&arg(&args, 0))?;
         ensure_styles(st);
         let s = st.borrow();
+        if pseudo.is_none()
+            && matches!(name.as_str(), "grid-template-columns" | "grid-template-rows")
+        {
+            if let Some(v) = used_grid_tracks(&s, n, &name) {
+                return Ok(Value::string(v));
+            }
+        }
         let style = style_for(&s, n, pseudo);
         if name == "content" {
             return Ok(Value::string(content_value(&style, pseudo)));
@@ -521,6 +528,13 @@ pub fn make_computed_style(
                 }
             }
             let s = st.borrow();
+            if pseudo.is_none()
+                && matches!(kebab.as_str(), "grid-template-columns" | "grid-template-rows")
+            {
+                if let Some(v) = used_grid_tracks(&s, n, &kebab) {
+                    return Ok(Value::string(v));
+                }
+            }
             let style = style_for(&s, n, pseudo);
             if kebab == "content" {
                 return Ok(Value::string(content_value(&style, pseudo)));
@@ -664,6 +678,73 @@ fn range_edge_css(edge: veyra_css::style::AnimationRangeEdge, end: bool) -> Stri
             if out.is_empty() { "normal".into() } else { out }
         }
     }
+}
+
+fn grid_track_css(t: &veyra_css::values::GridTrack) -> String {
+    use veyra_css::values::GridTrack as G;
+    let bound = |px: f32, pct: f32| -> String {
+        if pct != 0.0 {
+            if px != 0.0 {
+                format!("calc({}px + {pct}%)", css_num(px))
+            } else {
+                format!("{pct}%")
+            }
+        } else {
+            format!("{}px", css_num(px))
+        }
+    };
+    match t {
+        G::Px(v) => format!("{}px", css_num(*v)),
+        G::Percent(p) => format!("{p}%"),
+        G::Fr(f) => format!("{f}fr"),
+        G::MinMax(min, max) => {
+            if max.is_finite() {
+                format!("minmax({}px, {}px)", css_num(*min), css_num(*max))
+            } else {
+                format!("minmax({}px, 1fr)", css_num(*min))
+            }
+        }
+        G::MinMaxPct { min_px, min_pct, max_px, max_pct } => {
+            format!(
+                "minmax({}, {})",
+                bound(*min_px, *min_pct),
+                bound(*max_px, *max_pct)
+            )
+        }
+        G::MinMaxFlex { min_px, min_pct, auto_min, flex } => {
+            if *auto_min {
+                format!("minmax(auto, {flex}fr)")
+            } else {
+                format!("minmax({}, {flex}fr)", bound(*min_px, *min_pct))
+            }
+        }
+        G::Auto => "auto".into(),
+        G::MinContent => "min-content".into(),
+        G::MaxContent => "max-content".into(),
+        G::AutoRepeat { tracks, fit } => {
+            let inner = tracks
+                .iter()
+                .map(grid_track_css)
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("repeat({}, {inner})", if *fit { "auto-fit" } else { "auto-fill" })
+        }
+    }
+}
+
+fn used_grid_tracks(st: &DomState, node: NodeId, name: &str) -> Option<String> {
+    let (columns, rows) = st.grid_tracks.get(&node)?;
+    let sizes = if name == "grid-template-columns" { columns } else { rows };
+    if sizes.is_empty() {
+        return Some("none".into());
+    }
+    Some(
+        sizes
+            .iter()
+            .map(|v| format!("{}px", css_num(*v)))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 fn computed_value(style: &ComputedStyle, name: &str) -> String {
@@ -949,47 +1030,14 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
         "padding-bottom" => length_css(style.padding.bottom),
         "padding-left" => length_css(style.padding.left),
         "grid-template-columns" | "grid-template-rows" => {
-            let tracks = if name == "grid-template-columns" { &style.grid_columns } else { &style.grid_rows };
+            let tracks = if name == "grid-template-columns" {
+                &style.grid_columns
+            } else {
+                &style.grid_rows
+            };
             tracks
                 .iter()
-                .map(|t| match t {
-                    veyra_css::values::GridTrack::Px(v) => format!("{}px", css_num(*v)),
-                    veyra_css::values::GridTrack::Percent(p) => format!("{p}%"),
-                    veyra_css::values::GridTrack::Fr(f) => format!("{f}fr"),
-                    veyra_css::values::GridTrack::MinMax(min, max) => {
-                        if max.is_finite() {
-                            format!("minmax({min}px, {max}px)")
-                        } else {
-                            format!("minmax({min}px, 1fr)")
-                        }
-                    }
-                    veyra_css::values::GridTrack::Auto => "auto".into(),
-                    veyra_css::values::GridTrack::MinContent => "min-content".into(),
-                    veyra_css::values::GridTrack::MaxContent => "max-content".into(),
-                    veyra_css::values::GridTrack::AutoRepeat { tracks, fit } => {
-                        let inner = tracks
-                            .iter()
-                            .map(|t| match t {
-                                veyra_css::values::GridTrack::Px(v) => format!("{}px", css_num(*v)),
-                                veyra_css::values::GridTrack::Percent(p) => format!("{p}%"),
-                                veyra_css::values::GridTrack::Fr(f) => format!("{f}fr"),
-                                veyra_css::values::GridTrack::MinMax(min, max) => {
-                                    if max.is_finite() {
-                                        format!("minmax({min}px, {max}px)")
-                                    } else {
-                                        format!("minmax({min}px, 1fr)")
-                                    }
-                                }
-                                veyra_css::values::GridTrack::Auto => "auto".into(),
-                                veyra_css::values::GridTrack::MinContent => "min-content".into(),
-                                veyra_css::values::GridTrack::MaxContent => "max-content".into(),
-                                veyra_css::values::GridTrack::AutoRepeat { .. } => "auto".into(),
-                            })
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        format!("repeat({}, {inner})", if *fit { "auto-fit" } else { "auto-fill" })
-                    }
-                })
+                .map(grid_track_css)
                 .collect::<Vec<_>>()
                 .join(" ")
         }

@@ -4451,36 +4451,63 @@ pub fn parse_grid_tracks(value: &str, font_size: f32, root_size: f32, viewport: 
             let mut parts = inner.splitn(2, ',');
             let a = parse_track(parts.next().unwrap_or("0"), font_size, root_size, viewport);
             let b = parse_track(parts.next().unwrap_or("auto"), font_size, root_size, viewport);
-            let min_px = match a {
-                GridTrack::Px(v) => v,
-                GridTrack::Percent(p) => viewport.w * p / 100.0,
-                _ => 0.0,
+            let (min_px, min_pct) = match a {
+                GridTrack::Px(v) => (v, 0.0),
+                GridTrack::Percent(p) => (0.0, p),
+                _ => (0.0, 0.0),
             };
+            let explicit_min = matches!(a, GridTrack::Px(_) | GridTrack::Percent(_));
             out.push(match b {
-                GridTrack::Px(v) => GridTrack::MinMax(min_px, v.max(min_px)),
-                GridTrack::Percent(p) => {
-                    let max = (viewport.w * p / 100.0).max(min_px);
-                    GridTrack::MinMax(min_px, max)
+                GridTrack::Px(v) if min_pct == 0.0 => {
+                    GridTrack::MinMax(min_px, v.max(min_px))
                 }
-                // `minmax(0, 1fr)` has no fixed minimum to enforce; keep it
-                // flexible. A non-zero minimum (`minmax(15rem, 1fr)`) needs
-                // its floor preserved, which an unbounded MinMax expresses.
+                GridTrack::Px(v) => GridTrack::MinMaxPct {
+                    min_px,
+                    min_pct,
+                    max_px: v,
+                    max_pct: 0.0,
+                },
+                GridTrack::Percent(p) => GridTrack::MinMaxPct {
+                    min_px,
+                    min_pct,
+                    max_px: 0.0,
+                    max_pct: p,
+                },
                 GridTrack::Fr(f) => {
-                    // Keep an explicit floor, including zero: `minmax(0, 1fr)`
-                    // has no automatic minimum, unlike a bare `1fr`.
-                    if min_px > 0.0 || matches!(a, GridTrack::Px(_)) {
-                        GridTrack::MinMax(min_px, f32::INFINITY)
+                    if explicit_min {
+                        // Keep the floor (including zero for `minmax(0, 1fr)`),
+                        // its percentage basis and the flex factor.
+                        GridTrack::MinMaxFlex {
+                            min_px,
+                            min_pct,
+                            auto_min: false,
+                            flex: f,
+                        }
                     } else {
+                        // `auto`/`min-content`/`max-content` minimum keeps the
+                        // automatic minimum of a bare flexible track.
                         GridTrack::Fr(f)
                     }
                 }
                 GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent => {
-                    GridTrack::MinMax(min_px, min_px)
+                    if min_pct != 0.0 {
+                        GridTrack::MinMaxPct {
+                            min_px,
+                            min_pct,
+                            max_px: min_px,
+                            max_pct: min_pct,
+                        }
+                    } else {
+                        GridTrack::MinMax(min_px, min_px)
+                    }
                 }
                 GridTrack::AutoRepeat { tracks, fit } => {
                     GridTrack::AutoRepeat { tracks, fit }
                 }
                 GridTrack::MinMax(_, m) => GridTrack::MinMax(min_px, m.max(min_px)),
+                GridTrack::MinMaxPct { .. } | GridTrack::MinMaxFlex { .. } => {
+                    GridTrack::MinMax(min_px, min_px)
+                }
             });
         } else {
             out.push(parse_track(t, font_size, root_size, viewport));
@@ -5007,12 +5034,43 @@ mod tests {
         assert_eq!(
             s.grid_columns,
             vec![GridTrack::AutoRepeat {
-                tracks: vec![GridTrack::MinMax(100.0, f32::INFINITY)],
+                tracks: vec![GridTrack::MinMaxFlex {
+                    min_px: 100.0,
+                    min_pct: 0.0,
+                    auto_min: false,
+                    flex: 1.0,
+                }],
                 fit: true,
             }]
         );
         s.apply("grid-template-columns", "minmax(0, 1fr)", &c);
-        assert_eq!(s.grid_columns, vec![GridTrack::MinMax(0.0, f32::INFINITY)]);
+        assert_eq!(
+            s.grid_columns,
+            vec![GridTrack::MinMaxFlex {
+                min_px: 0.0,
+                min_pct: 0.0,
+                auto_min: false,
+                flex: 1.0,
+            }]
+        );
+        s.apply("grid-template-columns", "minmax(100px, 2fr) minmax(150px, 25%)", &c);
+        assert_eq!(
+            s.grid_columns,
+            vec![
+                GridTrack::MinMaxFlex {
+                    min_px: 100.0,
+                    min_pct: 0.0,
+                    auto_min: false,
+                    flex: 2.0,
+                },
+                GridTrack::MinMaxPct {
+                    min_px: 150.0,
+                    min_pct: 0.0,
+                    max_px: 0.0,
+                    max_pct: 25.0,
+                },
+            ]
+        );
     }
 
     #[test]

@@ -3819,6 +3819,16 @@ impl Page {
             }
             s.boxes = next_boxes.unwrap_or_default();
             s.metrics = next_metrics.unwrap_or_default();
+            s.grid_tracks = self
+                .layout
+                .as_ref()
+                .map(|t| {
+                    t.grid_tracks
+                        .iter()
+                        .map(|(n, gt)| (*n, (gt.columns.clone(), gt.rows.clone())))
+                        .collect()
+                })
+                .unwrap_or_default();
             self.layout_epoch = s.geom_epoch;
             s.boxes_epoch = s.geom_epoch;
             s.paint_patch.clear();
@@ -4218,6 +4228,11 @@ impl Page {
         metrics.clear();
         metrics.extend(tree.metrics.iter().map(|(k, v)| (*k, v.clone())));
         s.metrics = metrics;
+        s.grid_tracks = tree
+            .grid_tracks
+            .iter()
+            .map(|(n, gt)| (*n, (gt.columns.clone(), gt.rows.clone())))
+            .collect();
         s.content_size = tree.content_size;
         s.layout_key = Some((s.mutation_seq, s.styles_seq));
         s.boxes_epoch = s.geom_epoch;

@@ -246,6 +246,8 @@ pub struct DomState {
     /// every element to recount links on every frame; this flag replaces it.
     pub css_links_dirty: bool,
     pub boxes: HashMap<NodeId, Rect>,
+    /// Used column and row track sizes of each grid container from layout.
+    pub grid_tracks: HashMap<NodeId, (Vec<f32>, Vec<f32>)>,
     /// Per-owner text bounds, fragment count and content hash from the last
     /// layout, so rebuild damage can compare only changed owners.
     pub text_owner_sigs: HashMap<NodeId, (Rect, usize, u64)>,
@@ -446,6 +448,7 @@ impl DomState {
             restyle_stack_buf: Vec::new(),
             css_links_dirty: false,
             boxes: HashMap::new(),
+            grid_tracks: HashMap::new(),
             text_owner_sigs: HashMap::new(),
             svg_boxes: HashMap::new(),
             metrics: HashMap::new(),

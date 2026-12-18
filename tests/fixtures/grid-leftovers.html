@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body { margin: 0; font: 16px/20px sans-serif; }
+.item { height: 20px; box-sizing: border-box; }
+</style>
+<div id="ig" style="display:inline-grid;grid-template-columns:100px 100px;gap:10px;width:max-content;vertical-align:top"><div id="ig1" class="item"></div><div id="ig2" class="item"></div></div><span id="after">x</span>
+<div id="igauto" style="display:inline-grid;grid-template-columns:100px auto;gap:10px;width:auto;vertical-align:top"><div id="iga1" class="item"></div></div><span id="after2">y</span>
+<div id="fr" style="display:grid;width:300px;grid-template-columns:minmax(100px,2fr) 1fr"><div id="fr1" class="item"></div><div id="fr2" class="item"></div></div>
+<div id="pct" style="display:grid;width:600px;grid-template-columns:minmax(150px,25%) 1fr"><div id="pct1" class="item"></div><div id="pct2" class="item"></div></div>
+<div id="spanf" style="display:grid;width:max-content;grid-template-columns:100px auto"><div id="sf1" class="item"></div><div id="sf2" class="item" style="grid-column:1 / span 2;width:300px"></div></div>
+<div id="spana" style="display:grid;width:max-content;grid-template-columns:auto auto"><div id="sa1" class="item" style="width:100px"></div><div id="sa2" class="item" style="width:50px"></div><div id="sa3" class="item" style="grid-column:1 / span 2;width:200px"></div></div>
+<div id="intrin" style="display:inline-grid;grid-template-columns:1fr 1fr;width:max-content;vertical-align:top"><div id="in1" class="item" style="width:100px"></div><div id="in2" class="item" style="width:50px"></div></div><span id="after3">z</span>
+<div id="rows" style="display:grid;width:300px;height:120px;grid-template-columns:100px 1fr;grid-template-rows:minmax(20px, 30px) minmax(20%, 1fr);row-gap:10px"><div id="ra" class="item" style="grid-row:1 / 3"></div><div id="rb" class="item"></div></div>

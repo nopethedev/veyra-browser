@@ -664,6 +664,13 @@ pub enum GridTrack {
     Fr(f32),
     /// A `minmax(min, max)` track with fixed px bounds.
     MinMax(f32, f32),
+    /// A `minmax(<length-percentage>, <length-percentage>)` track whose bounds
+    /// keep their percentage basis until layout knows the container width.
+    MinMaxPct { min_px: f32, min_pct: f32, max_px: f32, max_pct: f32 },
+    /// A flexible `minmax(<length-percentage | auto>, <fr>)` track: the floor
+    /// may include a percentage, and the `<fr>` factor must survive instead of
+    /// collapsing to `1fr`.
+    MinMaxFlex { min_px: f32, min_pct: f32, auto_min: bool, flex: f32 },
     Auto,
     MinContent,
     MaxContent,
@@ -672,6 +679,47 @@ pub enum GridTrack {
     /// is kept so fixed tracks, bounded maxima and flexible tracks all survive
     /// expansion instead of collapsing to one generic `1fr` column.
     AutoRepeat { tracks: Vec<GridTrack>, fit: bool },
+}
+
+impl GridTrack {
+    /// Fixed minimum size in pixels, resolved against `basis` for percentage
+    /// floors. Flexible and intrinsic track types have no fixed floor here.
+    pub fn fixed_min(&self, basis: f32) -> f32 {
+        match self {
+            GridTrack::Px(v) => *v,
+            GridTrack::Percent(p) => basis * p / 100.0,
+            GridTrack::MinMax(min, _) => *min,
+            GridTrack::MinMaxPct { min_px, min_pct, .. } => min_px + basis * min_pct / 100.0,
+            GridTrack::MinMaxFlex { min_px, min_pct, .. } => min_px + basis * min_pct / 100.0,
+            _ => 0.0,
+        }
+    }
+
+    /// Upper bound of a non-flexible track, resolved against `basis`. Returns
+    /// `None` when the track can grow without a fixed limit.
+    pub fn bounded_max(&self, basis: f32) -> Option<f32> {
+        match self {
+            GridTrack::Px(v) => Some(*v),
+            GridTrack::Percent(p) => Some(basis * p / 100.0),
+            GridTrack::MinMax(min, max) if max.is_finite() => Some((*max).max(*min)),
+            GridTrack::MinMaxPct { min_px, min_pct, max_px, max_pct } => {
+                let lo = min_px + basis * min_pct / 100.0;
+                let hi = max_px + basis * max_pct / 100.0;
+                Some(hi.max(lo))
+            }
+            _ => None,
+        }
+    }
+
+    /// The flex factor of an `fr` or `minmax(..., <fr>)` track.
+    pub fn flex_factor(&self) -> Option<f32> {
+        match self {
+            GridTrack::Fr(f) if *f > 0.0 => Some(*f),
+            GridTrack::MinMaxFlex { flex, .. } if *flex > 0.0 => Some(*flex),
+            GridTrack::MinMax(_, max) if !max.is_finite() => Some(1.0),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
