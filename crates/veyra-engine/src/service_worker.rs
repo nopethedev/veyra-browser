@@ -120,6 +120,12 @@ pub struct SwWorkerInfo {
     pub state: String,
 }
 
+#[derive(Clone, Debug)]
+struct PeriodicTag {
+    tag: String,
+    min_interval: f64,
+}
+
 struct Registration {
     origin: String,
     scope: String,
@@ -131,6 +137,8 @@ struct Registration {
     nav_preload_header: String,
     sync_tags: Vec<String>,
     sync_inflight: Vec<String>,
+    periodic_tags: Vec<PeriodicTag>,
+    periodic_inflight: Vec<String>,
 }
 
 struct PreloadSlot {
@@ -165,6 +173,9 @@ enum SwCommand {
     Sync {
         tag: String,
     },
+    PeriodicSync {
+        tag: String,
+    },
     Stop,
 }
 
@@ -193,6 +204,7 @@ struct SwInner {
     caches: HashMap<(String, String), Vec<CacheEntry>>,
     cache_order: HashMap<String, Vec<String>>,
     preloads: HashMap<u64, Arc<Mutex<PreloadSlot>>>,
+    permissions: HashMap<(String, String), String>,
 }
 
 pub struct ServiceWorkerRegistry {
@@ -406,6 +418,10 @@ fn registration_json(reg: &Registration) -> Json {
         ("installing", slot_json(&reg.installing)),
         ("waiting", slot_json(&reg.waiting)),
         ("active", slot_json(&reg.active)),
+        ("periodicSync", Json::Arr(reg.periodic_tags.iter().map(|p| json_obj(vec![
+            ("tag", Json::string(p.tag.clone())),
+            ("minInterval", Json::Num(p.min_interval)),
+        ])).collect())),
     ])
 }
 
@@ -449,6 +465,7 @@ impl ServiceWorkerRegistry {
                 caches: HashMap::new(),
                 cache_order: HashMap::new(),
                 preloads: HashMap::new(),
+                permissions: HashMap::new(),
             }),
         }
     }
@@ -516,6 +533,7 @@ impl ServiceWorkerRegistry {
             inner.worker_reg.remove(&old.id);
         }
         reg.sync_inflight.clear();
+        reg.periodic_inflight.clear();
         slot.state = "activating".into();
         let sender = slot.sender.clone();
         reg.active = Some(slot);
@@ -746,6 +764,8 @@ impl ServiceWorkerRegistry {
                 nav_preload_header: "true".into(),
                 sync_tags: Vec::new(),
                 sync_inflight: Vec::new(),
+                periodic_tags: Vec::new(),
+                periodic_inflight: Vec::new(),
             });
             // A new script replaces any waiting/installing worker for this scope.
             if let Some(reg) = inner.registrations.get(&key) {
@@ -1020,6 +1040,7 @@ impl ServiceWorkerRegistry {
             if reg.active.as_ref().map(|s| s.id) == Some(worker_id) {
                 reg.active = None;
                 reg.sync_inflight.clear();
+                reg.periodic_inflight.clear();
                 promote = reg.waiting.is_some();
             }
         }
@@ -1042,6 +1063,7 @@ impl ServiceWorkerRegistry {
         }
         if activated {
             Self::pump_sync_locked(&mut inner, &key);
+            Self::pump_periodic_locked(&mut inner, &key);
         }
     }
 
@@ -1499,6 +1521,150 @@ impl ServiceWorkerRegistry {
             return;
         }
         reg.sync_inflight.retain(|t| t != tag);
+    }
+
+    // ---- Periodic Background Sync state ------------------------------------
+
+    fn periodic_register(&self, scope: &str, tag: &str, min_interval: f64) -> String {
+        if tag.is_empty() {
+            return error_json("TypeError", "The tag must not be empty.");
+        }
+        if !min_interval.is_finite() || min_interval <= 0.0 {
+            return error_json("TypeError", "The minInterval must be a positive number.");
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let Some(key) = registration_key(&inner, scope) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        let Some(reg) = inner.registrations.get_mut(&key) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        if let Some(existing) = reg.periodic_tags.iter_mut().find(|p| p.tag == tag) {
+            existing.min_interval = min_interval;
+        } else {
+            reg.periodic_tags.push(PeriodicTag { tag: tag.to_string(), min_interval });
+        }
+        ok_json()
+    }
+
+    fn periodic_get_tags(&self, scope: &str) -> String {
+        let inner = self.inner.lock().unwrap();
+        let Some(key) = registration_key(&inner, scope) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        let Some(reg) = inner.registrations.get(&key) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        json_stringify(&json_obj(vec![
+            ("ok", Json::Bool(true)),
+            ("tags", Json::Arr(reg.periodic_tags.iter().map(|p| Json::string(p.tag.clone())).collect())),
+        ]))
+    }
+
+    fn periodic_unregister(&self, scope: &str, tag: &str) -> String {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(key) = registration_key(&inner, scope) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        let Some(reg) = inner.registrations.get_mut(&key) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        let before = reg.periodic_tags.len();
+        reg.periodic_tags.retain(|p| p.tag != tag);
+        let removed = reg.periodic_tags.len() != before;
+        reg.periodic_inflight.retain(|t| t != tag);
+        json_stringify(&json_obj(vec![
+            ("ok", Json::Bool(true)),
+            ("removed", Json::Bool(removed)),
+        ]))
+    }
+
+    fn pump_periodic_locked(inner: &mut SwInner, key: &(String, String)) {
+        let (sender, state) = {
+            let Some(reg) = inner.registrations.get(key) else { return };
+            let Some(slot) = reg.active.as_ref() else { return };
+            (slot.sender.clone(), slot.state.clone())
+        };
+        if state != "activating" && state != "activated" {
+            return;
+        }
+        let Some(reg) = inner.registrations.get_mut(key) else { return };
+        let mut tags = Vec::new();
+        for entry in reg.periodic_tags.iter() {
+            if !reg.periodic_inflight.iter().any(|t| t == &entry.tag) {
+                reg.periodic_inflight.push(entry.tag.clone());
+                tags.push(entry.tag.clone());
+            }
+        }
+        for tag in tags {
+            let _ = sender.send(SwCommand::PeriodicSync { tag });
+        }
+    }
+
+    pub fn pump_periodic(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        let keys: Vec<(String, String)> = inner
+            .registrations
+            .iter()
+            .filter(|(_, r)| !r.periodic_tags.is_empty() && r.active.is_some())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            Self::pump_periodic_locked(&mut inner, &key);
+        }
+    }
+
+    fn periodic_pending_for_worker(&self, worker_id: u64, tag: &str) -> bool {
+        let inner = self.inner.lock().unwrap();
+        let Some(key) = inner.worker_reg.get(&worker_id) else { return false };
+        let Some(reg) = inner.registrations.get(key) else { return false };
+        if reg.active.as_ref().map(|s| s.id) != Some(worker_id) {
+            return false;
+        }
+        reg.periodic_tags.iter().any(|p| p.tag == tag)
+            && reg.periodic_inflight.iter().any(|t| t == tag)
+    }
+
+    fn worker_periodic_done(&self, worker_id: u64, tag: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(key) = inner.worker_reg.get(&worker_id).cloned() else { return };
+        let Some(reg) = inner.registrations.get_mut(&key) else { return };
+        if reg.active.as_ref().map(|s| s.id) != Some(worker_id) {
+            return;
+        }
+        reg.periodic_tags.retain(|p| p.tag != tag);
+        reg.periodic_inflight.retain(|t| t != tag);
+    }
+
+    fn worker_periodic_failed(&self, worker_id: u64, tag: &str) {
+        // Keep the tag in flight so the page pump does not dispatch a duplicate
+        // while the worker loop retries the rejected waitUntil.
+        let inner = self.inner.lock().unwrap();
+        let Some(key) = inner.worker_reg.get(&worker_id) else { return };
+        let Some(reg) = inner.registrations.get(key) else { return };
+        if reg.active.as_ref().map(|s| s.id) != Some(worker_id) {
+            return;
+        }
+        let _ = tag;
+    }
+
+    // ---- Permissions approximation -----------------------------------------
+
+    pub fn permission_state(&self, origin: &str, name: &str) -> String {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .permissions
+            .get(&(origin.to_string(), name.to_string()))
+            .cloned()
+            .unwrap_or_else(|| "granted".into())
+    }
+
+    pub fn set_permission_state(&self, origin: &str, name: &str, state: &str) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        inner
+            .permissions
+            .insert((origin.to_string(), name.to_string()), state.to_string());
+        true
     }
 
     // ---- Fetch interception -------------------------------------------------
@@ -2081,6 +2247,59 @@ fn handle_sync(
     ok
 }
 
+fn run_periodic_event(
+    it: &mut Interp,
+    hub: &Arc<PortHub>,
+    owner: u64,
+    started: &Instant,
+    tag: &str,
+) -> bool {
+    if get_global_call(it, "__veyraSwDispatchPeriodicSync", vec![Value::string(tag.to_string())]).is_err() {
+        return false;
+    }
+    pump_worker(it, hub, owner, started);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        pump_worker(it, hub, owner, started);
+        let poll = match get_global_call(it, "__veyraSwLifecyclePoll", vec![]) {
+            Ok(v) => v.as_str().map(str::to_string).unwrap_or_default(),
+            Err(_) => return false,
+        };
+        if poll.is_empty() {
+            thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        return json_parse(&poll)
+            .ok()
+            .and_then(|j| j.get("ok").and_then(|v| v.as_bool()))
+            .unwrap_or(false);
+    }
+}
+
+fn handle_periodic_sync(
+    it: &mut Interp,
+    hub: &Arc<PortHub>,
+    owner: u64,
+    started: &Instant,
+    worker_id: u64,
+    tag: &str,
+    weak: &Weak<ServiceWorkerRegistry>,
+) -> bool {
+    let ok = run_periodic_event(it, hub, owner, started, tag);
+    pump_worker(it, hub, owner, started);
+    if let Some(reg) = weak.upgrade() {
+        if ok {
+            reg.worker_periodic_done(worker_id, tag);
+        } else {
+            reg.worker_periodic_failed(worker_id, tag);
+        }
+    }
+    ok
+}
+
 fn parse_sw_response(j: &Json) -> Option<SwResponse> {
     let status = j.get("status").and_then(|v| v.as_f64()).unwrap_or(200.0) as u16;
     let status_text = j
@@ -2265,6 +2484,7 @@ fn sw_thread_main(
         "FetchEvent",
         "ExtendableMessageEvent",
         "SyncEvent",
+        "PeriodicSyncEvent",
         "Client",
         "WindowClient",
         "Cache",
@@ -2308,6 +2528,7 @@ fn sw_thread_main(
 
     let mut activated = false;
     let mut sync_retries: Vec<(String, Instant)> = Vec::new();
+    let mut periodic_retries: Vec<(String, Instant)> = Vec::new();
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -2330,6 +2551,26 @@ fn sw_thread_main(
                 .unwrap_or(false);
             if claimed && !handle_sync(&mut it, &hub, owner, &started, worker_id, &tag, &weak) {
                 sync_retries.push((tag, Instant::now() + Duration::from_millis(120)));
+            }
+        }
+        let mut due_periodic = Vec::new();
+        periodic_retries.retain(|(tag, at)| {
+            if *at <= now {
+                due_periodic.push(tag.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for tag in due_periodic {
+            let pending = weak
+                .upgrade()
+                .map(|r| r.periodic_pending_for_worker(worker_id, &tag))
+                .unwrap_or(false);
+            if pending
+                && !handle_periodic_sync(&mut it, &hub, owner, &started, worker_id, &tag, &weak)
+            {
+                periodic_retries.push((tag, Instant::now() + Duration::from_millis(120)));
             }
         }
         match rx.try_recv() {
@@ -2365,6 +2606,17 @@ fn sw_thread_main(
                     .unwrap_or(false);
                 if pending && !handle_sync(&mut it, &hub, owner, &started, worker_id, &tag, &weak) {
                     sync_retries.push((tag, Instant::now() + Duration::from_millis(120)));
+                }
+            }
+            Ok(SwCommand::PeriodicSync { tag }) => {
+                let pending = weak
+                    .upgrade()
+                    .map(|r| r.periodic_pending_for_worker(worker_id, &tag))
+                    .unwrap_or(false);
+                if pending
+                    && !handle_periodic_sync(&mut it, &hub, owner, &started, worker_id, &tag, &weak)
+                {
+                    periodic_retries.push((tag, Instant::now() + Duration::from_millis(120)));
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -2481,6 +2733,7 @@ fn install_worker_natives(
         }),
     );
     install_registration_natives(it, weak.clone());
+    install_permission_natives(it, weak.clone(), origin.to_string());
     install_cache_natives(it, weak, origin.to_string(), client);
 }
 
@@ -2733,6 +2986,48 @@ fn install_registration_natives(it: &mut Interp, weak: Weak<ServiceWorkerRegistr
             Ok(Value::string(out))
         }),
     );
+    let w = weak.clone();
+    it.set_global(
+        "__veyraSwPeriodicRegister",
+        it.native("__veyraSwPeriodicRegister", 3, move |it, _, args| {
+            let scope = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let tag = args.get(1).map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let min_interval = args
+                .get(2)
+                .and_then(|v| v.as_f64().or_else(|| it.to_string(v).ok().and_then(|s| s.parse().ok())))
+                .unwrap_or(0.0);
+            let out = w
+                .upgrade()
+                .map(|r| r.periodic_register(&scope, &tag, min_interval))
+                .unwrap_or_else(|| error_json("InvalidStateError", "Registration not found."));
+            Ok(Value::string(out))
+        }),
+    );
+    let w = weak.clone();
+    it.set_global(
+        "__veyraSwPeriodicGetTags",
+        it.native("__veyraSwPeriodicGetTags", 1, move |it, _, args| {
+            let scope = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let out = w
+                .upgrade()
+                .map(|r| r.periodic_get_tags(&scope))
+                .unwrap_or_else(|| error_json("InvalidStateError", "Registration not found."));
+            Ok(Value::string(out))
+        }),
+    );
+    let w = weak.clone();
+    it.set_global(
+        "__veyraSwPeriodicUnregister",
+        it.native("__veyraSwPeriodicUnregister", 2, move |it, _, args| {
+            let scope = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let tag = args.get(1).map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let out = w
+                .upgrade()
+                .map(|r| r.periodic_unregister(&scope, &tag))
+                .unwrap_or_else(|| error_json("InvalidStateError", "Registration not found."));
+            Ok(Value::string(out))
+        }),
+    );
     let w = weak;
     it.set_global(
         "__veyraSwPreloadPoll",
@@ -2746,6 +3041,36 @@ fn install_registration_natives(it: &mut Interp, weak: Weak<ServiceWorkerRegistr
                 .map(|r| r.preload_poll(token))
                 .unwrap_or_else(|| json_stringify(&json_obj(vec![("state", Json::string("none"))])));
             Ok(Value::string(out))
+        }),
+    );
+}
+
+fn install_permission_natives(it: &mut Interp, weak: Weak<ServiceWorkerRegistry>, origin: String) {
+    let w = weak.clone();
+    let o = origin.clone();
+    it.set_global(
+        "__veyraPermissionsState",
+        it.native("__veyraPermissionsState", 1, move |it, _, args| {
+            let name = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let out = w
+                .upgrade()
+                .map(|r| r.permission_state(&o, &name))
+                .unwrap_or_else(|| "granted".into());
+            Ok(Value::string(out))
+        }),
+    );
+    let w = weak;
+    let o = origin;
+    it.set_global(
+        "__veyraPermissionsSetState",
+        it.native("__veyraPermissionsSetState", 2, move |it, _, args| {
+            let name = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let state = args.get(1).map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let ok = w
+                .upgrade()
+                .map(|r| r.set_permission_state(&o, &name, &state))
+                .unwrap_or(false);
+            Ok(Value::Bool(ok))
         }),
     );
 }
@@ -2777,6 +3102,37 @@ pub fn install_page(it: &mut Interp, state: Rc<RefCell<crate::state::DomState>>)
             .unwrap_or_else(|| Arc::new(Client::new().unwrap_or_default()));
         (registry, client_id, owner, origin, page_url, client, s.blob_urls.clone())
     };
+    install_container_natives(it, &registry, client_id, owner, origin, page_url, client, blobs);
+}
+
+/// Adds `navigator.serviceWorker` to a dedicated worker global. The worker is
+/// registered as a ServiceWorker client so it can observe controllerchange.
+#[allow(clippy::too_many_arguments)]
+pub fn install_worker_client(
+    it: &mut Interp,
+    registry: Arc<ServiceWorkerRegistry>,
+    client_id: u64,
+    owner: u64,
+    origin: String,
+    worker_url: String,
+    client: Arc<Client>,
+    blobs: Arc<BlobUrls>,
+) {
+    install_container_natives(it, &registry, client_id, owner, origin, worker_url, client, blobs);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_container_natives(
+    it: &mut Interp,
+    registry: &Arc<ServiceWorkerRegistry>,
+    client_id: u64,
+    owner: u64,
+    origin: String,
+    page_url: String,
+    client: Arc<Client>,
+    blobs: Arc<BlobUrls>,
+) {
+    let registry = registry.clone();
     cache_origin_closure(it, Arc::downgrade(&registry), origin.clone(), client.clone());
 
     let r = registry.clone();
@@ -2899,8 +3255,8 @@ pub fn install_page(it: &mut Interp, state: Rc<RefCell<crate::state::DomState>>)
             Ok(Value::Undefined)
         }),
     );
-    let _ = (origin, page_url);
     install_registration_natives(it, Arc::downgrade(&registry));
+    install_permission_natives(it, Arc::downgrade(&registry), origin.clone());
 
     // Runtime shim: Cache API plus the navigator.serviceWorker container.
     if let Err(e) = it.eval_script(SERVICE_PRELUDE_JS) {
@@ -2930,6 +3286,7 @@ pub fn deliver_page_events(
     client_id: u64,
 ) -> bool {
     registry.pump_sync();
+    registry.pump_periodic();
     let mut any = false;
     for event in registry.take_page_events(client_id) {
         match event {

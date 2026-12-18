@@ -400,6 +400,172 @@
     return manager;
   }
 
+  function installPermissionsApi() {
+    var nav = G.navigator;
+    if (!nav) return;
+    var statuses = Object.create(null);
+    var localStates = Object.create(null);
+    function readState(name) {
+      try {
+        if (typeof G.__veyraPermissionsState === 'function') {
+          var s = G.__veyraPermissionsState(name);
+          if (typeof s === 'string' && s) return s;
+        }
+      } catch (e) {}
+      return localStates[name] || 'granted';
+    }
+    function writeState(name, value) {
+      localStates[name] = value;
+      try {
+        if (typeof G.__veyraPermissionsSetState === 'function') {
+          G.__veyraPermissionsSetState(name, value);
+        }
+      } catch (e) {}
+    }
+    function PermissionStatus() { throw typeError('Illegal constructor'); }
+    PermissionStatus.prototype.addEventListener = function (type, fn, opts) {
+      if (typeof fn !== 'function' && !(fn && typeof fn.handleEvent === 'function')) return;
+      type = String(type);
+      var arr = this.__listeners[type] || (this.__listeners[type] = []);
+      for (var i = 0; i < arr.length; i++) if (arr[i].fn === fn) return;
+      arr.push({ fn: fn, once: !!(opts && opts.once) });
+    };
+    PermissionStatus.prototype.removeEventListener = function (type, fn) {
+      var arr = this.__listeners[String(type)];
+      if (!arr) return;
+      for (var i = 0; i < arr.length; i++) if (arr[i].fn === fn) { arr.splice(i, 1); return; }
+    };
+    PermissionStatus.prototype.dispatchEvent = function (ev) {
+      if (!ev || !ev.type) return true;
+      ev.target = this;
+      ev.currentTarget = this;
+      if (ev.defaultPrevented === undefined) ev.defaultPrevented = false;
+      var h = this.onchange;
+      if (typeof h === 'function') { try { h.call(this, ev); } catch (e) {} }
+      var arr = this.__listeners[String(ev.type)];
+      if (arr && arr.length) {
+        var copy = arr.slice();
+        for (var i = 0; i < copy.length; i++) {
+          var rec = copy[i];
+          if (rec.once) {
+            var idx = arr.indexOf(rec);
+            if (idx >= 0) arr.splice(idx, 1);
+          }
+          try {
+            if (typeof rec.fn === 'function') rec.fn.call(this, ev);
+            else if (rec.fn && typeof rec.fn.handleEvent === 'function') rec.fn.handleEvent(ev);
+          } catch (e) {}
+        }
+      }
+      return !ev.defaultPrevented;
+    };
+    try { Object.defineProperty(PermissionStatus.prototype, Symbol.toStringTag, { value: 'PermissionStatus', configurable: true }); } catch (e) {}
+    function makeStatus(name) {
+      var st = Object.create(PermissionStatus.prototype);
+      st.__listeners = Object.create(null);
+      st.onchange = null;
+      Object.defineProperty(st, 'name', { value: name, enumerable: true, configurable: true });
+      Object.defineProperty(st, 'state', {
+        get: function () { return readState(name); },
+        set: function (value) {
+          var old = readState(name);
+          var next = String(value);
+          if (next === old) return;
+          writeState(name, next);
+          var ev = {
+            type: 'change',
+            target: st,
+            currentTarget: st,
+            defaultPrevented: false,
+            preventDefault: function () { this.defaultPrevented = true; },
+            stopPropagation: function () {},
+            stopImmediatePropagation: function () {}
+          };
+          st.dispatchEvent(ev);
+        },
+        enumerable: true, configurable: true
+      });
+      return st;
+    }
+    function Permissions() { throw typeError('Illegal constructor'); }
+    Permissions.prototype.query = function (desc) {
+      try {
+        if (arguments.length < 1 || !desc || typeof desc !== 'object') {
+          return Promise.reject(typeError("Failed to execute 'query' on 'Permissions': 1 argument required, but only 0 present."));
+        }
+        if (desc.name === undefined || desc.name === null) {
+          return Promise.reject(typeError("Failed to execute 'query' on 'Permissions': required member name is undefined."));
+        }
+        var name = String(desc.name);
+        if (!name) {
+          return Promise.reject(typeError("Failed to execute 'query' on 'Permissions': required member name is empty."));
+        }
+        if (!statuses[name]) statuses[name] = makeStatus(name);
+        return Promise.resolve(statuses[name]);
+      } catch (e) { return Promise.reject(e); }
+    };
+    try { Object.defineProperty(Permissions.prototype, Symbol.toStringTag, { value: 'Permissions', configurable: true }); } catch (e) {}
+    var permissions = Object.create(Permissions.prototype);
+    try { Object.defineProperty(G, 'PermissionStatus', { value: PermissionStatus, writable: true, configurable: true }); } catch (e) { G.PermissionStatus = PermissionStatus; }
+    try { Object.defineProperty(G, 'Permissions', { value: Permissions, writable: true, configurable: true }); } catch (e) { G.Permissions = Permissions; }
+    try {
+      Object.defineProperty(nav, 'permissions', { value: permissions, writable: true, configurable: true, enumerable: true });
+    } catch (e) { try { nav.permissions = permissions; } catch (e2) {} }
+  }
+
+  function periodicPermissionState() {
+    var perms = G.navigator && G.navigator.permissions;
+    if (!perms || typeof perms.query !== 'function') return Promise.resolve('granted');
+    try {
+      return Promise.resolve(perms.query({ name: 'periodic-background-sync' })).then(
+        function (st) { return st && typeof st.state === 'string' ? st.state : 'denied'; },
+        function () { return 'denied'; }
+      );
+    } catch (e) { return Promise.resolve('denied'); }
+  }
+
+  function makePeriodicSyncManager(scope) {
+    var manager = {
+      register: function (tag, options) {
+        if (arguments.length < 1) {
+          return Promise.reject(typeError("Failed to execute 'register' on 'PeriodicSyncManager': 1 argument required, but only 0 present."));
+        }
+        if (arguments.length < 2 || !options || typeof options !== 'object') {
+          return Promise.reject(typeError("Failed to execute 'register' on 'PeriodicSyncManager': required member minInterval is undefined."));
+        }
+        var minInterval = Number(options.minInterval);
+        if (minInterval !== minInterval || minInterval === Infinity || minInterval <= 0) {
+          return Promise.reject(typeError("Failed to execute 'register' on 'PeriodicSyncManager': The minInterval must be a positive number."));
+        }
+        var tagStr = String(tag);
+        if (tagStr === '') {
+          return Promise.reject(typeError("Failed to execute 'register' on 'PeriodicSyncManager': The tag must not be empty."));
+        }
+        return periodicPermissionState().then(function (state) {
+          if (state !== 'granted') {
+            return Promise.reject(domError('NotAllowedError', "Failed to execute 'register' on 'PeriodicSyncManager': The user denied permission to use periodic background sync."));
+          }
+          return swNativePromise('__veyraSwPeriodicRegister', [scope, tagStr, minInterval], null);
+        });
+      },
+      getTags: function () {
+        return swNativePromise('__veyraSwPeriodicGetTags', [scope], function (res) {
+          return (res.tags || []).map(function (t) { return String(t); });
+        });
+      },
+      unregister: function (tag) {
+        if (arguments.length < 1) {
+          return Promise.reject(typeError("Failed to execute 'unregister' on 'PeriodicSyncManager': 1 argument required, but only 0 present."));
+        }
+        return swNativePromise('__veyraSwPeriodicUnregister', [scope, String(tag)], null);
+      }
+    };
+    try { Object.defineProperty(manager, Symbol.toStringTag, { value: 'PeriodicSyncManager', configurable: true }); } catch (e) {}
+    return manager;
+  }
+
+  installPermissionsApi();
+
   if (isServiceWorker) {
     installServiceWorkerGlobal();
   } else {
@@ -431,12 +597,14 @@
     function FetchEvent() { throw typeError('Illegal constructor'); }
     function ExtendableMessageEvent() { throw typeError('Illegal constructor'); }
     function SyncEvent() { throw typeError('Illegal constructor'); }
+    function PeriodicSyncEvent() { throw typeError('Illegal constructor'); }
     G.ExtendableEvent = ExtendableEvent;
     G.InstallEvent = InstallEvent;
     G.ActivateEvent = ActivateEvent;
     G.FetchEvent = FetchEvent;
     G.ExtendableMessageEvent = ExtendableMessageEvent;
     G.SyncEvent = SyncEvent;
+    G.PeriodicSyncEvent = PeriodicSyncEvent;
 
     function makeWorkerInfo(info) {
       var obj = {
@@ -481,6 +649,7 @@
       slot('installing'); slot('waiting'); slot('active');
       reg.navigationPreload = makeNavigationPreload(scopeUrl);
       reg.sync = makeSyncManager(scopeUrl);
+      reg.periodicSync = makePeriodicSyncManager(scopeUrl);
       reg.onupdatefound = null;
       reg.unregister = function () { return Promise.resolve(false); };
       reg.update = function () { return Promise.resolve(reg); };
@@ -719,6 +888,18 @@
       return '';
     };
 
+    G.__veyraSwDispatchPeriodicSync = function (tag) {
+      var ev = makeEvent('periodicsync');
+      ev.tag = String(tag);
+      try { G.__veyraWorkerDispatch('periodicsync', ev); }
+      catch (e) {
+        currentLifecycle = { failed: errorText(e) };
+        return '';
+      }
+      currentLifecycle = { waits: ev.__waits.map(trackPromise) };
+      return '';
+    };
+
     G.__veyraSwLifecyclePoll = function () {
       var state = currentLifecycle;
       if (!state) return JSON.stringify({ ok: true });
@@ -760,6 +941,7 @@
     G.onactivate = null;
     G.onfetch = null;
     G.onsync = null;
+    G.onperiodicsync = null;
     try { Object.defineProperty(G, Symbol.toStringTag, { value: 'ServiceWorkerGlobalScope', configurable: true }); } catch (e) {}
   }
 
@@ -812,6 +994,7 @@
       this.__listeners = Object.create(null);
       this.navigationPreload = makeNavigationPreload(this.__scope);
       this.sync = makeSyncManager(this.__scope);
+      this.periodicSync = makePeriodicSyncManager(this.__scope);
       var self = this;
       function slot(name) {
         Object.defineProperty(self, name, {

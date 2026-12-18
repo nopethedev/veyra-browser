@@ -1207,6 +1207,7 @@ struct WorkerStart {
     parent_owner: u64,
     hub: Arc<PortHub>,
     shared_workers: Arc<SharedWorkerRegistry>,
+    service_workers: Option<Arc<crate::service_worker::ServiceWorkerRegistry>>,
     script_url: String,
     fetch_base: String,
     doc_base: String,
@@ -1643,6 +1644,7 @@ struct WorkerCtorEnv {
     blobs: Arc<BlobUrls>,
     hub: Arc<PortHub>,
     shared_workers: Arc<SharedWorkerRegistry>,
+    service_workers: Option<Arc<crate::service_worker::ServiceWorkerRegistry>>,
     registry: Rc<RefCell<WorkerRegistry>>,
     owner: u64,
 }
@@ -1653,6 +1655,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         let reg = s.workers.clone();
         let hub = reg.borrow().hub.clone();
         let shared_workers = reg.borrow().shared_workers.clone();
+        let service_workers = s.service_workers.clone();
         let owner = reg.borrow().owner();
         let base = s.base.to_string();
         let client = s
@@ -1668,6 +1671,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             blobs: s.blob_urls.clone(),
             hub,
             shared_workers,
+            service_workers,
             registry: reg,
             owner,
         }
@@ -2049,6 +2053,7 @@ fn construct_worker(
             parent_owner: env.owner,
             hub: env.hub.clone(),
             shared_workers: env.shared_workers.clone(),
+            service_workers: env.service_workers.clone(),
             script_url: script_url.clone(),
             fetch_base,
             doc_base: env.doc_base.clone(),
@@ -2390,6 +2395,11 @@ fn worker_thread_main(
         start.shared_workers.clone(),
         worker_id,
     )));
+    let sw_registry = start.service_workers.clone();
+    let sw_client_id = sw_registry
+        .as_ref()
+        .map(|r| r.register_client(&worker_origin, &start.script_url, worker_id))
+        .unwrap_or(0);
 
     let _ = (|| {
         let host = WorkerHost {
@@ -2463,6 +2473,7 @@ fn worker_thread_main(
             blobs: start.blobs.clone(),
             hub: port_hub.clone(),
             shared_workers: start.shared_workers.clone(),
+            service_workers: start.service_workers.clone(),
             registry: local_registry.clone(),
             owner: worker_id,
         };
@@ -2478,6 +2489,20 @@ fn worker_thread_main(
             return;
         }
         sync_worker_globals(&mut it);
+        if let Some(sw) = &sw_registry {
+            if sw_client_id != 0 {
+                crate::service_worker::install_worker_client(
+                    &mut it,
+                    sw.clone(),
+                    sw_client_id,
+                    worker_id,
+                    worker_origin.clone(),
+                    start.script_url.clone(),
+                    start.client.clone(),
+                    start.blobs.clone(),
+                );
+            }
+        }
         let _ = it.eval_script(
             "(function(){try{Object.defineProperty(globalThis,Symbol.toStringTag,{value:'DedicatedWorkerGlobalScope',configurable:true});Object.defineProperty(globalThis,'constructor',{value:DedicatedWorkerGlobalScope,configurable:true,writable:true});}catch(e){}})()",
         );
@@ -2568,6 +2593,11 @@ fn worker_thread_main(
                     send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
                 }
             }
+            if let Some(sw) = &sw_registry {
+                if sw_client_id != 0 {
+                    crate::service_worker::deliver_page_events(&mut it, sw, sw_client_id);
+                }
+            }
             if let Err(e) = it.run_microtasks() {
                 if e.kind != "__Suspend" {
                     send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
@@ -2593,6 +2623,11 @@ fn worker_thread_main(
 
     local_registry.borrow_mut().terminate_all();
     port_hub.close_owner(worker_id);
+    if let Some(sw) = &sw_registry {
+        if sw_client_id != 0 {
+            sw.close_client(sw_client_id);
+        }
+    }
 }
 
 fn dispatch_connect_event(it: &mut Interp, port_id: u64) -> Result<(), JsError> {
