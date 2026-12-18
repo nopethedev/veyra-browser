@@ -1254,6 +1254,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     }
     it.set_global("navigator", nav);
     crate::service_worker::install_page(it, state.clone());
+    crate::file_system::install(it, &state);
 
     for (name, session) in [("localStorage", false), ("sessionStorage", true)] {
         let storage = make_storage(it, &state, session);

@@ -3285,8 +3285,12 @@ pub fn deliver_page_events(
     registry: &Arc<ServiceWorkerRegistry>,
     client_id: u64,
 ) -> bool {
-    registry.pump_sync();
-    registry.pump_periodic();
+    // Let promise callbacks from the current turn run first so a tag that is
+    // registered then unregistered in one chain never dispatches in between.
+    if it.microtasks.is_empty() {
+        registry.pump_sync();
+        registry.pump_periodic();
+    }
     let mut any = false;
     for event in registry.take_page_events(client_id) {
         match event {

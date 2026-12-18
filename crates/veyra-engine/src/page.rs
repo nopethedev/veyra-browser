@@ -1122,7 +1122,13 @@ impl ImageInfo for EngineImages<'_> {
 }
 
 /// Web and ECMAScript APIs implemented in JavaScript on top of the bindings.
-const PRELUDE_JS: &str = concat!(include_str!("prelude.js"), "\n", include_str!("ports.js"));
+const PRELUDE_JS: &str = concat!(
+    include_str!("prelude.js"),
+    "\n",
+    include_str!("file_system.js"),
+    "\n",
+    include_str!("ports.js")
+);
 
 thread_local! {
     /// The prelude is the same 175 KB of source on every page, and parsing it
@@ -2513,6 +2519,7 @@ impl Page {
         startup("parse");
         let state = Rc::new(RefCell::new(DomState::new(doc, opts.viewport)));
         state.borrow_mut().dpr = opts.dpr.clamp(0.5, MAX_DPR);
+        state.borrow_mut().storage_dir = opts.storage_dir.clone();
         state.borrow_mut().client = Some(client.clone());
         {
             let hub = match opts.port_hub.clone() {

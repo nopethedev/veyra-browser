@@ -118,6 +118,9 @@ pub struct DomState {
     /// Which context type each canvas has already returned (`2d`/`webgl`).
     pub canvas_context_types: HashMap<NodeId, String>,
     pub base: Url,
+    /// Browser profile storage directory, if this page has one. Used by
+    /// IndexedDB and the Origin Private File System.
+    pub storage_dir: Option<std::path::PathBuf>,
     /// Author stylesheets fetched from `<link rel=stylesheet>`.
     /// Fetched stylesheets as (URL, text). A sheet whose `<link>` is
     /// `disabled` is left out of the cascade.
@@ -455,6 +458,7 @@ impl DomState {
             element_scroll: HashMap::new(),
             storage: HashMap::new(),
             session_storage: HashMap::new(),
+            storage_dir: None,
             focused: None,
             navigation: None,
             new_window: None,
