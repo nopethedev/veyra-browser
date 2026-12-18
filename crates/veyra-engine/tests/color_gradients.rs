@@ -4,6 +4,67 @@
 
 use veyra_engine::{LoadOptions, Page};
 
+#[test]
+fn color_profile_contrast_color_and_cmyk_resolve_in_pages() {
+    let dir = std::env::temp_dir().join(format!("veyra-color-r109-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("profiles.html");
+    std::fs::write(
+        &path,
+        r#"<!doctype html><style>
+            html, body { margin: 0; padding: 0; background: white; }
+            div { position: absolute; left: 0; width: 120px; height: 20px; }
+            @color-profile --brand { src: local(--display-p3); rendering-intent: perceptual; }
+            @color-profile --bad { src: url(https://example.invalid/p.icc); rendering-intent: perceptual; }
+            #dark { top: 0; color: contrast-color(black); background-color: contrast-color(white); }
+            #light { top: 20px; color: contrast-color(#767676); }
+            #custom { top: 40px; --bg: #fff; color: contrast-color(var(--bg)); }
+            #mix { top: 60px; color: color-mix(in srgb, contrast-color(#111), contrast-color(#eee)); }
+            #profile { top: 80px; color: color(--brand 0.5 0.4 0.3); background-color: device-cmyk(0.2 0.4 0.6 0.1); }
+            #unknown { top: 100px; color: rgb(1, 2, 3); color: color(--bad 0.5 0.4 0.3); background-color: rgb(1, 2, 3); background-color: color(--bad 0.5 0.4 0.3); }
+            #gradient { top: 120px; background-image: linear-gradient(90deg, contrast-color(black), contrast-color(white)); }
+        </style>
+        <div id="dark"></div><div id="light"></div><div id="custom"></div><div id="mix"></div>
+        <div id="profile"></div><div id="unknown"></div><div id="gradient"></div>
+        <script>
+        window.read = function () {
+            return JSON.stringify({
+                dark: getComputedStyle(document.getElementById('dark')).color,
+                light: getComputedStyle(document.getElementById('light')).color,
+                custom: getComputedStyle(document.getElementById('custom')).color,
+                mix: getComputedStyle(document.getElementById('mix')).color,
+                profile: getComputedStyle(document.getElementById('profile')).color,
+                profileBg: getComputedStyle(document.getElementById('profile')).backgroundColor,
+                unknown: getComputedStyle(document.getElementById('unknown')).color,
+                supports: [CSS.supports('color', 'contrast-color(red)'), CSS.supports('color', 'device-cmyk(0 0 0 0)')],
+            });
+        };
+        </script>"#,
+    )
+    .unwrap();
+    let mut page = Page::load(&format!("file://{}", path.display()), LoadOptions::default());
+    page.pump();
+    let value = page.js.eval_script("window.read()").expect("script");
+    let text = page.js.to_string(&value).expect("string");
+    assert!(text.contains("\"dark\":\"rgb(255, 255, 255)\""), "{text}");
+    assert!(text.contains("\"light\":\"rgb(0, 0, 0)\""), "{text}");
+    assert!(text.contains("\"custom\":\"rgb(0, 0, 0)\""), "{text}");
+    assert!(text.contains("\"mix\":\"rgb(128, 128, 128)\""), "{text}");
+    assert!(text.contains("\"profile\":\"rgb(132, 101, 73)\""), "{text}");
+    assert!(text.contains("\"profileBg\":\"rgb(184, 138, 92)\""), "{text}");
+    assert!(text.contains("\"unknown\":\"rgb(1, 2, 3)\""), "{text}");
+    assert!(text.ends_with("true,true]}"), "{text}");
+    page.paint();
+    let canvas = page.paint();
+    let pixel = canvas.get(5, 105);
+    assert_eq!((pixel.r, pixel.g, pixel.b), (1, 2, 3), "unknown profile background/colour fallback");
+    let mid = canvas.get(60, 130);
+    assert!(
+        (mid.r as i32 - 128).abs() <= 3 && (mid.g as i32 - 128).abs() <= 3 && (mid.b as i32 - 128).abs() <= 3,
+        "contrast-color gradient midpoint: {mid:?}"
+    );
+}
+
 fn load_page() -> Page {
     let dir = std::env::temp_dir().join(format!("veyra-color-gradients-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

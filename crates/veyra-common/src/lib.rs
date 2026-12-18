@@ -11,7 +11,7 @@ pub mod textedit;
 pub mod url;
 pub mod util;
 
-pub use color::{Color, ColorSpace, ColorValue, HueInterpolation};
+pub use color::{BuiltinProfile, Color, ColorProfiles, ColorSpace, ColorValue, HueInterpolation};
 pub use geom::{Edges, Point, Rect, Size};
 pub use textedit::{EditCommand, TextEdit};
 pub use url::Url;

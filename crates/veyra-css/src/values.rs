@@ -1,6 +1,6 @@
 //! CSS value types shared by the parser, cascade and layout.
 
-use veyra_common::{Color, ColorSpace, ColorValue, HueInterpolation, Size};
+use veyra_common::{Color, ColorProfiles, ColorSpace, ColorValue, HueInterpolation, Size};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Length {
@@ -1867,6 +1867,14 @@ pub fn parse_color_value(text: &str, current_color: Color) -> Option<Color> {
     Color::parse_with_current(text.trim(), current_color)
 }
 
+pub fn parse_color_value_with_profiles(
+    text: &str,
+    current_color: Color,
+    profiles: &ColorProfiles,
+) -> Option<Color> {
+    Color::parse_with_current_and_profiles(text.trim(), current_color, profiles)
+}
+
 /// Basic CSS colour functions used by gradients (returns stop list).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GradientStop {
@@ -2074,6 +2082,15 @@ fn parse_gradient_position(tokens: &[String]) -> Option<(GradientLength, Gradien
 
 /// Parses any CSS gradient function (linear, radial, conic, repeating).
 pub fn parse_gradient(text: &str, current: Option<Color>) -> Option<GradientStyle> {
+    parse_gradient_with_profiles(text, current, &ColorProfiles::default())
+}
+
+/// Parses a gradient with the active `@color-profile` definitions.
+pub fn parse_gradient_with_profiles(
+    text: &str,
+    current: Option<Color>,
+    profiles: &ColorProfiles,
+) -> Option<GradientStyle> {
     let t = text.trim();
     let lower = t.to_ascii_lowercase();
     let functions: [(&str, GradientKind, bool); 6] = [
@@ -2122,7 +2139,8 @@ pub fn parse_gradient(text: &str, current: Option<Color>) -> Option<GradientStyl
                 continue;
             }
         }
-        if let Some(source) = ColorValue::parse_with_current(&tokens[0], current) {
+        if let Some(source) = ColorValue::parse_with_current_and_profiles(&tokens[0], current, profiles)
+        {
             let mut positions: Vec<Option<f32>> = Vec::new();
             for tok in &tokens[1..] {
                 if let Some(p) = parse_stop_position(tok) {

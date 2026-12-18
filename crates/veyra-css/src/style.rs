@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use veyra_common::{Color, Edges, Size, Url};
+use veyra_common::{Color, ColorProfiles, Edges, Size, Url};
 
 use crate::values::*;
 
@@ -1160,6 +1160,7 @@ pub struct StyleCtx {
     pub current_color: Color,
     pub base_url: Url,
     pub prefers_dark: bool,
+    pub color_profiles: ColorProfiles,
 }
 
 impl ComputedStyle {
@@ -1540,7 +1541,9 @@ impl ComputedStyle {
             v
         };
         let len = |text: &str| parse_length(text, self.font_size, ctx.root_font_size, ctx.viewport);
-        let col = |text: &str| parse_color_value(text, self.color);
+        let col = |text: &str| {
+            parse_color_value_with_profiles(text, self.color, &ctx.color_profiles)
+        };
         let vp = ctx.viewport;
         match name {
             "display" => {
@@ -1759,6 +1762,7 @@ impl ComputedStyle {
                     ctx.root_font_size,
                     vp,
                     self.color,
+                    &ctx.color_profiles,
                 );
             }
             // Logical border sides, mapped to physical ones for the
@@ -1783,6 +1787,7 @@ impl ComputedStyle {
                     ctx.root_font_size,
                     vp,
                     self.color,
+                    &ctx.color_profiles,
                 );
             }
             n if n.starts_with("border-block-") || n.starts_with("border-inline-") => {
@@ -1976,7 +1981,9 @@ impl ComputedStyle {
                         self.background_layers.push(BackgroundLayer { image: Some(url), gradient: None, gradient_style: None });
                         continue;
                     }
-                    if let Some(g) = parse_gradient(&layer, Some(self.color)) {
+                    if let Some(g) =
+                        parse_gradient_with_profiles(&layer, Some(self.color), &ctx.color_profiles)
+                    {
                         let stops = g.stops.iter().map(|s| GradientStop { color: s.color, position: s.position }).collect();
                         let angle = g.angle;
                         self.background_layers.push(BackgroundLayer {
@@ -2060,7 +2067,9 @@ impl ComputedStyle {
                         } else if image.is_none() && gradient.is_none() {
                             if let Some(url) = crate::parser::parse_url_value(&token, &ctx.base_url) {
                                 image = Some(url);
-                            } else if let Some(g) = parse_gradient(&token, Some(self.color)) {
+                            } else if let Some(g) =
+                                parse_gradient_with_profiles(&token, Some(self.color), &ctx.color_profiles)
+                            {
                                 let stops = g.stops.iter().map(|s| GradientStop { color: s.color, position: s.position }).collect();
                                 gradient = Some((g.angle, stops));
                                 gradient_style = Some(g);
@@ -2631,7 +2640,7 @@ impl ComputedStyle {
                 self.transform_origin = origin;
             }
             "box-shadow" => {
-                self.box_shadows = parse_shadows(v);
+                self.box_shadows = parse_shadows(v, &ctx.color_profiles);
             }
             "font" => parse_font_shorthand(self, v, ctx),
             "appearance" | "-webkit-appearance" | "-moz-appearance" => {
@@ -3440,7 +3449,7 @@ fn parse_transform_functions(value: &str, font_size: f32, viewport: Size) -> Vec
     out
 }
 
-fn parse_shadows(value: &str) -> Vec<BoxShadow> {
+fn parse_shadows(value: &str, profiles: &ColorProfiles) -> Vec<BoxShadow> {
     let mut out = Vec::new();
     if value.eq_ignore_ascii_case("none") {
         return out;
@@ -3456,7 +3465,7 @@ fn parse_shadows(value: &str) -> Vec<BoxShadow> {
         for t in &tokens {
             if t == "inset" {
                 inset = true;
-            } else if let Some(c) = Color::parse(t) {
+            } else if let Some(c) = Color::parse_with_profiles(t, profiles) {
                 color = Some(c);
             } else if let Some(l) = parse_length(t, 16.0, 16.0, Size::new(1.0, 1.0)) {
                 lengths.push(l.resolve(0.0).unwrap_or(0.0));
@@ -3492,6 +3501,7 @@ fn apply_border_shorthand(
     root_size: f32,
     vp: Size,
     current_color: Color,
+    profiles: &ColorProfiles,
 ) {
     let mut width = None;
     let mut border_style = None;
@@ -3501,7 +3511,7 @@ fn apply_border_shorthand(
             width = Some(l);
         } else if let Some(s) = BorderStyle::parse(&token) {
             border_style = Some(s);
-        } else if let Some(c) = parse_color_value(&token, current_color) {
+        } else if let Some(c) = parse_color_value_with_profiles(&token, current_color, profiles) {
             color = Some(c);
         }
     }
@@ -4739,7 +4749,46 @@ mod tests {
             current_color: Color::BLACK,
             base_url: Url::parse("about:blank").unwrap(),
             prefers_dark: false,
+            color_profiles: ColorProfiles::default(),
         }
+    }
+
+    #[test]
+    fn contrast_color_profiles_and_cmyk_work_in_properties_and_gradients() {
+        let mut s = ComputedStyle::initial();
+        let mut c = ctx();
+        let mut profiles = ColorProfiles::new();
+        profiles.define("--brand", veyra_common::BuiltinProfile::DisplayP3);
+        c.color_profiles = profiles;
+
+        assert!(s.apply("color", "contrast-color(#767676)", &c));
+        assert_eq!(s.color, Color::BLACK);
+        assert!(s.apply("color", "contrast-color(#757575)", &c));
+        assert_eq!(s.color, Color::WHITE);
+        assert!(s.apply(
+            "color",
+            "color-mix(in srgb, contrast-color(black), black)",
+            &c
+        ));
+        assert_eq!(s.color, Color::rgb(128, 128, 128));
+
+        assert!(s.apply("background-color", "color(--brand 0.5 0.4 0.3)", &c));
+        assert_eq!(s.background_color, Color::rgb(132, 101, 73));
+        assert!(s.apply("border", "2px solid device-cmyk(0.2 0.4 0.6 0.1)", &c));
+        assert_eq!(s.border_color[0], Color::rgb(184, 138, 92));
+        assert!(s.apply(
+            "background-image",
+            "linear-gradient(contrast-color(black), contrast-color(white))",
+            &c
+        ));
+        let gradient = s.background_layers[0].gradient_style.as_ref().unwrap();
+        assert_eq!(gradient.stops[0].color, Color::WHITE);
+        assert_eq!(gradient.stops[1].color, Color::BLACK);
+
+        // An unknown profile leaves the earlier colour unchanged.
+        let before = s.background_color;
+        s.apply("background-color", "color(--unknown 0.5 0.4 0.3)", &c);
+        assert_eq!(s.background_color, before);
     }
 
     #[test]

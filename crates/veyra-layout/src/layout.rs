@@ -5137,6 +5137,7 @@ impl<'a> Engine<'a> {
                     current_color: st.color,
                     base_url: self.doc.base_url.clone(),
                     prefers_dark: false,
+                    color_profiles: self.styles.color_profiles().clone(),
                 };
                 for d in &decls {
                     st.apply(&d.name, &d.value, &ctx);

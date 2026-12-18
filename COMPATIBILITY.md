@@ -53,8 +53,7 @@ JavaScript and CSS APIs:
   cannot disagree; `grid-template-columns/rows: subgrid`, modern/relative
   colour syntax, `light-dark()`, gradient hints, absolute-length radial
   gradient centres/sizes, `animation-composition` and `timeline-scope` are
-  supported, while anchors, `font-variation-settings`, `contrast-color()`,
-  `device-cmyk()` and custom `@color-profile` report unsupported.
+  supported, while anchors and `font-variation-settings` report unsupported.
 - **Modern CSS colours** `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`,
   `color()` (`srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`,
   `rec2020`, `xyz`, `xyz-d50`, `xyz-d65`) and `color-mix()` in all of those
@@ -69,6 +68,40 @@ JavaScript and CSS APIs:
   Chromium conformance cases `color/modern-colour-spaces`,
   `color/modern-colour-spaces-extended`, `color/colour-mix-spaces` and
   `color/relative-colours`.
+- **CSS Color 5 `contrast-color()` and colour profiles**:
+  `contrast-color(<color>)` resolves to opaque black or white using Chromium's
+  rule: black when the colour's relative luminance (CIE Y, sRGB 0.04045
+  transfer threshold) is above the 0.179 midpoint, white at or below it. It is
+  accepted anywhere a `<color>` is accepted, including properties, custom
+  properties, `color-mix()` arguments and gradients, and computed style reports
+  the resolved `rgb(...)` value. Pinned by threshold cases (dark, light,
+  `#757575` vs `#767676`, linear-light values around 0.179, transparent) and a
+  `color-mix()` case.
+  `@color-profile --name { src: local(...) | url(...); rendering-intent: ...; }`
+  rules are parsed and kept. Built-in profiles `--srgb`, `--display-p3`,
+  `--rec2020`, `--a98-rgb`, `--prophoto-rgb`, `--xyz`, `--xyz-d50` and
+  `--xyz-d65` work directly in `color(--name r g b)` and through
+  `@color-profile --name { src: local(--built-in); }` aliases, converting
+  through the existing CSS Color 4 matrices and transfer functions to sRGB.
+  `color(--profile c m y k)` and `device-cmyk(c m y k)` are supported with
+  optional `/ alpha`.
+  **No real ICC profile parsing or loading is implemented.** A `url()` source
+  (or an unknown local profile) is ignored without crashing: the alias is not
+  registered, `color(--name ...)` with that unknown profile is invalid so the
+  declaration falls back to earlier/inherited values, and `device-cmyk()` uses
+  the fallback below. `rendering-intent` is stored but does not affect
+  conversion.
+  **CMYK approximation:** `device-cmyk()` uses `@color-profile --device-cmyk`
+  when declared with a built-in `local(...)` source; otherwise it uses this
+  naive formula, with components clamped to 0..1 and encoded sRGB channels
+  rounded to 8 bits as `round(255 * channel)`:
+  `R = (1 - C) * (1 - K)`, `G = (1 - M) * (1 - K)`, `B = (1 - Y) * (1 - K)`.
+  When a built-in profile is used for CMYK, the naive RGB values are treated as
+  that profile's coordinates and converted to sRGB; `color(--srgb ...)` uses
+  the same formula without an extra conversion. Pinned by unit tests in
+  `crates/veyra-common/src/color.rs`, parser tests in
+  `crates/veyra-css/src/parser.rs`, cascade/style tests, and the engine page
+  test `color_profile_contrast_color_and_cmyk_resolve_in_pages`.
 - **Gradients** linear, radial and conic plus their `repeating-*` forms
   paint with `in <colorspace>` (`srgb`, `srgb-linear`, `display-p3`, `a98-rgb`,
   `prophoto-rgb`, `rec2020`, `xyz`, `xyz-d50`, `xyz-d65`, `hsl`, `hwb`, `lab`,
@@ -80,8 +113,8 @@ JavaScript and CSS APIs:
   Relative colour `none` alpha interpolation, gradient colour interpolation
   hints, `light-dark()` resolved with `color-scheme` and `prefers-color-scheme`,
   and absolute-length radial gradient centres/sizes (`radial-gradient(50px
-  30px at ...)`) are implemented. Deferred CSS Color 5 extras:
-  `contrast-color()`, `device-cmyk()` and custom `@color-profile`.
+  30px at ...)`) are implemented. Real ICC binary profile parsing remains
+  deferred; see the CSS Color 5 profile note above.
 - **CSS nesting** (`&`, implicit descendant selectors, nested selector lists,
   and nested `@media`/`@supports`/`@container`/`@layer`) is expanded when the
   stylesheet is parsed into ordinary selectors, with the parent wrapped in

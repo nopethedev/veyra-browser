@@ -208,6 +208,33 @@ pub struct PositionTryRule {
     pub declarations: Vec<Declaration>,
 }
 
+/// The `src` of an `@color-profile` rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColorProfileSrc {
+    Local(String),
+    Url(String),
+}
+
+/// One `@color-profile --name { ... }` rule. Rules with `local(...)` naming a
+/// built-in profile can be used; `url()` sources are kept but not loaded
+/// because this engine does not parse ICC files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColorProfileRule {
+    pub name: String,
+    pub src: Option<ColorProfileSrc>,
+    pub rendering_intent: Option<String>,
+}
+
+impl ColorProfileRule {
+    /// The built-in profile this rule names, if any.
+    pub fn builtin(&self) -> Option<veyra_common::BuiltinProfile> {
+        match &self.src {
+            Some(ColorProfileSrc::Local(name)) => veyra_common::BuiltinProfile::from_name(name),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
@@ -215,6 +242,7 @@ pub struct Stylesheet {
     pub font_faces: Vec<FontFaceRule>,
     pub keyframes: Vec<KeyframesRule>,
     pub position_try: Vec<PositionTryRule>,
+    pub color_profiles: Vec<ColorProfileRule>,
     pub origin: Origin,
     pub base_url: Url,
     pub errors: Vec<String>,
@@ -234,6 +262,7 @@ impl Stylesheet {
             font_faces: Vec::new(),
             keyframes: Vec::new(),
             position_try: Vec::new(),
+            color_profiles: Vec::new(),
             origin,
             base_url: Url::parse("about:blank").unwrap(),
             errors: Vec::new(),
@@ -268,6 +297,7 @@ pub fn parse_stylesheet(text: &str, base_url: &Url, origin: Origin) -> Styleshee
         font_faces: Vec::new(),
         keyframes: Vec::new(),
         position_try: Vec::new(),
+        color_profiles: Vec::new(),
         origin,
         base_url: base_url.clone(),
         errors: Vec::new(),
@@ -1056,6 +1086,11 @@ impl<'a> Scanner<'a> {
                             }
                         }
                     }
+                    "color-profile" => {
+                        if let Some(rule) = parse_color_profile_rule(&prelude, &block) {
+                            sheet.color_profiles.push(rule);
+                        }
+                    }
                     "page" | "property" | "counter-style" => {
                         sheet.errors.push(format!("unsupported at-rule: @{}", name));
                     }
@@ -1066,6 +1101,53 @@ impl<'a> Scanner<'a> {
             _ => return,
         }
     }
+}
+
+/// Reads an `@color-profile --name { src: local(...) | url(...);
+/// rendering-intent: ...; }` rule.
+fn parse_color_profile_rule(prelude: &str, block: &str) -> Option<ColorProfileRule> {
+    let name = prelude.trim().to_string();
+    if name.len() <= 2 || !name.starts_with("--") || name.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let mut src = None;
+    let mut rendering_intent = None;
+    for declaration in parse_declarations(block) {
+        match declaration.name.as_str() {
+            "src" => src = parse_color_profile_src(&declaration.value),
+            "rendering-intent" => {
+                rendering_intent = Some(declaration.value.trim().to_ascii_lowercase())
+            }
+            _ => {}
+        }
+    }
+    Some(ColorProfileRule { name, src, rendering_intent })
+}
+
+fn parse_color_profile_src(value: &str) -> Option<ColorProfileSrc> {
+    let v = value.trim();
+    let lower = v.to_ascii_lowercase();
+    let inner_of = |prefix: &str| -> Option<String> {
+        let open = v.find('(')?;
+        if !lower.starts_with(prefix) || !v.ends_with(')') {
+            return None;
+        }
+        let inner = v[open + 1..v.len() - 1]
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'');
+        if inner.is_empty() {
+            None
+        } else {
+            Some(inner.to_string())
+        }
+    };
+    if lower.starts_with("local(") {
+        return inner_of("local(").map(ColorProfileSrc::Local);
+    }
+    if lower.starts_with("url(") {
+        return inner_of("url(").map(ColorProfileSrc::Url);
+    }
+    None
 }
 
 /// Parses every step of an `@keyframes` block: selectors may be `from`, `to`,
@@ -1343,8 +1425,6 @@ pub fn supports_declaration(property: &str, value: &str) -> bool {
         return false;
     }
     for unsupported in [
-        "contrast-color(",
-        "device-cmyk(",
         "calc-size(",
         "image-set(",
         "cross-fade(",
@@ -1874,6 +1954,35 @@ mod tests {
 
     fn base() -> Url {
         Url::parse("https://example.com/css/site.css").unwrap()
+    }
+
+    #[test]
+    fn parses_color_profile_rules() {
+        let sheet = parse_stylesheet(
+            "@color-profile --brand { src: local(--display-p3); rendering-intent: perceptual; }\
+             @color-profile --icc { src: url(\"https://example.com/profile.icc\"); rendering-intent: relative-colorimetric; }\
+             @color-profile --quoted { src: local('--rec2020'); }",
+            &base(),
+            Origin::Author,
+        );
+        assert_eq!(sheet.color_profiles.len(), 3);
+        let brand = &sheet.color_profiles[0];
+        assert_eq!(brand.name, "--brand");
+        assert_eq!(brand.src, Some(ColorProfileSrc::Local("--display-p3".into())));
+        assert_eq!(brand.rendering_intent.as_deref(), Some("perceptual"));
+        assert_eq!(brand.builtin(), Some(veyra_common::BuiltinProfile::DisplayP3));
+        let icc = &sheet.color_profiles[1];
+        assert_eq!(icc.name, "--icc");
+        assert_eq!(
+            icc.src,
+            Some(ColorProfileSrc::Url("https://example.com/profile.icc".into()))
+        );
+        assert_eq!(icc.rendering_intent.as_deref(), Some("relative-colorimetric"));
+        assert_eq!(icc.builtin(), None);
+        assert_eq!(
+            sheet.color_profiles[2].builtin(),
+            Some(veyra_common::BuiltinProfile::Rec2020)
+        );
     }
 
     #[test]

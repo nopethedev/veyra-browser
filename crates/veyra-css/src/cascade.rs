@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
 
-use veyra_common::{Color, Point, Rect, Url};
+use veyra_common::{Color, ColorProfiles, Point, Rect, Url};
 use veyra_dom::selector::{CompoundSelector, PseudoClass, SiblingPosition, SimpleSelector, StructuralTest};
 use veyra_dom::{matcher, Combinator, Document, MatchContext, NodeId, Selector, Specificity};
 use veyra_common::Size;
@@ -1070,6 +1070,8 @@ pub struct StyleEngine {
     pub author: Vec<Stylesheet>,
     /// Shadow scope for each author sheet (`None` for document sheets).
     pub author_scopes: Vec<Option<NodeId>>,
+    /// Built-in colour profiles resolved from the loaded `@color-profile` rules.
+    pub color_profiles: ColorProfiles,
     rule_index: RuleIndex,
     pub media: MediaEnv,
     pub root_font_size: f32,
@@ -1371,8 +1373,28 @@ impl StyleEngine {
         for sheet in &self.author {
             h = h.wrapping_mul(1_000_003).wrapping_add(sheet.rules.len() as u64);
             h = h.wrapping_mul(1_000_003).wrapping_add(sheet.bytes as u64);
+            h = h.wrapping_mul(1_000_003).wrapping_add(sheet.color_profiles.len() as u64);
         }
         h
+    }
+
+    /// Builds the built-in profile map from every loaded sheet; later rules
+    /// override earlier ones, and an unusable rule clears its own alias.
+    fn collect_color_profiles(&self) -> ColorProfiles {
+        let mut profiles = ColorProfiles::default();
+        for sheet in std::iter::once(&self.ua).chain(self.author.iter()) {
+            for rule in &sheet.color_profiles {
+                match rule.builtin() {
+                    Some(profile) => profiles.define(&rule.name, profile),
+                    None => profiles.remove(&rule.name),
+                }
+            }
+        }
+        profiles
+    }
+
+    pub fn color_profiles(&self) -> &ColorProfiles {
+        &self.color_profiles
     }
 
     pub fn new() -> StyleEngine {
@@ -1383,6 +1405,7 @@ impl StyleEngine {
             ua_quirks: false,
             author: Vec::new(),
             author_scopes: Vec::new(),
+            color_profiles: ColorProfiles::default(),
             rule_index: RuleIndex::default(),
             layer_ranks: Vec::new(),
             media: MediaEnv::default(),
@@ -2369,6 +2392,7 @@ impl StyleEngine {
                     current_color: base.color,
                     base_url: base_url.clone(),
                     prefers_dark: self.media.prefers_dark,
+                    color_profiles: self.color_profiles.clone(),
                 };
                 apply_declaration(&mut style, base, &d.name, &value, ctx);
                 for prop in declaration_canonical_properties(&d.name) {
@@ -3594,6 +3618,13 @@ impl StyleEngine {
         new: &[String],
         url: &Url,
     ) -> Option<Vec<InvalidationKey>> {
+        if old
+            .iter()
+            .chain(new.iter())
+            .any(|css| css.to_ascii_lowercase().contains("@color-profile"))
+        {
+            return None;
+        }
         let doc_sheets = self.author_scopes.iter().take_while(|s| s.is_none()).count();
         if self.author_scopes[doc_sheets..].iter().any(|s| s.is_none()) {
             return None;
@@ -3910,6 +3941,7 @@ impl StyleEngine {
         self.rule_index = self.build_rule_index();
         self.pseudo_masks = self.rule_index.entries.iter().fold(0u8, |m, e| m | e.2);
         self.layer_ranks = build_layer_ranks(&self.ua, &self.author);
+        self.color_profiles = self.collect_color_profiles();
         self.styles.clear();
         self.pseudo.clear();
         self.style_changes_all = true;
@@ -4797,6 +4829,7 @@ impl StyleEngine {
             current_color: style.color,
             base_url: doc.base_url.clone(),
             prefers_dark: self.media.prefers_dark,
+            color_profiles: self.color_profiles.clone(),
         }
     }
 }
@@ -5783,6 +5816,30 @@ mod tests {
         engine.add_stylesheet(css, &doc.base_url);
         engine.compute(&doc);
         (doc, engine)
+    }
+
+    #[test]
+    fn color_profiles_drive_contrast_color_and_cmyk_computed_styles() {
+        let (doc, engine) = styled(
+            "<div id=a class=a></div><div id=b class=b></div>\
+             <div id=c class=c></div><div id=d class=d></div>",
+            "@color-profile --brand { src: local(--display-p3); rendering-intent: perceptual; }\
+             @color-profile --bad { src: url(https://example.com/missing.icc); }\
+             @color-profile --device-cmyk { src: local(--srgb); }\
+             .a { color: contrast-color(#000); background-color: color(--brand 0.5 0.4 0.3);\
+                  border: 1px solid device-cmyk(0.2 0.4 0.6 0.1); }\
+             .b { color: red; color: color(--bad 0.5 0.4 0.3); }\
+             .c { --bg: #fff; color: contrast-color(var(--bg)); }\
+             .d { --c: contrast-color(#767676); color: var(--c); }",
+        );
+        let by_id = |id: &str| doc.query_selector(doc.root, &format!("#{id}")).unwrap();
+        let a = engine.style(by_id("a"));
+        assert_eq!(a.color, Color::WHITE);
+        assert_eq!(a.background_color, Color::rgb(132, 101, 73));
+        assert_eq!(a.border_color[0], Color::rgb(184, 138, 92));
+        assert_eq!(engine.style(by_id("b")).color, Color::rgb(255, 0, 0));
+        assert_eq!(engine.style(by_id("c")).color, Color::BLACK);
+        assert_eq!(engine.style(by_id("d")).color, Color::BLACK);
     }
 
     #[test]

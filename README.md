@@ -134,7 +134,8 @@ and verified without a display.
 - Colors (`#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`, named,
   `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()` for sRGB, sRGB-linear,
   Display-P3, A98-RGB, ProPhoto-RGB, Rec.2020, XYZ D50/D65, relative colour syntax
-  with channel keywords/`calc()`/`none`, and `color-mix()`), custom properties
+  with channel keywords/`calc()`/`none`, `color-mix()`, `contrast-color()`,
+  built-in `@color-profile` profiles and `device-cmyk()`), custom properties
   resolved lazily at computed-value time, `var()` fallbacks
 - `calc()` with `+ - * /` and parentheses; `min()`/`max()`/`clamp()`
 - Backgrounds: colors, linear/radial/conic and repeating gradients with `in <colorspace>`
@@ -147,9 +148,8 @@ and verified without a display.
   (`grid-template-columns/rows`, `fr` units, gaps, auto placement)
 - Media queries against viewport width/height/aspect ratio; `prefers-*` conservative
 - Length units: `px`, `em`, `rem`, `%`, `vw`, `vh`, `vmin`, `vmax`, `pt`, `ch`, `ex`
-- Conservative `@supports`: CSS Color 5 features outside the implemented set
-  (`contrast-color()`, `device-cmyk()`, custom `@color-profile`) are skipped so
-  authors' fallbacks apply instead of being mis-rendered. Relative colour `none`
+- Conservative `@supports`: colour values are validated by the same colour
+  parser, so unsupported values keep authors' fallbacks. Relative colour `none`
   alpha, gradient colour hints, `light-dark()` with `color-scheme`, and
   absolute-length radial gradient centres/sizes are implemented
 
