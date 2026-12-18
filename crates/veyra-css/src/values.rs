@@ -657,7 +657,7 @@ pub enum BoxSizing {
     BorderBox,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum GridTrack {
     Px(f32),
     Percent(f32),
@@ -667,9 +667,11 @@ pub enum GridTrack {
     Auto,
     MinContent,
     MaxContent,
-    /// `repeat(auto-fill|auto-fit, minmax(min, 1fr))` — the repetition count
-    /// depends on the container width, so it is expanded during layout.
-    AutoRepeat { min: f32 },
+    /// `repeat(auto-fill|auto-fit, ...)` — the repetition count depends on the
+    /// container width, so it is expanded during layout. The inner track list
+    /// is kept so fixed tracks, bounded maxima and flexible tracks all survive
+    /// expansion instead of collapsing to one generic `1fr` column.
+    AutoRepeat { tracks: Vec<GridTrack>, fit: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

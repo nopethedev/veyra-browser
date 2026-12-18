@@ -4730,7 +4730,7 @@ fn build_subgrid_context(
                     .map(|i| {
                         row_tracks
                             .and_then(|t| t.get(row_start + i))
-                            .copied()
+                            .cloned()
                             .unwrap_or(GridTrack::Auto)
                     })
                     .collect(),
@@ -8670,14 +8670,26 @@ impl<'a> Engine<'a> {
         // the width of its widest item. Taking the maximum measured GitHub's
         // four-column footer grid at the 148px of its longest link.
         if style.display == Display::Grid {
-            // Fixed repeats are already expanded by the parser; an
-            // `auto-fill`/`auto-fit` track gets one repetition here, because
-            // the repetition count depends on an available width that
-            // intrinsic sizing does not have.
-            let mut ncols = style.grid_columns.len().max(1);
+            // Fixed repeats are already expanded by the parser. An
+            // `auto-fill`/`auto-fit` track has an indefinite repetition count
+            // during intrinsic sizing, which is one repetition of its inner
+            // track list.
+            let mut col_tracks: Vec<GridTrack> = Vec::new();
+            for t in &style.grid_columns {
+                match t {
+                    GridTrack::AutoRepeat { tracks, .. } => {
+                        col_tracks.extend(tracks.iter().cloned());
+                    }
+                    other => col_tracks.push(other.clone()),
+                }
+            }
+            if col_tracks.is_empty() {
+                col_tracks.push(GridTrack::Auto);
+            }
+            let mut ncols = col_tracks.len().max(1);
             let mut cols = vec![0.0f32; ncols];
             let mut fixed = vec![0.0f32; ncols];
-            for (i, t) in style.grid_columns.iter().enumerate() {
+            for (i, t) in col_tracks.iter().enumerate() {
                 fixed[i] = match t {
                     GridTrack::Px(v) => *v,
                     GridTrack::MinMax(min, _) if min.is_finite() => *min,
@@ -8761,12 +8773,36 @@ impl<'a> Engine<'a> {
                 cols[c] = cols[c].max(w);
             }
             let gap = style.column_gap.resolve(0.0).unwrap_or(0.0);
-            let inner: f32 = cols
-                .iter()
-                .zip(&fixed)
-                .map(|(c, f)| c.max(*f))
-                .sum::<f32>()
-                + gap * (cols.len().saturating_sub(1)) as f32;
+            // In max-content sizing flexible tracks use the largest
+            // max-content contribution per flex factor as the flex fraction,
+            // so `1fr 1fr` around 100px and 50px items gives two 100px tracks
+            // (210px with the gap), not two 75px tracks in a 160px box.
+            let mut fr_size = 0.0f32;
+            for i in 0..ncols {
+                match col_tracks.get(i) {
+                    Some(GridTrack::Fr(f)) if *f > 0.0 => {
+                        fr_size = fr_size.max(cols[i] / *f);
+                    }
+                    Some(GridTrack::MinMax(_, max)) if !max.is_finite() => {
+                        fr_size = fr_size.max(cols[i]);
+                    }
+                    _ => {}
+                }
+            }
+            let mut widths = vec![0.0f32; ncols];
+            for i in 0..ncols {
+                widths[i] = match col_tracks.get(i) {
+                    Some(GridTrack::Fr(f)) if *f > 0.0 => fr_size * *f,
+                    Some(GridTrack::MinMax(min, max)) if !max.is_finite() => fr_size.max(*min),
+                    Some(GridTrack::MinMax(min, max)) if max.is_finite() => {
+                        cols[i].max(*min).min(*max)
+                    }
+                    Some(GridTrack::Px(v)) => *v,
+                    _ => cols[i],
+                };
+            }
+            let inner: f32 = widths.iter().sum::<f32>()
+                + gap * (widths.len().saturating_sub(1)) as f32;
             return self.clamp_intrinsic(style, inner + extra);
         }
         if is_form_control(tag) && tag != "button" {
@@ -9118,6 +9154,122 @@ impl<'a> Engine<'a> {
             }
             let (w, _) = self.replaced_size(node, style, tag, 1000.0);
             return w + extra;
+        }
+        if style.display == Display::Grid {
+            // Min-content width of a grid is the sum of its column minimums,
+            // with each `auto-fill`/`auto-fit` repeat contributing one
+            // repetition of its inner tracks in an indefinite container.
+            let mut col_tracks: Vec<GridTrack> = Vec::new();
+            for t in &style.grid_columns {
+                match t {
+                    GridTrack::AutoRepeat { tracks, .. } => {
+                        col_tracks.extend(tracks.iter().cloned());
+                    }
+                    other => col_tracks.push(other.clone()),
+                }
+            }
+            if col_tracks.is_empty() {
+                col_tracks.push(GridTrack::Auto);
+            }
+            let mut ncols = col_tracks.len().max(1);
+            let mut cols = vec![0.0f32; ncols];
+            let flow_column = matches!(
+                style.grid_auto_flow,
+                GridAutoFlow::Column | GridAutoFlow::ColumnDense
+            );
+            let font = FontSpec::from_style(style);
+            let mut auto_pos = 0usize;
+            for child in layout_children(self.doc, node) {
+                let Some(NodeType::Text(t)) = self.doc.node(child).map(|n| n.node_type.clone())
+                else {
+                    if !self.doc.is_element(child) {
+                        continue;
+                    }
+                    let cs = self.style_of(child);
+                    if cs.display == Display::None || cs.position.is_out_of_flow() {
+                        continue;
+                    }
+                    let w = self.grid_item_auto_min(child, &cs, depth + 1);
+                    let start = match &cs.grid_column_start {
+                        GridPlacement::Line(l) => ((*l).max(1) as usize - 1).min(4095),
+                        _ => {
+                            let c = if flow_column { auto_pos } else { auto_pos % ncols };
+                            auto_pos += 1;
+                            c
+                        }
+                    };
+                    let mut span = match cs.grid_column_start {
+                        GridPlacement::Span(n) => n as usize,
+                        _ => 1,
+                    };
+                    if let Some(e) = column_line(
+                        &cs.grid_column_end,
+                        &style.grid_column_lines,
+                        ncols + 1,
+                        LineKind::End,
+                    ) {
+                        if e > start {
+                            span = span.max(e - start);
+                        }
+                    }
+                    let span = span.max(1);
+                    let end = start + span;
+                    if end > cols.len() {
+                        cols.resize(end, 0.0);
+                        ncols = end;
+                    }
+                    let share = w / span as f32;
+                    for c in start..end {
+                        cols[c] = cols[c].max(share);
+                    }
+                    continue;
+                };
+                if t.trim().is_empty() {
+                    continue;
+                }
+                let text = apply_text_transform(&t, style.text_transform);
+                let mut longest = 0.0f32;
+                for word in text.split(is_css_space).filter(|w| !w.is_empty()) {
+                    if respect_break_all
+                        && (style.word_break == WordBreak::BreakAll
+                            || style.overflow_wrap == OverflowWrap::Anywhere)
+                    {
+                        for ch in word.chars() {
+                            let mut buf = [0u8; 4];
+                            longest = longest.max(self.fonts.measure(ch.encode_utf8(&mut buf), &font));
+                        }
+                    } else {
+                        let mut start = 0usize;
+                        for (i, ch) in word.char_indices() {
+                            if matches!(ch, '-' | '>') && i + 1 < word.len() {
+                                longest = longest.max(self.fonts.measure(&word[start..=i], &font));
+                                start = i + 1;
+                            }
+                        }
+                        if start < word.len() {
+                            longest = longest.max(self.fonts.measure(&word[start..], &font));
+                        }
+                    }
+                }
+                let c = if flow_column { auto_pos } else { auto_pos % ncols };
+                auto_pos += 1;
+                if c >= cols.len() {
+                    cols.resize(c + 1, 0.0);
+                }
+                cols[c] = cols[c].max(longest);
+            }
+            let gap = style.column_gap.resolve(0.0).unwrap_or(0.0);
+            let mut widths = vec![0.0f32; cols.len()];
+            for i in 0..cols.len() {
+                widths[i] = match col_tracks.get(i) {
+                    Some(GridTrack::Px(v)) => *v,
+                    Some(GridTrack::MinMax(min, _)) => *min,
+                    _ => cols[i],
+                };
+            }
+            let inner: f32 = widths.iter().sum::<f32>()
+                + gap * (widths.len().saturating_sub(1)) as f32;
+            return self.clamp_intrinsic(style, inner + extra);
         }
         let font = FontSpec::from_style(style);
         let mut widest = 0.0f32;
@@ -10272,6 +10424,31 @@ impl<'a> Engine<'a> {
 
     // ---- grid ------------------------------------------------------------
 
+    /// Automatic minimum contribution of a grid item: its min-content size
+    /// (or a definite width), floored by `min-width`, zeroed by clipping when
+    /// the width is `auto`, and including horizontal margins.
+    fn grid_item_auto_min(&mut self, node: NodeId, style: &ComputedStyle, depth: u32) -> f32 {
+        let definite_width = matches!(
+            style.width,
+            Length::Px(_)
+                | Length::Calc { pct: 0.0, .. }
+                | Length::Clamped { pct: 0.0, .. }
+        );
+        let content = if style.clips_children() && !definite_width {
+            0.0
+        } else if !definite_width && !style.width.is_auto() && !style.width.is_intrinsic() {
+            // A percentage width is indefinite for track sizing; measure the
+            // content as `width: auto` instead of resolving it against zero.
+            let mut auto = style.clone();
+            auto.width = Length::Auto;
+            self.min_content_width(node, &auto, depth)
+        } else {
+            self.min_content_width(node, style, depth)
+        };
+        let boxed = self.clamp_intrinsic(style, content);
+        boxed + self.resolve_margins(style, 0.0).horizontal()
+    }
+
     fn layout_grid(
         &mut self,
         node: NodeId,
@@ -10357,9 +10534,11 @@ impl<'a> Engine<'a> {
             style.grid_auto_flow,
             GridAutoFlow::Column | GridAutoFlow::ColumnDense
         );
-        // `repeat(auto-fill|auto-fit, minmax(X, 1fr))` fills the container
-        // with as many equal columns of at least X as fit (card grids).
-        // Column flow with no explicit columns creates implicit ones.
+        // `repeat(auto-fill|auto-fit, ...)` fills the container with as many
+        // repetitions as fit (card grids). The repetition count uses each
+        // track's fixed maximum when it has one (`minmax(100px, 200px)` counts
+        // 200px tracks), otherwise its minimum (`minmax(100px, 1fr)` counts
+        // 100px). Every inner track definition is preserved.
         let base_tracks = if let Some(shared) = &shared_col_tracks {
             if shared.is_empty() {
                 vec![GridTrack::Auto]
@@ -10382,17 +10561,39 @@ impl<'a> Engine<'a> {
             style.grid_columns.clone()
         };
         let mut tracks: Vec<GridTrack> = Vec::new();
+        let mut auto_fit_ranges: Vec<(usize, usize)> = Vec::new();
         for t in &base_tracks {
             match t {
-                GridTrack::AutoRepeat { min } => {
-                    let per = if *min > 1.0 { *min } else { 240.0 };
-                    let count = (((content.w + gap_x) / (per + gap_x)).floor() as usize)
-                        .clamp(1, 12);
+                GridTrack::AutoRepeat { tracks: inner, fit } => {
+                    if inner.is_empty() {
+                        tracks.push(GridTrack::Auto);
+                        continue;
+                    }
+                    let mut per = gap_x * inner.len().saturating_sub(1) as f32;
+                    per += inner
+                        .iter()
+                        .map(|it| match it {
+                            GridTrack::Px(v) => *v,
+                            GridTrack::Percent(p) => content.w * p / 100.0,
+                            GridTrack::MinMax(_, max) if max.is_finite() => *max,
+                            GridTrack::MinMax(min, _) => *min,
+                            _ => 0.0,
+                        })
+                        .sum::<f32>();
+                    let count = if per > 0.5 {
+                        (((content.w + gap_x) / (per + gap_x)).floor() as usize).clamp(1, 1000)
+                    } else {
+                        1
+                    };
+                    let start = tracks.len();
                     for _ in 0..count {
-                        tracks.push(GridTrack::Fr(1.0));
+                        tracks.extend(inner.iter().cloned());
+                    }
+                    if *fit {
+                        auto_fit_ranges.push((start, tracks.len()));
                     }
                 }
-                other => tracks.push(*other),
+                other => tracks.push(other.clone()),
             }
         }
         let mut ncols = tracks.len().max(1);
@@ -10763,9 +10964,49 @@ impl<'a> Engine<'a> {
             };
             while tracks.len() < need {
                 let extra = tracks.len().saturating_sub(style.grid_columns.len());
-                tracks.push(auto_cols[extra % auto_cols.len()]);
+                tracks.push(auto_cols[extra % auto_cols.len()].clone());
             }
             ncols = tracks.len();
+        }
+        // `auto-fit` collapses every empty repeated track to zero. Removing
+        // those tracks before track sizing keeps the gaps between the used
+        // tracks correct; cells never span a removed track because spanning a
+        // track marks it as used.
+        if !auto_fit_ranges.is_empty() {
+            let mut used = vec![false; tracks.len()];
+            for c in &cells {
+                for cc in c.col..(c.col + c.span).min(used.len()) {
+                    used[cc] = true;
+                }
+            }
+            let mut keep = vec![true; tracks.len()];
+            for &(start, end) in &auto_fit_ranges {
+                for idx in start..end.min(tracks.len()) {
+                    if !used[idx] {
+                        keep[idx] = false;
+                    }
+                }
+            }
+            if keep.iter().any(|k| !*k) {
+                if !keep.iter().any(|k| *k) {
+                    keep[0] = true;
+                }
+                let mut old_to_new = vec![0usize; tracks.len()];
+                let mut new_tracks = Vec::with_capacity(tracks.len());
+                for i in 0..tracks.len() {
+                    if keep[i] {
+                        old_to_new[i] = new_tracks.len();
+                        new_tracks.push(tracks[i].clone());
+                    }
+                }
+                for c in &mut cells {
+                    if c.col < old_to_new.len() {
+                        c.col = old_to_new[c.col];
+                    }
+                }
+                tracks = new_tracks;
+                ncols = tracks.len().max(1);
+            }
         }
         // Re-derive the fixed/flexible totals for any implicit columns.
         let fixed: f32 = tracks
@@ -10796,23 +11037,27 @@ impl<'a> Engine<'a> {
         // grid (MDN's hero column is 589px wide, but 470px of text).
         let mut auto_max = vec![0.0f32; ncols];
         for cell in &cells {
-            if matches!(
-                tracks[cell.col],
-                GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent
-            ) && cell.span == 1
-            {
+            let track = tracks.get(cell.col);
+            let is_auto = matches!(
+                track,
+                Some(GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent)
+            );
+            let is_flex = matches!(track, Some(GridTrack::Fr(f)) if *f > 0.0);
+            if cell.span == 1 && (is_auto || is_flex) {
                 let cs = self.style_of(cell.item);
-                // A grid item that clips its overflow has an automatic minimum
-                // size of zero, so it can be squeezed below its content
-                // (MDN's mandala column, `overflow: hidden`).
-                let intrinsic = if cs.clips_children() {
-                    0.0
-                } else {
-                    self.min_content_width(cell.item, &cs, depth + 1)
-                };
-                auto_min[cell.col] = auto_min[cell.col].max(intrinsic);
-                let preferred = self.max_content_width(cell.item, &cs, depth + 1).max(intrinsic);
-                auto_max[cell.col] = auto_max[cell.col].max(preferred);
+                // A bare `1fr` and `auto` track has an `auto` minimum, so its
+                // base size is the item's automatic minimum contribution
+                // (definite width, specified `min-width`, zero when an
+                // auto-width item clips its overflow, plus horizontal
+                // margins); `minmax(0, 1fr)` uses its explicit zero floor.
+                let contribution = self.grid_item_auto_min(cell.item, &cs, depth + 1);
+                auto_min[cell.col] = auto_min[cell.col].max(contribution);
+                if is_auto {
+                    let preferred = self
+                        .max_content_width(cell.item, &cs, depth + 1)
+                        .max(contribution);
+                    auto_max[cell.col] = auto_max[cell.col].max(preferred);
+                }
             }
         }
         let gaps = gap_x * (ncols.saturating_sub(1)) as f32;
@@ -10840,7 +11085,8 @@ impl<'a> Engine<'a> {
                     GridTrack::Percent(p) => content.w * p / 100.0,
                     GridTrack::MinMax(min, _) => *min,
                     GridTrack::Auto | GridTrack::MaxContent | GridTrack::MinContent => auto_min[i],
-                    GridTrack::Fr(_) | GridTrack::AutoRepeat { .. } => 0.0,
+                    GridTrack::Fr(_) => auto_min[i],
+                    GridTrack::AutoRepeat { .. } => 0.0,
                 };
             }
             let mut spare = (available - widths.iter().sum::<f32>()).max(0.0);
@@ -11034,13 +11280,13 @@ impl<'a> Engine<'a> {
         };
         let row_track = |r: usize| -> GridTrack {
             if let Some(tracks) = &shared_row_tracks {
-                return tracks.get(r).copied().unwrap_or(GridTrack::Auto);
+                return tracks.get(r).cloned().unwrap_or(GridTrack::Auto);
             }
             match style.grid_rows.get(r) {
-                Some(t) => *t,
+                Some(t) => t.clone(),
                 None => {
                     let extra = r.saturating_sub(style.grid_rows.len());
-                    auto_rows[extra % auto_rows.len()]
+                    auto_rows[extra % auto_rows.len()].clone()
                 }
             }
         };
@@ -15236,5 +15482,76 @@ mod tests {
         );
         let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
         assert!((a.w - 120.0).abs() < 0.5, "column width {}", a.w);
+    }
+
+    #[test]
+    fn grid_auto_repeat_fixed_and_bounded_tracks_match_chromium() {
+        let (doc, tree) = build(
+            "<div id=g><div id=a></div><div id=b></div><div id=c></div></div>\
+             <div id=h><div id=d></div><div id=e></div><div id=f></div><div id=k></div></div>",
+            "body{margin:0} #g{display:grid;width:350px;gap:10px;grid-template-columns:repeat(auto-fill,100px)} #h{display:grid;width:700px;grid-template-columns:repeat(auto-fill,minmax(100px,200px))} #g>div,#h>div{height:20px}",
+            800.0,
+        );
+        let g = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()];
+        let (a, b, c) = (g("a"), g("b"), g("c"));
+        assert!((a.w - 100.0).abs() < 0.5 && a.x.abs() < 0.5, "fixed repeat a {a:?}");
+        assert!((b.x - 110.0).abs() < 0.5, "fixed repeat b {b:?}");
+        assert!((c.x - 220.0).abs() < 0.5, "fixed repeat c {c:?}");
+        let (d, e, f, k) = (g("d"), g("e"), g("f"), g("k"));
+        assert!((d.w - 200.0).abs() < 0.5 && (e.x - 200.0).abs() < 0.5, "bounded repeat {d:?} {e:?}");
+        assert!((f.x - 400.0).abs() < 0.5, "bounded repeat f {f:?}");
+        assert!(k.x.abs() < 0.5 && (k.y - d.y - 20.0).abs() < 0.5, "wrapped item {k:?}");
+    }
+
+    #[test]
+    fn grid_auto_fit_collapses_empty_tracks() {
+        let (doc, tree) = build(
+            "<div id=g><div id=a></div><div id=b></div></div>",
+            "body{margin:0} #g{display:grid;width:350px;gap:10px;grid-template-columns:repeat(auto-fit,minmax(100px,1fr))} #g>div{height:20px}",
+            400.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        assert!((a.w - 170.0).abs() < 0.5, "collapsed first track {}", a.w);
+        assert!((b.x - 180.0).abs() < 0.5 && (b.w - 170.0).abs() < 0.5, "collapsed second {b:?}");
+    }
+
+    #[test]
+    fn grid_fr_automatic_minimum_and_intrinsic_widths() {
+        let (doc, tree) = build(
+            "<div id=g><div id=a></div><div id=b></div></div>\
+             <div id=h><div id=c style='width:100px'></div><div id=d style='width:50px'></div></div>\
+             <div id=k><div id=e style='width:100px'></div><div id=f style='width:50px'></div></div>",
+            "body{margin:0} #g{display:grid;width:300px;gap:10px;grid-template-columns:1fr 1fr} #g>div{height:20px;min-width:200px} #h{display:grid;width:max-content;gap:10px;grid-template-columns:1fr 1fr} #k{display:grid;width:min-content;grid-template-columns:1fr 1fr} #h>div,#k>div{height:20px}",
+            800.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        assert!((a.w - 200.0).abs() < 0.5, "automatic minimum {a:?}");
+        assert!((b.x - 210.0).abs() < 0.5 && (b.w - 200.0).abs() < 0.5, "automatic minimum b {b:?}");
+        let h = tree.boxes[&doc.get_element_by_id("h").unwrap()];
+        let c = tree.boxes[&doc.get_element_by_id("c").unwrap()];
+        let d = tree.boxes[&doc.get_element_by_id("d").unwrap()];
+        assert!((h.w - 210.0).abs() < 0.5, "max-content grid width {}", h.w);
+        assert!((c.w - 100.0).abs() < 0.5 && (d.x - 110.0).abs() < 0.5, "max-content flex tracks {c:?} {d:?}");
+        let k = tree.boxes[&doc.get_element_by_id("k").unwrap()];
+        let e = tree.boxes[&doc.get_element_by_id("e").unwrap()];
+        let f = tree.boxes[&doc.get_element_by_id("f").unwrap()];
+        assert!((k.w - 150.0).abs() < 0.5, "min-content grid width {}", k.w);
+        assert!((e.w - 100.0).abs() < 0.5 && (f.x - 100.0).abs() < 0.5, "min-content flex tracks {e:?} {f:?}");
+    }
+
+    #[test]
+    fn grid_fr_percentage_width_item_keeps_content_minimum() {
+        let (doc, tree) = build(
+            "<div id=g><div id=a><div style='width:200px;height:10px'></div></div>\
+             <div id=b><div style='width:50px;height:10px'></div></div></div>",
+            "body{margin:0} #g{display:grid;width:300px;grid-template-columns:1fr 1fr} #g>div{width:100%;height:20px}",
+            400.0,
+        );
+        let a = tree.boxes[&doc.get_element_by_id("a").unwrap()];
+        let b = tree.boxes[&doc.get_element_by_id("b").unwrap()];
+        assert!((a.w - 200.0).abs() < 0.5, "percent-width minimum {a:?}");
+        assert!((b.x - 200.0).abs() < 0.5 && (b.w - 100.0).abs() < 0.5, "remaining fr track {b:?}");
     }
 }

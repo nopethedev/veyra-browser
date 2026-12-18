@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  html { font-family: 'DejaVu Sans'; font-size: 16px; }
+  body { margin: 0; }
+  .g { display: grid; gap: 10px; margin-bottom: 10px; }
+  .i { height: 20px; background: #aaa; }
+</style>
+<div id="cd1" class="g" style="width:350px;grid-template-columns:repeat(auto-fill,100px)">
+  <div id="c1a" class="i"></div><div id="c1b" class="i"></div><div id="c1c" class="i"></div>
+</div>
+<div id="cd3" class="g" style="width:350px;grid-template-columns:repeat(auto-fit,minmax(100px,1fr))">
+  <div id="c3a" class="i"></div><div id="c3b" class="i"></div>
+</div>
+<div id="cd4" class="g" style="width:700px;gap:0;grid-template-columns:repeat(auto-fill,minmax(100px,200px))">
+  <div id="c4a" class="i"></div><div id="c4b" class="i"></div><div id="c4c" class="i"></div><div id="c4d" class="i"></div>
+</div>
+<div id="cd5" class="g" style="width:max-content;grid-template-columns:1fr 1fr">
+  <div id="c5a" class="i" style="width:100px"></div><div id="c5b" class="i" style="width:50px"></div>
+</div>
+<div id="cd6" class="g" style="width:300px;grid-template-columns:1fr 1fr">
+  <div id="c6a" class="i" style="min-width:200px"></div><div id="c6b" class="i" style="min-width:200px"></div>
+</div>

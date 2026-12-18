@@ -289,6 +289,25 @@ Real sites at 1280×800 (Chromium → Veyra, in CSS px):
 | github.com | `main` | 7403.1 | 7421.4 | +18.3 |
 | github.com | `footer` | 1031.2 | 1036.8 | +5.6 |
 | github.com | `h1` | – | – | exact |
+- **Grid auto-repeat and flexible-track sizing.** `repeat(auto-fill|auto-fit,
+  ...)` keeps its inner track list and fit flag instead of collapsing to one
+  generic `1fr` column. Layout computes the repetition count from a track's
+  fixed maximum when it has one (`minmax(100px, 200px)` counts 200px tracks)
+  or its minimum otherwise (`minmax(100px, 1fr)` counts 100px tracks), expands
+  every inner track definition (fixed `px`, bounded `minmax`, unbounded
+  `minmax`, `fr`, `auto`), and removes empty `auto-fit` tracks before track
+  sizing, remapping item columns so the used tracks share the space and gaps.
+  A bare `1fr` track now has an `auto` minimum equal to its item's automatic
+  minimum contribution (definite width, specified `min-width`, content width
+  for `width: 100%`/percentage widths measured as `auto`, zero when an
+  `auto`-width item clips its overflow, plus horizontal margins), while
+  `minmax(0, 1fr)` keeps its explicit zero floor. Intrinsic grid max-content
+  width uses the largest max-content contribution per flex factor as the flex
+  fraction and clamps fixed and bounded tracks; min-content width sums column
+  minimums (`minmax` floors, automatic minimums for `auto`/`fr` tracks).
+  Pinned by a parser test, four layout unit tests and the engine fixture
+  `tests/fixtures/grid-auto-repeat.html` (loopback DOM `getBoundingClientRect`
+  boxes matching Chromium); 23 fixture cases were compared with Chromium.
 
 ## Memory and scrolling
 
@@ -357,9 +376,19 @@ Ordered by how much they cost on real pages.
    therefore wrap one word earlier or later. Most of what the ledger blamed on
    shaping was really the `file:` fallback: local pages fell back to DejaVu
    Sans and measured 6–17% wide.
-2. **Grid intrinsic sizing** still ignores `auto-fill`/`auto-fit` minimums (one
-   repetition is assumed) and a `fr` track's automatic minimum when a grid is
-   sized by its content.
+2. **Grid repeated-track and intrinsic-sizing leftovers.** `repeat(auto-fill|
+   auto-fit, ...)`, fixed/bounded/flexible repeated tracks, `auto-fit`
+   empty-track collapse, `fr` automatic minimums and intrinsic grid
+   min/max-content widths are now implemented (see Completed). Remaining narrow
+   cases: `minmax()` with a flexible maximum (`minmax(10px, 2fr)`) loses the
+   flex factor and acts as `1fr`; percentage bounds inside `minmax()` resolve
+   against the viewport as before; spanning items split their intrinsic
+   contribution equally across the tracks they cover; collapsed `auto-fit`
+   tracks disappear visually but `getComputedStyle(grid-template-columns)`
+   serializes declarations rather than Chromium's resolved pixel track list
+   (including the expanded zero-width `auto-fit` tracks); `display: inline-grid`
+   still uses the generic inline intrinsic measurement path; and repeat counts
+   are capped at 1000 tracks.
 3. **Collapsed table borders** are counted per cell (a 2px border adds 2px on
    every edge), so `border-collapse: collapse` tables come out a few pixels
    wide.

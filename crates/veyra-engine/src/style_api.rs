@@ -956,12 +956,38 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
                     veyra_css::values::GridTrack::Px(v) => format!("{}px", css_num(*v)),
                     veyra_css::values::GridTrack::Percent(p) => format!("{p}%"),
                     veyra_css::values::GridTrack::Fr(f) => format!("{f}fr"),
-                    veyra_css::values::GridTrack::MinMax(min, max) => format!("minmax({min}px, {max}px)"),
+                    veyra_css::values::GridTrack::MinMax(min, max) => {
+                        if max.is_finite() {
+                            format!("minmax({min}px, {max}px)")
+                        } else {
+                            format!("minmax({min}px, 1fr)")
+                        }
+                    }
                     veyra_css::values::GridTrack::Auto => "auto".into(),
                     veyra_css::values::GridTrack::MinContent => "min-content".into(),
                     veyra_css::values::GridTrack::MaxContent => "max-content".into(),
-                    veyra_css::values::GridTrack::AutoRepeat { min } => {
-                        format!("repeat(auto-fill, minmax({min}px, 1fr))")
+                    veyra_css::values::GridTrack::AutoRepeat { tracks, fit } => {
+                        let inner = tracks
+                            .iter()
+                            .map(|t| match t {
+                                veyra_css::values::GridTrack::Px(v) => format!("{}px", css_num(*v)),
+                                veyra_css::values::GridTrack::Percent(p) => format!("{p}%"),
+                                veyra_css::values::GridTrack::Fr(f) => format!("{f}fr"),
+                                veyra_css::values::GridTrack::MinMax(min, max) => {
+                                    if max.is_finite() {
+                                        format!("minmax({min}px, {max}px)")
+                                    } else {
+                                        format!("minmax({min}px, 1fr)")
+                                    }
+                                }
+                                veyra_css::values::GridTrack::Auto => "auto".into(),
+                                veyra_css::values::GridTrack::MinContent => "min-content".into(),
+                                veyra_css::values::GridTrack::MaxContent => "max-content".into(),
+                                veyra_css::values::GridTrack::AutoRepeat { .. } => "auto".into(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        format!("repeat({}, {inner})", if *fit { "auto-fit" } else { "auto-fill" })
                     }
                 })
                 .collect::<Vec<_>>()

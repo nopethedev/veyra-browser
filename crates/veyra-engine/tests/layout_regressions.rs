@@ -170,3 +170,31 @@ fn normal_line_height_uses_integer_font_metrics() {
     // decimal here); DejaVu Serif 100px: 93 + 24 = 117.
     assert_eq!(out, "[19,19.2,117]", "normal line height");
 }
+
+#[test]
+fn grid_auto_repeat_collapses_fits_bounded_maxima_and_keeps_fr_minimums() {
+    let mut page = fixture("grid-auto-repeat.html");
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const r = {};
+            for (const el of document.querySelectorAll('#cd1 > div, #cd3 > div, #cd4 > div, #cd5 > div, #cd6 > div')) {
+                const b = el.getBoundingClientRect();
+                r[el.id] = [b.x, b.y, b.width, b.height].map(v => Math.round(v * 10) / 10);
+            }
+            return JSON.stringify(r);
+        })();
+        "#,
+    );
+    // Chromium boxes for the same fixture: fixed auto-fill columns stay 100px,
+    // auto-fit collapses the unused third track to 170px columns, bounded
+    // minmax repeats count 200px tracks, an intrinsic grid sizes fr tracks by
+    // their max-content contributions, and fr tracks keep the 200px automatic
+    // minimum of their items.
+    assert_eq!(
+        out,
+        r#"{"c1a":[0,0,100,20],"c1b":[110,0,100,20],"c1c":[220,0,100,20],"c3a":[0,30,170,20],"c3b":[180,30,170,20],"c4a":[0,60,200,20],"c4b":[200,60,200,20],"c4c":[400,60,200,20],"c4d":[0,80,200,20],"c5a":[0,110,100,20],"c5b":[110,110,50,20],"c6a":[0,140,200,20],"c6b":[210,140,200,20]}"#,
+        "grid auto repeat fixture"
+    );
+}

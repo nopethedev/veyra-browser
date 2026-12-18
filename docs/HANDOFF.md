@@ -5014,6 +5014,74 @@ switch discriminant or case test) can still repeat on resume; the await operand
 itself is not re-evaluated. `for await...of` and async functions keep their
 existing behaviour; cyclic imports use the partial live namespace approximation.
 
+### Round 116: CSS Grid repeated tracks and intrinsic sizing (2026-12-18)
+
+**Target picked:** CSS Grid repeated-track expansion and flexible-track
+intrinsic/minimum sizing, ahead of the remaining top-level-await leftovers.
+`repeat(auto-fill|auto-fit, ...)` is how ordinary responsive card grids are
+written. The old layout kept only one minimum number, replaced every repetition
+with generic `1fr` columns, did not collapse empty `auto-fit` tracks, counted
+bounded `minmax(100px, 200px)` repeats from 100px instead of 200px, ignored a
+`1fr` track's automatic minimum, treated `width: 100%` grid items as zero
+minimums, and sized intrinsic grids as equal flexible shares. Chromium probes
+confirmed mismatches on fixed and bounded repeats, `auto-fit` collapse,
+intrinsic min/max-content grids and `fr` automatic minimums (23 fixture cases
+now match). The remaining TLA items are narrow legacy-worker corner cases;
+Grid affects far more real pages.
+
+**What changed.** `GridTrack::AutoRepeat { tracks, fit }` keeps the parsed
+inner track list and whether empty tracks collapse; the parser preserves it and
+`getComputedStyle` serializes it. `layout_grid` expands the repeat count from
+the fixed maximum when present (`minmax(100px, 200px)`) or the minimum
+otherwise (`minmax(100px, 1fr)`), counting internal and outer gaps, capping at
+1000 repetitions, and preserving fixed `px`, bounded/unbounded `minmax`, `fr`
+and `auto` tracks. After placement, empty repeated `auto-fit` tracks are
+removed and cell columns remapped before track sizing. Bare `1fr` and `auto`
+tracks start from the grid item automatic minimum contribution (`min-width`,
+definite width, percentage width measured as its content, zero for clipped
+auto-width items, horizontal margins); `minmax(0, 1fr)` keeps its explicit zero
+floor. Intrinsic grid max-content width finds the flex fraction from the
+largest max-content contribution per flex factor and clamps fixed/bounded
+tracks; min-content width sums column minimums. `min_content_width` keeps its
+existing behavior outside Grid, so testsite flex/SVG wrapping is unchanged.
+
+**Covered by tests.** `crates/veyra-css/src/style.rs` parser test
+(`auto_repeat_keeps_inner_track_and_fit_flag`); four `veyra-layout` unit tests
+(`grid_auto_repeat_fixed_and_bounded_tracks_match_chromium`,
+`grid_auto_fit_collapses_empty_tracks`,
+`grid_fr_automatic_minimum_and_intrinsic_widths`,
+`grid_fr_percentage_width_item_keeps_content_minimum`); and engine regression
+`grid_auto_repeat_collapses_fits_bounded_maxima_and_keeps_fr_minimums` against
+`tests/fixtures/grid-auto-repeat.html` (loopback DOM `getBoundingClientRect`
+boxes identical to Chromium). The 23 local fixture cases compared with
+Chromium also cover `min-content`, `max-content`, bounded fixed tracks and
+`minmax(0, 1fr)` vs bare `1fr`.
+
+**Round 116 gate (measured):** `cargo test --release --locked --workspace`
+**878 passed, 0 failed** (6 new tests: parser, 4 layout unit tests and 1 engine
+fixture test); layout conformance **155/155** cases match Chromium; testsite
+**164/164 in Veyra and 164/164 in Chromium**; `scroll_repaint` **9/9** (in the
+workspace suite). Perf on the testsite at 1024x768: direct
+`paint_overdraw_px=388943`, `paint_overdraw_extra_px=408728`,
+`full_frame_paints=1`, `damage_only_paints=200`, all diffs 0. A slow-mode direct
+run during the same pass measured `paint_overdraw_px=407048`,
+`paint_overdraw_extra_px=426890`, `full_frame_paints=1`,
+`damage_only_paints=200`, all diffs 0. Checks run
+`paint_overdraw_px=389801`, `paint_overdraw_extra_px=409586`,
+`full_frame_paints=4`, `damage_only_paints=199`, all diffs 0, scroll check 24
+steps maxdiff 0.
+
+**Limits (also in `COMPATIBILITY.md`).** `minmax()` with a flexible maximum
+(`minmax(10px, 2fr)`) still loses the flex factor and acts as `1fr`; percentage
+bounds inside `minmax()` resolve against the viewport as before; a spanning
+item's intrinsic contribution is split equally across its spanned tracks;
+collapsed `auto-fit` tracks disappear visually but
+`getComputedStyle(grid-template-columns)` serializes the original `repeat(...)`
+rather than Chromium's expanded zero-width list (all computed grid track lists
+serialize declarations such as `1fr` rather than resolved pixel sizes);
+`display: inline-grid` still uses the generic inline intrinsic measurement
+path; repeat counts are capped at 1000.
+
 ## Known gaps, ranked by impact
 
 Ranked by how many of the 31 sweep pages each one visibly affects.

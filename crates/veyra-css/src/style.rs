@@ -4415,23 +4415,18 @@ pub fn parse_grid_tracks(value: &str, font_size: f32, root_size: f32, viewport: 
             if count_str == "auto-fill" || count_str == "auto-fit" {
                 // How many repetitions fit depends on the container width;
                 // layout expands this placeholder against the real content box
-                // (card grids are built exactly this way).
-                let min = inner
-                    .iter()
-                    .map(|t| match t {
-                        GridTrack::MinMax(min, _) => *min,
-                        GridTrack::Px(v) => *v,
-                        GridTrack::Percent(p) => viewport.w * p / 100.0,
-                        _ => 0.0,
-                    })
-                    .fold(0.0f32, f32::max);
-                out.push(GridTrack::AutoRepeat { min });
+                // (card grids are built exactly this way), keeping the inner
+                // track definitions and whether empty tracks collapse.
+                out.push(GridTrack::AutoRepeat {
+                    tracks: inner,
+                    fit: count_str == "auto-fit",
+                });
                 i += 1;
                 continue;
             }
             let count = count_str.parse::<usize>().unwrap_or(1).min(24);
             for _ in 0..count {
-                out.extend(inner.iter().copied());
+                out.extend(inner.iter().cloned());
             }
             i += 1;
             continue;
@@ -4471,7 +4466,9 @@ pub fn parse_grid_tracks(value: &str, font_size: f32, root_size: f32, viewport: 
                 // flexible. A non-zero minimum (`minmax(15rem, 1fr)`) needs
                 // its floor preserved, which an unbounded MinMax expresses.
                 GridTrack::Fr(f) => {
-                    if min_px > 0.0 {
+                    // Keep an explicit floor, including zero: `minmax(0, 1fr)`
+                    // has no automatic minimum, unlike a bare `1fr`.
+                    if min_px > 0.0 || matches!(a, GridTrack::Px(_)) {
                         GridTrack::MinMax(min_px, f32::INFINITY)
                     } else {
                         GridTrack::Fr(f)
@@ -4480,7 +4477,9 @@ pub fn parse_grid_tracks(value: &str, font_size: f32, root_size: f32, viewport: 
                 GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent => {
                     GridTrack::MinMax(min_px, min_px)
                 }
-                GridTrack::AutoRepeat { min } => GridTrack::AutoRepeat { min },
+                GridTrack::AutoRepeat { tracks, fit } => {
+                    GridTrack::AutoRepeat { tracks, fit }
+                }
                 GridTrack::MinMax(_, m) => GridTrack::MinMax(min_px, m.max(min_px)),
             });
         } else {
@@ -4994,6 +4993,26 @@ mod tests {
         assert_eq!(s.grid_columns[0], GridTrack::Px(240.0));
         s.apply("justify-content", "space-between", &c);
         assert_eq!(s.justify_content, Align::SpaceBetween);
+    }
+
+    #[test]
+    fn auto_repeat_keeps_inner_track_and_fit_flag() {
+        let mut s = ComputedStyle::initial();
+        let c = ctx();
+        s.apply(
+            "grid-template-columns",
+            "repeat(auto-fit, minmax(100px, 1fr))",
+            &c,
+        );
+        assert_eq!(
+            s.grid_columns,
+            vec![GridTrack::AutoRepeat {
+                tracks: vec![GridTrack::MinMax(100.0, f32::INFINITY)],
+                fit: true,
+            }]
+        );
+        s.apply("grid-template-columns", "minmax(0, 1fr)", &c);
+        assert_eq!(s.grid_columns, vec![GridTrack::MinMax(0.0, f32::INFINITY)]);
     }
 
     #[test]
