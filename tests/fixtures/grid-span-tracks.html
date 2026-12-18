@@ -1,0 +1,28 @@
+<!doctype html>
+<style>
+html, body { margin: 0; }
+.g { display: grid; width: 400px; column-gap: 10px; margin-bottom: 10px; }
+.i { height: 10px; background: #9c9; }
+#g1 { grid-template-columns: max-content max-content max-content; }
+#g2 { grid-template-columns: minmax(0, max-content) max-content; }
+#g3 { grid-template-columns: max-content max-content max-content; }
+</style>
+<div id="g1" class="g">
+  <div id="a1" class="i" style="width:50px"></div>
+  <div id="b1" class="i" style="width:150px"></div>
+  <div id="c1" class="i" style="width:30px"></div>
+  <div id="z1" class="i" style="grid-column:2/4;grid-row:2;width:300px"></div>
+  <div id="m1" class="i" style="grid-column:3;grid-row:3"></div>
+</div>
+<div id="g2" class="g">
+  <div id="a2" class="i" style="width:50px"></div>
+  <div id="b2" class="i" style="width:40px"></div>
+  <div id="z2" class="i" style="grid-column:1/3;grid-row:2;width:220px"></div>
+  <div id="m2" class="i" style="grid-column:2;grid-row:3"></div>
+</div>
+<div id="g3" class="g">
+  <div id="a3" class="i" style="width:50px"></div>
+  <div id="b3" class="i" style="width:150px"></div>
+  <div id="z3" class="i" style="grid-column:2/4;grid-row:2;width:300px"></div>
+  <div id="m3" class="i" style="grid-column:3;grid-row:3"></div>
+</div>

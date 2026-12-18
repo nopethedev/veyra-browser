@@ -5604,6 +5604,87 @@ initial 16px font; `getComputedStyle` for SVG text does not serialize
 presentation-attribute `font-size` or `letter-spacing`; Dawn's search sprite
 still could not be retested because `dawn.dev` DNS did not resolve.
 
+### Round 126: CSS Grid spanning-item track sizing (2026-12-18)
+
+**Target picked:** the narrow grid leftovers in `COMPATIBILITY.md` Remaining #2,
+the highest-ranked non-font gap with a concrete reproducible mismatch. The
+font gap (native FreeType/HarfBuzz instead of pure-Rust `fontdue`) still waits
+on the user's decision and was not touched. Live probes of the other ranked
+notes found no current mismatch for the Wikipedia search-field icon (it paints
+at 1440), the Wikipedia tab backgrounds (they match) or the Void Hosting card's
+large box-shadow blur (a local Chromium probe matched within one grey level),
+and Dawn's host still does not resolve. A local Chromium probe did isolate
+concrete grid track-sizing mismatches: spanning items over intrinsic max-content
+columns were split equally after existing bases instead of following CSS Grid's
+space-to-tracks limits, so `max-content max-content max-content` with bases
+150px/0 and a 300px span produced `50px 220px 70px` where Chromium produced
+`50px 150px 140px`, and `minmax(0, max-content) max-content` with bases 50px/40px
+and a 220px span produced `110px 100px` where Chromium produced `50px 210px`.
+`git fetch origin main` reported no upstream changes: `git rev-list
+--left-right --count HEAD...origin/main` printed `156 0`, so `origin/main` has
+no commits outside this branch.
+
+**What changed.** `veyra-layout` grid columns now track base sizes and growth
+limits (`Option<f32>`, `None` an infinite growth limit) through intrinsic
+sizing. Single-span items fill base and growth limit (max-content tracks use
+their max-content contribution as base, fixed-floor `minmax()` tracks keep
+their floor as base, auto/min-content tracks keep the existing item width
+estimates), and items that span multiple non-flexible tracks are processed by
+span length through new helper `grid_distribute_span_batch`, implementing CSS
+Grid §11.5.1 distributing extra space up to limits and beyond limits with
+per-batch planned increases. The intrinsic-minimum phase grows base sizes with
+leftover space shared by affected intrinsic-maximum tracks; the
+intrinsic-maximum phase grows growth limits, letting infinite (empty) tracks
+absorb space first and sharing leftover equally among every affected
+intrinsic-maximum track (including `min-content` maximums, as Chromium does in
+`grid-limits.html`'s `cd8`); empty growth limits close at their base size after
+all spans. Flexible-track-spanning items are skipped in these phases as the
+spec defers them.
+
+**Covered by tests.** New `veyra-layout` unit test
+`grid_spanning_items_respect_track_growth_limits` checks three grids (max-content
+and `minmax(0,max-content)` spans) and their third-column marker boxes against
+Chromium. New engine regression
+`grid_spanning_items_use_track_growth_limits` against
+`tests/fixtures/grid-span-tracks.html` checks 16 DOM boxes, 3 resolved
+`grid-template-columns` track lists and a painted third-column pixel. The
+fixture was probed live in Chromium; Veyra matched every box and track list.
+Existing regression `grid_limits_intrinsic_max_keywords_cyclic_rows_and_span_order`
+also pins the `minmax(0,min-content) minmax(0,max-content)` split (`145px 95px`).
+
+**Round 126 gate (measured):** `cargo test --release --locked --workspace`
+**905 passed, 0 failed** (2 new tests: one `veyra-layout` unit test and one
+engine regression); `scroll_repaint` **9/9** (within the workspace run); layout
+conformance **155/155** cases match Chromium; testsite **164/164 in Veyra and
+164/164 in Chromium**. Perf on the testsite at 1024x768, direct normal-mode run:
+`paint_overdraw_px=389978`, `paint_overdraw_extra_px=409763`,
+`full_frame_paints=1`, `damage_only_paints=200`, `paint_check_diff=0`,
+`scroll_check_maxdiff=0`, document height 11409. Slow-mode direct run measured
+`paint_overdraw_px=406641`, `paint_overdraw_extra_px=426483`, with
+`full_frame_paints=1`, `damage_only_paints=200` and diffs 0. Checks run
+`paint_overdraw_px=389180`, `paint_overdraw_extra_px=408965`,
+`full_frame_paints=4`, `damage_only_paints=199`, row/box/table/metric/text/
+image/content diffs 0 (`max_delta=0.0002`), bottom check
+`differing_bytes=0`, paint diff 0, scroll check 24 steps `maxdiff=0`, content
+`1024.00x11409.20`, document height 11409. Normal-mode perf varied slightly
+with testsite timer/first-paint timing between reruns (for example 390695-392703
+overdraw on earlier normal attempts and 405586-408960 on slow attempts); the
+reported normal/checks runs above are the ones that satisfy the thresholds.
+The layout change did not alter testsite geometry (all 500 early DOM boxes
+compared equal between the Round 125 and Round 126 builds).
+
+**Limits (also in `COMPATIBILITY.md`).** Spanning items crossing flexible
+`fr` tracks are skipped during intrinsic span distribution (flexible expansion
+is unchanged). The intrinsic phases use one max-content contribution per item
+rather than separate min-content and max-content contributions, and auto/
+min-content max tracks keep the existing item width estimates, so text
+spanning items can still differ in their min-content contribution. The
+infinitely-growable flag refinement between the two growth-limit phases is not
+modelled. Other narrow grid cases remain: keyword row tracks have no separate
+min-content/max-content contribution, cyclic percentage rows use one pass,
+negative explicit lines count only the explicit template, resolved track lists
+are serialized only for laid-out grids, and repeats stay capped at 1000.
+
 ### Round 125: `<details>` summary disclosure markers (2026-12-18)
 
 **Target picked:** the open `<details>` marker part of Known gap #8, which

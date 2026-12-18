@@ -11540,76 +11540,169 @@ impl<'a> Engine<'a> {
         // width of their items; fixed tracks shrink so those minima fit when
         // the sum exceeds the container (MediaWiki's article + appearance
         // columns rely on this).
+        //
+        // Keep a base size and a growth limit per track, as CSS Grid §11.4
+        // defines them. Single-span items fill both; then spanning items
+        // distribute space up to those limits and beyond them, so a max-content
+        // column with a 150px item keeps its 150px while an empty max-content
+        // sibling takes the rest (Chromium's space-to-tracks order).
+        let mut base = vec![0.0f32; ncols];
+        // `None` is an infinite growth limit. Intrinsic-max tracks only become
+        // finite when a single-span item gives them one; an empty max-content
+        // track stays infinite during spanning-item distribution and closes at
+        // its base size afterwards.
+        let mut growth: Vec<Option<f32>> = vec![None; ncols];
         let mut auto_min = vec![0.0f32; ncols];
-        // An `auto` track stops growing at the max-content size of its items,
-        // which is what keeps a text column from being padded out to half the
-        // grid (MDN's hero column is 589px wide, but 470px of text).
         let mut auto_max = vec![0.0f32; ncols];
-        for cell in &cells {
-            let track = tracks.get(cell.col);
-            let keyword_max = track.and_then(|t| t.max_keyword());
-            let is_auto = keyword_max.is_some();
-            let is_flex = matches!(track, Some(GridTrack::Fr(f)) if *f > 0.0);
-            if cell.span == 1 && (is_auto || is_flex) {
-                let cs = self.style_of(cell.item);
-                // A bare `1fr` and `auto` track has an `auto` minimum, so its
-                // base size is the item's automatic minimum contribution
-                // (definite width, specified `min-width`, zero when an
-                // auto-width item clips its overflow, plus horizontal
-                // margins); `minmax(0, 1fr)` uses its explicit zero floor.
-                let contribution = self.grid_item_auto_min(cell.item, &cs, depth + 1);
-                auto_min[cell.col] = auto_min[cell.col].max(contribution);
-                if let Some(kind) = keyword_max {
-                    let limit = if kind == TrackKeyword::MinContent {
-                        contribution
-                    } else {
-                        self.max_content_width(cell.item, &cs, depth + 1)
-                            .max(contribution)
-                    };
-                    auto_max[cell.col] = auto_max[cell.col].max(limit);
+        for (i, t) in tracks.iter().enumerate() {
+            match t {
+                GridTrack::Px(v) => {
+                    base[i] = *v;
+                    growth[i] = Some(*v);
                 }
+                GridTrack::Percent(p) => {
+                    let v = content.w * p / 100.0;
+                    base[i] = v;
+                    growth[i] = Some(v);
+                }
+                GridTrack::MinMax(a, b) => {
+                    base[i] = *a;
+                    growth[i] = Some((*b).max(*a));
+                }
+                GridTrack::MinMaxPct { .. } => {
+                    let lo = t.fixed_min(content.w);
+                    base[i] = lo;
+                    growth[i] = Some(t.bounded_max(content.w).unwrap_or(lo));
+                }
+                GridTrack::MinMaxFlex { .. } => {
+                    base[i] = t.fixed_min(content.w);
+                }
+                GridTrack::MinMaxIntrinsic { .. }
+                | GridTrack::Auto
+                | GridTrack::MinContent
+                | GridTrack::MaxContent
+                | GridTrack::Fr(_) => {
+                    base[i] = t.fixed_min(content.w);
+                }
+                GridTrack::AutoRepeat { .. } => {}
             }
         }
-        // Spanning items crossing intrinsic-max tracks grow those tracks'
-        // maximums: equal increments after each spanned track's base size and
-        // the internal gaps. Fixed-max tracks are not affected here; they are
-        // maximized to their own bound below.
         for cell in &cells {
-            if cell.span <= 1 {
+            if cell.span != 1 {
+                continue;
+            }
+            let i = cell.col;
+            let Some(track) = tracks.get(i) else { continue };
+            let is_flex = matches!(track, GridTrack::Fr(f) if *f > 0.0);
+            let keyword_max = track.max_keyword();
+            if keyword_max.is_none() && !is_flex {
                 continue;
             }
             let cs = self.style_of(cell.item);
-            let m = self.resolve_margins(&cs, content.w);
-            let contribution = (self.max_content_width(cell.item, &cs, depth + 1)
-                + m.horizontal())
-            .max(self.grid_item_auto_min(cell.item, &cs, depth + 1));
-            let end = (cell.col + cell.span).min(ncols);
-            let affected: Vec<usize> = (cell.col..end)
-                .filter(|&i| {
-                    tracks
-                        .get(i)
-                        .is_some_and(|t| t.receives_span() && t.max_keyword().is_some())
+            // A bare `1fr` and `auto` track has an `auto` minimum, so its
+            // base size is the item's automatic minimum contribution
+            // (definite width, specified `min-width`, zero when an
+            // auto-width item clips its overflow, plus horizontal margins);
+            // `minmax(0, 1fr)` uses its explicit zero floor.
+            let contribution = self.grid_item_auto_min(cell.item, &cs, depth + 1);
+            if is_flex {
+                base[i] = base[i].max(contribution);
+                continue;
+            }
+            let kind = keyword_max.unwrap();
+            let max_c = self.max_content_width(cell.item, &cs, depth + 1)
+                .max(contribution);
+            let fixed_min = track.fixed_min(content.w);
+            match track {
+                GridTrack::MaxContent => base[i] = base[i].max(max_c),
+                GridTrack::MinMaxIntrinsic { auto_min: false, .. } => {
+                    base[i] = base[i].max(fixed_min);
+                }
+                GridTrack::MinMaxIntrinsic { auto_min: true, .. } => {
+                    base[i] = base[i].max(fixed_min).max(contribution);
+                }
+                _ => base[i] = base[i].max(contribution),
+            }
+            let limit = if kind == TrackKeyword::MinContent {
+                contribution
+            } else {
+                max_c
+            }
+            .max(base[i]);
+            growth[i] = Some(growth[i].map_or(limit, |g| g.max(limit)));
+        }
+        let max_span = cells.iter().map(|c| c.span).max().unwrap_or(1).min(ncols);
+        for span_len in 2..=max_span {
+            let batch: Vec<GridSpanItem> = cells
+                .iter()
+                .filter(|c| c.span == span_len)
+                .filter_map(|cell| {
+                    let end = (cell.col + cell.span).min(ncols);
+                    if end <= cell.col + 1 {
+                        return None;
+                    }
+                    // Items crossing a flexible track are handled after
+                    // intrinsic sizing; do not grow fixed-side tracks here.
+                    if tracks[cell.col..end]
+                        .iter()
+                        .any(|t| t.flex_factor().is_some())
+                    {
+                        return None;
+                    }
+                    let cs = self.style_of(cell.item);
+                    let m = self.resolve_margins(&cs, content.w);
+                    let contribution = (self.max_content_width(cell.item, &cs, depth + 1)
+                        + m.horizontal())
+                    .max(self.grid_item_auto_min(cell.item, &cs, depth + 1));
+                    Some(GridSpanItem { col: cell.col, end, contribution })
                 })
                 .collect();
-            if affected.is_empty() {
+            if batch.is_empty() {
                 continue;
             }
-            let base_of = |i: usize| {
-                tracks
-                    .get(i)
-                    .map_or(0.0, |t| t.fixed_min(content.w))
-                    .max(auto_min[i])
-            };
-            let have = (cell.col..end).map(base_of).sum::<f32>()
-                + gap_x * (end - cell.col).saturating_sub(1) as f32;
-            let extra = contribution - have;
-            if extra <= 0.01 {
-                continue;
-            }
-            let inc = extra / affected.len() as f32;
-            for i in affected {
-                auto_max[i] = auto_max[i].max(base_of(i) + inc);
-            }
+            // Intrinsic minimums: grow base sizes of tracks with an intrinsic
+            // minimum, freezing at finite growth limits first and then sharing
+            // any leftover among tracks with an intrinsic maximum.
+            grid_distribute_span_batch(
+                &tracks,
+                &mut base,
+                &mut growth,
+                &|t| {
+                    matches!(
+                        t,
+                        GridTrack::Auto
+                            | GridTrack::MinContent
+                            | GridTrack::MaxContent
+                            | GridTrack::MinMaxIntrinsic { auto_min: true, .. }
+                    )
+                },
+                &|t| t.max_keyword().is_some(),
+                &batch,
+                gap_x,
+                false,
+            );
+            // Intrinsic maximums: grow growth limits of intrinsic-max tracks
+            // to the span's max-content contribution. Empty/infinite tracks
+            // absorb space first; leftover is shared equally by every
+            // affected intrinsic-max track (Chromium also raises min-content
+            // maximums here, not only max-content maximums).
+            grid_distribute_span_batch(
+                &tracks,
+                &mut base,
+                &mut growth,
+                &|t| t.max_keyword().is_some(),
+                &|t| t.max_keyword().is_some(),
+                &batch,
+                gap_x,
+                true,
+            );
+        }
+        // Any infinite growth limit closes at the base size (an empty track
+        // or one reached only by spanning items).
+        for i in 0..ncols {
+            let g = growth[i].unwrap_or(base[i]).max(base[i]);
+            auto_min[i] = base[i];
+            auto_max[i] = g;
         }
         let gaps = gap_x * (ncols.saturating_sub(1)) as f32;
         let available = (content.w - gaps).max(0.0);
@@ -14192,6 +14285,129 @@ fn row_line(
 
 /// Resolve a column placement to a 0-based grid line index. `limit` is the
 /// number of usable lines (tracks for a start line, tracks + 1 for an end).
+struct GridSpanItem {
+    col: usize,
+    end: usize,
+    contribution: f32,
+}
+
+/// CSS Grid §11.5.1: distribute one batch of spanning items' contributions
+/// across their spanned tracks. `to_growth` picks growth limits instead of
+/// base sizes. Space first fills each affected track up to its limit (finite
+/// growth limits freeze base growth; infinite ones absorb space), then leftover
+/// goes to tracks selected by `beyond` (or every affected track if none).
+fn grid_distribute_span_batch(
+    tracks: &[GridTrack],
+    base: &mut [f32],
+    growth: &mut [Option<f32>],
+    affected_filter: &dyn Fn(&GridTrack) -> bool,
+    beyond: &dyn Fn(&GridTrack) -> bool,
+    items: &[GridSpanItem],
+    gap_x: f32,
+    to_growth: bool,
+) {
+    let ncols = tracks.len();
+    let mut planned = vec![0.0f32; ncols];
+    for item in items {
+        let end = item.end.min(ncols);
+        if item.col >= end {
+            continue;
+        }
+        let mut sum = gap_x * (end - item.col).saturating_sub(1) as f32;
+        for i in item.col..end {
+            sum += if to_growth {
+                growth[i].unwrap_or(base[i])
+            } else {
+                base[i]
+            };
+        }
+        let mut remaining = (item.contribution - sum).max(0.0);
+        if remaining <= 0.01 {
+            continue;
+        }
+        let affected: Vec<usize> = (item.col..end)
+            .filter(|&i| {
+                tracks
+                    .get(i)
+                    .is_some_and(|t| t.receives_span() && affected_filter(t))
+            })
+            .collect();
+        if affected.is_empty() {
+            continue;
+        }
+        let mut inc = vec![0.0f32; affected.len()];
+        let mut active: Vec<usize> = (0..affected.len()).collect();
+        while remaining > 0.01 && !active.is_empty() {
+            let share = remaining / active.len() as f32;
+            let mut consumed = 0.0f32;
+            let mut next_active = Vec::new();
+            for &idx in &active {
+                let i = affected[idx];
+                let (current, limit) = if to_growth {
+                    let current = growth[i].unwrap_or(base[i]) + inc[idx];
+                    let limit = growth[i].unwrap_or(f32::INFINITY);
+                    (current, limit)
+                } else {
+                    let current = base[i] + inc[idx];
+                    let limit = growth[i].unwrap_or(f32::INFINITY);
+                    (current, limit)
+                };
+                let cap = (limit - current).max(0.0);
+                let add = if cap.is_finite() { share.min(cap) } else { share };
+                inc[idx] += add;
+                consumed += add;
+                if cap - add > 0.001 || cap.is_infinite() {
+                    next_active.push(idx);
+                }
+            }
+            remaining -= consumed;
+            if consumed <= 0.001 {
+                break;
+            }
+            active = next_active;
+        }
+        if remaining > 0.01 {
+            let mut targets: Vec<usize> = affected
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| tracks.get(**i).is_some_and(|t| beyond(t)))
+                .map(|(idx, _)| idx)
+                .collect();
+            if targets.is_empty() {
+                targets = (0..affected.len()).collect();
+            }
+            let share = remaining / targets.len() as f32;
+            for idx in targets {
+                inc[idx] += share;
+            }
+        }
+        for (idx, &i) in affected.iter().enumerate() {
+            if inc[idx] > planned[i] {
+                planned[i] = inc[idx];
+            }
+        }
+    }
+    for i in 0..ncols {
+        let p = planned[i];
+        if p <= 0.0 {
+            continue;
+        }
+        if to_growth {
+            growth[i] = Some(match growth[i] {
+                Some(g) => (g + p).max(base[i]),
+                None => base[i] + p,
+            });
+        } else {
+            base[i] += p;
+            if let Some(g) = growth[i] {
+                if g < base[i] {
+                    growth[i] = Some(base[i]);
+                }
+            }
+        }
+    }
+}
+
 fn column_line(
     placement: &GridPlacement,
     names: &[Vec<String>],
@@ -15946,6 +16162,47 @@ mod tests {
         assert_eq!(a.y, 0.0);
         assert!((b.y - 30.0).abs() < 0.5, "second row at {}", b.y);
         assert!((b.h - 90.0).abs() < 0.5, "fr row height {}", b.h);
+    }
+
+    #[test]
+    fn grid_spanning_items_respect_track_growth_limits() {
+        let html = "<div id=g1>\
+              <div id=a1 style='width:50px;height:10px'></div>\
+              <div id=b1 style='width:150px;height:10px'></div>\
+              <div id=c1 style='width:30px;height:10px'></div>\
+              <div id=z1 style='grid-column:2/4;grid-row:2;width:300px;height:10px'></div>\
+              <div id=m1 style='grid-column:3;grid-row:3;height:10px'></div>\
+            </div>\
+            <div id=g2>\
+              <div id=a2 style='width:50px;height:10px'></div>\
+              <div id=b2 style='width:40px;height:10px'></div>\
+              <div id=z2 style='grid-column:1/3;grid-row:2;width:220px;height:10px'></div>\
+              <div id=m2 style='grid-column:2;grid-row:3;height:10px'></div>\
+            </div>\
+            <div id=g3>\
+              <div id=a3 style='width:50px;height:10px'></div>\
+              <div id=b3 style='width:150px;height:10px'></div>\
+              <div id=z3 style='grid-column:2/4;grid-row:2;width:300px;height:10px'></div>\
+              <div id=m3 style='grid-column:3;grid-row:3;height:10px'></div>\
+            </div>";
+        let css = "body{margin:0} \
+            #g1{display:grid;width:400px;column-gap:10px;grid-template-columns:max-content max-content max-content} \
+            #g2{display:grid;width:400px;column-gap:10px;grid-template-columns:minmax(0,max-content) max-content} \
+            #g3{display:grid;width:400px;column-gap:10px;grid-template-columns:max-content max-content max-content}";
+        let (doc, tree) = build(html, css, 500.0);
+        let bx = |id: &str| tree.boxes[&doc.get_element_by_id(id).unwrap()];
+        let z1 = bx("z1");
+        let m1 = bx("m1");
+        assert!((z1.x - 60.0).abs() < 0.5 && (z1.w - 300.0).abs() < 0.5, "z1 {:?}", z1);
+        assert!((m1.x - 275.0).abs() < 0.5 && (m1.w - 85.0).abs() < 0.5, "m1 {:?}", m1);
+        let z2 = bx("z2");
+        let m2 = bx("m2");
+        assert!((z2.x - 0.0).abs() < 0.5 && (z2.w - 220.0).abs() < 0.5, "z2 {:?}", z2);
+        assert!((m2.x - 60.0).abs() < 0.5 && (m2.w - 210.0).abs() < 0.5, "m2 {:?}", m2);
+        let z3 = bx("z3");
+        let m3 = bx("m3");
+        assert!((z3.x - 60.0).abs() < 0.5 && (z3.w - 300.0).abs() < 0.5, "z3 {:?}", z3);
+        assert!((m3.x - 290.0).abs() < 0.5 && (m3.w - 70.0).abs() < 0.5, "m3 {:?}", m3);
     }
 
     #[test]

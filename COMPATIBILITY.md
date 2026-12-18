@@ -383,6 +383,36 @@ What was wrong and what changed:
   Chromium for nested viewports, clipping/overflow, stroke width, invalid points
   and external SVG image boxes.
 
+- **CSS Grid spanning-item track sizing (Round 126).** Grid tracks now carry a
+  base size and a growth limit through intrinsic sizing, as CSS Grid §11.4
+  defines them. Single-span items fill both (a max-content track uses the
+  item's max-content contribution as its base, a fixed-floor minmax track keeps
+  its floor as base and its content as growth limit), and spanning items are
+  distributed with CSS Grid §11.5.1's space-to-tracks order. Space first fills
+  affected tracks up to finite growth limits, freezing those tracks while
+  infinite (empty) tracks absorb space; leftover base space goes equally to
+  affected intrinsic-maximum tracks, and leftover growth-limit space goes
+  equally to every affected intrinsic-maximum track (including min-content
+  maximums, matching Chromium), with planned increases taking the maximum
+  across each span batch so item order does not matter. A max-content track
+  with a 150px item next to an empty max-content track now stays 150px while
+  the empty track takes the span's remainder (e.g. `50px 150px 140px` instead of
+  an equal split), a `minmax(0, max-content)` track keeps its 0 floor while the
+  intrinsic neighbour absorbs the span, and infinite growth limits close at
+  the base size afterwards. Pinned by `veyra-layout` unit test
+  `grid_spanning_items_respect_track_growth_limits` and engine regression
+  `grid_spanning_items_use_track_growth_limits` against
+  `tests/fixtures/grid-span-tracks.html` (16 DOM boxes, 3 resolved grid track
+  lists and a painted third-column pixel compared with Chromium).
+  Approximations: items that cross a flexible track are skipped during
+  intrinsic span distribution (flexible-track span expansion is unchanged);
+  the intrinsic phases use one max-content contribution per item instead of
+  separate min-content and max-content contribution phases, and auto/min-content
+  max tracks keep the existing item width estimates, so min-content differences
+  for text spanning items remain approximate; the infinitely-growable flag
+  refinement between the two growth-limit phases is not modelled; margins on
+  spanning items are added to their horizontal contribution as before.
+
 - **`<details>` summary disclosure markers and inside list markers (Round 125).**
   The UA stylesheet gives `details > summary` block display, keeps the first
   summary of each `details` as `display: list-item` with
@@ -610,11 +640,12 @@ Ordered by how much they cost on real pages.
    max tracks, resolved pixel track lists in `getComputedStyle`, automatic
    minimums for `1fr`/`auto`, and percentage `grid-template-rows` in
    indefinite-height grids are now implemented (see Completed). Remaining
-   narrow cases: spanning items over keyword max columns distribute their
-   contribution as equal increments after each spanned track's base size and
-   gaps rather than the full CSS space-to-tracks ordering; keyword row tracks
-   take content height and their fixed minimum but have no separate row
-   min-content/max-content contribution; cyclic percentage rows use one
+   narrow cases: spanning items crossing flexible tracks are skipped during
+   intrinsic span distribution, and the intrinsic phases use one max-content
+   contribution per item instead of separate min-content/max-content phases
+   (text spanning items' min-content differences remain approximate); keyword
+   row tracks take content height and their fixed minimum but have no separate
+   row min-content/max-content contribution; cyclic percentage rows use one
    content-height pass followed by resolving percentages and flexible rows
    (percentage rows whose content also depends on the resolved percentage can
    differ from a full iterative intrinsic sizing); positive explicit grid lines

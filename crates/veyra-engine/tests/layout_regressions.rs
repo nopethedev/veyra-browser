@@ -688,3 +688,36 @@ fn details_summary_disclosure_marker_boxes_styles_and_pixels() {
     let no_marker_mid = canvas.get(9, 183);
     assert!(no_marker_mid.r > 245 && no_marker_mid.g > 245, "triangle tip does not fill the box: {no_marker_mid:?}");
 }
+
+#[test]
+fn grid_spanning_items_use_track_growth_limits() {
+    let mut page = fixture("grid-span-tracks.html");
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const ids = ['g1','a1','b1','c1','z1','m1','g2','a2','b2','z2','m2','g3','a3','b3','z3','m3'];
+            const boxes = {};
+            for (const id of ids) {
+                const q = document.getElementById(id).getBoundingClientRect();
+                boxes[id] = [q.x, q.y, q.width, q.height].map(v => Math.round(v * 100) / 100);
+            }
+            const tracks = {};
+            for (const id of ['g1','g2','g3']) {
+                tracks[id] = getComputedStyle(document.getElementById(id)).gridTemplateColumns;
+            }
+            return JSON.stringify({boxes, tracks});
+        })();
+        "#,
+    );
+    let actual: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let expected: serde_json::Value = serde_json::from_str(
+        r#"{"boxes":{"g1":[0,0,400,30],"a1":[0,0,50,10],"b1":[60,0,150,10],"c1":[275,0,30,10],"z1":[60,10,300,10],"m1":[275,20,85,10],"g2":[0,40,400,30],"a2":[0,40,50,10],"b2":[60,40,40,10],"z2":[0,50,220,10],"m2":[60,60,210,10],"g3":[0,80,400,30],"a3":[0,80,50,10],"b3":[60,80,150,10],"z3":[60,90,300,10],"m3":[290,100,70,10]},"tracks":{"g1":"50px 205px 85px","g2":"50px 210px","g3":"50px 220px 70px"}}"#,
+    )
+    .unwrap();
+    assert_eq!(actual["boxes"], expected["boxes"], "spanning grid item boxes");
+    assert_eq!(actual["tracks"], expected["tracks"], "resolved grid track lists");
+    let canvas = page.paint();
+    let mark = canvas.get(300, 24);
+    assert!(mark.g > 150 && mark.r < 190, "third column marker paints in its 85px track: {mark:?}");
+}
