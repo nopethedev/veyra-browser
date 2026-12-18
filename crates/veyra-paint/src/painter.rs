@@ -2869,6 +2869,7 @@ fn tinted_mask(mask: &Arc<Image>, color: Color) -> Arc<Image> {
             height: mask.height,
             pixels,
             intrinsic: mask.intrinsic,
+            ratio: mask.ratio,
         });
         c.insert(key, (Arc::downgrade(mask), img.clone()));
         img

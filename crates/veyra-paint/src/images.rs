@@ -16,11 +16,14 @@ pub struct Image {
     /// than its declared size so it stays crisp when scaled, so layout must
     /// read these instead of the bitmap dimensions.
     pub intrinsic: Option<(f32, f32)>,
+    /// Intrinsic aspect ratio without absolute dimensions (an SVG with only a
+    /// `viewBox`). Bitmaps leave this `None`.
+    pub ratio: Option<f32>,
 }
 
 impl Image {
     pub fn from_rgba(width: usize, height: usize, pixels: Vec<u8>) -> Image {
-        Image { width, height, pixels, intrinsic: None }
+        Image { width, height, pixels, intrinsic: None, ratio: None }
     }
 
     /// Size used for layout: the declared intrinsic size when the source has
@@ -88,6 +91,7 @@ impl Image {
 fn decode_svg(bytes: &[u8]) -> Option<Image> {
     let mut text = std::str::from_utf8(bytes).ok()?;
     text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let (intrinsic, ratio) = crate::svg::intrinsic_layout(text);
     let (iw, ih) = crate::svg::intrinsic_size(text).unwrap_or((300.0, 150.0));
     if iw <= 0.0 || ih <= 0.0 {
         return None;
@@ -100,7 +104,8 @@ fn decode_svg(bytes: &[u8]) -> Option<Image> {
         return None;
     }
     let mut img = crate::svg::render(text, width, height, Color::BLACK)?;
-    img.intrinsic = Some((iw, ih));
+    img.intrinsic = intrinsic;
+    img.ratio = ratio;
     Some(img)
 }
 
@@ -258,7 +263,9 @@ mod tests {
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" fill="#0a0"/></svg>"##,
         )
         .expect("svg decodes");
-        assert_eq!(img.intrinsic, Some((24.0, 24.0)));
+        // A viewBox-only SVG has an intrinsic ratio but no intrinsic
+        // dimensions; layout fills its containing block at that ratio.
+        assert_eq!((img.intrinsic, img.ratio), (None, Some(1.0)));
         assert!(img.width > 96, "rasterised for crispness: {}", img.width);
         assert!(img.sample(img.width / 2, img.height / 2).g > 100);
     }

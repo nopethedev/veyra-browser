@@ -308,3 +308,52 @@ fn inline_svg_without_viewbox_paints_percentage_shapes() {
     let line = canvas.get(10, 28);
     assert!(line.r > 120 && line.g < 20, "percentage line not painted: {line:?}");
 }
+
+#[test]
+fn nested_svg_viewports_clip_and_size_viewbox_only_images() {
+    let mut page = fixture("svg-nested-viewport.html");
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const r = {};
+            for (const id of ['ratio-wide','ratio-narrow','inner','open','pct-inner','inner-rect','pct-rect']) {
+                const q = document.getElementById(id).getBoundingClientRect();
+                r[id] = [q.x, q.y, q.width, q.height].map(v => Math.round(v * 100) / 100);
+            }
+            return JSON.stringify(r);
+        })();
+        "#,
+    );
+    // Chromium boxes: a viewBox-only external SVG image has a ratio but no
+    // intrinsic dimensions, so it fills its containing block (400x200 and
+    // 120x60); nested SVG viewports resolve percentages against the parent and
+    // map their viewBox; child boxes inside nested SVGs resolve from the outer
+    // root.
+    let actual: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let expected: serde_json::Value = serde_json::from_str(
+        r#"{"ratio-wide":[0,0,400,200],"ratio-narrow":[0,200,120,60],"inner":[20,260,90,90],"open":[40,340,40,40],"pct-inner":[10,385,50,15],"inner-rect":[20,260,90,90],"pct-rect":[10,385,50,15]}"#,
+    )
+    .unwrap();
+    assert_eq!(actual, expected, "nested SVG viewport boxes");
+    page.paint();
+    let canvas = page.paint();
+    let wide = canvas.get(200, 100);
+    assert!(wide.g > 100 && wide.r < 40, "ratio-only image fills width: {wide:?}");
+    let narrow = canvas.get(60, 230);
+    assert!(narrow.g > 100 && narrow.r < 40, "ratio-only image in narrow box: {narrow:?}");
+    let red = canvas.get(50, 290);
+    assert!(red.r > 180 && red.g < 40, "nested viewBox content: {red:?}");
+    let clipped = canvas.get(20, 290);
+    assert!(clipped.r > 220 && clipped.g > 220 && clipped.b > 220, "nested clip: {clipped:?}");
+    let overflow = canvas.get(70, 375);
+    assert!(overflow.g > 120 && overflow.r < 40, "overflow visible: {overflow:?}");
+    let blue = canvas.get(20, 390);
+    assert!(blue.b > 120 && blue.r < 40, "percentage nested viewport: {blue:?}");
+    let outside = canvas.get(80, 390);
+    assert!(outside.r > 220 && outside.g > 220 && outside.b > 220, "outside nested viewport: {outside:?}");
+    let stroke = canvas.get(50, 470);
+    assert!(stroke.r > 120 && stroke.b > 120 && stroke.g < 40, "percentage stroke: {stroke:?}");
+    let bad = canvas.get(50, 530);
+    assert!(bad.r > 220 && bad.g > 220 && bad.b > 220, "invalid percent points paint nothing: {bad:?}");
+}

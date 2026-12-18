@@ -331,6 +331,100 @@ fn parse_number(text: &str) -> Option<f32> {
     t[..end].parse::<f32>().ok()
 }
 
+/// Splits a CSS/SVG length into its numeric part and its unit suffix.
+fn length_parts(text: &str) -> Option<(f32, &str)> {
+    let t = text.trim();
+    let bytes = t.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+        i += 1;
+    }
+    let mut digits = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+        digits += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
+        let save = i;
+        i += 1;
+        if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+            i += 1;
+        }
+        let exp_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exp_start {
+            i = save;
+        }
+    }
+    let value = t[..i].parse::<f32>().ok()?;
+    Some((value, t[i..].trim()))
+}
+
+/// Resolves an SVG/CSS length to user units. A percentage uses `percent_basis`
+/// (viewport width or height for shapes, or the normalized diagonal for
+/// stroke widths). Unknown units are invalid and return `default`.
+fn length_value(text: &str, default: f32, percent_basis: f32, font_size: f32) -> f32 {
+    let Some((value, unit)) = length_parts(text) else { return default };
+    let unit = unit.to_ascii_lowercase();
+    match unit.as_str() {
+        "%" => value / 100.0 * percent_basis,
+        "" | "px" => value,
+        "em" => value * font_size,
+        "ex" => value * font_size * 0.5,
+        "rem" => value * 16.0,
+        "pt" => value * 4.0 / 3.0,
+        "pc" => value * 16.0,
+        "in" => value * 96.0,
+        "cm" => value * 96.0 / 2.54,
+        "mm" => value * 96.0 / 25.4,
+        _ => default,
+    }
+}
+
+/// Parses a non-percentage CSS length with units.
+fn unit_length(text: &str, font_size: f32) -> Option<f32> {
+    let (value, unit) = length_parts(text)?;
+    let scale = match unit.to_ascii_lowercase().as_str() {
+        "" | "px" => 1.0,
+        "em" => font_size,
+        "ex" => font_size * 0.5,
+        "rem" => 16.0,
+        "pt" => 4.0 / 3.0,
+        "pc" => 16.0,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        _ => return None,
+    };
+    Some(value * scale)
+}
+
+/// SVG `points` is a list of bare numbers only (no percentages or CSS units,
+/// matching Chromium); any invalid token makes the whole list invalid.
+fn point_list(text: &str) -> Option<Vec<(f32, f32)>> {
+    let mut vals = Vec::new();
+    for tok in text.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()) {
+        let v = tok.trim().parse::<f32>().ok().filter(|v| v.is_finite())?;
+        vals.push(v);
+    }
+    if vals.len() % 2 != 0 {
+        return None;
+    }
+    Some(vals.chunks_exact(2).map(|p| (p[0], p[1])).collect())
+}
+
 // ---------------------------------------------------------------------------
 // Transforms
 // ---------------------------------------------------------------------------
@@ -866,12 +960,13 @@ fn flatten_path(d: &str) -> Vec<Vec<(f32, f32)>> {
 }
 
 fn parse_path(d: &str) -> Vec<Cmd> {
-    let mut s = PathScanner::new(d);
-    let mut out = Vec::new();
-    let mut cur = (0.0f32, 0.0f32);
-    let mut start = (0.0f32, 0.0f32);
-    let mut prev_ctrl: Option<(f32, f32)> = None;
-    let mut last_cmd = b'M';
+            let mut s = PathScanner::new(d);
+        let mut out = Vec::new();
+        let mut cur = (0.0f32, 0.0f32);
+        let mut start = (0.0f32, 0.0f32);
+        let mut prev_ctrl: Option<(f32, f32)> = None;
+        let mut last_cmd = b'M';
+        let mut bad = false;
     loop {
         let Some(mut c) = s.peek() else { break };
         if c.is_ascii_alphabetic() {
@@ -890,7 +985,7 @@ fn parse_path(d: &str) -> Vec<Cmd> {
             () => {
                 match s.number() {
                     Some(v) => v,
-                    None => break,
+                    None => { bad = true; break; }
                 }
             };
         }
@@ -898,7 +993,7 @@ fn parse_path(d: &str) -> Vec<Cmd> {
             () => {
                 match s.flag() {
                     Some(v) => v,
-                    None => break,
+                    None => { bad = true; break; }
                 }
             };
         }
@@ -1012,7 +1107,7 @@ fn parse_path(d: &str) -> Vec<Cmd> {
                 cur = start;
                 prev_ctrl = None;
             }
-            _ => break,
+            _ => { bad = true; break; }
         }
         // A command letter is optional between coordinate sets; `peek` handles
         // that by reusing the last command.
@@ -1023,7 +1118,7 @@ fn parse_path(d: &str) -> Vec<Cmd> {
             prev_ctrl = None;
         }
     }
-    out
+    if bad { Vec::new() } else { out }
 }
 
 // ---------------------------------------------------------------------------
@@ -1048,6 +1143,10 @@ struct Style {
     stroke_url: Option<String>,
     stroke_opacity: f32,
     stroke_width: f32,
+    /// A percentage `stroke-width`, relative to the viewport's normalized
+    /// diagonal. Kept separate because the viewport is only known at paint
+    /// time (and changes inside nested `<svg>` elements).
+    stroke_width_pct: Option<f32>,
     even_odd: bool,
     opacity: f32,
     cap: LineCap,
@@ -1101,6 +1200,7 @@ impl Style {
             stroke_url: None,
             stroke_opacity: 1.0,
             stroke_width: 1.0,
+            stroke_width_pct: None,
             even_odd: false,
             opacity: 1.0,
             cap: LineCap::Butt,
@@ -1153,6 +1253,17 @@ impl Style {
         }
     }
 
+    /// Resolves `stroke-width` for the current viewport: percentage widths use
+    /// the SVG normalized diagonal, `sqrt(w^2 + h^2) / sqrt(2)`.
+    fn resolved_stroke_width(&self, viewport: (f32, f32)) -> f32 {
+        if let Some(p) = self.stroke_width_pct {
+            let diag = (viewport.0 * viewport.0 + viewport.1 * viewport.1).sqrt() / 2.0f32.sqrt();
+            p / 100.0 * diag
+        } else {
+            self.stroke_width
+        }
+    }
+
     /// Applies the presentation attributes and inline `style` of one element.
     fn apply(&mut self, doc: &XmlDoc, node: usize, current: Color) {
         let mut set = |name: &str, value: &str| match name {
@@ -1183,8 +1294,15 @@ impl Style {
                 }
             }
             "stroke-width" => {
-                if let Some(v) = parse_number(value) {
+                let t = value.trim();
+                if let Some(p) = t.strip_suffix('%') {
+                    if let Some(v) = p.trim().parse::<f32>().ok().filter(|v| *v >= 0.0) {
+                        self.stroke_width_pct = Some(v);
+                        self.stroke_width = 0.0;
+                    }
+                } else if let Some(v) = unit_length(t, self.font_size).filter(|v| *v >= 0.0) {
                     self.stroke_width = v;
+                    self.stroke_width_pct = None;
                 }
             }
             "fill-opacity" => {
@@ -1356,6 +1474,13 @@ impl Raster {
     /// `(dx, dy)`. Marker viewports render into a small offscreen raster so a
     /// marker's clip costs its own bounds, not a full-canvas pass.
     fn composite_at(&mut self, dx: i32, dy: i32, src: &Raster) {
+        self.composite_at_masked(dx, dy, src, None);
+    }
+
+    /// Source-over composite of an offscreen raster at a device offset,
+    /// optionally clipped by a same-sized alpha mask (used by nested `<svg>`
+    /// viewports, including ones under a rotation or skew transform).
+    fn composite_at_masked(&mut self, dx: i32, dy: i32, src: &Raster, mask: Option<&[f32]>) {
         for sy in 0..src.height as i32 {
             let ty = sy + dy;
             if ty < 0 || ty >= self.height as i32 {
@@ -1366,11 +1491,15 @@ impl Raster {
                 if tx < 0 || tx >= self.width as i32 {
                     continue;
                 }
-                let si = (sy as usize * src.width + sx as usize) * 4;
-                let sa = src.pixels[si + 3];
+                let sp = sy as usize * src.width + sx as usize;
+                let mut sa = src.pixels[sp * 4 + 3];
+                if let Some(m) = mask {
+                    sa *= m[sp];
+                }
                 if sa <= 0.0001 {
                     continue;
                 }
+                let si = sp * 4;
                 let di = (ty as usize * self.width + tx as usize) * 4;
                 let da = self.pixels[di + 3];
                 let oa = sa + da * (1.0 - sa);
@@ -1741,15 +1870,40 @@ fn number_list(text: &str) -> Vec<f32> {
 
 /// A circle radius: a percentage is relative to the viewport's normalized
 /// diagonal, `sqrt(w^2 + h^2) / sqrt(2)` (SVG 1.1 §7.10).
-fn percent_radius(doc: &XmlDoc, node: usize, name: &str, default: f32, viewport: (f32, f32)) -> f32 {
+fn percent_radius(
+    doc: &XmlDoc,
+    node: usize,
+    name: &str,
+    default: f32,
+    viewport: (f32, f32),
+    font_size: f32,
+) -> f32 {
     let Some(raw) = doc.attr(node, name) else { return default };
-    let value = parse_number(raw).unwrap_or(default);
-    if raw.trim().ends_with('%') {
-        let diag = (viewport.0 * viewport.0 + viewport.1 * viewport.1).sqrt() / 2.0f32.sqrt();
-        value / 100.0 * diag
-    } else {
-        value
+    let diag = (viewport.0 * viewport.0 + viewport.1 * viewport.1).sqrt() / 2.0f32.sqrt();
+    length_value(raw, default, diag, font_size)
+}
+
+/// Nested SVG elements clip to their viewport unless `overflow` is visible
+/// (attribute or inline style). The root's overflow visibility is handled by
+/// the caller's box, so this is only consulted for nested elements.
+fn svg_overflow_visible(doc: &XmlDoc, node: usize) -> bool {
+    if doc
+        .attr(node, "overflow")
+        .map(|v| v.trim().eq_ignore_ascii_case("visible"))
+        .unwrap_or(false)
+    {
+        return true;
     }
+    doc.attr(node, "style")
+        .map(|style| {
+            style.split(';').any(|decl| {
+                let mut parts = decl.splitn(2, ':');
+                let name = parts.next().unwrap_or("").trim();
+                let value = parts.next().unwrap_or("").trim();
+                name.eq_ignore_ascii_case("overflow") && value.eq_ignore_ascii_case("visible")
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn view_box_of(doc: &XmlDoc, node: usize) -> Option<(f32, f32, f32, f32)> {
@@ -2060,12 +2214,7 @@ impl<'a> Renderer<'a> {
             return;
         }
         match tag.as_str() {
-            "g" | "a" | "svg" | "switch" | "symbol" | "defs" => {
-                if tag == "svg" {
-                    let x = self.doc.number(node, "x").unwrap_or(0.0);
-                    let y = self.doc.number(node, "y").unwrap_or(0.0);
-                    ctm = ctm.multiply(&Affine::translate(x, y));
-                }
+            "g" | "a" | "switch" | "symbol" | "defs" => {
                 self.depth += 1;
                 if tag == "switch" {
                     self.render_switch(node, &style, ctm);
@@ -2074,11 +2223,98 @@ impl<'a> Renderer<'a> {
                 }
                 self.depth -= 1;
             }
+            "svg" => self.render_nested_svg(node, &style, ctm),
             "use" => self.render_use(node, &style, ctm),
             "text" | "tspan" | "textpath" | "tref" => self.render_text(node, &style, ctm),
             "image" => self.render_image(node, &style, ctm),
             _ => self.render_shape(node, &tag, &style, ctm),
         }
+    }
+
+    /// A nested `<svg>` establishes its own viewport. Its `x`/`y` and
+    /// `width`/`height` resolve against the parent viewport (percentages
+    /// included), a `viewBox` maps into that new viewport with
+    /// `preserveAspectRatio`, child percentages use the new viewport, and
+    /// descendants are clipped to the viewport unless `overflow` is visible.
+    fn render_nested_svg(&mut self, node: usize, style: &Style, ctm: Affine) {
+        let font_size = style.font_size;
+        let x = self.coord_fs(node, "x", 0.0, false, 0, font_size);
+        let y = self.coord_fs(node, "y", 0.0, false, 1, font_size);
+        let w = if self.doc.attr(node, "width").is_some() {
+            self.coord_fs(node, "width", 0.0, false, 0, font_size)
+        } else {
+            self.viewport.0
+        };
+        let h = if self.doc.attr(node, "height").is_some() {
+            self.coord_fs(node, "height", 0.0, false, 1, font_size)
+        } else {
+            self.viewport.1
+        };
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let vb = view_box_of(self.doc, node);
+        let stretch = self
+            .doc
+            .attr(node, "preserveaspectratio")
+            .map(|v| v.trim().eq_ignore_ascii_case("none"))
+            .unwrap_or(false);
+        let base = ctm.multiply(&Affine::translate(x, y));
+        let child_ctm = match vb {
+            Some(v) => base.multiply(&Affine::view_box(v, w, h, stretch)),
+            None => base,
+        };
+        let previous_viewport = self.viewport;
+        self.viewport = vb.map(|v| (v.2, v.3)).unwrap_or((w, h));
+        if svg_overflow_visible(self.doc, node) {
+            self.depth += 1;
+            self.render_nodes(node, style, child_ctm);
+            self.depth -= 1;
+        } else {
+            self.render_clipped_svg(node, style, base, child_ctm, w, h);
+        }
+        self.viewport = previous_viewport;
+    }
+
+    /// Renders a nested `<svg>` into an offscreen raster and composites it
+    /// through a mask of its viewport rectangle, so overflow is clipped even
+    /// when the element is rotated or skewed.
+    fn render_clipped_svg(
+        &mut self,
+        node: usize,
+        style: &Style,
+        base: Affine,
+        child_ctm: Affine,
+        w: f32,
+        h: f32,
+    ) {
+        let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(px, py)| base.apply(px, py));
+        let x0 = corners.iter().fold(f32::MAX, |a, p| a.min(p.0));
+        let y0 = corners.iter().fold(f32::MAX, |a, p| a.min(p.1));
+        let x1 = corners.iter().fold(f32::MIN, |a, p| a.max(p.0));
+        let y1 = corners.iter().fold(f32::MIN, |a, p| a.max(p.1));
+        let bx0 = (x0.floor() as i32).max(0);
+        let by0 = (y0.floor() as i32).max(0);
+        let bx1 = (x1.ceil() as i32).min(self.raster.width as i32);
+        let by1 = (y1.ceil() as i32).min(self.raster.height as i32);
+        if bx1 <= bx0 || by1 <= by0 {
+            return;
+        }
+        let bw = (bx1 - bx0) as usize;
+        let bh = (by1 - by0) as usize;
+        let mut off = self.new_like(Raster::new(bw, bh));
+        off.depth = self.depth + 1;
+        off.viewport = self.viewport;
+        let shift = Affine::translate(-(bx0 as f32), -(by0 as f32));
+        off.render_nodes(node, style, shift.multiply(&child_ctm));
+        let local: Vec<(f32, f32)> = corners
+            .iter()
+            .map(|&(px, py)| (px - bx0 as f32, py - by0 as f32))
+            .collect();
+        let mut mask_raster = Raster::new(bw, bh);
+        mask_raster.fill_polys(&[local], Color::WHITE, false, 1.0);
+        let mask = mask_raster.as_alpha_mask();
+        self.raster.composite_at_masked(bx0, by0, &off.raster, Some(&mask));
     }
 
     fn render_switch(&mut self, node: usize, style: &Style, ctm: Affine) {
@@ -2165,19 +2401,15 @@ impl<'a> Renderer<'a> {
             .unwrap_or("");
         let Some(id) = href.split('#').nth(1) else { return };
         let Some(&target) = self.doc.ids.get(id) else { return };
-        let x = self.coord(node, "x", 0.0, false, 0);
-        let y = self.coord(node, "y", 0.0, false, 1);
+        let x = self.coord_fs(node, "x", 0.0, false, 0, style.font_size);
+        let y = self.coord_fs(node, "y", 0.0, false, 1, style.font_size);
         let mut ctm = ctm.multiply(&Affine::translate(x, y));
         let mut style = style.clone();
         style.apply(self.doc, node, self.current);
         let opt_len = |name: &str, axis: usize| -> Option<f32> {
             let raw = self.doc.attr(node, name)?;
-            let v = parse_number(raw)?;
-            Some(if raw.trim().ends_with('%') {
-                v / 100.0 * if axis == 0 { self.viewport.0 } else { self.viewport.1 }
-            } else {
-                v
-            })
+            let basis = if axis == 0 { self.viewport.0 } else { self.viewport.1 };
+            Some(length_value(raw, 0.0, basis, style.font_size))
         };
         let w = opt_len("width", 0);
         let h = opt_len("height", 1);
@@ -2327,7 +2559,8 @@ impl<'a> Renderer<'a> {
             return;
         }
         let alpha = style.opacity;
-        let stroke_radius = (style.stroke_width * ctm.axis_scale() / 2.0).max(0.0);
+        let stroke_width = style.resolved_stroke_width(self.viewport);
+        let stroke_radius = (stroke_width * ctm.axis_scale() / 2.0).max(0.0);
         let children = self.doc.nodes[node].children.clone();
         let chunks = self.doc.nodes[node].text.clone();
         let mut next_chunk = 0;
@@ -2342,7 +2575,7 @@ impl<'a> Renderer<'a> {
                     // around a small circle first approximates that outline;
                     // fill goes on top and keeps its crisp interior.
                     if let Some(paint) = &stroke_paint {
-                        if stroke_radius > 0.0 && style.stroke_width >= 0.75 {
+                        if stroke_radius > 0.0 && stroke_width >= 0.75 {
                             let r = stroke_radius / ctm.axis_scale().max(0.01);
                             let step = r.max(0.6);
                             for (ox, oy) in [
@@ -2389,19 +2622,28 @@ impl<'a> Renderer<'a> {
         object_units: bool,
         axis: usize,
     ) -> f32 {
+        self.coord_fs(node, name, default, object_units, axis, 16.0)
+    }
+
+    fn coord_fs(
+        &self,
+        node: usize,
+        name: &str,
+        default: f32,
+        object_units: bool,
+        axis: usize,
+        font_size: f32,
+    ) -> f32 {
         let Some(raw) = self.doc.attr(node, name) else { return default };
-        let value = parse_number(raw).unwrap_or(default);
-        if raw.trim().ends_with('%') {
-            if object_units {
-                value / 100.0
-            } else if axis == 0 {
-                value / 100.0 * self.viewport.0
-            } else {
-                value / 100.0 * self.viewport.1
+        if object_units {
+            let (value, unit) = length_parts(raw).unwrap_or((default, ""));
+            if unit == "%" {
+                return value / 100.0;
             }
-        } else {
-            value
+            return length_value(raw, default, 1.0, font_size);
         }
+        let basis = if axis == 0 { self.viewport.0 } else { self.viewport.1 };
+        length_value(raw, default, basis, font_size)
     }
 
     /// Resolves `url(#id)` into a gradient, pattern or solid fallback. The
@@ -2909,7 +3151,7 @@ impl<'a> Renderer<'a> {
             .attr(node, "markerunits")
             .map(|v| v.trim().eq_ignore_ascii_case("userSpaceOnUse"))
             .unwrap_or(false);
-        let unit = if user_units { 1.0 } else { style.stroke_width };
+        let unit = if user_units { 1.0 } else { style.resolved_stroke_width(self.viewport) };
         if unit <= 0.0 {
             return;
         }
@@ -3000,14 +3242,15 @@ impl<'a> Renderer<'a> {
                 }
             }
             "rect" => {
-                let x = self.coord(node, "x", 0.0, false, 0);
-                let y = self.coord(node, "y", 0.0, false, 1);
-                let w = self.coord(node, "width", 0.0, false, 0);
-                let h = self.coord(node, "height", 0.0, false, 1);
+                let fs = style.font_size;
+                let x = self.coord_fs(node, "x", 0.0, false, 0, fs);
+                let y = self.coord_fs(node, "y", 0.0, false, 1, fs);
+                let w = self.coord_fs(node, "width", 0.0, false, 0, fs);
+                let h = self.coord_fs(node, "height", 0.0, false, 1, fs);
                 if w > 0.0 && h > 0.0 {
-                    let rx = self.coord(node, "rx", 0.0, false, 0);
+                    let rx = self.coord_fs(node, "rx", 0.0, false, 0, fs);
                     let ry = if self.doc.attr(node, "ry").is_some() {
-                        self.coord(node, "ry", 0.0, false, 1)
+                        self.coord_fs(node, "ry", 0.0, false, 1, fs)
                     } else {
                         rx
                     };
@@ -3015,56 +3258,54 @@ impl<'a> Renderer<'a> {
                 }
             }
             "circle" => {
-                let r = percent_radius(self.doc, node, "r", 0.0, self.viewport);
+                let r = percent_radius(self.doc, node, "r", 0.0, self.viewport, style.font_size);
                 if r > 0.0 {
+                    let fs = style.font_size;
                     polys.push(ellipse_poly(
-                        self.coord(node, "cx", 0.0, false, 0),
-                        self.coord(node, "cy", 0.0, false, 1),
+                        self.coord_fs(node, "cx", 0.0, false, 0, fs),
+                        self.coord_fs(node, "cy", 0.0, false, 1, fs),
                         r,
                         r,
                     ));
                 }
             }
             "ellipse" => {
-                let rx = self.coord(node, "rx", 0.0, false, 0);
-                let ry = self.coord(node, "ry", 0.0, false, 1);
+                let fs = style.font_size;
+                let rx = self.coord_fs(node, "rx", 0.0, false, 0, fs);
+                let ry = self.coord_fs(node, "ry", 0.0, false, 1, fs);
                 if rx > 0.0 && ry > 0.0 {
                     polys.push(ellipse_poly(
-                        self.coord(node, "cx", 0.0, false, 0),
-                        self.coord(node, "cy", 0.0, false, 1),
+                        self.coord_fs(node, "cx", 0.0, false, 0, fs),
+                        self.coord_fs(node, "cy", 0.0, false, 1, fs),
                         rx,
                         ry,
                     ));
                 }
             }
             "line" => {
+                let fs = style.font_size;
                 let a = (
-                    self.coord(node, "x1", 0.0, false, 0),
-                    self.coord(node, "y1", 0.0, false, 1),
+                    self.coord_fs(node, "x1", 0.0, false, 0, fs),
+                    self.coord_fs(node, "y1", 0.0, false, 1, fs),
                 );
                 let b = (
-                    self.coord(node, "x2", 0.0, false, 0),
-                    self.coord(node, "y2", 0.0, false, 1),
+                    self.coord_fs(node, "x2", 0.0, false, 0, fs),
+                    self.coord_fs(node, "y2", 0.0, false, 1, fs),
                 );
                 polys.push(vec![a, b]);
                 marker_paths = marker_point_subpaths(&[a, b], false);
             }
             "polyline" | "polygon" => {
                 if let Some(pts) = self.doc.attr(node, "points") {
-                    let n = number_list(pts);
-                    let mut poly = Vec::with_capacity(n.len() / 2);
-                    let mut i = 0;
-                    while i + 1 < n.len() {
-                        poly.push((n[i], n[i + 1]));
-                        i += 2;
+                    if let Some(mut poly) = point_list(pts) {
+                        if tag == "polygon" && poly.len() > 2 {
+                            marker_paths = marker_point_subpaths(&poly, true);
+                            poly.push(poly[0]);
+                        } else {
+                            marker_paths = marker_point_subpaths(&poly, false);
+                        }
+                        polys.push(poly);
                     }
-                    if tag == "polygon" && poly.len() > 2 {
-                        marker_paths = marker_point_subpaths(&poly, true);
-                        poly.push(poly[0]);
-                    } else {
-                        marker_paths = marker_point_subpaths(&poly, false);
-                    }
-                    polys.push(poly);
                 }
             }
             _ => return,
@@ -3103,12 +3344,13 @@ impl<'a> Renderer<'a> {
                 );
             }
         }
-        if style.stroke_width > 0.0 {
+        let stroke_width = style.resolved_stroke_width(self.viewport);
+        if stroke_width > 0.0 {
             if let Some(paint) = self.shape_paint(style, &style.stroke_url, style.stroke, bbox, ctm) {
                 let scale = ctm.0[0].abs().max(ctm.0[3].abs()).max(0.01);
                 self.raster.stroke_polys_paint(
                     &mapped,
-                    style.stroke_width * scale,
+                    stroke_width * scale,
                     style.cap,
                     &paint,
                     alpha * style.stroke_opacity,
@@ -3202,6 +3444,31 @@ pub fn intrinsic_size(markup: &str) -> Option<(f32, f32)> {
         (None, Some(h), Some((_, _, vw, vh))) if vh > 0.0 => Some((h * vw / vh, h)),
         (None, None, Some((_, _, vw, vh))) => Some((vw, vh)),
         _ => None,
+    }
+}
+
+/// CSS intrinsic metadata for an SVG image: absolute dimensions when the root
+/// declares them, plus the intrinsic aspect ratio. An SVG with only a
+/// `viewBox` has no intrinsic dimensions but does have a ratio: Chromium fills
+/// the containing block with it (40x20 viewBox in a 400px box is 400x200).
+pub fn intrinsic_layout(markup: &str) -> (Option<(f32, f32)>, Option<f32>) {
+    let Some(doc) = XmlDoc::parse(markup) else { return (None, None) };
+    let root = doc.root;
+    let w = absolute_length(&doc, root, "width");
+    let h = absolute_length(&doc, root, "height");
+    let vb = view_box_of(&doc, root);
+    match (w, h, vb) {
+        (Some(w), Some(h), _) if w > 0.0 && h > 0.0 => (Some((w, h)), Some(w / h)),
+        (Some(w), None, Some((_, _, vw, vh))) if vw > 0.0 => {
+            let h = w * vh / vw;
+            (Some((w, h)), Some(w / h))
+        }
+        (None, Some(h), Some((_, _, vw, vh))) if vh > 0.0 => {
+            let w = h * vw / vh;
+            (Some((w, h)), Some(w / h))
+        }
+        (None, None, Some((_, _, vw, vh))) if vw > 0.0 && vh > 0.0 => (None, Some(vw / vh)),
+        _ => (None, None),
     }
 }
 
@@ -3451,17 +3718,58 @@ impl<'a> Measurer<'a> {
                 ctm = ctm.multiply(&parse_transform(t));
             }
             match tag.as_str() {
-                "g" | "a" | "switch" | "svg" => {
-                    if tag == "svg" {
-                        let x = self.doc.number(node, "x").unwrap_or(0.0);
-                        let y = self.doc.number(node, "y").unwrap_or(0.0);
-                        ctm = ctm.multiply(&Affine::translate(x, y));
-                    }
+                "g" | "a" | "switch" => {
                     self.depth += 1;
                     for child in self.doc.nodes[node].children.clone() {
                         bounds = union(bounds, self.measure(child, ctm, record, &style));
                     }
                     self.depth -= 1;
+                }
+                "svg" if node == self.root => {
+                    self.depth += 1;
+                    for child in self.doc.nodes[node].children.clone() {
+                        bounds = union(bounds, self.measure(child, ctm, record, &style));
+                    }
+                    self.depth -= 1;
+                }
+                "svg" => {
+                    let len = |name: &str, axis: usize, default: f32| -> f32 {
+                        let Some(raw) = self.doc.attr(node, name) else { return default };
+                        let basis = if axis == 0 { self.viewport.0 } else { self.viewport.1 };
+                        length_value(raw, default, basis, style.font_size)
+                    };
+                    let x = len("x", 0, 0.0);
+                    let y = len("y", 1, 0.0);
+                    let w = len("width", 0, self.viewport.0);
+                    let h = len("height", 1, self.viewport.1);
+                    if w <= 0.0 || h <= 0.0 {
+                        let saved = self.hidden;
+                        self.hidden = saved + 1;
+                        for child in self.doc.nodes[node].children.clone() {
+                            self.measure(child, ctm, record, &style);
+                        }
+                        self.hidden = saved;
+                    } else {
+                        let vb = view_box_of(self.doc, node);
+                        let stretch = self
+                            .doc
+                            .attr(node, "preserveaspectratio")
+                            .map(|v| v.trim().eq_ignore_ascii_case("none"))
+                            .unwrap_or(false);
+                        let base = ctm.multiply(&Affine::translate(x, y));
+                        let child_ctm = match vb {
+                            Some(v) => base.multiply(&Affine::view_box(v, w, h, stretch)),
+                            None => base,
+                        };
+                        let previous_viewport = self.viewport;
+                        self.viewport = vb.map(|v| (v.2, v.3)).unwrap_or((w, h));
+                        self.depth += 1;
+                        for child in self.doc.nodes[node].children.clone() {
+                            bounds = union(bounds, self.measure(child, child_ctm, record, &style));
+                        }
+                        self.depth -= 1;
+                        self.viewport = previous_viewport;
+                    }
                 }
                 "text" | "tspan" | "textpath" | "tref" => {
                     bounds = self.text_node(node, &tag, &style, ctm);
@@ -3501,7 +3809,7 @@ impl<'a> Measurer<'a> {
                     }
                     self.depth -= 1;
                 }
-                _ => bounds = self.shape(node, &tag, ctm),
+                _ => bounds = self.shape(node, &tag, ctm, style.font_size),
             }
         }
         if let Some(i) = slot {
@@ -3752,9 +4060,9 @@ impl<'a> Measurer<'a> {
         geom
     }
 
-    fn shape(&self, node: usize, tag: &str, ctm: Affine) -> Option<Bounds> {
+    fn shape(&self, node: usize, tag: &str, ctm: Affine, font_size: f32) -> Option<Bounds> {
         let mut out: Option<Bounds> = None;
-        for poly in self.shape_points(node, tag) {
+        for poly in self.shape_points(node, tag, font_size) {
             for (x, y) in poly {
                 let (px, py) = ctm.apply(x, y);
                 out = match out {
@@ -3772,16 +4080,12 @@ impl<'a> Measurer<'a> {
         out
     }
 
-    fn shape_points(&self, node: usize, tag: &str) -> Vec<Vec<(f32, f32)>> {
+    fn shape_points(&self, node: usize, tag: &str, font_size: f32) -> Vec<Vec<(f32, f32)>> {
         let mut polys: Vec<Vec<(f32, f32)>> = Vec::new();
         let coord = |name: &str, default: f32, axis: usize| {
             let Some(raw) = self.doc.attr(node, name) else { return default };
-            let value = parse_number(raw).unwrap_or(default);
-            if raw.trim().ends_with('%') {
-                value / 100.0 * if axis == 0 { self.viewport.0 } else { self.viewport.1 }
-            } else {
-                value
-            }
+            let basis = if axis == 0 { self.viewport.0 } else { self.viewport.1 };
+            length_value(raw, default, basis, font_size)
         };
         match tag {
             "path" => {
@@ -3803,7 +4107,7 @@ impl<'a> Measurer<'a> {
                 }
             }
             "circle" => {
-                let r = percent_radius(self.doc, node, "r", 0.0, self.viewport);
+                let r = percent_radius(self.doc, node, "r", 0.0, self.viewport, font_size);
                 if r > 0.0 {
                     polys.push(ellipse_poly(
                         coord("cx", 0.0, 0),
@@ -3832,14 +4136,9 @@ impl<'a> Measurer<'a> {
             }
             "polyline" | "polygon" => {
                 if let Some(pts) = self.doc.attr(node, "points") {
-                    let n = number_list(pts);
-                    let mut poly = Vec::with_capacity(n.len() / 2);
-                    let mut i = 0;
-                    while i + 1 < n.len() {
-                        poly.push((n[i], n[i + 1]));
-                        i += 2;
+                    if let Some(poly) = point_list(pts) {
+                        polys.push(poly);
                     }
-                    polys.push(poly);
                 }
             }
             _ => {}
@@ -4513,5 +4812,85 @@ mod tests {
         assert!(turned.h > turned.w, "a vertical path turns the run: {turned:?}");
         assert!((turned.x - 100.0).abs() < 20.0, "on the path's x: {turned:?}");
         assert!((turned.y - 100.0).abs() < 0.5, "starts at the path start: {turned:?}");
+    }
+
+    #[test]
+    fn nested_svg_viewports_map_viewbox_and_clip_overflow() {
+        let svg = r##"<svg width="100" height="60" viewBox="0 0 100 60"><svg x="25%" y="25%" width="50%" height="50%" viewBox="0 0 10 10"><rect x="-5" y="-5" width="30" height="30" fill="#dd0000"/></svg></svg>"##;
+        let img = render(svg, 100, 60, Color::WHITE).expect("render");
+        let inside = img.sample(50, 30);
+        assert!(inside.a > 240 && inside.r > 180 && inside.g < 40, "nested viewport content {inside:?}");
+        assert_eq!(img.sample(20, 30).a, 0, "left of nested viewport is clipped");
+        assert_eq!(img.sample(80, 30).a, 0, "right of nested viewport is clipped");
+        let boxes = element_boxes(svg, 100.0, 60.0);
+        assert_eq!(boxes.len(), 3, "root, nested svg and rect: {boxes:?}");
+        let b = boxes[1];
+        assert!((b.x - 20.0).abs() < 0.6 && (b.y - 0.0).abs() < 0.6, "unclipped nested box {b:?}");
+        assert!((b.w - 90.0).abs() < 0.6 && (b.h - 90.0).abs() < 0.6, "unclipped nested box {b:?}");
+    }
+
+    #[test]
+    fn nested_svg_overflow_visible_and_percentage_viewport() {
+        let visible = r##"<svg width="100" height="60" viewBox="0 0 100 60"><svg x="40" y="20" width="20" height="20" style="overflow:visible" viewBox="0 0 10 10"><rect x="0" y="0" width="20" height="20" fill="#00aa00"/></svg></svg>"##;
+        let img = render(visible, 100, 60, Color::WHITE).expect("render");
+        let out = img.sample(75, 25);
+        assert!(out.a > 240 && out.g > 120 && out.r < 30, "overflow visible paints outside {out:?}");
+        let boxes = element_boxes(visible, 100.0, 60.0);
+        assert_eq!(boxes.len(), 3, "root, nested svg and rect: {boxes:?}");
+        let inner = boxes[1];
+        assert_eq!((inner.x, inner.y, inner.w, inner.h), (40.0, 20.0, 40.0, 40.0));
+
+        let pct = r##"<svg width="100" height="60"><svg x="10" y="5" width="50" height="25%"><rect width="100%" height="100%" fill="#0000aa"/></svg></svg>"##;
+        let img = render(pct, 100, 60, Color::WHITE).expect("render");
+        let inside = img.sample(20, 10);
+        assert!(inside.a > 240 && inside.b > 120 && inside.r < 30, "percentage nested viewport {inside:?}");
+        assert_eq!(img.sample(80, 10).a, 0, "outside percentage nested viewport");
+        let boxes = element_boxes(pct, 100.0, 60.0);
+        let inner = boxes[1];
+        assert_eq!((inner.x, inner.y, inner.w, inner.h), (10.0, 5.0, 50.0, 15.0));
+        let rect = boxes[2];
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (10.0, 5.0, 50.0, 15.0));
+    }
+
+    #[test]
+    fn svg_percentage_stroke_width_and_css_lengths() {
+        let svg = r##"<svg width="100" height="60"><line x1="0" y1="30" x2="100" y2="30" stroke="#aa00aa" stroke-width="10%"/></svg>"##;
+        let img = render(svg, 100, 60, Color::WHITE).expect("render");
+        let thickness = (0..60).filter(|&y| img.sample(50, y).a > 128).count();
+        assert!((7..=9).contains(&thickness), "10% stroke thickness {thickness}");
+        let em = r##"<svg width="100" height="60" font-size="10"><rect x="1em" y="1em" width="2em" height="2em" fill="#008800"/></svg>"##;
+        let img = render(em, 100, 60, Color::WHITE).expect("render");
+        assert!(img.sample(15, 15).a > 240, "em coordinates paint");
+        assert_eq!(img.sample(5, 5).a, 0, "em offset respected");
+        let boxes = element_boxes(em, 100.0, 60.0);
+        let rect = boxes[1];
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (10.0, 10.0, 20.0, 20.0));
+    }
+
+    #[test]
+    fn invalid_unit_points_and_paths_are_rejected_like_chromium() {
+        let polygon = r##"<svg width="100" height="60"><polygon points="10%,10% 90%,10% 50%,90%" fill="#aa00aa"/></svg>"##;
+        assert_eq!(render(polygon, 100, 60, Color::WHITE).expect("render").sample(50, 30).a, 0);
+        let polyline = r##"<svg width="100" height="60"><polyline points="0,0 10em,0 10em,30" fill="none" stroke="#aa00aa" stroke-width="4"/></svg>"##;
+        assert_eq!(render(polyline, 100, 60, Color::WHITE).expect("render").sample(50, 5).a, 0);
+        let path = r##"<svg width="100" height="60"><path d="M 0 0 L 40 0 L 40 40 L 10% 10% Z" fill="#aa6600"/></svg>"##;
+        assert_eq!(render(path, 100, 60, Color::WHITE).expect("render").sample(20, 10).a, 0);
+        let valid = r##"<svg width="100" height="60"><polygon points="10,10 90,10 50,50" fill="#aa00aa"/></svg>"##;
+        let img = render(valid, 100, 60, Color::WHITE).expect("render");
+        let p = img.sample(50, 25);
+        assert!(p.a > 240 && p.r > 120 && p.b > 120, "valid polygon still paints {p:?}");
+    }
+
+    #[test]
+    fn intrinsic_layout_separates_dimensions_from_ratio() {
+        let viewbox_only = r##"<svg viewBox="0 0 40 20"><rect width="40" height="20"/></svg>"##;
+        assert_eq!(intrinsic_layout(viewbox_only), (None, Some(2.0)));
+        assert_eq!(intrinsic_size(viewbox_only), Some((40.0, 20.0)));
+        let sized = r##"<svg width="32" height="16" viewBox="0 0 1 1"></svg>"##;
+        assert_eq!(intrinsic_layout(sized), (Some((32.0, 16.0)), Some(2.0)));
+        let none = r##"<svg><rect width="10" height="10"/></svg>"##;
+        assert_eq!(intrinsic_layout(none), (None, None));
+        let percent = r##"<svg width="100%" height="100%" viewBox="0 0 24 24"></svg>"##;
+        assert_eq!(intrinsic_layout(percent), (None, Some(1.0)));
     }
 }

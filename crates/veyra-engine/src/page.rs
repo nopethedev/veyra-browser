@@ -1114,10 +1114,17 @@ struct EngineImages<'a>(&'a ImageCache);
 
 impl ImageInfo for EngineImages<'_> {
     fn image_size(&self, url: &Url) -> Option<Size> {
-        self.0.get(url).map(|i| {
+        self.0.get(url).and_then(|i| {
+            if i.intrinsic.is_none() && i.ratio.is_some() {
+                return None;
+            }
             let (w, h) = i.layout_size();
-            Size::new(w, h)
+            Some(Size::new(w, h))
         })
+    }
+
+    fn image_ratio(&self, url: &Url) -> Option<f32> {
+        self.0.get(url).and_then(|i| i.ratio)
     }
 }
 
@@ -4249,13 +4256,22 @@ impl Page {
     pub fn svg_rect_of(state: &Rc<RefCell<DomState>>, node: NodeId) -> Option<Rect> {
         let mut s = state.borrow_mut();
         let (root, root_rect, markup) = {
+            // Use the outermost `<svg>`: only that element has a layout box,
+            // while a nested `<svg>` establishes a viewport inside it. Walking
+            // to the nearest ancestor made boxes of shapes inside a nested
+            // `<svg>` come back as 0x0.
             let mut cur = s.doc.parent(node)?;
+            let mut svg_root = None;
             loop {
                 if s.doc.tag_name(cur).eq_ignore_ascii_case("svg") {
-                    break;
+                    svg_root = Some(cur);
                 }
-                cur = s.doc.parent(cur)?;
+                match s.doc.parent(cur) {
+                    Some(parent) => cur = parent,
+                    None => break,
+                }
             }
+            let cur = svg_root?;
             let root_rect = *s.boxes.get(&cur)?;
             if root_rect.w <= 0.0 || root_rect.h <= 0.0 {
                 return None;

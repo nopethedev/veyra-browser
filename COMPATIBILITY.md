@@ -358,6 +358,31 @@ What was wrong and what changed:
   did a glyph lookup and a kern pair per character, and opaque pixels went
   through three float divisions; all three now take the cheap path.
 
+- **Nested SVG viewports, SVG lengths and viewBox-only images (Round 120).**
+  A nested `<svg>` now opens its own viewport: `x`/`y`/`width`/`height`
+  resolve against the parent viewport (percentages and CSS units `em`, `ex`,
+  `rem`, `pt`, `pc`, `in`, `cm`, `mm`, `px`; absent width/height default to
+  100%), its `viewBox` maps into that viewport, child percentages resolve
+  against the new viewport, and descendants are clipped to the viewport unless
+  `overflow: visible` is set by attribute or inline style. Clipping uses a
+  transformed viewport mask, so rotated/skewed nested SVGs clip correctly.
+  `getBoundingClientRect()` for nested SVG shapes uses the outermost SVG root
+  and reports the nested viewport's unclipped geometry like Chromium. Shape
+  `x`/`y`/`width`/`height`/`cx`/`cy`/`r`/`rx`/`ry`/`x1`/`y1`/`x2`/`y2` accept
+  CSS length units as well as percentages; `stroke-width="N%"` resolves against
+  the viewport's normalized diagonal. Chromium rejects percentages and CSS units
+  in `points` and path `d` data, so Veyra now rejects an invalid points list or
+  invalid path as a whole instead of reading the numeric prefix and painting a
+  wrong shape. External SVG images now distinguish absolute dimensions from an
+  intrinsic ratio: an SVG with only a `viewBox` has no intrinsic dimensions and
+  fills its containing block at the viewBox ratio (a 40x20 viewBox in a 400px
+  box is 400x200), while an SVG with neither dimensions nor `viewBox` keeps the
+  300x150 replaced-element fallback. Pinned by five `veyra-paint` SVG unit tests
+  and engine regression `nested_svg_viewports_clip_and_size_viewbox_only_images`
+  against `tests/fixtures/svg-nested-viewport.html`; a local probe matched
+  Chromium for nested viewports, clipping/overflow, stroke width, invalid points
+  and external SVG image boxes.
+
 - **SVG icon viewport and percentage geometry (Round 119).** Inline SVG roots
   with only CSS dimensions (no `viewBox` or numeric `width`/`height`, such as
   Lobsters' 18x18 logo) now use their painted box as the SVG viewport instead of
@@ -444,15 +469,20 @@ Ordered by how much they cost on real pages.
    reports resolved tracks only for laid-out grids (pseudo-elements, subgrids and
    unlaid-out or detached elements fall back to declaration serialization); and
    repeat counts remain capped at 1000 tracks.
-3. **SVG viewport leftovers.** CSS-sized inline SVG roots without a `viewBox`
-   or numeric `width`/`height` now use their painted box as the viewport, and
-   percentage lengths on `rect`/`circle`/`ellipse`/`line` and `<use>` resolve
-   against it (see Completed). Remaining narrow cases: nested `<svg>` elements
-   do not open a new viewport or clip their contents; percentage values and CSS
-   length units in `polygon`/`polyline` points, path data and presentation
-   attributes other than the shape geometry above are not resolved; external
-   SVG images with neither dimensions nor `viewBox` still use the replaced
-   fallback; and Dawn's search-sprite icon could not be retested while
+3. **SVG viewport leftovers.** Nested `<svg>` viewports/clipping, CSS units and
+   percentages on shape geometry and `stroke-width`, invalid percent/CSS-unit
+   points and path data, and external SVG images with only a `viewBox` are now
+   handled (see Completed). Remaining narrow cases: nested `<svg>` geometry from
+   stylesheet rules (`style="width:..."` or a CSS selector) is not cascaded into
+   the SVG rasteriser, only presentation attributes and inline `overflow` are;
+   `preserveAspectRatio` supports xMidYMid meet and `none`, with other alignment
+   values approximated as meet; overflow values other than `visible` (including
+   scroll/auto) clip like hidden; percentage/CSS-unit values on other
+   presentation attributes such as `stroke-dasharray`, `letter-spacing` and
+   `opacity` are not resolved (and path `d`/points units remain rejected as
+   Chromium does; CSS `d` property is unsupported); external SVG intrinsic size
+   from CSS-unit width/height attributes is approximated through numeric
+   prefixes; and Dawn's search-sprite icon could not be retested while
    `dawn.dev` DNS did not resolve.
 4. **Collapsed table borders** are counted per cell (a 2px border adds 2px on
    every edge), so `border-collapse: collapse` tables come out a few pixels

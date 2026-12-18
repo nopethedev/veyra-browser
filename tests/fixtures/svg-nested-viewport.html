@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- Regression fixture: nested SVG viewports (percentage x/y/width/height,
+     viewBox mapping, default clipping, overflow:visible), percentage
+     stroke-width, invalid unit points/path data, and an external SVG image
+     that declares only a viewBox (ratio but no intrinsic dimensions). -->
+<style>
+html, body { margin: 0; padding: 0; background: #fff; }
+div { width: 400px; margin: 0; }
+#narrow { width: 120px; }
+img { display: block; }
+svg { display: block; }
+</style>
+<div><img id="ratio-wide" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 20'%3E%3Crect width='40' height='20' fill='%23008800'/%3E%3C/svg%3E"></div>
+<div id="narrow"><img id="ratio-narrow" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 20'%3E%3Crect width='40' height='20' fill='%23008800'/%3E%3C/svg%3E"></div>
+<svg id="nested" width="100" height="60" viewBox="0 0 100 60"><svg id="inner" x="25%" y="25%" width="50%" height="50%" viewBox="0 0 10 10"><rect id="inner-rect" x="-5" y="-5" width="30" height="30" fill="#dd0000"/></svg></svg>
+<svg id="visible" width="100" height="60" viewBox="0 0 100 60"><svg id="open" x="40" y="20" width="20" height="20" style="overflow:visible" viewBox="0 0 10 10"><rect x="0" y="0" width="20" height="20" fill="#00aa00"/></svg></svg>
+<svg id="pct" width="100" height="60"><svg id="pct-inner" x="10" y="5" width="50" height="25%"><rect id="pct-rect" width="100%" height="100%" fill="#0000aa"/></svg></svg>
+<svg id="stroke" width="100" height="60"><line x1="0" y1="30" x2="100" y2="30" stroke="#aa00aa" stroke-width="10%"/></svg>
+<svg id="bad" width="100" height="60"><polygon points="10%,10% 90%,10% 50%,90%" fill="#aa00aa"/></svg>

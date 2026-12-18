@@ -6160,6 +6160,14 @@ impl<'a> Engine<'a> {
         } else {
             None
         };
+        let intrinsic_ratio = if tag == "img" && intrinsic.is_none() {
+            self.doc
+                .image_source(node)
+                .and_then(|src| self.images.image_ratio(&self.base_url().resolve(&src)))
+        } else {
+            None
+        };
+        let ratio_only = intrinsic.is_none() && intrinsic_ratio.is_some();
         // An inline `<svg>` without a width or height is `width:auto`, which
         // for inline SVG means 100% of its containing block, not the 300x150
         // default a replaced element gets. Chromium measures such an icon as
@@ -6177,7 +6185,7 @@ impl<'a> Engine<'a> {
         let (iw, ih) = match intrinsic {
             Some(s) => (s.w, s.h),
             None if tag == "svg" => (0.0, 0.0),
-            None if lazy_unloaded => (0.0, 0.0),
+            None if lazy_unloaded || ratio_only => (0.0, 0.0),
             None => (300.0, 150.0),
         };
         // An inline `<svg>` has no intrinsic size of its own; its `viewBox`
@@ -6241,7 +6249,10 @@ impl<'a> Engine<'a> {
             let attr_ratio = hint_ratio;
             let ratio = match intrinsic {
                 Some(s) if s.w > 0.0 && s.h > 0.0 => Some((s.w, s.h)),
-                _ => attr_ratio.or(if iw > 0.0 && ih > 0.0 { Some((iw, ih)) } else { None }),
+                _ => intrinsic_ratio
+                    .map(|r| (r, 1.0))
+                    .or(attr_ratio)
+                    .or(if iw > 0.0 && ih > 0.0 { Some((iw, ih)) } else { None }),
             };
             let transfer_w = |h: f32| ratio.map(|(rw, rh)| h * rw / rh).unwrap_or(iw);
             let (mut fw, mut fh) = match (w_spec, h_spec) {
@@ -6252,8 +6263,21 @@ impl<'a> Engine<'a> {
                     (transfer_w(h), h)
                 }
                 (None, None) => {
-                    let h = ih.min(max_h);
-                    (transfer_w(h), h)
+                    if ratio_only {
+                        let mut w = content_w.max(0.0);
+                        if let Some((rw, rh)) = ratio {
+                            let h = (w * rh / rw).min(max_h);
+                            if h < w * rh / rw {
+                                w = h * rw / rh;
+                            }
+                            (w, h)
+                        } else {
+                            (w, 0.0)
+                        }
+                    } else {
+                        let h = ih.min(max_h);
+                        (transfer_w(h), h)
+                    }
                 }
             };
             // With `height: auto`, min/max-width limit the width first and the

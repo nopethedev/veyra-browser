@@ -5290,6 +5290,85 @@ keep the replaced-element fallback. Dawn's search-sprite icon could not be
 retested because `dawn.dev` DNS did not resolve during the pass; the local
 sprite/percentage `<use>` test covers the generic SVG path.
 
+### Round 120: Nested SVG viewports, SVG lengths and viewBox-only images (2026-12-18)
+
+**Target picked:** the SVG viewport leftovers from Round 119, the highest-ranked
+non-font gap whose cause could be closed without a native dependency. The font
+gap (native FreeType/HarfBuzz instead of pure-Rust `fontdue`) still needs the
+user's approval and was not touched. Live probes for the other high-ranked
+gaps did not isolate a closable behaviour: Markdown Guide's lazy below-fold
+images are unloaded at 0x0 in Chromium too, Paul Graham's image map now loads,
+Debian's images load, and Dawn's DNS still does not resolve. A local Chromium
+probe isolated four real SVG mismatches: nested `<svg>` elements ignored their
+viewport and did not clip; `stroke-width="10%"` used 10 user units instead of
+the normalized diagonal; `points`/path data with `%` or CSS units painted a
+wrong shape in Veyra while Chromium rejected the whole geometry; and an
+external SVG image with only a `viewBox` rendered at the viewBox pixel size
+(40x20) instead of filling its containing block at its ratio (400x200 in a
+400px box, 120x60 in a 120px box).
+
+**What changed.** `veyra-paint/src/svg.rs` resolves nested `<svg>`
+`x`/`y`/`width`/`height` against the parent viewport (percentages and CSS units;
+missing width/height default to 100%), maps the nested `viewBox`, switches the
+active viewport for child percentages and clips to the viewport rectangle
+unless `overflow: visible` is set by attribute or inline style. Clipping draws
+into a bounded offscreen raster and composites through a transformed viewport
+mask, so it also works under rotation/skew; `overflow: visible` draws directly.
+The `Measurer` uses the same nested viewport and viewBox so DOM boxes match the
+rasteriser; `veyra-engine/src/page.rs` now resolves shape boxes inside a nested
+`<svg>` from the outermost SVG root (the only root with a layout box). Shape
+geometry lengths accept CSS units (`em`, `ex`, `rem`, `pt`, `pc`, `in`, `cm`,
+`mm`, `px`; `em`/`ex` use the element's computed font size) and `stroke-width`
+percentages use the viewport's normalized diagonal. `points` and path `d` data
+now enforce bare-number grammar: an invalid points token or path command rejects
+the entire geometry, matching Chromium instead of painting a prefix. External
+SVG intrinsic metadata is split into absolute dimensions and intrinsic ratio:
+`Image` carries `ratio`, `ImageInfo` can report a ratio without dimensions, and
+layout gives a ratio-only image the containing block width at its ratio while
+no-dimension/no-viewBox SVGs keep the 300x150 replaced fallback.
+
+**Covered by tests.** Five new `veyra-paint` SVG unit tests cover nested
+viewBox mapping and clipping, `overflow: visible`, percentage nested viewports
+without a viewBox, percentage `stroke-width` and `em` geometry, invalid
+points/path rejection alongside a valid polygon, and intrinsic
+layout dimensions versus ratio. One new engine regression
+`nested_svg_viewports_clip_and_size_viewbox_only_images` against
+`tests/fixtures/svg-nested-viewport.html` checks 7 DOM boxes (including nested
+SVG and child shapes) and 11 painted pixels (ratio-only images, clipped and
+overflow-visible nested content, percentage nested viewport, percentage stroke
+and rejected percent points). A local Chromium/Veyra probe matched for the
+nested viewports, overflow visibility, percentage stroke width, invalid points
+and all external SVG image box cases.
+
+**Round 120 gate (measured):** `cargo test --release --locked --workspace`
+**889 passed, 0 failed** (6 new tests: 5 SVG unit tests and 1 engine fixture
+test; the existing SVG image unit test was updated to the new ratio-only
+intrinsic metadata contract after the first full run caught it, then the full
+suite was rerun green); `scroll_repaint` **9/9**; layout conformance **155/155**
+cases match Chromium; testsite **164/164 in Veyra and 164/164 in Chromium**.
+Perf on the testsite at 1024x768, direct normal-mode run:
+`paint_overdraw_px=389131`, `paint_overdraw_extra_px=408916`,
+`full_frame_paints=1`, `damage_only_paints=200`, all diffs 0,
+`scroll_check_maxdiff=0`, document height 11409. The first direct run landed in
+slow mode and measured `paint_overdraw_px=405752`,
+`paint_overdraw_extra_px=425594`, `full_frame_paints=1`,
+`damage_only_paints=200`, all diffs 0. Checks run `paint_overdraw_px=389582`,
+`paint_overdraw_extra_px=409367`, `full_frame_paints=4`,
+`damage_only_paints=199`, row/box/metric/text/image/content diffs 0
+(`max_delta=0.0002`), bottom check `differing_bytes=0`, paint diff 0, scroll
+check 24 steps `maxdiff=0`; content 1024.00x11409.20, document height 11409.
+
+**Limits (also in `COMPATIBILITY.md`).** Nested `<svg>` geometry from stylesheet
+rules is not cascaded into the SVG rasteriser (presentation attributes and
+inline `overflow` are used); `preserveAspectRatio` supports xMidYMid meet and
+`none`, other alignments approximate as meet; overflow values other than
+`visible` clip like hidden; percentage/CSS-unit values on other presentation
+attributes such as `stroke-dasharray`, `letter-spacing` and `opacity` are not
+resolved; path `d` and points units are rejected as Chromium rejects them, and
+the CSS `d` property is unsupported; external SVG intrinsic sizing from CSS-unit
+width/height attributes uses numeric prefixes; Dawn's search sprite still could
+not be retested because `dawn.dev` DNS did not resolve.
+
 ## Known gaps, ranked by impact
 
 Ranked by how many of the 31 sweep pages each one visibly affects.

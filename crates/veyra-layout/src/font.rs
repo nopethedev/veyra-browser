@@ -79,6 +79,11 @@ pub trait TextMeasure {
 
 pub trait ImageInfo {
     fn image_size(&self, url: &Url) -> Option<Size>;
+    /// Intrinsic ratio when an image has one but no absolute dimensions
+    /// (external SVG with only a `viewBox`).
+    fn image_ratio(&self, _url: &Url) -> Option<f32> {
+        None
+    }
 }
 
 pub struct NoImages;
