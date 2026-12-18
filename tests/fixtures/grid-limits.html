@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+body { margin: 0; font: 16px/20px sans-serif; }
+.item { height: 20px; box-sizing: border-box; }
+</style>
+<div id="cd1" style="display:grid;width:400px;grid-template-columns:minmax(100px,max-content) 1fr"><div id="a1" class="item" style="width:150px"></div><div id="a2" class="item"></div></div>
+<div id="cd2" style="display:grid;width:400px;grid-template-columns:minmax(0,max-content) 1fr"><div id="b1" class="item" style="width:150px"></div><div id="b2" class="item"></div></div>
+<div id="cd3" style="display:grid;width:400px;grid-template-columns:minmax(50px,min-content) 1fr"><div id="c1" class="item" style="width:120px">hello world</div><div id="c2" class="item"></div></div>
+<div id="cd4" style="display:grid;width:400px;grid-template-columns:minmax(100px,auto) 1fr"><div id="d1" class="item" style="width:150px"></div><div id="d2" class="item"></div></div>
+<div id="cd5" style="display:grid;width:400px;grid-template-columns:minmax(auto,max-content) 1fr"><div id="e1" class="item" style="width:150px"></div><div id="e2" class="item"></div></div>
+<div id="cd6" style="display:grid;width:max-content;grid-template-columns:minmax(100px,150px) minmax(100px,150px)"><div id="f1" class="item" style="width:100px"></div><div id="f2" class="item" style="width:100px"></div><div id="f3" class="item" style="grid-column:1/3;width:400px"></div></div>
+<div id="cd7" style="display:grid;width:max-content;grid-template-columns:100px minmax(50px,80px) auto"><div id="g1" class="item" style="width:100px"></div><div id="g2" class="item" style="width:50px"></div><div id="g3" class="item" style="width:60px"></div><div id="g4" class="item" style="grid-column:1/4;width:350px"></div></div>
+<div id="cd8" style="display:grid;width:max-content;grid-template-columns:minmax(0,min-content) minmax(0,max-content)"><div id="h1" class="item" style="width:100px"></div><div id="h2" class="item" style="width:50px"></div><div id="h3" class="item" style="grid-column:1/3;width:240px"></div></div>
+<div id="cd9" style="display:grid;width:400px;grid-template-rows:minmax(10px,2fr) minmax(20%,25%)"><div id="i1" class="item" style="grid-column:1/3;width:300px"></div></div>
+<div id="cd10" style="display:grid;width:400px;grid-template-rows:50% 50%"><div id="j1" class="item" style="grid-column:1/3;width:300px"></div></div>
+<div id="cd11" style="display:grid;width:400px;grid-template-rows:minmax(20%,30%) 1fr"><div id="k1" class="item" style="grid-column:1/3;width:300px"></div></div>
+<div id="cd12" style="display:grid;width:400px;height:200px;grid-template-rows:minmax(10px,2fr) minmax(20%,25%)"><div id="l1" class="item" style="grid-column:1/3;width:300px"></div></div>

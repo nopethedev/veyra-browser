@@ -4490,24 +4490,25 @@ pub fn parse_grid_tracks(value: &str, font_size: f32, root_size: f32, viewport: 
                     }
                 }
                 GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent => {
-                    if min_pct != 0.0 {
-                        GridTrack::MinMaxPct {
-                            min_px,
-                            min_pct,
-                            max_px: min_px,
-                            max_pct: min_pct,
-                        }
-                    } else {
-                        GridTrack::MinMax(min_px, min_px)
+                    let max = match b {
+                        GridTrack::Auto => TrackKeyword::Auto,
+                        GridTrack::MinContent => TrackKeyword::MinContent,
+                        _ => TrackKeyword::MaxContent,
+                    };
+                    GridTrack::MinMaxIntrinsic {
+                        min_px,
+                        min_pct,
+                        auto_min: !explicit_min,
+                        max,
                     }
                 }
                 GridTrack::AutoRepeat { tracks, fit } => {
                     GridTrack::AutoRepeat { tracks, fit }
                 }
                 GridTrack::MinMax(_, m) => GridTrack::MinMax(min_px, m.max(min_px)),
-                GridTrack::MinMaxPct { .. } | GridTrack::MinMaxFlex { .. } => {
-                    GridTrack::MinMax(min_px, min_px)
-                }
+                GridTrack::MinMaxPct { .. }
+                | GridTrack::MinMaxFlex { .. }
+                | GridTrack::MinMaxIntrinsic { .. } => GridTrack::MinMax(min_px, min_px),
             });
         } else {
             out.push(parse_track(t, font_size, root_size, viewport));
@@ -5068,6 +5069,34 @@ mod tests {
                     min_pct: 0.0,
                     max_px: 0.0,
                     max_pct: 25.0,
+                },
+            ]
+        );
+        s.apply(
+            "grid-template-columns",
+            "minmax(100px, max-content) minmax(auto, min-content) minmax(20%, auto)",
+            &c,
+        );
+        assert_eq!(
+            s.grid_columns,
+            vec![
+                GridTrack::MinMaxIntrinsic {
+                    min_px: 100.0,
+                    min_pct: 0.0,
+                    auto_min: false,
+                    max: TrackKeyword::MaxContent,
+                },
+                GridTrack::MinMaxIntrinsic {
+                    min_px: 0.0,
+                    min_pct: 0.0,
+                    auto_min: true,
+                    max: TrackKeyword::MinContent,
+                },
+                GridTrack::MinMaxIntrinsic {
+                    min_px: 0.0,
+                    min_pct: 20.0,
+                    auto_min: false,
+                    max: TrackKeyword::Auto,
                 },
             ]
         );

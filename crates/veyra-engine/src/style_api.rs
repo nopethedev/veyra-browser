@@ -718,6 +718,19 @@ fn grid_track_css(t: &veyra_css::values::GridTrack) -> String {
                 format!("minmax({}, {flex}fr)", bound(*min_px, *min_pct))
             }
         }
+        G::MinMaxIntrinsic { min_px, min_pct, auto_min, max } => {
+            let lo = if *auto_min {
+                "auto".to_string()
+            } else {
+                bound(*min_px, *min_pct)
+            };
+            let hi = match max {
+                veyra_css::values::TrackKeyword::Auto => "auto",
+                veyra_css::values::TrackKeyword::MinContent => "min-content",
+                veyra_css::values::TrackKeyword::MaxContent => "max-content",
+            };
+            format!("minmax({lo}, {hi})")
+        }
         G::Auto => "auto".into(),
         G::MinContent => "min-content".into(),
         G::MaxContent => "max-content".into(),

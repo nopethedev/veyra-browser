@@ -229,3 +229,41 @@ fn grid_auto_repeat_collapses_fits_bounded_maxima_and_keeps_fr_minimums() {
         "grid auto repeat fixture"
     );
 }
+
+#[test]
+fn grid_limits_intrinsic_max_keywords_cyclic_rows_and_span_order() {
+    let mut page = fixture("grid-limits.html");
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const r = {};
+            for (const id of ['a1','a2','b1','b2','d1','d2','e1','e2','f1','f2','f3','g1','g2','g3','g4','i1','j1','k1','l1']) {
+                const q = document.getElementById(id).getBoundingClientRect();
+                r[id] = [q.x, q.y, q.width, q.height].map(v => Math.round(v * 100) / 100);
+            }
+            for (let n = 1; n <= 12; n++) {
+                const el = document.getElementById('cd' + n);
+                r['t' + n] = getComputedStyle(el).gridTemplateColumns;
+                if (n >= 9) r['rr' + n] = getComputedStyle(el).gridTemplateRows;
+            }
+            for (let n = 4; n <= 12; n++) {
+                r['hh' + n] = Math.round(document.getElementById('cd' + n).getBoundingClientRect().height * 100) / 100;
+            }
+            return JSON.stringify(r);
+        })();
+        "#,
+    );
+    // Chromium boxes and resolved track lists for the same fixture: minmax()
+    // keyword maximums size from intrinsic contributions in definite and
+    // max-content grids, spanning items add to intrinsic-max keyword tracks
+    // while bounded max tracks stop at their bound, positive column lines past
+    // the template create implicit auto columns, and percentage rows in an
+    // auto-height grid resolve against the content-derived final height.
+    let actual: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let expected: serde_json::Value = serde_json::from_str(
+        r#"{"a1":[0,0,150,20],"a2":[150,0,250,20],"b1":[0,20,150,20],"b2":[150,20,250,20],"d1":[0,60,150,20],"d2":[150,60,250,20],"e1":[0,80,150,20],"e2":[150,80,250,20],"f1":[0,100,100,20],"f2":[150,100,100,20],"f3":[0,120,400,20],"g1":[0,140,100,20],"g2":[100,140,50,20],"g3":[180,140,60,20],"g4":[0,160,350,20],"i1":[0,220,300,20],"j1":[0,240,300,20],"k1":[0,260,300,20],"l1":[0,280,300,20],"t1":"150px 250px","t2":"150px 250px","t3":"120px 280px","t4":"150px 250px","t5":"150px 250px","t6":"150px 150px","t7":"100px 80px 200px","t8":"145px 95px","t9":"200px 200px","t10":"200px 200px","t11":"200px 200px","t12":"200px 200px","rr9":"15px 5px","rr10":"10px 10px","rr11":"6px 14px","rr12":"150px 50px","hh4":20,"hh5":20,"hh6":40,"hh7":40,"hh8":40,"hh9":20,"hh10":20,"hh11":20,"hh12":200}"#,
+    )
+    .unwrap();
+    assert_eq!(actual, expected, "grid limits fixture");
+}

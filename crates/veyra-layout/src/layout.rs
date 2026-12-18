@@ -8756,7 +8756,18 @@ impl<'a> Engine<'a> {
                         continue;
                     }
                     let m = self.resolve_margins(&cs, 0.0);
-                    let w = self.max_content_width(child, &cs, depth + 1) + m.horizontal();
+                    let wants_min = matches!(
+                        &cs.grid_column_start,
+                        GridPlacement::Line(l) if col_tracks
+                            .get(((*l).max(1) as usize - 1).min(4095))
+                            .and_then(|t| t.max_keyword())
+                            == Some(TrackKeyword::MinContent)
+                    );
+                    let w = if wants_min {
+                        self.min_content_width(child, &cs, depth + 1)
+                    } else {
+                        self.max_content_width(child, &cs, depth + 1)
+                    } + m.horizontal();
                     let start = match &cs.grid_column_start {
                         GridPlacement::Line(l) => ((*l).max(1) as usize - 1).min(4095),
                         _ => {
@@ -8823,8 +8834,9 @@ impl<'a> Engine<'a> {
             let gap = style.column_gap.resolve(0.0).unwrap_or(0.0);
             let limits: Vec<f32> = (0..cols.len())
                 .map(|i| match col_tracks.get(i) {
+                    Some(t) if !t.receives_span() => cols[i],
                     Some(GridTrack::MinContent) => cols[i],
-                    _ => track_limit(&col_tracks, i),
+                    _ => f32::INFINITY,
                 })
                 .collect();
             distribute_intrinsic_spans(&mut cols, &limits, &mut spans, gap);
@@ -8846,15 +8858,18 @@ impl<'a> Engine<'a> {
                 widths[i] = match track {
                     Some(GridTrack::Px(v)) => *v,
                     Some(GridTrack::MinMax(min, max)) if max.is_finite() => {
-                        cols[i].max(*min).min(*max)
+                        (*max).max(*min)
                     }
-                    Some(GridTrack::MinMaxFlex { min_px, min_pct, flex, .. }) => {
-                        (fr_size * *flex).max(*min_px + 0.0 * min_pct)
+                    Some(GridTrack::MinMaxFlex { min_px, flex, .. }) => {
+                        (fr_size * *flex).max(*min_px)
+                    }
+                    Some(GridTrack::MinMaxIntrinsic { .. }) => {
+                        cols[i].max(track.map_or(0.0, |t| t.fixed_min(0.0)))
                     }
                     Some(GridTrack::MinMaxPct { min_px, max_px, max_pct, .. }) => {
                         let base = cols[i].max(*min_px);
                         if *max_pct == 0.0 {
-                            base.min((*max_px).max(*min_px))
+                            base.max((*max_px).max(*min_px))
                         } else {
                             base
                         }
@@ -9355,7 +9370,11 @@ impl<'a> Engine<'a> {
             }
             let gap = style.column_gap.resolve(0.0).unwrap_or(0.0);
             let limits: Vec<f32> = (0..cols.len())
-                .map(|i| track_limit(&col_tracks, i))
+                .map(|i| match col_tracks.get(i) {
+                    Some(t) if !t.receives_span() => cols[i],
+                    Some(GridTrack::MinContent) => cols[i],
+                    _ => f32::INFINITY,
+                })
                 .collect();
             distribute_intrinsic_spans(&mut cols, &limits, &mut spans, gap);
             let mut widths = vec![0.0f32; cols.len()];
@@ -9364,6 +9383,9 @@ impl<'a> Engine<'a> {
                     Some(GridTrack::Px(v)) => *v,
                     Some(GridTrack::MinMax(min, _)) => *min,
                     Some(GridTrack::MinMaxFlex { min_px, .. }) => *min_px,
+                    Some(GridTrack::MinMaxIntrinsic { .. }) => {
+                        cols[i].max(col_tracks.get(i).map_or(0.0, |t| t.fixed_min(0.0)))
+                    }
                     Some(GridTrack::MinMaxPct { min_px, max_px, max_pct, .. }) => {
                         let base = cols[i].max(*min_px);
                         if *max_pct == 0.0 {
@@ -10665,7 +10687,10 @@ impl<'a> Engine<'a> {
                 // `"copy mandala"` header grid splits 589/412, not 500/500).
                 vec![GridTrack::Auto; area_cols]
             } else {
-                vec![GridTrack::Fr(1.0)]
+                // No template columns: the implicit column is `auto` (with
+                // stretch), so a spanning item can create a second auto column
+                // and the free space splits between them like Chromium.
+                vec![GridTrack::Auto]
             }
         } else {
             style.grid_columns.clone()
@@ -10778,12 +10803,12 @@ impl<'a> Engine<'a> {
                 explicit_rows,
                 LineKind::Start,
             );
-            let start_col = column_line(
-                &cs.grid_column_start,
-                &col_names,
-                ncols,
-                LineKind::Start,
-            );
+            let start_col = match &cs.grid_column_start {
+                // A positive line beyond the explicit template still addresses
+                // an implicit track, so do not clamp it back into the template.
+                GridPlacement::Line(l) if *l > 0 => Some(*l as usize - 1),
+                _ => column_line(&cs.grid_column_start, &col_names, ncols, LineKind::Start),
+            };
             // The column span comes from the start (`span 2`) and from the end
             // (`2 / span 3`, `1 / -1`, or a named end line such as MDN's
             // `extended-full-end`).
@@ -10795,7 +10820,11 @@ impl<'a> Engine<'a> {
                 span = span.max(*n as usize);
             }
             let col0 = start_col.unwrap_or(0);
-            if let Some(e) = column_line(
+            if let GridPlacement::Line(l) = &cs.grid_column_end {
+                if *l > 0 && (*l as usize - 1) > col0 {
+                    span = span.max(*l as usize - 1 - col0);
+                }
+            } else if let Some(e) = column_line(
                 &cs.grid_column_end,
                 &col_names,
                 ncols + 1,
@@ -10822,7 +10851,7 @@ impl<'a> Engine<'a> {
                     }
                 }
             }
-            let span = span.min(ncols.saturating_sub(col0)).max(1);
+            let span = span.max(1);
             // Like columns, the row span can come from the start line
             // (`grid-row: span 2`, which leaves the end at `auto`).
             let mut row_span = match &cs.grid_row_start {
@@ -11138,10 +11167,8 @@ impl<'a> Engine<'a> {
         let mut auto_max = vec![0.0f32; ncols];
         for cell in &cells {
             let track = tracks.get(cell.col);
-            let is_auto = matches!(
-                track,
-                Some(GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent)
-            );
+            let keyword_max = track.and_then(|t| t.max_keyword());
+            let is_auto = keyword_max.is_some();
             let is_flex = matches!(track, Some(GridTrack::Fr(f)) if *f > 0.0);
             if cell.span == 1 && (is_auto || is_flex) {
                 let cs = self.style_of(cell.item);
@@ -11152,23 +11179,62 @@ impl<'a> Engine<'a> {
                 // margins); `minmax(0, 1fr)` uses its explicit zero floor.
                 let contribution = self.grid_item_auto_min(cell.item, &cs, depth + 1);
                 auto_min[cell.col] = auto_min[cell.col].max(contribution);
-                if is_auto {
-                    let preferred = self
-                        .max_content_width(cell.item, &cs, depth + 1)
-                        .max(contribution);
-                    auto_max[cell.col] = auto_max[cell.col].max(preferred);
+                if let Some(kind) = keyword_max {
+                    let limit = if kind == TrackKeyword::MinContent {
+                        contribution
+                    } else {
+                        self.max_content_width(cell.item, &cs, depth + 1)
+                            .max(contribution)
+                    };
+                    auto_max[cell.col] = auto_max[cell.col].max(limit);
                 }
+            }
+        }
+        // Spanning items crossing intrinsic-max tracks grow those tracks'
+        // maximums: equal increments after each spanned track's base size and
+        // the internal gaps. Fixed-max tracks are not affected here; they are
+        // maximized to their own bound below.
+        for cell in &cells {
+            if cell.span <= 1 {
+                continue;
+            }
+            let cs = self.style_of(cell.item);
+            let m = self.resolve_margins(&cs, content.w);
+            let contribution = (self.max_content_width(cell.item, &cs, depth + 1)
+                + m.horizontal())
+            .max(self.grid_item_auto_min(cell.item, &cs, depth + 1));
+            let end = (cell.col + cell.span).min(ncols);
+            let affected: Vec<usize> = (cell.col..end)
+                .filter(|&i| {
+                    tracks
+                        .get(i)
+                        .is_some_and(|t| t.receives_span() && t.max_keyword().is_some())
+                })
+                .collect();
+            if affected.is_empty() {
+                continue;
+            }
+            let base_of = |i: usize| {
+                tracks
+                    .get(i)
+                    .map_or(0.0, |t| t.fixed_min(content.w))
+                    .max(auto_min[i])
+            };
+            let have = (cell.col..end).map(base_of).sum::<f32>()
+                + gap_x * (end - cell.col).saturating_sub(1) as f32;
+            let extra = contribution - have;
+            if extra <= 0.01 {
+                continue;
+            }
+            let inc = extra / affected.len() as f32;
+            for i in affected {
+                auto_max[i] = auto_max[i].max(base_of(i) + inc);
             }
         }
         let gaps = gap_x * (ncols.saturating_sub(1)) as f32;
         let available = (content.w - gaps).max(0.0);
         let auto_total: f32 = (0..ncols)
-            .filter(|i| {
-                matches!(
-                    tracks[*i],
-                    GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent
-                )
-            })
+            .filter(|i| tracks[*i].max_keyword().is_some())
             .map(|i| auto_min[i])
             .sum();
         let mut widths = vec![0.0f32; ncols];
@@ -11184,6 +11250,9 @@ impl<'a> Engine<'a> {
                     GridTrack::Auto | GridTrack::MaxContent | GridTrack::MinContent => auto_min[i],
                     GridTrack::Fr(_) => auto_min[i],
                     GridTrack::AutoRepeat { .. } => 0.0,
+                    GridTrack::MinMaxIntrinsic { .. } => {
+                        t.fixed_min(content.w).max(auto_min[i])
+                    }
                     other => other.fixed_min(content.w),
                 };
             }
@@ -11198,6 +11267,9 @@ impl<'a> Engine<'a> {
                         GridTrack::Px(_) | GridTrack::Percent(_) | GridTrack::Fr(_) => false,
                         _ if t.bounded_max(content.w).is_some() => {
                             widths[*i] < t.bounded_max(content.w).unwrap() - 0.5
+                        }
+                        GridTrack::MinMaxIntrinsic { .. } => {
+                            widths[*i] < auto_max[*i] - 0.5
                         }
                         GridTrack::Auto | GridTrack::MaxContent => {
                             widths[*i] < auto_max[*i] - 0.5
@@ -11270,6 +11342,7 @@ impl<'a> Engine<'a> {
                     GridTrack::MinMax(_, _)
                         | GridTrack::MinMaxPct { .. }
                         | GridTrack::MinMaxFlex { .. }
+                        | GridTrack::MinMaxIntrinsic { .. }
                 )
             });
             let fixed_total = fixed;
@@ -11283,6 +11356,9 @@ impl<'a> Engine<'a> {
                     GridTrack::Px(_) | GridTrack::Percent(_) | GridTrack::MinMax(_, _)
                     | GridTrack::MinMaxPct { .. } | GridTrack::MinMaxFlex { .. } => {
                         t.fixed_min(content.w) * scale
+                    }
+                    GridTrack::MinMaxIntrinsic { .. } => {
+                        t.fixed_min(content.w).max(auto_min[i])
                     }
                     _ => auto_min[i],
                 };
@@ -11325,12 +11401,7 @@ impl<'a> Engine<'a> {
                 }
                 spare = 0.0;
             }
-            let is_auto = |t: &GridTrack| {
-                matches!(
-                    t,
-                    GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent
-                )
-            };
+            let is_auto = |t: &GridTrack| t.max_keyword().is_some();
             // Grow `auto` tracks towards their max-content size before any
             // spare space is shared out equally; only `Auto` and `max-content`
             // can grow past their minimum.
@@ -11364,7 +11435,7 @@ impl<'a> Engine<'a> {
             // function is `auto`: `min-content` and `max-content` are fixed at
             // their content size, so MDN's `auto max-content` ad grid keeps
             // its 24px note column and gives the rest to the banner.
-            let stretchy = |t: &GridTrack| matches!(t, GridTrack::Auto);
+            let stretchy = |t: &GridTrack| t.max_keyword() == Some(TrackKeyword::Auto);
             let auto_count = tracks.iter().filter(|t| stretchy(t)).count();
             if auto_count > 0 && spare > 0.5 {
                 for (i, t) in tracks.iter().enumerate() {
@@ -11503,36 +11574,48 @@ impl<'a> Engine<'a> {
         let mut fixed_rows = 0.0f32;
         let mut fr_rows = 0.0f32;
         let row_basis = definite_height.unwrap_or(0.0);
+        let cyclic_rows = !fixed_shared_rows
+            && definite_height.is_none()
+            && (0..nrows).any(|r| {
+                matches!(
+                    row_track(r),
+                    GridTrack::Percent(_) | GridTrack::MinMaxPct { .. }
+                )
+            });
         if !fixed_shared_rows {
             for r in 0..nrows {
-                match row_track(r) {
+                let track = row_track(r);
+                match &track {
                     GridTrack::Px(v) => {
-                        row_heights[r] = v;
-                        fixed_rows += v;
+                        row_heights[r] = *v;
+                        fixed_rows += *v;
                     }
                     GridTrack::Percent(p) => {
-                        let v = definite_height.map(|h| h * p / 100.0).unwrap_or(0.0);
-                        row_heights[r] = v;
-                        fixed_rows += v;
+                        if !cyclic_rows {
+                            let v = definite_height.map(|h| h * p / 100.0).unwrap_or(0.0);
+                            row_heights[r] = v;
+                            fixed_rows += v;
+                        }
                     }
                     GridTrack::MinMax(min, max) if max.is_finite() => {
-                        let v = max.max(min);
+                        let v = max.max(*min);
                         row_heights[r] = v;
                         fixed_rows += v;
                     }
                     GridTrack::MinMaxPct { .. } => {
-                        let v = row_basis;
-                        let v = match row_track(r) {
-                            t @ GridTrack::MinMaxPct { .. } => {
-                                t.bounded_max(v).unwrap_or(0.0)
-                            }
-                            _ => 0.0,
-                        };
-                        row_heights[r] = v;
-                        fixed_rows += v;
+                        if cyclic_rows {
+                            row_heights[r] = track.fixed_min(0.0);
+                        } else {
+                            let v = track.bounded_max(row_basis).unwrap_or(0.0);
+                            row_heights[r] = v;
+                            fixed_rows += v;
+                        }
                     }
-                    GridTrack::Fr(f) => fr_rows += f,
-                    GridTrack::MinMaxFlex { flex, .. } => fr_rows += flex,
+                    GridTrack::MinMaxIntrinsic { .. } => {
+                        row_heights[r] = track.fixed_min(row_basis);
+                    }
+                    GridTrack::Fr(f) => fr_rows += *f,
+                    GridTrack::MinMaxFlex { flex, .. } => fr_rows += *flex,
                     GridTrack::MinMax(_, _) => fr_rows += 1.0,
                     _ => {}
                 }
@@ -11559,6 +11642,8 @@ impl<'a> Engine<'a> {
             let grows = match row_track(cell.row) {
                 GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent => true,
                 GridTrack::MinMax(_, m) => !m.is_finite(),
+                GridTrack::MinMaxIntrinsic { .. } => true,
+                GridTrack::Percent(_) | GridTrack::MinMaxPct { .. } => cyclic_rows,
                 // A flexible row in a grid whose own height is indefinite is
                 // sized from its content (the container grows to fit it); with
                 // a definite height the tracks split that height instead and
@@ -11646,7 +11731,13 @@ impl<'a> Engine<'a> {
             let growable: Vec<usize> = rows
                 .iter()
                 .copied()
-                .filter(|r| matches!(row_track(*r), GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent))
+                .filter(|r| {
+                    let t = row_track(*r);
+                    matches!(t, GridTrack::Auto | GridTrack::MinContent | GridTrack::MaxContent)
+                        || t.max_keyword().is_some()
+                        || (cyclic_rows
+                            && matches!(t, GridTrack::Percent(_) | GridTrack::MinMaxPct { .. }))
+                })
                 .collect();
             if growable.is_empty() {
                 let last = *rows.last().unwrap();
@@ -11655,6 +11746,69 @@ impl<'a> Engine<'a> {
                 let share = (need - have) / growable.len() as f32;
                 for r in growable {
                     row_heights[r] += share;
+                }
+            }
+        }
+        if cyclic_rows {
+            // Percentage rows in an auto-height grid are cyclic: their
+            // percentages resolve against the grid's final content height.
+            // First size non-percentage rows (including flexible rows) from
+            // the content to find that height, then resolve percentages and
+            // redistribute the remaining height to flexible rows.
+            let gaps_y = gap_y * nrows.saturating_sub(1) as f32;
+            let total = (row_heights.iter().sum::<f32>() + gaps_y).max(0.0);
+            for r in 0..nrows {
+                let track = row_track(r);
+                match track {
+                    GridTrack::Percent(p) => {
+                        row_heights[r] = total * p / 100.0;
+                    }
+                    GridTrack::MinMaxPct { .. } => {
+                        let lo = track.fixed_min(total);
+                        let hi = track.bounded_max(total).unwrap_or(lo);
+                        row_heights[r] = hi.max(lo);
+                    }
+                    _ => {}
+                }
+            }
+            let flexes: Vec<(usize, f32)> = (0..nrows)
+                .filter_map(|r| {
+                    row_track(r)
+                        .flex_factor()
+                        .filter(|f| *f > 0.0)
+                        .map(|f| (r, f))
+                })
+                .collect();
+            if !flexes.is_empty() {
+                let nonflex: f32 = (0..nrows)
+                    .filter(|r| row_track(*r).flex_factor().is_none())
+                    .map(|r| row_heights[r])
+                    .sum();
+                let mut remaining = (total - gaps_y - nonflex).max(0.0);
+                let mut active = flexes;
+                loop {
+                    let factors: f32 = active.iter().map(|(_, f)| *f).sum();
+                    if active.is_empty() || factors <= 0.0 {
+                        break;
+                    }
+                    let fr = remaining / factors;
+                    let (frozen, keep): (Vec<_>, Vec<_>) = active
+                        .into_iter()
+                        .partition(|(r, f)| {
+                            row_track(*r).fixed_min(total) > fr * *f + 0.01
+                        });
+                    if frozen.is_empty() {
+                        for (r, f) in &keep {
+                            row_heights[*r] = fr * *f;
+                        }
+                        break;
+                    }
+                    for (r, _) in &frozen {
+                        let floor = row_track(*r).fixed_min(total);
+                        row_heights[*r] = floor;
+                        remaining -= floor;
+                    }
+                    active = keep;
                 }
             }
         }

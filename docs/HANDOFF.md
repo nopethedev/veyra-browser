@@ -5150,6 +5150,82 @@ not the full CSS space-to-tracks ordering for keyword max tracks;
 laid-out grids (pseudo-elements, subgrids, detached or unlaid-out elements keep
 declaration serialization); repeat counts remain capped at 1000 tracks.
 
+### Round 118: CSS Grid keyword maxima, keyword max-track spans and cyclic percentage rows (2026-12-18)
+
+**Target picked:** the three accepted CSS Grid limits from Round 117, because
+Chromium probes showed exact, ordinary-grid mismatches that the existing
+sizing code could close without touching the blocked font or paint gaps:
+`minmax(100px, max-content)` sized its track to its minimum (100px instead of
+150px) and `minmax(0, max-content)` collapsed to 0px; keyword max tracks
+absorbed spanning contributions in intrinsic grids differently from bounded
+fixed-max tracks (`100px minmax(50px,80px) auto` with a 350px span gave
+`100px 80px 170px` instead of `100px 80px 200px`, and two keyword max tracks
+gave `0px 0px` instead of `145px 95px`); and percentage rows in auto-height
+grids collapsed to 0px (`50% 50%` with a 20px item gave `0px 0px` instead of
+`10px 10px`). The remaining larger gaps are blocked by native font approval or
+need separate page-specific root-cause work.
+
+**What changed.** `GridTrack` gained `TrackKeyword { Auto, MinContent,
+MaxContent }` and `MinMaxIntrinsic { min_px, min_pct, auto_min, max }`; the
+parser keeps `minmax()` keyword maxima, `getComputedStyle` serializes them, and
+helpers `fixed_min`, `max_keyword` and `receives_span` classify tracks. Column
+sizing treats keyword max tracks as intrinsic-auto tracks: single-span
+contributions use max-content (or min-content for a `minmax(..., min-content)`
+maximum), `auto_min`/`auto_max` drive base and growth in definite grids, and
+intrinsic max/min-content grids use keyword max tracks as span receivers while
+fixed and bounded fixed-max tracks freeze at their limits. Spanning items over
+intrinsic-max tracks add equal increments after each spanned track's base and
+internal gaps; bounded tracks still maximize to their fixed maximum in
+max-content grids. Positive explicit column start/end lines past the template
+no longer clamp into the last explicit column, and a grid without template
+columns starts with an implicit `auto` column so spans can create further auto
+columns. Row sizing treats `Percent` and `MinMaxPct` rows in an indefinite
+height grid as content-grown on the first pass, computes the final content
+height from rows plus gaps, resolves percentages (and bounded percentage
+maxima) against that height, then redistributes the remainder to flexible rows
+with their floors frozen. Keyword row tracks take their fixed minimum plus
+content height.
+
+**Covered by tests.** Expanded parser test
+`auto_repeat_keeps_inner_track_and_fit_flag` asserts all three keyword maximum
+variants; engine regression
+`grid_limits_intrinsic_max_keywords_cyclic_rows_and_span_order` against
+`tests/fixtures/grid-limits.html` compares 19 item boxes, 12 resolved column
+lists, 4 resolved row lists and 9 grid heights with Chromium, covering all five
+keyword-max definite cases, bounded-max spanning, keyword max-track spanning,
+implicit auto columns from a span, three indefinite-height cyclic row cases and
+the matching definite-height case. A temporary probe page with 12 cases was
+also compared with Chromium with zero differences after the changes.
+
+**Round 118 gate (measured):** `cargo test --release --locked --workspace`
+**880 passed, 0 failed** (1 new engine fixture test plus expanded parser
+assertions); layout conformance **155/155** cases match Chromium; testsite
+**164/164 in Veyra and 164/164 in Chromium**; `scroll_repaint` **9/9** (in the
+workspace suite). Perf on the testsite at 1024x768, direct normal-mode run:
+`paint_overdraw_px=389192`, `paint_overdraw_extra_px=408977`,
+`full_frame_paints=1`, `damage_only_paints=200`, all diffs 0,
+`scroll_check_maxdiff=0`. An earlier direct run during this pass landed in slow
+mode and measured `paint_overdraw_px=406063`,
+`paint_overdraw_extra_px=425905`, `full_frame_paints=1`,
+`damage_only_paints=200`, all diffs 0. Checks run `paint_overdraw_px=389478`,
+`paint_overdraw_extra_px=409263`, `full_frame_paints=4`,
+`damage_only_paints=199`, row box/metric/text/image/content diffs 0
+(`max_delta=0.0002`), bottom check `differing_bytes=0`, paint diff 0, scroll
+check 24 steps `maxdiff=0`; document height stayed 11409.
+
+**Limits (also in `COMPATIBILITY.md`).** Spanning contributions over keyword max
+columns use equal increments after base sizes and gaps, not the full CSS
+space-to-tracks ordering. Keyword row tracks have no separate row
+min-content/max-content contribution (they grow to the item's height from their
+fixed minimum). Cyclic percentage rows resolve in one content-height pass then
+recompute flexible rows; content whose height depends on the resolved
+percentage can differ from full iterative intrinsic sizing. Positive explicit
+grid lines past the template create implicit tracks, but negative lines resolve
+only against the explicit template. `getComputedStyle(grid-template-columns/rows)`
+returns resolved pixels only for laid-out grids (pseudo-elements, subgrids,
+detached and unlaid-out elements keep declaration serialization), and repeat
+counts remain capped at 1000 tracks.
+
 ## Known gaps, ranked by impact
 
 Ranked by how many of the 31 sweep pages each one visibly affects.

@@ -358,6 +358,30 @@ What was wrong and what changed:
   did a glyph lookup and a kern pair per character, and opaque pixels went
   through three float divisions; all three now take the cheap path.
 
+- **Grid limits (Round 118).** `minmax(<min>, auto|min-content|max-content)`
+  keeps its keyword maximum (`GridTrack::MinMaxIntrinsic`) and sizes from the
+  item's minimum or maximum content contribution in definite, max-content and
+  min-content grids. Intrinsic spanning items no longer force bounded fixed-max
+  tracks to absorb extra space: fixed and bounded tracks stay at their limits
+  and only keyword/auto/flex tracks receive the contribution (equal increments
+  after base sizes and internal gaps), so `100px minmax(50px,80px) auto` with a
+  350px spanning item resolves to `100px 80px 200px`. A spanning item over two
+  keyword max tracks splits the extra space after their base sizes
+  (`minmax(0,min-content) minmax(0,max-content)` with 100px/50px items and a
+  240px span gives `145px 95px`). Positive column lines past the template now
+  create implicit auto columns instead of clamping into the last explicit
+  column, and a grid with no template columns uses an implicit `auto` column.
+  Percentage rows (`50%`, `minmax(20%,30%)`, `minmax(20%,25%)`) in an
+  indefinite-height grid are treated as content-grown during the first pass,
+  then resolved against the grid's final content height (sum of rows and gaps)
+  and the remaining height is redistributed to flexible rows with frozen
+  floors, so `minmax(10px,2fr) minmax(20%,25%)` with a 20px item resolves to
+  `15px 5px`, `50% 50%` to `10px 10px`, and `minmax(20%,30%) 1fr` to
+  `6px 14px` while a definite 200px height stays `150px 50px`. Pinned by
+  `tests/fixtures/grid-limits.html` and the engine regression
+  `grid_limits_intrinsic_max_keywords_cyclic_rows_and_span_order`, plus expanded
+  parser assertions in `auto_repeat_keeps_inner_track_and_fit_flag`.
+
 - **Grid leftovers (Round 117).** `display: inline-grid` now uses the grid
   intrinsic max/min-content sizing path and lays out as a shrink-to-fit atomic
   inline. `minmax()` keeps its flex factor (`minmax(100px, 2fr)`), keeps
@@ -388,19 +412,25 @@ Ordered by how much they cost on real pages.
    shaping was really the `file:` fallback: local pages fell back to DejaVu
    Sans and measured 6–17% wide.
 2. **Narrow grid leftovers.** Repeated tracks (`repeat(auto-fill|auto-fit,
-   ...)`), `inline-grid` intrinsic/layout sizing, `minmax()` flex factors and
-   percentage bounds, spanning-item intrinsic distribution with finite growth
-   limits, resolved pixel track lists in `getComputedStyle`, and automatic
-   minimums for `1fr`/`auto` are now implemented (see Completed). Remaining
-   narrow cases: `minmax(<min>, auto|min-content|max-content)` still collapses
-   its maximum to its minimum; percentage `grid-template-rows` in an
-   indefinite-height grid are approximated from the zero basis; intrinsic
-   spanning distribution uses equal increments after freezing finite growth
-   limits rather than the full CSS space-to-tracks ordering for keyword max
-   tracks; `getComputedStyle(grid-template-columns/rows)` reports resolved
-   tracks only for laid-out grids (pseudo-elements, subgrids and unlaid-out or
-   detached elements fall back to declaration serialization); and repeat counts
-   remain capped at 1000 tracks.
+   ...)`), `inline-grid` intrinsic/layout sizing, `minmax()` flex factors,
+   percentage bounds and keyword maximums (`auto`, `min-content`, `max-content`),
+   spanning-item intrinsic distribution with finite growth limits and keyword
+   max tracks, resolved pixel track lists in `getComputedStyle`, automatic
+   minimums for `1fr`/`auto`, and percentage `grid-template-rows` in
+   indefinite-height grids are now implemented (see Completed). Remaining
+   narrow cases: spanning items over keyword max columns distribute their
+   contribution as equal increments after each spanned track's base size and
+   gaps rather than the full CSS space-to-tracks ordering; keyword row tracks
+   take content height and their fixed minimum but have no separate row
+   min-content/max-content contribution; cyclic percentage rows use one
+   content-height pass followed by resolving percentages and flexible rows
+   (percentage rows whose content also depends on the resolved percentage can
+   differ from a full iterative intrinsic sizing); positive explicit grid lines
+   past the template create implicit tracks, but negative lines resolve only
+   against the explicit template; `getComputedStyle(grid-template-columns/rows)`
+   reports resolved tracks only for laid-out grids (pseudo-elements, subgrids and
+   unlaid-out or detached elements fall back to declaration serialization); and
+   repeat counts remain capped at 1000 tracks.
 3. **Collapsed table borders** are counted per cell (a 2px border adds 2px on
    every edge), so `border-collapse: collapse` tables come out a few pixels
    wide.

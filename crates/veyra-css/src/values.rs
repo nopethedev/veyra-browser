@@ -657,6 +657,13 @@ pub enum BoxSizing {
     BorderBox,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackKeyword {
+    Auto,
+    MinContent,
+    MaxContent,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum GridTrack {
     Px(f32),
@@ -671,6 +678,16 @@ pub enum GridTrack {
     /// may include a percentage, and the `<fr>` factor must survive instead of
     /// collapsing to `1fr`.
     MinMaxFlex { min_px: f32, min_pct: f32, auto_min: bool, flex: f32 },
+    /// A `minmax(<min>, auto|min-content|max-content)` track. Its minimum is a
+    /// length/percentage floor (or the automatic content minimum when
+    /// `auto_min` is set), and its maximum is an intrinsic keyword rather
+    /// than a fixed size.
+    MinMaxIntrinsic {
+        min_px: f32,
+        min_pct: f32,
+        auto_min: bool,
+        max: TrackKeyword,
+    },
     Auto,
     MinContent,
     MaxContent,
@@ -691,6 +708,9 @@ impl GridTrack {
             GridTrack::MinMax(min, _) => *min,
             GridTrack::MinMaxPct { min_px, min_pct, .. } => min_px + basis * min_pct / 100.0,
             GridTrack::MinMaxFlex { min_px, min_pct, .. } => min_px + basis * min_pct / 100.0,
+            GridTrack::MinMaxIntrinsic { min_px, min_pct, .. } => {
+                min_px + basis * min_pct / 100.0
+            }
             _ => 0.0,
         }
     }
@@ -708,6 +728,32 @@ impl GridTrack {
                 Some(hi.max(lo))
             }
             _ => None,
+        }
+    }
+
+    /// The intrinsic maximum keyword of a track (`auto`, `min-content` or
+    /// `max-content`), either a plain keyword track or the maximum of a
+    /// `minmax()` track.
+    pub fn max_keyword(&self) -> Option<TrackKeyword> {
+        match self {
+            GridTrack::Auto => Some(TrackKeyword::Auto),
+            GridTrack::MinContent => Some(TrackKeyword::MinContent),
+            GridTrack::MaxContent => Some(TrackKeyword::MaxContent),
+            GridTrack::MinMaxIntrinsic { max, .. } => Some(*max),
+            _ => None,
+        }
+    }
+
+    /// Whether a spanning item's intrinsic contribution may grow this track.
+    /// Fixed tracks and tracks with a fixed maximum (`minmax(50px, 80px)`)
+    /// do not receive span space; their fixed maximum is reached by the normal
+    /// maximize-tracks step. Tracks with intrinsic or flexible maxima do.
+    pub fn receives_span(&self) -> bool {
+        match self {
+            GridTrack::Px(_) => false,
+            GridTrack::MinMax(_, max) if max.is_finite() => false,
+            GridTrack::MinMaxPct { max_pct, .. } if *max_pct == 0.0 => false,
+            _ => true,
         }
     }
 
