@@ -553,6 +553,8 @@ pub enum ListStyleType {
     UpperAlpha,
     LowerRoman,
     UpperRoman,
+    DisclosureClosed,
+    DisclosureOpen,
     None,
 }
 
@@ -568,6 +570,8 @@ impl ListStyleType {
             "upper-alpha" | "upper-latin" => ListStyleType::UpperAlpha,
             "lower-roman" => ListStyleType::LowerRoman,
             "upper-roman" => ListStyleType::UpperRoman,
+            "disclosure-closed" => ListStyleType::DisclosureClosed,
+            "disclosure-open" => ListStyleType::DisclosureOpen,
             "none" => ListStyleType::None,
             _ => return None,
         })
@@ -586,6 +590,29 @@ impl ListStyleType {
             ListStyleType::UpperAlpha => format!("{}.", alpha(n, true)),
             ListStyleType::LowerRoman => format!("{}.", roman(n).to_lowercase()),
             ListStyleType::UpperRoman => format!("{}.", roman(n)),
+            // Disclosure markers are painted as vector triangles, not text.
+            ListStyleType::DisclosureClosed | ListStyleType::DisclosureOpen => String::new(),
+        }
+    }
+
+    pub fn is_disclosure(&self) -> bool {
+        matches!(self, ListStyleType::DisclosureClosed | ListStyleType::DisclosureOpen)
+    }
+
+    pub fn css_name(&self) -> &'static str {
+        match self {
+            ListStyleType::Disc => "disc",
+            ListStyleType::Circle => "circle",
+            ListStyleType::Square => "square",
+            ListStyleType::Decimal => "decimal",
+            ListStyleType::DecimalLeadingZero => "decimal-leading-zero",
+            ListStyleType::LowerAlpha => "lower-alpha",
+            ListStyleType::UpperAlpha => "upper-alpha",
+            ListStyleType::LowerRoman => "lower-roman",
+            ListStyleType::UpperRoman => "upper-roman",
+            ListStyleType::DisclosureClosed => "disclosure-closed",
+            ListStyleType::DisclosureOpen => "disclosure-open",
+            ListStyleType::None => "none",
         }
     }
 }

@@ -486,6 +486,7 @@ pub fn make_computed_style(
         "animationComposition", "timelineScope",
         "scrollTimelineName", "scrollTimelineAxis", "scrollTimeline",
         "viewTimelineName", "viewTimelineAxis", "viewTimelineInset", "viewTimeline",
+        "listStyleType", "listStylePosition",
     ] {
         let kebab = camel_to_kebab(prop);
         getter(it, &o, prop, state, node, move |_, st, n| {
@@ -845,6 +846,12 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
                 display_name(style.display).into()
             }
         }
+        "list-style-type" => style.list_style_type.css_name().into(),
+        "list-style-position" => match style.list_style_position {
+            veyra_css::style::ListStylePosition::Inside => "inside",
+            veyra_css::style::ListStylePosition::Outside => "outside",
+        }
+        .into(),
         "container-type" => match style.container_type {
             veyra_css::style::ContainerType::Normal => "normal".into(),
             veyra_css::style::ContainerType::InlineSize => "inline-size".into(),

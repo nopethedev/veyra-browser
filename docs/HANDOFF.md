@@ -5604,6 +5604,80 @@ initial 16px font; `getComputedStyle` for SVG text does not serialize
 presentation-attribute `font-size` or `letter-spacing`; Dawn's search sprite
 still could not be retested because `dawn.dev` DNS did not resolve.
 
+### Round 125: `<details>` summary disclosure markers (2026-12-18)
+
+**Target picked:** the open `<details>` marker part of Known gap #8, which
+needed no new native dependency or approval. `box-shadow` blur was already
+implemented in earlier rounds, so `<details>` disclosure markers were the
+concrete ranked item in that gap; the remaining SVG icon cases are small and
+no concrete float/BFC mismatch reproduced while probing, so this larger gap
+outranked them. The font gap (native FreeType/HarfBuzz instead of pure-Rust
+`fontdue`) still waits on the user's decision and was not touched.
+`git fetch origin main` reported no upstream changes (`0 155`; the branch
+already contained all of `main`). Chromium probes showed the default summary
+is `list-item` with `disclosure-closed`/`disclosure-open`, inside position,
+a `0.66em` symbol on the baseline and a `0.4em` inline end gap; only the first
+summary of a `details` gets the marker, and `list-style:none` or
+`summary { display: block }` hides it. An intervening `<div>` exposed a real
+`:first-of-type` bug in the selector matcher, which had checked only the
+adjacent sibling instead of all same-tag siblings.
+
+**What changed.** `veyra-css` adds `ListStyleType::DisclosureClosed` and
+`DisclosureOpen`, the `list-style` shorthand now resets type to `disc` and
+position to `outside`, and the UA stylesheet applies the Chromium-like summary
+rules (`details > summary`, `details > summary:first-of-type`,
+`details[open] > summary:first-of-type`). `veyra-dom` fixes
+`:first-of-type`/`:last-of-type` using the existing all-siblings type index
+helper. `veyra-layout` adds `MarkerShape`, reserves the `1.06em` inside marker
+advance in the content box, places inside markers on the summary line and
+uses the Chromium symbol-width formula for ordinary inside markers. `veyra-paint`
+includes `marker_shape` in layout diffing and paints disclosure triangles as
+per-row fractional vector fills using Chromium's closed/open paths, color,
+opacity and opacity-scale. `veyra-engine` exposes `listStyleType` and
+`listStylePosition` in `getComputedStyle()` and adds fixture
+`tests/fixtures/details-marker.html` plus regression test
+`details_summary_disclosure_marker_boxes_styles_and_pixels`; `veyra-css` adds
+unit test `list_style_disclosure_values_and_shorthand_reset`; `veyra-layout`
+adds unit test `details_summary_uses_disclosure_marker_and_inside_advance`.
+
+**Covered by tests.** The CSS unit test checks disclosure parsing, name
+serialization, the `none` shorthand reset and `square inside`; the layout unit
+test checks closed/open marker shapes, the 10.56px symbol box, the 16.96px
+text indent, marker removal for `list-style:none`/`display:block`, and that
+the second summary after a `<div>` has no marker or indent. The engine
+regression checks 19 DOM boxes, 7 computed styles, 5 span positions and 9
+painted marker pixels against Chromium: default closed/open triangles, a red
+inherited marker, a 32px marker, a square marker, `list-style:none`, block
+summary refresh, and a second summary after an intervening block.
+
+**Round 125 gate (measured):** `cargo test --release --locked --workspace`
+**903 passed, 0 failed** (3 new tests: one `veyra-css` unit test, one
+`veyra-layout` unit test and one engine regression); `scroll_repaint` **9/9**
+(within the workspace run); layout conformance **155/155** cases match
+Chromium; testsite **164/164 in Veyra and 164/164 in Chromium**. Perf on the
+testsite at 1024x768, direct normal-mode run: `paint_overdraw_px=389822`,
+`paint_overdraw_extra_px=409607`, `full_frame_paints=1`,
+`damage_only_paints=200`, `paint_check_diff=0`, `scroll_check_maxdiff=0`,
+document height 11409. Slow-mode direct runs measured
+`paint_overdraw_px=405586`, `paint_overdraw_extra_px=425428` and
+`paint_overdraw_px=405023`, `paint_overdraw_extra_px=424865`, both with
+`full_frame_paints=1`, `damage_only_paints=200` and diffs 0. Checks run
+`paint_overdraw_px=389243`, `paint_overdraw_extra_px=409028`,
+`full_frame_paints=4`, `damage_only_paints=199`, row/box/table/metric/text/
+image/content diffs 0 (`max_delta=0.0002`), bottom check
+`differing_bytes=0`, paint diff 0, scroll check 24 steps `maxdiff=0`; content
+1024.00x11409.20, document height 11409.
+
+**Limits (also in `COMPATIBILITY.md`).** Inside summary markers shift the
+whole content box by the marker advance, so wrapped lines and block children
+carry the indent, whereas Chromium's inline marker indents only the first
+line. Disc/circle/square and counted markers still use font glyphs or text
+rather than vector symbol shapes (inside symbol markers use the Chromium-style
+symbol width, but glyph shape/size differ); outside disclosure markers use the
+existing negative-offset approximation; `::marker` pseudo-element styles,
+generated marker content and `list-style-image` are unsupported; the summary
+cursor stays the existing UA `pointer` value.
+
 ### Round 124: `display: flow-root` BFC roots (2026-12-18)
 
 **Target picked:** the ranked float/block-margin placement gap (Known gap #6),
@@ -5705,7 +5779,8 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
    22,749 vs 22,733. Still open: Wikipedia's search-field icon and grey tab bar,
    Dawn's search icon, and legacy HTML 4 doctypes are not detected as quirks.
 8. Large `box-shadow` blur
-   drawn as solid rings (Void Hosting card), `<details>` marker (SQLite).
+   drawn as solid rings (Void Hosting card). `<details>` disclosure markers
+   are implemented (Round 125).
 9. **Script errors**: GTM hits the step limit on usa.gov; Dawn `items is not
    defined`; Rust Book reads `scrollTop` of undefined; IANA's DataTables never
    initializes.

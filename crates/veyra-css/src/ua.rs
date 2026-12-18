@@ -170,6 +170,12 @@ fieldset {
 }
 legend { padding: 0 2px; }
 details > summary { display: block; cursor: pointer; }
+details > summary:first-of-type {
+  display: list-item;
+  list-style-type: disclosure-closed;
+  list-style-position: inside;
+}
+details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 dialog {
   position: absolute;
   left: 0; right: 0;

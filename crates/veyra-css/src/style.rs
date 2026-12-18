@@ -2343,6 +2343,10 @@ impl ComputedStyle {
                 }
             }
             "list-style" => {
+                // The shorthand resets omitted subproperties to their initial
+                // values before applying its tokens.
+                self.list_style_type = ListStyleType::Disc;
+                self.list_style_position = ListStylePosition::Outside;
                 for token in split_tokens(v) {
                     if let Some(l) = ListStyleType::parse(&token) {
                         self.list_style_type = l;
@@ -5057,6 +5061,24 @@ mod tests {
         assert!(s.apply("display", "flow", &c));
         assert_eq!(s.display, Display::Block);
         assert!(!s.flow_root);
+    }
+
+    #[test]
+    fn list_style_disclosure_values_and_shorthand_reset() {
+        let mut s = ComputedStyle::initial();
+        let c = ctx();
+        s.apply("list-style-type", "disclosure-open", &c);
+        assert_eq!(s.list_style_type, ListStyleType::DisclosureOpen);
+        assert_eq!(s.list_style_type.css_name(), "disclosure-open");
+        assert!(s.list_style_type.is_disclosure());
+        s.apply("list-style-position", "inside", &c);
+        s.apply("list-style", "none", &c);
+        assert_eq!(s.list_style_type, ListStyleType::None);
+        assert_eq!(s.list_style_position, ListStylePosition::Outside);
+        s.apply("list-style", "square inside", &c);
+        assert_eq!(s.list_style_type, ListStyleType::Square);
+        assert_eq!(s.list_style_position, ListStylePosition::Inside);
+        assert_eq!(ListStyleType::DisclosureClosed.css_name(), "disclosure-closed");
     }
 
     #[test]

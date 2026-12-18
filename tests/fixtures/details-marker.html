@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- Regression fixture: <details> first summary is a list-item with a
+     disclosure-closed/open inside marker; open state flips the triangle. -->
+<style>
+html, body { margin: 0; padding: 0; background: #fff; }
+details, summary { margin: 0; padding: 0; }
+details { width: 250px; }
+#d5 summary { display: block; }
+#d3 summary { list-style: none; }
+#d4 summary { list-style-type: square; }
+#d6 summary { color: #cc0000; }
+#d7 summary { font-size: 32px; }
+</style>
+<details id="d1"><summary id="s1"><span id="t1">Closed</span></summary><div id="c1" style="height:20px"></div></details>
+<details id="d2" open><summary id="s2"><span id="t2">Open</span></summary><div id="c2" style="height:20px"></div></details>
+<details id="d3"><summary id="s3"><span id="t3">None</span></summary></details>
+<details id="d4"><summary id="s4"><span id="t4">Square</span></summary></details>
+<details id="d5"><summary id="s5"><span id="t5">Block</span></summary></details>
+<details id="d6"><summary id="s6"><span id="t6">Red</span></summary></details>
+<details id="d7"><summary id="s7"><span id="t7">Big</span></summary></details>
+<details id="d8" open><summary id="s8"><span id="t8">Second</span></summary><div id="before" style="height:10px"></div><summary id="s9"><span id="t9">Third</span></summary></details>

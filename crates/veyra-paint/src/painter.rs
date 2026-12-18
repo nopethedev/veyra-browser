@@ -13,7 +13,7 @@ use veyra_css::style::{BackgroundClip, BackgroundOrigin, BackgroundRepeat, Backg
 use veyra_css::style::TextDecoration;
 use veyra_css::values::{BorderStyle, Overflow, Position, TextAlign};
 use veyra_dom::NodeId;
-use veyra_layout::{FormControlKind, FormInfo, LayoutBox, LayoutTree, TextFragment, TextMeasure};
+use veyra_layout::{FormControlKind, FormInfo, LayoutBox, LayoutTree, MarkerShape, TextFragment, TextMeasure};
 
 use crate::canvas::Canvas;
 use crate::fonts::FontSystem;
@@ -1766,10 +1766,76 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Fills a device-space triangle with one fractional rectangle per pixel
+    /// row. Each row uses the horizontal span at its vertical midpoint, so the
+    /// edges are antialiased by `fill_rect`'s coverage and the operation stays
+    /// a recorded `Rect` (shared by software, GPU and display lists).
+    fn fill_triangle(&mut self, p: [(f32, f32); 3], color: Color, clip: Rect) {
+        let min_y = p[0].1.min(p[1].1).min(p[2].1);
+        let max_y = p[0].1.max(p[1].1).max(p[2].1);
+        let y0 = min_y.floor() as i32;
+        let y1 = max_y.ceil() as i32;
+        for y in y0..y1 {
+            let top = (y as f32).max(min_y);
+            let bottom = ((y + 1) as f32).min(max_y);
+            if bottom <= top {
+                continue;
+            }
+            let cy = (top + bottom) * 0.5;
+            let mut xs = [0.0f32; 2];
+            let mut n = 0;
+            for i in 0..3 {
+                let a = p[i];
+                let b = p[(i + 1) % 3];
+                if (a.1 <= cy) != (b.1 <= cy) {
+                    let t = (cy - a.1) / (b.1 - a.1);
+                    if n < 2 {
+                        xs[n] = a.0 + t * (b.0 - a.0);
+                        n += 1;
+                    }
+                }
+            }
+            if n < 2 {
+                continue;
+            }
+            let lo = xs[0].min(xs[1]);
+            let hi = xs[0].max(xs[1]);
+            if hi - lo > 1e-4 {
+                self.canvas.fill_rect(Rect::new(lo, top, hi - lo, bottom - top), color, clip);
+            }
+        }
+    }
+
     fn paint_text(&mut self, t: &TextFragment) {
         let clip = self.clip_rect();
         let x = (t.rect.x + self.offset.x - self.scroll.x) * self.scale;
         let baseline = (t.baseline + self.offset.y - self.scroll.y) * self.scale;
+        if let Some(shape) = t.marker_shape {
+            let s = t.font.size * 0.66 * self.scale;
+            if s <= 0.0 {
+                return;
+            }
+            let alpha = (t.color.a as f32 * t.opacity * self.opacity_scale).clamp(0.0, 255.0);
+            if alpha < 0.5 {
+                return;
+            }
+            let color = Color::rgba(t.color.r, t.color.g, t.color.b, alpha.round() as u8);
+            let top = baseline - s;
+            let points = match shape {
+                // Blink's canonical disclosure paths in the 0.66em symbol box:
+                // right arrow (closed) and down arrow (open).
+                MarkerShape::DisclosureClosed => {
+                    [(x, top), (x + 0.86 * s, top + 0.5 * s), (x, top + s)]
+                }
+                MarkerShape::DisclosureOpen => [
+                    (x, top + 0.07 * s),
+                    (x + 0.5 * s, top + 0.93 * s),
+                    (x + s, top + 0.07 * s),
+                ],
+            };
+            self.fill_triangle(points, color, clip);
+            return;
+        }
         // Text off the canvas costs a glyph lookup, a kern pair and a clip test
         // per character, which is most of paint time on a long document: skip
         // a fragment whose box cannot reach the clip before touching glyphs.

@@ -383,6 +383,43 @@ What was wrong and what changed:
   Chromium for nested viewports, clipping/overflow, stroke width, invalid points
   and external SVG image boxes.
 
+- **`<details>` summary disclosure markers and inside list markers (Round 125).**
+  The UA stylesheet gives `details > summary` block display, keeps the first
+  summary of each `details` as `display: list-item` with
+  `list-style-type: disclosure-closed` (or `disclosure-open` when `details`
+  has `open`) and `list-style-position: inside`, and treats later summaries as
+  plain blocks without a marker. Disclosure triangles are painted as filled
+  vectors from Chromium's canonical paths: a `0.66em` symbol box sitting on
+  the text baseline, a right-pointing closed triangle (0.86 mid-height factor)
+  or down-pointing open triangle (0.07..0.93 vertical span), a `0.4em` inline
+  end gap after the 1em symbol box, and the marker inherits text color and
+  scales with font size. `list-style:none` or `summary { display: block }`
+  removes the marker and the text starts at the content edge; a square marker
+  inside the summary advances the text by the symbol advance. The
+  `list-style` shorthand now resets type to `disc` and position to `outside`
+  before its tokens, `:first-of-type`/`:last-of-type` count all same-tag
+  siblings (previously only the adjacent sibling was checked, which made a
+  second summary after a `<div>` look like a first-of-type), and
+  `getComputedStyle()` exposes `listStyleType` (including `disclosure-closed`
+  and `disclosure-open`) and `listStylePosition`. Pinned by `veyra-css` unit
+  test `list_style_disclosure_values_and_shorthand_reset`, `veyra-layout` unit
+  test `details_summary_uses_disclosure_marker_and_inside_advance`, and engine
+  regression `details_summary_disclosure_marker_boxes_styles_and_pixels`
+  against `tests/fixtures/details-marker.html` (19 boxes, 7 computed styles,
+  5 text spans and 9 painted marker pixels compared with Chromium).
+  Approximations: inside summary markers shift the whole content box by the
+  marker advance, so wrapped summary lines and block children inside the
+  summary all carry the indent, whereas Chromium's inline marker only indents
+  the first line; ordinary `disc`/`circle`/`square` and counted markers still
+  use font glyphs or text rather than vector symbol painting (inside symbol
+  markers now reserve the Chromium-style symbol width but the glyph shape and
+  size differ), so the vector path applies only to disclosure markers;
+  outside disclosure markers and other outside markers use the existing
+  negative-offset approximation; `::marker` pseudo-element styles and
+  generated marker content are not supported, and `list-style-image` remains
+  unsupported (the shorthand still resets type/position but ignores images);
+  the summary cursor remains the existing UA `pointer` value.
+
 - **`display: flow-root` BFC roots (Round 124).** `display: flow-root` and the
   multi-keyword `display: block flow-root` now establish a real block
   formatting context while keeping a block-level outer display. A flow-root

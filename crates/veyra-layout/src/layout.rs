@@ -383,6 +383,14 @@ impl LayoutBox {
     }
 }
 
+/// Vector list marker shapes (Chromium's `disclosure-closed` / `disclosure-open`
+/// counter symbols). Painted as triangles by the painter, not as text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkerShape {
+    DisclosureClosed,
+    DisclosureOpen,
+}
+
 #[derive(Debug, Clone)]
 pub struct TextFragment {
     pub text: String,
@@ -397,6 +405,8 @@ pub struct TextFragment {
     pub owner: Option<NodeId>,
     pub opacity: f32,
     pub is_marker: bool,
+    /// Set for disclosure markers; `text` is empty and paint draws the triangle.
+    pub marker_shape: Option<MarkerShape>,
     /// The run is drawn right to left, so paint starts it at the fragment's
     /// right edge instead of its left one.
     pub rtl: bool,
@@ -5877,7 +5887,21 @@ impl<'a> Engine<'a> {
             // A generated `::before`/`::after` box has no children of its own:
             // laying out the originating element's content here duplicated every
             // label (MDN's menu tabs painted twice, once per generated icon).
-            let content_rect = Rect::new(content_x, content_y, content_w, content_h.max(0.0));
+            // An inside list marker is an inline box before the item's
+            // content. Reserve its advance in the content area so text starts
+            // after the marker (Chromium's summary disclosure triangle is an
+            // inside marker with a 1.06em advance).
+            let marker_advance = if pseudo.is_none() {
+                self.inside_marker_advance(node, &style)
+            } else {
+                0.0
+            };
+            let (layout_x, layout_w) = if marker_advance > 0.0 {
+                (content_x + marker_advance, (content_w - marker_advance).max(0.0))
+            } else {
+                (content_x, content_w)
+            };
+            let content_rect = Rect::new(layout_x, content_y, layout_w, content_h.max(0.0));
             // A positioned element establishes the containing block (its
             // padding box) for absolutely positioned descendants.
             let positioned = style.position != Position::Static;
@@ -6620,31 +6644,111 @@ impl<'a> Engine<'a> {
         out
     }
 
+    /// Width of Chromium's generated symbol box for disc/circle/square
+    /// markers: integer font ascent arithmetic from Blink's `WidthOfSymbol`.
+    fn marker_symbol_width(&self, font: &FontSpec) -> f32 {
+        let ascent = self.fonts.metrics(font).ascent.round() as i32;
+        ((ascent * 2 / 3 + 1) / 2 + 2) as f32
+    }
+
+    /// Inline space an inside list marker takes before the item's content.
+    fn inside_marker_advance(&self, node: NodeId, style: &ComputedStyle) -> f32 {
+        if style.display != Display::ListItem
+            || style.list_style_position != ListStylePosition::Inside
+            || style.list_style_type == ListStyleType::None
+        {
+            return 0.0;
+        }
+        match style.list_style_type {
+            ListStyleType::DisclosureClosed | ListStyleType::DisclosureOpen => {
+                style.font_size * 1.06
+            }
+            ListStyleType::Disc | ListStyleType::Circle | ListStyleType::Square => {
+                let font = FontSpec::from_style(style);
+                (self.marker_symbol_width(&font) + style.font_size - 1.0).max(0.0)
+            }
+            _ => {
+                let index = self
+                    .doc
+                    .parent(node)
+                    .map(|p| self.marker_index(p, node))
+                    .unwrap_or(0);
+                let text = style.list_style_type.marker(index);
+                if text.is_empty() {
+                    return 0.0;
+                }
+                let font = FontSpec::from_style(style);
+                self.fonts.measure(&text, &font) + self.fonts.measure(" ", &font)
+            }
+        }
+    }
+
     fn add_marker(&mut self, box_: &mut LayoutBox) {
         let style = box_.style.clone();
-        if style.list_style_type == ListStyleType::None {
+        let kind = style.list_style_type;
+        if kind == ListStyleType::None {
+            return;
+        }
+        let node = box_.node.unwrap();
+        let font = FontSpec::from_style(&style);
+        let line_height = self.line_height(&style);
+        let baseline = box_.content.y + text_extents(&self.fonts.metrics(&font), line_height).0;
+        let inside = style.list_style_position == ListStylePosition::Inside;
+        if kind.is_disclosure() {
+            // Blink's disclosure marker: a 0.66em square with its bottom on
+            // the baseline, painted as a right arrow (closed) or down arrow
+            // (open), and a 0.4em inline-end margin when inside.
+            let s = style.font_size * 0.66;
+            let x = if inside {
+                box_.content.x
+            } else {
+                box_.content.x - s - 8.0
+            };
+            if self.measuring == 0 {
+                self.push_text(TextFragment {
+                    text: String::new(),
+                    rect: Rect::new(x, baseline - s, s, s),
+                    baseline,
+                    font,
+                    color: style.color,
+                    decoration: TextDecoration::None,
+                    decoration_color: None,
+                    node: box_.node,
+                    owner: box_.node,
+                    opacity: style.opacity,
+                    is_marker: true,
+                    marker_shape: Some(if kind == ListStyleType::DisclosureOpen {
+                        MarkerShape::DisclosureOpen
+                    } else {
+                        MarkerShape::DisclosureClosed
+                    }),
+                    rtl: false,
+                    deco_lead: 0.0,
+                });
+            }
             return;
         }
         let index = self
             .doc
-            .parent(box_.node.unwrap())
-            .map(|p| {
-                self.marker_index(p, box_.node.unwrap())
-            })
+            .parent(node)
+            .map(|p| self.marker_index(p, node))
             .unwrap_or(0);
-        let text = style.list_style_type.marker(index);
+        let text = kind.marker(index);
         if text.is_empty() {
             return;
         }
-        let font = FontSpec::from_style(&style);
         let width = self.fonts.measure(&text, &font);
-        let x = if style.list_style_position == ListStylePosition::Inside {
-            box_.content.x
+        let x = if inside {
+            match kind {
+                ListStyleType::Disc | ListStyleType::Circle | ListStyleType::Square => {
+                    let sw = self.marker_symbol_width(&font);
+                    box_.content.x - 1.0 + ((sw - width).max(0.0) / 2.0)
+                }
+                _ => box_.content.x,
+            }
         } else {
             box_.content.x - width - 7.0
         };
-        let line_height = self.line_height(&style);
-        let baseline = box_.content.y + text_extents(&self.fonts.metrics(&font), line_height).0;
         if self.measuring == 0 {
             self.push_text(TextFragment {
                 text,
@@ -6658,12 +6762,10 @@ impl<'a> Engine<'a> {
                 owner: box_.node,
                 opacity: style.opacity,
                 is_marker: true,
+                marker_shape: None,
                 rtl: false,
                 deco_lead: 0.0,
             });
-        }
-        if style.list_style_position == ListStylePosition::Inside {
-            box_.content.y += line_height;
         }
     }
 
@@ -8058,6 +8160,7 @@ impl<'a> Engine<'a> {
                                     .or(Some(parent_node)),
                                 opacity: placed.token.style.opacity,
                                 is_marker: false,
+                                marker_shape: None,
                                 rtl: placed.token.level % 2 == 1,
                                 deco_lead,
                             });
@@ -9845,6 +9948,7 @@ impl<'a> Engine<'a> {
                 owner: Some(node),
                 opacity: parent_style.opacity,
                 is_marker: false,
+                marker_shape: None,
                 rtl,
                 deco_lead: 0.0,
             });
@@ -14871,6 +14975,62 @@ mod tests {
         let markers: Vec<_> = tree.texts.iter().filter(|t| t.is_marker).collect();
         assert_eq!(markers.len(), 2);
         assert_eq!(markers[0].text, "•");
+    }
+
+    #[test]
+    fn details_summary_uses_disclosure_marker_and_inside_advance() {
+        let (_, tree) = build(
+            "<details><summary id=s>Closed</summary><div style='height:50px'></div></details>",
+            "body{margin:0}",
+            300.0,
+        );
+        let markers: Vec<_> = tree.texts.iter().filter(|t| t.is_marker).collect();
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].marker_shape, Some(MarkerShape::DisclosureClosed));
+        assert_eq!(markers[0].text, "");
+        assert!(markers[0].rect.x.abs() < 0.01, "marker x {}", markers[0].rect.x);
+        assert!((markers[0].rect.w - 10.56).abs() < 0.05, "marker w {}", markers[0].rect.w);
+        assert!(markers[0].baseline > markers[0].rect.y);
+        let text = tree.texts.iter().find(|t| t.text == "Closed").unwrap();
+        assert!((text.rect.x - 16.96).abs() < 0.05, "indented text x {}", text.rect.x);
+
+        let (_, open) = build(
+            "<details open><summary>Open</summary></details>",
+            "body{margin:0}",
+            300.0,
+        );
+        let open_marker = open.texts.iter().find(|t| t.is_marker).unwrap();
+        assert_eq!(open_marker.marker_shape, Some(MarkerShape::DisclosureOpen));
+
+        let (_, none) = build(
+            "<details><summary style='list-style:none'>None</summary></details>",
+            "body{margin:0}",
+            300.0,
+        );
+        assert!(!none.texts.iter().any(|t| t.is_marker));
+        let none_text = none.texts.iter().find(|t| t.text == "None").unwrap();
+        assert!(none_text.rect.x.abs() < 0.01, "list-style:none text x {}", none_text.rect.x);
+
+        let (_, block) = build(
+            "<details><summary style='display:block'>Block</summary></details>",
+            "body{margin:0}",
+            300.0,
+        );
+        assert!(!block.texts.iter().any(|t| t.is_marker));
+        let block_text = block.texts.iter().find(|t| t.text == "Block").unwrap();
+        assert!(block_text.rect.x.abs() < 0.01, "display:block text x {}", block_text.rect.x);
+
+        let (_, second) = build(
+            "<details open><summary>One</summary><div></div><summary>Two</summary></details>",
+            "body{margin:0}",
+            300.0,
+        );
+        let markers: Vec<_> = second.texts.iter().filter(|t| t.is_marker).collect();
+        assert_eq!(markers.len(), 1);
+        let one = second.texts.iter().find(|t| t.text == "One").unwrap();
+        let two = second.texts.iter().find(|t| t.text == "Two").unwrap();
+        assert!((one.rect.x - 16.96).abs() < 0.05, "first summary x {}", one.rect.x);
+        assert!(two.rect.x.abs() < 0.01, "second summary x {}", two.rect.x);
     }
 
     #[test]

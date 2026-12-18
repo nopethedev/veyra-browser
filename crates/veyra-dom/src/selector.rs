@@ -866,12 +866,8 @@ fn matches_pseudo(doc: &Document, node: NodeId, pseudo: &PseudoClass, ctx: &Matc
         PseudoClass::OnlyChild => doc.prev_element_sibling(node).is_none() && doc.next_element_sibling(node).is_none(),
         PseudoClass::NthChild(a, b) => anb_matches(*a, *b, doc.element_index(node, false)),
         PseudoClass::NthLastChild(a, b) => anb_matches(*a, *b, doc.element_index(node, true)),
-        PseudoClass::FirstOfType => {
-            doc.prev_element_sibling(node).map(|s| doc.tag_name(s) != doc.tag_name(node)).unwrap_or(true)
-        }
-        PseudoClass::LastOfType => {
-            doc.next_element_sibling(node).map(|s| doc.tag_name(s) != doc.tag_name(node)).unwrap_or(true)
-        }
+        PseudoClass::FirstOfType => doc.element_index_of_type(node, false) == 1,
+        PseudoClass::LastOfType => doc.element_index_of_type(node, true) == 1,
         PseudoClass::OnlyOfType => {
             let tag = doc.tag_name(node);
             doc.element_siblings(node).into_iter().filter(|s| doc.tag_name(*s) == tag).count() == 1

@@ -3969,7 +3969,7 @@ impl Page {
                 .max((a.rect.h - b.rect.h).abs())
                 .max((a.baseline - b.baseline).abs());
             max_delta = max_delta.max(d);
-            if a.node != b.node || a.text != b.text || d > 0.01 {
+            if a.node != b.node || a.text != b.text || a.marker_shape != b.marker_shape || d > 0.01 {
                 text_diff += 1;
                 if first.is_empty() {
                     first = format!(

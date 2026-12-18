@@ -620,3 +620,71 @@ fn flow_root_establishes_bfc_and_contains_floats_and_margins() {
         "block flow-root multi-keyword paints its background: {root4_bg:?}"
     );
 }
+
+#[test]
+fn details_summary_disclosure_marker_boxes_styles_and_pixels() {
+    let mut page = fixture("details-marker.html");
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const ids = ['d1','s1','d2','s2','c2','d3','s3','d4','s4','d5','s5','d6','s6','d7','s7','d8','s8','before','s9'];
+            const boxes = {};
+            for (const id of ids) {
+                const q = document.getElementById(id).getBoundingClientRect();
+                boxes[id] = [q.x, q.y, q.width, q.height].map(v => Math.round(v * 100) / 100);
+            }
+            const spans = {};
+            for (const id of ['t1','t4','t7','t8','t9']) {
+                const q = document.getElementById(id).getBoundingClientRect();
+                spans[id] = [q.x, q.y, q.width, q.height].map(v => Math.round(v * 100) / 100);
+            }
+            const styles = {};
+            for (const id of ['s1','s2','s3','s4','s5','s8','s9']) {
+                const cs = getComputedStyle(document.getElementById(id));
+                styles[id] = [cs.display, cs.listStyleType, cs.listStylePosition];
+            }
+            return JSON.stringify({boxes, spans, styles});
+        })();
+        "#,
+    );
+    let actual: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let expected: serde_json::Value = serde_json::from_str(
+        r#"{"boxes":{"d1":[0,0,250,19],"s1":[0,0,250,19],"d2":[0,19,250,39],"s2":[0,19,250,19],"c2":[0,38,250,20],"d3":[0,58,250,19],"s3":[0,58,250,19],"d4":[0,77,250,19],"s4":[0,77,250,19],"d5":[0,96,250,19],"s5":[0,96,250,19],"d6":[0,115,250,19],"s6":[0,115,250,19],"d7":[0,134,250,38],"s7":[0,134,250,38],"d8":[0,172,250,48],"s8":[0,172,250,19],"before":[0,191,250,10],"s9":[0,201,250,19]},"spans":{"t1":[16.94,0,53,19],"t4":[22,77,57,19],"t7":[33.91,134,51,38],"t8":[16.94,172,59,19],"t9":[0,201,41,19]},"styles":{"s1":["list-item","disclosure-closed","inside"],"s2":["list-item","disclosure-open","inside"],"s3":["list-item","none","outside"],"s4":["list-item","square","inside"],"s5":["block","disclosure-closed","inside"],"s8":["list-item","disclosure-open","inside"],"s9":["block","disc","outside"]}}"#,
+    )
+    .unwrap();
+    assert_eq!(actual["boxes"], expected["boxes"], "details/summary boxes");
+    assert_eq!(actual["styles"], expected["styles"], "details/summary computed styles");
+    for id in ["t1", "t4", "t7", "t8", "t9"] {
+        let a = actual["spans"][id].as_array().unwrap();
+        let e = expected["spans"][id].as_array().unwrap();
+        for (i, (av, ev)) in a.iter().zip(e.iter()).enumerate() {
+            if i == 0 {
+                let diff = (av.as_f64().unwrap() - ev.as_f64().unwrap()).abs();
+                assert!(diff < 0.05, "{id} x {} vs {} (diff {diff})", av, ev);
+            } else {
+                assert_eq!(av, ev, "{id} coordinate {i}");
+            }
+        }
+    }
+    page.paint();
+    let canvas = page.paint();
+    let closed_mid = canvas.get(2, 9);
+    assert!(closed_mid.r < 40 && closed_mid.g < 40 && closed_mid.b < 40, "closed triangle paints: {closed_mid:?}");
+    let closed_out = canvas.get(2, 4);
+    assert!(closed_out.r > 245 && closed_out.g > 245, "closed triangle stays inside its box: {closed_out:?}");
+    let open_mid = canvas.get(5, 27);
+    assert!(open_mid.r < 40 && open_mid.g < 40 && open_mid.b < 40, "open triangle paints: {open_mid:?}");
+    let open_out = canvas.get(4, 33);
+    assert!(open_out.r > 245 && open_out.g > 245, "open triangle points down: {open_out:?}");
+    let square_mid = canvas.get(2, 86);
+    assert!(square_mid.r < 60 && square_mid.g < 60 && square_mid.b < 60, "square marker paints: {square_mid:?}");
+    let red_mid = canvas.get(5, 125);
+    assert!(red_mid.r > 150 && red_mid.g < 50 && red_mid.b < 50, "marker inherits color: {red_mid:?}");
+    let big_mid = canvas.get(9, 153);
+    assert!(big_mid.r < 40 && big_mid.g < 40 && big_mid.b < 40, "32px marker scales: {big_mid:?}");
+    let second_open_mid = canvas.get(4, 180);
+    assert!(second_open_mid.r < 40 && second_open_mid.g < 40 && second_open_mid.b < 40, "first-of-type open marker: {second_open_mid:?}");
+    let no_marker_mid = canvas.get(9, 183);
+    assert!(no_marker_mid.r > 245 && no_marker_mid.g > 245, "triangle tip does not fill the box: {no_marker_mid:?}");
+}
