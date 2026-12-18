@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- Regression fixture: square line caps, CSS `d` path data (path() and none),
+     and DOM geometry for visibility:hidden SVG elements. -->
+<style>
+html, body { margin: 0; padding: 0; background: #fff; }
+svg { display: block; }
+#sq line { stroke: #000; stroke-width: 12px; }
+.butt { stroke-linecap: butt; }
+.square { stroke-linecap: square; }
+.round { stroke-linecap: round; }
+.cssd { fill: #0000cc; d: path("M 10 40 L 50 40 L 50 70 L 10 70 Z"); }
+.none { d: none; fill: #dd0000; }
+.ghost { visibility: hidden; fill: #00aa00; }
+</style>
+<svg id="sq" width="120" height="90" viewBox="0 0 120 90">
+<line id="lbutt" class="butt" x1="30" y1="15" x2="70" y2="15"/>
+<line id="lsquare" class="square" x1="30" y1="35" x2="70" y2="35"/>
+<line id="lround" class="round" x1="30" y1="55" x2="70" y2="55"/>
+<line id="ldiag" class="square" x1="85" y1="45" x2="105" y2="65"/>
+<path id="pd" d="M 0 0 L 5 5 L 0 5 Z"/>
+<path id="pnone" class="none" d="M 0 70 L 20 70 L 20 85 L 0 85 Z"/>
+<rect id="gh" class="ghost" x="70" y="70" width="20" height="15"/>
+<g id="gg" visibility="hidden"><rect id="ghc" x="95" y="70" width="15" height="15" fill="#aa0000"/></g>
+</svg>
+<svg id="cssd-svg" width="80" height="60" viewBox="0 0 80 60"><path id="pd2" class="cssd" d="M 0 0 L 5 5 L 0 5 Z"/></svg>

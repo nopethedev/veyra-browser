@@ -1995,14 +1995,30 @@ impl Raster {
     ) {
         let hw = (width / 2.0).max(0.35);
         for poly in polys {
+            // Closed shapes repeat their first point. Their endpoints are joins,
+            // not caps, so square caps must not extend past the closing seam.
+            let closed = poly.len() > 2
+                && (poly[0].0 - poly[poly.len() - 1].0).abs() < 1e-4
+                && (poly[0].1 - poly[poly.len() - 1].1).abs() < 1e-4;
             for i in 0..poly.len().saturating_sub(1) {
-                let a = poly[i];
-                let b = poly[i + 1];
+                let mut a = poly[i];
+                let mut b = poly[i + 1];
                 let (dx, dy) = (b.0 - a.0, b.1 - a.1);
                 let len = dx.hypot(dy);
                 if len < 1e-5 {
                     continue;
                 }
+                if matches!(cap, LineCap::Square) && !closed {
+                    let (ux, uy) = (dx / len, dy / len);
+                    if i == 0 {
+                        a = (a.0 - ux * hw, a.1 - uy * hw);
+                    }
+                    if i + 2 == poly.len() {
+                        b = (b.0 + ux * hw, b.1 + uy * hw);
+                    }
+                }
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let len = dx.hypot(dy);
                 let (nx, ny) = (-dy / len * hw, dx / len * hw);
                 let quad = vec![
                     (a.0 + nx, a.1 + ny),
@@ -4005,10 +4021,11 @@ struct Measurer<'a> {
     paths: HashMap<usize, Option<Rc<PathGeom>>>,
     /// Index of the SVG root, the start of the pre-order the slots follow.
     root: usize,
-    /// Depth inside a subtree that renders nothing (a definition container, or
-    /// an element hidden with `display`/`visibility`). Its descendants still
-    /// take slots, so the pre-order keeps matching the DOM, but their boxes
-    /// stay empty the way Chromium reports them.
+    /// Depth inside a subtree that lays nothing out (a definition container or
+    /// an element with `display: none`). Its descendants still take slots, so
+    /// the pre-order keeps matching the DOM, but their boxes stay empty the way
+    /// Chromium reports them. `visibility: hidden` keeps geometry boxes, as
+    /// Chromium does; only painting hides those elements.
     hidden: u32,
     /// SVG viewport in user units, for percentage shape lengths.
     viewport: (f32, f32),
@@ -4044,12 +4061,7 @@ impl<'a> Measurer<'a> {
             .doc
             .attr(node, "display")
             .map(|v| v.trim() == "none")
-            .unwrap_or(false)
-            || self
-                .doc
-                .attr(node, "visibility")
-                .map(|v| matches!(v.trim(), "hidden" | "collapse"))
-                .unwrap_or(false);
+            .unwrap_or(false);
         let mut bounds: Option<Bounds> = None;
         // `<defs>`, `<clipPath>` and friends paint nothing and lay nothing
         // out: Chromium reports an empty rect for every element inside them,
@@ -5399,5 +5411,38 @@ mod tests {
         assert!(left.a > 200 && left.g > 100 && left.b < 80, "percentage rect in override viewport: {left:?}");
         let right = img.sample(60, 20);
         assert!(right.a > 200 && right.b > 150 && right.r < 80, "second percentage rect: {right:?}");
+    }
+
+    #[test]
+    fn square_caps_extend_open_subpaths_not_closed_shapes() {
+        let square = r##"<svg width="100" height="40"><line x1="30" y1="20" x2="70" y2="20" stroke="#000" stroke-width="10" stroke-linecap="square"/></svg>"##;
+        let img = render(square, 100, 40, Color::WHITE).expect("render");
+        assert!(img.sample(26, 20).a > 200, "square cap extends past the start: {:?}", img.sample(26, 20));
+        assert!(img.sample(74, 20).a > 200, "square cap extends past the end: {:?}", img.sample(74, 20));
+        assert_eq!(img.sample(23, 20).a, 0, "square cap stops at half the stroke width");
+        let butt = r##"<svg width="100" height="40"><line x1="30" y1="20" x2="70" y2="20" stroke="#000" stroke-width="10" stroke-linecap="butt"/></svg>"##;
+        let img = render(butt, 100, 40, Color::WHITE).expect("render");
+        assert_eq!(img.sample(26, 20).a, 0, "butt cap does not extend");
+        assert!(img.sample(34, 20).a > 200, "butt line still paints");
+        let dashed = r##"<svg width="100" height="40"><line x1="30" y1="20" x2="70" y2="20" stroke="#000" stroke-width="10" stroke-linecap="square" stroke-dasharray="10 10"/></svg>"##;
+        let img = render(dashed, 100, 40, Color::WHITE).expect("render");
+        assert!(img.sample(28, 20).a > 200, "dash start cap extends left: {:?}", img.sample(28, 20));
+        assert_eq!(img.sample(24, 20).a, 0, "dash piece starts half a width out");
+        let closed = r##"<svg width="100" height="40"><rect x="30" y="10" width="40" height="20" fill="none" stroke="#000" stroke-width="10" stroke-linecap="square"/></svg>"##;
+        let img = render(closed, 100, 40, Color::WHITE).expect("render");
+        assert_eq!(img.sample(23, 10).a, 0, "closed shape has no square cap past its outer edge");
+        assert!(img.sample(30, 10).a > 200, "closed shape stroke paints");
+    }
+
+    #[test]
+    fn visibility_hidden_keeps_svg_boxes_but_display_none_does_not() {
+        let markup = r##"<svg width="100" height="40"><rect x="10" y="5" width="20" height="10" visibility="hidden" fill="#00aa00"/><rect x="50" y="5" width="20" height="10" display="none" fill="#00aa00"/></svg>"##;
+        let boxes = element_boxes_with(markup, 100.0, 40.0, None, &[]);
+        assert_eq!(boxes.len(), 3, "svg and two rects: {boxes:?}");
+        assert_eq!((boxes[1].x, boxes[1].y, boxes[1].w, boxes[1].h), (10.0, 5.0, 20.0, 10.0), "visibility hidden keeps geometry: {:?}", boxes[1]);
+        assert_eq!((boxes[2].x, boxes[2].y, boxes[2].w, boxes[2].h), (0.0, 0.0, 0.0, 0.0), "display none has no box: {:?}", boxes[2]);
+        let img = render(markup, 100, 40, Color::WHITE).expect("render");
+        assert_eq!(img.sample(15, 8).a, 0, "visibility hidden does not paint");
+        assert_eq!(img.sample(55, 8).a, 0, "display none does not paint");
     }
 }

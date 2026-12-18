@@ -96,6 +96,7 @@ pub struct InlineSvg {
 /// `winning_declarations` resolves the cascade for these names even though
 /// `ComputedStyle` does not store SVG paint properties.
 pub const SVG_STYLE_PROPERTIES: &[&str] = &[
+    "d",
     "fill",
     "fill-opacity",
     "fill-rule",
@@ -159,6 +160,47 @@ fn svg_css_wide_keyword(value: &str) -> bool {
     )
 }
 
+/// Converts a CSS `d` declaration (`none` or `path("...")`) into the raw path
+/// data the SVG attribute parser reads. Simple CSS string escapes are decoded;
+/// hex escapes are left unsupported so the markup attribute stays in charge.
+fn svg_css_d_value(value: &str) -> Option<String> {
+    let t = value.trim();
+    if t.eq_ignore_ascii_case("none") {
+        return Some("none".into());
+    }
+    if !t.to_ascii_lowercase().starts_with("path(") || !t.ends_with(')') {
+        return None;
+    }
+    let inner = t[5..t.len() - 1].trim();
+    let quote = inner.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    if inner.len() < 2 || !inner.ends_with(quote) {
+        return None;
+    }
+    let body = &inner[1..inner.len() - 1];
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('\n') => {}
+                Some('\r') => {
+                    if chars.clone().next() == Some('\n') {
+                        chars.next();
+                    }
+                }
+                Some(n) => out.push(n),
+                None => return None,
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
 fn collect_svg_style_overrides(
     doc: &Document,
     styles: &StyleEngine,
@@ -219,6 +261,12 @@ fn collect_svg_style_overrides(
                 || complex.iter().any(|f| value.contains(f))
                 || svg_css_wide_keyword(&value)
             {
+                continue;
+            }
+            if prop == "d" {
+                if let Some(path) = svg_css_d_value(&value) {
+                    attrs.push((prop, path));
+                }
                 continue;
             }
             attrs.push((prop, value));

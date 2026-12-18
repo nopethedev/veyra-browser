@@ -5528,6 +5528,82 @@ unsupported; external SVG intrinsic CSS units use the initial 16px font;
 `font-size` or `letter-spacing`; Dawn's search sprite still could not be
 retested because `dawn.dev` DNS did not resolve.
 
+### Round 123: SVG square caps, CSS `d` paths and hidden DOM boxes (2026-12-18)
+
+**Target picked:** the remaining SVG rendering leftovers under missing icons,
+the highest-ranked non-font gap that needed no new native dependency or
+approval. The font gap (native FreeType/HarfBuzz instead of pure-Rust
+`fontdue`) still waits on the user's decision and was not touched.
+`git fetch origin main` reported no upstream changes; the branch already
+contained all of `main` (153 commits ahead, 0 behind). Local Chromium probes
+isolated three concrete mismatches still listed in Round 122: square line caps
+rendered as butt caps on horizontal and diagonal lines; the CSS `d` property
+was ignored (`path("...")` neither painted nor reported its box, and `d: none`
+left the markup path visible); and `visibility: hidden` SVG elements reported
+empty DOM boxes where Chromium keeps their geometry.
+
+**What changed.** `veyra-paint/src/svg.rs` extends each open subpath's first
+and last stroke segment by half the stroke width along its tangent for
+`stroke-linecap: square`, including dashed pieces; closed subpaths that repeat
+their first point stay uncapped. The `Measurer` now treats only `display: none`
+and non-rendered definition containers as unlaid-out; `visibility: hidden`
+still skips paint but measures geometry like Chromium. `veyra-layout` adds `d`
+to the SVG property cascade and converts CSS `d` values (`none` or
+`path("...")` with simple backslash escapes) into the raw path attribute, so
+both the rasteriser and the DOM `Measurer` receive it through the Round 122
+override path.
+
+**Covered by tests.** Two new `veyra-paint` unit tests cover square caps on
+solid, dashed and closed paths and visibility-hidden versus display-none boxes
+and paint. One new engine regression
+`svg_square_caps_css_d_and_visibility_boxes` against
+`tests/fixtures/svg-leftovers.html` checks 6 DOM boxes (including the CSS `d`
+path box, `d: none` empty box, and visibility-hidden rect/group boxes) and 11
+painted pixels (butt versus square caps, a diagonal square cap, CSS `d` path,
+replaced markup path, `d: none`, and hidden paints). A local Chromium probe
+matched the boxes and pixels; the Round 122 fixture now asserts the
+then-unasserted `visibility: hidden` rect box `[25,160,20,20]` as well.
+
+**Round 123 gate (measured):** `cargo test --release --locked --workspace`
+**898 passed, 0 failed** (2 new SVG unit tests and 1 new engine regression;
+the Round 122 fixture now also asserts the visibility-hidden rect box);
+`scroll_repaint` **9/9**; layout conformance **155/155** cases match Chromium;
+testsite **164/164 in Veyra and 164/164 in Chromium**. Perf on the testsite at
+1024x768, direct normal-mode run: `paint_overdraw_px=389753`,
+`paint_overdraw_extra_px=409538`, `full_frame_paints=1`,
+`damage_only_paints=200`, `paint_check_diff=0`, `scroll_check_maxdiff=0`,
+document height 11409. An earlier direct run landed in slow mode and measured
+`paint_overdraw_px=407243`, `paint_overdraw_extra_px=427085`,
+`full_frame_paints=1`, `damage_only_paints=200`, diffs 0; a borderline run
+before that was 390542 / 410327 and was rerun. Checks run
+`paint_overdraw_px=389159`, `paint_overdraw_extra_px=408944`,
+`full_frame_paints=4`, `damage_only_paints=199`, row/box/metric/text/image/
+content diffs 0 (`max_delta=0.0002`), bottom check `differing_bytes=0`, paint
+diff 0, scroll check 24 steps `maxdiff=0`; content 1024.00x11409.20, document
+height 11409.
+
+**Limits (also in `COMPATIBILITY.md`).** CSS-wide keywords (`inherit`,
+`initial`, `unset`, `revert`, `revert-layer`) in stylesheet SVG declarations
+are skipped, leaving the markup attribute or inline style; CSS
+`width`/`height` geometry supports px, percentages and zero-percent `calc()`
+only; an unresolvable or invalid `var()` and other unsupported functions
+(`calc()`, `min()`, `max()`, `clamp()`, `env()`, `color-mix()`,
+`light-dark()`) leave the markup attribute instead of resetting to the
+initial/inherited value; CSS geometry on nested `<svg>` is ignored as Chromium
+ignores it; a selector that depends on a symbol's original ancestor chain can
+apply to an injected symbol where Chromium's `<use>` shadow tree does not
+match it; CSS `d` accepts plain `path("...")` strings with simple escapes
+only, and open subpaths whose endpoints coincide are treated as closed for
+square caps; `visibility: hidden` keeps geometry boxes but still hides a whole
+painted subtree, so a descendant with `visibility: visible` does not override
+it; overflow values other than `visible` clip like hidden; dash lengths,
+offsets, stroke widths and square caps under non-uniform/skewed transforms use
+the maximum axis scale and device-space tangent; path `d`/points units are
+rejected as Chromium rejects them; external SVG intrinsic CSS units use the
+initial 16px font; `getComputedStyle` for SVG text does not serialize
+presentation-attribute `font-size` or `letter-spacing`; Dawn's search sprite
+still could not be retested because `dawn.dev` DNS did not resolve.
+
 ## Known gaps, ranked by impact
 
 Ranked by how many of the 31 sweep pages each one visibly affects.

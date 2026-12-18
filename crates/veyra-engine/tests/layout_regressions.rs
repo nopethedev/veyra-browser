@@ -459,7 +459,7 @@ fn svg_stylesheet_cascaded_presentations_and_geometry() {
                 ['vis','#outer-a .vis'], ['clip','#outer-b .clip'],
                 ['shapes','#shapes'], ['dash','#shapes .dash'], ['moved','#shapes .moved'],
                 ['groups','#groups'], ['grp','#groups .grp'],
-                ['hide','#hide'], ['gone','#hide .gone'], ['shown','#hide .shown'],
+                ['hide','#hide'], ['gone','#hide .gone'], ['ghost','#hide .ghost'], ['shown','#hide .shown'],
                 ['varfill','#hide .varfill'], ['usesym','#usesym'],
                 ['txt','#txt'], ['t','#txt text']
             ]) {
@@ -471,11 +471,9 @@ fn svg_stylesheet_cascaded_presentations_and_geometry() {
         "#,
     );
     let actual: serde_json::Value = serde_json::from_str(&out).unwrap();
-    // Chromium boxes. The visibility:hidden rect is hidden in paint but its
-    // stylesheet geometry still resolves; Veyra keeps its existing empty-box
-    // behavior for hidden SVG elements, so it is not asserted here.
+    // Chromium boxes, including the visibility:hidden rect's geometry.
     let expected: serde_json::Value = serde_json::from_str(
-        r#"{"outer-a":[0,0,140,100],"outer-b":[150,0,140,100],"vis":[70,10,50,50],"clip":[220,10,50,50],"shapes":[0,100,140,60],"dash":[0,100,24,24],"moved":[35,110,20,20],"groups":[150,100,140,60],"grp":[150,100,30,30],"hide":[0,160,140,60],"gone":[0,0,0,0],"shown":[50,160,20,20],"varfill":[80,160,20,20],"usesym":[150,160,140,60],"txt":[0,220,140,50]}"#,
+        r#"{"outer-a":[0,0,140,100],"outer-b":[150,0,140,100],"vis":[70,10,50,50],"clip":[220,10,50,50],"shapes":[0,100,140,60],"dash":[0,100,24,24],"moved":[35,110,20,20],"groups":[150,100,140,60],"grp":[150,100,30,30],"hide":[0,160,140,60],"gone":[0,0,0,0],"ghost":[25,160,20,20],"shown":[50,160,20,20],"varfill":[80,160,20,20],"usesym":[150,160,140,60],"txt":[0,220,140,50]}"#,
     )
     .unwrap();
     for (id, want) in expected.as_object().unwrap() {
@@ -512,4 +510,54 @@ fn svg_stylesheet_cascaded_presentations_and_geometry() {
     assert!(varfill.r > 130 && varfill.b > 130 && varfill.g < 80, "var() fill: {varfill:?}");
     let symbol = canvas.get(180, 190);
     assert!(symbol.r > 130 && symbol.b > 130 && symbol.g < 80, "injected symbol CSS fill: {symbol:?}");
+}
+
+#[test]
+fn svg_square_caps_css_d_and_visibility_boxes() {
+    let mut page = fixture("svg-leftovers.html");
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const r = {};
+            for (const id of ['pd','pnone','gh','gg','ghc','pd2']) {
+                const q = document.getElementById(id).getBoundingClientRect();
+                r[id] = [q.x, q.y, q.width, q.height].map(v => Math.round(v * 100) / 100);
+            }
+            return JSON.stringify(r);
+        })();
+        "#,
+    );
+    let actual: serde_json::Value = serde_json::from_str(&out).unwrap();
+    // Chromium boxes: CSS `d` replaces the markup path, `d: none` empties the
+    // box, and visibility:hidden elements (and their hidden group) keep geometry.
+    let expected: serde_json::Value = serde_json::from_str(
+        r#"{"pd":[0,0,5,5],"pnone":[0,0,0,0],"gh":[70,70,20,15],"gg":[95,70,15,15],"ghc":[95,70,15,15],"pd2":[10,130,40,30]}"#,
+    )
+    .unwrap();
+    assert_eq!(actual, expected, "leftover SVG boxes");
+    page.paint();
+    let canvas = page.paint();
+    let butt_out = canvas.get(26, 15);
+    assert!(butt_out.r > 220 && butt_out.g > 220, "butt line stops at the endpoint: {butt_out:?}");
+    let butt_in = canvas.get(34, 15);
+    assert!(butt_in.r < 80, "butt line paints inside: {butt_in:?}");
+    let square_start = canvas.get(26, 35);
+    assert!(square_start.r < 80, "square cap extends start: {square_start:?}");
+    let square_end = canvas.get(74, 35);
+    assert!(square_end.r < 80, "square cap extends end: {square_end:?}");
+    let square_out = canvas.get(22, 35);
+    assert!(square_out.r > 220, "square cap stops after half width: {square_out:?}");
+    let diagonal = canvas.get(82, 46);
+    assert!(diagonal.r < 80, "diagonal square cap: {diagonal:?}");
+    let css_path = canvas.get(25, 140);
+    assert!(css_path.b > 150 && css_path.r < 80, "CSS d path paints: {css_path:?}");
+    let old_path = canvas.get(2, 92);
+    assert!(old_path.r > 220 && old_path.g > 220 && old_path.b > 220, "markup d replaced: {old_path:?}");
+    let none = canvas.get(5, 75);
+    assert!(none.r > 220 && none.g > 220 && none.b > 220, "CSS d none hides markup path: {none:?}");
+    let ghost = canvas.get(80, 75);
+    assert!(ghost.r > 220 && ghost.g > 220 && ghost.b > 220, "visibility hidden rect: {ghost:?}");
+    let ghost_child = canvas.get(100, 75);
+    assert!(ghost_child.r > 220 && ghost_child.g > 220 && ghost_child.b > 220, "visibility hidden group child: {ghost_child:?}");
 }

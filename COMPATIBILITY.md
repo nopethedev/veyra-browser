@@ -383,6 +383,31 @@ What was wrong and what changed:
   Chromium for nested viewports, clipping/overflow, stroke width, invalid points
   and external SVG image boxes.
 
+- **SVG square line caps, CSS `d` path data and hidden DOM boxes (Round 123).**
+  `stroke-linecap: square` now extends the first and last segments of each
+  open SVG subpath (including each dashed piece) by half the stroke width
+  along the segment tangent, instead of rendering as a butt cap. Closed
+  subpaths, whose endpoint repeats the first point, get no square caps. The
+  CSS `d` property is cascaded like the other SVG presentation properties:
+  `path("...")` data is decoded and `none` empties the path, in both the
+  rasteriser and the DOM `Measurer`, and overrides the markup `d` attribute.
+  `visibility: hidden` SVG elements and their descendants now keep their
+  geometry in DOM boxes as Chromium does, while painting still hides them;
+  `display: none` and non-rendered definition containers keep empty boxes.
+  Pinned by two new `veyra-paint` unit tests
+  (`square_caps_extend_open_subpaths_not_closed_shapes`,
+  `visibility_hidden_keeps_svg_boxes_but_display_none_does_not`) and engine
+  regression `svg_square_caps_css_d_and_visibility_boxes` against
+  `tests/fixtures/svg-leftovers.html` (6 boxes and 11 pixels; a Chromium probe
+  matched the geometry, CSS path and cap pixels). Approximations: CSS `d`
+  accepts plain `path("...")` strings with simple backslash escapes; CSS hex
+  escapes and other functions leave the markup `d` in charge; an open subpath
+  whose last point equals its first is treated as closed for square caps; and
+  square caps under non-uniform/skewed transforms extend in device space along
+  the mapped segment with the existing maximum-axis stroke-width scaling.
+  `visibility: hidden` still hides a whole painted subtree, so a descendant
+  with `visibility: visible` does not override it.
+
 - **SVG stylesheet-cascaded presentation properties and geometry (Round 122).**
   Stylesheet declarations for SVG presentation properties now reach both the
   SVG rasteriser and the DOM `Measurer`, not only markup presentation
@@ -553,21 +578,24 @@ Ordered by how much they cost on real pages.
    zero-percent `calc()` only; an unresolvable or invalid `var()` and other
    unsupported functions (`calc()`, `min()`, `max()`, `clamp()`, `env()`,
    `color-mix()`, `light-dark()`) leave the markup attribute instead of
-   resetting to the initial/inherited value; CSS geometry on nested `<svg>` is ignored as Chromium ignores it (shape geometry
-   applies); a selector that depends on a symbol's original ancestor chain can
-   apply to an injected symbol where Chromium's `<use>` shadow tree does not
-   match it; `visibility: hidden` SVG elements report empty DOM boxes; overflow
-   values other than `visible` (including scroll/auto) clip like hidden; square
-   stroke caps render as butt caps; dash lengths, offsets and stroke widths
-   under non-uniform/skewed transforms use the transform's maximum axis scale
-   rather than exact elliptical path length; path `d`/points units remain
-   rejected as Chromium does, and the CSS `d` property is unsupported; external
-   SVG intrinsic CSS units resolve `em`/`ex`/`rem` against the initial 16px font
-   because an image has no page font context; `getComputedStyle` for SVG text
-   still does not serialize presentation-attribute `font-size` or
-   `letter-spacing` (the rasteriser and DOM boxes do apply them); and Dawn's
-   search-sprite icon could not be retested while `dawn.dev` DNS did not
-   resolve.
+   resetting to the initial/inherited value; CSS geometry on nested `<svg>` is
+   ignored as Chromium ignores it (shape geometry applies); a selector that
+   depends on a symbol's original ancestor chain can apply to an injected
+   symbol where Chromium's `<use>` shadow tree does not match it; CSS `d`
+   accepts plain `path("...")` strings with simple escapes only, and open
+   subpaths whose endpoints coincide are treated as closed for square caps;
+   `visibility: hidden` keeps geometry boxes but still hides a whole painted
+   subtree, so a descendant with `visibility: visible` does not override it;
+   overflow values other than `visible` (including scroll/auto) clip like
+   hidden; dash lengths, offsets, stroke widths and square caps under
+   non-uniform/skewed transforms use the transform's maximum axis scale and
+   device-space tangent rather than exact elliptical paths; path `d`/points
+   units remain rejected as Chromium does; external SVG intrinsic CSS units
+   resolve `em`/`ex`/`rem` against the initial 16px font because an image has
+   no page font context; `getComputedStyle` for SVG text still does not
+   serialize presentation-attribute `font-size` or `letter-spacing` (the
+   rasteriser and DOM boxes do apply them); and Dawn's search-sprite icon could
+   not be retested while `dawn.dev` DNS did not resolve.
 4. **`compare_sites.mjs`** prints deltas but asserts nothing, so a rendering
    regression does not fail a run.
 5. **CI packaging** (fixed this pass): the alpha workflow staged the fresh
