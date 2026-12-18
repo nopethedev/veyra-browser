@@ -139,7 +139,7 @@ impl PortHub {
         self.new_channel_owned(owner, owner)
     }
 
-    fn new_channel_owned(&self, owner_a: u64, owner_b: u64) -> (u64, u64) {
+    pub(crate) fn new_channel_owned(&self, owner_a: u64, owner_b: u64) -> (u64, u64) {
         let mut h = self.inner.lock().unwrap();
         h.next_id += 1;
         let a = h.next_id;
@@ -210,7 +210,7 @@ impl PortHub {
         h.inboxes.remove(&id);
     }
 
-    fn close_owner(&self, owner: u64) {
+    pub(crate) fn close_owner(&self, owner: u64) {
         let mut h = self.inner.lock().unwrap();
         let mut drop_ids = Vec::new();
         for (&id, ep) in h.endpoints.iter_mut() {
@@ -224,7 +224,16 @@ impl PortHub {
         }
     }
 
-    fn take(&self, owner: u64, limit: usize) -> Vec<(u64, WireMessage)> {
+    pub(crate) fn requeue(&self, endpoint_id: u64, wire: WireMessage) {
+        let mut h = self.inner.lock().unwrap();
+        if let Some(ep) = h.endpoints.get(&endpoint_id) {
+            if !ep.closed {
+                h.inboxes.entry(endpoint_id).or_default().push_front(wire);
+            }
+        }
+    }
+
+    pub(crate) fn take(&self, owner: u64, limit: usize) -> Vec<(u64, WireMessage)> {
         let mut h = self.inner.lock().unwrap();
         let mut out = Vec::new();
         if limit == 0 {
@@ -299,6 +308,21 @@ pub fn wire_from_value(it: &mut Interp, v: &Value) -> Result<WireValue, String> 
 /// detached after the whole object graph cloned successfully.
 pub fn wire_from_message(it: &mut Interp, v: &Value, transfer: &Value) -> Result<WireMessage, String> {
     encode_message(it, v, transfer, None, 0, 0)
+}
+
+pub(crate) fn encode_for_hub(
+    it: &mut Interp,
+    v: &Value,
+    transfer: &Value,
+    hub: Arc<PortHub>,
+    source_owner: u64,
+    target_owner: u64,
+) -> Result<WireMessage, String> {
+    encode_message(it, v, transfer, Some(hub), source_owner, target_owner)
+}
+
+pub(crate) fn decode_wire(it: &mut Interp, msg: &WireMessage) -> Result<(Value, Vec<Value>), JsError> {
+    decode_message(it, msg)
 }
 
 fn encode_message(
@@ -1204,16 +1228,16 @@ struct SharedWorkerStart {
     name: String,
 }
 
-struct WorkerHost {
-    client: Arc<Client>,
-    blobs: Arc<BlobUrls>,
-    base: String,
-    origin: String,
-    start: Instant,
-    seed: u64,
-    logs: Vec<String>,
-    preloaded_url: Option<String>,
-    preloaded: Option<Vec<u8>>,
+pub(crate) struct WorkerHost {
+    pub(crate) client: Arc<Client>,
+    pub(crate) blobs: Arc<BlobUrls>,
+    pub(crate) base: String,
+    pub(crate) origin: String,
+    pub(crate) start: Instant,
+    pub(crate) seed: u64,
+    pub(crate) logs: Vec<String>,
+    pub(crate) preloaded_url: Option<String>,
+    pub(crate) preloaded: Option<Vec<u8>>,
 }
 
 impl Host for WorkerHost {
@@ -1475,7 +1499,7 @@ impl Host for WorkerHost {
     }
 }
 
-fn resolve_against(base: &str, url: &str) -> String {
+pub(crate) fn resolve_against(base: &str, url: &str) -> String {
     let trimmed = url.trim();
     match Url::parse(base) {
         Some(b) => b.resolve(trimmed).to_string(),
@@ -1844,7 +1868,7 @@ fn install_shared_worker_connect(it: &mut Interp, env: WorkerCtorEnv) {
     define(&it.global, "__veyraSharedWorkerConnect", f);
 }
 
-fn install_port_helpers(it: &mut Interp, hub: Arc<PortHub>, owner: u64) {
+pub(crate) fn install_port_helpers(it: &mut Interp, hub: Arc<PortHub>, owner: u64) {
     let h = hub.clone();
     let channel = it.native("__veyraPortChannel", 0, move |it, _, _| {
         let (a, b) = h.new_channel(owner);
@@ -2062,7 +2086,7 @@ fn construct_worker(
     Ok(Value::Object(obj))
 }
 
-fn origin_string(url: &Url) -> String {
+pub(crate) fn origin_string(url: &Url) -> String {
     if matrix_origin_scheme(&url.scheme) && !url.host.is_empty() {
         let mut s = format!("{}://{}", url.scheme, url.host);
         if let Some(p) = url.port {
@@ -2150,7 +2174,7 @@ fn worker_navigator_value(it: &mut Interp) -> Value {
     obj
 }
 
-fn set_worker_global(it: &mut Interp, name: &str, value: Value) {
+pub(crate) fn set_worker_global(it: &mut Interp, name: &str, value: Value) {
     it.set_global(name, value.clone());
     define(&it.global, name, value);
 }
@@ -2159,7 +2183,7 @@ fn set_worker_global(it: &mut Interp, name: &str, value: Value) {
 // Worker thread
 // ---------------------------------------------------------------------------
 
-fn install_worker_common_natives(
+pub(crate) fn install_worker_common_natives(
     it: &mut Interp,
     client: Arc<Client>,
     blobs: Arc<BlobUrls>,
@@ -2311,7 +2335,7 @@ fn install_worker_common_natives(
     }
 }
 
-fn sync_worker_globals(it: &mut Interp) {
+pub(crate) fn sync_worker_globals(it: &mut Interp) {
     for name in [
         "addEventListener",
         "removeEventListener",
@@ -3131,6 +3155,20 @@ pub fn deliver_events(it: &mut Interp, state: &Rc<RefCell<DomState>>) -> bool {
             Err(e) => it
                 .host
                 .log("error", &format!("port message delivery: {e}")),
+        }
+    }
+    let sw = match state.try_borrow() {
+        Ok(s) => s
+            .service_workers
+            .clone()
+            .map(|r| (r, s.sw_client_id)),
+        Err(_) => None,
+    };
+    if let Some((registry, client_id)) = sw {
+        if client_id != 0
+            && crate::service_worker::deliver_page_events(it, &registry, client_id)
+        {
+            any = true;
         }
     }
     any

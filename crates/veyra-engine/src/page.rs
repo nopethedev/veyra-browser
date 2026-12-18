@@ -103,6 +103,9 @@ pub struct LoadOptions {
     /// Shared workers for this browser session. `None` creates a private
     /// registry for a standalone page.
     pub shared_workers: Option<std::sync::Arc<crate::worker::SharedWorkerRegistry>>,
+    /// ServiceWorker registry for this browser session. `None` uses the
+    /// shared standalone default.
+    pub service_workers: Option<std::sync::Arc<crate::service_worker::ServiceWorkerRegistry>>,
 }
 
 impl Default for LoadOptions {
@@ -121,6 +124,7 @@ impl Default for LoadOptions {
             downloads: None,
             port_hub: None,
             shared_workers: None,
+            service_workers: None,
         }
     }
 }
@@ -357,6 +361,8 @@ struct PageHost {
     extension_war: Vec<(String, Vec<veyra_ext::WebAccessibleResource>)>,
     ws: veyra_net::WebSocketManager,
     es: veyra_net::EventSourceManager,
+    service_workers: Option<std::sync::Arc<crate::service_worker::ServiceWorkerRegistry>>,
+    sw_client_id: u64,
 }
 
 const CORS_SAFELISTED_RESPONSE_HEADERS: &[&str] = &[
@@ -580,6 +586,26 @@ impl Host for PageHost {
         };
         if !matches!(credentials, "" | "omit" | "same-origin" | "include") {
             return Err(format!("fetch: invalid credentials mode {credentials:?}"));
+        }
+        if matches!(target.scheme.as_str(), "http" | "https") {
+            if let Some(sw) = &self.service_workers {
+                if let Some(res) = sw.dispatch_client_fetch(
+                    self.sw_client_id,
+                    &target.to_string(),
+                    method,
+                    headers,
+                    body,
+                    redirect,
+                    mode,
+                    credentials,
+                    "",
+                ) {
+                    return match res {
+                        Ok(r) => Ok(r.into_fetch_response()),
+                        Err(e) => Err(format!("Failed to fetch: {e}")),
+                    };
+                }
+            }
         }
         if target.scheme == "blob" {
             let entry = self.blobs.get(&target.to_string()).ok_or_else(|| {
@@ -1473,6 +1499,17 @@ pub fn extension_path(dirs: &[(String, PathBuf)], url: &Url) -> Option<PathBuf> 
 /// Fetches the document for a navigation. Local schemes are read directly and
 /// a failed request becomes the error page, so the window still says why.
 pub fn fetch_document(client: &Client, url: &str, extensions: &[(String, PathBuf)]) -> LoadedDocument {
+    fetch_document_with_service_worker(client, url, extensions, None)
+}
+
+/// Fetches a navigation document, letting a controlling ServiceWorker answer
+/// the navigation in its scope before the network is used.
+pub fn fetch_document_with_service_worker(
+    client: &Client,
+    url: &str,
+    extensions: &[(String, PathBuf)],
+    service_workers: Option<&std::sync::Arc<crate::service_worker::ServiceWorkerRegistry>>,
+) -> LoadedDocument {
     let started = Instant::now();
     let target = Url::parse(url).unwrap_or_else(|| Url::parse("about:blank").unwrap());
     let response = if target.scheme == "file" {
@@ -1530,7 +1567,19 @@ pub fn fetch_document(client: &Client, url: &str, extensions: &[(String, PathBuf
             elapsed_ms: 0,
         })
     } else {
-        client.fetch(Request::get(target.to_string()).kind(ResourceType::Document))
+        let intercepted = if matches!(target.scheme.as_str(), "http" | "https") {
+            service_workers.and_then(|sw| sw.dispatch_navigation(&target.to_string()))
+        } else {
+            None
+        };
+        match intercepted {
+            Some(Ok(resp)) => Ok(resp.into_net_response(&target)),
+            Some(Err(e)) => Err(veyra_net::NetError::Io(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                e,
+            ))),
+            None => client.fetch(Request::get(target.to_string()).kind(ResourceType::Document)),
+        }
     };
     match response {
         Ok(r) => {
@@ -2135,7 +2184,12 @@ impl Drop for Page {
     fn drop(&mut self) {
         if let Ok(s) = self.state.try_borrow() {
             let workers = s.workers.clone();
+            let sw = s.service_workers.clone();
+            let cid = s.sw_client_id;
             drop(s);
+            if let Some(reg) = sw {
+                reg.close_client(cid);
+            }
             workers.borrow_mut().terminate_all();
         }
         self.js.host.ws_shutdown();
@@ -2352,7 +2406,16 @@ impl Page {
     ) -> Page {
         let started = Instant::now();
         let fetch_started = Instant::now();
-        let loaded = fetch_document(&client, url, &opts.extensions);
+        let sw_nav = opts
+            .service_workers
+            .clone()
+            .unwrap_or_else(crate::service_worker::default_registry);
+        let loaded = fetch_document_with_service_worker(
+            &client,
+            url,
+            &opts.extensions,
+            Some(&sw_nav),
+        );
         let fetch_ms = fetch_started.elapsed().as_millis() as u64;
         let mut page = Page::start_load(client, loaded, opts);
         page.timings.fetch_ms = fetch_ms;
@@ -2429,16 +2492,7 @@ impl Page {
         {
             let hub = match opts.port_hub.clone() {
                 Some(h) => h,
-                None => {
-                    static DEFAULT_HUB: std::sync::OnceLock<
-                        std::sync::Arc<crate::worker::PortHub>,
-                    > = std::sync::OnceLock::new();
-                    DEFAULT_HUB
-                        .get_or_init(|| {
-                            std::sync::Arc::new(crate::worker::PortHub::default())
-                        })
-                        .clone()
-                }
+                None => crate::service_worker::default_hub(),
             };
             let shared = match opts.shared_workers.clone() {
                 Some(s) => s,
@@ -2459,6 +2513,16 @@ impl Page {
                 crate::worker::WorkerRegistry::with_hub(hub, shared),
             ));
         }
+        let sw_registry = opts
+            .service_workers
+            .clone()
+            .unwrap_or_else(crate::service_worker::default_registry);
+        let sw_client_id = {
+            let owner = state.borrow().workers.borrow().owner();
+            sw_registry.register_client(&origin_of(&url.to_string()), &url.to_string(), owner)
+        };
+        state.borrow_mut().service_workers = Some(sw_registry.clone());
+        state.borrow_mut().sw_client_id = sw_client_id;
         let fonts = Rc::new(FontSystem::new());
         startup("fonts");
         state.borrow_mut().canvas_fonts = Some(fonts.clone());
@@ -2509,6 +2573,8 @@ impl Page {
             extension_war: opts.extensions_war.clone(),
             ws: veyra_net::WebSocketManager::new(client.tls_config()),
             es: veyra_net::EventSourceManager::new(client.clone()),
+            service_workers: Some(sw_registry.clone()),
+            sw_client_id,
         };
         let mut js = Interp::new(Box::new(host));
         js.set_now(0.0);
@@ -2673,8 +2739,17 @@ impl Page {
     pub fn poll_load(&mut self) -> LoadStep {
         if !self.preload_scanned {
             self.preload_scanned = true;
-            let opts = LoadOptions { viewport: self.viewport, scripts: self.scripts_enabled, ..LoadOptions::default() };
-            prefetch_subresources(&self.client, &self.state.borrow(), &opts);
+            let controlled = {
+                let s = self.state.borrow();
+                s.service_workers
+                    .as_ref()
+                    .map(|r| r.has_controller(s.sw_client_id))
+                    .unwrap_or(false)
+            };
+            if !controlled {
+                let opts = LoadOptions { viewport: self.viewport, scripts: self.scripts_enabled, ..LoadOptions::default() };
+                prefetch_subresources(&self.client, &self.state.borrow(), &opts);
+            }
         }
         self.drain_image_fetches();
         let Some(mut jobs) = self.load_jobs.take() else {
@@ -6283,6 +6358,29 @@ impl Page {
                 sync_settled += 1;
                 continue;
             }
+            if let Some(res) = self.sw_subresource(&url, "GET", "image") {
+                match res {
+                    Ok(resp) if resp.status < 400 => {
+                        if !self.state.borrow_mut().images.insert_bytes(&key, &resp.body) {
+                            self.state.borrow_mut().images.mark_failed(&key);
+                        } else {
+                            added += 1;
+                        }
+                    }
+                    Ok(resp) => {
+                        if debug_images {
+                            eprintln!("IMG sw-http-{} {key}", resp.status);
+                        }
+                        self.state.borrow_mut().images.mark_failed(&key);
+                    }
+                    Err(e) => {
+                        self.errors.push(format!("image {url}: {e}"));
+                        self.state.borrow_mut().images.mark_failed(&key);
+                    }
+                }
+                sync_settled += 1;
+                continue;
+            }
             // In the window, a slow image host must not hold a frame (or the
             // load) hostage. Queue HTTP(S) images on workers and decode the
             // results as they arrive; batch callers keep the synchronous path.
@@ -6693,6 +6791,14 @@ impl Page {
         }
         let fetched = if self.is_local_url(&url) {
             self.local_bytes(&url).map(|body| (body, url.clone()))
+        } else if let Some(res) = self.sw_subresource(&url, "GET", "style") {
+            match res {
+                Ok(resp) if resp.status < 400 => {
+                    let final_url = Url::parse(&resp.url).unwrap_or_else(|| url.clone());
+                    Some((resp.body, final_url))
+                }
+                _ => None,
+            }
         } else {
             self.client
                 .fetch(Request::get(key.clone()).kind(ResourceType::StyleSheet))
@@ -6949,13 +7055,28 @@ impl Page {
                         .ok_or_else(|| format!("module {key}: not found"))?;
                     String::from_utf8_lossy(&bytes).to_string()
                 } else {
-                    let request = Request::get(key.to_string()).kind(ResourceType::Script);
-                    let resp = self.client.fetch(request).map_err(|e| format!("module {key}: {e}"))?;
-                    if resp.body.len() > self.max_script_bytes {
+                    let body = if let Some(res) = Url::parse(key)
+                        .and_then(|u| self.sw_subresource(&u, "GET", "script"))
+                    {
+                        match res {
+                            Ok(resp) => {
+                                if resp.status >= 400 {
+                                    return Err(format!("module {key}: HTTP {}", resp.status));
+                                }
+                                resp.body
+                            }
+                            Err(e) => return Err(format!("module {key}: {e}")),
+                        }
+                    } else {
+                        let request = Request::get(key.to_string()).kind(ResourceType::Script);
+                        let resp = self.client.fetch(request).map_err(|e| format!("module {key}: {e}"))?;
+                        resp.body
+                    };
+                    if body.len() > self.max_script_bytes {
                         stack.pop();
                         return Err(format!("module too large: {key}"));
                     }
-                    String::from_utf8_lossy(&resp.body).to_string()
+                    String::from_utf8_lossy(&body).to_string()
                 }
             }
         };
@@ -7280,6 +7401,31 @@ impl Page {
             .map(|e| e.bytes)
     }
 
+    fn sw_subresource(
+        &self,
+        url: &Url,
+        method: &str,
+        destination: &str,
+    ) -> Option<Result<crate::service_worker::SwResponse, String>> {
+        let s = self.state.borrow();
+        let sw = s.service_workers.clone()?;
+        let cid = s.sw_client_id;
+        if cid == 0 {
+            return None;
+        }
+        sw.dispatch_client_fetch(
+            cid,
+            &url.to_string(),
+            method,
+            &[],
+            None,
+            "follow",
+            "no-cors",
+            "same-origin",
+            destination,
+        )
+    }
+
     fn fetch_script(&mut self, url: &Url) -> Result<String, String> {
         let bytes = if url.scheme == "blob" {
             self.blob_url_bytes(url).ok_or_else(|| "revoked or unknown blob: URL".to_string())?
@@ -7290,6 +7436,16 @@ impl Page {
         } else if url.scheme == "file" || url.scheme == "chrome-extension" {
             self.local_bytes(url)
                 .ok_or_else(|| format!("{} resource not found", url.scheme))?
+        } else if let Some(res) = self.sw_subresource(url, "GET", "script") {
+            match res {
+                Ok(resp) => {
+                    if resp.status >= 400 {
+                        return Err(format!("HTTP {}", resp.status));
+                    }
+                    resp.body
+                }
+                Err(e) => return Err(e),
+            }
         } else {
             let resp = self
                 .client

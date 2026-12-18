@@ -4142,9 +4142,22 @@ pub fn install(it: &mut Interp) {
             Some(o) if it.constructing => Value::Object(o.clone()),
             _ => it.object(),
         };
-        let body = match args.first() {
-            Some(v) if !v.is_nullish() => it.to_string(v)?,
-            _ => String::new(),
+        let (body, body_bytes): (String, Vec<u8>) = match args.first() {
+            Some(v) if !v.is_nullish() => {
+                let mut raw = crate::typed::buffer_source_bytes(&v);
+                if raw.is_none() {
+                    if let Ok(b) = it.get_member(v.clone(), "_bytes") {
+                        raw = crate::typed::buffer_source_bytes(&b);
+                    }
+                }
+                if let Some(bytes) = raw {
+                    (String::from_utf8_lossy(&bytes).to_string(), bytes)
+                } else {
+                    let text = it.to_string(v)?;
+                    (text.clone(), text.into_bytes())
+                }
+            }
+            _ => (String::new(), Vec::new()),
         };
         let mut status = 200.0;
         let mut status_text = String::new();
@@ -4171,6 +4184,11 @@ pub fn install(it: &mut Interp) {
             define(o, "bodyUsed", Value::Bool(false));
             define(o, "headers", headers);
             define(o, "__body", Value::string(body.clone()));
+            define(
+                o,
+                "__body_bytes",
+                it.array_from(body_bytes.iter().map(|b| Value::Number(*b as f64)).collect()),
+            );
             define(o, "text", it.native("text", 0, {
                 let body = body.clone();
                 move |it, _, _| {
@@ -4187,6 +4205,24 @@ pub fn install(it: &mut Interp) {
                         Ok(v) => it.resolve_promise(&d, v),
                         Err(e) => { let ev = it.error_value(&e); it.reject_promise(&d, ev); }
                     }
+                    Ok(p)
+                }
+            }));
+            define(o, "arrayBuffer", it.native("arrayBuffer", 0, {
+                let raw = body_bytes.clone();
+                move |it, _, _| {
+                    let (p, d) = it.new_promise();
+                    let (buf, _) = crate::typed::new_buffer(it, raw.clone());
+                    it.resolve_promise(&d, Value::Object(buf));
+                    Ok(p)
+                }
+            }));
+            define(o, "bytes", it.native("bytes", 0, {
+                let raw = body_bytes.clone();
+                move |it, _, _| {
+                    let (p, d) = it.new_promise();
+                    let arr = crate::typed::uint8_array(it, raw.clone());
+                    it.resolve_promise(&d, arr);
                     Ok(p)
                 }
             }));
@@ -5842,6 +5878,12 @@ fn make_response(it: &mut Interp, resp: crate::host::FetchResponse) -> Value {
         }
         define(o, "headers", headers);
         let body = resp.body;
+        define(o, "__body", Value::string(body.clone()));
+        define(
+            o,
+            "__body_bytes",
+            it.array_from(raw.iter().map(|b| Value::Number(*b as f64)).collect()),
+        );
         define(o, "text", it.native("text", 0, {
             let body = body.clone();
             move |it, _, _| {

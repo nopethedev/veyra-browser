@@ -18,7 +18,7 @@ use veyra_common::{Point, Size, Url};
 use veyra_net::{Client, Request, ResourceType};
 
 use crate::extensions::ExtensionHost;
-use crate::page::{fetch_document, LoadOptions, LoadStep, LoadedDocument, Page};
+use crate::page::{fetch_document_with_service_worker, LoadOptions, LoadStep, LoadedDocument, Page};
 
 pub struct Tab {
     /// Stable ID for `chrome.tabs`; it does not change when tabs reorder.
@@ -98,6 +98,7 @@ pub struct Browser {
     /// Shared port hub and shared-worker registry for this browser session.
     pub port_hub: Arc<crate::worker::PortHub>,
     pub shared_workers: Arc<crate::worker::SharedWorkerRegistry>,
+    pub service_workers: Arc<crate::service_worker::ServiceWorkerRegistry>,
     pub profile: Option<PathBuf>,
     /// Loaded unpacked extensions, their background runtimes and persistence.
     pub extensions: Rc<RefCell<ExtensionHost>>,
@@ -119,6 +120,9 @@ impl Browser {
         let client = Arc::new(Client::new().unwrap_or_else(|_| Client::default()));
         let port_hub = Arc::new(crate::worker::PortHub::default());
         let shared_workers = Arc::new(crate::worker::SharedWorkerRegistry::new(port_hub.clone()));
+        let service_workers = Arc::new(crate::service_worker::ServiceWorkerRegistry::new(
+            port_hub.clone(),
+        ));
         let mut browser = Browser {
             tabs: Vec::new(),
             active: 0,
@@ -129,6 +133,7 @@ impl Browser {
             client,
             port_hub,
             shared_workers,
+            service_workers,
             profile: default_profile(),
             extensions: ExtensionHost::new(None),
             settings: Rc::new(RefCell::new(crate::settings::Settings::default())),
@@ -433,6 +438,7 @@ impl Browser {
             downloads: Some(self.downloads.clone()),
             port_hub: Some(self.port_hub.clone()),
             shared_workers: Some(self.shared_workers.clone()),
+            service_workers: Some(self.service_workers.clone()),
         }
     }
 
@@ -681,8 +687,14 @@ impl Browser {
         let (tx, rx) = mpsc::channel();
         let request = target.to_string();
         let extension_dirs = self.options().extensions;
+        let service_workers = self.service_workers.clone();
         std::thread::spawn(move || {
-            let loaded = fetch_document(&client, &request, &extension_dirs);
+            let loaded = fetch_document_with_service_worker(
+                &client,
+                &request,
+                &extension_dirs,
+                Some(&service_workers),
+            );
             let _ = tx.send(loaded);
         });
         if let Some(t) = self.tabs.get_mut(tab) {
@@ -1619,6 +1631,7 @@ mod tests {
                 downloads: None,
                 port_hub: None,
                 shared_workers: None,
+                service_workers: None,
             },
         );
         browser.building = Some(page);

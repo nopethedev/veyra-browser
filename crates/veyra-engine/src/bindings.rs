@@ -1197,26 +1197,6 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             }));
         }
         define(n, "permissions", permissions);
-        let sw = it.object();
-        if let Some(s) = sw.as_object() {
-            define(s, "controller", Value::Null);
-            define(s, "ready", {
-                let (p, d) = it.new_promise();
-                it.resolve_promise(&d, it.object());
-                p
-            });
-            define(s, "register", it.native("register", 1, |it, _, _| {
-                let (p, d) = it.new_promise();
-                it.resolve_promise(&d, it.object());
-                Ok(p)
-            }));
-            define(s, "getRegistrations", it.native("getRegistrations", 0, |it, _, _| {
-                let (p, d) = it.new_promise();
-                it.resolve_promise(&d, it.array_from(vec![]));
-                Ok(p)
-            }));
-        }
-        define(n, "serviceWorker", sw);
         define(n, "userAgent", Value::string(veyra_common::USER_AGENT));
         define(
             n,
@@ -1273,6 +1253,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
         define(n, "userAgentData", ua_data);
     }
     it.set_global("navigator", nav);
+    crate::service_worker::install_page(it, state.clone());
 
     for (name, session) in [("localStorage", false), ("sessionStorage", true)] {
         let storage = make_storage(it, &state, session);
