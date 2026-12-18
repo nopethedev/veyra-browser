@@ -52,6 +52,33 @@ pub struct Timer {
     pub args: Vec<Value>,
 }
 
+/// Lifecycle of a resumable module evaluation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ModuleRunState {
+    Running,
+    Done,
+    Failed,
+}
+
+/// A module body evaluated through the generator state machine so top-level
+/// `await` can suspend and continue, including across event-loop turns.
+pub struct ModuleRun {
+    pub gen: Rc<RefCell<GenState>>,
+    pub state: ModuleRunState,
+    pub error: Option<JsError>,
+    pub result: Value,
+    pub exports: HashMap<String, Value>,
+    pub export_names: Vec<(String, String)>,
+    pub namespace: Option<Value>,
+}
+
+enum ModuleAwaitAction {
+    Next(Value),
+    Throw(Value),
+    Waiting,
+    Failed(JsError),
+}
+
 pub struct Intrinsics {
     pub object_proto: ObjRef,
     pub function_proto: ObjRef,
@@ -1107,6 +1134,270 @@ impl Interp {
 
     pub fn take_pending_imports(&mut self) -> Vec<(String, String, Value, Value)> {
         std::mem::take(&mut self.pending_imports)
+    }
+
+    /// Starts evaluating a module body with the generator state machine, so
+    /// top-level `await` can suspend anywhere (including nested blocks, loops
+    /// and `try`/`catch`) and continue from the exact point later. The returned
+    /// run is live: `pump_module_run` runs synchronous work and attaches
+    /// reactions for pending awaits; callers poll its state for completion.
+    pub fn start_module_run(
+        &mut self,
+        module: &crate::ast::ModuleAst,
+        imports: &HashMap<String, Value>,
+        url: &str,
+        namespace: Option<Value>,
+    ) -> Rc<RefCell<ModuleRun>> {
+        let _registry_guard = self.enter_registry();
+        let env = Env::new(Some(self.global_env.clone()), Value::Object(self.global.clone()), true);
+        env.borrow_mut().vars.insert(
+            "__module_url__".into(),
+            Binding { value: Value::string(url.to_string()), mutable: false },
+        );
+        for (name, value) in imports {
+            env.borrow_mut().vars.insert(
+                name.clone(),
+                Binding { value: value.clone(), mutable: false },
+            );
+        }
+        let node = Rc::new(FnNode {
+            name: Some("module".into()),
+            span: None,
+            params: Vec::new(),
+            body: FnBody::Block(module.body.clone()),
+            is_arrow: true,
+            is_async: false,
+            is_generator: true,
+            self_bind: false,
+            is_method: false,
+            line: 1,
+        });
+        let prev_source = self.current_source.replace(url.to_string());
+        let func_val = self.make_user_function(node, env, true, None);
+        self.current_source = prev_source;
+        let func = match func_val.as_object().and_then(|o| match &o.borrow().kind {
+            ObjKind::Function(Func::User(u)) => Some(u.clone()),
+            _ => None,
+        }) {
+            Some(u) => u,
+            None => {
+                let node = Rc::new(FnNode {
+                    name: Some("module".into()),
+                    span: None,
+                    params: Vec::new(),
+                    body: FnBody::Block(Vec::new()),
+                    is_arrow: true,
+                    is_async: false,
+                    is_generator: true,
+                    self_bind: false,
+                    is_method: false,
+                    line: 1,
+                });
+                let val = self.make_user_function(node, self.global_env.clone(), true, None);
+                match val.as_object().and_then(|o| match &o.borrow().kind {
+                    ObjKind::Function(Func::User(u)) => Some(u.clone()),
+                    _ => None,
+                }) {
+                    Some(u) => u,
+                    None => unreachable!(),
+                }
+            }
+        };
+        let this = env_this(&func.closure);
+        let gen = Rc::new(RefCell::new(GenState {
+            func,
+            this,
+            self_value: Value::Undefined,
+            args: Vec::new(),
+            env: None,
+            started: false,
+            done: false,
+            path: vec![0],
+            sent: HashMap::new(),
+            delegates: HashMap::new(),
+            loops: Vec::new(),
+            envs: Vec::new(),
+            branch: Vec::new(),
+            pending: None,
+            suspend_depth: 0,
+            steps: 0,
+            frame: 0,
+            delivery: None,
+            result: Value::Undefined,
+        }));
+        let run = Rc::new(RefCell::new(ModuleRun {
+            gen,
+            state: ModuleRunState::Running,
+            error: None,
+            result: Value::Undefined,
+            exports: HashMap::new(),
+            export_names: module.exports.clone(),
+            namespace,
+        }));
+        self.flush_module_run_exports(&run);
+        self.pump_module_run(&run, GenStep::Next, Value::Undefined);
+        run
+    }
+
+    fn flush_module_run_exports(&mut self, run: &Rc<RefCell<ModuleRun>>) {
+        let (gen, names, namespace) = {
+            let r = run.borrow();
+            (r.gen.clone(), r.export_names.clone(), r.namespace.clone())
+        };
+        let Some(env) = gen.borrow().env.clone() else { return };
+        let mut exports = HashMap::new();
+        for (export, local) in names {
+            if let Some(value) = lookup(&env, &local) {
+                exports.insert(export.clone(), value.clone());
+                if let Some(ns) = namespace.as_ref().and_then(|n| n.as_object()) {
+                    define(&ns, &export, value);
+                }
+            }
+        }
+        if let Some(ns) = namespace.as_ref().and_then(|n| n.as_object()) {
+            define(&ns, "__esModule", Value::Bool(true));
+        }
+        run.borrow_mut().exports = exports;
+    }
+
+    fn pump_module_run(
+        &mut self,
+        run: &Rc<RefCell<ModuleRun>>,
+        mut step: GenStep,
+        mut arg: Value,
+    ) {
+        loop {
+            if run.borrow().state != ModuleRunState::Running {
+                return;
+            }
+            let gen = run.borrow().gen.clone();
+            let res = match self.generator_step(&gen, step, arg) {
+                Ok(v) => v,
+                Err(e) => {
+                    let mut r = run.borrow_mut();
+                    r.state = ModuleRunState::Failed;
+                    r.error = Some(e);
+                    return;
+                }
+            };
+            let done = match self.get_member(res.clone(), "done") {
+                Ok(v) => v.truthy(),
+                Err(e) => {
+                    let mut r = run.borrow_mut();
+                    r.state = ModuleRunState::Failed;
+                    r.error = Some(e);
+                    return;
+                }
+            };
+            let value = match self.get_member(res, "value") {
+                Ok(v) => v,
+                Err(e) => {
+                    let mut r = run.borrow_mut();
+                    r.state = ModuleRunState::Failed;
+                    r.error = Some(e);
+                    return;
+                }
+            };
+            self.flush_module_run_exports(run);
+            if done {
+                let mut r = run.borrow_mut();
+                r.state = ModuleRunState::Done;
+                r.result = value;
+                return;
+            }
+            match self.classify_module_await(run, value) {
+                ModuleAwaitAction::Next(v) => {
+                    step = GenStep::Next;
+                    arg = v;
+                }
+                ModuleAwaitAction::Throw(v) => {
+                    step = GenStep::Throw;
+                    arg = v;
+                }
+                ModuleAwaitAction::Waiting => return,
+                ModuleAwaitAction::Failed(e) => {
+                    let mut r = run.borrow_mut();
+                    r.state = ModuleRunState::Failed;
+                    r.error = Some(e);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn classify_module_await(
+        &mut self,
+        run: &Rc<RefCell<ModuleRun>>,
+        value: Value,
+    ) -> ModuleAwaitAction {
+        if let Some(obj) = value.as_object() {
+            let promise = match &obj.borrow().kind {
+                ObjKind::Promise(p) => Some(p.clone()),
+                _ => None,
+            };
+            if let Some(pd) = promise {
+                return self.module_await_promise(run, pd);
+            }
+            let then = match self.get_from_object(&obj, "then", &value) {
+                Ok(t) => t,
+                Err(e) => {
+                    let v = self.error_value(&e);
+                    return ModuleAwaitAction::Throw(v);
+                }
+            };
+            if then.is_callable() {
+                let (adapted, data) = self.new_promise();
+                let resolve = self.native("await.resolve", 1, {
+                    let data = data.clone();
+                    move |it: &mut Interp, _, args: Vec<Value>| {
+                        it.resolve_promise(&data, args.first().cloned().unwrap_or(Value::Undefined));
+                        Ok(Value::Undefined)
+                    }
+                });
+                let reject = self.native("await.reject", 1, {
+                    let data = data.clone();
+                    move |it: &mut Interp, _, args: Vec<Value>| {
+                        it.reject_promise(&data, args.first().cloned().unwrap_or(Value::Undefined));
+                        Ok(Value::Undefined)
+                    }
+                });
+                if let Err(e) = self.call_value(&then, value, vec![resolve, reject]) {
+                    let v = self.error_value(&e);
+                    return ModuleAwaitAction::Throw(v);
+                }
+                return self.module_await_promise(run, data);
+            }
+        }
+        ModuleAwaitAction::Next(value)
+    }
+
+    fn module_await_promise(
+        &mut self,
+        run: &Rc<RefCell<ModuleRun>>,
+        pd: Rc<RefCell<PromiseData>>,
+    ) -> ModuleAwaitAction {
+        let state = pd.borrow().state;
+        let value = pd.borrow().value.clone();
+        match state {
+            PromiseState::Fulfilled => ModuleAwaitAction::Next(value),
+            PromiseState::Rejected => ModuleAwaitAction::Throw(value),
+            PromiseState::Pending => {
+                let ok_run = run.clone();
+                let on_ok = self.native("moduleAwaitResume", 1, move |it: &mut Interp, _, args: Vec<Value>| {
+                    let v = args.first().cloned().unwrap_or(Value::Undefined);
+                    it.pump_module_run(&ok_run, GenStep::Next, v);
+                    Ok(Value::Undefined)
+                });
+                let err_run = run.clone();
+                let on_err = self.native("moduleAwaitReject", 1, move |it: &mut Interp, _, args: Vec<Value>| {
+                    let v = args.first().cloned().unwrap_or(Value::Undefined);
+                    it.pump_module_run(&err_run, GenStep::Throw, v);
+                    Ok(Value::Undefined)
+                });
+                self.promise_then(&pd, on_ok, on_err);
+                ModuleAwaitAction::Waiting
+            }
+        }
     }
 
     pub fn eval_expression(&mut self, src: &str) -> Result<Value, JsError> {
@@ -2662,6 +2953,12 @@ impl Interp {
         depth: usize,
     ) -> Result<Completion, JsError> {
         let child = resume.as_ref().map(|r| r.child());
+        if resume.is_none() {
+            // A fresh statement at this depth must not see the branch choice
+            // left by a completed sibling `if`/`try`; resuming the new
+            // statement would otherwise jump into the wrong section.
+            self.gen_set_branch(depth, 0);
+        }
         if self.debug_gen {
             let tag = match stmt {
                 Stmt::Expr(_) => "expr",
@@ -5415,7 +5712,16 @@ impl Interp {
                 self.pending_imports.push((specifier, base, resolve, reject));
                 Ok(promise)
             }
-            Expr::Await(e) => {
+            Expr::Await(e, await_id) => {
+                // Top-level `await` in an ES module runs inside the resumable
+                // module generator: treat it as a suspension that yields the
+                // awaited operand to the host driver, and receives the settled
+                // value (or throw) through the generator machinery.
+                if let Some(id) = await_id {
+                    if self.gen_current.is_some() {
+                        return self.gen_yield_expr(*id, false, Some(e), env);
+                    }
+                }
                 // A continuation resume delivers the settled value to the await
                 // that suspended, so the awaited expression is not re-evaluated.
                 if let Some(settled) = self.async_override.take() {

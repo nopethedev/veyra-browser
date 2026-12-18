@@ -218,7 +218,10 @@ pub enum Expr {
     Seq(Vec<Expr>),
     Spread(Box<Expr>),
     Regex { source: String, flags: String },
-    Await(Box<Expr>),
+    /// `expr` is the awaited expression. `id` is set for top-level `await` in
+    /// an ES module, so the resumable module evaluator can route the settled
+    /// value back to this exact await site.
+    Await(Box<Expr>, Option<u32>),
     /// `yield` / `yield*`. `id` identifies the yield site so a generator can
     /// tell which suspension point a resume belongs to.
     Yield { value: Option<Box<Expr>>, delegate: bool, id: u32 },

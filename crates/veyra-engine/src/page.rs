@@ -1281,6 +1281,9 @@ pub struct Page {
     max_script_bytes: usize,
     /// Already-evaluated ES modules, keyed by absolute URL.
     module_cache: HashMap<String, HashMap<String, veyra_js::Value>>,
+    /// Module graph records, including modules still evaluating or suspended
+    /// on top-level `await`.
+    module_records: HashMap<String, Rc<RefCell<ModuleRecord>>>,
     /// Live namespace object for every module that has started evaluating.
     /// Registered before its body runs so circular imports (rspack's
     /// `import * as c from "./core.js"` in core.js) observe later exports.
@@ -1408,6 +1411,38 @@ struct ScriptJob {
     src: Option<Url>,
     ty: String,
     inline: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModuleState {
+    Preparing,
+    Ready,
+    Evaluating,
+    Waiting,
+    Done,
+    Failed,
+}
+
+enum ModuleOutcome {
+    Done,
+    Pending,
+    Cycle,
+    Failed(String),
+}
+
+struct ModuleRecord {
+    module: Rc<veyra_js::ast::ModuleAst>,
+    live_namespace: veyra_js::Value,
+    resolved: HashMap<String, String>,
+    order: Vec<String>,
+    state: ModuleState,
+    run: Option<Rc<RefCell<veyra_js::runtime::ModuleRun>>>,
+    exports: HashMap<String, veyra_js::Value>,
+    error: Option<String>,
+    dependents: Vec<String>,
+    waiters: Vec<(veyra_js::Value, veyra_js::Value)>,
+    entry: bool,
+    entry_reported: bool,
 }
 
 struct ModuleJob {
@@ -2295,6 +2330,7 @@ impl Drop for Page {
         self.console.borrow_mut().clear();
         self.errors.clear();
         self.module_cache.clear();
+        self.module_records.clear();
         self.module_namespaces.clear();
         self.edge_namespaces.clear();
         self.import_map.clear();
@@ -2692,6 +2728,7 @@ impl Page {
                     && matches!(crate::page::veyra_page_name(&url), "settings" | "downloads")),
             max_script_bytes: opts.max_script_bytes,
             module_cache: HashMap::new(),
+            module_records: HashMap::new(),
             module_namespaces: HashMap::new(),
             edge_namespaces: HashMap::new(),
             import_map: HashMap::new(),
@@ -2872,6 +2909,9 @@ impl Page {
                         jobs.script_ms += started.elapsed().as_millis();
                     }
                     return LoadStep::Pending;
+                }
+                if self.has_pending_module_runs() {
+                    self.settle_pending_modules();
                 }
                 jobs.phase = LoadPhase::Finish;
                 LoadStep::Pending
@@ -5883,6 +5923,7 @@ impl Page {
         if let Err(e) = self.js.run_microtasks() {
             self.errors.push(format!("uncaught: {e} [stack: {}]", e.stack.join("; ")));
         }
+        self.poll_module_runs();
         let now = self.started.elapsed().as_secs_f64() * 1000.0;
         // Content-script worlds have their own timer queues. They were only
         // evaluated once in the first slice; long-lived ports and ordinary
@@ -5915,6 +5956,7 @@ impl Page {
             if let Err(e) = self.js.run_microtasks() {
                 self.errors.push(format!("uncaught: {e} [stack: {}]", e.stack.join("; ")));
             }
+            self.poll_module_runs();
             // Template stamping can attach a shadow tree after its host was
             // already connected; settle any custom elements that appeared in
             // a tree without a connected insertion path. Both calls walk the
@@ -6982,19 +7024,492 @@ impl Page {
         }
     }
 
+    fn prepare_module(
+        &mut self,
+        key: &str,
+        inline: Option<&str>,
+    ) -> Result<Rc<RefCell<ModuleRecord>>, String> {
+        if let Some(rec) = self.module_records.get(key) {
+            let rec = rec.clone();
+            let (state, err) = {
+                let b = rec.borrow();
+                (b.state, b.error.clone())
+            };
+            if state == ModuleState::Failed {
+                return Err(err.unwrap_or_else(|| format!("module {key}: evaluation failed")));
+            }
+            return Ok(rec);
+        }
+        if self.extension_page
+            && key.contains("://")
+            && !key.starts_with("chrome-extension://")
+        {
+            return Err(format!("extension CSP blocked remote module {key}"));
+        }
+        let module_start = Instant::now();
+        let debug_modules = std::env::var_os("VEYRA_DEBUG_MODULES").is_some();
+        let source = match inline {
+            Some(source) => source.to_string(),
+            None => {
+                if let Some(path) = key.strip_prefix("file:") {
+                    let path = path
+                        .trim_start_matches("//")
+                        .split(['?', '#'])
+                        .next()
+                        .unwrap_or(path);
+                    std::fs::read_to_string(path).map_err(|e| format!("module {key}: {e}"))?
+                } else if key.starts_with("chrome-extension:") {
+                    let url = Url::parse(key).ok_or_else(|| format!("module {key}: bad URL"))?;
+                    let bytes = self
+                        .local_bytes(&url)
+                        .ok_or_else(|| format!("module {key}: not found"))?;
+                    String::from_utf8_lossy(&bytes).to_string()
+                } else {
+                    let body = if let Some(res) =
+                        Url::parse(key).and_then(|u| self.sw_subresource(&u, "GET", "script"))
+                    {
+                        match res {
+                            Ok(resp) => {
+                                if resp.status >= 400 {
+                                    return Err(format!("module {key}: HTTP {}", resp.status));
+                                }
+                                resp.body
+                            }
+                            Err(e) => return Err(format!("module {key}: {e}")),
+                        }
+                    } else {
+                        let request = Request::get(key.to_string()).kind(ResourceType::Script);
+                        let resp = self
+                            .client
+                            .fetch(request)
+                            .map_err(|e| format!("module {key}: {e}"))?;
+                        resp.body
+                    };
+                    if body.len() > self.max_script_bytes {
+                        return Err(format!("module too large: {key}"));
+                    }
+                    String::from_utf8_lossy(&body).to_string()
+                }
+            }
+        };
+        self.js.note_source(key, &source);
+        let module = veyra_js::parser::parse_module(&source)
+            .map_err(|e| format!("module {key}: line {}: {}", e.line, e.message))?;
+        let module = Rc::new(module);
+        let live_namespace = self.js.object();
+        self.module_namespaces
+            .insert(key.to_string(), live_namespace.clone());
+        let rec = Rc::new(RefCell::new(ModuleRecord {
+            module: module.clone(),
+            live_namespace,
+            resolved: HashMap::new(),
+            order: Vec::new(),
+            state: ModuleState::Preparing,
+            run: None,
+            exports: HashMap::new(),
+            error: None,
+            dependents: Vec::new(),
+            waiters: Vec::new(),
+            entry: false,
+            entry_reported: false,
+        }));
+        self.module_records.insert(key.to_string(), rec.clone());
+        if debug_modules {
+            eprintln!(
+                "MODULE {} bytes={} parse_ms={}",
+                key,
+                source.len(),
+                module_start.elapsed().as_millis()
+            );
+        }
+
+        let mut specs: Vec<String> = Vec::new();
+        for import in &module.imports {
+            specs.push(import.source.clone());
+        }
+        for (source, _, _) in &module.reexports {
+            specs.push(source.clone());
+        }
+        for source in &module.export_all {
+            specs.push(source.clone());
+        }
+        let mut seen_specs = std::collections::HashSet::new();
+        specs.retain(|s| seen_specs.insert(s.clone()));
+        let mut resolved_map: HashMap<String, String> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        for spec in specs {
+            let resolved = match self.resolve_specifier(&spec, key) {
+                Ok(r) => r,
+                Err(e) => {
+                    let mut r = rec.borrow_mut();
+                    r.state = ModuleState::Failed;
+                    r.error = Some(e.clone());
+                    return Err(e);
+                }
+            };
+            resolved_map.insert(spec, resolved.clone());
+            order.push(resolved);
+        }
+        let wanted: Vec<String> = order
+            .iter()
+            .filter(|r| !self.module_records.contains_key(*r))
+            .cloned()
+            .collect();
+        self.prefetch_modules(wanted);
+        for dep in order.clone() {
+            if dep == key {
+                continue;
+            }
+            let child = match self.prepare_module(&dep, None) {
+                Ok(c) => c,
+                Err(e) => {
+                    let mut r = rec.borrow_mut();
+                    r.state = ModuleState::Failed;
+                    r.error = Some(e.clone());
+                    return Err(e);
+                }
+            };
+            let _ = child;
+        }
+        for (spec, dep) in &resolved_map {
+            if let Some(child) = self.module_records.get(dep) {
+                let live = child.borrow().live_namespace.clone();
+                self.edge_namespaces
+                    .insert((key.to_string(), spec.clone()), live);
+            }
+        }
+        {
+            let mut r = rec.borrow_mut();
+            r.resolved = resolved_map;
+            r.order = order;
+            r.state = ModuleState::Ready;
+        }
+        Ok(rec)
+    }
+
+    fn module_run_error_string(
+        &self,
+        key: &str,
+        run: &Rc<RefCell<veyra_js::runtime::ModuleRun>>,
+    ) -> String {
+        let r = run.borrow();
+        if let Some(e) = &r.error {
+            format!("module {key}: {e} [{}]", e.stack.join("; "))
+        } else {
+            format!("module {key}: evaluation failed")
+        }
+    }
+
+    fn has_pending_module_runs(&self) -> bool {
+        self.module_records.values().any(|rec| {
+            let r = rec.borrow();
+            r.state == ModuleState::Waiting && r.run.is_some()
+        })
+    }
+
+    /// Lets finite timer chains and deferred imports finish a top-level-await
+    /// module before DOMContentLoaded/load fire. A module still waiting on an
+    /// external event (an unresolved page promise) does not hold up the load;
+    /// it resumes when that event arrives.
+    fn settle_pending_modules(&mut self) {
+        let wall = self.js.now_ms();
+        for _ in 0..8 {
+            if !self.has_pending_module_runs() {
+                break;
+            }
+            let _ = self.js.run_timers_until_idle(5.0, 5000.0);
+            let _ = self.js.run_microtasks();
+            self.poll_module_runs();
+            self.flush_pending_imports();
+            let _ = self.js.run_microtasks();
+            self.poll_module_runs();
+        }
+        self.js.set_now(wall);
+    }
+
+    fn evaluate_module_record(&mut self, key: &str) -> ModuleOutcome {
+        let rec = match self.module_records.get(key) {
+            Some(r) => r.clone(),
+            None => return ModuleOutcome::Failed(format!("module {key}: not prepared")),
+        };
+        let state = rec.borrow().state;
+        match state {
+            ModuleState::Done => return ModuleOutcome::Done,
+            ModuleState::Failed => {
+                return ModuleOutcome::Failed(
+                    rec.borrow()
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| format!("module {key}: evaluation failed")),
+                )
+            }
+            ModuleState::Waiting => {
+                // Waiting with a live run means this module itself is paused
+                // on top-level await; waiting with no run means it was waiting
+                // for dependencies, which have now finished, so evaluate it.
+                if rec.borrow().run.is_some() {
+                    return ModuleOutcome::Pending;
+                }
+            }
+            ModuleState::Evaluating | ModuleState::Preparing => return ModuleOutcome::Cycle,
+            ModuleState::Ready => {}
+        }
+        rec.borrow_mut().state = ModuleState::Evaluating;
+        let (order, resolved) = {
+            let r = rec.borrow();
+            (r.order.clone(), r.resolved.clone())
+        };
+        for dep in &order {
+            let dep_rec = match self.module_records.get(dep) {
+                Some(r) => r.clone(),
+                None => {
+                    let e = format!("module {dep}: not prepared");
+                    self.finish_module_failure(key, e.clone());
+                    return ModuleOutcome::Failed(e);
+                }
+            };
+            match self.evaluate_module_record(dep) {
+                ModuleOutcome::Done => {}
+                ModuleOutcome::Cycle => {}
+                ModuleOutcome::Pending => {
+                    {
+                        let mut d = dep_rec.borrow_mut();
+                        if !d.dependents.iter().any(|k| k == key) {
+                            d.dependents.push(key.to_string());
+                        }
+                    }
+                    rec.borrow_mut().state = ModuleState::Waiting;
+                    return ModuleOutcome::Pending;
+                }
+                ModuleOutcome::Failed(e) => {
+                    self.finish_module_failure(key, e.clone());
+                    return ModuleOutcome::Failed(e);
+                }
+            }
+        }
+        let module = rec.borrow().module.clone();
+        let mut imports: HashMap<String, Value> = HashMap::new();
+        for binding in &module.imports {
+            let dep_key = resolved.get(&binding.source).cloned();
+            let dep_rec = dep_key
+                .as_ref()
+                .and_then(|k| self.module_records.get(k))
+                .cloned();
+            let ns = dep_rec
+                .as_ref()
+                .map(|r| r.borrow().exports.clone())
+                .unwrap_or_default();
+            if let Some(name) = &binding.default {
+                imports.insert(
+                    name.clone(),
+                    ns.get("default").cloned().unwrap_or(Value::Undefined),
+                );
+            }
+            if let Some(name) = &binding.namespace {
+                let live = dep_rec.as_ref().map(|r| r.borrow().live_namespace.clone());
+                let value = match live {
+                    Some(obj) => {
+                        self.edge_namespaces
+                            .insert((key.to_string(), binding.source.clone()), obj.clone());
+                        obj
+                    }
+                    None => self.namespace_object(&ns),
+                };
+                imports.insert(name.clone(), value);
+            }
+            for (imported, local) in &binding.named {
+                imports.insert(
+                    local.clone(),
+                    ns.get(imported).cloned().unwrap_or(Value::Undefined),
+                );
+            }
+        }
+        let live_namespace = rec.borrow().live_namespace.clone();
+        let run = self
+            .js
+            .start_module_run(&module, &imports, key, Some(live_namespace));
+        let run_state = run.borrow().state;
+        rec.borrow_mut().run = Some(run.clone());
+        match run_state {
+            veyra_js::runtime::ModuleRunState::Done => {
+                self.finish_module_success(key);
+                ModuleOutcome::Done
+            }
+            veyra_js::runtime::ModuleRunState::Failed => {
+                let e = self.module_run_error_string(key, &run);
+                self.finish_module_failure(key, e.clone());
+                ModuleOutcome::Failed(e)
+            }
+            veyra_js::runtime::ModuleRunState::Running => {
+                rec.borrow_mut().state = ModuleState::Waiting;
+                ModuleOutcome::Pending
+            }
+        }
+    }
+
+    fn finish_module_success(&mut self, key: &str) {
+        let rec = match self.module_records.get(key) {
+            Some(r) => r.clone(),
+            None => return,
+        };
+        if rec.borrow().state == ModuleState::Done {
+            return;
+        }
+        let module = rec.borrow().module.clone();
+        let live = rec.borrow().live_namespace.clone();
+        let direct = rec
+            .borrow()
+            .run
+            .as_ref()
+            .map(|r| r.borrow().exports.clone())
+            .unwrap_or_default();
+        let resolved = rec.borrow().resolved.clone();
+        let mut namespace = direct;
+        for (source, imported, exported) in &module.reexports {
+            let dep = resolved
+                .get(source)
+                .and_then(|k| self.module_records.get(k))
+                .map(|r| r.borrow().exports.clone())
+                .unwrap_or_default();
+            let value = if imported == "*" {
+                self.namespace_object(&dep)
+            } else {
+                dep.get(imported).cloned().unwrap_or(Value::Undefined)
+            };
+            namespace.insert(exported.clone(), value);
+        }
+        for source in &module.export_all {
+            if let Some(dep) = resolved
+                .get(source)
+                .and_then(|k| self.module_records.get(k))
+                .map(|r| r.borrow().exports.clone())
+            {
+                for (name, value) in dep {
+                    if name != "default" {
+                        namespace.entry(name).or_insert(value);
+                    }
+                }
+            }
+        }
+        if let Some(o) = live.as_object() {
+            for (name, value) in &namespace {
+                define(&o, name, value.clone());
+            }
+            define(&o, "__esModule", Value::Bool(true));
+        }
+        {
+            let mut r = rec.borrow_mut();
+            r.exports = namespace.clone();
+            r.state = ModuleState::Done;
+            r.run = None;
+            r.error = None;
+        }
+        self.module_cache.insert(key.to_string(), namespace);
+        let waiters = {
+            let mut r = rec.borrow_mut();
+            std::mem::take(&mut r.waiters)
+        };
+        for (resolve, _reject) in waiters {
+            let _ = self
+                .js
+                .call_value(&resolve, Value::Undefined, vec![live.clone()]);
+        }
+        let parents = {
+            let mut r = rec.borrow_mut();
+            std::mem::take(&mut r.dependents)
+        };
+        for parent in parents {
+            let _ = self.evaluate_module_record(&parent);
+        }
+    }
+
+    fn finish_module_failure(&mut self, key: &str, err: String) {
+        let rec = match self.module_records.get(key) {
+            Some(r) => r.clone(),
+            None => return,
+        };
+        if rec.borrow().state == ModuleState::Failed {
+            return;
+        }
+        {
+            let mut r = rec.borrow_mut();
+            r.state = ModuleState::Failed;
+            r.error = Some(err.clone());
+            r.run = None;
+        }
+        self.module_cache.remove(key);
+        let report = {
+            let mut r = rec.borrow_mut();
+            if r.entry && !r.entry_reported {
+                r.entry_reported = true;
+                true
+            } else {
+                false
+            }
+        };
+        if report {
+            self.errors.push(format!("module error [{key}]: {err}"));
+        }
+        let waiters = {
+            let mut r = rec.borrow_mut();
+            std::mem::take(&mut r.waiters)
+        };
+        for (_resolve, reject) in waiters {
+            let e = self.js.make_error("TypeError", &err);
+            let _ = self
+                .js
+                .call_value(&reject, Value::Undefined, vec![e]);
+        }
+        let parents = {
+            let mut r = rec.borrow_mut();
+            std::mem::take(&mut r.dependents)
+        };
+        for parent in parents {
+            let _ = self.evaluate_module_record(&parent);
+        }
+    }
+
+    fn poll_module_runs(&mut self) {
+        loop {
+            let mut done_keys: Vec<String> = Vec::new();
+            let mut failed_keys: Vec<(String, Rc<RefCell<veyra_js::runtime::ModuleRun>>)> =
+                Vec::new();
+            for (key, rec) in self.module_records.iter() {
+                let r = rec.borrow();
+                if r.state != ModuleState::Waiting {
+                    continue;
+                }
+                if let Some(run) = &r.run {
+                    match run.borrow().state {
+                        veyra_js::runtime::ModuleRunState::Done => done_keys.push(key.clone()),
+                        veyra_js::runtime::ModuleRunState::Failed => {
+                            failed_keys.push((key.clone(), run.clone()))
+                        }
+                        veyra_js::runtime::ModuleRunState::Running => {}
+                    }
+                }
+            }
+            if done_keys.is_empty() && failed_keys.is_empty() {
+                break;
+            }
+            for key in done_keys {
+                self.finish_module_success(&key);
+            }
+            for (key, run) in failed_keys {
+                let err = self.module_run_error_string(&key, &run);
+                self.finish_module_failure(&key, err);
+            }
+        }
+    }
+
     fn flush_pending_imports(&mut self) {
         for _ in 0..32 {
             let pending = self.js.take_pending_imports();
             if pending.is_empty() {
                 return;
             }
-            // The interpreter names the calling script's URL; an empty base
-            // means an inline script, which resolves against the document
-            // (not whichever external script happens to be current).
             let document_base = self.state.borrow().base.to_string();
             let mut count = 0usize;
-            // `import()` calls made in one turn are independent: start all of
-            // them before loading the first (each load blocks on its fetch).
             let urls: Vec<String> = pending
                 .iter()
                 .filter_map(|(spec, b, _, _)| {
@@ -7004,26 +7519,57 @@ impl Page {
                 .collect();
             self.prefetch_modules(urls);
             for (specifier, import_base, resolve, reject) in pending {
-                let base = if import_base.is_empty() { document_base.clone() } else { import_base };
-                let outcome = self
-                    .resolve_specifier(&specifier, &base)
-                    .and_then(|resolved| {
-                        let mut stack = Vec::new();
-                        self.load_module(&resolved, None, &mut stack, &mut count)
-                            .map(|ns| (resolved, ns))
-                    });
+                let base = if import_base.is_empty() {
+                    document_base.clone()
+                } else {
+                    import_base
+                };
+                let outcome: Result<Option<Value>, String> =
+                    match self.resolve_specifier(&specifier, &base) {
+                        Err(e) => Err(e),
+                        Ok(resolved) => {
+                            let prepared = if self.module_records.contains_key(&resolved) {
+                                Ok(())
+                            } else {
+                                self.prepare_module(&resolved, None).map(|_| ())
+                            };
+                            match prepared {
+                                Err(e) => Err(e),
+                                Ok(()) => match self.evaluate_module_record(&resolved) {
+                                    ModuleOutcome::Done | ModuleOutcome::Cycle => Ok(Some(
+                                        self.module_namespaces
+                                            .get(&resolved)
+                                            .cloned()
+                                            .unwrap_or(Value::Undefined),
+                                    )),
+                                    ModuleOutcome::Pending => {
+                                        if let Some(rec) = self.module_records.get(&resolved) {
+                                            rec.borrow_mut()
+                                                .waiters
+                                                .push((resolve.clone(), reject.clone()));
+                                        }
+                                        Ok(None)
+                                    }
+                                    ModuleOutcome::Failed(e) => Err(e),
+                                },
+                            }
+                        }
+                    };
                 match outcome {
-                    Ok((_, ns)) => {
-                        let obj = self.namespace_object(&ns);
-                        let _ = self.js.call_value(&resolve, Value::Undefined, vec![obj]);
+                    Ok(Some(ns)) => {
+                        let _ = self.js.call_value(&resolve, Value::Undefined, vec![ns]);
                     }
+                    Ok(None) => {}
                     Err(e) => {
                         let err = self.js.make_error("TypeError", &e);
-                        self.errors.push(format!("dynamic import {specifier}: {e}"));
                         let _ = self.js.call_value(&reject, Value::Undefined, vec![err]);
                     }
                 }
+                let _ = count;
+                count += 1;
             }
+            let _ = self.js.run_microtasks();
+            self.poll_module_runs();
             let _ = self.js.run_microtasks();
         }
     }
@@ -7037,229 +7583,6 @@ impl Page {
             define(o, "__esModule", Value::Bool(true));
         }
         obj
-    }
-
-    fn load_module(
-        &mut self,
-        key: &str,
-        inline: Option<&str>,
-        stack: &mut Vec<String>,
-        count: &mut usize,
-    ) -> Result<HashMap<String, Value>, String> {
-        if self.extension_page
-            && key.contains("://")
-            && !key.starts_with("chrome-extension://")
-        {
-            return Err(format!(
-                "extension CSP blocked remote module {key}"
-            ));
-        }
-        if let Some(ns) = self.module_cache.get(key) {
-            return Ok(ns.clone());
-        }
-        if stack.iter().any(|s| s == key) {
-            // A cycle: expose the partial namespace (empty for the first
-            // evaluation). Live bindings are approximated by initial values.
-            return Ok(HashMap::new());
-        }
-        if *count > 250 {
-            return Err("module graph exceeded 250 modules".into());
-        }
-        *count += 1;
-        stack.push(key.to_string());
-        let module_start = Instant::now();
-        let debug_modules = std::env::var_os("VEYRA_DEBUG_MODULES").is_some();
-        let source = match inline {
-            Some(source) => source.to_string(),
-            None => {
-                if let Some(path) = key.strip_prefix("file:") {
-                    let path = path
-                        .trim_start_matches("//")
-                        .split(['?', '#'])
-                        .next()
-                        .unwrap_or(path);
-                    std::fs::read_to_string(path)
-                        .map_err(|e| format!("module {key}: {e}"))?
-                } else if key.starts_with("chrome-extension:") {
-                    let url = Url::parse(key).ok_or_else(|| format!("module {key}: bad URL"))?;
-                    let bytes = self
-                        .local_bytes(&url)
-                        .ok_or_else(|| format!("module {key}: not found"))?;
-                    String::from_utf8_lossy(&bytes).to_string()
-                } else {
-                    let body = if let Some(res) = Url::parse(key)
-                        .and_then(|u| self.sw_subresource(&u, "GET", "script"))
-                    {
-                        match res {
-                            Ok(resp) => {
-                                if resp.status >= 400 {
-                                    return Err(format!("module {key}: HTTP {}", resp.status));
-                                }
-                                resp.body
-                            }
-                            Err(e) => return Err(format!("module {key}: {e}")),
-                        }
-                    } else {
-                        let request = Request::get(key.to_string()).kind(ResourceType::Script);
-                        let resp = self.client.fetch(request).map_err(|e| format!("module {key}: {e}"))?;
-                        resp.body
-                    };
-                    if body.len() > self.max_script_bytes {
-                        stack.pop();
-                        return Err(format!("module too large: {key}"));
-                    }
-                    String::from_utf8_lossy(&body).to_string()
-                }
-            }
-        };
-        self.js.note_source(key, &source);
-        let module = veyra_js::parser::parse_module(&source)
-            .map_err(|e| format!("module {key}: line {}: {}", e.line, e.message))?;
-        // Publish the namespace before dependencies resolve so a cycle binds
-        // this object rather than an empty snapshot.
-        let live_namespace = self.js.object();
-        self.module_namespaces
-            .insert(key.to_string(), live_namespace.clone());
-        if debug_modules {
-            eprintln!("MODULE {} bytes={} parse_ms={}", key, source.len(), module_start.elapsed().as_millis());
-        }
-
-        let mut specs: Vec<String> = Vec::new();
-        for import in &module.imports {
-            specs.push(import.source.clone());
-        }
-        for (_, _, _) in &module.reexports {
-            // reexports carry their own source below
-        }
-        for (source, _, _) in &module.reexports {
-            specs.push(source.clone());
-        }
-        for source in &module.export_all {
-            specs.push(source.clone());
-        }
-        specs.sort();
-        specs.dedup();
-        // Start every not-yet-loaded dependency at once: the depth-first walk
-        // below fetches them one by one, and a bundle's chunk graph then cost
-        // a round trip per module (MDN: ~25 chunks, ~75ms apart).
-        let wanted: Vec<String> = specs
-            .iter()
-            .filter_map(|spec| self.resolve_specifier(spec, key).ok())
-            .collect();
-        self.prefetch_modules(wanted);
-        let mut deps: HashMap<String, HashMap<String, Value>> = HashMap::new();
-        for spec in specs {
-            let resolved = self.resolve_specifier(&spec, key)?;
-            let child = self.load_module(&resolved, None, stack, count)?;
-            if let Some(live) = self.module_namespaces.get(&resolved).cloned() {
-                self.edge_namespaces
-                    .insert((key.to_string(), spec.clone()), live);
-            }
-            if std::env::var_os("VEYRA_DEBUG_MODULES").is_some() {
-                eprintln!(
-                    "EDGE {key} +{spec} -> {resolved} live={}",
-                    self.module_namespaces.contains_key(&resolved)
-                );
-            }
-            deps.insert(spec, child);
-        }
-
-        let mut imports: HashMap<String, Value> = HashMap::new();
-        for binding in &module.imports {
-            let ns = deps.get(&binding.source).cloned().unwrap_or_default();
-            if let Some(name) = &binding.default {
-                imports.insert(name.clone(), ns.get("default").cloned().unwrap_or(Value::Undefined));
-            }
-            if let Some(name) = &binding.namespace {
-                // Prefer the live namespace object (kept up to date while the
-                // module evaluates); fall back to a snapshot for modules that
-                // were fully loaded earlier.
-                let live = self
-                    .edge_namespaces
-                    .get(&(key.to_string(), binding.source.clone()))
-                    .cloned();
-                let value = match live {
-                    Some(obj) => obj,
-                    None => self.namespace_object(&ns),
-                };
-                imports.insert(name.clone(), value);
-            }
-            for (imported, local) in &binding.named {
-                imports.insert(local.clone(), ns.get(imported).cloned().unwrap_or(Value::Undefined));
-            }
-        }
-
-        let exports = match self.js.eval_module_into(&module, &imports, key, Some(&live_namespace)) {
-            Ok(v) => v,
-            Err(e) => {
-                if std::env::var_os("VEYRA_DEBUG_THROWS").is_some() {
-                    eprintln!("[module-error] {key}: {} [{}]", e, e.stack.join("; "));
-                }
-                return Err(format!("module {key}: {e} [{}]", e.stack.join("; ")));
-            }
-        };
-        let mut namespace = exports;
-        for (source, imported, exported) in &module.reexports {
-            let ns = deps.get(source).cloned().unwrap_or_default();
-            let value = if imported == "*" {
-                self.namespace_object(&ns)
-            } else {
-                ns.get(imported).cloned().unwrap_or(Value::Undefined)
-            };
-            namespace.insert(exported.clone(), value);
-        }
-        for source in &module.export_all {
-            if let Some(ns) = deps.get(source) {
-                for (name, value) in ns {
-                    if name != "default" {
-                        namespace.entry(name.clone()).or_insert_with(|| value.clone());
-                    }
-                }
-            }
-        }
-        if let Some(o) = live_namespace.as_object() {
-            for (name, value) in &namespace {
-                define(&o, name, value.clone());
-            }
-            define(&o, "__esModule", Value::Bool(true));
-        }
-        self.module_cache.insert(key.to_string(), namespace.clone());
-        if debug_modules {
-            eprintln!("MODULE {} total_ms={} exports={}", key, module_start.elapsed().as_millis(), namespace.len());
-        }
-        stack.pop();
-
-        // Dynamic imports requested while the module ran.
-        let pending = self.js.take_pending_imports();
-        let urls: Vec<String> = pending
-            .iter()
-            .filter_map(|(spec, b, _, _)| {
-                let base = if b.is_empty() { key } else { b.as_str() };
-                self.resolve_specifier(spec, base).ok()
-            })
-            .collect();
-        self.prefetch_modules(urls);
-        for (specifier, import_base, resolve, reject) in pending {
-            let base = if import_base.is_empty() { key.to_string() } else { import_base };
-            match self.resolve_specifier(&specifier, &base) {
-                Ok(resolved) => match self.load_module(&resolved, None, stack, count) {
-                    Ok(ns) => {
-                        let obj = self.namespace_object(&ns);
-                        let _ = self.js.call_value(&resolve, Value::Undefined, vec![obj]);
-                    }
-                    Err(e) => {
-                        let err = self.js.make_error("TypeError", &e);
-                        let _ = self.js.call_value(&reject, Value::Undefined, vec![err]);
-                    }
-                },
-                Err(e) => {
-                    let err = self.js.make_error("TypeError", &e);
-                    let _ = self.js.call_value(&reject, Value::Undefined, vec![err]);
-                }
-            }
-        }
-        let _ = self.js.run_microtasks();
-        Ok(namespace)
     }
 
     /// Collects the `<script type="module">` entries a load will evaluate.
@@ -7286,28 +7609,39 @@ impl Page {
     /// Evaluates one module entry together with its import graph.
     fn run_module_entry(&mut self, job: ModuleJob) {
         let ModuleJob { node, src, inline } = job;
-        let mut count = 0usize;
-            let key = src
-                .as_ref()
-                .map(|u| u.to_string())
-                .unwrap_or_else(|| format!("inline:module:{}", node.0));
-            self.state.borrow_mut().current_script = Some(node);
-            self.scripts_run += 1;
-            let mut stack = Vec::new();
-            let inline_source = if src.is_some() { None } else { Some(inline.as_str()) };
-            let module_started = Instant::now();
-            let result = self.load_module(&key, inline_source, &mut stack, &mut count);
-            self.timings.script_ms += module_started.elapsed().as_millis() as u64;
-            self.state.borrow_mut().current_script = None;
-            if std::env::var_os("VEYRA_DEBUG_MODULES").is_some() {
-                eprintln!("[veyra] module {key} -> {}", if result.is_ok() { "ok" } else { "error" });
+        let key = src
+            .as_ref()
+            .map(|u| u.to_string())
+            .unwrap_or_else(|| format!("inline:module:{}", node.0));
+        self.state.borrow_mut().current_script = Some(node);
+        self.scripts_run += 1;
+        let inline_source = if src.is_some() { None } else { Some(inline.as_str()) };
+        let module_started = Instant::now();
+        match self.prepare_module(&key, inline_source) {
+            Ok(rec) => {
+                rec.borrow_mut().entry = true;
+                let _ = self.evaluate_module_record(&key);
             }
-            match result {
-                Ok(_) => {
-                    let _ = self.js.run_microtasks();
-                }
-                Err(e) => self.errors.push(format!("module error [{key}]: {e}")),
-            }
+            Err(e) => self.errors.push(format!("module error [{key}]: {e}")),
+        }
+        for _ in 0..8 {
+            self.flush_pending_imports();
+            let _ = self.js.run_microtasks();
+            self.poll_module_runs();
+        }
+        self.timings.script_ms += module_started.elapsed().as_millis() as u64;
+        self.state.borrow_mut().current_script = None;
+        if std::env::var_os("VEYRA_DEBUG_MODULES").is_some() {
+            let pending = self
+                .module_records
+                .get(&key)
+                .map(|r| r.borrow().state == ModuleState::Waiting)
+                .unwrap_or(false);
+            eprintln!(
+                "[veyra] module {key} -> {}",
+                if pending { "pending" } else { "ok" }
+            );
+        }
     }
 
     /// Executes script elements inserted by page code after parsing. A script

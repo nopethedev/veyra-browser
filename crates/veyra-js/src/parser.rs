@@ -19,7 +19,7 @@ impl std::fmt::Display for ParseError {
 }
 
 pub fn parse_program(src: &str) -> Result<Vec<Stmt>, ParseError> {
-    Ok(parse_module(src)?.body)
+    Ok(parse_module_with_mode(src, false)?.body)
 }
 
 /// Parses an ES module, keeping import/export metadata separate from the
@@ -27,8 +27,12 @@ pub fn parse_program(src: &str) -> Result<Vec<Stmt>, ParseError> {
 /// a classic script with imports is still rejected by the HTML loader before
 /// evaluation when it is not a module.
 pub fn parse_module(src: &str) -> Result<ModuleAst, ParseError> {
+    parse_module_with_mode(src, true)
+}
+
+fn parse_module_with_mode(src: &str, module_mode: bool) -> Result<ModuleAst, ParseError> {
     let tokens = tokenize(src).map_err(|e| ParseError { message: e.message, line: e.line, offset: e.offset })?;
-    let mut p = Parser { toks: tokens, pos: 0, no_in: false, src: Some(std::rc::Rc::from(src)) };
+    let mut p = Parser { toks: tokens, pos: 0, no_in: false, src: Some(std::rc::Rc::from(src)), module_mode, fn_depth: 0 };
     let mut module = ModuleAst::default();
     while !p.at_eof() {
         // Module-level statements carry their line too, so a runtime error in a
@@ -75,7 +79,7 @@ fn pattern_names(pat: &Pattern) -> Vec<String> {
 
 pub fn parse_expression(src: &str) -> Result<Expr, ParseError> {
     let tokens = tokenize(src).map_err(|e| ParseError { message: e.message, line: e.line, offset: e.offset })?;
-    let mut p = Parser { toks: tokens, pos: 0, no_in: false, src: Some(std::rc::Rc::from(src)) };
+    let mut p = Parser { toks: tokens, pos: 0, no_in: false, src: Some(std::rc::Rc::from(src)), module_mode: false, fn_depth: 0 };
     let e = p.parse_expr()?;
     if !p.at_eof() {
         return p.err(format!("unexpected {} after expression", p.peek().describe()));
@@ -99,6 +103,12 @@ pub struct Parser {
     /// `Function.prototype.toString` can slice it. `None` when the text is
     /// not kept (nothing depends on it).
     src: Option<std::rc::Rc<str>>,
+    /// True while parsing an ES module; top-level `await` there gets an await
+    /// site id for the resumable module runner.
+    module_mode: bool,
+    /// Function nesting depth. `await` inside a function is never top-level,
+    /// even when the function itself is declared at module top level.
+    fn_depth: usize,
 }
 
 impl Parser {
@@ -688,6 +698,23 @@ impl Parser {
     }
 
     fn parse_function_rest(&mut self) -> Result<(Vec<Pattern>, FnBody), ParseError> {
+        self.fn_depth += 1;
+        let result = self.parse_function_rest_inner();
+        self.fn_depth -= 1;
+        result
+    }
+
+    fn parse_await_expr(&mut self) -> Result<Expr, ParseError> {
+        self.bump();
+        let id = if self.module_mode && self.fn_depth == 0 {
+            Some(next_yield_id())
+        } else {
+            None
+        };
+        Ok(Expr::Await(Box::new(self.parse_unary()?), id))
+    }
+
+    fn parse_function_rest_inner(&mut self) -> Result<(Vec<Pattern>, FnBody), ParseError> {
         self.expect_punct("(")?;
         let mut params = Vec::new();
         while !self.peek().is_punct(")") {
@@ -750,7 +777,10 @@ impl Parser {
                 let line = self.line();
                 // parse_block_body assumes the opening brace is already eaten.
                 self.expect_punct("{")?;
-                let body = self.parse_block_body()?;
+                self.fn_depth += 1;
+                let body = self.parse_block_body();
+                self.fn_depth -= 1;
+                let body = body?;
                 let value = Expr::Function(Rc::new(FnNode {
                     name: None,
                     span: self.span_from(member_start),
@@ -822,7 +852,10 @@ impl Parser {
                 members.push(ClassMember { key, value: Some(value), kind, is_static });
             } else {
                 let mut value = if self.eat_punct("=") {
-                    Some(self.parse_assign()?)
+                    self.fn_depth += 1;
+                    let v = self.parse_assign();
+                    self.fn_depth -= 1;
+                    Some(v?)
                 } else {
                     None
                 };
@@ -1294,10 +1327,7 @@ impl Parser {
                     self.bump();
                     Ok(Expr::Unary(UnOp::Delete, Box::new(self.parse_unary()?)))
                 }
-                "await" => {
-                    self.bump();
-                    Ok(Expr::Await(Box::new(self.parse_unary()?)))
-                }
+                "await" => self.parse_await_expr(),
                 _ => self.parse_postfix(),
             },
             _ => self.parse_postfix(),
@@ -1482,7 +1512,7 @@ impl Parser {
             for t in toks.iter_mut() {
                 t.offset += base;
             }
-            let mut sub = Parser { toks, pos: 0, no_in: false, src: self.src.clone() };
+            let mut sub = Parser { toks, pos: 0, no_in: false, src: self.src.clone(), module_mode: false, fn_depth: 0 };
             let expr = sub.parse_expr()?;
             if !sub.at_eof() {
                 return sub.err("unexpected token in template expression");
@@ -1590,10 +1620,7 @@ impl Parser {
                     Ok(Expr::DynamicImport(Box::new(spec)))
                 }
                 "new" => self.parse_new_expr(),
-                "await" => {
-                    self.bump();
-                    Ok(Expr::Await(Box::new(self.parse_unary()?)))
-                }
+                "await" => self.parse_await_expr(),
                 _ => self.err(format!("unexpected keyword `{k}`")),
             },
             Tok::Punct(p) if p == "(" => {
@@ -1799,6 +1826,13 @@ impl Parser {
     }
 
     fn parse_arrow(&mut self) -> Result<Expr, ParseError> {
+        self.fn_depth += 1;
+        let result = self.parse_arrow_inner();
+        self.fn_depth -= 1;
+        result
+    }
+
+    fn parse_arrow_inner(&mut self) -> Result<Expr, ParseError> {
         let line = self.line();
         // An arrow's printed text starts at its parameters, `async` included.
         let start = self.peek_offset();

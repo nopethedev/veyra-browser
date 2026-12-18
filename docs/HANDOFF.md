@@ -4897,6 +4897,62 @@ and **160/161 in Veyra**, the one failure being `Graphics / WebGL context:
 FAIL (no WebGL)` — this VM no longer creates a GL context, and neither commit in
 this round touches GL.
 
+### Round 114: JavaScript module top-level `await` (2026-12-18)
+
+**Gap picked:** JavaScript module top-level `await` was the largest remaining
+real-page gap in `COMPATIBILITY.md`. Framework entry modules that do
+`await import('./chunk.js')` or wait on a setup promise previously aborted with
+`__Suspend: await`, so markup or bindings after that line never ran.
+
+**What changed.** Page module loading now builds `ModuleRecord`s (prepare in
+source dependency order, evaluate dependencies before importers, tolerate
+cycles with the existing partial live namespace). Evaluation runs through a
+generator-backed `ModuleRun` in `veyra-js`, using the same resumable statement
+machine as generators: the parser tags module-level `await` with a unique id
+only outside functions/arrows/class field initializers; the runtime yields the
+awaited operand from the module generator and resumes it with the settled value
+or throw. The page drives pending runs after microtasks and timers, flushes live
+exports and namespaces, resolves dynamic-import waiters only after completion,
+propagates failures to importers and entry errors, and settles finite timer
+chains and deferred imports before `DOMContentLoaded`/`load`. The generator
+statement path now clears stale branch choice when a fresh sibling statement
+starts at the same depth, so a `try`/`catch` after an awaiting `if`/loop cannot
+resume in the wrong section. Specifier order is preserved for dependency
+evaluation (deduplicated in first-seen order), and all aliases to one dependency
+share its live namespace.
+
+**Covered by `crates/veyra-engine/tests/module_top_level_await.rs`** against a
+real loopback HTTP test server: nested `if`, loop and `try`/`catch` await
+resumption across timer turns; multiple awaits in one expression; static import
+of a dependency with pending top-level await (order and final values, namespace
+imports); dynamic `import()` of a pending target from a module and from a classic
+script; dynamic import rejection on a rejected await; evaluate-once; uncaught
+module rejection reported as a module error without `__Suspend`; and resumption
+when page code resolves the awaited promise later.
+
+**Limitations and approximations (also in `COMPATIBILITY.md`).** Dedicated and
+shared worker module scripts still use the older statement-level
+`eval_module_into`/`suspend_module` path (simple top-level await works there,
+nested awaits can repeat their statement, and dependents do not wait for a
+pending dependency). In page modules, only blocks, `if`, the four loop forms
+and `try`/`catch`/`finally` have generator resume support; `switch`, `with`,
+labeled statements and multi-declarator/expression statements with awaits replay
+their containing statement on resume, so side effects before the await can
+repeat. `for await...of` keeps the existing synchronous for-of handling of
+async iterables. Async cycles use the partial live namespace approximation.
+Async functions keep their existing await model. A module waiting on an external
+page promise that never settles does not hold up load; it resumes later.
+
+**Round 114 gate (measured):** `cargo test --release --locked --workspace`
+**868 passed, 0 failed** (7 new module top-level-await tests); layout
+conformance **155/155** cases match Chromium; testsite **164/164 in Veyra and
+164/164 in Chromium**. Perf on the testsite at 1024x768: direct
+`paint_overdraw_px=390336`, `paint_overdraw_extra_px=410121`,
+`full_frame_paints=1`, `damage_only_paints=200`, all diffs 0; checks run
+`paint_overdraw_px=389833`, `paint_overdraw_extra_px=409618`,
+`full_frame_paints=4`, `damage_only_paints=199`, all diffs 0, scroll check
+24 steps maxdiff 0.
+
 ## Known gaps, ranked by impact
 
 Ranked by how many of the 31 sweep pages each one visibly affects.

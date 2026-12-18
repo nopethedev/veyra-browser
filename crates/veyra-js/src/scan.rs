@@ -163,7 +163,7 @@ fn expr_mentions(expr: &Expr) -> bool {
         Expr::TaggedTemplate { tag, exprs, .. } => {
             expr_mentions(tag) || exprs.iter().any(expr_mentions)
         }
-        Expr::Unary(_, e) | Expr::Spread(e) | Expr::Await(e) | Expr::DynamicImport(e) => {
+        Expr::Unary(_, e) | Expr::Spread(e) | Expr::Await(e, _) | Expr::DynamicImport(e) => {
             expr_mentions(e)
         }
         Expr::Update { target, .. } => expr_mentions(target),
