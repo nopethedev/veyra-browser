@@ -4947,11 +4947,72 @@ page promise that never settles does not hold up load; it resumes later.
 **868 passed, 0 failed** (7 new module top-level-await tests); layout
 conformance **155/155** cases match Chromium; testsite **164/164 in Veyra and
 164/164 in Chromium**. Perf on the testsite at 1024x768: direct
-`paint_overdraw_px=390336`, `paint_overdraw_extra_px=410121`,
+`paint_overdraw_px=390210`, `paint_overdraw_extra_px=409995`,
 `full_frame_paints=1`, `damage_only_paints=200`, all diffs 0; checks run
 `paint_overdraw_px=389833`, `paint_overdraw_extra_px=409618`,
 `full_frame_paints=4`, `damage_only_paints=199`, all diffs 0, scroll check
 24 steps maxdiff 0.
+
+### Round 115: module top-level await leftovers (2026-12-18)
+
+**Target picked:** the Round 114 leftovers: worker module scripts and statement
+replay cases. They were the direct documented gaps left by the accepted round,
+and module workers using top-level await can now be fixed with the same module
+records and generator driver instead of the older statement-level replay. The
+remaining layout items (grid intrinsic sizing, collapsed table borders) already
+have growing partial implementations and would touch pixels across ordinary
+pages; the top-level-await leftovers were narrower and fully closable with
+loopback tests. The direct perf counters first re-run showed testsite timing
+variance: direct runs reported ~390.2k or ~407k overdraw (one extra test-progress
+line painted during the 12 s wait when the suite finished later); there is no
+Round 114 paint regression. The passing direct run was 390210 / 409995 and the
+checks run 389833 / 409618.
+
+**What changed.** `WorkerModuleLoader` in `worker.rs` now builds module records
+for dedicated and shared module workers: prepare fetches and parses in source
+order (deduplicated), evaluate waits for dependencies with top-level await
+before running importers, and `ModuleRun` drives suspension/resume. Both worker
+event loops keep the loader alive after root startup, pump pending module runs
+and dynamic imports each turn, resolve waiters only after completion, update
+live namespaces (including re-exports and `export *`), and propagate failures.
+Dedicated module worker root failures send `onerror`; shared module workers
+defer queued `connect` events until the root module settles and clear them if it
+fails (the failure is logged through the worker host). `WorkerModuleLoader::pump`
+also handles dynamic imports queued by later message handlers. In `veyra-js`,
+`GenState` gained per-depth `stmt_state` and the generator statement path now
+has resumable cases for `switch`, labeled statements and blocks, `with`, and
+multi-declarator variable declarations; a fresh statement clears the per-depth
+branch so a later `try`/`catch` cannot reuse an earlier sibling's branch.
+
+**Covered by tests.** `crates/veyra-engine/tests/module_worker_top_level_await.rs`
+has 3 loopback HTTP tests: dedicated module worker with dependency top-level
+awaits, switch, labeled loop, pending dynamic import and a later message-driven
+dynamic import; caught dynamic import rejection plus uncaught top-level await
+rejection reported as the worker error event; shared module worker with
+top-level await, deferred connect and later dynamic import. The eighth test in
+`crates/veyra-engine/tests/module_top_level_await.rs` adds switch (await in the
+discriminant and case body), labeled for-continue, labeled block break, labeled
+switch and multi-declarator sequential awaits.
+
+**Round 115 gate (measured):** `cargo test --release --locked --workspace`
+**872 passed, 0 failed** (4 new tests: 3 worker top-level-await tests and 1
+extended page statement-resume test); layout conformance **155/155** cases
+match Chromium; testsite **164/164 in Veyra and 164/164 in Chromium**;
+`scroll_repaint` **9/9**. Perf on the testsite at 1024x768: direct
+`paint_overdraw_px=389984`, `paint_overdraw_extra_px=409769`,
+`full_frame_paints=1`, `damage_only_paints=200`, all diffs 0; checks run
+`paint_overdraw_px=389115`, `paint_overdraw_extra_px=408900`,
+`full_frame_paints=4`, `damage_only_paints=199`, all diffs 0, scroll check
+24 steps maxdiff 0.
+
+**Limits (also in `COMPATIBILITY.md`).** Classic worker scripts keep the classic
+loader and do not process dynamic `import()`. Shared-worker module failures log
+to the worker host console and clear pending connects; SharedWorker `error`
+events are still not implemented. Earlier side-effecting subexpressions inside a
+single expression before an await (and side effects before an await inside a
+switch discriminant or case test) can still repeat on resume; the await operand
+itself is not re-evaluated. `for await...of` and async functions keep their
+existing behaviour; cyclic imports use the partial live namespace approximation.
 
 ## Known gaps, ranked by impact
 

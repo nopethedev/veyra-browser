@@ -749,6 +749,9 @@ pub struct GenState {
     pub envs: Vec<Option<EnvRef>>,
     /// Which arm a container took (`if` branch, `try` section), by depth.
     pub branch: Vec<u8>,
+    /// Per-depth progress inside resumable statements (`switch` case index,
+    /// `var` declarator index), stacked beside `branch`.
+    pub stmt_state: Vec<u32>,
     /// The yield id the generator is suspended at.
     pub pending: Option<u32>,
     /// Deepest statement slot recorded by the last suspension.

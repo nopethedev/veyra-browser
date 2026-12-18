@@ -252,3 +252,80 @@ window.log.push('after:' + v);
     assert_eq!(eval(&mut page, "window.log.join(',')"), "before,after:later");
     assert!(page.errors.is_empty(), "{:?}", page.errors);
 }
+
+#[test]
+fn top_level_await_resumes_switch_labeled_loops_and_multi_declarator() {
+    let html = r#"<!doctype html><body>
+<script>window.log = [];</script>
+<script type="module">
+let first = await new Promise(r => window.res1 = r), second = await new Promise(r => window.res2 = r);
+window.log.push('decls:' + first + ':' + second);
+switch (await new Promise(r => window.sw = r)) {
+  case 'x':
+    window.log.push('x');
+    break;
+  case 'go':
+    window.log.push('before');
+    const v = await new Promise(r => window.inside = r);
+    window.log.push('case:' + v);
+    break;
+  default:
+    window.log.push('default');
+}
+outer: for (const n of [1, 2]) {
+  for (let i = 0; i < 3; i++) {
+    const got = await new Promise(r => window['lp' + n + '_' + i] = r);
+    if (i === 1) continue outer;
+    window.log.push('lp:' + n + ':' + i + ':' + got);
+  }
+}
+let sum = 0;
+switch (await new Promise(r => window.disc = r)) {
+  default:
+    for (const q of [1, 2]) {
+      sum += await new Promise(r => window['sum' + q] = r);
+      window.log.push('sum:' + sum);
+    }
+}
+blockLabel: {
+  const b = await new Promise(r => window.blk = r);
+  window.log.push('blk:' + b);
+  if (b === 'stop') break blockLabel;
+  window.log.push('blk-after');
+}
+swLabel: switch (await new Promise(r => window.sw2 = r)) {
+  case 's':
+    await new Promise(r => window.sw2b = r);
+    window.log.push('sw2');
+    break swLabel;
+  default:
+    window.log.push('sw2-default');
+}
+window.log.push('done');
+</script>
+<script type="module">
+setTimeout(() => window.res1('one'), 0);
+setTimeout(() => window.res2('two'), 10);
+setTimeout(() => window.sw('go'), 20);
+setTimeout(() => window.inside('IN'), 30);
+setTimeout(() => window.lp1_0('a'), 40);
+setTimeout(() => window.lp1_1('b'), 50);
+setTimeout(() => window.lp2_0('c'), 60);
+setTimeout(() => window.lp2_1('d'), 70);
+setTimeout(() => window.disc('D'), 80);
+setTimeout(() => window.sum1(3), 90);
+setTimeout(() => window.sum2(4), 100);
+setTimeout(() => window.blk('stop'), 110);
+setTimeout(() => window.sw2('s'), 120);
+setTimeout(() => window.sw2b('B'), 130);
+</script>
+</body>"#;
+    let server = TestServer::start(vec![html_route(html)]);
+    let mut page = Page::load(&server.url("/"), LoadOptions::default());
+    page.run_event_loop_for(250);
+    assert_eq!(
+        eval(&mut page, "window.log.join(',')"),
+        "decls:one:two,before,case:IN,lp:1:0:a,lp:2:0:c,sum:3,sum:7,blk:stop,sw2,done"
+    );
+    assert!(page.errors.is_empty(), "{:?}", page.errors);
+}

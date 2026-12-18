@@ -1218,6 +1218,7 @@ impl Interp {
             loops: Vec::new(),
             envs: Vec::new(),
             branch: Vec::new(),
+            stmt_state: Vec::new(),
             pending: None,
             suspend_depth: 0,
             steps: 0,
@@ -2374,6 +2375,7 @@ impl Interp {
             loops: Vec::new(),
             envs: Vec::new(),
             branch: Vec::new(),
+            stmt_state: Vec::new(),
             pending: None,
             suspend_depth: 0,
             steps: 0,
@@ -2631,6 +2633,22 @@ impl Interp {
                 st.branch.resize(depth + 1, 0);
             }
             st.branch[depth] = value;
+        }
+    }
+
+    fn gen_stmt_state(&self, depth: usize) -> u32 {
+        self.gen_state()
+            .map(|g| g.borrow().stmt_state.get(depth).copied().unwrap_or(0))
+            .unwrap_or(0)
+    }
+
+    fn gen_set_stmt_state(&mut self, depth: usize, value: u32) {
+        if let Some(g) = self.gen_state() {
+            let mut st = g.borrow_mut();
+            if st.stmt_state.len() <= depth {
+                st.stmt_state.resize(depth + 1, 0);
+            }
+            st.stmt_state[depth] = value;
         }
     }
 
@@ -3229,6 +3247,156 @@ impl Interp {
                     }
                 }
                 Ok(Completion::Normal)
+            }
+            Stmt::Var { kind, decls } => {
+                let start_decl = if resume.is_some() && self.gen_branch_at(depth) == 1 {
+                    self.gen_stmt_state(depth) as usize
+                } else {
+                    0
+                };
+                for j in start_decl..decls.len() {
+                    self.gen_set_branch(depth, 1);
+                    self.gen_set_stmt_state(depth, j as u32);
+                    let (pat, init) = &decls[j];
+                    let value = match init {
+                        Some(e) => self.eval_expr(e, env)?,
+                        None => Value::Undefined,
+                    };
+                    if matches!(kind, VarKind::Var) && init.is_none() {
+                        continue;
+                    }
+                    match kind {
+                        VarKind::Var => self.bind_pattern(pat, value, env, false)?,
+                        VarKind::Let => self.bind_declare(pat, value, env, true)?,
+                        VarKind::Const => self.bind_declare(pat, value, env, false)?,
+                    }
+                    self.gen_set_stmt_state(depth, (j + 1) as u32);
+                }
+                self.gen_set_branch(depth, 0);
+                Ok(Completion::Normal)
+            }
+            Stmt::Switch { disc, cases } => {
+                let label = self.loop_label.take();
+                let active = resume.is_some() && self.gen_branch_at(depth) == 1;
+                let start = if active {
+                    self.gen_stmt_state(depth) as usize
+                } else {
+                    let d = self.eval_expr(disc, env)?;
+                    let mut selected = None;
+                    for (i, (test, _)) in cases.iter().enumerate() {
+                        if let Some(t) = test {
+                            let v = self.eval_expr(t, env)?;
+                            if strict_eq(&d, &v) {
+                                selected = Some(i);
+                                break;
+                            }
+                        }
+                    }
+                    if selected.is_none() {
+                        selected = cases.iter().position(|(t, _)| t.is_none());
+                    }
+                    selected.unwrap_or(cases.len())
+                };
+                self.gen_set_branch(depth, 1);
+                self.gen_set_stmt_state(depth, start as u32);
+                let switch_env = if active {
+                    self.gen_env_at(depth)
+                        .unwrap_or_else(|| Env::new_block(env.clone()))
+                } else {
+                    let e = Env::new_block(env.clone());
+                    self.gen_set_env(depth, e.clone());
+                    e
+                };
+                if start < cases.len() {
+                    for ci in start..cases.len() {
+                        let stmts = &cases[ci].1;
+                        let case_resume = if ci == start && active { resume.clone() } else { None };
+                        match self.gen_exec_stmts(stmts, &switch_env, depth + 1, case_resume) {
+                            Ok(Completion::Normal) => {}
+                            Ok(Completion::Break(l))
+                                if l.is_none() || l.as_deref() == label.as_deref() =>
+                            {
+                                self.gen_set_branch(depth, 0);
+                                return Ok(Completion::Normal);
+                            }
+                            Ok(other) => return Ok(other),
+                            Err(e) => {
+                                if e.kind == "__Yield" {
+                                    self.gen_set_stmt_state(depth, ci as u32);
+                                }
+                                return Err(e);
+                            }
+                        }
+                        self.gen_set_stmt_state(depth, (ci + 1) as u32);
+                    }
+                }
+                self.gen_set_branch(depth, 0);
+                Ok(Completion::Normal)
+            }
+            Stmt::Labeled { label, body } => {
+                let is_loop = matches!(
+                    body.as_ref(),
+                    Stmt::For { .. }
+                        | Stmt::ForIn { .. }
+                        | Stmt::While { .. }
+                        | Stmt::DoWhile { .. }
+                        | Stmt::Switch { .. }
+                );
+                if is_loop {
+                    let previous = self.loop_label.replace(label.clone());
+                    let result = self.gen_exec_stmt(body, env, resume, depth);
+                    self.loop_label = previous;
+                    result
+                } else {
+                    match self.gen_exec_stmt(body, env, resume, depth) {
+                        Ok(Completion::Break(l)) if l.as_deref() == Some(label.as_str()) => {
+                            Ok(Completion::Normal)
+                        }
+                        other => other,
+                    }
+                }
+            }
+            Stmt::With { object, body } => {
+                let active = resume.is_some() && self.gen_branch_at(depth) == 1;
+                let scope = if active {
+                    self.gen_env_at(depth)
+                        .unwrap_or_else(|| Env::new_block(env.clone()))
+                } else {
+                    let value = self.eval_expr(object, env)?;
+                    if value.is_nullish() {
+                        return Err(JsError::type_error(
+                            "Cannot convert undefined or null to object",
+                        ));
+                    }
+                    let obj = match value.as_object() {
+                        Some(o) => o.clone(),
+                        None => {
+                            let ctor = match &value {
+                                Value::String(_) => "String",
+                                Value::Number(_) => "Number",
+                                Value::Bool(_) => "Boolean",
+                                _ => "Object",
+                            };
+                            let c = self.get_member(
+                                Value::Object(self.global.clone()),
+                                ctor,
+                            )?;
+                            self.construct(&c, vec![value])?
+                                .as_object()
+                                .cloned()
+                                .unwrap_or_else(|| new_object(None))
+                        }
+                    };
+                    let e = Env::new_with(env.clone(), obj);
+                    self.gen_set_env(depth, e.clone());
+                    self.gen_set_branch(depth, 1);
+                    e
+                };
+                let result = self.gen_exec_stmt(body, &scope, child.clone(), depth + 1);
+                if !matches!(&result, Err(e) if e.kind == "__Yield") {
+                    self.gen_set_branch(depth, 0);
+                }
+                result
             }
             other => self.exec_stmt(other, env),
         }

@@ -2509,13 +2509,17 @@ fn worker_thread_main(
 
         // Load and evaluate the worker script.
         let entry_url = start.script_url.clone();
-        let result: Result<(), (String, String, u32)> = if start.is_module {
-            let mut loader = WorkerModuleLoader::new(
+        let mut module_loader: Option<WorkerModuleLoader> = if start.is_module {
+            Some(WorkerModuleLoader::new(
                 entry_url.clone(),
                 start.preloaded.clone(),
                 start.doc_base.clone(),
                 start.blobs.clone(),
-            );
+            ))
+        } else {
+            None
+        };
+        let result: Result<(), (String, String, u32)> = if let Some(loader) = module_loader.as_mut() {
             loader.load_root(&mut it, &start.client, &worker_origin)
         } else {
             match load_url_bytes_parse(
@@ -2615,6 +2619,13 @@ fn worker_thread_main(
             if let Err(e) = it.run_microtasks() {
                 if e.kind != "__Suspend" {
                     send_worker_error(&mut it, &tx, &stop, &closed, &entry_url, &e);
+                }
+            }
+            if let Some(loader) = module_loader.as_mut() {
+                for (message, filename, lineno) in loader.pump(&mut it, &start.client, &worker_origin) {
+                    if !stop.load(Ordering::SeqCst) && !closed.load(Ordering::SeqCst) {
+                        let _ = tx.send(WorkerEvent::Error { message, filename, lineno });
+                    }
                 }
             }
             thread::sleep(Duration::from_millis(1));
@@ -2724,13 +2735,17 @@ fn shared_worker_thread_main(
         );
 
         let entry_url = start.script_url.clone();
-        let result: Result<(), (String, String, u32)> = if start.is_module {
-            let mut loader = WorkerModuleLoader::new(
+        let mut module_loader: Option<WorkerModuleLoader> = if start.is_module {
+            Some(WorkerModuleLoader::new(
                 entry_url.clone(),
                 start.preloaded.clone(),
                 start.doc_base.clone(),
                 start.blobs.clone(),
-            );
+            ))
+        } else {
+            None
+        };
+        let result: Result<(), (String, String, u32)> = if let Some(loader) = module_loader.as_mut() {
             loader.load_root(&mut it, &start.client, &worker_origin)
         } else {
             match load_url_bytes_parse(
@@ -2759,6 +2774,7 @@ fn shared_worker_thread_main(
         if result.is_err() {
             return;
         }
+        let mut deferred_connects: Vec<u64> = Vec::new();
 
         loop {
             if stop.load(Ordering::SeqCst) || abort.load(Ordering::SeqCst) {
@@ -2768,10 +2784,24 @@ fn shared_worker_thread_main(
             loop {
                 match rx.try_recv() {
                     Ok(SharedCommand::Connect { port_id }) => {
-                        if let Err(e) = dispatch_connect_event(&mut it, port_id) {
-                            it.host.log("error", &format!("shared worker connect: {e}"));
+                        let pending = module_loader
+                            .as_ref()
+                            .map(|l| l.root_pending())
+                            .unwrap_or(false);
+                        if pending {
+                            deferred_connects.push(port_id);
+                        } else if module_loader
+                            .as_ref()
+                            .map(|l| l.root_failed())
+                            .unwrap_or(false)
+                        {
+                            // The module root rejected; no handlers exist.
+                        } else {
+                            if let Err(e) = dispatch_connect_event(&mut it, port_id) {
+                                it.host.log("error", &format!("shared worker connect: {e}"));
+                            }
+                            let _ = it.run_microtasks();
                         }
-                        let _ = it.run_microtasks();
                     }
                     Ok(SharedCommand::Stop) => {
                         disconnected = true;
@@ -2806,6 +2836,30 @@ fn shared_worker_thread_main(
             if let Err(e) = it.run_microtasks() {
                 if e.kind != "__Suspend" {
                     it.host.log("error", &format!("shared worker microtasks: {e}"));
+                }
+            }
+            let module_errors = if let Some(loader) = module_loader.as_mut() {
+                loader.pump(&mut it, &start.client, &worker_origin)
+            } else {
+                Vec::new()
+            };
+            for (message, filename, lineno) in module_errors {
+                it.host.log(
+                    "error",
+                    &format!("shared worker module error [{filename}:{lineno}]: {message}"),
+                );
+            }
+            if let Some(loader) = module_loader.as_ref() {
+                if loader.root_failed() {
+                    deferred_connects.clear();
+                } else if !loader.root_pending() && !deferred_connects.is_empty() {
+                    let queued = std::mem::take(&mut deferred_connects);
+                    for port_id in queued {
+                        if let Err(e) = dispatch_connect_event(&mut it, port_id) {
+                            it.host.log("error", &format!("shared worker connect: {e}"));
+                        }
+                    }
+                    let _ = it.run_microtasks();
                 }
             }
             thread::sleep(Duration::from_millis(1));
@@ -2904,16 +2958,45 @@ fn deliver_worker_ports(
 
 type ModuleErr = (String, String, u32);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerModuleState {
+    Preparing,
+    Ready,
+    Evaluating,
+    Waiting,
+    Done,
+    Failed,
+}
+
+struct WorkerModuleRecord {
+    module: Rc<veyra_js::ast::ModuleAst>,
+    live_namespace: Value,
+    resolved: HashMap<String, String>,
+    order: Vec<String>,
+    state: WorkerModuleState,
+    run: Option<Rc<RefCell<veyra_js::runtime::ModuleRun>>>,
+    exports: HashMap<String, Value>,
+    error: Option<ModuleErr>,
+    dependents: Vec<String>,
+    waiters: Vec<(Value, Value)>,
+    entry: bool,
+}
+
+enum WorkerModuleOutcome {
+    Done,
+    Pending,
+    Cycle,
+    Failed(ModuleErr),
+}
+
 struct WorkerModuleLoader {
     root_key: String,
     root_source: Option<Vec<u8>>,
     root_used: bool,
     doc_base: String,
     blobs: Arc<BlobUrls>,
-    cache: HashMap<String, HashMap<String, Value>>,
-    namespaces: HashMap<String, ObjRef>,
-    stack: Vec<String>,
-    count: usize,
+    records: HashMap<String, Rc<RefCell<WorkerModuleRecord>>>,
+    pending_errors: Vec<ModuleErr>,
 }
 
 impl WorkerModuleLoader {
@@ -2924,11 +3007,31 @@ impl WorkerModuleLoader {
             root_used: false,
             doc_base,
             blobs,
-            cache: HashMap::new(),
-            namespaces: HashMap::new(),
-            stack: Vec::new(),
-            count: 0,
+            records: HashMap::new(),
+            pending_errors: Vec::new(),
         }
+    }
+
+    fn root_pending(&self) -> bool {
+        self.records
+            .get(&self.root_key)
+            .map(|r| {
+                matches!(
+                    r.borrow().state,
+                    WorkerModuleState::Preparing
+                        | WorkerModuleState::Ready
+                        | WorkerModuleState::Evaluating
+                        | WorkerModuleState::Waiting
+                )
+            })
+            .unwrap_or(false)
+    }
+
+    fn root_failed(&self) -> bool {
+        self.records
+            .get(&self.root_key)
+            .map(|r| r.borrow().state == WorkerModuleState::Failed)
+            .unwrap_or(false)
     }
 
     fn load_root(
@@ -2938,7 +3041,12 @@ impl WorkerModuleLoader {
         origin: &str,
     ) -> Result<(), ModuleErr> {
         let key = self.root_key.clone();
-        self.load(it, client, origin, &key).map(|_| ())
+        let rec = self.prepare(it, client, origin, &key)?;
+        rec.borrow_mut().entry = true;
+        match self.evaluate(it, &key) {
+            WorkerModuleOutcome::Failed(e) => Err(e),
+            _ => Ok(()),
+        }
     }
 
     fn resolve_spec(&self, spec: &str, importer: &str) -> Result<String, String> {
@@ -2981,43 +3089,53 @@ impl WorkerModuleLoader {
         Ok(String::from_utf8_lossy(&bytes).to_string())
     }
 
-    fn load(
+    fn prepare(
         &mut self,
         it: &mut Interp,
         client: &Client,
         origin: &str,
         key: &str,
-    ) -> Result<HashMap<String, Value>, ModuleErr> {
-        if let Some(ns) = self.cache.get(key) {
-            return Ok(ns.clone());
+    ) -> Result<Rc<RefCell<WorkerModuleRecord>>, ModuleErr> {
+        if let Some(rec) = self.records.get(key) {
+            let rec = rec.clone();
+            let (state, err) = {
+                let b = rec.borrow();
+                (b.state, b.error.clone())
+            };
+            if state == WorkerModuleState::Failed {
+                return Err(err.unwrap_or_else(|| {
+                    (format!("module {key}: evaluation failed"), key.to_string(), 0)
+                }));
+            }
+            return Ok(rec);
         }
-        if self.stack.iter().any(|s| s == key) {
-            return Ok(HashMap::new());
+        if self.records.len() > 250 {
+            return Err((
+                "module graph exceeded 250 modules".into(),
+                key.to_string(),
+                0,
+            ));
         }
-        if self.count > 250 {
-            return Err(("module graph exceeded 250 modules".into(), key.to_string(), 0));
-        }
-        self.count += 1;
-        self.stack.push(key.to_string());
-        let res = self.load_inner(it, client, origin, key);
-        self.stack.pop();
-        res
-    }
-
-    fn load_inner(
-        &mut self,
-        it: &mut Interp,
-        client: &Client,
-        origin: &str,
-        key: &str,
-    ) -> Result<HashMap<String, Value>, ModuleErr> {
         let source = self.source_for(client, key, origin)?;
         it.note_source(key, &source);
         let module = veyra_js::parser::parse_module(&source)
             .map_err(|e| (format!("SyntaxError: {}", e.message), key.to_string(), e.line))?;
+        let module = Rc::new(module);
         let live_namespace = it.object();
-        let live_obj = live_namespace.as_object().unwrap().clone();
-        self.namespaces.insert(key.to_string(), live_obj.clone());
+        let rec = Rc::new(RefCell::new(WorkerModuleRecord {
+            module: module.clone(),
+            live_namespace,
+            resolved: HashMap::new(),
+            order: Vec::new(),
+            state: WorkerModuleState::Preparing,
+            run: None,
+            exports: HashMap::new(),
+            error: None,
+            dependents: Vec::new(),
+            waiters: Vec::new(),
+            entry: false,
+        }));
+        self.records.insert(key.to_string(), rec.clone());
 
         let mut specs: Vec<String> = Vec::new();
         for import in &module.imports {
@@ -3029,22 +3147,127 @@ impl WorkerModuleLoader {
         for source in &module.export_all {
             specs.push(source.clone());
         }
-        specs.sort();
-        specs.dedup();
-        let mut deps: HashMap<String, HashMap<String, Value>> = HashMap::new();
+        let mut seen = HashSet::new();
+        specs.retain(|s| seen.insert(s.clone()));
         let mut resolved_map: HashMap<String, String> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
         for spec in specs {
-            let resolved = self
-                .resolve_spec(&spec, key)
-                .map_err(|m| (m, key.to_string(), 0))?;
-            let child = self.load(it, client, origin, &resolved)?;
-            resolved_map.insert(spec.clone(), resolved);
-            deps.insert(spec, child);
+            let resolved = match self.resolve_spec(&spec, key) {
+                Ok(r) => r,
+                Err(e) => {
+                    let err = (e, key.to_string(), 0);
+                    let mut r = rec.borrow_mut();
+                    r.state = WorkerModuleState::Failed;
+                    r.error = Some(err.clone());
+                    return Err(err);
+                }
+            };
+            resolved_map.insert(spec, resolved.clone());
+            order.push(resolved);
         }
+        for dep in order.clone() {
+            if dep == key {
+                continue;
+            }
+            if let Err(e) = self.prepare(it, client, origin, &dep) {
+                let mut r = rec.borrow_mut();
+                r.state = WorkerModuleState::Failed;
+                r.error = Some(e.clone());
+                return Err(e);
+            }
+        }
+        {
+            let mut r = rec.borrow_mut();
+            r.resolved = resolved_map;
+            r.order = order;
+            r.state = WorkerModuleState::Ready;
+        }
+        Ok(rec)
+    }
 
+    fn run_error(&mut self, it: &mut Interp, key: &str, run: &Rc<RefCell<veyra_js::runtime::ModuleRun>>) -> ModuleErr {
+        let err = run.borrow().error.clone();
+        match err {
+            Some(e) => {
+                let (message, filename, line) = js_error_info(it, &e, key);
+                (message, filename, line)
+            }
+            None => (format!("module {key}: evaluation failed"), key.to_string(), 0),
+        }
+    }
+
+    fn evaluate(&mut self, it: &mut Interp, key: &str) -> WorkerModuleOutcome {
+        let rec = match self.records.get(key) {
+            Some(r) => r.clone(),
+            None => {
+                return WorkerModuleOutcome::Failed((
+                    format!("module {key}: not prepared"),
+                    key.to_string(),
+                    0,
+                ))
+            }
+        };
+        let state = rec.borrow().state;
+        match state {
+            WorkerModuleState::Done => return WorkerModuleOutcome::Done,
+            WorkerModuleState::Failed => {
+                return WorkerModuleOutcome::Failed(rec.borrow().error.clone().unwrap_or_else(
+                    || (format!("module {key}: evaluation failed"), key.to_string(), 0),
+                ))
+            }
+            WorkerModuleState::Waiting => {
+                if rec.borrow().run.is_some() {
+                    return WorkerModuleOutcome::Pending;
+                }
+            }
+            WorkerModuleState::Evaluating | WorkerModuleState::Preparing => {
+                return WorkerModuleOutcome::Cycle
+            }
+            WorkerModuleState::Ready => {}
+        }
+        rec.borrow_mut().state = WorkerModuleState::Evaluating;
+        let (order, resolved) = {
+            let r = rec.borrow();
+            (r.order.clone(), r.resolved.clone())
+        };
+        for dep in &order {
+            let dep_rec = match self.records.get(dep) {
+                Some(r) => r.clone(),
+                None => {
+                    let e = (format!("module {dep}: not prepared"), dep.clone(), 0);
+                    self.finish_failure(it, key, e.clone());
+                    return WorkerModuleOutcome::Failed(e);
+                }
+            };
+            match self.evaluate(it, dep) {
+                WorkerModuleOutcome::Done | WorkerModuleOutcome::Cycle => {}
+                WorkerModuleOutcome::Pending => {
+                    {
+                        let mut d = dep_rec.borrow_mut();
+                        if !d.dependents.iter().any(|k| k == key) {
+                            d.dependents.push(key.to_string());
+                        }
+                    }
+                    rec.borrow_mut().state = WorkerModuleState::Waiting;
+                    return WorkerModuleOutcome::Pending;
+                }
+                WorkerModuleOutcome::Failed(e) => {
+                    self.finish_failure(it, key, e.clone());
+                    return WorkerModuleOutcome::Failed(e);
+                }
+            }
+        }
+        let module = rec.borrow().module.clone();
         let mut imports: HashMap<String, Value> = HashMap::new();
         for binding in &module.imports {
-            let ns = deps.get(&binding.source).cloned().unwrap_or_default();
+            let dep_rec = resolved
+                .get(&binding.source)
+                .and_then(|k| self.records.get(k))
+                .cloned();
+            let ns = dep_rec
+                .as_ref()
+                .map(|r| r.borrow().exports.clone())
+                .unwrap_or_default();
             if let Some(name) = &binding.default {
                 imports.insert(
                     name.clone(),
@@ -3052,14 +3275,10 @@ impl WorkerModuleLoader {
                 );
             }
             if let Some(name) = &binding.namespace {
-                let live = resolved_map
-                    .get(&binding.source)
-                    .and_then(|r| self.namespaces.get(r))
-                    .cloned();
-                let value = match live {
-                    Some(o) => Value::Object(o),
-                    None => namespace_object(it, &ns),
-                };
+                let value = dep_rec
+                    .as_ref()
+                    .map(|r| r.borrow().live_namespace.clone())
+                    .unwrap_or_else(|| namespace_object(it, &ns));
                 imports.insert(name.clone(), value);
             }
             for (imported, local) in &binding.named {
@@ -3069,70 +3288,251 @@ impl WorkerModuleLoader {
                 );
             }
         }
+        let live_namespace = rec.borrow().live_namespace.clone();
+        let run = it.start_module_run(&module, &imports, key, Some(live_namespace));
+        let run_state = run.borrow().state;
+        rec.borrow_mut().run = Some(run.clone());
+        match run_state {
+            veyra_js::runtime::ModuleRunState::Done => {
+                self.finish_success(it, key);
+                WorkerModuleOutcome::Done
+            }
+            veyra_js::runtime::ModuleRunState::Failed => {
+                let e = self.run_error(it, key, &run);
+                self.finish_failure(it, key, e.clone());
+                WorkerModuleOutcome::Failed(e)
+            }
+            veyra_js::runtime::ModuleRunState::Running => {
+                rec.borrow_mut().state = WorkerModuleState::Waiting;
+                WorkerModuleOutcome::Pending
+            }
+        }
+    }
 
-        let exports = it
-            .eval_module_into(&module, &imports, key, Some(&live_namespace))
-            .map_err(|e| {
-                let (msg, _, line) = js_error_info(it, &e, key);
-                (msg, key.to_string(), line)
-            })?;
-        let mut namespace = exports;
+    fn finish_success(&mut self, it: &mut Interp, key: &str) {
+        let rec = match self.records.get(key) {
+            Some(r) => r.clone(),
+            None => return,
+        };
+        if rec.borrow().state == WorkerModuleState::Done {
+            return;
+        }
+        let module = rec.borrow().module.clone();
+        let live = rec.borrow().live_namespace.clone();
+        let direct = rec
+            .borrow()
+            .run
+            .as_ref()
+            .map(|r| r.borrow().exports.clone())
+            .unwrap_or_default();
+        let resolved = rec.borrow().resolved.clone();
+        let mut namespace = direct;
         for (source, imported, exported) in &module.reexports {
-            let ns = deps.get(source).cloned().unwrap_or_default();
+            let dep = resolved
+                .get(source)
+                .and_then(|k| self.records.get(k))
+                .map(|r| r.borrow().exports.clone())
+                .unwrap_or_default();
             let value = if imported == "*" {
-                namespace_object(it, &ns)
+                namespace_object(it, &dep)
             } else {
-                ns.get(imported).cloned().unwrap_or(Value::Undefined)
+                dep.get(imported).cloned().unwrap_or(Value::Undefined)
             };
             namespace.insert(exported.clone(), value);
         }
         for source in &module.export_all {
-            if let Some(ns) = deps.get(source) {
-                for (name, value) in ns {
+            if let Some(dep) = resolved
+                .get(source)
+                .and_then(|k| self.records.get(k))
+                .map(|r| r.borrow().exports.clone())
+            {
+                for (name, value) in dep {
                     if name != "default" {
-                        namespace.entry(name.clone()).or_insert_with(|| value.clone());
+                        namespace.entry(name).or_insert(value);
                     }
                 }
             }
         }
-        for (name, value) in &namespace {
-            define(&live_obj, name, value.clone());
+        if let Some(o) = live.as_object() {
+            for (name, value) in &namespace {
+                define(&o, name, value.clone());
+            }
+            define(&o, "__esModule", Value::Bool(true));
         }
-        define(&live_obj, "__esModule", Value::Bool(true));
-        self.cache.insert(key.to_string(), namespace.clone());
+        {
+            let mut r = rec.borrow_mut();
+            r.exports = namespace;
+            r.state = WorkerModuleState::Done;
+            r.run = None;
+            r.error = None;
+        }
+        let waiters = {
+            let mut r = rec.borrow_mut();
+            std::mem::take(&mut r.waiters)
+        };
+        for (resolve, _reject) in waiters {
+            let _ = it.call_value(&resolve, Value::Undefined, vec![live.clone()]);
+        }
+        let parents = {
+            let mut r = rec.borrow_mut();
+            std::mem::take(&mut r.dependents)
+        };
+        for parent in parents {
+            let _ = self.evaluate(it, &parent);
+        }
+    }
 
-        // Dynamic imports queued while the module evaluated.
-        let pending = it.take_pending_imports();
-        for (specifier, import_base, resolve, reject) in pending {
-            let base_key = if import_base.is_empty() {
-                key.to_string()
-            } else {
-                import_base.to_string()
-            };
-            let loaded = self
-                .resolve_spec(&specifier, &base_key)
-                .and_then(|resolved| {
-                    self.load(it, client, origin, &resolved)
-                        .map(|ns| (resolved, ns))
-                        .map_err(|(m, _, _)| m)
-                });
-            match loaded {
-                Ok((resolved, ns)) => {
-                    let obj = self
-                        .namespaces
-                        .get(&resolved)
-                        .cloned()
-                        .map(Value::Object)
-                        .unwrap_or_else(|| namespace_object(it, &ns));
-                    let _ = it.call_value(&resolve, Value::Undefined, vec![obj]);
+    fn finish_failure(&mut self, it: &mut Interp, key: &str, err: ModuleErr) {
+        let rec = match self.records.get(key) {
+            Some(r) => r.clone(),
+            None => return,
+        };
+        if rec.borrow().state == WorkerModuleState::Failed {
+            return;
+        }
+        {
+            let mut r = rec.borrow_mut();
+            r.state = WorkerModuleState::Failed;
+            r.error = Some(err.clone());
+            r.run = None;
+        }
+        if rec.borrow().entry {
+            self.pending_errors.push(err.clone());
+        }
+        let waiters = {
+            let mut r = rec.borrow_mut();
+            std::mem::take(&mut r.waiters)
+        };
+        let msg = format!("module {}: {}", err.1, err.0);
+        for (_resolve, reject) in waiters {
+            let e = it.make_error("TypeError", &msg);
+            let _ = it.call_value(&reject, Value::Undefined, vec![e]);
+        }
+        let parents = {
+            let mut r = rec.borrow_mut();
+            std::mem::take(&mut r.dependents)
+        };
+        for parent in parents {
+            let _ = self.evaluate(it, &parent);
+        }
+    }
+
+    fn poll_runs(&mut self, it: &mut Interp) {
+        loop {
+            let mut done_keys: Vec<String> = Vec::new();
+            let mut failed_keys: Vec<(String, Rc<RefCell<veyra_js::runtime::ModuleRun>>)> = Vec::new();
+            for (key, rec) in self.records.iter() {
+                let r = rec.borrow();
+                if r.state != WorkerModuleState::Waiting {
+                    continue;
                 }
-                Err(message) => {
-                    let err = it.make_error("TypeError", &message);
-                    let _ = it.call_value(&reject, Value::Undefined, vec![err]);
+                if let Some(run) = &r.run {
+                    match run.borrow().state {
+                        veyra_js::runtime::ModuleRunState::Done => done_keys.push(key.clone()),
+                        veyra_js::runtime::ModuleRunState::Failed => {
+                            failed_keys.push((key.clone(), run.clone()))
+                        }
+                        veyra_js::runtime::ModuleRunState::Running => {}
+                    }
                 }
             }
+            if done_keys.is_empty() && failed_keys.is_empty() {
+                break;
+            }
+            for key in done_keys {
+                self.finish_success(it, &key);
+            }
+            for (key, run) in failed_keys {
+                let err = self.run_error(it, &key, &run);
+                self.finish_failure(it, &key, err);
+            }
         }
-        Ok(namespace)
+    }
+
+    fn flush_pending_imports(&mut self, it: &mut Interp, client: &Client, origin: &str) {
+        for _ in 0..32 {
+            let pending = it.take_pending_imports();
+            if pending.is_empty() {
+                return;
+            }
+            for (specifier, import_base, resolve, reject) in pending {
+                let base = if import_base.is_empty() {
+                    self.doc_base.clone()
+                } else {
+                    import_base
+                };
+                let resolved = match self.resolve_spec(&specifier, &base) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let msg = format!("module {base}: {e}");
+                        let err = it.make_error("TypeError", &msg);
+                        let _ = it.call_value(&reject, Value::Undefined, vec![err]);
+                        continue;
+                    }
+                };
+                let prepared = if self.records.contains_key(&resolved) {
+                    match self.records.get(&resolved) {
+                        Some(rec) if rec.borrow().state == WorkerModuleState::Failed => {
+                            Err(rec.borrow().error.clone().unwrap_or_else(|| {
+                                (format!("module {resolved}: evaluation failed"), resolved.clone(), 0)
+                            }))
+                        }
+                        _ => Ok(()),
+                    }
+                } else {
+                    self.prepare(it, client, origin, &resolved).map(|_| ())
+                };
+                if let Err(e) = prepared {
+                    let msg = format!("module {}: {}", e.1, e.0);
+                    let err = it.make_error("TypeError", &msg);
+                    let _ = it.call_value(&reject, Value::Undefined, vec![err]);
+                    continue;
+                }
+                let outcome = match self.evaluate(it, &resolved) {
+                    WorkerModuleOutcome::Done | WorkerModuleOutcome::Cycle => {
+                        let ns = self
+                            .records
+                            .get(&resolved)
+                            .map(|r| r.borrow().live_namespace.clone())
+                            .unwrap_or(Value::Undefined);
+                        Ok(Some(ns))
+                    }
+                    WorkerModuleOutcome::Pending => {
+                        if let Some(rec) = self.records.get(&resolved) {
+                            rec.borrow_mut().waiters.push((resolve.clone(), reject.clone()));
+                        }
+                        Ok(None)
+                    }
+                    WorkerModuleOutcome::Failed(e) => Err(e),
+                };
+                match outcome {
+                    Ok(Some(ns)) => {
+                        let _ = it.call_value(&resolve, Value::Undefined, vec![ns]);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        let msg = format!("module {}: {}", e.1, e.0);
+                        let err = it.make_error("TypeError", &msg);
+                        let _ = it.call_value(&reject, Value::Undefined, vec![err]);
+                    }
+                }
+            }
+            let _ = it.run_microtasks();
+            self.poll_runs(it);
+            let _ = it.run_microtasks();
+        }
+    }
+
+    fn pump(&mut self, it: &mut Interp, client: &Client, origin: &str) -> Vec<ModuleErr> {
+        let _ = it.run_microtasks();
+        self.poll_runs(it);
+        self.flush_pending_imports(it, client, origin);
+        let _ = it.run_microtasks();
+        self.poll_runs(it);
+        self.flush_pending_imports(it, client, origin);
+        let _ = it.run_microtasks();
+        self.poll_runs(it);
+        std::mem::take(&mut self.pending_errors)
     }
 }
 
