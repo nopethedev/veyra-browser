@@ -5452,6 +5452,82 @@ unsupported; external SVG intrinsic CSS units use the initial 16px font;
 search sprite still could not be retested because `dawn.dev` DNS did not
 resolve.
 
+### Round 122: SVG stylesheet-cascaded presentation properties and geometry (2026-12-18)
+
+**Target picked:** the SVG viewport leftovers from Round 121, the highest-ranked
+non-font gap that needed no new native dependency or approval. The font gap
+(native FreeType/HarfBuzz instead of pure-Rust `fontdue`) still waits on the
+user's decision and was not touched. `git fetch origin main` reported no
+upstream changes; the branch already contained all of `main`. The SVG leftovers
+were chosen because local Chromium probes isolated concrete behaviour still
+missing: stylesheet rules for SVG paint/stroke/dash/opacity/overflow/font
+properties and shape geometry were never passed into the SVG rasteriser or the
+DOM `Measurer`, so only markup presentation attributes and inline `style`
+worked.
+
+**What changed.** `veyra-layout/src/layout.rs` adds `SvgStyleOverride` and
+`svg_subtree_overrides`, which query `StyleEngine::winning_declarations` for
+`SVG_STYLE_PROPERTIES`, resolve `var()` against the element's custom
+properties, and emit attribute overrides aligned with the fragment's pre-order
+elements. `InlineSvg` carries these overrides; the root `<svg>` uses its
+laid-out CSS box for the viewport and skips root `opacity`/`mask` (the box
+painter already applies them), while injected cross-SVG `<symbol>` fragments
+get a synthetic empty `<defs>` entry plus each symbol's subtree overrides.
+`veyra-paint/src/svg.rs` folds overrides into the parsed `XmlDoc` attributes
+before rendering (`render_with_fonts_styles`) and before DOM measurement
+(`element_boxes_with_styles`), keeping the old entry points as wrappers.
+`veyra-paint/src/painter.rs` passes overrides to the rasteriser and hashes them
+into the SVG cache key. `veyra-engine/src/page.rs` passes the same overrides
+to the DOM `Measurer`. CSS geometry applies to shapes such as `<rect>`; CSS
+geometry on nested `<svg>` is ignored to match Chromium, which keeps nested
+`x`/`y`/`width`/`height` presentation attributes in charge.
+
+**Covered by tests.** One new `veyra-paint` unit test
+`style_overrides_fold_into_renderer_and_measurer` checks override folding for
+rendering (moved geometry, fill override, markup fallback, root viewport size)
+and DOM measurement. One new engine regression
+`svg_stylesheet_cascaded_presentations_and_geometry` against
+`tests/fixtures/svg-css-styles.html` checks 15 DOM boxes (nested viewports,
+shapes, groups, hidden/visible/var-filled rects, injected symbol, text
+position/width/baseline) and painted pixels for nested CSS fill/overflow and
+clipping, CSS shape geometry, dashed/opacity fill, group inheritance versus a
+rect's own attribute, `display: none`, `visibility: hidden`, `var()` fill,
+injected symbol CSS fill and text. A local Chromium/Veyra probe matched the
+boxes and pixels; the text height follows Veyra's font metrics.
+
+**Round 122 gate (measured):** `cargo test --release --locked --workspace`
+**895 passed, 0 failed** (1 new SVG unit test and 1 new engine regression);
+`scroll_repaint` **9/9**; layout conformance **155/155** cases match Chromium;
+testsite **164/164 in Veyra and 164/164 in Chromium**. Perf on the testsite at
+1024x768, direct normal-mode run: `paint_overdraw_px=388766`,
+`paint_overdraw_extra_px=408551`, `full_frame_paints=1`,
+`damage_only_paints=200`, `paint_check_diff=0`, `scroll_check_maxdiff=0`,
+document height 11409. Checks run `paint_overdraw_px=388909`,
+`paint_overdraw_extra_px=408694`, `full_frame_paints=4`,
+`damage_only_paints=199`, row/box/metric/text/image/content diffs 0
+(`max_delta=0.0002`), bottom check `differing_bytes=0`, paint diff 0, scroll
+check 24 steps `maxdiff=0`; content 1024.00x11409.20, document height 11409.
+
+**Limits (also in `COMPATIBILITY.md`).** CSS-wide keywords (`inherit`,
+`initial`, `unset`, `revert`, `revert-layer`) in stylesheet SVG declarations
+are skipped, leaving the markup attribute or inline style; CSS
+`width`/`height` geometry supports px, percentages and zero-percent `calc()`
+only; an unresolvable or invalid `var()` and other unsupported functions
+(`calc()`, `min()`, `max()`, `clamp()`, `env()`, `color-mix()`,
+`light-dark()`) leave the markup attribute instead of resetting to the
+initial/inherited value; CSS geometry on nested `<svg>` is ignored as Chromium
+ignores it; a selector that depends on a symbol's original
+ancestor chain can apply to an injected symbol where Chromium's `<use>` shadow
+tree does not match it; `visibility: hidden` SVG elements report empty DOM
+boxes; overflow values other than `visible` clip like hidden; square stroke
+caps render as butt caps; dash lengths, offsets and stroke widths under
+non-uniform/skewed transforms use the maximum axis scale; path `d` and points
+units are rejected as Chromium rejects them, and the CSS `d` property is
+unsupported; external SVG intrinsic CSS units use the initial 16px font;
+`getComputedStyle` for SVG text does not serialize presentation-attribute
+`font-size` or `letter-spacing`; Dawn's search sprite still could not be
+retested because `dawn.dev` DNS did not resolve.
+
 ## Known gaps, ranked by impact
 
 Ranked by how many of the 31 sweep pages each one visibly affects.

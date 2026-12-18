@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- Regression fixture: stylesheet-declared SVG presentation properties reach
+     the rasteriser and the DOM Measurer (nested viewport geometry, overflow,
+     fill/stroke/dash/opacity, geometry properties, font properties, display,
+     and injected cross-SVG symbols). -->
+<style>
+html, body { margin: 0; padding: 0; background: #fff; }
+svg { display: block; }
+.row { white-space: nowrap; }
+.big { display: inline-block; vertical-align: top; width: 150px; height: 100px; }
+.short { display: inline-block; vertical-align: top; width: 150px; height: 60px; }
+.tall { display: inline-block; vertical-align: top; width: 150px; height: 50px; }
+:root { --spr: #aa00aa; }
+#outer-a, #outer-b { width: 140px; height: 100px; }
+#outer-a .vis { overflow: visible; fill: #008800; }
+#outer-b .clip { fill: #0000cc; }
+
+#shapes, #groups { width: 140px; height: 60px; }
+#shapes .dash {
+  fill: #008800; stroke: #000; stroke-width: 4px;
+  stroke-dasharray: 8px 8px; stroke-dashoffset: 4px; opacity: 50%;
+}
+#shapes .moved { x: 35px; width: 20px; fill: #aa00aa; }
+#groups .grp { fill: #008800; stroke: #000; stroke-width: 4px; stroke-dasharray: 6px 6px; }
+
+#hide, #usesym { width: 140px; height: 60px; }
+#hide .gone { display: none; }
+#hide .ghost { visibility: hidden; }
+#hide .shown { fill: #0000cc; }
+#hide .varfill { fill: var(--spr); }
+#sprite { position: absolute; width: 0; height: 0; }
+.sprrect { fill: var(--spr); }
+
+#txt { width: 140px; height: 50px; }
+#txt text { font-size: 20px; letter-spacing: 4px; fill: #aa0000; }
+</style>
+<div class="row">
+<span class="big"><svg id="outer-a" viewBox="0 0 140 100"><svg class="vis" x="20" y="10" width="70" height="50" viewBox="0 0 10 10"><rect x="8" y="0" width="10" height="10"/></svg></svg></span><span class="big"><svg id="outer-b" viewBox="0 0 140 100"><svg class="clip" x="20" y="10" width="70" height="50" viewBox="0 0 10 10"><rect x="8" y="0" width="10" height="10"/></svg></svg></span>
+</div>
+<div class="row">
+<span class="short"><svg id="shapes" viewBox="0 0 140 60"><rect class="dash" x="0" y="0" width="24" height="24" fill="#dd0000"/><rect class="moved" x="10" y="10" width="20" height="20" fill="#0000cc"/></svg></span><span class="short"><svg id="groups" viewBox="0 0 140 60"><g class="grp"><rect x="0" y="0" width="30" height="30" fill="#dd0000"/></g></svg></span>
+</div>
+<div class="row">
+<span class="short"><svg id="hide" viewBox="0 0 140 60"><rect class="gone" x="0" y="0" width="20" height="20" fill="#dd0000"/><rect class="ghost" x="25" y="0" width="20" height="20" fill="#00aa00"/><rect class="shown" x="50" y="0" width="20" height="20" fill="#dd0000"/><rect class="varfill" x="80" y="0" width="20" height="20" fill="#dd0000"/></svg></span><span class="short"><svg id="usesym" viewBox="0 0 140 60"><use href="#spr" x="10" y="10" width="40" height="40"/></svg></span>
+</div>
+<div class="row">
+<span class="tall"><svg id="txt" viewBox="0 0 140 50"><text id="t" x="0" y="30" font-size="10" letter-spacing="0" font-family="DejaVu Sans" fill="#000">AB</text></svg></span>
+</div>
+<svg id="sprite"><symbol id="spr" viewBox="0 0 20 20"><rect class="sprrect" width="20" height="20" fill="#dd0000"/></symbol></svg>

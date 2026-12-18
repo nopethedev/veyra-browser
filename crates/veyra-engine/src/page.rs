@@ -4338,12 +4338,19 @@ impl Page {
                     }
                 }
             }
-            let boxes = veyra_paint::svg::element_boxes_with(
+            let style_overrides = veyra_layout::svg_subtree_overrides(
+                &s.doc,
+                &s.styles,
+                root,
+                Some((root_rect.w, root_rect.h)),
+            );
+            let boxes = veyra_paint::svg::element_boxes_with_styles(
                 &markup,
                 root_rect.w,
                 root_rect.h,
                 s.fonts.as_deref(),
                 &fonts_used,
+                &style_overrides,
             );
             s.svg_boxes.insert(root, boxes);
         }

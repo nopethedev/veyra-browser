@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use veyra_common::Color;
 use veyra_css::values::parse_color_value;
-use veyra_layout::{FontSpec, TextMeasure};
+use veyra_layout::{FontSpec, SvgStyleOverride, TextMeasure};
 
 use crate::fonts::FontSystem;
 use crate::images::Image;
@@ -242,7 +242,31 @@ impl XmlDoc {
     fn attr(&self, node: usize, name: &str) -> Option<&str> {
         self.nodes[node].attrs.get(name).map(|s| s.as_str())
     }
+}
 
+/// Folds stylesheet declarations into a parsed SVG fragment's attributes.
+/// Entries follow document pre-order; attributes absent from the list keep the
+/// markup's presentation attribute.
+fn apply_style_overrides(doc: &mut XmlDoc, overrides: &[SvgStyleOverride]) {
+    if overrides.is_empty() {
+        return;
+    }
+    let mut order = Vec::new();
+    let mut stack = vec![doc.root];
+    while let Some(node) = stack.pop() {
+        order.push(node);
+        for child in doc.nodes[node].children.iter().rev() {
+            stack.push(*child);
+        }
+    }
+    for (node, ov) in order.into_iter().zip(overrides) {
+        for (name, value) in &ov.attrs {
+            doc.nodes[node].attrs.insert(name.clone(), value.clone());
+        }
+    }
+}
+
+impl XmlDoc {
     fn number(&self, node: usize, name: &str) -> Option<f32> {
         self.attr(node, name).and_then(parse_number)
     }
@@ -3681,10 +3705,24 @@ pub fn render_with_fonts(
     current: Color,
     fonts: Option<&FontSystem>,
 ) -> Option<Image> {
+    render_with_fonts_styles(markup, width, height, current, fonts, &[])
+}
+
+/// Rasterises SVG markup with stylesheet declarations folded into its
+/// presentation attributes. `overrides` follows document pre-order.
+pub fn render_with_fonts_styles(
+    markup: &str,
+    width: usize,
+    height: usize,
+    current: Color,
+    fonts: Option<&FontSystem>,
+    overrides: &[SvgStyleOverride],
+) -> Option<Image> {
     if width == 0 || height == 0 {
         return None;
     }
-    let doc = XmlDoc::parse(markup)?;
+    let mut doc = XmlDoc::parse(markup)?;
+    apply_style_overrides(&mut doc, overrides);
     let root = doc.root;
     let vb = view_box_of(&doc, root)
         .or_else(|| {
@@ -4490,12 +4528,24 @@ pub fn element_boxes_with(
     fonts: Option<&FontSystem>,
     styles: &[SvgFont],
 ) -> Vec<SvgBox> {
+    element_boxes_with_styles(markup, width, height, fonts, styles, &[])
+}
+
+pub fn element_boxes_with_styles(
+    markup: &str,
+    width: f32,
+    height: f32,
+    fonts: Option<&FontSystem>,
+    styles: &[SvgFont],
+    overrides: &[SvgStyleOverride],
+) -> Vec<SvgBox> {
     if width <= 0.0 || height <= 0.0 {
         return Vec::new();
     }
-    let Some(doc) = XmlDoc::parse(markup) else {
+    let Some(mut doc) = XmlDoc::parse(markup) else {
         return Vec::new();
     };
+    apply_style_overrides(&mut doc, overrides);
     let root = doc.root;
     // Like the rasteriser, an inline SVG with no viewBox or numeric size
     // uses its rendered box as the viewport, so child boxes and percentage
@@ -5302,5 +5352,52 @@ mod tests {
         assert_eq!(text_length_attr(&text_doc, t, "dx", (200.0, 100.0), ts.font_size), Some(10.0));
         assert_eq!(text_length_attr(&text_doc, t, "dy", (200.0, 100.0), ts.font_size), Some(10.0));
         assert_eq!(text_length_attr(&text_doc, t, "textlength", (200.0, 100.0), ts.font_size), Some(20.0));
+    }
+
+    #[test]
+    fn style_overrides_fold_into_renderer_and_measurer() {
+        let markup = r##"<svg width="100" height="40"><g><rect x="0" y="10" width="20" height="20" fill="#dd0000"/><rect x="25" y="10" width="20" height="20" fill="#dd0000"/></g></svg>"##;
+        let overrides = vec![
+            SvgStyleOverride::default(),
+            SvgStyleOverride {
+                attrs: vec![("fill".into(), "#008800".into())],
+            },
+            SvgStyleOverride {
+                attrs: vec![
+                    ("x".into(), "60px".into()),
+                    ("fill".into(), "#0000dd".into()),
+                ],
+            },
+            SvgStyleOverride::default(),
+        ];
+        let img = render_with_fonts_styles(markup, 100, 40, Color::WHITE, None, &overrides)
+            .expect("render");
+        let old_pos = img.sample(10, 20);
+        assert_eq!(old_pos.a, 0, "override moved the rect: {old_pos:?}");
+        let moved = img.sample(70, 20);
+        assert!(moved.a > 200 && moved.b > 150 && moved.r < 80, "override fill and x: {moved:?}");
+        let untouched = img.sample(35, 20);
+        assert!(untouched.a > 200 && untouched.r > 180 && untouched.b < 80, "markup fill remains: {untouched:?}");
+        let boxes = element_boxes_with_styles(markup, 100.0, 40.0, None, &[], &overrides);
+        assert_eq!(boxes.len(), 4, "svg, g and two rects: {boxes:?}");
+        assert!((boxes[2].x - 60.0).abs() < 0.5 && (boxes[2].w - 20.0).abs() < 0.5, "measured x override: {:?}", boxes[2]);
+        assert!((boxes[3].x - 25.0).abs() < 0.5 && (boxes[3].w - 20.0).abs() < 0.5, "untouched rect box: {:?}", boxes[3]);
+
+        let percent = r##"<svg><rect width="50%" height="100%" fill="#00aa00"/><rect x="50%" width="50%" height="100%" fill="#0000dd"/></svg>"##;
+        let root_size = vec![
+            SvgStyleOverride {
+                attrs: vec![("width".into(), "40px".into()), ("height".into(), "40px".into())],
+            },
+            SvgStyleOverride::default(),
+            SvgStyleOverride::default(),
+        ];
+        let img = render_with_fonts_styles(percent, 100, 40, Color::WHITE, None, &root_size)
+            .expect("render");
+        let margin = img.sample(10, 20);
+        assert_eq!(margin.a, 0, "root size narrows viewport: {margin:?}");
+        let left = img.sample(40, 20);
+        assert!(left.a > 200 && left.g > 100 && left.b < 80, "percentage rect in override viewport: {left:?}");
+        let right = img.sample(60, 20);
+        assert!(right.a > 200 && right.b > 150 && right.r < 80, "second percentage rect: {right:?}");
     }
 }

@@ -445,3 +445,71 @@ fn svg_presentation_aspect_dashes_opacity_units_and_images() {
     let white = canvas.get(150, 220);
     assert!(white.r > 220 && white.g > 220 && white.b > 220, "xMinYMin image leaves right empty: {white:?}");
 }
+
+#[test]
+fn svg_stylesheet_cascaded_presentations_and_geometry() {
+    let mut page = fixture("svg-css-styles.html");
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const r = {};
+            for (const [k, sel] of [
+                ['outer-a','#outer-a'], ['outer-b','#outer-b'],
+                ['vis','#outer-a .vis'], ['clip','#outer-b .clip'],
+                ['shapes','#shapes'], ['dash','#shapes .dash'], ['moved','#shapes .moved'],
+                ['groups','#groups'], ['grp','#groups .grp'],
+                ['hide','#hide'], ['gone','#hide .gone'], ['shown','#hide .shown'],
+                ['varfill','#hide .varfill'], ['usesym','#usesym'],
+                ['txt','#txt'], ['t','#txt text']
+            ]) {
+                const q = document.querySelector(sel).getBoundingClientRect();
+                r[k] = [q.x, q.y, q.width, q.height].map(v => Math.round(v * 100) / 100);
+            }
+            return JSON.stringify(r);
+        })();
+        "#,
+    );
+    let actual: serde_json::Value = serde_json::from_str(&out).unwrap();
+    // Chromium boxes. The visibility:hidden rect is hidden in paint but its
+    // stylesheet geometry still resolves; Veyra keeps its existing empty-box
+    // behavior for hidden SVG elements, so it is not asserted here.
+    let expected: serde_json::Value = serde_json::from_str(
+        r#"{"outer-a":[0,0,140,100],"outer-b":[150,0,140,100],"vis":[70,10,50,50],"clip":[220,10,50,50],"shapes":[0,100,140,60],"dash":[0,100,24,24],"moved":[35,110,20,20],"groups":[150,100,140,60],"grp":[150,100,30,30],"hide":[0,160,140,60],"gone":[0,0,0,0],"shown":[50,160,20,20],"varfill":[80,160,20,20],"usesym":[150,160,140,60],"txt":[0,220,140,50]}"#,
+    )
+    .unwrap();
+    for (id, want) in expected.as_object().unwrap() {
+        assert_eq!(&actual[id], want, "box for {id}");
+    }
+    let t = actual["t"].as_array().unwrap();
+    assert!((t[0].as_f64().unwrap() - 0.0).abs() < 0.5, "text x: {t:?}");
+    assert!((t[2].as_f64().unwrap() - 36.0).abs() < 0.5, "text width: {t:?}");
+    assert!((t[1].as_f64().unwrap() - 231.0).abs() < 1.0, "text top: {t:?}");
+    assert!((t[1].as_f64().unwrap() + t[3].as_f64().unwrap() - 255.0).abs() < 2.0, "text bottom: {t:?}");
+    page.paint();
+    let canvas = page.paint();
+    let overflow = canvas.get(100, 30);
+    assert!(overflow.g > 100 && overflow.r < 40, "nested CSS fill/overflow: {overflow:?}");
+    let clipped = canvas.get(230, 30);
+    assert!(clipped.b > 150 && clipped.r < 40, "nested CSS fill clipped: {clipped:?}");
+    let outside = canvas.get(245, 30);
+    assert!(outside.r > 220 && outside.g > 220 && outside.b > 220, "nested clip: {outside:?}");
+    let moved = canvas.get(45, 120);
+    assert!(moved.r > 130 && moved.b > 130 && moved.g < 80, "CSS x/width geometry: {moved:?}");
+    let old = canvas.get(15, 127);
+    assert!(old.r > 220 && old.g > 220 && old.b > 220, "old rect position: {old:?}");
+    let dash = canvas.get(12, 112);
+    assert!(dash.g > 140 && dash.r > 70 && dash.r < 180, "CSS dash opacity fill: {dash:?}");
+    let group_fill = canvas.get(165, 115);
+    assert!(group_fill.r > 180 && group_fill.g < 80, "rect attribute wins over group fill: {group_fill:?}");
+    let gone = canvas.get(10, 170);
+    assert!(gone.r > 220 && gone.g > 220 && gone.b > 220, "display none: {gone:?}");
+    let ghost = canvas.get(35, 170);
+    assert!(ghost.r > 220 && ghost.g > 220 && ghost.b > 220, "visibility hidden: {ghost:?}");
+    let shown = canvas.get(60, 170);
+    assert!(shown.b > 150 && shown.r < 40, "CSS fill: {shown:?}");
+    let varfill = canvas.get(90, 170);
+    assert!(varfill.r > 130 && varfill.b > 130 && varfill.g < 80, "var() fill: {varfill:?}");
+    let symbol = canvas.get(180, 190);
+    assert!(symbol.r > 130 && symbol.b > 130 && symbol.g < 80, "injected symbol CSS fill: {symbol:?}");
+}

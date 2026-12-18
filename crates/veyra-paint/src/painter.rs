@@ -551,7 +551,7 @@ struct Painter<'a> {
     layer_budget: u32,
     /// Rasterised inline SVG artwork keyed by source identity, pixel size and
     /// colour, so a repeated icon is only drawn once.
-    svg_cache: HashMap<(usize, u32, u32, u32), Arc<Image>>,
+    svg_cache: HashMap<(usize, u32, u32, u32, u64), Arc<Image>>,
     fixed_mode: FixedMode,
     layer_cache: bool,
     cull: bool,
@@ -786,7 +786,7 @@ impl<'a> Painter<'a> {
         if let Some(svg) = &b.svg {
             let dst = self.map(b.content);
             if dst.w >= 1.0 && dst.h >= 1.0 {
-                let img = self.inline_svg_image(&svg.markup, dst.w, dst.h, b.style.color);
+                let img = self.inline_svg_image(&svg.markup, dst.w, dst.h, b.style.color, &svg.styles);
                 if let Some(img) = img {
                     let clip = self.clip_rect();
                     let radius = b.style.border_radius * self.scale;
@@ -821,12 +821,23 @@ impl<'a> Painter<'a> {
     /// Rasterises (and caches) an inline `<svg>` subtree at its painted size.
     /// Oversized artwork is rendered at a bounded resolution and scaled by the
     /// draw call so a full-bleed illustration cannot blow up memory.
-    fn inline_svg_image(&mut self, markup: &Rc<str>, w: f32, h: f32, color: Color) -> Option<Arc<Image>> {
+    fn inline_svg_image(
+        &mut self,
+        markup: &Rc<str>,
+        w: f32,
+        h: f32,
+        color: Color,
+        styles: &[veyra_layout::SvgStyleOverride],
+    ) -> Option<Arc<Image>> {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(styles, &mut hasher);
+        let style_hash = std::hash::Hasher::finish(&hasher);
         let key = (
             Rc::as_ptr(markup) as *const u8 as usize,
             w.round().max(1.0) as u32,
             h.round().max(1.0) as u32,
             ((color.r as u32) << 24) | ((color.g as u32) << 16) | ((color.b as u32) << 8) | color.a as u32,
+            style_hash,
         );
         if let Some(img) = self.svg_cache.get(&key) {
             return Some(img.clone());
@@ -838,7 +849,14 @@ impl<'a> Painter<'a> {
             rw = ((rw as f32 * factor).round() as usize).max(1);
             rh = ((rh as f32 * factor).round() as usize).max(1);
         }
-        let img = Arc::new(crate::svg::render_with_fonts(markup, rw, rh, color, Some(self.fonts))?);
+        let img = Arc::new(crate::svg::render_with_fonts_styles(
+            markup,
+            rw,
+            rh,
+            color,
+            Some(self.fonts),
+            styles,
+        )?);
         if self.svg_cache.len() > 512 {
             self.svg_cache.clear();
         }

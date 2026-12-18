@@ -383,6 +383,48 @@ What was wrong and what changed:
   Chromium for nested viewports, clipping/overflow, stroke width, invalid points
   and external SVG image boxes.
 
+- **SVG stylesheet-cascaded presentation properties and geometry (Round 122).**
+  Stylesheet declarations for SVG presentation properties now reach both the
+  SVG rasteriser and the DOM `Measurer`, not only markup presentation
+  attributes and inline `style`. The layout engine collects the winning
+  declarations for `fill`, `fill-opacity`, `fill-rule`, `stroke`,
+  `stroke-width`, `stroke-opacity`, `stroke-dasharray`, `stroke-dashoffset`,
+  `stroke-linecap`, `stroke-linejoin`, `opacity`, `display`, `visibility`,
+  `overflow`, `clip-path`, `clip-rule`, `mask`, `filter`, markers,
+  `font-size`/`font-family`/`font-weight`/`font-style`, `letter-spacing`,
+  `text-anchor`, `stop-color`, `stop-opacity`, `image-rendering` and geometry
+  (`x`, `y`, `width`, `height`, `cx`, `cy`, `r`, `rx`, `ry`, `x1`, `y1`, `x2`,
+  `y2`), resolves `var()` against the element's custom properties, and hands
+  them to the rasteriser and `Measurer` aligned with the fragment's pre-order
+  elements. The root `<svg>` keeps its laid-out CSS box as the viewport (and
+  its box painter keeps applying root `opacity`/`mask` once), injected
+  cross-SVG `<symbol>` fragments carry their own overrides, and the painter's
+  SVG cache key includes the overrides. CSS geometry applies to shapes such as
+  `<rect>`; CSS geometry on nested `<svg>` is ignored as Chromium ignores it.
+  Pinned by the `veyra-paint` unit test
+  `style_overrides_fold_into_renderer_and_measurer` and engine regression
+  `svg_stylesheet_cascaded_presentations_and_geometry` against
+  `tests/fixtures/svg-css-styles.html`; a local Chromium/Veyra probe matched
+  the nested viewport, shape, symbol and text boxes and the painted pixels.
+  Approximations: CSS-wide keywords (`inherit`, `initial`, `unset`, `revert`,
+  `revert-layer`) in these declarations are skipped, leaving the markup
+  attribute or inline style in place; CSS `width`/`height` geometry supports
+  px, percentages and zero-percent `calc()` only (other computed `Length`
+  variants are skipped); an unresolvable or invalid `var()`, and other
+  functions the SVG attribute parser cannot evaluate (`calc()`, `min()`,
+  `max()`, `clamp()`, `env()`, `color-mix()`, `light-dark()`) in SVG
+  properties, are skipped and leave the markup attribute instead of resetting
+  to the initial/inherited value or invalidating the property; a selector that depends on the symbol's original ancestor chain (for
+  example `#sprite .sprrect`) can apply to an injected symbol where Chromium's
+  `<use>` shadow tree does not match it (class and type selectors match both);
+  `visibility: hidden` SVG elements paint nothing but still report empty DOM
+  boxes (existing `Measurer` behavior); the CSS `d` property remains
+  unsupported, square stroke caps still render as butt caps, and dash lengths,
+  offsets and stroke widths under non-uniform/skewed transforms still use the
+  maximum axis scale. External SVG intrinsic CSS units still use the initial
+  16px font, and `getComputedStyle` still does not serialize presentation
+  attributes.
+
 - **SVG preserveAspectRatio, dashed strokes and presentation units (Round 121).**
   `preserveAspectRatio` now honours all nine alignments (`xMin`/`xMid`/`xMax`
   with `YMin`/`YMid`/`YMax`), `meet` and `slice`, ignores a leading `defer`,
@@ -502,21 +544,27 @@ Ordered by how much they cost on real pages.
    percentages on shape geometry and `stroke-width`, full `preserveAspectRatio`
    alignment/meet/slice, dashed strokes, percentage opacities, CSS-unit
    `font-size`/`letter-spacing`/text positions, invalid percent/CSS-unit points
-   and path data, and external SVG images with only a `viewBox` or CSS-unit
-   intrinsic sizes are now handled (see Completed). Remaining narrow cases:
-   nested `<svg>` geometry from stylesheet rules (`style="width:..."` or a CSS
-   selector) is not cascaded into the SVG rasteriser, only presentation
-   attributes and inline style are; overflow values other than `visible`
-   (including scroll/auto) clip like hidden; `stroke-dasharray`/
-   `stroke-dashoffset` and other presentation attributes from stylesheet rules
-   are not cascaded into the rasteriser (presentation attributes and inline
-   style are); square stroke caps render as butt caps; dash lengths, offsets and
-   stroke widths under non-uniform/skewed transforms use the transform's maximum
-   axis scale rather than exact elliptical path length; path `d`/points units
-   remain rejected as Chromium does, and the CSS `d` property is unsupported;
-   external SVG intrinsic CSS units resolve `em`/`ex`/`rem` against the initial
-   16px font because an image has no page font context; `getComputedStyle` for
-   SVG text still does not serialize presentation-attribute `font-size` or
+   and path data, external SVG images with only a `viewBox` or CSS-unit
+   intrinsic sizes, and stylesheet-cascaded SVG presentation properties and
+   shape geometry are now handled (see Completed). Remaining narrow cases:
+   CSS-wide keywords (`inherit`, `initial`, `unset`, `revert`, `revert-layer`)
+   in stylesheet SVG declarations are skipped, leaving the markup attribute or
+   inline style; CSS `width`/`height` geometry supports px, percentages and
+   zero-percent `calc()` only; an unresolvable or invalid `var()` and other
+   unsupported functions (`calc()`, `min()`, `max()`, `clamp()`, `env()`,
+   `color-mix()`, `light-dark()`) leave the markup attribute instead of
+   resetting to the initial/inherited value; CSS geometry on nested `<svg>` is ignored as Chromium ignores it (shape geometry
+   applies); a selector that depends on a symbol's original ancestor chain can
+   apply to an injected symbol where Chromium's `<use>` shadow tree does not
+   match it; `visibility: hidden` SVG elements report empty DOM boxes; overflow
+   values other than `visible` (including scroll/auto) clip like hidden; square
+   stroke caps render as butt caps; dash lengths, offsets and stroke widths
+   under non-uniform/skewed transforms use the transform's maximum axis scale
+   rather than exact elliptical path length; path `d`/points units remain
+   rejected as Chromium does, and the CSS `d` property is unsupported; external
+   SVG intrinsic CSS units resolve `em`/`ex`/`rem` against the initial 16px font
+   because an image has no page font context; `getComputedStyle` for SVG text
+   still does not serialize presentation-attribute `font-size` or
    `letter-spacing` (the rasteriser and DOM boxes do apply them); and Dawn's
    search-sprite icon could not be retested while `dawn.dev` DNS did not
    resolve.

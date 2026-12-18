@@ -76,10 +76,184 @@ pub struct FormInfo {
 
 /// Inline `<svg>` subtree carried to paint so it can be rasterised at the
 /// element's real content size and in the element's `currentColor`.
+/// Presentation attributes a stylesheet (or inline `style`) set on one SVG
+/// element, already resolved to attribute values. The rasteriser parses the
+/// SVG markup on its own, so these declarations are handed with the fragment
+/// and folded into its attributes in pre-order before painting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct SvgStyleOverride {
+    pub attrs: Vec<(String, String)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct InlineSvg {
     pub markup: Rc<str>,
     pub view_box: Option<(f32, f32)>,
+    pub styles: Vec<SvgStyleOverride>,
+}
+
+/// CSS properties the SVG rasteriser understands as presentation attributes.
+/// `winning_declarations` resolves the cascade for these names even though
+/// `ComputedStyle` does not store SVG paint properties.
+pub const SVG_STYLE_PROPERTIES: &[&str] = &[
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-width",
+    "stroke-opacity",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "opacity",
+    "display",
+    "visibility",
+    "overflow",
+    "clip-path",
+    "clip-rule",
+    "mask",
+    "filter",
+    "marker",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "font-size",
+    "font-family",
+    "font-weight",
+    "font-style",
+    "letter-spacing",
+    "text-anchor",
+    "stop-color",
+    "stop-opacity",
+    "image-rendering",
+    "x",
+    "y",
+    "width",
+    "height",
+    "cx",
+    "cy",
+    "r",
+    "rx",
+    "ry",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+];
+
+fn svg_css_length_text(length: &Length, is_svg: bool) -> Option<String> {
+    match length {
+        Length::Px(v) => Some(format!("{v}px")),
+        Length::Percent(p) => Some(format!("{p}%")),
+        Length::Calc { px, pct } if *pct == 0.0 => Some(format!("{px}px")),
+        Length::Auto if is_svg => Some("100%".into()),
+        _ => None,
+    }
+}
+
+fn svg_css_wide_keyword(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "inherit" | "initial" | "unset" | "revert" | "revert-layer"
+    )
+}
+
+fn collect_svg_style_overrides(
+    doc: &Document,
+    styles: &StyleEngine,
+    node: NodeId,
+    root_size: Option<(f32, f32)>,
+    out: &mut Vec<SvgStyleOverride>,
+) {
+    let tag = doc.tag_name(node);
+    let outer_root = root_size.is_some();
+    let mut attrs: Vec<(String, String)> = Vec::new();
+    let wins = styles.winning_declarations(doc, node, SVG_STYLE_PROPERTIES);
+    if !wins.is_empty() {
+        let st = styles.style(node);
+        for d in wins {
+            let prop = d.property.to_ascii_lowercase();
+            // Box painting already applies opacity and mask-image to the
+            // root `<svg>` box; the rasteriser must not apply them twice.
+            if outer_root && matches!(prop.as_str(), "opacity" | "mask") {
+                continue;
+            }
+            if outer_root && matches!(prop.as_str(), "width" | "height") {
+                continue;
+            }
+            // Chromium ignores CSS geometry properties on nested `<svg>`
+            // elements (their x/y/width/height stay presentation attributes),
+            // while they do apply to shapes such as `<rect>`.
+            if tag == "svg"
+                && matches!(
+                    prop.as_str(),
+                    "x" | "y" | "width" | "height" | "cx" | "cy" | "r" | "rx" | "ry"
+                        | "x1" | "y1" | "x2" | "y2"
+                )
+            {
+                continue;
+            }
+            if matches!(prop.as_str(), "width" | "height") {
+                let length = if prop == "width" { &st.width } else { &st.height };
+                if let Some(v) = svg_css_length_text(length, tag == "svg") {
+                    attrs.push((prop, v));
+                }
+                continue;
+            }
+            let value = veyra_css::cascade::resolve_vars(&d.value, &st.custom_properties, 0);
+            let value = value.trim().to_string();
+            // Values the SVG attribute parser cannot evaluate are left out so
+            // the markup presentation attribute stays in charge.
+            let complex = [
+                "var(",
+                "calc(",
+                "min(",
+                "max(",
+                "clamp(",
+                "env(",
+                "color-mix(",
+                "light-dark(",
+            ];
+            if value.is_empty()
+                || complex.iter().any(|f| value.contains(f))
+                || svg_css_wide_keyword(&value)
+            {
+                continue;
+            }
+            attrs.push((prop, value));
+        }
+    }
+    if let Some((w, h)) = root_size {
+        attrs.retain(|(name, _)| name != "width" && name != "height");
+        if w > 0.0 {
+            attrs.push(("width".into(), format!("{w}px")));
+        }
+        if h > 0.0 {
+            attrs.push(("height".into(), format!("{h}px")));
+        }
+    }
+    out.push(SvgStyleOverride { attrs });
+    for &child in doc.children(node) {
+        if doc.is_element(child) {
+            collect_svg_style_overrides(doc, styles, child, None, out);
+        }
+    }
+}
+
+/// Computed stylesheet overrides for an SVG subtree, one entry per element in
+/// document pre-order. `root_size` is the root `<svg>`'s laid-out CSS box so
+/// its viewport is the final box size (used as the fallback when there is no
+/// `viewBox`); pass `None` for an injected `<symbol>` fragment.
+pub fn svg_subtree_overrides(
+    doc: &Document,
+    styles: &StyleEngine,
+    root: NodeId,
+    root_size: Option<(f32, f32)>,
+) -> Vec<SvgStyleOverride> {
+    let mut out = Vec::new();
+    collect_svg_style_overrides(doc, styles, root, root_size, &mut out);
+    out
 }
 
 /// One used border between two collapsed table cells (or the table's outer
@@ -5590,6 +5764,7 @@ impl<'a> Engine<'a> {
                 // top of the page) would resolve to nothing. Carry the document's
                 // symbols into the fragment that references them.
                 let mut markup = self.doc.outer_html(node);
+                let mut injected: Vec<NodeId> = Vec::new();
                 if markup.contains("<use") {
                     let mut defs = String::new();
                     for i in 0..self.doc.len() {
@@ -5604,6 +5779,7 @@ impl<'a> Engine<'a> {
                             .unwrap_or(false);
                         if is_symbol {
                             defs.push_str(&self.doc.outer_html(id));
+                            injected.push(id);
                         }
                     }
                     if !defs.is_empty() {
@@ -5612,7 +5788,35 @@ impl<'a> Engine<'a> {
                         }
                     }
                 }
-                svg = Some(InlineSvg { markup: Rc::from(markup), view_box: vb });
+                let root_all = svg_subtree_overrides(
+                    self.doc,
+                    self.styles,
+                    node,
+                    Some((content_w, content_h)),
+                );
+                let mut style_overrides: Vec<SvgStyleOverride> = Vec::new();
+                let mut root_entries = root_all.into_iter();
+                if let Some(first) = root_entries.next() {
+                    style_overrides.push(first);
+                }
+                if !injected.is_empty() {
+                    // The injected `<defs>` wrapper has no source node.
+                    style_overrides.push(SvgStyleOverride::default());
+                    for &symbol in &injected {
+                        style_overrides.extend(svg_subtree_overrides(
+                            self.doc,
+                            self.styles,
+                            symbol,
+                            None,
+                        ));
+                    }
+                }
+                style_overrides.extend(root_entries);
+                svg = Some(InlineSvg {
+                    markup: Rc::from(markup),
+                    view_box: vb,
+                    styles: style_overrides,
+                });
             }
         } else if matches!(kind, LayoutKind::Form) {
             form = Some(self.form_info(node, &style, &tag));
