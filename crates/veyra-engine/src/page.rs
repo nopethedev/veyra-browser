@@ -4282,25 +4282,56 @@ impl Page {
         if !s.svg_boxes.contains_key(&root) {
             // The rasteriser only sees markup, so the computed font of each
             // text element has to be handed to it: a stylesheet's `font-size`
-            // is what decides how wide `<text>` is.
+            // is what decides how wide `<text>` is. Only properties the cascade
+            // actually declares are passed, so SVG presentation attributes
+            // keep deciding everything the stylesheet did not set.
+            let font_props = [
+                "font-size",
+                "font-family",
+                "font-weight",
+                "font-style",
+                "letter-spacing",
+            ];
             let mut fonts_used: Vec<veyra_paint::svg::SvgFont> = Vec::new();
             let mut stack = vec![root];
             while let Some(n) = stack.pop() {
+                let mut font = veyra_paint::svg::SvgFont::default();
                 if s.styles.is_styled(n) {
-                    let st = s.styles.style(n);
-                    fonts_used.push(veyra_paint::svg::SvgFont {
-                        family: st.font_family.clone(),
-                        size: st.font_size_px(),
-                        weight: st.font_weight,
-                        italic: st.font_style != veyra_css::style::FontStyle::Normal,
-                        letter_spacing: st.letter_spacing,
-                        // `text-anchor` lives only on the presentation
-                        // attributes, so the markup keeps deciding it.
-                        anchor: 3,
-                    });
-                } else {
-                    fonts_used.push(veyra_paint::svg::SvgFont::default());
+                    let wins = s.styles.winning_declarations(&s.doc, n, &font_props);
+                    if !wins.is_empty() {
+                        let st = s.styles.style(n);
+                        for d in wins {
+                            match d.property.as_str() {
+                                "font-size" => {
+                                    font.size = st.font_size_px();
+                                    font.flags |= veyra_paint::svg::SvgFont::FONT_SIZE;
+                                }
+                                "font-family" => {
+                                    font.family = st.font_family.clone();
+                                    font.flags |= veyra_paint::svg::SvgFont::FAMILY;
+                                }
+                                "font-weight" => {
+                                    font.weight = st.font_weight;
+                                    font.flags |= veyra_paint::svg::SvgFont::WEIGHT;
+                                }
+                                "font-style" => {
+                                    font.italic =
+                                        st.font_style != veyra_css::style::FontStyle::Normal;
+                                    font.flags |= veyra_paint::svg::SvgFont::ITALIC;
+                                }
+                                "letter-spacing" => {
+                                    font.letter_spacing = st.letter_spacing;
+                                    font.flags |= veyra_paint::svg::SvgFont::LETTER_SPACING;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                 }
+                // `text-anchor` lives only on the presentation attributes,
+                // so the markup keeps deciding it.
+                font.anchor = 3;
+                fonts_used.push(font);
                 for child in s.doc.children(n).iter().rev() {
                     if s.doc.is_element(*child) {
                         stack.push(*child);

@@ -357,3 +357,91 @@ fn nested_svg_viewports_clip_and_size_viewbox_only_images() {
     let bad = canvas.get(50, 530);
     assert!(bad.r > 220 && bad.g > 220 && bad.b > 220, "invalid percent points paint nothing: {bad:?}");
 }
+
+#[test]
+fn svg_presentation_aspect_dashes_opacity_units_and_images() {
+    let mut page = fixture("svg-presentation.html");
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const r = {};
+            for (const id of ['p1','p1r','p2','p2r','p3','p3r','p7r','p9','p9t','p10','p10t','e1','e2']) {
+                const q = document.getElementById(id).getBoundingClientRect();
+                r[id] = [q.x, q.y, q.width, q.height].map(v => Math.round(v * 100) / 100);
+            }
+            return JSON.stringify(r);
+        })();
+        "#,
+    );
+    let actual: serde_json::Value = serde_json::from_str(&out).unwrap();
+    // Chromium boxes for the geometry and external images. Text boxes use the
+    // same x/width and baseline; their height follows Veyra's font metrics.
+    let expected: serde_json::Value = serde_json::from_str(
+        r#"{"p1":[0,0,100,80],"p1r":[0,0,100,50],"p2":[110,0,100,80],"p2r":[110,30,100,50],"p3":[220,0,100,80],"p3r":[190,0,80,80],"p7r":[0,120,100,40],"p9":[0,160,100,50],"p10":[130,160,120,40],"e1":[0,210,32,16],"e2":[110,210,64,32]}"#,
+    )
+    .unwrap();
+    for (id, want) in expected.as_object().unwrap() {
+        assert_eq!(&actual[id], want, "box for {id}");
+    }
+    let text = |id: &str| -> (f32, f32, f32, f32) {
+        let v = actual[id].as_array().unwrap();
+        (
+            v[0].as_f64().unwrap() as f32,
+            v[1].as_f64().unwrap() as f32,
+            v[2].as_f64().unwrap() as f32,
+            v[3].as_f64().unwrap() as f32,
+        )
+    };
+    let (x, y, w, h) = text("p9t");
+    assert!((x - 43.0).abs() < 0.5 && (w - 14.0).abs() < 0.5, "50% anchored text: {x} {w}");
+    assert!((x + w / 2.0 - 50.0).abs() < 0.5, "middle anchor at 50%");
+    assert!((y - 176.0).abs() < 1.0 && (y + h - 187.0).abs() < 1.0, "50% baseline: {y} {h}");
+    let (x, y, w, h) = text("p10t");
+    assert!((x - 140.0).abs() < 0.5 && (w - 24.0).abs() < 0.5, "em position and letter spacing: {x} {w}");
+    assert!((y - 171.0).abs() < 1.0 && (y + h - 182.0).abs() < 1.0, "em baseline: {y} {h}");
+    page.paint();
+    let canvas = page.paint();
+    let red = canvas.get(50, 10);
+    assert!(red.r > 180 && red.g < 40, "xMinYMin meet paints top: {red:?}");
+    let white = canvas.get(50, 70);
+    assert!(white.r > 220 && white.g > 220 && white.b > 220, "xMinYMin meet leaves bottom: {white:?}");
+    let red = canvas.get(160, 70);
+    assert!(red.r > 180 && red.g < 40, "xMaxYMax meet paints bottom: {red:?}");
+    let white = canvas.get(160, 10);
+    assert!(white.r > 220 && white.g > 220 && white.b > 220, "xMaxYMax meet leaves top: {white:?}");
+    let blue = canvas.get(230, 40);
+    assert!(blue.b > 180 && blue.r < 40, "slice paints the cropped left: {blue:?}");
+    let white = canvas.get(290, 40);
+    assert!(white.r > 220 && white.g > 220 && white.b > 220, "slice crops the right: {white:?}");
+    let dash = canvas.get(5, 90);
+    assert!(dash.r < 40 && dash.g < 40 && dash.b < 40, "first dash: {dash:?}");
+    let gap = canvas.get(15, 90);
+    assert!(gap.r > 220 && gap.g > 220 && gap.b > 220, "dash gap: {gap:?}");
+    let dash = canvas.get(25, 90);
+    assert!(dash.r < 40 && dash.g < 40 && dash.b < 40, "second dash: {dash:?}");
+    let dash = canvas.get(112, 90);
+    assert!(dash.r < 40 && dash.g < 40 && dash.b < 40, "offset first half dash: {dash:?}");
+    let gap = canvas.get(118, 90);
+    assert!(gap.r > 220 && gap.g > 220 && gap.b > 220, "offset gap: {gap:?}");
+    let dash = canvas.get(128, 90);
+    assert!(dash.r < 40 && dash.g < 40 && dash.b < 40, "offset next dash: {dash:?}");
+    let dash = canvas.get(223, 100);
+    assert!(dash.r < 40 && dash.g < 40 && dash.b < 40, "percentage dash: {dash:?}");
+    let gap = canvas.get(232, 100);
+    assert!(gap.r > 220 && gap.g > 220 && gap.b > 220, "percentage gap: {gap:?}");
+    let dash = canvas.get(239, 100);
+    assert!(dash.r < 40 && dash.g < 40 && dash.b < 40, "percentage repeat: {dash:?}");
+    let half = canvas.get(50, 140);
+    assert!(half.r > 110 && half.r < 145 && half.r.abs_diff(half.g) < 4, "50% opacity: {half:?}");
+    let fill = canvas.get(160, 140);
+    assert!(fill.r > 175 && fill.r < 205, "25% fill opacity: {fill:?}");
+    let edge = canvas.get(111, 140);
+    assert!(edge.r < 150 && edge.r + 30 < fill.r, "50% stroke over fill: {edge:?} vs {fill:?}");
+    let green = canvas.get(10, 215);
+    assert!(green.g > 100 && green.r < 40, "2em x 1em external SVG: {green:?}");
+    let green = canvas.get(125, 220);
+    assert!(green.g > 100 && green.r < 40, "xMinYMin external SVG image: {green:?}");
+    let white = canvas.get(150, 220);
+    assert!(white.r > 220 && white.g > 220 && white.b > 220, "xMinYMin image leaves right empty: {white:?}");
+}

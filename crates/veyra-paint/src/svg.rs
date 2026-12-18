@@ -411,6 +411,32 @@ fn unit_length(text: &str, font_size: f32) -> Option<f32> {
     Some(value * scale)
 }
 
+/// Resolves a text positioning attribute (`x`, `y`, `dx`, `dy`,
+/// `textLength`): percentages use the viewport axis, CSS units use the
+/// element's font size.
+fn text_length_attr(
+    doc: &XmlDoc,
+    node: usize,
+    name: &str,
+    viewport: (f32, f32),
+    font_size: f32,
+) -> Option<f32> {
+    let raw = doc.attr(node, name)?;
+    let basis = if matches!(name, "x" | "dx" | "textlength") { viewport.0 } else { viewport.1 };
+    Some(length_value(raw, 0.0, basis, font_size))
+}
+
+/// Opacity accepts a number or a CSS percentage, clamped to 0..1.
+fn parse_opacity(value: &str) -> Option<f32> {
+    let t = value.trim();
+    let v = if let Some(p) = t.strip_suffix('%') {
+        p.trim().parse::<f32>().ok()? / 100.0
+    } else {
+        t.parse::<f32>().ok()?
+    };
+    Some(v.clamp(0.0, 1.0))
+}
+
 /// SVG `points` is a list of bare numbers only (no percentages or CSS units,
 /// matching Chromium); any invalid token makes the whole list invalid.
 fn point_list(text: &str) -> Option<Vec<(f32, f32)>> {
@@ -493,18 +519,82 @@ impl Affine {
         self.0[0].abs().max(self.0[3].abs()).max(0.01)
     }
 
-    /// Scale that maps a viewBox into a viewport, honouring `meet` centring.
-    fn view_box(vb: (f32, f32, f32, f32), vw: f32, vh: f32, stretch: bool) -> Affine {
-        let (x, y, w, h) = vb;
-        if w <= 0.0 || h <= 0.0 {
-            return Affine::identity();
-        }
-        let (sx, sy) = (vw / w, vh / h);
-        let (sx, sy) = if stretch { (sx, sy) } else { let s = sx.min(sy); (s, s) };
-        let tx = -x * sx + (vw - w * sx) / 2.0;
-        let ty = -y * sy + (vh - h * sy) / 2.0;
-        Affine([sx, 0.0, 0.0, sy, tx, ty])
+}
+
+/// Parsed SVG `preserveAspectRatio`: alignment, meet/slice and `none`.
+#[derive(Clone, Copy)]
+struct PreserveAspect {
+    ax: f32,
+    ay: f32,
+    slice: bool,
+    stretch: bool,
+}
+
+impl Default for PreserveAspect {
+    fn default() -> Self {
+        PreserveAspect { ax: 0.5, ay: 0.5, slice: false, stretch: false }
     }
+}
+
+fn parse_preserve_aspect(raw: Option<&str>) -> PreserveAspect {
+    let Some(raw) = raw else { return PreserveAspect::default() };
+    let mut tokens = raw.split_whitespace();
+    let mut first = tokens.next().unwrap_or("");
+    if first.eq_ignore_ascii_case("defer") {
+        first = tokens.next().unwrap_or("");
+    }
+    if first.eq_ignore_ascii_case("none") {
+        return PreserveAspect { ax: 0.0, ay: 0.0, slice: false, stretch: true };
+    }
+    let ax = if first.starts_with("xMin") {
+        0.0
+    } else if first.starts_with("xMax") {
+        1.0
+    } else {
+        0.5
+    };
+    let ay = if first.contains("YMin") {
+        0.0
+    } else if first.contains("YMax") {
+        1.0
+    } else {
+        0.5
+    };
+    let valid = (first.starts_with("xMin") || first.starts_with("xMid") || first.starts_with("xMax"))
+        && (first.contains("YMin") || first.contains("YMid") || first.contains("YMax"));
+    if !valid {
+        return PreserveAspect::default();
+    }
+    let slice = tokens.next().map(|t| t.eq_ignore_ascii_case("slice")).unwrap_or(false);
+    PreserveAspect { ax, ay, slice, stretch: false }
+}
+
+fn view_box_affine(vb: (f32, f32, f32, f32), vw: f32, vh: f32, ratio: PreserveAspect) -> Affine {
+    let (x, y, w, h) = vb;
+    if w <= 0.0 || h <= 0.0 {
+        return Affine::identity();
+    }
+    let (sx, sy) = (vw / w, vh / h);
+    let (sx, sy) = if ratio.stretch {
+        (sx, sy)
+    } else {
+        let s = if ratio.slice { sx.max(sy) } else { sx.min(sy) };
+        (s, s)
+    };
+    let tx = -x * sx + (vw - w * sx) * ratio.ax;
+    let ty = -y * sy + (vh - h * sy) * ratio.ay;
+    Affine([sx, 0.0, 0.0, sy, tx, ty])
+}
+
+/// Maps a viewBox using the `preserveAspectRatio` attribute of `node`.
+fn view_box_mapped(
+    doc: &XmlDoc,
+    node: usize,
+    vb: (f32, f32, f32, f32),
+    vw: f32,
+    vh: f32,
+) -> Affine {
+    view_box_affine(vb, vw, vh, parse_preserve_aspect(doc.attr(node, "preserveaspectratio")))
 }
 
 #[derive(Clone)]
@@ -1147,6 +1237,10 @@ struct Style {
     /// diagonal. Kept separate because the viewport is only known at paint
     /// time (and changes inside nested `<svg>` elements).
     stroke_width_pct: Option<f32>,
+    /// Raw `stroke-dasharray` and `stroke-dashoffset` values; percentages and
+    /// units resolve at paint time against the active viewport.
+    dasharray: Option<String>,
+    dashoffset: Option<String>,
     even_odd: bool,
     opacity: f32,
     cap: LineCap,
@@ -1201,6 +1295,8 @@ impl Style {
             stroke_opacity: 1.0,
             stroke_width: 1.0,
             stroke_width_pct: None,
+            dasharray: None,
+            dashoffset: None,
             even_odd: false,
             opacity: 1.0,
             cap: LineCap::Butt,
@@ -1224,17 +1320,21 @@ impl Style {
     /// Replaces the font properties with a computed style the engine resolved,
     /// which is how `font-size: 24px` from a stylesheet reaches an SVG run.
     fn apply_font(&mut self, f: &SvgFont) {
-        if f.size > 0.0 {
+        if f.flags & SvgFont::FONT_SIZE != 0 {
             self.font_size = f.size;
         }
-        if !f.family.is_empty() {
+        if f.flags & SvgFont::FAMILY != 0 && !f.family.is_empty() {
             self.font_family = f.family.clone();
         }
-        if f.weight > 0 {
+        if f.flags & SvgFont::WEIGHT != 0 && f.weight > 0 {
             self.font_weight = f.weight;
         }
-        self.font_italic = f.italic;
-        self.letter_spacing = f.letter_spacing;
+        if f.flags & SvgFont::ITALIC != 0 {
+            self.font_italic = f.italic;
+        }
+        if f.flags & SvgFont::LETTER_SPACING != 0 {
+            self.letter_spacing = f.letter_spacing;
+        }
         self.anchor = match f.anchor {
             1 => Anchor::Middle,
             2 => Anchor::End,
@@ -1262,6 +1362,47 @@ impl Style {
         } else {
             self.stroke_width
         }
+    }
+
+    /// Resolves a dash pattern and offset against the current viewport. An odd
+    /// token count repeats to make an even list, as SVG requires; invalid,
+    /// negative or all-zero patterns draw a solid stroke.
+    fn resolved_dash(&self, viewport: (f32, f32), font_size: f32) -> (Option<Vec<f32>>, f32) {
+        let diag = (viewport.0 * viewport.0 + viewport.1 * viewport.1).sqrt() / 2.0f32.sqrt();
+        let offset = self
+            .dashoffset
+            .as_deref()
+            .and_then(|raw| {
+                let v = length_value(raw, f32::NAN, diag, font_size);
+                v.is_finite().then_some(v)
+            })
+            .unwrap_or(0.0);
+        let pattern = self.dasharray.as_deref().and_then(|raw| {
+            let text = raw.trim();
+            if text.eq_ignore_ascii_case("none") {
+                return None;
+            }
+            let mut vals: Vec<f32> = Vec::new();
+            for tok in text.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()) {
+                let v = length_value(tok, f32::NAN, diag, font_size);
+                if !v.is_finite() || v < 0.0 {
+                    return None;
+                }
+                vals.push(v);
+            }
+            if vals.is_empty() {
+                return None;
+            }
+            if vals.len() % 2 == 1 {
+                let copy = vals.clone();
+                vals.extend(copy);
+            }
+            if vals.iter().sum::<f32>() <= 1e-6 {
+                return None;
+            }
+            Some(vals)
+        });
+        (pattern, offset)
     }
 
     /// Applies the presentation attributes and inline `style` of one element.
@@ -1305,19 +1446,31 @@ impl Style {
                     self.stroke_width_pct = None;
                 }
             }
+            "stroke-dasharray" => {
+                let t = value.trim();
+                self.dasharray = if t.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(t.to_string())
+                };
+            }
+            "stroke-dashoffset" => {
+                let t = value.trim();
+                self.dashoffset = if t.eq_ignore_ascii_case("none") { None } else { Some(t.to_string()) };
+            }
             "fill-opacity" => {
-                if let Some(v) = parse_number(value) {
-                    self.fill_opacity = v.clamp(0.0, 1.0);
+                if let Some(v) = parse_opacity(value) {
+                    self.fill_opacity = v;
                 }
             }
             "stroke-opacity" => {
-                if let Some(v) = parse_number(value) {
-                    self.stroke_opacity = v.clamp(0.0, 1.0);
+                if let Some(v) = parse_opacity(value) {
+                    self.stroke_opacity = v;
                 }
             }
             "opacity" => {
-                if let Some(v) = parse_number(value) {
-                    self.opacity = v.clamp(0.0, 1.0);
+                if let Some(v) = parse_opacity(value) {
+                    self.opacity = v;
                 }
             }
             "fill-rule" => self.even_odd = value.trim() == "evenodd",
@@ -1329,7 +1482,15 @@ impl Style {
                 }
             }
             "font-size" => {
-                if let Some(v) = keyword_font_size(value.trim()).or_else(|| parse_number(value)) {
+                let t = value.trim();
+                let parsed = if let Some(v) = keyword_font_size(t) {
+                    Some(v)
+                } else if let Some(p) = t.strip_suffix('%') {
+                    p.trim().parse::<f32>().ok().map(|v| self.font_size * v / 100.0)
+                } else {
+                    unit_length(t, self.font_size)
+                };
+                if let Some(v) = parsed {
                     if v > 0.0 {
                         self.font_size = v;
                     }
@@ -1348,7 +1509,10 @@ impl Style {
             }
             "font-style" => self.font_italic = matches!(value.trim(), "italic" | "oblique"),
             "letter-spacing" => {
-                if let Some(v) = parse_number(value) {
+                let t = value.trim();
+                if t.eq_ignore_ascii_case("normal") {
+                    self.letter_spacing = 0.0;
+                } else if let Some(v) = unit_length(t, self.font_size) {
                     self.letter_spacing = v;
                 }
             }
@@ -1385,6 +1549,8 @@ impl Style {
             "stroke",
             "stroke-width",
             "stroke-opacity",
+            "stroke-dasharray",
+            "stroke-dashoffset",
             "opacity",
             "fill-rule",
             "stroke-linecap",
@@ -1779,6 +1945,21 @@ impl Raster {
         }
     }
 
+    fn stroke_polys_dashed_paint(
+        &mut self,
+        polys: &[Vec<(f32, f32)>],
+        width: f32,
+        cap: LineCap,
+        paint: &Paint,
+        alpha: f32,
+        mask: Option<&[f32]>,
+        pattern: &[f32],
+        offset: f32,
+    ) {
+        let dashed = dash_polylines(polys, pattern, offset);
+        self.stroke_polys_paint(&dashed, width, cap, paint, alpha, mask);
+    }
+
     fn stroke_polys_paint(
         &mut self,
         polys: &[Vec<(f32, f32)>],
@@ -1817,6 +1998,99 @@ impl Raster {
             }
         }
     }
+}
+
+/// Splits polylines into dash pieces along the repeated pattern, starting each
+/// subpath at `offset` into the pattern. Pattern values and the offset are in
+/// the same (device) units as the mapped points.
+fn dash_polylines(polys: &[Vec<(f32, f32)>], pattern: &[f32], offset: f32) -> Vec<Vec<(f32, f32)>> {
+    let n = pattern.len();
+    if n == 0 {
+        return polys.to_vec();
+    }
+    let total: f32 = pattern.iter().sum();
+    if total <= 1e-6 {
+        return polys.to_vec();
+    }
+    let mut out = Vec::new();
+    for poly in polys {
+        if poly.len() < 2 {
+            continue;
+        }
+        let mut off = offset.rem_euclid(total);
+        let mut idx = 0usize;
+        let mut on = true;
+        loop {
+            let seg = pattern[idx];
+            if off < seg - 1e-6 {
+                break;
+            }
+            off -= seg;
+            idx = (idx + 1) % n;
+            on = !on;
+        }
+        let mut rem = pattern[idx] - off;
+        while rem <= 1e-6 {
+            idx = (idx + 1) % n;
+            on = !on;
+            rem = pattern[idx];
+        }
+        let mut cur: Vec<(f32, f32)> = Vec::new();
+        if on {
+            cur.push(poly[0]);
+        }
+        for w in poly.windows(2) {
+            let a = w[0];
+            let b = w[1];
+            let len = (b.0 - a.0).hypot(b.1 - a.1);
+            if len <= 1e-5 {
+                continue;
+            }
+            let mut walked = 0.0f32;
+            while walked < len - 1e-5 {
+                let take = (len - walked).min(rem);
+                walked += take;
+                rem -= take;
+                let t = (walked / len).clamp(0.0, 1.0);
+                let px = a.0 + (b.0 - a.0) * t;
+                let py = a.1 + (b.1 - a.1) * t;
+                if on {
+                    let repeat = cur
+                        .last()
+                        .map(|p| (p.0 - px).abs() <= 1e-5 && (p.1 - py).abs() <= 1e-5)
+                        .unwrap_or(false);
+                    if !repeat {
+                        cur.push((px, py));
+                    }
+                }
+                if rem <= 1e-6 {
+                    if on {
+                        if cur.len() >= 2 {
+                            out.push(std::mem::take(&mut cur));
+                        } else {
+                            cur.clear();
+                        }
+                    }
+                    loop {
+                        idx = (idx + 1) % n;
+                        on = !on;
+                        rem = pattern[idx];
+                        if rem > 1e-6 {
+                            break;
+                        }
+                    }
+                    if on {
+                        cur.clear();
+                        cur.push((px, py));
+                    }
+                }
+            }
+        }
+        if on && cur.len() >= 2 {
+            out.push(cur);
+        }
+    }
+    out
 }
 
 fn circle_poly(cx: f32, cy: f32, r: f32) -> Vec<(f32, f32)> {
@@ -2254,14 +2528,9 @@ impl<'a> Renderer<'a> {
             return;
         }
         let vb = view_box_of(self.doc, node);
-        let stretch = self
-            .doc
-            .attr(node, "preserveaspectratio")
-            .map(|v| v.trim().eq_ignore_ascii_case("none"))
-            .unwrap_or(false);
         let base = ctm.multiply(&Affine::translate(x, y));
         let child_ctm = match vb {
-            Some(v) => base.multiply(&Affine::view_box(v, w, h, stretch)),
+            Some(v) => base.multiply(&view_box_mapped(self.doc, node, v, w, h)),
             None => base,
         };
         let previous_viewport = self.viewport;
@@ -2413,14 +2682,19 @@ impl<'a> Renderer<'a> {
         };
         let w = opt_len("width", 0);
         let h = opt_len("height", 1);
+        let aspect = parse_preserve_aspect(
+            self.doc
+                .attr(target, "preserveaspectratio")
+                .or_else(|| self.doc.attr(node, "preserveaspectratio")),
+        );
         if let (Some(vb), Some(w), Some(h)) = (view_box_of(self.doc, target), w, h) {
             if w > 0.0 && h > 0.0 {
-                ctm = ctm.multiply(&Affine::view_box(vb, w, h, false));
+                ctm = ctm.multiply(&view_box_affine(vb, w, h, aspect));
             }
         } else if let (Some(vb), Some(w)) = (view_box_of(self.doc, target), w) {
-            ctm = ctm.multiply(&Affine::view_box(vb, w, w * vb.3 / vb.2, false));
+            ctm = ctm.multiply(&view_box_affine(vb, w, w * vb.3 / vb.2, aspect));
         } else if let (Some(vb), Some(h)) = (view_box_of(self.doc, target), h) {
-            ctm = ctm.multiply(&Affine::view_box(vb, h * vb.2 / vb.3, h, false));
+            ctm = ctm.multiply(&view_box_affine(vb, h * vb.2 / vb.3, h, aspect));
         }
         self.depth += 1;
         self.render_node_inner(target, &style, ctm, true, true);
@@ -2436,7 +2710,7 @@ impl<'a> Renderer<'a> {
         let mut count = 0;
         for (_, chunk) in &self.doc.nodes[node].text {
             for ch in collapse_text_ws(chunk).chars() {
-                width += fonts.measure(&ch.to_string(), &spec) + style.letter_spacing;
+                width += fonts.measure(&ch.to_string(), &spec);
                 count += 1;
             }
         }
@@ -2506,7 +2780,10 @@ impl<'a> Renderer<'a> {
         if self.fonts.is_none() {
             return;
         }
-        let mut pen = (self.doc.number(node, "x").unwrap_or(0.0), self.doc.number(node, "y").unwrap_or(0.0));
+        let mut pen = (
+            text_length_attr(self.doc, node, "x", self.viewport, style.font_size).unwrap_or(0.0),
+            text_length_attr(self.doc, node, "y", self.viewport, style.font_size).unwrap_or(0.0),
+        );
         let (width, count) = self.text_metrics(node, style);
         if style.anchor != Anchor::Start {
             pen.0 -= match style.anchor {
@@ -2515,9 +2792,7 @@ impl<'a> Renderer<'a> {
                 Anchor::Start => 0.0,
             };
         }
-        let extra = self
-            .doc
-            .number(node, "textlength")
+        let extra = text_length_attr(self.doc, node, "textlength", self.viewport, style.font_size)
             .filter(|_| count > 1 && width > 0.0)
             .map(|length| (length - width) / (count - 1) as f32)
             .unwrap_or(0.0);
@@ -2537,16 +2812,16 @@ impl<'a> Renderer<'a> {
         let mut style = style.clone();
         style.apply(self.doc, node, self.current);
         if !top {
-            if let Some(x) = self.doc.number(node, "x") {
+            if let Some(x) = text_length_attr(self.doc, node, "x", self.viewport, style.font_size) {
                 pen.0 = x;
             }
-            if let Some(y) = self.doc.number(node, "y") {
+            if let Some(y) = text_length_attr(self.doc, node, "y", self.viewport, style.font_size) {
                 pen.1 = y;
             }
-            if let Some(dx) = self.doc.number(node, "dx") {
+            if let Some(dx) = text_length_attr(self.doc, node, "dx", self.viewport, style.font_size) {
                 pen.0 += dx;
             }
-            if let Some(dy) = self.doc.number(node, "dy") {
+            if let Some(dy) = text_length_attr(self.doc, node, "dy", self.viewport, style.font_size) {
                 pen.1 += dy;
             }
         }
@@ -2601,7 +2876,7 @@ impl<'a> Renderer<'a> {
                             self.draw_glyph(&g, origin, ctm, paint, alpha * style.stroke_opacity, None);
                         }
                     }
-                    pen.0 += fonts.measure(&ch.to_string(), &spec) + style.letter_spacing + extra;
+                    pen.0 += fonts.measure(&ch.to_string(), &spec) + extra;
                 }
             }
             if pos < children.len() {
@@ -2815,24 +3090,33 @@ impl<'a> Renderer<'a> {
             return;
         };
         let Some(image) = Image::decode(&bytes) else { return };
-        let x = self.doc.number(node, "x").unwrap_or(0.0);
-        let y = self.doc.number(node, "y").unwrap_or(0.0);
+        let fs = style.font_size;
+        let x = self.coord_fs(node, "x", 0.0, false, 0, fs);
+        let y = self.coord_fs(node, "y", 0.0, false, 1, fs);
         let (iw, ih) = image.layout_size();
-        let w = self.doc.number(node, "width").unwrap_or(iw);
-        let h = self.doc.number(node, "height").unwrap_or(ih);
-        if w <= 0.0 || h <= 0.0 {
+        let w = if self.doc.attr(node, "width").is_some() {
+            self.coord_fs(node, "width", 0.0, false, 0, fs)
+        } else {
+            iw
+        };
+        let h = if self.doc.attr(node, "height").is_some() {
+            self.coord_fs(node, "height", 0.0, false, 1, fs)
+        } else {
+            ih
+        };
+        if w <= 0.0 || h <= 0.0 || iw <= 0.0 || ih <= 0.0 {
             return;
         }
-        let preserve = self
-            .doc
-            .attr(node, "preserveaspectratio")
-            .map(|v| !v.trim().eq_ignore_ascii_case("none"))
-            .unwrap_or(true);
-        let (dx, dy, dw, dh) = if preserve {
-            let s = (w / iw).min(h / ih);
-            (x + (w - iw * s) / 2.0, y + (h - ih * s) / 2.0, iw * s, ih * s)
-        } else {
+        let aspect = parse_preserve_aspect(self.doc.attr(node, "preserveaspectratio"));
+        let (dx, dy, dw, dh) = if aspect.stretch {
             (x, y, w, h)
+        } else {
+            let sx = w / iw;
+            let sy = h / ih;
+            let s = if aspect.slice { sx.max(sy) } else { sx.min(sy) };
+            let dw = iw * s;
+            let dh = ih * s;
+            (x + (w - dw) * aspect.ax, y + (h - dh) * aspect.ay, dw, dh)
         };
         let corners = [
             ctm.apply(dx, dy),
@@ -3163,13 +3447,8 @@ impl<'a> Renderer<'a> {
         let refx = self.doc.number(node, "refx").unwrap_or(0.0);
         let refy = self.doc.number(node, "refy").unwrap_or(0.0);
         let vb = view_box_of(self.doc, node);
-        let stretch = self
-            .doc
-            .attr(node, "preserveaspectratio")
-            .map(|v| v.trim().eq_ignore_ascii_case("none"))
-            .unwrap_or(false);
         let viewbox = vb
-            .map(|v| Affine::view_box(v, mw, mh, stretch))
+            .map(|v| view_box_mapped(self.doc, node, v, mw, mh))
             .unwrap_or_else(Affine::identity);
         // The reference point is in marker content coordinates, so it must
         // pass through the viewBox mapping (including letterbox centring)
@@ -3344,18 +3623,44 @@ impl<'a> Renderer<'a> {
                 );
             }
         }
+        // Closed shapes need their first point repeated so the stroke (and a
+        // dash pattern running around the outline) covers the closing edge.
+        if matches!(tag, "rect" | "circle" | "ellipse" | "polygon") {
+            for poly in &mut mapped {
+                if let (Some(&first), Some(&last)) = (poly.first(), poly.last()) {
+                    if (first.0 - last.0).abs() > 1e-5 || (first.1 - last.1).abs() > 1e-5 {
+                        poly.push(first);
+                    }
+                }
+            }
+        }
         let stroke_width = style.resolved_stroke_width(self.viewport);
         if stroke_width > 0.0 {
             if let Some(paint) = self.shape_paint(style, &style.stroke_url, style.stroke, bbox, ctm) {
                 let scale = ctm.0[0].abs().max(ctm.0[3].abs()).max(0.01);
-                self.raster.stroke_polys_paint(
-                    &mapped,
-                    stroke_width * scale,
-                    style.cap,
-                    &paint,
-                    alpha * style.stroke_opacity,
-                    None,
-                );
+                let (dash, offset) = style.resolved_dash(self.viewport, style.font_size);
+                if let Some(pattern) = dash {
+                    let scaled: Vec<f32> = pattern.iter().map(|v| v * scale).collect();
+                    self.raster.stroke_polys_dashed_paint(
+                        &mapped,
+                        stroke_width * scale,
+                        style.cap,
+                        &paint,
+                        alpha * style.stroke_opacity,
+                        None,
+                        &scaled,
+                        offset * scale,
+                    );
+                } else {
+                    self.raster.stroke_polys_paint(
+                        &mapped,
+                        stroke_width * scale,
+                        style.cap,
+                        &paint,
+                        alpha * style.stroke_opacity,
+                        None,
+                    );
+                }
             }
         }
         self.render_markers(node, style, ctm, &marker_paths);
@@ -3395,14 +3700,10 @@ pub fn render_with_fonts(
         // viewBox nor width/height attributes) uses its painted box as the
         // viewport, so percentage shapes in it have a basis.
         .unwrap_or((0.0, 0.0, width as f32, height as f32));
-    let stretch = doc
-        .attr(root, "preserveaspectratio")
-        .map(|v| v.trim().eq_ignore_ascii_case("none"))
-        .unwrap_or(false);
     let raster = Raster::new(width, height);
     let mut root_style = Style::initial();
     root_style.apply(&doc, root, current);
-    let ctm = Affine::view_box(vb, width as f32, height as f32, stretch);
+    let ctm = view_box_mapped(&doc, root, vb, width as f32, height as f32);
     let mut renderer = Renderer {
         doc: &doc,
         raster,
@@ -3479,7 +3780,9 @@ fn absolute_length(doc: &XmlDoc, node: usize, name: &str) -> Option<f32> {
     if raw.trim().ends_with('%') {
         return None;
     }
-    doc.number(node, name).filter(|v| *v > 0.0)
+    // An external SVG image has no page font context; CSS absolute units and
+    // em/ex/rem against the initial 16px font decide its intrinsic size.
+    unit_length(raw, 16.0).filter(|v| *v > 0.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -3534,8 +3837,9 @@ fn union(a: Option<Bounds>, b: Option<Bounds>) -> Option<Bounds> {
 
 /// Font properties the caller's cascade resolved for one SVG element. The
 /// rasteriser cannot see a stylesheet, so `font-size: 24px` on `<text>` only
-/// reaches measurement when the engine passes it in; `size == 0` means "no
-/// computed style here, use the presentation attributes".
+/// reaches measurement when the engine passes it in. Each property has its
+/// own `flags` bit, so a stylesheet that sets only `font-size` does not erase
+/// a `letter-spacing` or `font-style` presentation attribute.
 #[derive(Clone, Debug, Default)]
 pub struct SvgFont {
     pub family: String,
@@ -3546,6 +3850,16 @@ pub struct SvgFont {
     /// `text-anchor`: 0 start, 1 middle, 2 end, 3 "not resolved, keep the
     /// presentation attribute".
     pub anchor: u8,
+    /// Which fields above the cascade resolved; 0 means none.
+    pub flags: u8,
+}
+
+impl SvgFont {
+    pub const FONT_SIZE: u8 = 1;
+    pub const FAMILY: u8 = 2;
+    pub const WEIGHT: u8 = 4;
+    pub const ITALIC: u8 = 8;
+    pub const LETTER_SPACING: u8 = 16;
 }
 
 /// A path a `<textPath>` runs along: the flattened polyline plus the distance
@@ -3751,14 +4065,9 @@ impl<'a> Measurer<'a> {
                         self.hidden = saved;
                     } else {
                         let vb = view_box_of(self.doc, node);
-                        let stretch = self
-                            .doc
-                            .attr(node, "preserveaspectratio")
-                            .map(|v| v.trim().eq_ignore_ascii_case("none"))
-                            .unwrap_or(false);
                         let base = ctm.multiply(&Affine::translate(x, y));
                         let child_ctm = match vb {
-                            Some(v) => base.multiply(&Affine::view_box(v, w, h, stretch)),
+                            Some(v) => base.multiply(&view_box_mapped(self.doc, node, v, w, h)),
                             None => base,
                         };
                         let previous_viewport = self.viewport;
@@ -3782,17 +4091,29 @@ impl<'a> Measurer<'a> {
                         .unwrap_or("");
                     if let Some(id) = href.split('#').nth(1) {
                         if let Some(&target) = self.doc.ids.get(id) {
-                            let x = self.doc.number(node, "x").unwrap_or(0.0);
-                            let y = self.doc.number(node, "y").unwrap_or(0.0);
+                            let len = |name: &str, axis: usize| -> Option<f32> {
+                                let raw = self.doc.attr(node, name)?;
+                                let basis = if axis == 0 { self.viewport.0 } else { self.viewport.1 };
+                                Some(length_value(raw, 0.0, basis, style.font_size))
+                            };
+                            let x = len("x", 0).unwrap_or(0.0);
+                            let y = len("y", 1).unwrap_or(0.0);
                             let mut t = ctm.multiply(&Affine::translate(x, y));
-                            let w = self.doc.number(node, "width");
-                            let h = self.doc.number(node, "height");
-                            if let (Some(vb), Some(w), Some(h)) =
-                                (view_box_of(self.doc, target), w, h)
-                            {
+                            let w = len("width", 0);
+                            let h = len("height", 1);
+                            let aspect = parse_preserve_aspect(
+                                self.doc
+                                    .attr(target, "preserveaspectratio")
+                                    .or_else(|| self.doc.attr(node, "preserveaspectratio")),
+                            );
+                            if let (Some(vb), Some(w), Some(h)) = (view_box_of(self.doc, target), w, h) {
                                 if w > 0.0 && h > 0.0 {
-                                    t = t.multiply(&Affine::view_box(vb, w, h, false));
+                                    t = t.multiply(&view_box_affine(vb, w, h, aspect));
                                 }
+                            } else if let (Some(vb), Some(w)) = (view_box_of(self.doc, target), w) {
+                                t = t.multiply(&view_box_affine(vb, w, w * vb.3 / vb.2, aspect));
+                            } else if let (Some(vb), Some(h)) = (view_box_of(self.doc, target), h) {
+                                t = t.multiply(&view_box_affine(vb, h * vb.2 / vb.3, h, aspect));
                             }
                             self.depth += 1;
                             bounds = self.measure(target, t, false, &style);
@@ -3833,7 +4154,7 @@ impl<'a> Measurer<'a> {
                     Some(v) if v.trim().ends_with('%') => {
                         path.len * parse_number(v).unwrap_or(0.0) / 100.0
                     }
-                    Some(v) => parse_number(v).unwrap_or(0.0),
+                    Some(v) => unit_length(v, style.font_size).unwrap_or(0.0),
                     None => 0.0,
                 };
                 pen.consumed = start;
@@ -3847,20 +4168,20 @@ impl<'a> Measurer<'a> {
             }
         }
         // `x`/`y` start a new run at an absolute position; `dx`/`dy` offset it.
-        if let Some(x) = self.doc.number(node, "x") {
+        if let Some(x) = text_length_attr(self.doc, node, "x", self.viewport, style.font_size) {
             pen.x = x;
             if pen.path.is_some() {
                 pen.consumed = x;
             }
         }
-        if let Some(y) = self.doc.number(node, "y") {
+        if let Some(y) = text_length_attr(self.doc, node, "y", self.viewport, style.font_size) {
             pen.baseline = y;
         }
-        if let Some(dx) = self.doc.number(node, "dx") {
+        if let Some(dx) = text_length_attr(self.doc, node, "dx", self.viewport, style.font_size) {
             pen.x += dx;
             pen.consumed += dx;
         }
-        if let Some(dy) = self.doc.number(node, "dy") {
+        if let Some(dy) = text_length_attr(self.doc, node, "dy", self.viewport, style.font_size) {
             if pen.path.is_some() {
                 // On a path, `dy` moves the run off the path rather than down
                 // the page: it is the local y of the glyph boxes.
@@ -3873,7 +4194,7 @@ impl<'a> Measurer<'a> {
         // glyphs (`lengthAdjust: spacing`, the default). The glyph boxes keep
         // their own advances, exactly like Chromium's.
         let (total, glyphs) = self.natural_run(node, style);
-        if let Some(tl) = self.doc.number(node, "textlength") {
+        if let Some(tl) = text_length_attr(self.doc, node, "textlength", self.viewport, style.font_size) {
             if glyphs > 1 && tl >= 0.0 {
                 pen.extra = (tl - total) / (glyphs - 1) as f32;
                 pen.remaining = glyphs;
@@ -3936,7 +4257,7 @@ impl<'a> Measurer<'a> {
         let mut count = 0usize;
         for (_, chunk) in &self.doc.nodes[node].text {
             for ch in collapse_ws(chunk).chars() {
-                width += fonts.measure(&ch.to_string(), &spec) + style.letter_spacing;
+                width += fonts.measure(&ch.to_string(), &spec);
                 count += 1;
             }
         }
@@ -3997,7 +4318,7 @@ impl<'a> Measurer<'a> {
         let mut dist = pen.consumed;
         let mut count = 0usize;
         for ch in text.chars() {
-            let adv = fonts.measure(&ch.to_string(), &spec) + style.letter_spacing;
+            let adv = fonts.measure(&ch.to_string(), &spec);
             let quad = match &pen.path {
                 Some(path) => {
                     let (p, ang) = path.at(dist);
@@ -4190,11 +4511,7 @@ pub fn element_boxes_with(
             }
         })
         .unwrap_or((0.0, 0.0, width, height));
-    let stretch = doc
-        .attr(root, "preserveaspectratio")
-        .map(|v| v.trim().eq_ignore_ascii_case("none"))
-        .unwrap_or(false);
-    let ctm = Affine::view_box(vb, width, height, stretch);
+    let ctm = view_box_mapped(&doc, root, vb, width, height);
     let mut m = Measurer {
         doc: &doc,
         depth: 0,
@@ -4892,5 +5209,98 @@ mod tests {
         assert_eq!(intrinsic_layout(none), (None, None));
         let percent = r##"<svg width="100%" height="100%" viewBox="0 0 24 24"></svg>"##;
         assert_eq!(intrinsic_layout(percent), (None, Some(1.0)));
+        let em = r##"<svg width="2em" height="1em" viewBox="0 0 64 32"></svg>"##;
+        assert_eq!(intrinsic_layout(em), (Some((32.0, 16.0)), Some(2.0)));
+        let units = r##"<svg width="1in" height="72pt"></svg>"##;
+        assert_eq!(intrinsic_layout(units), (Some((96.0, 96.0)), Some(1.0)));
+    }
+
+    #[test]
+    fn preserve_aspect_ratio_aligns_and_slices() {
+        let min = r##"<svg width="100" height="80" viewBox="0 0 20 10" preserveAspectRatio="xMinYMin meet"><rect width="20" height="10" fill="#dd0000"/></svg>"##;
+        let img = render(min, 100, 80, Color::WHITE).expect("render");
+        assert!(img.sample(50, 10).r > 180, "xMinYMin paints the top band");
+        assert_eq!(img.sample(50, 70).a, 0, "xMinYMin leaves the bottom empty");
+        let max = r##"<svg width="100" height="80" viewBox="0 0 20 10" preserveAspectRatio="xMaxYMax meet"><rect width="20" height="10" fill="#dd0000"/></svg>"##;
+        let img = render(max, 100, 80, Color::WHITE).expect("render");
+        assert_eq!(img.sample(50, 10).a, 0, "xMaxYMax leaves the top empty");
+        assert!(img.sample(50, 70).r > 180, "xMaxYMax paints the bottom band");
+        let slice = r##"<svg width="100" height="80" viewBox="0 0 20 10" preserveAspectRatio="xMidYMid slice"><rect width="10" height="10" fill="#0000dd"/></svg>"##;
+        let img = render(slice, 100, 80, Color::WHITE).expect("render");
+        assert!(img.sample(10, 40).b > 180, "slice fills the height and crops the sides");
+        assert_eq!(img.sample(70, 40).a, 0, "slice crops the right half");
+        let boxes = element_boxes(slice, 100.0, 80.0);
+        let rect = boxes[1];
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (-30.0, 0.0, 80.0, 80.0));
+    }
+
+    #[test]
+    fn stroke_dasharray_and_offset_draw_dashes() {
+        let plain = r##"<svg width="100" height="20"><line x1="0" y1="10" x2="100" y2="10" stroke="#000" stroke-width="4" stroke-dasharray="10 10"/></svg>"##;
+        let img = render(plain, 100, 20, Color::WHITE).expect("render");
+        assert!(img.sample(5, 10).a > 200, "first dash paints");
+        assert_eq!(img.sample(15, 10).a, 0, "gap stays empty");
+        assert!(img.sample(25, 10).a > 200, "second dash paints");
+        let offset = r##"<svg width="100" height="20"><line x1="0" y1="10" x2="100" y2="10" stroke="#000" stroke-width="4" stroke-dasharray="10 10" stroke-dashoffset="5"/></svg>"##;
+        let img = render(offset, 100, 20, Color::WHITE).expect("render");
+        assert!(img.sample(2, 10).a > 200, "offset keeps the first half dash");
+        assert_eq!(img.sample(8, 10).a, 0, "offset opens a gap early");
+        assert!(img.sample(18, 10).a > 200, "offset shifts the next dash");
+        let odd = r##"<svg width="100" height="20"><line x1="0" y1="10" x2="100" y2="10" stroke="#000" stroke-width="4" stroke-dasharray="5"/></svg>"##;
+        let img = render(odd, 100, 20, Color::WHITE).expect("render");
+        assert!(img.sample(2, 10).a > 200, "odd pattern repeats");
+        assert_eq!(img.sample(7, 10).a, 0, "odd pattern repeats its gap");
+        assert!(img.sample(12, 10).a > 200, "odd pattern repeats its dash");
+        let pct = r##"<svg width="100" height="40"><line x1="0" y1="20" x2="100" y2="20" stroke="#000" stroke-width="4" stroke-dasharray="10% 10%"/></svg>"##;
+        let img = render(pct, 100, 40, Color::WHITE).expect("render");
+        assert!(img.sample(3, 20).a > 200, "percentage dash paints");
+        assert_eq!(img.sample(12, 20).a, 0, "percentage gap stays empty");
+        assert!(img.sample(19, 20).a > 200, "percentage pattern repeats");
+    }
+
+    #[test]
+    fn percentage_opacities_and_units_resolve() {
+        let opacity = r##"<svg width="100" height="40"><rect width="100" height="40" fill="#000" opacity="50%"/></svg>"##;
+        let img = render(opacity, 100, 40, Color::WHITE).expect("render");
+        let a = img.sample(50, 20).a;
+        assert!((110..=145).contains(&a), "50% opacity alpha {a}");
+        let fill = r##"<svg width="100" height="40"><rect width="100" height="40" fill="#000" fill-opacity="25%" stroke="#000" stroke-width="4" stroke-opacity="50%"/></svg>"##;
+        let img = render(fill, 100, 40, Color::WHITE).expect("render");
+        let interior = img.sample(50, 20).a;
+        assert!((50..=80).contains(&interior), "25% fill alpha {interior}");
+        let edge = img.sample(1, 20).a;
+        assert!((140..=180).contains(&edge), "50% stroke over 25% fill alpha {edge}");
+        let doc = XmlDoc::parse(
+            r##"<svg><g font-size="20" letter-spacing="0.5em" opacity="50%" stroke-dasharray="10% 10%" stroke-dashoffset="5px"><text font-size="150%"/></g></svg>"##,
+        )
+        .expect("xml");
+        let g = doc.nodes[doc.root].children[0];
+        let text = doc.nodes[g].children[0];
+        let mut style = Style::initial();
+        style.apply(&doc, g, Color::BLACK);
+        assert_eq!(style.font_size, 20.0);
+        assert_eq!(style.letter_spacing, 10.0);
+        assert_eq!(style.opacity, 0.5);
+        let (pattern, offset) = style.resolved_dash((100.0, 40.0), 16.0);
+        let diag = (100.0f32 * 100.0 + 40.0 * 40.0).sqrt() / 2.0f32.sqrt();
+        let pattern = pattern.expect("dash pattern");
+        assert_eq!(pattern.len(), 2);
+        assert!((pattern[0] - diag * 0.1).abs() < 0.01);
+        assert!((offset - 5.0).abs() < 0.01);
+        let mut child = style.clone();
+        child.apply(&doc, text, Color::BLACK);
+        assert_eq!(child.font_size, 30.0, "150% of the parent font size");
+        let text_doc = XmlDoc::parse(
+            r##"<svg width="200" height="100"><text x="50%" y="25%" dx="1em" dy="10%" textLength="2em" font-size="10"/></svg>"##,
+        )
+        .expect("xml");
+        let t = text_doc.nodes[text_doc.root].children[0];
+        let mut ts = Style::initial();
+        ts.apply(&text_doc, t, Color::BLACK);
+        assert_eq!(text_length_attr(&text_doc, t, "x", (200.0, 100.0), ts.font_size), Some(100.0));
+        assert_eq!(text_length_attr(&text_doc, t, "y", (200.0, 100.0), ts.font_size), Some(25.0));
+        assert_eq!(text_length_attr(&text_doc, t, "dx", (200.0, 100.0), ts.font_size), Some(10.0));
+        assert_eq!(text_length_attr(&text_doc, t, "dy", (200.0, 100.0), ts.font_size), Some(10.0));
+        assert_eq!(text_length_attr(&text_doc, t, "textlength", (200.0, 100.0), ts.font_size), Some(20.0));
     }
 }

@@ -5369,6 +5369,89 @@ the CSS `d` property is unsupported; external SVG intrinsic sizing from CSS-unit
 width/height attributes uses numeric prefixes; Dawn's search sprite still could
 not be retested because `dawn.dev` DNS did not resolve.
 
+### Round 121: SVG preserveAspectRatio, dashed strokes and presentation units (2026-12-18)
+
+**Target picked:** the SVG viewport leftovers from Round 120, the highest-ranked
+non-font gap that needed no new native dependency or approval. The font gap
+(native FreeType/HarfBuzz instead of pure-Rust `fontdue`) still waits on the
+user's decision and was not touched. `git fetch origin main` reported no
+upstream changes (`0 151`; the branch already contained all of `main`). The
+collapsed-table-border ledger entry was stale: Round 117 had already matched
+Chromium's collapsed edge maths, so it was not selected. The SVG leftovers were
+chosen because local Chromium probes isolated concrete behaviour still
+missing: all non-centre `preserveAspectRatio` alignments fell back to meet
+centring and `slice` was not supported; `stroke-dasharray`/`stroke-dashoffset`,
+percentage opacity values, CSS-unit `font-size`/`letter-spacing`, CSS-unit or
+percentage text positions and CSS-unit external SVG sizes were ignored.
+
+**What changed.** `veyra-paint/src/svg.rs` adds `PreserveAspect` parsing and a
+shared viewBox mapping for all nine alignments, `meet`/`slice`, `defer`
+ignoring and `none` stretching, used by root and nested `<svg>`, `<use>`/`<symbol>`
+(target attribute then use attribute), markers, `<image>` and the DOM
+`Measurer`. `Style` carries raw `stroke-dasharray`/`stroke-dashoffset`,
+resolves them against the active viewport (percentages use the normalized
+diagonal, CSS units use the font size), repeats odd patterns, and
+`dash_polylines` splits mapped shape outlines into dash pieces before the
+existing stroke rasteriser paints them. Closed shapes now repeat their first
+point before stroking, so the closing edge is stroked and dashes run around the
+full outline. Opacity parsers accept percentages; `font-size` accepts CSS units
+and percentages of the parent size; `letter-spacing` accepts CSS units and the
+font shaper's own spacing is no longer added a second time; text
+`x`/`y`/`dx`/`dy`/`textLength` and `textPath` `startoffset` resolve percentages
+against the viewport axis and CSS units against the font size in both the
+renderer and `Measurer`. `SvgFont` gains per-property flags so
+`veyra-engine/src/page.rs` hands the rasteriser only font properties a
+stylesheet actually declared, leaving SVG presentation attributes in charge of
+the rest. External SVG intrinsic sizing parses CSS-unit `width`/`height`
+attributes with the initial 16px font instead of reading numeric prefixes.
+
+**Covered by tests.** Three new `veyra-paint` SVG unit tests cover
+`preserveAspectRatio` alignment/slice and boxes, dash patterns/offset/odd
+repetition/percentages, percentage opacities, font-size percentage/CSS units,
+letter-spacing units, dash resolution and text positioning units/percentages;
+extra assertions in the existing intrinsic-layout test cover CSS-unit SVG
+sizes. One new engine regression
+`svg_presentation_aspect_dashes_opacity_units_and_images` against
+`tests/fixtures/svg-presentation.html` checks 13 DOM boxes (including text
+positions/widths, which match Chromium; text height follows Veyra's font
+metrics) and painted pixels for alignment/slice, dashes, offset, percentage
+dashes, percentage opacities, the fixed closing stroke edge and external SVG
+images. A local Chromium/Veyra probe and fixture comparison matched all
+covering boxes, dash patterns, opacity shades, text x/width/baseline and
+external image boxes.
+
+**Round 121 gate (measured):** `cargo test --release --locked --workspace`
+**893 passed, 0 failed** (3 new SVG unit tests plus extra assertions in the
+existing intrinsic-layout test, and 1 new engine regression; the first full run
+hit one flaky unrelated `shared_workers` timing failure, which passed alone in
+1.21s and in the full rerun); `scroll_repaint` **9/9**; layout conformance
+**155/155** cases match Chromium; testsite **164/164 in Veyra and 164/164 in
+Chromium**. Perf on the testsite at 1024x768, direct normal-mode run:
+`paint_overdraw_px=389683`, `paint_overdraw_extra_px=409468`,
+`full_frame_paints=1`, `damage_only_paints=200`, all diffs 0,
+`scroll_check_maxdiff=0`, document height 11409. The first direct run landed in
+slow mode and measured `paint_overdraw_px=406711`,
+`paint_overdraw_extra_px=426553`, `full_frame_paints=1`,
+`damage_only_paints=200`, all diffs 0. Checks run `paint_overdraw_px=389619`,
+`paint_overdraw_extra_px=409404`, `full_frame_paints=4`,
+`damage_only_paints=199`, row/box/metric/text/image/content diffs 0
+(`max_delta=0.0002`), bottom check `differing_bytes=0`, paint diff 0, scroll
+check 24 steps `maxdiff=0`; content 1024.00x11409.20, document height 11409.
+
+**Limits (also in `COMPATIBILITY.md`).** Nested `<svg>` geometry from stylesheet
+rules is not cascaded into the SVG rasteriser (presentation attributes and
+inline style are used); overflow values other than `visible` clip like hidden;
+presentation attributes from stylesheet rules (`stroke-dasharray`,
+`stroke-dashoffset`, etc.) are not fed to the rasteriser; square stroke caps
+render as butt caps; dash lengths, offsets and stroke widths under
+non-uniform/skewed transforms use the maximum axis scale; path `d` and points
+units are rejected as Chromium rejects them, and the CSS `d` property is
+unsupported; external SVG intrinsic CSS units use the initial 16px font;
+`getComputedStyle` for SVG text does not serialize presentation-attribute
+`font-size` or `letter-spacing` (rendering and DOM boxes do apply them); Dawn's
+search sprite still could not be retested because `dawn.dev` DNS did not
+resolve.
+
 ## Known gaps, ranked by impact
 
 Ranked by how many of the 31 sweep pages each one visibly affects.

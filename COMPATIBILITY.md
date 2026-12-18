@@ -383,6 +383,35 @@ What was wrong and what changed:
   Chromium for nested viewports, clipping/overflow, stroke width, invalid points
   and external SVG image boxes.
 
+- **SVG preserveAspectRatio, dashed strokes and presentation units (Round 121).**
+  `preserveAspectRatio` now honours all nine alignments (`xMin`/`xMid`/`xMax`
+  with `YMin`/`YMid`/`YMax`), `meet` and `slice`, ignores a leading `defer`,
+  stretches for `none`, and defaults to `xMidYMid meet`; it applies to the root,
+  nested `<svg>`, `<use>`/`<symbol>` (the target's value wins, then the `<use>`
+  one), markers, `<image>` and the DOM `Measurer`. `stroke-dasharray` and
+  `stroke-dashoffset` are parsed from presentation attributes and inline style
+  (numbers, percentages relative to the normalized diagonal, and CSS units),
+  inherit through `<g>`/`<use>`, repeat odd patterns, and split mapped shape
+  outlines into dash pieces; closed shapes repeat their first point so their
+  closing edge is stroked and a dash pattern runs around the whole outline.
+  `opacity`, `fill-opacity` and `stroke-opacity` accept percentages as well as
+  numbers; `font-size` accepts CSS units and percentages of the parent font
+  size; `letter-spacing` accepts CSS units (and is no longer counted twice
+  alongside the font shaper's own spacing); text `x`/`y`/`dx`/`dy`/`textLength`
+  and `textPath` `startoffset` resolve percentages against the viewport axis
+  and CSS units against the font size in both render and DOM measurement.
+  `SvgFont` now carries per-property flags, so the engine passes only font
+  properties a stylesheet actually declared and SVG presentation attributes
+  keep deciding the rest. External SVG intrinsic sizing parses CSS-unit
+  `width`/`height` attributes (`em`/`ex`/`rem` against the initial 16px font,
+  plus `pt`/`pc`/`in`/`cm`/`mm`/`px`) instead of taking a numeric prefix.
+  Pinned by three new `veyra-paint` SVG unit tests (plus extra assertions in
+  the existing intrinsic-layout test) and engine regression
+  `svg_presentation_aspect_dashes_opacity_units_and_images` against
+  `tests/fixtures/svg-presentation.html`; a Chromium comparison matched the
+  alignment/slice and external-image boxes, dash pixels, opacity pixels and
+  text positions/widths (text height follows Veyra's font metrics).
+
 - **SVG icon viewport and percentage geometry (Round 119).** Inline SVG roots
   with only CSS dimensions (no `viewBox` or numeric `width`/`height`, such as
   Lobsters' 18x18 logo) now use their painted box as the SVG viewport instead of
@@ -470,26 +499,30 @@ Ordered by how much they cost on real pages.
    unlaid-out or detached elements fall back to declaration serialization); and
    repeat counts remain capped at 1000 tracks.
 3. **SVG viewport leftovers.** Nested `<svg>` viewports/clipping, CSS units and
-   percentages on shape geometry and `stroke-width`, invalid percent/CSS-unit
-   points and path data, and external SVG images with only a `viewBox` are now
-   handled (see Completed). Remaining narrow cases: nested `<svg>` geometry from
-   stylesheet rules (`style="width:..."` or a CSS selector) is not cascaded into
-   the SVG rasteriser, only presentation attributes and inline `overflow` are;
-   `preserveAspectRatio` supports xMidYMid meet and `none`, with other alignment
-   values approximated as meet; overflow values other than `visible` (including
-   scroll/auto) clip like hidden; percentage/CSS-unit values on other
-   presentation attributes such as `stroke-dasharray`, `letter-spacing` and
-   `opacity` are not resolved (and path `d`/points units remain rejected as
-   Chromium does; CSS `d` property is unsupported); external SVG intrinsic size
-   from CSS-unit width/height attributes is approximated through numeric
-   prefixes; and Dawn's search-sprite icon could not be retested while
-   `dawn.dev` DNS did not resolve.
-4. **Collapsed table borders** are counted per cell (a 2px border adds 2px on
-   every edge), so `border-collapse: collapse` tables come out a few pixels
-   wide.
-5. **`compare_sites.mjs`** prints deltas but asserts nothing, so a rendering
+   percentages on shape geometry and `stroke-width`, full `preserveAspectRatio`
+   alignment/meet/slice, dashed strokes, percentage opacities, CSS-unit
+   `font-size`/`letter-spacing`/text positions, invalid percent/CSS-unit points
+   and path data, and external SVG images with only a `viewBox` or CSS-unit
+   intrinsic sizes are now handled (see Completed). Remaining narrow cases:
+   nested `<svg>` geometry from stylesheet rules (`style="width:..."` or a CSS
+   selector) is not cascaded into the SVG rasteriser, only presentation
+   attributes and inline style are; overflow values other than `visible`
+   (including scroll/auto) clip like hidden; `stroke-dasharray`/
+   `stroke-dashoffset` and other presentation attributes from stylesheet rules
+   are not cascaded into the rasteriser (presentation attributes and inline
+   style are); square stroke caps render as butt caps; dash lengths, offsets and
+   stroke widths under non-uniform/skewed transforms use the transform's maximum
+   axis scale rather than exact elliptical path length; path `d`/points units
+   remain rejected as Chromium does, and the CSS `d` property is unsupported;
+   external SVG intrinsic CSS units resolve `em`/`ex`/`rem` against the initial
+   16px font because an image has no page font context; `getComputedStyle` for
+   SVG text still does not serialize presentation-attribute `font-size` or
+   `letter-spacing` (the rasteriser and DOM boxes do apply them); and Dawn's
+   search-sprite icon could not be retested while `dawn.dev` DNS did not
+   resolve.
+4. **`compare_sites.mjs`** prints deltas but asserts nothing, so a rendering
    regression does not fail a run.
-6. **CI packaging** (fixed this pass): the alpha workflow staged the fresh
+5. **CI packaging** (fixed this pass): the alpha workflow staged the fresh
    binary inside the repository's committed `dist/` and archived the directory,
    so every archive shipped the stale Windows binaries. It now stages outside
    the checkout, smoke-tests each freshly built binary (`veyra version`), checks
