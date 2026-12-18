@@ -1739,6 +1739,19 @@ fn number_list(text: &str) -> Vec<f32> {
         .collect()
 }
 
+/// A circle radius: a percentage is relative to the viewport's normalized
+/// diagonal, `sqrt(w^2 + h^2) / sqrt(2)` (SVG 1.1 §7.10).
+fn percent_radius(doc: &XmlDoc, node: usize, name: &str, default: f32, viewport: (f32, f32)) -> f32 {
+    let Some(raw) = doc.attr(node, name) else { return default };
+    let value = parse_number(raw).unwrap_or(default);
+    if raw.trim().ends_with('%') {
+        let diag = (viewport.0 * viewport.0 + viewport.1 * viewport.1).sqrt() / 2.0f32.sqrt();
+        value / 100.0 * diag
+    } else {
+        value
+    }
+}
+
 fn view_box_of(doc: &XmlDoc, node: usize) -> Option<(f32, f32, f32, f32)> {
     // HTML parsers adjust the SVG spelling to `viewBox`, but the XML parser
     // also feeds us source that literally says `viewbox` (Dawn's search
@@ -2152,13 +2165,22 @@ impl<'a> Renderer<'a> {
             .unwrap_or("");
         let Some(id) = href.split('#').nth(1) else { return };
         let Some(&target) = self.doc.ids.get(id) else { return };
-        let x = self.doc.number(node, "x").unwrap_or(0.0);
-        let y = self.doc.number(node, "y").unwrap_or(0.0);
+        let x = self.coord(node, "x", 0.0, false, 0);
+        let y = self.coord(node, "y", 0.0, false, 1);
         let mut ctm = ctm.multiply(&Affine::translate(x, y));
         let mut style = style.clone();
         style.apply(self.doc, node, self.current);
-        let w = self.doc.number(node, "width");
-        let h = self.doc.number(node, "height");
+        let opt_len = |name: &str, axis: usize| -> Option<f32> {
+            let raw = self.doc.attr(node, name)?;
+            let v = parse_number(raw)?;
+            Some(if raw.trim().ends_with('%') {
+                v / 100.0 * if axis == 0 { self.viewport.0 } else { self.viewport.1 }
+            } else {
+                v
+            })
+        };
+        let w = opt_len("width", 0);
+        let h = opt_len("height", 1);
         if let (Some(vb), Some(w), Some(h)) = (view_box_of(self.doc, target), w, h) {
             if w > 0.0 && h > 0.0 {
                 ctm = ctm.multiply(&Affine::view_box(vb, w, h, false));
@@ -2970,7 +2992,6 @@ impl<'a> Renderer<'a> {
     fn render_shape(&mut self, node: usize, tag: &str, style: &Style, ctm: Affine) {
         let mut polys: Vec<Vec<(f32, f32)>> = Vec::new();
         let mut marker_paths: Vec<MarkerSubpath> = Vec::new();
-        let num = |name: &str, default: f32| self.doc.number(node, name).unwrap_or(default);
         match tag {
             "path" => {
                 if let Some(d) = self.doc.attr(node, "d") {
@@ -2979,32 +3000,52 @@ impl<'a> Renderer<'a> {
                 }
             }
             "rect" => {
-                let x = num("x", 0.0);
-                let y = num("y", 0.0);
-                let w = num("width", 0.0);
-                let h = num("height", 0.0);
+                let x = self.coord(node, "x", 0.0, false, 0);
+                let y = self.coord(node, "y", 0.0, false, 1);
+                let w = self.coord(node, "width", 0.0, false, 0);
+                let h = self.coord(node, "height", 0.0, false, 1);
                 if w > 0.0 && h > 0.0 {
-                    let rx = self.doc.number(node, "rx").unwrap_or(0.0);
-                    let ry = self.doc.number(node, "ry").unwrap_or(rx);
+                    let rx = self.coord(node, "rx", 0.0, false, 0);
+                    let ry = if self.doc.attr(node, "ry").is_some() {
+                        self.coord(node, "ry", 0.0, false, 1)
+                    } else {
+                        rx
+                    };
                     polys.push(rect_poly(x, y, w, h, rx, ry));
                 }
             }
             "circle" => {
-                let r = num("r", 0.0);
+                let r = percent_radius(self.doc, node, "r", 0.0, self.viewport);
                 if r > 0.0 {
-                    polys.push(ellipse_poly(num("cx", 0.0), num("cy", 0.0), r, r));
+                    polys.push(ellipse_poly(
+                        self.coord(node, "cx", 0.0, false, 0),
+                        self.coord(node, "cy", 0.0, false, 1),
+                        r,
+                        r,
+                    ));
                 }
             }
             "ellipse" => {
-                let rx = num("rx", 0.0);
-                let ry = num("ry", 0.0);
+                let rx = self.coord(node, "rx", 0.0, false, 0);
+                let ry = self.coord(node, "ry", 0.0, false, 1);
                 if rx > 0.0 && ry > 0.0 {
-                    polys.push(ellipse_poly(num("cx", 0.0), num("cy", 0.0), rx, ry));
+                    polys.push(ellipse_poly(
+                        self.coord(node, "cx", 0.0, false, 0),
+                        self.coord(node, "cy", 0.0, false, 1),
+                        rx,
+                        ry,
+                    ));
                 }
             }
             "line" => {
-                let a = (num("x1", 0.0), num("y1", 0.0));
-                let b = (num("x2", 0.0), num("y2", 0.0));
+                let a = (
+                    self.coord(node, "x1", 0.0, false, 0),
+                    self.coord(node, "y1", 0.0, false, 1),
+                );
+                let b = (
+                    self.coord(node, "x2", 0.0, false, 0),
+                    self.coord(node, "y2", 0.0, false, 1),
+                );
                 polys.push(vec![a, b]);
                 marker_paths = marker_point_subpaths(&[a, b], false);
             }
@@ -3098,15 +3139,20 @@ pub fn render_with_fonts(
     }
     let doc = XmlDoc::parse(markup)?;
     let root = doc.root;
-    let vb = view_box_of(&doc, root).or_else(|| {
-        let w = doc.number(root, "width")?;
-        let h = doc.number(root, "height")?;
-        if w > 0.0 && h > 0.0 {
-            Some((0.0, 0.0, w, h))
-        } else {
-            None
-        }
-    })?;
+    let vb = view_box_of(&doc, root)
+        .or_else(|| {
+            let w = doc.number(root, "width")?;
+            let h = doc.number(root, "height")?;
+            if w > 0.0 && h > 0.0 {
+                Some((0.0, 0.0, w, h))
+            } else {
+                None
+            }
+        })
+        // An inline SVG sized only by CSS (Lobsters' logo has neither a
+        // viewBox nor width/height attributes) uses its painted box as the
+        // viewport, so percentage shapes in it have a basis.
+        .unwrap_or((0.0, 0.0, width as f32, height as f32));
     let stretch = doc
         .attr(root, "preserveaspectratio")
         .map(|v| v.trim().eq_ignore_ascii_case("none"))
@@ -3345,6 +3391,8 @@ struct Measurer<'a> {
     /// take slots, so the pre-order keeps matching the DOM, but their boxes
     /// stay empty the way Chromium reports them.
     hidden: u32,
+    /// SVG viewport in user units, for percentage shape lengths.
+    viewport: (f32, f32),
 }
 
 impl<'a> Measurer<'a> {
@@ -3726,7 +3774,15 @@ impl<'a> Measurer<'a> {
 
     fn shape_points(&self, node: usize, tag: &str) -> Vec<Vec<(f32, f32)>> {
         let mut polys: Vec<Vec<(f32, f32)>> = Vec::new();
-        let num = |name: &str, default: f32| self.doc.number(node, name).unwrap_or(default);
+        let coord = |name: &str, default: f32, axis: usize| {
+            let Some(raw) = self.doc.attr(node, name) else { return default };
+            let value = parse_number(raw).unwrap_or(default);
+            if raw.trim().ends_with('%') {
+                value / 100.0 * if axis == 0 { self.viewport.0 } else { self.viewport.1 }
+            } else {
+                value
+            }
+        };
         match tag {
             "path" => {
                 if let Some(d) = self.doc.attr(node, "d") {
@@ -3734,30 +3790,44 @@ impl<'a> Measurer<'a> {
                 }
             }
             "rect" => {
-                let (x, y) = (num("x", 0.0), num("y", 0.0));
-                let (w, h) = (num("width", 0.0), num("height", 0.0));
+                let (x, y) = (coord("x", 0.0, 0), coord("y", 0.0, 1));
+                let (w, h) = (coord("width", 0.0, 0), coord("height", 0.0, 1));
                 if w > 0.0 && h > 0.0 {
-                    let rx = self.doc.number(node, "rx").unwrap_or(0.0);
-                    let ry = self.doc.number(node, "ry").unwrap_or(rx);
+                    let rx = coord("rx", 0.0, 0);
+                    let ry = if self.doc.attr(node, "ry").is_some() {
+                        coord("ry", 0.0, 1)
+                    } else {
+                        rx
+                    };
                     polys.push(rect_poly(x, y, w, h, rx, ry));
                 }
             }
             "circle" => {
-                let r = num("r", 0.0);
+                let r = percent_radius(self.doc, node, "r", 0.0, self.viewport);
                 if r > 0.0 {
-                    polys.push(ellipse_poly(num("cx", 0.0), num("cy", 0.0), r, r));
+                    polys.push(ellipse_poly(
+                        coord("cx", 0.0, 0),
+                        coord("cy", 0.0, 1),
+                        r,
+                        r,
+                    ));
                 }
             }
             "ellipse" => {
-                let (rx, ry) = (num("rx", 0.0), num("ry", 0.0));
+                let (rx, ry) = (coord("rx", 0.0, 0), coord("ry", 0.0, 1));
                 if rx > 0.0 && ry > 0.0 {
-                    polys.push(ellipse_poly(num("cx", 0.0), num("cy", 0.0), rx, ry));
+                    polys.push(ellipse_poly(
+                        coord("cx", 0.0, 0),
+                        coord("cy", 0.0, 1),
+                        rx,
+                        ry,
+                    ));
                 }
             }
             "line" => {
                 polys.push(vec![
-                    (num("x1", 0.0), num("y1", 0.0)),
-                    (num("x2", 0.0), num("y2", 0.0)),
+                    (coord("x1", 0.0, 0), coord("y1", 0.0, 1)),
+                    (coord("x2", 0.0, 0), coord("y2", 0.0, 1)),
                 ]);
             }
             "polyline" | "polygon" => {
@@ -3807,18 +3877,20 @@ pub fn element_boxes_with(
         return Vec::new();
     };
     let root = doc.root;
-    let vb = view_box_of(&doc, root).or_else(|| {
-        let w = doc.number(root, "width")?;
-        let h = doc.number(root, "height")?;
-        if w > 0.0 && h > 0.0 {
-            Some((0.0, 0.0, w, h))
-        } else {
-            None
-        }
-    });
-    let Some(vb) = vb else {
-        return Vec::new();
-    };
+    // Like the rasteriser, an inline SVG with no viewBox or numeric size
+    // uses its rendered box as the viewport, so child boxes and percentage
+    // geometry still resolve.
+    let vb = view_box_of(&doc, root)
+        .or_else(|| {
+            let w = doc.number(root, "width")?;
+            let h = doc.number(root, "height")?;
+            if w > 0.0 && h > 0.0 {
+                Some((0.0, 0.0, w, h))
+            } else {
+                None
+            }
+        })
+        .unwrap_or((0.0, 0.0, width, height));
     let stretch = doc
         .attr(root, "preserveaspectratio")
         .map(|v| v.trim().eq_ignore_ascii_case("none"))
@@ -3834,6 +3906,7 @@ pub fn element_boxes_with(
         paths: HashMap::new(),
         root,
         hidden: 0,
+        viewport: (vb.2, vb.3),
     };
     m.measure(root, ctm, true, &Style::initial());
     if let Some(first) = m.out.first_mut() {
@@ -4150,6 +4223,35 @@ mod tests {
         assert_eq!(intrinsic_size(one_axis), Some((32.0, 16.0)));
         let percent = r##"<svg width="100%" height="100%" viewBox="0 0 24 24"></svg>"##;
         assert_eq!(intrinsic_size(percent), Some((24.0, 24.0)));
+    }
+
+    #[test]
+    fn css_sized_svg_without_viewbox_uses_its_box_as_viewport() {
+        let svg = r##"<svg><rect width="100%" height="100%" fill="#550000"/></svg>"##;
+        let img = render(svg, 18, 18, Color::BLACK).expect("render");
+        let p = img.sample(9, 9);
+        assert!(p.a > 240 && p.r > 70 && p.g < 20, "red square pixel {p:?}");
+        let boxes = element_boxes(svg, 18.0, 18.0);
+        assert_eq!(boxes.len(), 2, "root and rect boxes");
+        assert_eq!((boxes[0].w, boxes[0].h), (18.0, 18.0), "root box");
+        assert_eq!(
+            (boxes[1].x, boxes[1].y, boxes[1].w, boxes[1].h),
+            (0.0, 0.0, 18.0, 18.0),
+            "percentage rect box"
+        );
+    }
+
+    #[test]
+    fn percentage_shape_geometry_uses_the_viewport() {
+        let svg = r##"<svg width="100" height="50"><rect x="50%" y="20%" width="50%" height="60%" fill="#0a0"/></svg>"##;
+        let img = render(svg, 100, 50, Color::BLACK).expect("render");
+        assert_eq!(img.sample(25, 20).a, 0, "left of percentage rect");
+        assert!(img.sample(75, 30).g > 120, "inside percentage rect");
+        assert_eq!(img.sample(75, 5).a, 0, "above percentage rect");
+        let symbol = r##"<svg width="20" height="10"><defs><symbol id="s" viewBox="0 0 10 10"><rect width="10" height="10"/></symbol></defs><use href="#s" x="0%" y="0%" width="100%" height="100%" fill="#f00"/></svg>"##;
+        let img = render(symbol, 20, 10, Color::BLACK).expect("render use");
+        // `meet` letterboxes the 1:1 symbol in the 20x10 viewport at 10x10.
+        assert_eq!(ink(&img), 100, "percentage use fills the viewport height");
     }
 
     #[test]

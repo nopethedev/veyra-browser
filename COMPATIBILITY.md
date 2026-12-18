@@ -358,6 +358,19 @@ What was wrong and what changed:
   did a glyph lookup and a kern pair per character, and opaque pixels went
   through three float divisions; all three now take the cheap path.
 
+- **SVG icon viewport and percentage geometry (Round 119).** Inline SVG roots
+  with only CSS dimensions (no `viewBox` or numeric `width`/`height`, such as
+  Lobsters' 18x18 logo) now use their painted box as the SVG viewport instead of
+  refusing to render. Percentage lengths on `rect`/`circle`/`ellipse`/`line`
+  resolve against that viewport, circle radius uses the normalized diagonal,
+  and `<use>` percentage `x`/`y`/`width`/`height` values resolve before the
+  symbol viewBox mapping. `getBoundingClientRect()` for child SVG shapes uses
+  the same viewport, so `rect width="100%" height="100%"` reports 18x18 and
+  paints. Pinned by two `veyra-paint` SVG unit tests and engine regression
+  `inline_svg_without_viewbox_paints_percentage_shapes` against
+  `tests/fixtures/svg-viewport-percent.html`; the live Lobsters header logo now
+  matches Chromium's capture.
+
 - **Grid limits (Round 118).** `minmax(<min>, auto|min-content|max-content)`
   keeps its keyword maximum (`GridTrack::MinMaxIntrinsic`) and sizes from the
   item's minimum or maximum content contribution in definite, max-content and
@@ -431,12 +444,22 @@ Ordered by how much they cost on real pages.
    reports resolved tracks only for laid-out grids (pseudo-elements, subgrids and
    unlaid-out or detached elements fall back to declaration serialization); and
    repeat counts remain capped at 1000 tracks.
-3. **Collapsed table borders** are counted per cell (a 2px border adds 2px on
+3. **SVG viewport leftovers.** CSS-sized inline SVG roots without a `viewBox`
+   or numeric `width`/`height` now use their painted box as the viewport, and
+   percentage lengths on `rect`/`circle`/`ellipse`/`line` and `<use>` resolve
+   against it (see Completed). Remaining narrow cases: nested `<svg>` elements
+   do not open a new viewport or clip their contents; percentage values and CSS
+   length units in `polygon`/`polyline` points, path data and presentation
+   attributes other than the shape geometry above are not resolved; external
+   SVG images with neither dimensions nor `viewBox` still use the replaced
+   fallback; and Dawn's search-sprite icon could not be retested while
+   `dawn.dev` DNS did not resolve.
+4. **Collapsed table borders** are counted per cell (a 2px border adds 2px on
    every edge), so `border-collapse: collapse` tables come out a few pixels
    wide.
-4. **`compare_sites.mjs`** prints deltas but asserts nothing, so a rendering
+5. **`compare_sites.mjs`** prints deltas but asserts nothing, so a rendering
    regression does not fail a run.
-5. **CI packaging** (fixed this pass): the alpha workflow staged the fresh
+6. **CI packaging** (fixed this pass): the alpha workflow staged the fresh
    binary inside the repository's committed `dist/` and archived the directory,
    so every archive shipped the stale Windows binaries. It now stages outside
    the checkout, smoke-tests each freshly built binary (`veyra version`), checks

@@ -5226,6 +5226,70 @@ returns resolved pixels only for laid-out grids (pseudo-elements, subgrids,
 detached and unlaid-out elements keep declaration serialization), and repeat
 counts remain capped at 1000 tracks.
 
+### Round 119: SVG CSS-sized viewport and percentage icon geometry (2026-12-18)
+
+**Target picked:** missing icons, the highest-ranked non-font gap. The font
+gap still needs approval before work can start: closing glyph rasterisation
+means adding a native FreeType (and for shaping, HarfBuzz) library dependency
+in place of the current pure-Rust `fontdue` rasteriser, because the remaining
+difference is FreeType hinting coverage. That changes native build and
+packaging requirements, so it needs the user's explicit approval. Among the
+non-font gaps, missing icons is ranked above lazy/late images and page
+structure differences. The live Lobsters probe isolated a concrete shared
+cause: its 18x18 logo is an inline `<svg>` with only CSS width/height (no
+`viewBox` or numeric attributes) and a `<rect width="100%" height="100%">`.
+Veyra refused to rasterise a root with no viewBox or numeric size, and shape
+percentages were read as plain numbers, so the dark red square was blank while
+the white logo mark painted.
+
+**What changed.** `veyra-paint/src/svg.rs` now falls back to the painted
+destination size as the root viewport when an inline SVG has neither a `viewBox`
+nor numeric width/height, both in the rasteriser and in
+`element_boxes_with`/`getBoundingClientRect`. Shapes resolve percentage
+geometry against that viewport: `x`/`y`/`width`/`height`/`cx`/`cy`/`x1`/`y1`/
+`x2`/`y2` for rects, circles, ellipses and lines, `rx`/`ry` against their
+respective axes, and circle `r` against the normalized diagonal
+`sqrt(w^2+h^2)/sqrt(2)`. `<use>` resolves percentage `x`/`y` before translating
+and percentage `width`/`height` before applying the symbol viewBox mapping.
+The Measurer carries the same viewport so DOM boxes agree with painted output.
+
+**Covered by tests.** Two new `veyra-paint` unit tests
+(`css_sized_svg_without_viewbox_uses_its_box_as_viewport`,
+`percentage_shape_geometry_uses_the_viewport`) check a CSS-sized root without
+viewBox paints its 100% red rect, reports 18x18 child boxes, resolves rect
+percentages, and maps a percentage `<use>` symbol. One new engine regression
+`inline_svg_without_viewbox_paints_percentage_shapes` against
+`tests/fixtures/svg-viewport-percent.html` checks 6 DOM boxes and 4 painted
+pixels (inline SVG square, percentage rect, circle and line). A before/after
+live Lobsters capture showed the missing blank square restored to match
+Chromium's logo; a live 1024x768 Wikipedia capture painted the masked header
+icons, and Debian/Markdown Guide/Paul Graham probes were checked for the
+neighbouring image gaps before choosing this target.
+
+**Round 119 gate (measured):** `cargo test --release --locked --workspace`
+**883 passed, 0 failed** (3 new tests: 2 SVG unit tests and 1 engine fixture
+test); layout conformance **155/155** cases match Chromium; testsite
+**164/164 in Veyra and 164/164 in Chromium**; `scroll_repaint` **9/9** (in the
+workspace suite). Perf on the testsite at 1024x768, direct normal-mode run:
+`paint_overdraw_px=389715`, `paint_overdraw_extra_px=409500`,
+`full_frame_paints=1`, `damage_only_paints=200`, all diffs 0,
+`scroll_check_maxdiff=0`. An earlier direct run during this pass landed in slow
+mode and measured `paint_overdraw_px=405644`,
+`paint_overdraw_extra_px=425486`, `full_frame_paints=1`,
+`damage_only_paints=200`, all diffs 0. Checks run `paint_overdraw_px=389673`,
+`paint_overdraw_extra_px=409458`, `full_frame_paints=4`,
+`damage_only_paints=199`, row box/metric/text/image/content diffs 0
+(`max_delta=0.0002`), bottom check `differing_bytes=0`, paint diff 0, scroll
+check 24 steps `maxdiff=0`; document height stayed 11409.
+
+**Limits (also in `COMPATIBILITY.md`).** Nested `<svg>` elements do not open a
+new viewport or clip their contents. Percentage/CSS-unit lengths in
+`polygon`/`polyline` points, path data and other SVG presentation attributes
+are not resolved. External SVG images with neither dimensions nor a `viewBox`
+keep the replaced-element fallback. Dawn's search-sprite icon could not be
+retested because `dawn.dev` DNS did not resolve during the pass; the local
+sprite/percentage `<use>` test covers the generic SVG path.
+
 ## Known gaps, ranked by impact
 
 Ranked by how many of the 31 sweep pages each one visibly affects.
@@ -5234,9 +5298,12 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
    and face matching now match Chromium on the probes (Markdown Guide 214/214
    cells); what remains is fontdue coverage against FreeType hinting, which
    needs a native library and the user's approval.
-2. **Missing icons** — Wikipedia's masked icons and grey tab bar, Dawn's search
-   icon (account/cart now paint; the search sprite is still unresolved), Lobsters
-   logo.
+2. **Missing icons** — Lobsters' logo now paints (Round 119, CSS-sized inline
+   SVG viewport and percentage shapes). Wikipedia's masked header icons paint in
+   a live 1024x768 comparison this round; the earlier grey-tab-bar difference did
+   not reproduce. Dawn's search icon (account/cart now paint; the search sprite
+   is still unresolved) could not be retested while `dawn.dev` DNS did not
+   resolve.
 3. **Lazy/late images** — Markdown Guide, Dawn collection product images,
    Debian's DebConf photo, Paul Graham's image-map nav.
 4. **Page structure differences** — MDN's table page is 4.1% shorter than

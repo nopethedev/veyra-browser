@@ -267,3 +267,44 @@ fn grid_limits_intrinsic_max_keywords_cyclic_rows_and_span_order() {
     .unwrap();
     assert_eq!(actual, expected, "grid limits fixture");
 }
+
+
+#[test]
+fn inline_svg_without_viewbox_paints_percentage_shapes() {
+    let mut page = fixture("svg-viewport-percent.html");
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const r = {};
+            for (const id of ['logo','bg-svg','bg','shapes','r','c']) {
+                const q = document.getElementById(id).getBoundingClientRect();
+                r[id] = [q.x, q.y, q.width, q.height].map(v => Math.round(v * 100) / 100);
+            }
+            return JSON.stringify(r);
+        })();
+        "#,
+    );
+    // Chromium: an inline SVG with CSS width/height and no viewBox uses that
+    // box as its viewport; the 100% rect fills 18x18 and percentage shape
+    // geometry resolves against the 100x50 SVG box.
+    let actual: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let expected: serde_json::Value = serde_json::from_str(
+        r#"{"logo":[0,0,18,18],"bg-svg":[0,0,18,18],"bg":[0,0,18,18],"shapes":[0,28,100,50],"r":[50,38,50,30],"c":[9.19,37.19,31.62,31.62]}"#,
+    )
+    .unwrap();
+    assert_eq!(actual, expected, "SVG viewport and percentage boxes");
+    page.paint();
+    let canvas = page.paint();
+    let logo = canvas.get(9, 9);
+    assert!(
+        logo.r > 70 && logo.g < 20 && logo.b < 20,
+        "inline SVG red square not painted: {logo:?}"
+    );
+    let rect = canvas.get(75, 48);
+    assert!(rect.g > 120 && rect.r < 20, "percentage rect not painted: {rect:?}");
+    let circle = canvas.get(25, 53);
+    assert!(circle.b > 120 && circle.g < 20, "percentage circle not painted: {circle:?}");
+    let line = canvas.get(10, 28);
+    assert!(line.r > 120 && line.g < 20, "percentage line not painted: {line:?}");
+}
