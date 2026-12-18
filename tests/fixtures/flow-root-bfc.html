@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<!-- Regression fixture: display: flow-root establishes a BFC (contains floats,
+     keeps child margins inside, and does not let a sibling block's top margin
+     move an earlier float). -->
+<style>
+html, body { margin: 0; padding: 0; background: #fff; }
+.root { display: flow-root; width: 300px; background: #eef; }
+.root.multi { display: block flow-root; }
+.float { float: left; width: 40px; height: 20px; background: #008800; }
+.block { height: 20px; background: #0000cc; }
+.after { width: 400px; height: 20px; background: #aa0000; }
+#root1 { height: auto; }
+#f1 { background: #008800; }
+#root2 .block { margin-top: 16px; }
+#root3 .block { margin-top: 10px; margin-bottom: 10px; height: 20px; }
+#inline { display: inline flow-root; width: 50px; height: 20px; background: #aa00aa; vertical-align: top; }
+</style>
+<div id="root1" class="root"><div id="f1" class="float"></div></div>
+<div id="after1" class="after"></div>
+<div id="root2" class="root"><div id="f2" class="float"></div><div id="b2" class="block"></div></div>
+<div id="after2" class="after"></div>
+<div id="root3" class="root"><div id="f3" class="float"></div><div id="b3" class="block"></div></div>
+<div id="after3" class="after"></div>
+<div id="root4" class="root multi"><div id="f4" class="float"></div></div>
+<div id="after4" class="after"></div>
+<div id="line"><span id="inline"></span></div>

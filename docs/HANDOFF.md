@@ -5604,6 +5604,67 @@ initial 16px font; `getComputedStyle` for SVG text does not serialize
 presentation-attribute `font-size` or `letter-spacing`; Dawn's search sprite
 still could not be retested because `dawn.dev` DNS did not resolve.
 
+### Round 124: `display: flow-root` BFC roots (2026-12-18)
+
+**Target picked:** the ranked float/block-margin placement gap (Known gap #6),
+which needed no new native dependency or approval. The font gap (native
+FreeType/HarfBuzz instead of pure-Rust `fontdue`) still waits on the user's
+decision and was not touched. `git fetch origin main` reported no upstream
+changes (`154 0`; the branch already contained all of `main`). Local Chromium
+probes of plain `body` top-margin collapse with a preceding float matched Veyra,
+but the probe isolated a concrete related mismatch: `display: flow-root` was
+parsed as a plain block and did not establish a BFC. Consequently a flow-root
+containing a float was 0px tall instead of 20px, a following block's 16px top
+margin pushed the earlier float down instead of starting below it, child top
+and bottom margins escaped the root, and computed display reported `block`
+instead of `flow-root`. This was the larger non-SVG layout gap compared with
+the small remaining SVG icon cases.
+
+**What changed.** `veyra-css` adds a `flow_root` flag to `ComputedStyle`
+(set for `flow-root` and `block flow-root`, cleared by `flow`, `block`, `none`
+and other display values; copied by wide keywords) while keeping the outer
+`Display::Block`; `inline flow-root` remains `Display::InlineBlock` and
+reports `inline-block`. `veyra-layout`'s `establishes_bfc` now includes
+`style.flow_root`, so flow-root roots use the existing BFC float containment,
+non-collapsing child margins and auto-height rules. `style_api` and `devtools`
+serialize `flow-root` for block-level flow-root roots. `veyra-engine` adds
+regression fixture `tests/fixtures/flow-root-bfc.html` and test
+`flow_root_establishes_bfc_and_contains_floats_and_margins`; `veyra-css` adds
+unit test `display_flow_root_sets_bfc_flag_and_wide_keyword_copies_it`.
+
+**Covered by tests.** The unit test checks `flow-root`, `block`, `block
+flow-root`, `inline flow-root`, wide-keyword copy and `flow` resetting the
+flag. The engine regression checks 15 DOM boxes, 4 computed display values and
+5 painted background pixels against Chromium: float containment in an
+auto-height root, float-before-margin placement, trailing bottom-margin
+containment, and the `block flow-root` multi-keyword form.
+
+**Round 124 gate (measured):** `cargo test --release --locked --workspace`
+**900 passed, 0 failed** (2 new tests: one `veyra-css` unit test and one engine
+regression); `scroll_repaint` **9/9** (within the workspace run); layout
+conformance **155/155** cases match Chromium; testsite **164/164 in Veyra and
+164/164 in Chromium**. Perf on the testsite at 1024x768, direct normal-mode
+run: `paint_overdraw_px=389603`, `paint_overdraw_extra_px=409388`,
+`full_frame_paints=1`, `damage_only_paints=200`, `paint_check_diff=0`,
+`scroll_check_maxdiff=0`, document height 11409. Slow-mode runs measured
+`paint_overdraw_px=407690`, `paint_overdraw_extra_px=427532` and
+`paint_overdraw_px=407075`, `paint_overdraw_extra_px=426917`, both with
+`full_frame_paints=1`, `damage_only_paints=200` and diffs 0; an earlier
+borderline normal-mode run was 392000 / 411785 and was rerun. Checks run
+`paint_overdraw_px=389598`, `paint_overdraw_extra_px=409383`,
+`full_frame_paints=4`, `damage_only_paints=199`, row/box/metric/text/image/
+content diffs 0 (`max_delta=0.0002`), bottom check `differing_bytes=0`, paint
+diff 0, scroll check 24 steps `maxdiff=0`; content 1024.00x11409.20, document
+height 11409.
+
+**Limits (also in `COMPATIBILITY.md`).** The outer display stays
+`Display::Block` with a separate `flow_root` flag, and only the existing one-
+and two-keyword display forms are handled (`flow-root`, `block flow-root`,
+`inline flow-root`); combinations such as `flow-root list-item` are not parsed
+as flow-root and fall back to the existing parser mapping. Its containment and
+margin rules reuse the existing BFC layout machinery shared with
+overflow/flex/grid/inline-block roots.
+
 ## Known gaps, ranked by impact
 
 Ranked by how many of the 31 sweep pages each one visibly affects.
@@ -5630,8 +5691,10 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
    interpreter — IANA's DataTables (~1.5 s of style plus script), MDN's
    `index.js` (~1 s of execution) — and Dawn's scroll frames (60-70 ms p95,
    mostly lazy-image rebuilds and paint).
-6. **Floats before a block whose top margin collapses through `body`** sit
-   16 px too low (also in the old build).
+6. **Floats/BFC placement.** `display: flow-root` now establishes a real BFC
+   (Round 124), fixing the reproduced 16 px float offset under a flow-root body
+   and floated-child containment; plain `body` margin-collapse probes matched
+   Chromium this round, so no open plain-body case reproduced.
 7. **Implemented in the last two sweeps**: `display: table` on any element
    (anonymous rows), multi-column layout (balanced, breaking between child boxes
    and through a single wrapper block), `mask-image` with size/position/repeat

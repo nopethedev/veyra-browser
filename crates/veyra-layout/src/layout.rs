@@ -14279,6 +14279,7 @@ fn establishes_bfc(style: &ComputedStyle, kind: LayoutKind) -> bool {
             | LayoutKind::TableCell
             | LayoutKind::TableCaption
     )
+        || style.flow_root
         || style.float != Float::None
         || style.position.is_out_of_flow()
         || style.display == Display::InlineBlock

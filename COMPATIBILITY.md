@@ -383,6 +383,27 @@ What was wrong and what changed:
   Chromium for nested viewports, clipping/overflow, stroke width, invalid points
   and external SVG image boxes.
 
+- **`display: flow-root` BFC roots (Round 124).** `display: flow-root` and the
+  multi-keyword `display: block flow-root` now establish a real block
+  formatting context while keeping a block-level outer display. A flow-root
+  contains its floated descendants (an auto-height root expands to the float's
+  bottom edge), keeps child top and bottom margins inside its own box, and no
+  longer lets a following block's top margin push an earlier float down; a
+  floated child before a `margin-top: 16px` block now starts at the root's top
+  edge as in Chromium. `getComputedStyle().display` (and the DevTools style
+  panel) reports `flow-root` for the block-level form, and `inline flow-root`
+  keeps reporting `inline-block` like Chromium. Pinned by a new `veyra-css`
+  unit test `display_flow_root_sets_bfc_flag_and_wide_keyword_copies_it` and
+  engine regression `flow_root_establishes_bfc_and_contains_floats_and_margins`
+  against `tests/fixtures/flow-root-bfc.html` (15 DOM boxes and 5 painted
+  pixels compared with Chromium, plus computed display values). Approximations:
+  the outer display stays `Display::Block` with a separate `flow_root` flag,
+  and only the existing one- and two-keyword display forms are handled
+  (`flow-root`, `block flow-root`, `inline flow-root`); combinations such as
+  `flow-root list-item` are not parsed as flow-root and fall back to the
+  existing parser mapping. Its containment and margin rules reuse the existing
+  BFC layout machinery shared with overflow/flex/grid/inline-block roots.
+
 - **SVG square line caps, CSS `d` path data and hidden DOM boxes (Round 123).**
   `stroke-linecap: square` now extends the first and last segments of each
   open SVG subpath (including each dashed piece) by half the stroke width

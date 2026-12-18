@@ -561,3 +561,62 @@ fn svg_square_caps_css_d_and_visibility_boxes() {
     let ghost_child = canvas.get(100, 75);
     assert!(ghost_child.r > 220 && ghost_child.g > 220 && ghost_child.b > 220, "visibility hidden group child: {ghost_child:?}");
 }
+
+#[test]
+fn flow_root_establishes_bfc_and_contains_floats_and_margins() {
+    let mut page = fixture("flow-root-bfc.html");
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            const ids = ['root1','f1','after1','root2','f2','b2','after2','root3','f3','b3','after3','root4','f4','after4','inline'];
+            const boxes = {};
+            for (const id of ids) {
+                const q = document.getElementById(id).getBoundingClientRect();
+                boxes[id] = [q.x, q.y, q.width, q.height].map(v => Math.round(v * 100) / 100);
+            }
+            const displays = {};
+            for (const id of ['root1','root2','root4','inline']) {
+                displays[id] = getComputedStyle(document.getElementById(id)).display;
+            }
+            return JSON.stringify({boxes, displays});
+        })();
+        "#,
+    );
+    let actual: serde_json::Value = serde_json::from_str(&out).unwrap();
+    // Chromium boxes: flow-root contains its float (root1 is 20px tall), its
+    // child's bottom margin (root3 is 40px tall), and does not let the later
+    // block's 16px top margin push the earlier float down (both start at y40).
+    let expected: serde_json::Value = serde_json::from_str(
+        r#"{"boxes":{"root1":[0,0,300,20],"f1":[0,0,40,20],"after1":[0,20,400,20],"root2":[0,40,300,36],"f2":[0,40,40,20],"b2":[0,56,300,20],"after2":[0,76,400,20],"root3":[0,96,300,40],"f3":[0,96,40,20],"b3":[0,106,300,20],"after3":[0,136,400,20],"root4":[0,156,300,20],"f4":[0,156,40,20],"after4":[0,176,400,20],"inline":[0,196,50,20]},"displays":{"root1":"flow-root","root2":"flow-root","root4":"flow-root","inline":"inline-block"}}"#,
+    )
+    .unwrap();
+    assert_eq!(actual, expected, "flow-root BFC boxes and computed display");
+    page.paint();
+    let canvas = page.paint();
+    let root1_bg = canvas.get(100, 10);
+    assert!(
+        root1_bg.r > 225 && root1_bg.g > 225 && root1_bg.b > 245,
+        "flow-root height paints its background past the float: {root1_bg:?}"
+    );
+    let after1_bg = canvas.get(100, 25);
+    assert!(
+        after1_bg.r > 140 && after1_bg.g < 40 && after1_bg.b < 40,
+        "after1 follows the contained float: {after1_bg:?}"
+    );
+    let root3_bottom = canvas.get(100, 130);
+    assert!(
+        root3_bottom.r > 225 && root3_bottom.g > 225 && root3_bottom.b > 245,
+        "flow-root keeps the trailing child margin inside: {root3_bottom:?}"
+    );
+    let after3_bg = canvas.get(100, 140);
+    assert!(
+        after3_bg.r > 140 && after3_bg.g < 40 && after3_bg.b < 40,
+        "after3 follows the root box including the margin: {after3_bg:?}"
+    );
+    let root4_bg = canvas.get(100, 170);
+    assert!(
+        root4_bg.r > 225 && root4_bg.g > 225 && root4_bg.b > 245,
+        "block flow-root multi-keyword paints its background: {root4_bg:?}"
+    );
+}

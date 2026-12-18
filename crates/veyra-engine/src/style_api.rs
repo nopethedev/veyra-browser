@@ -838,7 +838,13 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
                 }).collect::<Vec<_>>().join(", ")
             }
         }
-        "display" => display_name(style.display).into(),
+        "display" => {
+            if style.flow_root && style.display == Display::Block {
+                "flow-root".into()
+            } else {
+                display_name(style.display).into()
+            }
+        }
         "container-type" => match style.container_type {
             veyra_css::style::ContainerType::Normal => "normal".into(),
             veyra_css::style::ContainerType::InlineSize => "inline-size".into(),

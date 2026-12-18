@@ -373,6 +373,10 @@ impl Default for BreakPage {
 pub struct ComputedStyle {
     // Box generation and layout.
     pub display: Display,
+    /// `display: flow-root` (or `block flow-root`): a block-level box that
+    /// establishes a new block formatting context even when its overflow is
+    /// visible. Its outer display is still `Display::Block`.
+    pub flow_root: bool,
     pub position: Position,
     pub float: Float,
     pub clear: Clear,
@@ -1223,6 +1227,7 @@ impl ComputedStyle {
     pub fn initial() -> ComputedStyle {
         ComputedStyle {
             display: Display::Inline,
+            flow_root: false,
             position: Position::Static,
             float: Float::None,
             clear: Clear::None,
@@ -1547,8 +1552,11 @@ impl ComputedStyle {
         let vp = ctx.viewport;
         match name {
             "display" => {
-                if let Some(d) = Display::parse_multi(&v.split_whitespace().collect::<Vec<_>>()) {
+                let words: Vec<&str> = v.split_whitespace().collect();
+                if let Some(d) = Display::parse_multi(&words) {
                     self.display = d;
+                    self.flow_root =
+                        words.iter().any(|w| w.eq_ignore_ascii_case("flow-root"));
                 }
             }
             "position" => {
@@ -3056,7 +3064,10 @@ impl ComputedStyle {
     /// `initial` and `unset`).
     pub fn copy_property_from(&mut self, src: &ComputedStyle, name: &str) {
         match name {
-            "display" => self.display = src.display,
+            "display" => {
+                self.display = src.display;
+                self.flow_root = src.flow_root;
+            }
             "position" => self.position = src.position,
             "float" => self.float = src.float,
             "clear" => self.clear = src.clear,
@@ -5021,6 +5032,31 @@ mod tests {
         assert_eq!(s.grid_columns[0], GridTrack::Px(240.0));
         s.apply("justify-content", "space-between", &c);
         assert_eq!(s.justify_content, Align::SpaceBetween);
+    }
+
+    #[test]
+    fn display_flow_root_sets_bfc_flag_and_wide_keyword_copies_it() {
+        let mut s = ComputedStyle::initial();
+        let c = ctx();
+        s.apply("display", "flow-root", &c);
+        assert_eq!(s.display, Display::Block);
+        assert!(s.flow_root);
+        s.apply("display", "block", &c);
+        assert_eq!(s.display, Display::Block);
+        assert!(!s.flow_root);
+        s.apply("display", "block flow-root", &c);
+        assert_eq!(s.display, Display::Block);
+        assert!(s.flow_root);
+        s.apply("display", "inline flow-root", &c);
+        assert_eq!(s.display, Display::InlineBlock);
+        assert!(s.flow_root);
+        let mut inherited = ComputedStyle::initial();
+        inherited.copy_property_from(&s, "display");
+        assert_eq!(inherited.display, Display::InlineBlock);
+        assert!(inherited.flow_root);
+        assert!(s.apply("display", "flow", &c));
+        assert_eq!(s.display, Display::Block);
+        assert!(!s.flow_root);
     }
 
     #[test]

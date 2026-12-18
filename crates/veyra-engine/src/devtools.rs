@@ -750,6 +750,7 @@ fn computed_style_lines(style: &ComputedStyle, b: Option<&DevBoxModel>) -> Vec<(
     let px = |v: f32| format!("{}px", round(v));
     let display = match style.display {
         veyra_css::Display::None => "none",
+        veyra_css::Display::Block if style.flow_root => "flow-root",
         veyra_css::Display::Block => "block",
         veyra_css::Display::Inline => "inline",
         veyra_css::Display::InlineBlock => "inline-block",
