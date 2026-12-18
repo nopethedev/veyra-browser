@@ -18,7 +18,7 @@ use veyra_common::{Point, Size, Url};
 use veyra_net::{Client, Request, ResourceType};
 
 use crate::extensions::ExtensionHost;
-use crate::page::{fetch_document_with_service_worker, LoadOptions, LoadStep, LoadedDocument, Page};
+use crate::page::{fetch_document_with_service_worker_arc, LoadOptions, LoadStep, LoadedDocument, Page};
 
 pub struct Tab {
     /// Stable ID for `chrome.tabs`; it does not change when tabs reorder.
@@ -689,7 +689,7 @@ impl Browser {
         let extension_dirs = self.options().extensions;
         let service_workers = self.service_workers.clone();
         std::thread::spawn(move || {
-            let loaded = fetch_document_with_service_worker(
+            let loaded = fetch_document_with_service_worker_arc(
                 &client,
                 &request,
                 &extension_dirs,

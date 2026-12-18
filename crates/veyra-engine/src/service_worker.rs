@@ -48,6 +48,7 @@ pub struct SwFetchRequest {
     pub client_id: u64,
     pub client_url: String,
     pub referrer: String,
+    pub preload_token: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -126,6 +127,15 @@ struct Registration {
     active: Option<WorkerSlot>,
     waiting: Option<WorkerSlot>,
     installing: Option<WorkerSlot>,
+    nav_preload_enabled: bool,
+    nav_preload_header: String,
+    sync_tags: Vec<String>,
+    sync_inflight: Vec<String>,
+}
+
+struct PreloadSlot {
+    ready: bool,
+    result: Option<Result<SwResponse, String>>,
 }
 
 struct ClientState {
@@ -139,6 +149,7 @@ struct ClientState {
 pub enum SwPageEvent {
     Message(WireMessage),
     ControllerChange,
+    UpdateFound(String),
 }
 
 enum SwCommand {
@@ -150,6 +161,9 @@ enum SwCommand {
     Message {
         wire: WireMessage,
         source_client: u64,
+    },
+    Sync {
+        tag: String,
     },
     Stop,
 }
@@ -172,11 +186,13 @@ struct CacheEntry {
 struct SwInner {
     next_worker: u64,
     next_client: u64,
+    next_preload: u64,
     registrations: HashMap<(String, String), Registration>,
     worker_reg: HashMap<u64, (String, String)>,
     clients: HashMap<u64, ClientState>,
     caches: HashMap<(String, String), Vec<CacheEntry>>,
     cache_order: HashMap<String, Vec<String>>,
+    preloads: HashMap<u64, Arc<Mutex<PreloadSlot>>>,
 }
 
 pub struct ServiceWorkerRegistry {
@@ -263,6 +279,26 @@ fn json_headers(pairs: &[(String, String)]) -> Json {
 
 fn json_bytes(bytes: &[u8]) -> Json {
     Json::Arr(bytes.iter().map(|b| Json::Num(*b as f64)).collect())
+}
+
+fn ok_json() -> String {
+    json_stringify(&json_obj(vec![("ok", Json::Bool(true))]))
+}
+
+fn error_json(name: &str, message: &str) -> String {
+    json_stringify(&json_obj(vec![
+        ("ok", Json::Bool(false)),
+        ("name", Json::string(name)),
+        ("message", Json::string(message)),
+    ]))
+}
+
+fn registration_key(inner: &SwInner, scope: &str) -> Option<(String, String)> {
+    inner
+        .registrations
+        .iter()
+        .find(|(_, r)| r.scope == scope)
+        .map(|(k, _)| k.clone())
 }
 
 fn parse_headers(j: Option<&Json>) -> Vec<(String, String)> {
@@ -406,11 +442,13 @@ impl ServiceWorkerRegistry {
             inner: Mutex::new(SwInner {
                 next_worker: 0,
                 next_client: 0,
+                next_preload: 0,
                 registrations: HashMap::new(),
                 worker_reg: HashMap::new(),
                 clients: HashMap::new(),
                 caches: HashMap::new(),
                 cache_order: HashMap::new(),
+                preloads: HashMap::new(),
             }),
         }
     }
@@ -477,6 +515,7 @@ impl ServiceWorkerRegistry {
             old.terminate();
             inner.worker_reg.remove(&old.id);
         }
+        reg.sync_inflight.clear();
         slot.state = "activating".into();
         let sender = slot.sender.clone();
         reg.active = Some(slot);
@@ -642,6 +681,14 @@ impl ServiceWorkerRegistry {
             reg.installing = Some(slot.clone());
             reg.script_url = script_url;
         }
+        let update_scope = inner.registrations.get(&key).map(|r| r.scope.clone());
+        if let Some(scope) = update_scope {
+            for client in inner.clients.values_mut() {
+                if client.origin == origin {
+                    client.events.push_back(SwPageEvent::UpdateFound(scope.clone()));
+                }
+            }
+        }
         slot
     }
 
@@ -671,8 +718,15 @@ impl ServiceWorkerRegistry {
                     .as_ref()
                     .map(|s| s.script_url == script_url && s.bytes == bytes)
                     .unwrap_or(false);
-                let installing_some = reg.installing.is_some();
-                if active_same && (reg.waiting.is_none() || waiting_same) && !installing_some {
+                let installing_same = reg
+                    .installing
+                    .as_ref()
+                    .map(|s| s.script_url == script_url && s.bytes == bytes)
+                    .unwrap_or(false);
+                if (active_same && reg.waiting.is_none() && reg.installing.is_none())
+                    || waiting_same
+                    || installing_same
+                {
                     let mut info = registration_json(reg);
                     if let Json::Obj(entries) = &mut info {
                         entries.push(("ok".into(), Json::Bool(true)));
@@ -688,6 +742,10 @@ impl ServiceWorkerRegistry {
                 active: None,
                 waiting: None,
                 installing: None,
+                nav_preload_enabled: false,
+                nav_preload_header: "true".into(),
+                sync_tags: Vec::new(),
+                sync_inflight: Vec::new(),
             });
             // A new script replaces any waiting/installing worker for this scope.
             if let Some(reg) = inner.registrations.get(&key) {
@@ -738,18 +796,21 @@ impl ServiceWorkerRegistry {
         blobs: Arc<BlobUrls>,
     ) -> String {
         let result = (|| -> Result<String, (String, String)> {
-            let mut inner = self.inner.lock().unwrap();
-            let key = inner
-                .registrations
-                .iter()
-                .find(|(_, r)| r.scope == scope)
-                .map(|(k, _)| k.clone())
-                .ok_or_else(|| ("TypeError".to_string(), "Registration not found.".to_string()))?;
-            let reg = inner.registrations.get(&key).unwrap();
-            let script_url = reg.script_url.clone();
-            let origin = reg.origin.clone();
+            let (key, script_url, origin, scope_url) = {
+                let inner = self.inner.lock().unwrap();
+                let key = inner
+                    .registrations
+                    .iter()
+                    .find(|(_, r)| r.scope == scope)
+                    .map(|(k, _)| k.clone())
+                    .ok_or_else(|| ("TypeError".to_string(), "Registration not found.".to_string()))?;
+                let reg = inner.registrations.get(&key).unwrap();
+                (key, reg.script_url.clone(), reg.origin.clone(), reg.scope.clone())
+            };
             let script_bytes = Self::fetch_script(&client, &origin, &script_url)
                 .map_err(|e| ("TypeError".to_string(), e))?;
+            let mut inner = self.inner.lock().unwrap();
+            let reg = inner.registrations.get(&key).unwrap();
             let active_same = reg
                 .active
                 .as_ref()
@@ -760,7 +821,15 @@ impl ServiceWorkerRegistry {
                 .as_ref()
                 .map(|s| s.script_url == script_url && s.bytes == script_bytes)
                 .unwrap_or(false);
-            if !(active_same && (reg.waiting.is_none() || waiting_same)) {
+            let installing_same = reg
+                .installing
+                .as_ref()
+                .map(|s| s.script_url == script_url && s.bytes == script_bytes)
+                .unwrap_or(false);
+            let changed = !((active_same && reg.waiting.is_none() && reg.installing.is_none())
+                || waiting_same
+                || installing_same);
+            if changed {
                 if let Some(old) = reg.waiting.clone() {
                     old.terminate();
                     inner.worker_reg.remove(&old.id);
@@ -768,7 +837,6 @@ impl ServiceWorkerRegistry {
                 if let Some(reg) = inner.registrations.get_mut(&key) {
                     reg.waiting = None;
                 }
-                let scope_url = inner.registrations.get(&key).unwrap().scope.clone();
                 self.spawn_worker_locked(
                     &mut inner,
                     key.clone(),
@@ -951,6 +1019,7 @@ impl ServiceWorkerRegistry {
             }
             if reg.active.as_ref().map(|s| s.id) == Some(worker_id) {
                 reg.active = None;
+                reg.sync_inflight.clear();
                 promote = reg.waiting.is_some();
             }
         }
@@ -962,12 +1031,17 @@ impl ServiceWorkerRegistry {
     pub fn worker_activated(&self, worker_id: u64) {
         let mut inner = self.inner.lock().unwrap();
         let Some(key) = inner.worker_reg.get(&worker_id).cloned() else { return };
+        let mut activated = false;
         if let Some(reg) = inner.registrations.get_mut(&key) {
             if let Some(active) = reg.active.as_mut() {
                 if active.id == worker_id {
                     active.state = "activated".into();
+                    activated = true;
                 }
             }
+        }
+        if activated {
+            Self::pump_sync_locked(&mut inner, &key);
         }
     }
 
@@ -1158,6 +1232,275 @@ impl ServiceWorkerRegistry {
         }
     }
 
+    // ---- Navigation preload state ------------------------------------------
+
+    fn nav_preload_set(&self, scope: &str, enabled: Option<bool>, header: Option<&str>) -> String {
+        if let Some(h) = header {
+            if h.contains('\r') || h.contains('\n') || h.contains('\0') {
+                return error_json("TypeError", "Failed to execute 'setHeaderValue' on 'NavigationPreloadManager': Invalid header value.");
+            }
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let Some(key) = registration_key(&inner, scope) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        let Some(reg) = inner.registrations.get_mut(&key) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        if let Some(v) = enabled {
+            reg.nav_preload_enabled = v;
+        }
+        if let Some(h) = header {
+            reg.nav_preload_header = h.to_string();
+        }
+        ok_json()
+    }
+
+    fn nav_preload_state(&self, scope: &str) -> String {
+        let inner = self.inner.lock().unwrap();
+        let Some(key) = registration_key(&inner, scope) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        let Some(reg) = inner.registrations.get(&key) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        json_stringify(&json_obj(vec![
+            ("ok", Json::Bool(true)),
+            ("enabled", Json::Bool(reg.nav_preload_enabled)),
+            ("headerValue", Json::string(reg.nav_preload_header.clone())),
+        ]))
+    }
+
+    fn start_preload(
+        &self,
+        client: Arc<Client>,
+        url: &str,
+        header: &str,
+    ) -> (u64, Arc<Mutex<PreloadSlot>>) {
+        let slot = Arc::new(Mutex::new(PreloadSlot { ready: false, result: None }));
+        let token = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.next_preload += 1;
+            let token = inner.next_preload;
+            inner.preloads.insert(token, slot.clone());
+            token
+        };
+        let slot_thread = slot.clone();
+        let url_thread = url.to_string();
+        let header_thread = header.to_string();
+        let _ = thread::Builder::new()
+            .name("veyra-sw-preload".into())
+            .spawn(move || {
+                let req = Request::get(url_thread)
+                    .kind(ResourceType::Document)
+                    .cache_mode(CacheMode::Reload)
+                    .header("Service-Worker-Navigation-Preload", &header_thread);
+                let result = client.fetch(req).map(|resp| SwResponse {
+                    status: resp.status,
+                    status_text: resp.reason,
+                    headers: resp.headers,
+                    body: resp.body,
+                    url: resp.url.to_string(),
+                    response_type: "basic".into(),
+                    redirected: !resp.redirects.is_empty(),
+                }).map_err(|e| e.to_string());
+                let mut guard = slot_thread.lock().unwrap();
+                guard.result = Some(result);
+                guard.ready = true;
+            });
+        (token, slot)
+    }
+
+    fn preload_poll(&self, token: u64) -> String {
+        let slot = {
+            let inner = self.inner.lock().unwrap();
+            inner.preloads.get(&token).cloned()
+        };
+        let Some(slot) = slot else {
+            return json_stringify(&json_obj(vec![("state", Json::string("none"))]));
+        };
+        let guard = slot.lock().unwrap();
+        if !guard.ready {
+            return json_stringify(&json_obj(vec![("state", Json::string("pending"))]));
+        }
+        match guard.result.as_ref() {
+            Some(Ok(resp)) => json_stringify(&json_obj(vec![
+                ("state", Json::string("done")),
+                ("ok", Json::Bool(true)),
+                ("response", json_obj(vec![
+                    ("status", Json::Num(resp.status as f64)),
+                    ("statusText", Json::string(resp.status_text.clone())),
+                    ("headers", json_headers(&resp.headers)),
+                    ("body", json_bytes(&resp.body)),
+                    ("url", Json::string(resp.url.clone())),
+                    ("type", Json::string(resp.response_type.clone())),
+                    ("redirected", Json::Bool(resp.redirected)),
+                ])),
+            ])),
+            Some(Err(e)) => json_stringify(&json_obj(vec![
+                ("state", Json::string("done")),
+                ("ok", Json::Bool(false)),
+                ("error", Json::string(e.clone())),
+            ])),
+            None => json_stringify(&json_obj(vec![("state", Json::string("pending"))])),
+        }
+    }
+
+    fn release_preload(&self, token: u64) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.preloads.remove(&token);
+    }
+
+    fn wait_preload(slot: &Arc<Mutex<PreloadSlot>>) -> Option<Result<SwResponse, String>> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            {
+                let guard = slot.lock().unwrap();
+                if guard.ready {
+                    return guard.result.clone();
+                }
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    // ---- Background Sync state ---------------------------------------------
+
+    fn sync_register(&self, scope: &str, tag: &str) -> String {
+        if tag.is_empty() {
+            return error_json("TypeError", "The tag must not be empty.");
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let Some(key) = registration_key(&inner, scope) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        let Some(reg) = inner.registrations.get_mut(&key) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        if !reg.sync_tags.iter().any(|t| t == tag) {
+            reg.sync_tags.push(tag.to_string());
+        }
+        ok_json()
+    }
+
+    fn sync_get_tags(&self, scope: &str) -> String {
+        let inner = self.inner.lock().unwrap();
+        let Some(key) = registration_key(&inner, scope) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        let Some(reg) = inner.registrations.get(&key) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        json_stringify(&json_obj(vec![
+            ("ok", Json::Bool(true)),
+            ("tags", Json::Arr(reg.sync_tags.iter().cloned().map(Json::string).collect())),
+        ]))
+    }
+
+    fn sync_unregister(&self, scope: &str, tag: &str) -> String {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(key) = registration_key(&inner, scope) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        let Some(reg) = inner.registrations.get_mut(&key) else {
+            return error_json("InvalidStateError", "Registration not found.");
+        };
+        let before = reg.sync_tags.len();
+        reg.sync_tags.retain(|t| t != tag);
+        let removed = reg.sync_tags.len() != before;
+        reg.sync_inflight.retain(|t| t != tag);
+        json_stringify(&json_obj(vec![
+            ("ok", Json::Bool(true)),
+            ("removed", Json::Bool(removed)),
+        ]))
+    }
+
+    fn pump_sync_locked(inner: &mut SwInner, key: &(String, String)) {
+        let (sender, state) = {
+            let Some(reg) = inner.registrations.get(key) else { return };
+            let Some(slot) = reg.active.as_ref() else { return };
+            (slot.sender.clone(), slot.state.clone())
+        };
+        if state != "activating" && state != "activated" {
+            return;
+        }
+        let Some(reg) = inner.registrations.get_mut(key) else { return };
+        let mut tags = Vec::new();
+        for tag in reg.sync_tags.iter() {
+            if !reg.sync_inflight.iter().any(|t| t == tag) {
+                reg.sync_inflight.push(tag.clone());
+                tags.push(tag.clone());
+            }
+        }
+        for tag in tags {
+            let _ = sender.send(SwCommand::Sync { tag });
+        }
+    }
+
+    pub fn pump_sync(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        let keys: Vec<(String, String)> = inner
+            .registrations
+            .iter()
+            .filter(|(_, r)| !r.sync_tags.is_empty() && r.active.is_some())
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in keys {
+            Self::pump_sync_locked(&mut inner, &key);
+        }
+    }
+
+    fn sync_pending_for_worker(&self, worker_id: u64, tag: &str) -> bool {
+        let inner = self.inner.lock().unwrap();
+        let Some(key) = inner.worker_reg.get(&worker_id) else { return false };
+        let Some(reg) = inner.registrations.get(key) else { return false };
+        if reg.active.as_ref().map(|s| s.id) != Some(worker_id) {
+            return false;
+        }
+        reg.sync_tags.iter().any(|t| t == tag) && reg.sync_inflight.iter().any(|t| t == tag)
+    }
+
+    fn sync_claim(&self, worker_id: u64, tag: &str) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(key) = inner.worker_reg.get(&worker_id).cloned() else { return false };
+        let Some(reg) = inner.registrations.get_mut(&key) else { return false };
+        if reg.active.as_ref().map(|s| s.id) != Some(worker_id) {
+            return false;
+        }
+        if !reg.sync_tags.iter().any(|t| t == tag) {
+            return false;
+        }
+        if reg.sync_inflight.iter().any(|t| t == tag) {
+            return false;
+        }
+        reg.sync_inflight.push(tag.to_string());
+        true
+    }
+
+    fn worker_sync_done(&self, worker_id: u64, tag: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(key) = inner.worker_reg.get(&worker_id).cloned() else { return };
+        let Some(reg) = inner.registrations.get_mut(&key) else { return };
+        if reg.active.as_ref().map(|s| s.id) != Some(worker_id) {
+            return;
+        }
+        reg.sync_tags.retain(|t| t != tag);
+        reg.sync_inflight.retain(|t| t != tag);
+    }
+
+    fn worker_sync_failed(&self, worker_id: u64, tag: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        let Some(key) = inner.worker_reg.get(&worker_id).cloned() else { return };
+        let Some(reg) = inner.registrations.get_mut(&key) else { return };
+        if reg.active.as_ref().map(|s| s.id) != Some(worker_id) {
+            return;
+        }
+        reg.sync_inflight.retain(|t| t != tag);
+    }
+
     // ---- Fetch interception -------------------------------------------------
 
     fn build_request_json(req: &SwFetchRequest) -> String {
@@ -1173,6 +1516,10 @@ impl ServiceWorkerRegistry {
             ("clientId", Json::Num(req.client_id as f64)),
             ("clientUrl", Json::string(req.client_url.clone())),
             ("referrer", Json::string(req.referrer.clone())),
+            ("preloadToken", match req.preload_token {
+                Some(t) => Json::Num(t as f64),
+                None => Json::Null,
+            }),
         ]))
     }
 
@@ -1242,17 +1589,34 @@ impl ServiceWorkerRegistry {
             client_id,
             client_url,
             referrer: String::new(),
+            preload_token: None,
         };
         self.run_fetch_on_worker(worker_id, sender, req)
     }
 
-    pub fn dispatch_navigation(&self, url: &str) -> Option<Result<SwResponse, String>> {
+    pub fn dispatch_navigation(
+        &self,
+        client: &Arc<Client>,
+        url: &str,
+    ) -> Option<Result<SwResponse, String>> {
+        self.dispatch_navigation_inner(url, Some(client.clone()))
+    }
+
+    pub fn dispatch_navigation_no_preload(&self, url: &str) -> Option<Result<SwResponse, String>> {
+        self.dispatch_navigation_inner(url, None)
+    }
+
+    fn dispatch_navigation_inner(
+        &self,
+        url: &str,
+        client: Option<Arc<Client>>,
+    ) -> Option<Result<SwResponse, String>> {
         let parsed = Url::parse(url)?;
         if parsed.scheme != "http" && parsed.scheme != "https" {
             return None;
         }
         let origin = origin_of(url);
-        let (worker_id, sender) = {
+        let (worker_id, sender, preload_enabled, preload_header) = {
             let inner = self.inner.lock().unwrap();
             let mut matches: Vec<&Registration> = inner
                 .registrations
@@ -1266,8 +1630,19 @@ impl ServiceWorkerRegistry {
             matches.sort_by_key(|r| std::cmp::Reverse(r.scope.len()));
             let reg = matches.first()?;
             let slot = reg.active.as_ref()?;
-            (slot.id, slot.sender.clone())
+            (
+                slot.id,
+                slot.sender.clone(),
+                reg.nav_preload_enabled,
+                reg.nav_preload_header.clone(),
+            )
         };
+        let preload = if preload_enabled {
+            client.map(|c| self.start_preload(c, url, &preload_header))
+        } else {
+            None
+        };
+        let preload_token = preload.as_ref().map(|(token, _)| *token);
         let req = SwFetchRequest {
             url: url.to_string(),
             method: "GET".into(),
@@ -1280,8 +1655,24 @@ impl ServiceWorkerRegistry {
             client_id: 0,
             client_url: String::new(),
             referrer: String::new(),
+            preload_token,
         };
-        self.run_fetch_on_worker(worker_id, sender, req)
+        let result = self.run_fetch_on_worker(worker_id, sender, req);
+        let preload_result = preload
+            .as_ref()
+            .and_then(|(_, slot)| Self::wait_preload(slot));
+        let final_result = match result {
+            Some(r) => Some(r),
+            None => match preload_result {
+                Some(Ok(resp)) => Some(Ok(resp)),
+                Some(Err(e)) => Some(Err(e)),
+                None => None,
+            },
+        };
+        if let Some((token, _)) = preload {
+            self.release_preload(token);
+        }
+        final_result
     }
 
     // ---- Cache Storage ------------------------------------------------------
@@ -1637,6 +2028,59 @@ fn run_lifecycle(it: &mut Interp, hub: &Arc<PortHub>, owner: u64, started: &Inst
     }
 }
 
+fn run_sync_event(
+    it: &mut Interp,
+    hub: &Arc<PortHub>,
+    owner: u64,
+    started: &Instant,
+    tag: &str,
+) -> bool {
+    if get_global_call(it, "__veyraSwDispatchSync", vec![Value::string(tag.to_string())]).is_err() {
+        return false;
+    }
+    pump_worker(it, hub, owner, started);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        pump_worker(it, hub, owner, started);
+        let poll = match get_global_call(it, "__veyraSwLifecyclePoll", vec![]) {
+            Ok(v) => v.as_str().map(str::to_string).unwrap_or_default(),
+            Err(_) => return false,
+        };
+        if poll.is_empty() {
+            thread::sleep(Duration::from_millis(1));
+            continue;
+        }
+        return json_parse(&poll)
+            .ok()
+            .and_then(|j| j.get("ok").and_then(|v| v.as_bool()))
+            .unwrap_or(false);
+    }
+}
+
+fn handle_sync(
+    it: &mut Interp,
+    hub: &Arc<PortHub>,
+    owner: u64,
+    started: &Instant,
+    worker_id: u64,
+    tag: &str,
+    weak: &Weak<ServiceWorkerRegistry>,
+) -> bool {
+    let ok = run_sync_event(it, hub, owner, started, tag);
+    pump_worker(it, hub, owner, started);
+    if let Some(reg) = weak.upgrade() {
+        if ok {
+            reg.worker_sync_done(worker_id, tag);
+        } else {
+            reg.worker_sync_failed(worker_id, tag);
+        }
+    }
+    ok
+}
+
 fn parse_sw_response(j: &Json) -> Option<SwResponse> {
     let status = j.get("status").and_then(|v| v.as_f64()).unwrap_or(200.0) as u16;
     let status_text = j
@@ -1820,6 +2264,7 @@ fn sw_thread_main(
         "ActivateEvent",
         "FetchEvent",
         "ExtendableMessageEvent",
+        "SyncEvent",
         "Client",
         "WindowClient",
         "Cache",
@@ -1862,11 +2307,31 @@ fn sw_thread_main(
     }
 
     let mut activated = false;
+    let mut sync_retries: Vec<(String, Instant)> = Vec::new();
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
         }
         pump_worker(&mut it, &hub, owner, &started);
+        let now = Instant::now();
+        let mut due_sync = Vec::new();
+        sync_retries.retain(|(tag, at)| {
+            if *at <= now {
+                due_sync.push(tag.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for tag in due_sync {
+            let claimed = weak
+                .upgrade()
+                .map(|r| r.sync_claim(worker_id, &tag))
+                .unwrap_or(false);
+            if claimed && !handle_sync(&mut it, &hub, owner, &started, worker_id, &tag, &weak) {
+                sync_retries.push((tag, Instant::now() + Duration::from_millis(120)));
+            }
+        }
         match rx.try_recv() {
             Ok(SwCommand::Stop) | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
             Ok(SwCommand::Activate) => {
@@ -1892,6 +2357,15 @@ fn sw_thread_main(
             }
             Ok(SwCommand::Message { wire, source_client }) => {
                 handle_message(&mut it, &hub, owner, &started, &wire, source_client, &weak);
+            }
+            Ok(SwCommand::Sync { tag }) => {
+                let pending = weak
+                    .upgrade()
+                    .map(|r| r.sync_pending_for_worker(worker_id, &tag))
+                    .unwrap_or(false);
+                if pending && !handle_sync(&mut it, &hub, owner, &started, worker_id, &tag, &weak) {
+                    sync_retries.push((tag, Instant::now() + Duration::from_millis(120)));
+                }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 thread::sleep(Duration::from_millis(1));
@@ -2006,6 +2480,7 @@ fn install_worker_natives(
             Ok(Value::Undefined)
         }),
     );
+    install_registration_natives(it, weak.clone());
     install_cache_natives(it, weak, origin.to_string(), client);
 }
 
@@ -2170,6 +2645,111 @@ fn cache_origin_closure(
     );
 }
 
+fn install_registration_natives(it: &mut Interp, weak: Weak<ServiceWorkerRegistry>) {
+    let w = weak.clone();
+    it.set_global(
+        "__veyraSwNavPreloadEnable",
+        it.native("__veyraSwNavPreloadEnable", 1, move |it, _, args| {
+            let scope = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let out = w
+                .upgrade()
+                .map(|r| r.nav_preload_set(&scope, Some(true), None))
+                .unwrap_or_else(|| error_json("InvalidStateError", "Registration not found."));
+            Ok(Value::string(out))
+        }),
+    );
+    let w = weak.clone();
+    it.set_global(
+        "__veyraSwNavPreloadDisable",
+        it.native("__veyraSwNavPreloadDisable", 1, move |it, _, args| {
+            let scope = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let out = w
+                .upgrade()
+                .map(|r| r.nav_preload_set(&scope, Some(false), None))
+                .unwrap_or_else(|| error_json("InvalidStateError", "Registration not found."));
+            Ok(Value::string(out))
+        }),
+    );
+    let w = weak.clone();
+    it.set_global(
+        "__veyraSwNavPreloadSetHeader",
+        it.native("__veyraSwNavPreloadSetHeader", 2, move |it, _, args| {
+            let scope = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let value = args.get(1).map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let out = w
+                .upgrade()
+                .map(|r| r.nav_preload_set(&scope, None, Some(&value)))
+                .unwrap_or_else(|| error_json("InvalidStateError", "Registration not found."));
+            Ok(Value::string(out))
+        }),
+    );
+    let w = weak.clone();
+    it.set_global(
+        "__veyraSwNavPreloadState",
+        it.native("__veyraSwNavPreloadState", 1, move |it, _, args| {
+            let scope = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let out = w
+                .upgrade()
+                .map(|r| r.nav_preload_state(&scope))
+                .unwrap_or_else(|| error_json("InvalidStateError", "Registration not found."));
+            Ok(Value::string(out))
+        }),
+    );
+    let w = weak.clone();
+    it.set_global(
+        "__veyraSwSyncRegister",
+        it.native("__veyraSwSyncRegister", 2, move |it, _, args| {
+            let scope = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let tag = args.get(1).map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let out = w
+                .upgrade()
+                .map(|r| r.sync_register(&scope, &tag))
+                .unwrap_or_else(|| error_json("InvalidStateError", "Registration not found."));
+            Ok(Value::string(out))
+        }),
+    );
+    let w = weak.clone();
+    it.set_global(
+        "__veyraSwSyncGetTags",
+        it.native("__veyraSwSyncGetTags", 1, move |it, _, args| {
+            let scope = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let out = w
+                .upgrade()
+                .map(|r| r.sync_get_tags(&scope))
+                .unwrap_or_else(|| error_json("InvalidStateError", "Registration not found."));
+            Ok(Value::string(out))
+        }),
+    );
+    let w = weak.clone();
+    it.set_global(
+        "__veyraSwSyncUnregister",
+        it.native("__veyraSwSyncUnregister", 2, move |it, _, args| {
+            let scope = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let tag = args.get(1).map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+            let out = w
+                .upgrade()
+                .map(|r| r.sync_unregister(&scope, &tag))
+                .unwrap_or_else(|| error_json("InvalidStateError", "Registration not found."));
+            Ok(Value::string(out))
+        }),
+    );
+    let w = weak;
+    it.set_global(
+        "__veyraSwPreloadPoll",
+        it.native("__veyraSwPreloadPoll", 1, move |it, _, args| {
+            let token = args
+                .first()
+                .and_then(|v| v.as_f64().or_else(|| it.to_string(v).ok().and_then(|s| s.parse().ok())))
+                .unwrap_or(0.0) as u64;
+            let out = w
+                .upgrade()
+                .map(|r| r.preload_poll(token))
+                .unwrap_or_else(|| json_stringify(&json_obj(vec![("state", Json::string("none"))])));
+            Ok(Value::string(out))
+        }),
+    );
+}
+
 fn install_cache_natives(
     it: &mut Interp,
     weak: Weak<ServiceWorkerRegistry>,
@@ -2320,6 +2900,7 @@ pub fn install_page(it: &mut Interp, state: Rc<RefCell<crate::state::DomState>>)
         }),
     );
     let _ = (origin, page_url);
+    install_registration_natives(it, Arc::downgrade(&registry));
 
     // Runtime shim: Cache API plus the navigator.serviceWorker container.
     if let Err(e) = it.eval_script(SERVICE_PRELUDE_JS) {
@@ -2348,9 +2929,18 @@ pub fn deliver_page_events(
     registry: &Arc<ServiceWorkerRegistry>,
     client_id: u64,
 ) -> bool {
+    registry.pump_sync();
     let mut any = false;
     for event in registry.take_page_events(client_id) {
         match event {
+            SwPageEvent::UpdateFound(scope) => {
+                if let Some(f) = it.get_global("__veyraSwPageUpdateFound") {
+                    if f.is_callable() {
+                        let _ = it.call_value(&f, Value::Undefined, vec![Value::string(scope)]);
+                        any = true;
+                    }
+                }
+            }
             SwPageEvent::ControllerChange => {
                 if let Some(f) = it.get_global("__veyraSwPageControllerChange") {
                     if f.is_callable() {

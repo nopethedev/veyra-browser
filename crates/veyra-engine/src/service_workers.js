@@ -332,6 +332,74 @@
     }
   } catch (e) {}
 
+  // ---- Registration helpers shared by pages and workers -------------------
+  function swNativePromise(name, args, mapOk) {
+    return new Promise(function (resolve, reject) {
+      try {
+        if (typeof G[name] !== 'function') {
+          return reject(typeError('Service Worker API is unavailable'));
+        }
+        var raw = G[name].apply(G, args);
+        var res = parseJson(raw);
+        if (!res || res.ok === false) {
+          return reject(domError((res && res.name) || 'InvalidStateError',
+            (res && res.message) || 'ServiceWorker operation failed'));
+        }
+        resolve(mapOk ? mapOk(res) : undefined);
+      } catch (e) { reject(e); }
+    });
+  }
+
+  function makeNavigationPreload(scope) {
+    var manager = {
+      enable: function () {
+        return swNativePromise('__veyraSwNavPreloadEnable', [scope], null);
+      },
+      disable: function () {
+        return swNativePromise('__veyraSwNavPreloadDisable', [scope], null);
+      },
+      setHeaderValue: function (value) {
+        if (arguments.length < 1) {
+          return Promise.reject(typeError("Failed to execute 'setHeaderValue' on 'NavigationPreloadManager': 1 argument required, but only 0 present."));
+        }
+        return swNativePromise('__veyraSwNavPreloadSetHeader', [scope, String(value)], null);
+      },
+      getState: function () {
+        return swNativePromise('__veyraSwNavPreloadState', [scope], function (res) {
+          return { enabled: !!res.enabled, headerValue: String(res.headerValue) };
+        });
+      }
+    };
+    try { Object.defineProperty(manager, Symbol.toStringTag, { value: 'NavigationPreloadManager', configurable: true }); } catch (e) {}
+    return manager;
+  }
+
+  function makeSyncManager(scope) {
+    var manager = {
+      register: function (tag) {
+        if (arguments.length < 1) {
+          return Promise.reject(typeError("Failed to execute 'register' on 'SyncManager': 1 argument required, but only 0 present."));
+        }
+        return swNativePromise('__veyraSwSyncRegister', [scope, String(tag)], null);
+      },
+      getTags: function () {
+        return swNativePromise('__veyraSwSyncGetTags', [scope], function (res) {
+          return (res.tags || []).map(function (t) { return String(t); });
+        });
+      },
+      unregister: function (tag) {
+        if (arguments.length < 1) {
+          return Promise.reject(typeError("Failed to execute 'unregister' on 'SyncManager': 1 argument required, but only 0 present."));
+        }
+        return swNativePromise('__veyraSwSyncUnregister', [scope, String(tag)], function (res) {
+          return !!res.removed;
+        });
+      }
+    };
+    try { Object.defineProperty(manager, Symbol.toStringTag, { value: 'SyncManager', configurable: true }); } catch (e) {}
+    return manager;
+  }
+
   if (isServiceWorker) {
     installServiceWorkerGlobal();
   } else {
@@ -362,11 +430,13 @@
     function ActivateEvent() { throw typeError('Illegal constructor'); }
     function FetchEvent() { throw typeError('Illegal constructor'); }
     function ExtendableMessageEvent() { throw typeError('Illegal constructor'); }
+    function SyncEvent() { throw typeError('Illegal constructor'); }
     G.ExtendableEvent = ExtendableEvent;
     G.InstallEvent = InstallEvent;
     G.ActivateEvent = ActivateEvent;
     G.FetchEvent = FetchEvent;
     G.ExtendableMessageEvent = ExtendableMessageEvent;
+    G.SyncEvent = SyncEvent;
 
     function makeWorkerInfo(info) {
       var obj = {
@@ -409,6 +479,9 @@
         });
       }
       slot('installing'); slot('waiting'); slot('active');
+      reg.navigationPreload = makeNavigationPreload(scopeUrl);
+      reg.sync = makeSyncManager(scopeUrl);
+      reg.onupdatefound = null;
       reg.unregister = function () { return Promise.resolve(false); };
       reg.update = function () { return Promise.resolve(reg); };
       reg.addEventListener = function () {};
@@ -536,6 +609,7 @@
 
     var currentFetch = null;
     var currentLifecycle = null;
+    var pendingPreloads = [];
 
     G.__veyraSwFetchBegin = function (requestJsonStr) {
       var info = parseJson(requestJsonStr) || {};
@@ -547,6 +621,12 @@
       ev.handled = null;
       ev.__responded = false;
       ev.__respondedPromise = null;
+      ev.preloadResponse = Promise.resolve(undefined);
+      if (info.preloadToken) {
+        ev.preloadResponse = new Promise(function (resolve, reject) {
+          pendingPreloads.push({ token: info.preloadToken, resolve: resolve, reject: reject });
+        });
+      }
       ev.respondWith = function (p) {
         if (ev.__responded) {
           throw typeError("Failed to execute 'respondWith' on 'FetchEvent': The event has already been responded to.");
@@ -570,6 +650,32 @@
     };
 
     G.__veyraSwFetchPoll = function () {
+      if (pendingPreloads.length) {
+        var keep = [];
+        for (var p = 0; p < pendingPreloads.length; p++) {
+          var entry = pendingPreloads[p];
+          var raw = '';
+          try {
+            if (typeof G.__veyraSwPreloadPoll === 'function') raw = G.__veyraSwPreloadPoll(entry.token);
+          } catch (e) { raw = ''; }
+          var ps = parseJson(raw);
+          if (ps && ps.state === 'done') {
+            if (ps.ok && ps.response) {
+              try { entry.resolve(makeResponseFromEntry(ps.response)); }
+              catch (e2) { entry.reject(e2); }
+            } else if (ps.ok) {
+              entry.resolve(undefined);
+            } else {
+              entry.reject(domError('NetworkError', ps.error || 'Navigation preload failed'));
+            }
+          } else if (ps && ps.state === 'none') {
+            entry.resolve(undefined);
+          } else {
+            keep.push(entry);
+          }
+        }
+        pendingPreloads = keep;
+      }
       var state = currentFetch;
       if (!state) return '';
       if (!state.response.done) return '';
@@ -593,6 +699,18 @@
       var ev = makeEvent(String(type));
       ev.__waits = [];
       try { G.__veyraWorkerDispatch(String(type), ev); }
+      catch (e) {
+        currentLifecycle = { failed: errorText(e) };
+        return '';
+      }
+      currentLifecycle = { waits: ev.__waits.map(trackPromise) };
+      return '';
+    };
+
+    G.__veyraSwDispatchSync = function (tag) {
+      var ev = makeEvent('sync');
+      ev.tag = String(tag);
+      try { G.__veyraWorkerDispatch('sync', ev); }
       catch (e) {
         currentLifecycle = { failed: errorText(e) };
         return '';
@@ -641,6 +759,7 @@
     G.oninstall = null;
     G.onactivate = null;
     G.onfetch = null;
+    G.onsync = null;
     try { Object.defineProperty(G, Symbol.toStringTag, { value: 'ServiceWorkerGlobalScope', configurable: true }); } catch (e) {}
   }
 
@@ -649,6 +768,8 @@
   // -------------------------------------------------------------------------
   function installPageContainer() {
     var listeners = Object.create(null);
+    var registrationObjects = Object.create(null);
+    var pendingUpdateScopes = [];
 
     function makeError(info) {
       return domError((info && info.name) || 'Error', (info && info.message) || 'ServiceWorker operation failed');
@@ -688,6 +809,9 @@
       this.scope = String(scope);
       this.updateViaCache = 'imports';
       this.onupdatefound = null;
+      this.__listeners = Object.create(null);
+      this.navigationPreload = makeNavigationPreload(this.__scope);
+      this.sync = makeSyncManager(this.__scope);
       var self = this;
       function slot(name) {
         Object.defineProperty(self, name, {
@@ -722,10 +846,73 @@
         } catch (e) { reject(e); }
       });
     };
-    ServiceWorkerRegistration.prototype.addEventListener = function () {};
-    ServiceWorkerRegistration.prototype.removeEventListener = function () {};
+    ServiceWorkerRegistration.prototype.addEventListener = function (type, fn) {
+      if (typeof fn !== 'function' && !(fn && typeof fn.handleEvent === 'function')) return;
+      type = String(type);
+      var arr = this.__listeners[type];
+      if (!arr) { arr = []; this.__listeners[type] = arr; }
+      if (arr.indexOf(fn) < 0) arr.push(fn);
+    };
+    ServiceWorkerRegistration.prototype.removeEventListener = function (type, fn) {
+      var arr = this.__listeners[String(type)];
+      if (!arr) return;
+      var i = arr.indexOf(fn);
+      if (i >= 0) arr.splice(i, 1);
+    };
+    ServiceWorkerRegistration.prototype.dispatchEvent = function (ev) {
+      if (!ev || !ev.type) return true;
+      dispatchRegistrationEvent(this, ev);
+      return true;
+    };
 
-    function makeRegistration(scope) { return new ServiceWorkerRegistration(scope); }
+    function dispatchRegistrationEvent(reg, ev) {
+      ev.target = reg;
+      ev.currentTarget = reg;
+      ev.srcElement = reg;
+      if (ev.defaultPrevented === undefined) ev.defaultPrevented = false;
+      var h = reg['on' + ev.type];
+      if (typeof h === 'function') { try { h.call(reg, ev); } catch (e) {} }
+      var arr = reg.__listeners[ev.type];
+      if (arr) {
+        arr = arr.slice();
+        for (var i = 0; i < arr.length; i++) {
+          var fn = arr[i];
+          try {
+            if (typeof fn === 'function') fn.call(reg, ev);
+            else if (fn && typeof fn.handleEvent === 'function') fn.handleEvent(ev);
+          } catch (e) {}
+        }
+      }
+    }
+    function fireUpdateFound(reg) {
+      var ev = {
+        type: 'updatefound',
+        target: reg,
+        currentTarget: reg,
+        srcElement: reg,
+        bubbles: false,
+        cancelable: false,
+        defaultPrevented: false,
+        preventDefault: function () { this.defaultPrevented = true; },
+        stopPropagation: function () {},
+        stopImmediatePropagation: function () {}
+      };
+      dispatchRegistrationEvent(reg, ev);
+    }
+    function makeRegistration(scope) {
+      scope = String(scope);
+      var reg = registrationObjects[scope];
+      if (!reg) {
+        reg = new ServiceWorkerRegistration(scope);
+        registrationObjects[scope] = reg;
+        var idx = pendingUpdateScopes.indexOf(scope);
+        if (idx >= 0) {
+          pendingUpdateScopes.splice(idx, 1);
+          setTimeout(function () { fireUpdateFound(reg); }, 0);
+        }
+      }
+      return reg;
+    }
     function makeServiceWorker(info) { return serviceWorkerObject(info); }
 
     function dispatch(type, ev) {
@@ -872,6 +1059,15 @@
         stopImmediatePropagation: function () {}
       };
       dispatch('message', ev);
+    };
+    G.__veyraSwPageUpdateFound = function (scope) {
+      scope = String(scope);
+      var reg = registrationObjects[scope];
+      if (!reg) {
+        if (pendingUpdateScopes.indexOf(scope) < 0) pendingUpdateScopes.push(scope);
+        return;
+      }
+      fireUpdateFound(reg);
     };
     G.__veyraSwPageControllerChange = function () {
       var ev = {

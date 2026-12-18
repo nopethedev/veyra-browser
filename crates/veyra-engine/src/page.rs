@@ -1499,13 +1499,32 @@ pub fn extension_path(dirs: &[(String, PathBuf)], url: &Url) -> Option<PathBuf> 
 /// Fetches the document for a navigation. Local schemes are read directly and
 /// a failed request becomes the error page, so the window still says why.
 pub fn fetch_document(client: &Client, url: &str, extensions: &[(String, PathBuf)]) -> LoadedDocument {
-    fetch_document_with_service_worker(client, url, extensions, None)
+    fetch_document_impl(client, None, url, extensions, None)
 }
 
 /// Fetches a navigation document, letting a controlling ServiceWorker answer
 /// the navigation in its scope before the network is used.
 pub fn fetch_document_with_service_worker(
     client: &Client,
+    url: &str,
+    extensions: &[(String, PathBuf)],
+    service_workers: Option<&std::sync::Arc<crate::service_worker::ServiceWorkerRegistry>>,
+) -> LoadedDocument {
+    fetch_document_impl(client, None, url, extensions, service_workers)
+}
+
+pub(crate) fn fetch_document_with_service_worker_arc(
+    client: &std::sync::Arc<Client>,
+    url: &str,
+    extensions: &[(String, PathBuf)],
+    service_workers: Option<&std::sync::Arc<crate::service_worker::ServiceWorkerRegistry>>,
+) -> LoadedDocument {
+    fetch_document_impl(client, Some(client), url, extensions, service_workers)
+}
+
+fn fetch_document_impl(
+    client: &Client,
+    client_arc: Option<&std::sync::Arc<Client>>,
     url: &str,
     extensions: &[(String, PathBuf)],
     service_workers: Option<&std::sync::Arc<crate::service_worker::ServiceWorkerRegistry>>,
@@ -1568,7 +1587,13 @@ pub fn fetch_document_with_service_worker(
         })
     } else {
         let intercepted = if matches!(target.scheme.as_str(), "http" | "https") {
-            service_workers.and_then(|sw| sw.dispatch_navigation(&target.to_string()))
+            match client_arc {
+                Some(arc) => {
+                    service_workers.and_then(|sw| sw.dispatch_navigation(arc, &target.to_string()))
+                }
+                None => service_workers
+                    .and_then(|sw| sw.dispatch_navigation_no_preload(&target.to_string())),
+            }
         } else {
             None
         };
@@ -2410,7 +2435,7 @@ impl Page {
             .service_workers
             .clone()
             .unwrap_or_else(crate::service_worker::default_registry);
-        let loaded = fetch_document_with_service_worker(
+        let loaded = fetch_document_with_service_worker_arc(
             &client,
             url,
             &opts.extensions,
