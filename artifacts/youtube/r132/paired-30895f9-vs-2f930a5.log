@@ -1,0 +1,46 @@
+=== round 1 30895f9 ===
+exit=0 wall=118.17
+{"meta":true,"metaText":1247,"recs":3,"elements":3568,"timer":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+error: uncaught timer: Uncaught Error: cannot read properties of null (reading '__shady_insertBefore') at offset 99921 [line 182] [stack: at anonymous:182[]]
+=== round 1 2f930a5 ===
+exit=0 wall=101.71
+{"meta":true,"metaText":1247,"recs":3,"elements":3525,"timer":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+error: uncaught timer: Uncaught Error: cannot read properties of null (reading '__shady_insertBefore') at offset 99921 [line 182] [stack: at anonymous:182[]]
+=== round 2 30895f9 ===
+exit=0 wall=87.07
+{"meta":true,"metaText":1247,"recs":4,"elements":3493,"timer":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+error: uncaught timer: Uncaught Error: cannot read properties of null (reading '__shady_insertBefore') at offset 99921 [line 182] [stack: at anonymous:182[]]
+=== round 2 2f930a5 ===
+exit=0 wall=81.81
+{"meta":true,"metaText":0,"recs":0,"elements":1872,"timer":"YouTube"}
+=== round 3 30895f9 ===
+exit=0 wall=86.01
+{"meta":true,"metaText":1247,"recs":4,"elements":3395,"timer":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+error: uncaught timer: Uncaught Error: cannot read properties of null (reading '__shady_insertBefore') at offset 99921 [line 182] [stack: at anonymous:182[]]
+=== round 3 2f930a5 ===
+exit=0 wall=82.6
+{"meta":true,"metaText":1247,"recs":4,"elements":3348,"timer":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+error: uncaught timer: Uncaught Error: cannot read properties of null (reading '__shady_insertBefore') at offset 99921 [line 182] [stack: at anonymous:182[]]
+=== round 4 2f930a5 ===
+exit=0 wall=37.3
+{"meta":false,"metaText":0,"recs":0,"elements":1701,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+=== round 4 30895f9 ===
+exit=0 wall=88.4
+{"meta":true,"metaText":1247,"recs":4,"elements":3499,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+error: uncaught timer: Uncaught Error: cannot read properties of null (reading '__shady_insertBefore') at offset 99921 [line 182] [stack: at anonymous:182[]]
+=== round 5 2f930a5 ===
+exit=0 wall=91.38
+{"meta":true,"metaText":1247,"recs":4,"elements":3480,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+error: uncaught timer: Uncaught Error: cannot read properties of null (reading '__shady_insertBefore') at offset 99921 [line 182] [stack: at anonymous:182[]]
+=== round 5 30895f9 ===
+exit=0 wall=70.47
+{"meta":true,"metaText":1247,"recs":4,"elements":3472,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+error: uncaught timer: Uncaught Error: cannot read properties of null (reading '__shady_insertBefore') at offset 99921 [line 182] [stack: at anonymous:182[]]
+=== round 6 2f930a5 ===
+exit=0 wall=66.34
+{"meta":true,"metaText":1247,"recs":4,"elements":3495,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+error: uncaught timer: Uncaught Error: cannot read properties of null (reading '__shady_insertBefore') at offset 99921 [line 182] [stack: at anonymous:182[]]
+=== round 6 30895f9 ===
+exit=0 wall=72.39
+{"meta":true,"metaText":1247,"recs":3,"elements":3699,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+error: uncaught timer: Uncaught Error: cannot read properties of null (reading '__shady_insertBefore') at offset 99921 [line 182] [stack: at anonymous:182[]]

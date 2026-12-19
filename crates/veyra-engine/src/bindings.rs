@@ -2421,7 +2421,7 @@ const SHADY_ACCESSORS: &[&str] = &[
     "textContent", "innerHTML", "className",
 ];
 
-fn shady_active(it: &mut Interp) -> bool {
+pub(crate) fn shady_active(it: &mut Interp) -> bool {
     match it.get_global("ShadyDOM") {
         Some(v) => it.get_member(v, "inUse").map(|x| x.truthy()).unwrap_or(false),
         None => false,

@@ -144,6 +144,60 @@ fn layout_uses_the_flattened_tree_inside_shadow_roots() {
 }
 
 #[test]
+fn removing_a_slotted_child_clears_the_slot() {
+    let mut page = page();
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            var h = document.createElement('div');
+            h.innerHTML = '<span slot="s" id="a">A</span>';
+            document.body.append(h);
+            var r = h.attachShadow({ mode: 'open' });
+            r.innerHTML = '<slot name="s"></slot>';
+            var slot = r.querySelector('slot');
+            var a = h.querySelector('#a');
+            var before = [slot.assignedNodes().length, a.assignedSlot === slot];
+            h.removeChild(a);
+            var after = [slot.assignedNodes().length, slot.assignedElements().length,
+                a.assignedSlot === null, a.parentNode === null];
+            h.appendChild(a);
+            var again = [slot.assignedNodes().length, a.assignedSlot === slot];
+            return JSON.stringify([before, after, again]);
+        })();
+        "#,
+    );
+    assert_eq!(
+        out, r#"[[1,true],[0,0,true,true],[1,true]]"#,
+        "removing a child must clear its slot assignment"
+    );
+}
+
+#[test]
+fn native_removal_keeps_shadydom_logical_parent() {
+    let mut page = page();
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+            window.ShadyDOM = { inUse: true };
+            var host = document.createElement('div');
+            var child = document.createElement('span');
+            host.appendChild(child);
+            document.body.appendChild(host);
+            child.__shady.parentNode = host;
+            host.removeChild(child);
+            var kept = child.__shady.parentNode === host;
+            var nativeDetached = child.parentNode === null;
+            delete window.ShadyDOM;
+            return JSON.stringify([kept, nativeDetached]);
+        })();
+        "#,
+    );
+    assert_eq!(out, r#"[true,true]"#);
+}
+
+#[test]
 fn events_retarget_at_the_shadow_boundary() {
     let mut page = page();
     let out = eval(
