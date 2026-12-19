@@ -112,6 +112,8 @@ pub struct DomState {
     pub canvas_fonts: Option<Rc<FontSystem>>,
     /// Backing pixels of script-drawn `<canvas>` elements, keyed by node.
     pub canvas_images: HashMap<NodeId, Arc<Image>>,
+    /// Media elements and Media Source objects.
+    pub media: crate::media_api::MediaHub,
     /// The context object per canvas, so repeated `getContext('2d')` calls
     /// return the same state.
     pub canvas_contexts: HashMap<NodeId, Value>,
@@ -387,6 +389,7 @@ impl DomState {
             images: ImageCache::new(),
             canvas_fonts: None,
             canvas_images: HashMap::new(),
+            media: crate::media_api::MediaHub::new(),
             canvas_contexts: HashMap::new(),
             canvas_context_types: HashMap::new(),
             base,

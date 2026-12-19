@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>media playback fixture</title>
+<style>
+  body { margin: 0; background: #202020; color: #eee; font: 14px sans-serif; }
+  video { display: block; width: 320px; height: 240px; background: #000; object-fit: contain; }
+  audio { display: none; }
+</style>
+</head>
+<body>
+<video id="v" src="clip.mp4" muted playsinline loop></video>
+<script>
+  window.__events = [];
+  var v = document.getElementById('v');
+  ['loadstart','loadedmetadata','loadeddata','canplay','canplaythrough','play','playing','timeupdate','seeking','seeked','ended','error','pause'].forEach(function (name) {
+    v.addEventListener(name, function () { window.__events.push(name); });
+  });
+  window.__playResult = 'pending';
+  var p = v.play();
+  if (p && typeof p.then === 'function') {
+    p.then(function () { window.__playResult = 'resolved'; }, function (e) { window.__playResult = 'rejected:' + (e && e.name); });
+  }
+</script>
+</body>
+</html>

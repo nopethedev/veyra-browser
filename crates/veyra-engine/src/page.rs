@@ -4387,7 +4387,7 @@ impl Page {
     /// converting the framebuffer at 60 fps forever.
     pub fn needs_paint(&self) -> bool {
         let state = self.state.borrow();
-        if state.dirty || self.paint_stale {
+        if state.dirty || self.paint_stale || state.media.wants_paint() {
             return true;
         }
         let caret = self.focused_caret();
@@ -4411,6 +4411,12 @@ impl Page {
 
     pub fn paint(&mut self) -> &Canvas {
         self.state.borrow_mut().flush_gl_canvases();
+        if self.media_refresh() {
+            self.paint_cache = None;
+            self.band_cache.borrow_mut().clear();
+            self.paint_stale = false;
+            self.layout_generation += 1;
+        }
         // Images the fetcher finished since the last frame must reach the
         // bitmap even when this frame would otherwise reuse it: the incremental
         // paths do not rasterise from scratch and would keep the placeholder.
@@ -4507,6 +4513,10 @@ impl Page {
     /// drawing operations. Cached until any of those change.
     pub fn display_list(&mut self) -> Arc<veyra_paint::DisplayList> {
         self.state.borrow_mut().flush_gl_canvases();
+        if self.media_refresh() {
+            self.recorded = None;
+            self.layout_generation += 1;
+        }
         self.ensure_layout();
         if self.ensure_layout_images() {
             self.paint_cache = None;
@@ -5192,6 +5202,7 @@ impl Page {
         }
         self.dispatch_mouse("mouseup", target, x, y);
         // `click` runs the default actions (links, checkboxes, submit).
+        self.state.borrow_mut().media.autoplay_allowed = true;
         let click = self.mouse_event("click", x, y);
         if let Err(e) = dispatch_event_object(&mut self.js, &self.state, target, "click", Some(click)) {
             self.errors.push(format!("click: {e}"));
@@ -5941,6 +5952,74 @@ impl Page {
         self.pump_within(Some(budget));
     }
 
+    /// One media turn: sync media elements with the DOM, fetch sources on
+    /// worker threads, poll decoders, resolve play() promises and dispatch
+    /// media and MediaSource events.
+    fn media_pump(&mut self) {
+        {
+            let mut s = self.state.borrow_mut();
+            let DomState { media, doc, base, mutation_seq, .. } = &mut *s;
+            media.sync_from_doc(doc, base, *mutation_seq);
+        }
+        let requests = self.state.borrow_mut().media.take_fetch_requests();
+        for req in requests {
+            let client = self.client.clone();
+            let tx = self.state.borrow().media.fetch_sender();
+            let _ = std::thread::Builder::new().name("veyra-media-fetch".into()).spawn(move || {
+                let result = match client.fetch(Request::get(req.url.clone()).kind(ResourceType::Other)) {
+                    Ok(resp) if resp.status < 400 => Ok(resp.body),
+                    Ok(resp) => Err(format!("HTTP {}", resp.status)),
+                    Err(e) => Err(e.to_string()),
+                };
+                let _ = tx.send(crate::media_api::FetchResult {
+                    node: req.node,
+                    generation: req.generation,
+                    url: req.url,
+                    result,
+                });
+            });
+        }
+        self.state.borrow_mut().media.poll();
+        let (ok, bad) = self.state.borrow_mut().media.take_settled_plays();
+        for p in ok {
+            self.js.resolve_promise(&p, Value::Undefined);
+        }
+        for (p, (_code, msg)) in bad {
+            let e = self.js.make_error("NotSupportedError", &msg);
+            if let Some(o) = e.as_object() {
+                define(o, "name", Value::string("NotSupportedError"));
+            }
+            self.js.reject_promise(&p, e);
+        }
+        let events = self.state.borrow_mut().media.take_element_events();
+        for (node, kind) in events {
+            if let Err(e) = fire_event(&mut self.js, &self.state, node, &kind, false) {
+                self.errors.push(format!("media {kind}: {e}"));
+            }
+        }
+        let mse_events = self.state.borrow_mut().media.take_mse_events();
+        if !mse_events.is_empty() {
+            if let Some(hook) = self.js.get_global("__veyraMsePump") {
+                if hook.is_callable() {
+                    let arr = self.js.array_from(mse_events.into_iter().map(Value::string).collect());
+                    if let Err(e) = self.js.call_value(&hook, Value::Undefined, vec![arr]) {
+                        self.errors.push(format!("mse pump: {e}"));
+                    }
+                }
+            }
+        }
+        let _ = self.js.run_microtasks();
+    }
+
+    /// Copies decoded video frames into `canvas_images` so the painter draws
+    /// the current frame at the element's content box. Returns true when the
+    /// pixels changed.
+    fn media_refresh(&mut self) -> bool {
+        let mut s = self.state.borrow_mut();
+        let DomState { media, canvas_images, .. } = &mut *s;
+        media.update_frames(canvas_images)
+    }
+
     fn pump_websocket_events(&mut self) -> bool {
         if !self.js.host.ws_has_pending() {
             return false;
@@ -6086,6 +6165,8 @@ impl Page {
             }
         }
         let pt_scroll = pt0.elapsed();
+        // Media: load new sources, advance clocks, decode results, events.
+        self.media_pump();
         // CSS transitions advance in the frame loop and flow through the same
         // dirty restyle, layout damage and paint path as script changes.
         let (_, transition_events) = {

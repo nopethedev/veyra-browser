@@ -665,6 +665,7 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
     install_dom_prototypes(it, &state);
     dom_api::install_prototype_methods(it, &state);
     crate::waapi_api::install(it, &state);
+    crate::media_js::install(it, &state);
     refresh_wrapper_protos(it, &state);
 
     // DOM events. Dispatch only reads `type`, but page code constructs events
