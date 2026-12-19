@@ -1,44 +1,19 @@
-{"title":"lofi music - YouTube","n":6,"first":[96,112,1160,162],"tHidden":false,"tDisplay":"flex","tRect":[96,112,1160,7076],"fs":[612,114,328,21],"fsText":"lofi hip hop radio 📚 beats to relax/study to","thumb":[96,112,500,0],"meta":[612,112,452,44]}
+script error: TypeError: value is not a function
+url: https://www.youtube.com/results?search_query=lofi+music
+status: 200
+title: lofi music - YouTube
+viewport: 1280x900
+elements: 2843
+layout boxes: 961
+scripts: 42 run, 0 modules skipped
+stylesheets: 5 network, 0 inserted
+images: 5 cached
+errors: 0
+
 console: info: LegacyDataMixin will be applied to all legacy elements.
 Set `_legacyUndefinedCheck: true` on element class to enable.
-console: error: Uncaught (in promise) undefined
-console: error: Uncaught (in promise) undefined
-console: error: Uncaught (in promise) undefined
-console: error: Uncaught (in promise) undefined
-console: error: Uncaught (in promise) TypeError: cannot read properties of undefined (reading 'message') at offset 7332932
-TypeError: cannot read properties of undefined (reading 'message') at offset 7332932
-    at initialRender@4534[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=base]
-    at transition@3383[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=base]
-    at anonymous@4533[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at M@44[https://www.youtube.com/s/desktop/3692d572/jsbin/scheduler.vflset/scheduler.js]
-    at L@32[https://www.youtube.com/s/desktop/3692d572/jsbin/scheduler.vflset/scheduler.js]
-    at N@33[https://www.youtube.com/s/desktop/3692d572/jsbin/scheduler.vflset/scheduler.js]
-    at sa@59[https://www.youtube.com/s/desktop/3692d572/jsbin/scheduler.vflset/scheduler.js]
-    at addJob@3250[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=base]
-    at JSC$15539_processSignal@3799[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=base]
-    at attached@29507[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at attached@327[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at connectedCallback@842[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at cy@857[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at Polymer@712[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at anonymous@329[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at anonymous@446[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at anonymous@470[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at anonymous@1[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at line 1990
 console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data.detailedMetadataSnippets]]
 console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[getMetadata(data)]]
 console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data.additionalMetadatas]]
-console: error: Uncaught (in promise) Error: Bi
-Error: Bi
-    at vof@5686[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at U@10724[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at Z@10718[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at onLoad@1202
-    at on:load@1227[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at F@657
-    at fI@611[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=base]
-    at anonymous@658
-    at zcm@630[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=base]
-    at anonymous@657[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAABAAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywFmIdOMBA0QXHpEI-y5aHmHjmyzKw/m=late,app]
-    at line 1990
+saved /tmp/r3c-search.png (721306 bytes)
+EXIT 0

@@ -746,7 +746,12 @@ impl<'a> Painter<'a> {
             self.opacity_scale *= b.style.opacity;
         }
 
-        if b.clip {
+        // `overflow` on the root element or on body propagates to the
+        // viewport; it must not clip the box itself (CSS Overflow 3). A
+        // `body { overflow-y: scroll }` with height 0 otherwise hides the
+        // whole page even though its flow content is visible.
+        let clips_self = b.clip && b.tag != "html" && b.tag != "body";
+        if clips_self {
             self.clip.push(self.map(b.padding_box()).intersection(&clip));
         }
 
@@ -809,7 +814,7 @@ impl<'a> Painter<'a> {
             self.paint_collapsed_edges(b);
         }
 
-        if b.clip {
+        if clips_self {
             self.clip.pop();
         }
         if let Some(s) = saved_scroll {
@@ -2583,6 +2588,19 @@ mod tests {
     }
 
     #[test]
+    fn body_overflow_scroll_does_not_clip_page_content() {
+        // YouTube sets `body { overflow-y: scroll }` while its app shell is an
+        // out-of-flow box, so body's own height is 0. The viewport overflow
+        // must not clip the page through that zero-height box.
+        let c = render(
+            "<body><div class='app'></div></body>",
+            "body{margin:0;overflow-y:scroll;background:#fff}.app{position:absolute;left:0;top:0;width:200px;height:120px;background:#ff0000}",
+        );
+        assert_eq!(c.get(20, 20), Color::rgb(255, 0, 0), "page content must paint above body's scroll box");
+        assert_eq!(c.get(250, 20), Color::rgb(255, 255, 255));
+    }
+
+    #[test]
     fn paints_text_and_background() {
         let c = render(
             "<body><h1>Hello Veyra</h1><p>layout and paint</p></body>",
@@ -2828,7 +2846,7 @@ fn collect_layers_cached(
         }
         // A positioned box with z-index auto is not a stacking context: its
         // positioned descendants still belong to this one.
-        if c.clip {
+        if c.clip && c.tag != "html" && c.tag != "body" {
             clips.push(c.padding_box());
             collect_layers_cached(c, clips, path, out, visited);
             clips.pop();

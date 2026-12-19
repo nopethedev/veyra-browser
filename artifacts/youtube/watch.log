@@ -1,9 +1,19 @@
-{"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube","h1":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)","meta":[16,575,880,210],"fs":[16,577,644,24],"players":[{"rect":[0,56,1280,48],"cls":"skeleton flexy","parent":"BODY"},{"rect":[16,68,880,495],"cls":"style-scope ytd-watch-flexy","parent":"primary-inner"}],"inner":[16,68,880,495],"video":[24,80,806,453]}
-error: uncaught timer: Uncaught Error: cannot read properties of null (reading '__shady_insertBefore') at offset 99921 [line 182] [stack: at anonymous:182[]]
+script error: TypeError: value is not a function: expression.getBoundingClientRect().toJSON
+url: https://www.youtube.com/watch?v=dQw4w9WgXcQ
+status: 200
+title: Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube
+viewport: 1280x900
+elements: 3623
+layout boxes: 721
+scripts: 57 run, 0 modules skipped
+stylesheets: 6 network, 12 inserted
+images: 12 cached
+errors: 1
+
 console: info: LegacyDataMixin will be applied to all legacy elements.
 Set `_legacyUndefinedCheck: true` on element class to enable.
-console: error: Uncaught (in promise) undefined
-console: error: Uncaught (in promise) undefined
-console: error: Uncaught (in promise) undefined
 console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
 console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+error: uncaught timer: Uncaught Error: cannot read properties of null (reading '__shady_insertBefore') at offset 99921 [line 182] [stack: at anonymous:182[]]
+saved /tmp/r3c-watch.png (551311 bytes)
+EXIT 0

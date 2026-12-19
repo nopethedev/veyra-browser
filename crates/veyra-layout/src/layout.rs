@@ -5769,7 +5769,7 @@ impl<'a> Engine<'a> {
                 // allocated. Passing `content_w` here applied `max-width:95%`
                 // twice: Debian's 470px slide image got 446px wide but the
                 // height of a 424px image (16px too short).
-                self.replaced_size(node, &style, &tag, cb_width)
+                self.replaced_size(node, &style, &tag, cb_width, cb_height)
             };
             content_h = explicit_h.unwrap_or(ih);
             if forced_w.is_none() && style.width.resolve(cb_width).is_none() {
@@ -5962,6 +5962,10 @@ impl<'a> Engine<'a> {
                     let (k, h) = self.layout_multicol(node, &style, content_rect, child_cb_height, depth);
                     (k, h, 0.0, 0.0)
                 }
+                // A generated pseudo box owns no DOM subtree: laying the
+                // host's children inside it duplicated every thumbnail and
+                // turned each `::before` spacer into a full second copy.
+                _ if pseudo.is_some() => (Vec::new(), 0.0, 0.0, 0.0),
                 _ => self.layout_flow(
                     node,
                     &style,
@@ -6387,12 +6391,21 @@ impl<'a> Engine<'a> {
         (w.max(0.0), h.max(0.0))
     }
 
-    fn replaced_size(&self, node: NodeId, style: &ComputedStyle, tag: &str, content_w: f32) -> (f32, f32) {
+    fn replaced_size(&self, node: NodeId, style: &ComputedStyle, tag: &str, content_w: f32, cb_height: Option<f32>) -> (f32, f32) {
         if tag == "svg" {
-            return self.svg_size(node, style, content_w, None);
+            return self.svg_size(node, style, content_w, cb_height);
         }
         let w = style.width.resolve(content_w);
-        let h = style.height.resolve(content_w);
+        // A percentage height resolves against the containing block's height,
+        // not its width; when that height is indefinite it behaves as auto
+        // so the intrinsic ratio decides (CSS 2.1 10.5). Resolving it against
+        // the width made YouTube's `height:100%` thumbnail square (500x500)
+        // instead of 500x281.
+        let h = if matches!(style.height, Length::Percent(_) | Length::Calc { .. } | Length::Clamped { .. }) && cb_height.is_none() {
+            None
+        } else {
+            style.height.resolve(cb_height.unwrap_or(content_w))
+        };
         // `width="20%"` is a presentation hint resolved against the
         // containing block, not an intrinsic size. Markdown Guide's tux image
         // carries it; ignoring it rendered a 1080 px image in a 690 px column
@@ -6876,6 +6889,51 @@ impl<'a> Engine<'a> {
                 _ => {}
             }
         }
+        // Block-level generated ::before/::after boxes take part in the
+        // normal block flow (CSS 2.1 12.1). YouTube sizes each search
+        // thumbnail with `::before { padding-top: 56.11% }`; skipping block
+        // pseudos collapsed the thumbnail and its row to 0/162px.
+        if let Some(ps) = self.styles.pseudo_style_rc(node, PseudoElement::Before) {
+            if ps.content.is_some()
+                && ps.display != Display::None
+                && !ps.display.is_inline_level()
+                && !ps.position.is_out_of_flow()
+            {
+                let kind = kind_for(&ps, "");
+                let provisional_y = y + strut.value();
+                let mut b = self.layout_element(
+                    node,
+                    Some(PseudoElement::Before),
+                    content.x,
+                    provisional_y,
+                    content.w,
+                    cb_height,
+                    None,
+                    None,
+                    kind,
+                    depth + 1,
+                );
+                let m = b.margin;
+                let lead = strut.add(m.top).add_strut(MarginStrut::new(b.collapsed_top));
+                let top = if first_block && allow_top_escape {
+                    escaped_top = lead.value();
+                    content.y
+                } else {
+                    y + lead.value()
+                };
+                let dy = top - b.rect.y;
+                if dy.abs() > 0.01 {
+                    let text_start = self.texts.len();
+                    let image_start = self.images_out.len();
+                    self.translate_subtree(&mut b, 0.0, dy, text_start, image_start);
+                }
+                y = top + b.rect.h;
+                strut = MarginStrut::new(m.bottom).add_strut(MarginStrut::new(b.collapsed_bottom));
+                first_block = false;
+                last_was_inline = false;
+                children.push(b);
+            }
+        }
         for child in kids.iter().copied() {
             match self.doc.node(child).map(|n| n.node_type.clone()) {
                 Some(NodeType::Text(_)) => inline_items.push(child),
@@ -7138,6 +7196,47 @@ impl<'a> Engine<'a> {
                 strut = MarginStrut::zero();
                 last_was_inline = true;
                 first_block = false;
+            }
+        }
+        if let Some(ps) = self.styles.pseudo_style_rc(node, PseudoElement::After) {
+            if ps.content.is_some()
+                && ps.display != Display::None
+                && !ps.display.is_inline_level()
+                && !ps.position.is_out_of_flow()
+            {
+                let kind = kind_for(&ps, "");
+                let provisional_y = y + strut.value();
+                let mut b = self.layout_element(
+                    node,
+                    Some(PseudoElement::After),
+                    content.x,
+                    provisional_y,
+                    content.w,
+                    cb_height,
+                    None,
+                    None,
+                    kind,
+                    depth + 1,
+                );
+                let m = b.margin;
+                let lead = strut.add(m.top).add_strut(MarginStrut::new(b.collapsed_top));
+                let top = if first_block && allow_top_escape {
+                    escaped_top = lead.value();
+                    content.y
+                } else {
+                    y + lead.value()
+                };
+                let dy = top - b.rect.y;
+                if dy.abs() > 0.01 {
+                    let text_start = self.texts.len();
+                    let image_start = self.images_out.len();
+                    self.translate_subtree(&mut b, 0.0, dy, text_start, image_start);
+                }
+                y = top + b.rect.h;
+                strut = MarginStrut::new(m.bottom).add_strut(MarginStrut::new(b.collapsed_bottom));
+                first_block = false;
+                last_was_inline = false;
+                children.push(b);
             }
         }
         // The clearfix: a block-level `::after { content: ""; clear: both }`
@@ -8700,7 +8799,7 @@ impl<'a> Engine<'a> {
             // viewport (`<svg style="width:50%">` in a 500px column is 250px).
             // The token is a border box: an iframe's 300x150 content plus its
             // 2px UA border is 304x154, not 300x150.
-            let (iw, ih) = self.replaced_size(node, style, &tag, cb_width);
+            let (iw, ih) = self.replaced_size(node, style, &tag, cb_width, None);
             let pad = style.padding.to_edges(cb_width);
             let border = style.border_edges_width();
             let border_box = style.box_sizing == BoxSizing::BorderBox;
@@ -8982,7 +9081,7 @@ impl<'a> Engine<'a> {
             // A percentage-sized inline SVG contributes nothing to a
             // max-content width, as in Chromium.
             let probe = if tag == "svg" { 0.0 } else { 1000.0 };
-            let (w, _) = self.replaced_size(node, style, tag, probe);
+            let (w, _) = self.replaced_size(node, style, tag, probe, None);
             return w + extra;
         }
         // A flex container's max-content width is the sum of its items along
@@ -9516,7 +9615,7 @@ impl<'a> Engine<'a> {
         let tag = self.doc.tag_name(node).to_string();
         let style = self.style_of(node);
         if tag == "img" || tag == "video" || tag == "canvas" {
-            let (w, _) = self.replaced_size(node, &style, &tag, 1000.0);
+            let (w, _) = self.replaced_size(node, &style, &tag, 1000.0, None);
             return w + style.padding.to_edges(0.0).horizontal()
                 + style.border_edges_width().horizontal();
         }
@@ -9607,10 +9706,10 @@ impl<'a> Engine<'a> {
             };
             if pct_max {
                 let floor = style.max_width.resolve(0.0).unwrap_or(0.0).max(0.0);
-                let (w, _) = self.replaced_size(node, style, tag, 1000.0);
+                let (w, _) = self.replaced_size(node, style, tag, 1000.0, None);
                 return w.min(floor) + extra;
             }
-            let (w, _) = self.replaced_size(node, style, tag, 1000.0);
+            let (w, _) = self.replaced_size(node, style, tag, 1000.0, None);
             return w + extra;
         }
         if matches!(style.display, Display::Grid | Display::InlineGrid) {

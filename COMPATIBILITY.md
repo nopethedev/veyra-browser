@@ -761,6 +761,54 @@ Out of reach by design:
   Home, watch and search now have real DOM text/layout, but are not yet fully
   usable pages.
 
+### Round 130: YouTube paint, search sizing and promise reports (2026-12-19)
+
+Next commit on the same branch. Changes:
+
+- **Paint clipping**: `overflow` on `html` or `body` propagates to the
+  viewport and must not clip the box itself. YouTube sets
+  `body { overflow-y: scroll }` while its app shell is out of flow, so body's
+  own height was 0 and the painter clipped away the whole page. The painter now
+  skips the self-clip for `html`/`body` and for their layer clip collection.
+  Pinned by `body_overflow_scroll_does_not_clip_page_content` in
+  `veyra-paint`.
+- **Search layout**: block-level generated `::before`/`::after` boxes now take
+  part in block flow, and a generated pseudo box no longer lays out the host's
+  DOM children. Percentage `height` on replaced elements resolves against the
+  containing block's height (and behaves as auto when it is indefinite), so
+  YouTube's `height:100%` thumbnail follows its 720x404 image. Search first
+  row is now `280.55` px tall (Chromium 281), thumbnail and image
+  `500x280.55`, next row y=409. Layout conformance 155/155.
+- **Promise reporting**: a rejected promise was reported as uncaught at the
+  moment it settled, before a `.catch` or `await` in the same turn could
+  attach. Reporting now runs at the microtask checkpoint and checks a
+  `handled` flag set by `then`/`catch` and by `await`. This removed the false
+  `Uncaught (in promise)` lines on YouTube.
+
+Measured (1280x900, release binary, 10-12 s wait; logs and screenshots in
+`artifacts/youtube/`):
+
+- **Home**: 0 console errors; screenshot shows masthead/search, guide entries,
+  history-off message and the gray consent overlay (Chromium shows the same
+  overlay).
+- **Search**: 0 console errors; screenshot shows masthead, search box and the
+  result list with real thumbnails and text. 15 result rows at 12 s wait
+  (`performance.now() ~49.5 s`), vs Chromium 19; previously 7-9. Load is still
+  slow because page scripts and layout rebuilds dominate.
+- **Watch**: title `Rick Astley - Never Gonna Give You Up (Official Video)
+  (4K Remaster) - YouTube`; screenshot shows masthead, title, description,
+  channel actions, event tickets and recommended videos with thumbnails. The
+  player area is blank. 1 error (`uncaught timer: ... __shady_insertBefore` on
+  null) vs 7 in Chromium (401 and DNS); the promise `undefined`, `Error: Bi`
+  and TypeError `message` entries no longer appear. `#player.skeleton` is
+  still under `BODY` because the player API never initialises without media
+  support.
+
+Remaining on YouTube: watch skeleton removal, the timer error from a detached
+`dom-repeat` wrapper (`ShadyDOM.wrap(null)`), search result count 15 vs 19 at
+fixed wait, and slow live load (about 37 s for search and about 100 s for
+watch in these runs).
+
 ## Remaining
 
 Ordered by how much they cost on real pages.

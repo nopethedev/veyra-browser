@@ -1,6 +1,15 @@
-{"title":"YouTube","items":0,"grid":[72,56,604,266],"browse":[72,56,604,416],"text":" Your YouTube history is off You can turn on watch and search history at any time to get the latest videos tailored to you. To update your selection, turn on Yo"}
+url: https://www.youtube.com/
+status: 200
+title: YouTube
+viewport: 1280x900
+elements: 1535
+layout boxes: 248
+scripts: 43 run, 0 modules skipped
+stylesheets: 8 network, 0 inserted
+images: 0 cached
+errors: 0
+
 console: info: LegacyDataMixin will be applied to all legacy elements.
 Set `_legacyUndefinedCheck: true` on element class to enable.
-console: error: Uncaught (in promise) undefined
-console: error: Uncaught (in promise) undefined
-console: error: Uncaught (in promise) undefined
+saved /tmp/r3c-home.png (93061 bytes)
+EXIT 0

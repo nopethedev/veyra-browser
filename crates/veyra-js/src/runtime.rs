@@ -2097,6 +2097,9 @@ impl Interp {
         data: &Rc<RefCell<PromiseData>>,
         pd: Rc<RefCell<PromiseData>>,
     ) -> ModuleAwaitAction {
+        // The await consumes the promise, so a rejection that happened before
+        // the await is handled and must not be reported as uncaught.
+        pd.borrow_mut().handled = true;
         let (state, value) = {
             let d = pd.borrow();
             (d.state, d.value.clone())
@@ -4692,6 +4695,7 @@ impl Interp {
             state: PromiseState::Pending,
             value: Value::Undefined,
             reactions: Vec::new(),
+            handled: false,
         }));
         let obj = new_object(Some(self.intrinsics.promise_proto.clone()));
         {
@@ -4801,33 +4805,46 @@ impl Interp {
             self.host
                 .log("error", &format!("promise rejected (handlers={}): {text}", !unhandled));
         }
-        for r in reactions {
-            self.schedule_reaction(state, value.clone(), r);
-        }
         if unhandled {
-            // A rejection with no handlers is invisible to page code, so an
-            // async chain can silently stop halfway. Browsers report it as an
-            // unhandled rejection; do the same instead of swallowing it.
-            let mut text = self
-                .to_string(&value)
-                .unwrap_or_else(|_| "[unstringifiable rejection]".to_string());
-            if let Ok(stack) = self.get_member(value.clone(), "stack") {
-                if let Ok(stack) = self.to_string(&stack) {
-                    if !stack.is_empty() && stack != "undefined" && stack != "null" {
-                        text.push_str("\n");
-                        text.push_str(&stack);
+            // Browsers report an unhandled rejection only after the current
+            // turn's microtasks finish, and only when no handler attached. In
+            // `f().catch(...)` the promise rejects inside `f()` before the
+            // `catch` call runs: reporting right here flagged every handled
+            // rejection as uncaught. Queue the check instead and let
+            // `promise_then` mark the promise handled.
+            let data = data.clone();
+            self.microtasks.push_back(Box::new(move |interp: &mut Interp| {
+                let reason = {
+                    let d = data.borrow();
+                    if d.handled || d.state != PromiseState::Rejected {
+                        return Ok(());
+                    }
+                    d.value.clone()
+                };
+                let mut text = interp
+                    .to_string(&reason)
+                    .unwrap_or_else(|_| "[unstringifiable rejection]".to_string());
+                if let Ok(stack) = interp.get_member(reason.clone(), "stack") {
+                    if let Ok(stack) = interp.to_string(&stack) {
+                        if !stack.is_empty() && stack != "undefined" && stack != "null" {
+                            text.push_str("\n");
+                            text.push_str(&stack);
+                        }
                     }
                 }
-            }
-            self.host.log("error", &format!("Uncaught (in promise) {text}"));
-            // The embedding installs this hook to dispatch `unhandledrejection`
-            // on the window. It runs synchronously, before the task ends, like
-            // the browser event does.
-            if let Some(hook) = self.get_global("__veyraUnhandledRejection") {
-                if hook.is_callable() {
-                    let _ = self.call_value(&hook, Value::Undefined, vec![value.clone()]);
+                interp.host.log("error", &format!("Uncaught (in promise) {text}"));
+                // The embedding installs this hook to dispatch
+                // `unhandledrejection` on the window.
+                if let Some(hook) = interp.get_global("__veyraUnhandledRejection") {
+                    if hook.is_callable() {
+                        let _ = interp.call_value(&hook, Value::Undefined, vec![reason]);
+                    }
                 }
-            }
+                Ok(())
+            }));
+        }
+        for r in reactions {
+            self.schedule_reaction(state, value.clone(), r);
         }
     }
 
@@ -4868,6 +4885,7 @@ impl Interp {
         on_rejected: Value,
     ) -> Value {
         let (result_value, result_data) = self.new_promise();
+        data.borrow_mut().handled = true;
         let reaction = PromiseReaction {
             on_fulfilled: if on_fulfilled.is_callable() { Some(on_fulfilled) } else { None },
             on_rejected: if on_rejected.is_callable() { Some(on_rejected) } else { None },
@@ -6105,6 +6123,9 @@ impl Interp {
                         _ => None,
                     };
                     if let Some(p) = promise {
+                        // `await` consumes the promise: it has a handler even
+                        // when the promise already rejected before the await.
+                        p.borrow_mut().handled = true;
                         let (state, value) = {
                             let d = p.borrow();
                             (d.state, d.value.clone())

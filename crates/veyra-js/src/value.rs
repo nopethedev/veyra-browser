@@ -670,6 +670,10 @@ pub struct PromiseData {
     pub state: PromiseState,
     pub value: Value,
     pub reactions: Vec<PromiseReaction>,
+    /// Set when any `then`/`catch` attaches a reaction. Browsers report an
+    /// unhandled rejection only at the end of the turn, so a `catch` attached
+    /// in the same turn suppresses the report.
+    pub handled: bool,
 }
 
 pub struct PromiseReaction {

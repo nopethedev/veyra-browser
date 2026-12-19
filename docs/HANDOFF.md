@@ -5606,6 +5606,63 @@ initial 16px font; `getComputedStyle` for SVG text does not serialize
 presentation-attribute `font-size` or `letter-spacing`; Dawn's search sprite
 still could not be retested because `dawn.dev` DNS did not resolve.
 
+### Round 130: YouTube paint, search sizing and promise reports (2026-12-19)
+
+**Target.** Continue the YouTube pass from `658447c` on branch
+`freebuff/fbeb3cb74dd602662765f8ca`: blank screenshots with existing DOM boxes,
+search thumbnail/row sizing and result count, watch skeleton and console
+errors.
+
+**What changed.** `crates/veyra-paint/src/painter.rs`: viewport overflow on
+`html`/`body` no longer clips the box itself (body `overflow-y: scroll` with
+height 0 was clipping the whole page), and layer clip collection skips those
+two boxes too; test `body_overflow_scroll_does_not_clip_page_content` added.
+`crates/veyra-layout/src/layout.rs`: block-level `::before`/`::after` boxes
+join block flow, pseudo boxes no longer duplicate the host DOM subtree, and
+percentage heights on replaced elements resolve against containing block
+height (auto when indefinite). `crates/veyra-js/src/runtime.rs` and
+`value.rs`: unhandled promise rejections are reported at the microtask
+checkpoint with a `handled` flag set by `then`/`catch`/`await`, instead of
+immediately at settle (which flagged handled rejections as uncaught).
+
+**Evidence (1280x900, release binary; logs/screenshots in `artifacts/youtube/`).**
+- Home: 0 errors; screenshot shows masthead/search, guide entries, history-off
+  message and gray consent overlay.
+- Search: 0 errors; results show real thumbnails/text; first row
+  `[96,112,1160,280.55]`, thumbnail/image `500x280.55` (natural 720x404), next
+  row y=409; Chromium row 281. 15 rows at 12 s wait (`performance.now()`
+  49.5 s) vs Chromium 19 (was 6-12).
+- Watch: title renders; screenshot shows masthead, title, description, channel
+  buttons, event tickets and recommendations with thumbnails; player area
+  blank; 1 error (timer `__shady_insertBefore` on null) vs 7 in Chromium;
+  promise `undefined`, `Error: Bi` and TypeError `message` entries gone;
+  `#player.skeleton` still under `BODY`.
+
+**Round 130 gate (measured):** `cargo test --workspace --locked --
+--test-threads=4` **907 passed, 0 failed, 1 ignored** (one new paint test);
+layout conformance **155/155**; testsite **164/164 in Veyra and 164/164 in
+Chromium**. Perf testsite 1024x768 direct `--frames=200`: load_ms 130,
+`paint_overdraw_px=386805` (<=390k), `paint_overdraw_extra_px=405944`
+(<=410k), `full_frame_paints=1`, `damage_only_paints=200`,
+`paint_check_diff=0`, frame p50 3.8 ms / p95 17.3 ms / max 51.4 ms, document
+height 11409. Checks `--frames=200 --paintcheck=1 --scrollcheck=24
+--boxcheck=1 --bottomcheck=1`: `paint_overdraw_px=369545`,
+`paint_overdraw_extra_px=388630`, `full_frame_paints=4`,
+`damage_only_paints=199`, paint diff 0, scroll check 24 steps maxdiff 0,
+ROWCHECK boxes=1029 boxes_diff=0 table_boxes=689 table_diff=0 metrics/text/
+image/content diffs 0 (`max_delta=0.0002`), content `1024.00x11409.20`,
+BOTTOMCHECK `differing_bytes=0`, frame p50 3.6 ms / max 57.5 ms.
+Live YouTube search `perf_page --width=1024 --height=768 --wait=12000
+--frames=20` (one run, varies with network/content): load 22.6 s, wall
+81.4 s, frame p50 2.14 s / p95 4.64 s / max 6.05 s, 2 timer time-limit
+errors; live pages are still slow and frame stalls remain.
+
+**Remaining.** Watch skeleton not removed (player API needs media support);
+timer error from a detached `dom-repeat` wrapper (`ShadyDOM.wrap(null)`);
+search count 15 vs 19 at fixed wait; live load about 37 s search and about
+100 s watch in these runs; DRM/Widevine playback out of reach by design;
+Android/Windows/macOS builds not verified.
+
 ### Round 129: YouTube title, search and player layout (2026-12-19)
 
 **Target.** Continue the YouTube pass from `e8b845a` on branch
