@@ -2935,6 +2935,17 @@
 
   def(G, 'ReadableStream', ReadableStream);
   def(G, 'ReadableStreamDefaultReader', ReadableStreamDefaultReader);
+  // A one-chunk ReadableStream over an already-fetched byte array, used for
+  // `Response.body` (the engine's fetch completes the request before it
+  // resolves, so the stream only has to hand the body over and close).
+  def(G, '__veyraByteStream', function (bytes) {
+    return new ReadableStream({
+      start: function (c) {
+        if (bytes && bytes.byteLength) c.enqueue(bytes);
+        c.close();
+      }
+    });
+  });
   def(G, 'WritableStream', WritableStream);
   def(G, 'WritableStreamDefaultWriter', WritableStreamDefaultWriter);
   def(G, 'TransformStream', TransformStream);

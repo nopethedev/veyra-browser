@@ -4234,6 +4234,21 @@ pub fn install(it: &mut Interp) {
                 "__body_bytes",
                 it.array_from(body_bytes.iter().map(|b| Value::Number(*b as f64)).collect()),
             );
+            // `Response.body`: a ReadableStream over the bytes, so streaming
+            // consumers (media loaders that call `getReader()`) can read the
+            // body instead of finding `undefined` and retrying the request.
+            let body_stream = body_bytes.clone();
+            define_accessor(
+                o,
+                "body",
+                Some(it.native("get body", 0, move |it, _, _| {
+                    let helper = it.get_member(Value::Object(it.global.clone()), "__veyraByteStream")?;
+                    let bytes = crate::typed::uint8_array(it, body_stream.clone());
+                    it.call_value(&helper, Value::Undefined, vec![bytes])
+                })),
+                None,
+                true,
+            );
             define(o, "text", it.native("text", 0, {
                 let body = body.clone();
                 move |it, _, _| {
@@ -5984,6 +5999,19 @@ fn make_response(it: &mut Interp, resp: crate::host::FetchResponse) -> Value {
         define(o, "redirected", Value::Bool(resp.redirected));
         define(o, "type", Value::string(resp.response_type));
         define(o, "statusText", Value::string(String::new()));
+        define(o, "bodyUsed", Value::Bool(false));
+        let body_stream = raw.clone();
+        define_accessor(
+            o,
+            "body",
+            Some(it.native("get body", 0, move |it, _, _| {
+                let helper = it.get_member(Value::Object(it.global.clone()), "__veyraByteStream")?;
+                let bytes = crate::typed::uint8_array(it, (*body_stream).clone());
+                it.call_value(&helper, Value::Undefined, vec![bytes])
+            })),
+            None,
+            true,
+        );
         let headers = it.object();
         if let Some(h) = headers.as_object() {
             let list = resp.headers.clone();
