@@ -1,0 +1,193 @@
+[restyle] full (flag=true nodes=2 subtrees=0)
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; width=640") -> true
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; width=99999") -> true
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; height=360") -> true
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; height=99999") -> true
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; framerate=30") -> true
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; framerate=9999") -> true
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"; width=3840; height=2160; bitrate=2000000") -> false
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; bitrate=300000") -> true
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; bitrate=2000000000") -> true
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; eotf=bt709") -> true
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; eotf=catavision") -> true
+[media] MediaSource.isTypeSupported("audio/webm; codecs=\"opus\"") -> false
+[media] MediaSource.isTypeSupported("audio/mp4; codecs=\"mp4a.40.2\"; channels=2") -> true
+[media] MediaSource.isTypeSupported("audio/mp4; codecs=\"mp4a.40.2\"; channels=99") -> true
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; cryptoblockformat=subsample") -> true
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; cryptoblockformat=invalidformat") -> true
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; decode-to-texture=false") -> true
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; decode-to-texture=nope") -> true
+[media] MediaSource.isTypeSupported("video/mp4; codecs=av01.0.05M.08") -> false
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; experimental=allowed") -> true
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; experimental=invalid") -> true
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; tunnelmode=true") -> true
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.4d401e\"; tunnelmode=false") -> true
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp09.02.51.10.01.09.16.09.00\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.42001E\"; decode-to-texture=true") -> true
+[media] load node=NodeId(456) video=true src=
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.42001E\"") -> true
+[media] MediaSource.isTypeSupported("audio/mp4; codecs=\"mp4a.40.2\"") -> true
+[media] load node=NodeId(456) video=true src=
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"av01.0.12M.08\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"av01.0.12M.08\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"av01.0.08M.08\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"av01.0.05M.08\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"av01.0.04M.08\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"av01.0.01M.08\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"av01.0.00M.08\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"av01.0.00M.08\"") -> false
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/webm; codecs=\"vp9\"") -> false
+[media] MediaSource.isTypeSupported("video/mp4; codecs=\"avc1.640028\"") -> true
+[media] MediaSource.isTypeSupported("audio/mp4; codecs=\"mp4a.40.2\"") -> true
+[media] MediaSource.isTypeSupported("audio/webm; codecs=\"opus\"") -> false
+[media] MediaSource.isTypeSupported("audio/webm; codecs=\"opus\"") -> false
+[media] load node=NodeId(456) video=true src=
+[media] load node=NodeId(456) video=true src=blob:https://www.youtube.com/22905a5c-cebd-47a6-ac8e-aa08c1e458f6
+[media] play node=NodeId(456) video=true
+[media] play rejected NotAllowedError (unmuted, no gesture)
+[tasks] microtasks count=17 elapsed=990.439901ms
+LOAD stage=scripts-complete ms=0 script_ms=5225
+FINISH dcl ms=0 steps=1420 rss_mb=443
+[tasks] microtasks count=9 elapsed=2.18943621s
+[restyle] document sheet change needs the full cascade
+[restyle] full (flag=true nodes=6 subtrees=0)
+[media] addSourceBuffer ms=1 mime=audio/mp4; codecs="mp4a.40.2"
+[media] addSourceBuffer ms=1 mime=video/mp4; codecs="avc1.4D401E"
+[media] appendBuffer sb=3 bytes=741
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=2 bytes=723
+[media] appendBuffer sb=2 bytes=162083
+FINISH pump1 ms=9909 steps=0 rss_mb=930
+FINISH load ms=8 steps=0 rss_mb=932
+FINISH css ms=1 styles=6 rss_mb=932
+[media] appendBuffer sb=3 bytes=315145
+[media] appendBuffer sb=2 bytes=161532
+[tasks] microtasks count=30 elapsed=3.199763439s
+[media] appendBuffer sb=3 bytes=552330
+[media] appendBuffer sb=2 bytes=161552
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[media] appendBuffer sb=3 bytes=327841
+[tasks] microtasks count=180 elapsed=986.865841ms
+[media] element error node=NodeId(456) code=3 message=h264 decode: OpenH264 encountered an error. Native:16384. Decoding State:0. User Message:None. Backtraces enabled.
+[media] load node=NodeId(456) video=true src=
+[media] load node=NodeId(2360) video=true src=
+FINISH pump2 ms=14279 steps=0 rss_mb=981
+REBUILD compute ms=2 elements=3349 matched=8938 candidates=99503 rss_mb=981
+REBUILD styles ms=2 sheets=24 rss_mb=981
+REBUILD fonts ms=74 loaded=8
+REBUILD layout ms=569 rss_mb=981
+REBUILD #1 ms=650 cumulative_ms=650
+FINISH rebuild ms=650 steps=0 rss_mb=981
+LOAD stage=done ms=24850 total=30236 script_ms=5225 rss_mb=981
+CLI Page::load ms=30994
+[tasks] microtasks count=9 elapsed=38.447417ms
+REBUILD compute ms=0 elements=3811 matched=10636 candidates=114623 rss_mb=990
+REBUILD styles ms=0 sheets=24 rss_mb=990
+REBUILD fonts ms=0 loaded=8
+REBUILD layout ms=579 rss_mb=990
+REBUILD #2 ms=580 cumulative_ms=1230
+CLI pump ms=841
+REBUILD compute ms=0 elements=3821 matched=10680 candidates=115015 rss_mb=990
+REBUILD styles ms=0 sheets=24 rss_mb=990
+REBUILD fonts ms=0 loaded=8
+REBUILD layout ms=580 rss_mb=990
+REBUILD #3 ms=581 cumulative_ms=1811
+probe
+[restyle] document sheet change needs the full cascade
+[restyle] full (flag=true nodes=89 subtrees=0)
+[tasks] microtasks count=6 elapsed=1.025465509s
+[tasks] microtasks count=2 elapsed=731.712716ms
+REBUILD compute ms=3 elements=6120 matched=14422 candidates=176794 rss_mb=1031
+REBUILD styles ms=3 sheets=25 rss_mb=1031
+REBUILD fonts ms=0 loaded=8
+REBUILD layout ms=636 rss_mb=1031
+REBUILD #4 ms=645 cumulative_ms=2456
+REBUILD compute ms=0 elements=6133 matched=14490 candidates=177354 rss_mb=1031
+REBUILD styles ms=0 sheets=25 rss_mb=1031
+REBUILD fonts ms=0 loaded=8
+REBUILD layout ms=645 rss_mb=1031
+REBUILD #5 ms=646 cumulative_ms=3102
+REBUILD compute ms=0 elements=6143 matched=14534 candidates=177746 rss_mb=1031
+REBUILD styles ms=0 sheets=25 rss_mb=1031
+REBUILD fonts ms=0 loaded=8
+REBUILD layout ms=660 rss_mb=1031
+REBUILD #6 ms=660 cumulative_ms=3762
+REBUILD compute ms=0 elements=6153 matched=14578 candidates=178138 rss_mb=1031
+REBUILD styles ms=0 sheets=25 rss_mb=1031
+REBUILD fonts ms=0 loaded=8
+REBUILD layout ms=715 rss_mb=1031
+REBUILD #7 ms=716 cumulative_ms=4478
+REBUILD compute ms=0 elements=6163 matched=14622 candidates=178530 rss_mb=1031
+REBUILD styles ms=0 sheets=25 rss_mb=1031
+REBUILD fonts ms=0 loaded=8
+REBUILD layout ms=640 rss_mb=1031
+REBUILD #8 ms=641 cumulative_ms=5119
+REBUILD compute ms=0 elements=6173 matched=14666 candidates=178922 rss_mb=1031
+REBUILD styles ms=0 sheets=25 rss_mb=1031
+REBUILD fonts ms=0 loaded=8
+REBUILD layout ms=654 rss_mb=1031
+REBUILD #9 ms=655 cumulative_ms=5774
+[tasks] microtasks count=6 elapsed=665.81092ms
+REBUILD compute ms=0 elements=6243 matched=14974 candidates=181666 rss_mb=1042
+REBUILD styles ms=0 sheets=25 rss_mb=1042
+REBUILD fonts ms=0 loaded=8
+REBUILD layout ms=673 rss_mb=1042
+REBUILD #10 ms=675 cumulative_ms=6449
+REBUILD compute ms=0 elements=6253 matched=15018 candidates=182058 rss_mb=1042
+REBUILD styles ms=0 sheets=25 rss_mb=1042
+REBUILD fonts ms=0 loaded=8
+REBUILD layout ms=698 rss_mb=1042
+REBUILD #11 ms=699 cumulative_ms=7148
+REBUILD compute ms=0 elements=6263 matched=15062 candidates=182450 rss_mb=1042
+REBUILD styles ms=0 sheets=25 rss_mb=1042
+REBUILD fonts ms=0 loaded=8
+REBUILD layout ms=672 rss_mb=1063
+REBUILD #12 ms=673 cumulative_ms=7821
+REBUILD compute ms=2 elements=6286 matched=15149 candidates=183402 rss_mb=1063
+REBUILD styles ms=2 sheets=25 rss_mb=1063
+REBUILD fonts ms=0 loaded=8
+REBUILD layout ms=673 rss_mb=1063
+REBUILD #13 ms=676 cumulative_ms=8497
+[tasks] microtasks count=274 elapsed=6.429766917s
+REBUILD compute ms=144 elements=12258 matched=27052 candidates=360856 rss_mb=1080
+REBUILD styles ms=144 sheets=25 rss_mb=1080
+REBUILD fonts ms=87 loaded=10
+REBUILD layout ms=683 rss_mb=1083
+REBUILD #14 ms=920 cumulative_ms=9417
+[restyle] document sheet change needs the full cascade
+[restyle] full (flag=true nodes=78 subtrees=0)
+[tasks] microtasks count=491 elapsed=20.427111903s
