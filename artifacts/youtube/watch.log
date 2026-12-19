@@ -1,0 +1,238 @@
+[veyra] recursion cut: _renderSelf is 401 frames deep (after -); returning undefined
+{"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube","appDis":false,"flexy":true,"meta":true,"metaKids":2,"metaRect":[16,76,880,36],"titleText":"","fsEmpty":true,"fsKids":1,"fsInner":"<!--css-build:shady--><!--css_build_scope:yt-formatted-string--><!--css_build_styles:video.youtube.s","player":[16,76,880,0],"inner":[64,76,784,0],"innerPad":"0px","heightRatio":"NaN","widthRatio":"1","video":[64,76,880,495],"ready":0,"src":"https://rr2---sn-apaapm4g-apae","mediaSource":"undefined","eme":false}
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) TypeError: cannot read properties of null (reading 'style') at offset 6699622
+TypeError: cannot read properties of null (reading 'style') at offset 6699622
+    at zcm@630[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at WCK@648[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at run@3081[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at qTu@641[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at YTp@636[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at IJp@639[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at ZQO@3081[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at ecP@608[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at anonymous@625
+    at anonymous@1026
+    at pe@741[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at setWithPath@1027[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at setWithPath@1055[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at set@1042
+    at XBl@2889[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at flushRenderStamperComponentBindings_@3024[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at stampDomArray_@3021[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at rendererStamperApplyChangeRecord_@3014[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at rendererStamperObserver_@3012[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at BT5@218[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at ZIV@201[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at _propertiesChanged@674[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at _flushProperties@647[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at _invalidateProperties@670[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at anonymous@643
+    at anonymous@26329
+    at publish@3135[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at publish@4187[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at Q9@25810[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at anonymous@25824
+    at publish@3135[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at publish@4187[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at setWatchNextResponse@26148[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at dataChanged_@26237[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at elf@203[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at ZIV@201[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at _propertiesChanged@674[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at _flushProperties@647[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at _invalidateProperties@670[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at anonymous@643
+    at updatePageData_@26228[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at loadPage_@26227[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at loadPage@25521[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at e@26917
+    at anonymous@592
+    at yfv@16153[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at gKv@16145[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at loadIcon@16167[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at cs4@2412[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at anonymous@2416
+    at anonymous@648
+    at zcm@630[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at WCK@648[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at run@3081[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at qTu@641[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at anonymous@640
+    at H2m@21488[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at yTe@22468[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at xRH@22481[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at performDataUpdate@26921[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at anonymous@26912
+    at h$H@22357[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at n@26912
+    at M@44[https://www.youtube.com/s/desktop/3692d572/jsbin/scheduler.vflset/scheduler.js]
+    at V@53[https://www.youtube.com/s/desktop/3692d572/jsbin/scheduler.vflset/scheduler.js]
+    at M@49[https://www.youtube.com/s/desktop/3692d572/jsbin/scheduler.vflset/scheduler.js]
+    at anonymous@52
+    at anonymous@330
+    at anonymous@1967
+    at line 24724
+console: error: Uncaught (in promise) TypeError: cannot read properties of null (reading 'style') at offset 6699622
+TypeError: cannot read properties of null (reading 'style') at offset 6699622
+    at zcm@630[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at WCK@648[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at run@3081[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at qTu@641[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at YTp@636[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at IJp@639[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at ZQO@3081[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at ecP@608[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at anonymous@625
+    at anonymous@1026
+    at pe@741[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at setWithPath@1027[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at setWithPath@1055[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at set@1042
+    at XBl@2889[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at flushRenderStamperComponentBindings_@3024[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at stampDomArray_@3021[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at rendererStamperApplyChangeRecord_@3014[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at rendererStamperObserver_@3012[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at BT5@218[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at ZIV@201[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at _propertiesChanged@674[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at _flushProperties@647[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at _invalidateProperties@670[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at anonymous@643
+    at anonymous@26329
+    at publish@3135[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at publish@4187[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at Q9@25810[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at anonymous@25824
+    at publish@3135[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at publish@4187[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at setWatchNextResponse@26148[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at dataChanged_@26237[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at elf@203[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at ZIV@201[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at _propertiesChanged@674[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at _flushProperties@647[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at _invalidateProperties@670[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at anonymous@643
+    at updatePageData_@26228[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at loadPage_@26227[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at loadPage@25521[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at e@26917
+    at anonymous@592
+    at yfv@16153[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at gKv@16145[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at loadIcon@16167[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at cs4@2412[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at anonymous@2416
+    at anonymous@648
+    at zcm@630[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at WCK@648[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at run@3081[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at qTu@641[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=base]
+    at anonymous@640
+    at H2m@21488[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at yTe@22468[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at xRH@22481[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at performDataUpdate@26921[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at anonymous@26912
+    at h$H@22357[https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.1AerhUUHffg.2021.O/am=AAAAAAAEAAAABEBq/d=1/exm=base/ed=1/rs=AGKMywHhKPGMkiPscFbl-PLgT7TU816ntw/m=late,app]
+    at n@26912
+    at M@44[https://www.youtube.com/s/desktop/3692d572/jsbin/scheduler.vflset/scheduler.js]
+    at V@53[https://www.youtube.com/s/desktop/3692d572/jsbin/scheduler.vflset/scheduler.js]
+    at M@49[https://www.youtube.com/s/desktop/3692d572/jsbin/scheduler.vflset/scheduler.js]
+    at anonymous@52
+    at anonymous@330
+    at anonymous@1967
+    at line 24724
+console: error: Uncaught Error: cannot set properties of null (setting 'hidden') [line 301]
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined
+console: error: Uncaught (in promise) undefined

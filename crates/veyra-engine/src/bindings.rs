@@ -2064,6 +2064,16 @@ fn install_dom_prototypes(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
     // `class o extends EventTarget`) need working listener methods; the
     // forwarding stubs only look for an own method on a node wrapper.
     if let Some(Value::Object(proto)) = event_target.clone() {
+        // These prototype methods serve non-node EventTarget subclasses.
+        // DOM node wrappers carry their own methods backed by the document
+        // event store; do not let ShadyDOM syncing copy this non-node store
+        // over them.
+        let mark_non_node = |it: &mut Interp, f: &Value| {
+            if let Some(o) = f.as_object() {
+                define(o, "__veyra_non_node_event_target", Value::Bool(true));
+            }
+            let _ = it;
+        };
         let add = it.native("addEventListener", 2, |it, this, args| {
             let key = it.to_string(&arg(&args, 0))?.to_string();
             let cb = arg(&args, 1);
@@ -2132,6 +2142,9 @@ fn install_dom_prototypes(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
             Ok(Value::Bool(!prevented))
         });
         let _ = proto;
+        mark_non_node(it, &add);
+        mark_non_node(it, &remove);
+        mark_non_node(it, &dispatch);
         let target_proto = event_target.clone();
         if let Some(Value::Object(p)) = target_proto {
             define(&p, "addEventListener", add);
@@ -2380,6 +2393,8 @@ const SHADY_METHODS: &[&str] = &[
     "appendChild", "insertBefore", "removeChild", "replaceChild",
     "cloneNode", "contains", "getRootNode", "attachShadow",
     "addEventListener", "removeEventListener", "dispatchEvent",
+    "append", "prepend", "before", "after", "replaceWith",
+    "insertAdjacentElement",
 ];
 
 const SHADY_ACCESSORS: &[&str] = &[
@@ -2438,10 +2453,41 @@ fn copy_shady_props(it: &mut Interp, obj: &ObjRef) {
     for name in SHADY_METHODS {
         let Some(proto_prop) = nearest_proto_prop(obj, name) else { continue };
         let Some(value) = proto_prop.value.as_object() else { continue };
-        if own_prop(&value, "__veyra_forward").is_some() {
+        if own_prop(&value, "__veyra_forward").is_some()
+            || own_prop(&value, "__veyra_non_node_event_target").is_some()
+        {
             continue;
         }
-        define_with(obj, name, proto_prop.value, true, false, true);
+        // Resolve the prototype method on each call. Polyfills and page code
+        // (ShadyDOM, then YouTube's delayed Polymer lifecycle patch) replace
+        // these prototype methods after wrappers already exist; a one-time
+        // copy would hide later patches from existing elements.
+        let fallback = wrapper_prop(obj, name).map(|p| p.value);
+        let method_name: &'static str = name;
+        let trampoline = it.native(name, 0, move |it, this, args| {
+            if let Some(this_obj) = this.as_object().cloned() {
+                if let Some(prop) = nearest_proto_prop(&this_obj, method_name) {
+                    let forward = prop
+                        .value
+                        .as_object()
+                        .map(|o| {
+                            own_prop(o, "__veyra_forward").is_some()
+                                || own_prop(o, "__veyra_non_node_event_target").is_some()
+                        })
+                        .unwrap_or(false);
+                    if !forward && prop.value.is_callable() {
+                        return it.call_value(&prop.value, this.clone(), args);
+                    }
+                }
+            }
+            if let Some(f) = fallback.clone() {
+                if f.is_callable() {
+                    return it.call_value(&f, this.clone(), args);
+                }
+            }
+            Ok(Value::Undefined)
+        });
+        define_with(obj, name, trampoline, true, false, true);
     }
     for name in SHADY_ACCESSORS {
         // ShadyDOM's logical getters fall back to `__shady_native_*` when a
@@ -2857,6 +2903,30 @@ pub(crate) fn upgrade_element(it: &mut Interp, state: &Rc<RefCell<DomState>>, no
             ),
         );
     }
+    // YouTube's PolySi wrapper class has no static observedAttributes; its
+    // controller carries the list. Record it so later attribute changes reach
+    // the controller (for example removing `disable-upgrade`).
+    if let Ok(pc) = it.get_member(wrapper.clone(), "polymerController") {
+        if pc.is_object() {
+            if let Ok(list) = it.get_member(pc, "observedAttributes") {
+                if let Ok(vals) = it.iterate(&list) {
+                    let extra: Vec<String> = vals
+                        .into_iter()
+                        .filter_map(|v| it.to_string(&v).ok())
+                        .collect();
+                    if !extra.is_empty() {
+                        let mut s = state.borrow_mut();
+                        let entry = s.observed_attributes.entry(node).or_default();
+                        for name in extra {
+                            if !entry.contains(&name) {
+                                entry.push(name);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     let attrs: Vec<(String, String)> = {
         let s = state.borrow();
         s.doc.attrs(node).iter().map(|(k, v)| (k.clone(), v.clone())).collect()
@@ -2965,16 +3035,25 @@ pub(crate) fn run_custom_element_lifecycle(it: &mut Interp, state: &Rc<RefCell<D
             continue;
         }
         let wrapper = wrap(it, state, node);
-        let _ = call_lifecycle(
-            it,
-            &wrapper,
-            "attributeChangedCallback",
-            vec![
-                Value::string(name),
-                old.map(Value::string).unwrap_or(Value::Null),
-                new.map(Value::string).unwrap_or(Value::Null),
-            ],
-        );
+        let args = vec![
+            Value::string(name),
+            old.map(Value::string).unwrap_or(Value::Null),
+            new.map(Value::string).unwrap_or(Value::Null),
+        ];
+        let own = it
+            .get_member(wrapper.clone(), "attributeChangedCallback")
+            .unwrap_or(Value::Undefined);
+        if own.is_callable() {
+            let _ = call_lifecycle(it, &wrapper, "attributeChangedCallback", args);
+        } else if let Ok(pc) = it.get_member(wrapper.clone(), "polymerController") {
+            if pc.is_object() {
+                if let Ok(f) = it.get_member(pc.clone(), "attributeChangedCallbackWrapper") {
+                    if f.is_callable() {
+                        let _ = it.call_value(&f, pc, args);
+                    }
+                }
+            }
+        }
     }
     let elements = collect_elements(&state.borrow().doc);
     for node in elements {

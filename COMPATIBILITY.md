@@ -646,6 +646,80 @@ of bookkeeping after teardown, but not its DOM, styles, images or glyphs. A
 scroll delta that is not a whole number of pixels falls back to a full repaint
 (the wheel only produces whole ones).
 
+## YouTube compatibility pass (Round 128)
+
+Measured with the release binary at 1280x900 after a 12 s wait, against live
+youtube.com. Logs and screenshots are in `artifacts/youtube/` (`home.log`,
+`watch.log`, `search.log`, `home.png`, `watch.png`, `search.png`).
+
+Fixed in the engine and pinned by existing testsite rows (so the testsite stays
+164 checks and the perf corpus does not grow):
+
+- `fetch()` and `new Request(request, init)` read the Request's internal
+  `__req_*` slots instead of public properties that page code can shadow; an
+  empty copied body no longer wipes the init body. Pinned by the `Response /
+  Request constructors` row (copy, shadowed method/url, POST fetch).
+- `HTMLCollection` exposes numeric indices (`collection[0]`, `collection[9] ===
+  undefined`) through a Proxy, live like `length`/`item()`. Pinned by the
+  `getElementsByClassName is live` row.
+- `Date` ISO parsing applies `+HH:MM`, `-HH:MM` and `+HHMM` timezone offsets
+  and retains milliseconds. Pinned by the `Date: ISO parse and UTC methods`
+  row.
+- ShadyDOM compatibility: prototype method trampolines now follow methods that
+  page code replaces after elements exist (`append`, `prepend`, `before`,
+  `after`, `replaceWith`, `insertAdjacentElement` included), and the non-node
+  `EventTarget` methods are marked so ShadyDOM does not copy them over node
+  listeners. `document.readyState`/`readystatechange` lifecycle and the
+  PolySi wrapper path also changed: `upgrade_element` merges
+  `polymerController.observedAttributes`, and `run_custom_element_lifecycle`
+  calls `polymerController.attributeChangedCallbackWrapper` when the element
+  has no own `attributeChangedCallback`.
+
+Current observed state (same build):
+
+- **Home**: document title `YouTube`; `ytd-app` and `ytd-rich-grid-renderer`
+  exist, `ytd-app` has no `disable-upgrade`. No `ytd-rich-item-renderer` is
+  mounted (only one rich section), scroll height is the 900 px viewport, and
+  the screenshot is blank white. 115 console/error lines include the ShadyDOM
+  recursion cut (`_renderSelf is 401 frames deep`), `Uncaught Error: cannot set
+  properties of null (setting 'hidden') [line 301]`, many `Uncaught (in
+  promise) undefined`, and `Error: jb` rejections.
+- **Watch**: document title is the video title; `ytd-watch-metadata` mounts
+  with 2 children (880x36 at 16,76) and `ytd-watch-flexy` is upgraded. The
+  metadata title text is still empty (`yt-formatted-string` has `is-empty`
+  and its `yt-attributed-string` child does not render; `_renderSelf` recursion
+  cut is logged). `#player` is 880x0, `#player-container-inner` padding-top is
+  0 px, and `ytd-watch-flexy` reports
+  `--ytd-watch-flexy-height-ratio: NaN` / `--ytd-watch-flexy-width-ratio: 1`.
+  `<video>` has readyState 0 and videoWidth 0; `typeof MediaSource` is
+  `undefined` and `navigator.requestMediaKeySystemAccess` is absent. The
+  screenshot shows only the YouTube header and search bar; 93 console/error
+  lines include 89 `Uncaught (in promise) undefined`, 2 `TypeError: cannot read
+  properties of null (reading 'style')`, the `hidden` null error and the
+  recursion cut.
+- **Search**: `ytd-search` exists (1208x32) and has 4 `ytd-video-renderer`
+  elements; the final probe shows the search and renderers without `hidden`
+  and with computed `display: block`, but the renderer rect is 0,0,0,0, the
+  `#title` text is empty and the screenshot is blank white. 93 console/error
+  lines include 88 `Uncaught (in promise) undefined`, the `hidden` null error
+  and Polymer JSON attribute warnings.
+
+Out of reach by design:
+
+- **DRM/Widevine playback cannot be done.** Veyra has no `MediaSource`/MSE,
+  no EME (`requestMediaKeySystemAccess`/CDM/Widevine) and a stub `<video>`
+  (`videoWidth === 0`, readyState 0). YouTube protected streams need EME/Widevine;
+  YouTube playback in general needs MSE, source buffers and a real media/codec
+  pipeline. No video or audio plays here, including unprotected videos. The
+  player's zero height follows from the missing video metadata
+  (`height-ratio: NaN`), not from a CSS padding rule.
+- **Remaining engine gaps**: `yt-attributed-string`/ShadyDOM `_renderSelf`
+  recursion and PolySi attribute/render lifecycle still block metadata title
+  text; Polymer `dataChanged`/search contents commands do not run
+  automatically; unhandled promise rejections are reported late/as
+  `undefined`; several page scripts still hit null elements. Home, search and
+  watch therefore render as blank shells, not usable pages.
+
 ## Remaining
 
 Ordered by how much they cost on real pages.

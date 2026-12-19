@@ -5606,6 +5606,72 @@ initial 16px font; `getComputedStyle` for SVG text does not serialize
 presentation-attribute `font-size` or `letter-spacing`; Dawn's search sprite
 still could not be retested because `dawn.dev` DNS did not resolve.
 
+### Round 128: YouTube compatibility pass (2026-12-19)
+
+**Target.** Load YouTube home, watch and search; record crash/console/layout
+evidence; fix engine gaps inside Veyra; add regression coverage; state media/DRM
+limits plainly. Starting tip `6865d28` (R127), branch
+`freebuff/fbeb3cb74dd602662765f8ca`. Release built locally with
+`CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` for
+linking speed; native text dependencies are unchanged from R127.
+
+**What changed.** `crates/veyra-js/src/builtins.rs`: `fetch`/Request copy use
+internal `__req_url`/`__req_method`/headers/mode/credentials/redirect slots and
+preserve the init body when a copied Request has an empty body; `new
+Request(request, init)` reads the source internal slot; `Date` ISO parsing now
+applies `+HH:MM`/`-HH:MM`/`+HHMM` offsets and keeps milliseconds.
+`crates/veyra-engine/src/dom_api.rs`: `HTMLCollection` is a Proxy responding to
+canonical numeric indices with live matches and `undefined` past the end.
+`crates/veyra-engine/src/bindings.rs`: ShadyDOM method trampolines resolve
+replaced prototype methods at call time (including `append`/`prepend`/`before`/
+`after`/`replaceWith`/`insertAdjacentElement`), non-node `EventTarget` methods
+are marked so they are not copied over node listeners, `upgrade_element` merges
+PolySi `polymerController.observedAttributes`, and custom-element lifecycle
+calls `polymerController.attributeChangedCallbackWrapper` when there is no own
+`attributeChangedCallback`. `testsite/public/tests.js` extends three existing
+rows (Date offsets/ms, live HTMLCollection numeric index, Request copy/shadowed
+state/fetch) so the row count stays 164 and the perf corpus height is unchanged.
+
+**Evidence (`artifacts/youtube/`).** Live pages at 1280x900, 12 s wait:
+- Home: title `YouTube`, `ytd-app`/`ytd-rich-grid-renderer` present, 0 rich items,
+  scrollHeight 900, screenshot blank white; 115 console/error lines including
+  `_renderSelf is 401 frames deep`, `cannot set properties of null (setting
+  'hidden') [line 301]`, many promise `undefined`, `Error: jb`.
+- Watch (`dQw4w9WgXcQ`): title correct, `ytd-watch-metadata` mounts (880x36,
+  2 children), but title text empty (`yt-formatted-string is-empty`, child
+  `yt-attributed-string` not rendered), `#player` 880x0,
+  `#player-container-inner` padding-top 0,
+  `--ytd-watch-flexy-height-ratio: NaN`, `<video>` readyState 0/videoWidth 0,
+  `MediaSource` undefined, no EME; screenshot header/search bar only; 93
+  console/error lines (89 promise `undefined`, 2 null-style TypeError, hidden
+  null, recursion cut).
+- Search (`rust+programming`): `ytd-search` 1208x32, 4 renderers present,
+  `hidden` cleared and `display:block` in the final probe but renderer rect
+  0,0,0,0, `#title` empty, screenshot blank white; 93 console/error lines (88
+  promise `undefined`, hidden null, Polymer JSON warnings).
+- **DRM/Widevine cannot be done**: no MSE/MediaSource, no EME/CDM/Widevine and
+  stub `<video>`; no video/audio plays, protected or unprotected.
+
+**Round 128 gate (measured):** `cargo test --release --locked --workspace
+--no-fail-fast` **906 passed, 0 failed, 1 ignored**; `scroll_repaint` **9/9**;
+layout conformance **155/155**; testsite **164/164 in Veyra and 164/164 in
+Chromium**. Perf testsite 1024x768 direct `--frames=200`:
+`paint_overdraw_px=387350` (<=390k), `paint_overdraw_extra_px=406489`
+(<=410k), `full_frame_paints=1`, `damage_only_paints=200`,
+`paint_check_diff=0`, `scroll_check_maxdiff=0`, document height 11409. Checks
+`--frames=200 --paintcheck=1 --scrollcheck=24 --boxcheck=1 --bottomcheck=1`:
+`paint_overdraw_px=370164`, `paint_overdraw_extra_px=389249`,
+`full_frame_paints=4`, `damage_only_paints=199`, box/table/metrics/text/image/
+content diffs 0 (`max_delta=0.0002`), bottom `differing_bytes=0`, paint diff 0,
+scroll check 24 steps maxdiff 0, content `1024.00x11409.20`.
+
+**Remaining (also in `COMPATIBILITY.md`).** Home/search/watch are blank shells;
+metadata title text blocked by `yt-attributed-string`/ShadyDOM `_renderSelf`
+recursion, search `dataChanged`/title and renderer layout, missing video
+metadata/aspect ratio, promise rejection timing (`undefined`), null-element page
+scripts. Android/Windows/macOS builds and real-media playback are not verified
+here.
+
 ### Round 127: native FreeType + HarfBuzz text stack (2026-12-19)
 
 **Target picked:** the approved replacement of the pure-Rust `fontdue` /

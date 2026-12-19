@@ -1918,7 +1918,7 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
                 .unwrap_or(Value::Null))
         }));
         let st2 = st.clone();
-        let sel = selector;
+        let sel = selector.clone();
         define(&o, "namedItem", it.native("namedItem", 1, move |it, _, args| {
             let name = it.to_string(&arg(&args, 0))?;
             let nodes = st2.borrow().doc.query_selector_all(n, &sel);
@@ -1933,12 +1933,49 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             }
             Ok(Value::Null)
         }));
+        let mut proto_for_proxy = None;
         if let Ok(ctor) = it.get_member(Value::Object(it.global.clone()), "HTMLCollection") {
             if let Ok(Value::Object(proto)) = it.get_member(ctor, "prototype") {
-                o.borrow_mut().proto = Some(proto);
+                o.borrow_mut().proto = Some(proto.clone());
+                proto_for_proxy = Some(proto);
             }
         }
-        Ok(list)
+        // HTMLCollection is indexed: `el.getElementsByClassName('x')[0]`
+        // reads the live first match. A Proxy turns numeric keys into a fresh
+        // query without needing an accessor for every possible index.
+        let handler = it.object();
+        let handler_obj = handler.as_object().cloned().expect("handler object");
+        let target = list.as_object().cloned().expect("collection object");
+        let st2 = st.clone();
+        let sel = selector;
+        let get = it.native("get", 3, move |it, _, args| {
+            let target = arg(&args, 0);
+            let key = it.to_string(&arg(&args, 1))?;
+            let is_index = !key.is_empty()
+                && key.chars().all(|c| c.is_ascii_digit())
+                && (key == "0" || !key.starts_with('0'));
+            if is_index {
+                let i: usize = key.parse().unwrap_or(usize::MAX);
+                let nodes = st2.borrow().doc.query_selector_all(n, &sel);
+                return Ok(nodes
+                    .get(i)
+                    .map(|id| crate::bindings::wrap(it, &st2, *id))
+                    .unwrap_or(Value::Undefined));
+            }
+            it.get_member(target, &key)
+        });
+        define(&handler_obj, "get", get);
+        let proxy = it.object();
+        if let Some(po) = proxy.as_object().cloned() {
+            {
+                let mut b = po.borrow_mut();
+                b.proxy = Some((target, handler_obj));
+                if let Some(proto) = proto_for_proxy {
+                    b.proto = Some(proto);
+                }
+            }
+        }
+        Ok(proxy)
     });
     method(it, obj, "focus", 0, state, node, |_, st, n, _| {
         st.borrow_mut().focused = Some(n);

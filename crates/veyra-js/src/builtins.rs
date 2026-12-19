@@ -3251,10 +3251,23 @@ pub fn install(it: &mut Interp) {
         // `fetch(input, init)` also accepts a Request; stringifying one yields
         // "[object Object]" and the request goes to a nonsense URL.
         let request_like = input.as_object().is_some();
-        let url = if request_like {
+        let is_request = request_like
+            && it
+                .get_member(input.clone(), "__isRequest")
+                .map(|v| v.truthy())
+                .unwrap_or(false);
+        let url = if is_request {
+            it.get_member(input.clone(), "__req_url")
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.to_string()))
+                .unwrap_or_default()
+        } else if request_like {
             match it.get_member(input.clone(), "url") {
                 Ok(v) if v.as_str().is_some() => it.to_string(&v)?,
-                _ => it.to_string(&input)?,
+                _ => match it.get_member(input.clone(), "href") {
+                    Ok(v) if v.as_str().is_some() => it.to_string(&v)?,
+                    _ => it.to_string(&input)?,
+                },
             }
         } else {
             it.to_string(&input)?
@@ -3266,7 +3279,55 @@ pub fn install(it: &mut Interp) {
         let mut mode = "cors".to_string();
         let mut credentials = "same-origin".to_string();
         let mut signal: Option<Value> = None;
-        if request_like {
+        if is_request {
+            // Read the Request's internal state, not its public properties:
+            // page code can shadow `url`, `method` or `body` with
+            // Object.defineProperty; native fetch still uses the original
+            // request slots (YouTube probes this before booting).
+            if let Ok(m) = it.get_member(input.clone(), "__req_method") {
+                if let Some(m) = m.as_str() {
+                    if !m.is_empty() {
+                        method = m.to_uppercase();
+                    }
+                }
+            }
+            if let Ok(h) = it.get_member(input.clone(), "__req_headers") {
+                if !h.is_nullish() {
+                    headers = header_init_pairs(it, Some(h))?;
+                }
+            }
+            if let Ok(m) = it.get_member(input.clone(), "__req_mode") {
+                if let Some(m) = m.as_str() {
+                    mode = m.to_string();
+                }
+            }
+            if let Ok(c) = it.get_member(input.clone(), "__req_credentials") {
+                if let Some(c) = c.as_str() {
+                    credentials = c.to_string();
+                }
+            }
+            if let Ok(r) = it.get_member(input.clone(), "__req_redirect") {
+                if let Some(r) = r.as_str() {
+                    redirect = r.to_string();
+                }
+            }
+            if let Ok(b) = it.get_member(input.clone(), "__body_bytes") {
+                if let Some(items) = array_values(&b) {
+                    if !items.is_empty() {
+                        body = Some(items.iter().map(|v| v.to_index() as u8).collect());
+                    }
+                }
+            }
+            if body.is_none() {
+                if let Ok(b) = it.get_member(input.clone(), "__body") {
+                    if let Some(b) = b.as_str() {
+                        if !b.is_empty() {
+                            body = Some(b.as_bytes().to_vec());
+                        }
+                    }
+                }
+            }
+        } else if request_like {
             if let Ok(m) = it.get_member(input.clone(), "method") {
                 if let Some(m) = m.as_str() {
                     if !m.is_empty() {
@@ -3274,8 +3335,6 @@ pub fn install(it: &mut Interp) {
                     }
                 }
             }
-            // A Request carries its own headers; dropping them loses the
-            // content type and client identity servers check before answering.
             if let Ok(h) = it.get_member(input.clone(), "headers") {
                 if !h.is_nullish() {
                     headers = header_init_pairs(it, Some(h))?;
@@ -3289,20 +3348,6 @@ pub fn install(it: &mut Interp) {
             if let Ok(c) = it.get_member(input.clone(), "credentials") {
                 if let Some(c) = c.as_str() {
                     credentials = c.to_string();
-                }
-            }
-            if let Ok(b) = it.get_member(input.clone(), "__body_bytes") {
-                if let Some(items) = array_values(&b) {
-                    body = Some(items.iter().map(|v| v.to_index() as u8).collect());
-                }
-            }
-            if body.is_none() {
-                if let Ok(b) = it.get_member(input.clone(), "__body") {
-                    if let Some(b) = b.as_str() {
-                        if !b.is_empty() {
-                            body = Some(b.as_bytes().to_vec());
-                        }
-                    }
                 }
             }
         }
@@ -4237,13 +4282,57 @@ pub fn install(it: &mut Interp) {
             Some(o) if it.constructing => Value::Object(o.clone()),
             _ => it.object(),
         };
-        let url = args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default();
+        let input_request = args
+            .first()
+            .and_then(|v| v.as_object())
+            .filter(|o| {
+                it.get_member(Value::Object((*o).clone()), "__isRequest")
+                    .map(|v| v.truthy())
+                    .unwrap_or(false)
+            });
+        let url = if let Some(o) = &input_request {
+            it.get_member(Value::Object((*o).clone()), "__req_url")
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.to_string()))
+                .unwrap_or_default()
+        } else {
+            args.first().map(|v| it.to_string(v)).transpose()?.unwrap_or_default()
+        };
         let mut method = "GET".to_string();
         let mut mode = "cors".to_string();
         let mut credentials = "same-origin".to_string();
+        let mut redirect = "follow".to_string();
         let mut headers = make_headers(it, None);
         let mut body = String::new();
         let mut body_bytes: Option<Vec<u8>> = None;
+        if let Some(o) = &input_request {
+            let iv = Value::Object((*o).clone());
+            if let Ok(v) = it.get_member(iv.clone(), "__req_method") {
+                if let Some(s) = v.as_str() { method = s.to_uppercase(); }
+            }
+            if let Ok(v) = it.get_member(iv.clone(), "__req_mode") {
+                if let Some(s) = v.as_str() { mode = s.to_string(); }
+            }
+            if let Ok(v) = it.get_member(iv.clone(), "__req_credentials") {
+                if let Some(s) = v.as_str() { credentials = s.to_string(); }
+            }
+            if let Ok(v) = it.get_member(iv.clone(), "__req_redirect") {
+                if let Some(s) = v.as_str() { redirect = s.to_string(); }
+            }
+            if let Ok(v) = it.get_member(iv.clone(), "__req_headers") {
+                headers = make_headers(it, Some(v));
+            }
+            if let Ok(v) = it.get_member(iv.clone(), "__body") {
+                if let Some(s) = v.as_str() { body = s.to_string(); }
+            }
+            if let Ok(v) = it.get_member(iv.clone(), "__body_bytes") {
+                if let Some(items) = array_values(&v) {
+                    if !items.is_empty() {
+                        body_bytes = Some(items.iter().map(|v| v.to_index() as u8).collect());
+                    }
+                }
+            }
+        }
         if let Some(init) = args.get(1).and_then(|v| v.as_object()) {
             let iv = Value::Object(init.clone());
             if let Ok(v) = it.get_member(iv.clone(), "method") {
@@ -4258,6 +4347,9 @@ pub fn install(it: &mut Interp) {
             if let Ok(v) = it.get_member(iv.clone(), "credentials") {
                 if let Some(v) = v.as_str() { credentials = v.to_string(); }
             }
+            if let Ok(v) = it.get_member(iv.clone(), "redirect") {
+                if let Some(v) = v.as_str() { redirect = v.to_string(); }
+            }
             if let Ok(v) = it.get_member(iv.clone(), "body") {
                 if !v.is_nullish() {
                     body_bytes = Some(it.request_body_bytes(&v)?);
@@ -4266,11 +4358,20 @@ pub fn install(it: &mut Interp) {
             }
         }
         if let Some(o) = obj.as_object() {
+            define(o, "__isRequest", Value::Bool(true));
+            define(o, "__req_url", Value::string(url.clone()));
+            define(o, "__req_method", Value::string(method.clone()));
+            define(o, "__req_mode", Value::string(mode.clone()));
+            define(o, "__req_credentials", Value::string(credentials.clone()));
+            define(o, "__req_redirect", Value::string(redirect.clone()));
+            define(o, "__req_headers", headers.clone());
             define(o, "url", Value::string(url));
             define(o, "method", Value::string(method));
             define(o, "mode", Value::string(mode));
             define(o, "credentials", Value::string(credentials));
+            define(o, "redirect", Value::string(redirect));
             define(o, "headers", headers);
+            define(o, "bodyUsed", Value::Bool(false));
             define(o, "__body", Value::string(body.clone()));
             if let Some(bytes) = body_bytes {
                 let packed = it.array_from(bytes.iter().map(|b| Value::Number(*b as f64)).collect());
@@ -5202,16 +5303,35 @@ fn parse_date(s: &str) -> f64 {
     let y: i64 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(1970);
     let m: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(1);
     let d: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(1);
-    let time = s.split('T').nth(1).unwrap_or("00:00:00");
-    let time = time.trim_end_matches('Z');
+    let mut time = s.split('T').nth(1).unwrap_or("00:00:00");
+    // ISO timezone suffixes (`Z`, `+HH:MM`, `-HHMM`) offset the wall clock.
+    // Obfuscated page code uses Date arithmetic to pick array slots.
+    let mut tz_minutes: i64 = 0;
+    if let Some(rest) = time.strip_suffix('Z').or_else(|| time.strip_suffix('z')) {
+        time = rest;
+    } else if let Some(pos) = time.rfind(|c| c == '+' || c == '-') {
+        let sign: i64 = if time.as_bytes()[pos] == b'+' { 1 } else { -1 };
+        let tz = &time[pos + 1..];
+        time = &time[..pos];
+        let (oh, om) = if let Some((a, b)) = tz.split_once(':') {
+            (a.parse::<i64>().unwrap_or(0), b.parse::<i64>().unwrap_or(0))
+        } else if tz.len() >= 3 {
+            (tz[..2].parse::<i64>().unwrap_or(0), tz[2..].parse::<i64>().unwrap_or(0))
+        } else {
+            (tz.parse::<i64>().unwrap_or(0), 0)
+        };
+        tz_minutes = sign * (oh * 60 + om);
+    }
     let mut tp = time.split(':');
     let hh: i64 = tp.next().and_then(|p| p.parse().ok()).unwrap_or(0);
     let mm: i64 = tp.next().and_then(|p| p.parse().ok()).unwrap_or(0);
     let ss_part = tp.next().unwrap_or("0");
     let mut sp = ss_part.split('.');
     let ss: i64 = sp.next().and_then(|p| p.parse().ok()).unwrap_or(0);
-    let milli: i64 = sp.next().unwrap_or("0").chars().take(3).collect::<String>().parse().unwrap_or(0);
-    (days_from_civil(y, m, d) * 86_400_000 + hh * 3_600_000 + mm * 60_000 + ss * 1000 + milli) as f64
+    let frac: String = sp.next().unwrap_or("").chars().take(3).collect();
+    let milli: i64 = format!("{frac:0<3}").parse().unwrap_or(0);
+    (days_from_civil(y, m, d) * 86_400_000 + hh * 3_600_000 + mm * 60_000 + ss * 1000 + milli
+        - tz_minutes * 60_000) as f64
 }
 
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
