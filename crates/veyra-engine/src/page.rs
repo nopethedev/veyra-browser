@@ -5795,6 +5795,7 @@ impl Page {
             define(o, "bubbles", Value::Bool(true));
             define(o, "cancelable", Value::Bool(true));
             define(o, "composed", Value::Bool(true));
+            define(o, "isTrusted", Value::Bool(true));
         }
         ev
     }
@@ -6160,6 +6161,9 @@ impl Page {
     }
 
     fn dispatch_key(&mut self, ty: &str, k: &KeyInput, target: veyra_dom::NodeId) -> bool {
+        if ty == "keydown" {
+            self.state.borrow_mut().media.autoplay_allowed = true;
+        }
         let ev = self.js.object();
         if let Some(o) = ev.as_object() {
             use veyra_js::value::define;
@@ -6174,6 +6178,7 @@ impl Page {
             define(o, "bubbles", Value::Bool(true));
             define(o, "cancelable", Value::Bool(true));
             define(o, "composed", Value::Bool(true));
+            define(o, "isTrusted", Value::Bool(true));
         }
         match crate::event_api::dispatch_event_object(&mut self.js, &self.state, target, ty, Some(ev)) {
             Ok(prevented) => prevented,

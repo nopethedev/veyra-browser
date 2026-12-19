@@ -1252,6 +1252,20 @@ pub fn install(it: &mut Interp, state: Rc<RefCell<DomState>>) {
             }));
         }
         define(n, "userAgentData", ua_data);
+        let ua = it.object();
+        if let Some(u) = ua.as_object() {
+            let st_act = state.clone();
+            let is_active = it.native("isActive", 0, move |_, _, _| {
+                Ok(Value::Bool(st_act.borrow().media.autoplay_allowed))
+            });
+            define_accessor(u, "isActive", Some(is_active), None, true);
+            let st_has = state.clone();
+            let has_been = it.native("hasBeenActive", 0, move |_, _, _| {
+                Ok(Value::Bool(st_has.borrow().media.autoplay_allowed))
+            });
+            define_accessor(u, "hasBeenActive", Some(has_been), None, true);
+        }
+        define(n, "userActivation", ua);
     }
     it.set_global("navigator", nav);
     crate::service_worker::install_page(it, state.clone());
