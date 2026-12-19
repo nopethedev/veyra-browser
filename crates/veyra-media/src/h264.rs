@@ -3,13 +3,17 @@
 //! its length in 1..4 bytes. OpenH264 takes Annex B start codes, so the
 //! decoder rewrites each sample and prepends the SPS/PPS on keyframes.
 
-use openh264::decoder::Decoder;
+use openh264::OpenH264API;
+use openh264::decoder::{Decoder, DecoderConfig, Flush};
 use openh264::formats::YUVSource;
 
 use crate::player::RgbaFrame;
 
 pub struct H264Decoder {
     dec: Decoder,
+    /// The avcC payload, kept so the decoder can be rebuilt after an error
+    /// (OpenH264 loses its parameter sets when a decode fails).
+    avcc: Vec<u8>,
     nal_len: usize,
     /// Annex B SPS/PPS from `avcC`, prepended to every keyframe sample.
     headers: Vec<u8>,
@@ -21,8 +25,9 @@ impl H264Decoder {
     /// size (1..4 bytes).
     pub fn new(avcc: &[u8], nal_len: usize) -> Result<Self, String> {
         let headers = avcc_to_annexb_headers(avcc)?;
-        let dec = Decoder::new().map_err(|e| format!("openh264 init: {e}"))?;
-        Ok(H264Decoder { dec, nal_len: nal_len.clamp(1, 4), headers, last_size: None })
+        let nal_len = nal_len.clamp(1, 4);
+        let dec = make_decoder(avcc)?;
+        Ok(H264Decoder { dec, avcc: avcc.to_vec(), nal_len, headers, last_size: None })
     }
 
     /// Decodes one access unit. Returns a frame when the decoder produced one
@@ -55,7 +60,10 @@ impl H264Decoder {
             Ok(None) => return Ok(None),
             Err(e) => {
                 // A damaged packet must not stop playback; the next keyframe
-                // resumes clean decoding.
+                // resumes clean decoding. Rebuild the decoder so the failed
+                // session's lost parameter sets do not turn every later
+                // sample into dsNoParamSets.
+                self.dec = make_decoder(&self.avcc)?;
                 return Err(format!("h264 decode: {e}"));
             }
         };
@@ -69,7 +77,8 @@ impl H264Decoder {
         Ok(Some(RgbaFrame { pts: 0.0, width: w as u32, height: h as u32, pixels }))
     }
 
-    /// Drains frames the decoder buffered for reordering.
+    /// Drains frames the decoder buffered for reordering, in presentation
+    /// order. The caller assigns each frame its pending timestamp.
     pub fn flush(&mut self) -> Vec<RgbaFrame> {
         let mut out = Vec::new();
         if let Ok(frames) = self.dec.flush_remaining() {
@@ -80,6 +89,7 @@ impl H264Decoder {
                 }
                 let mut pixels = vec![0u8; w * h * 4];
                 yuv.write_rgba8(&mut pixels);
+                self.last_size = Some((w as u32, h as u32));
                 out.push(RgbaFrame { pts: 0.0, width: w as u32, height: h as u32, pixels });
             }
         }
@@ -89,6 +99,18 @@ impl H264Decoder {
     pub fn frame_size(&self) -> Option<(u32, u32)> {
         self.last_size
     }
+}
+
+/// Builds a decoder with automatic flushing turned off. The crate default
+/// (`Flush::Flush`) flushes the reorder buffer after every packet; on Main and
+/// High profile streams with B-frames that fails with `dsOutOfMemory` after a
+/// few frames and then loses the parameter sets. OpenH264 reorders internally
+/// and emits frames in presentation order; `flush_remaining` drains the tail
+/// when the stream ends.
+fn make_decoder(_avcc: &[u8]) -> Result<Decoder, String> {
+    let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
+    Decoder::with_api_config(OpenH264API::from_source(), config)
+        .map_err(|e| format!("openh264 init: {e}"))
 }
 
 /// Extracts SPS and PPS from an `avcC` payload and writes them as Annex B.

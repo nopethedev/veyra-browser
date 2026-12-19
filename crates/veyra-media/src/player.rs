@@ -50,7 +50,7 @@ struct SharedState {
     audio_samples: u64,
     end_of_stream: bool,
     /// Presentation timestamps of frames the H.264 decoder still holds.
-    pending_pts: VecDeque<f64>,
+    pending_pts: Vec<f64>,
     /// Latest epoch; jobs carrying an older epoch are stale (seek/flush).
     epoch: u64,
 }
@@ -81,7 +81,7 @@ impl MediaPlayer {
                 audio_frames_decoded: 0,
                 audio_samples: 0,
                 end_of_stream: false,
-                pending_pts: VecDeque::new(),
+                pending_pts: Vec::new(),
                 epoch: 0,
             }),
             stop: AtomicBool::new(false),
@@ -220,6 +220,9 @@ fn worker_loop(shared: Arc<Shared>) {
         };
         match job {
             Job::InitVideo { avcc, nal_len } => {
+                // A new decoder session starts here: frames buffered for
+                // reordering by the old decoder will never come out.
+                lock_state(&shared).pending_pts.clear();
                 video = None;
                 match H264Decoder::new(&avcc, nal_len) {
                     Ok(d) => video = Some(d),
@@ -251,9 +254,12 @@ fn worker_loop(shared: Arc<Shared>) {
                 match dec.decode(&data, keyframe) {
                     Ok(Some(mut frame)) => {
                         let mut s = lock_state(&shared);
-                        // If the decoder buffered frames for reordering, the
-                        // oldest pending timestamp belongs to this picture.
-                        let stamp = s.pending_pts.pop_front().unwrap_or(pts);
+                        // OpenH264 reorders B-frames and emits pictures in
+                        // presentation order. Inputs arrive in decode order, so
+                        // the current sample joins the waiting timestamps and
+                        // the output picture takes the smallest one.
+                        s.pending_pts.push(pts);
+                        let stamp = take_earliest_pts(&mut s.pending_pts).unwrap_or(pts);
                         frame.pts = stamp;
                         s.video_size = Some((frame.width, frame.height));
                         let key = (stamp.max(0.0) * 1000.0).round() as u64;
@@ -268,13 +274,12 @@ fn worker_loop(shared: Arc<Shared>) {
                         shared.frame_seq.fetch_add(1, Ordering::Relaxed);
                     }
                     Ok(None) => {
-                        lock_state(&shared).pending_pts.push_back(pts);
+                        lock_state(&shared).pending_pts.push(pts);
                     }
                     Err(e) => {
                         let mut s = lock_state(&shared);
-                        s.pending_pts.push_back(pts);
                         if s.errors.len() < 16 {
-                            s.errors.push(e);
+                            s.errors.push(format!("{e} (video pts={pts:.3} key={keyframe})"));
                         }
                     }
                 }
@@ -304,7 +309,7 @@ fn worker_loop(shared: Arc<Shared>) {
                     let flushed = dec.flush();
                     let mut s = lock_state(&shared);
                     for mut frame in flushed {
-                        let stamp = s.pending_pts.pop_front().unwrap_or(0.0);
+                        let stamp = take_earliest_pts(&mut s.pending_pts).unwrap_or(0.0);
                         frame.pts = stamp;
                         let key = (stamp.max(0.0) * 1000.0).round() as u64;
                         s.video_size = Some((frame.width, frame.height));
@@ -323,6 +328,17 @@ fn worker_loop(shared: Arc<Shared>) {
             }
         }
     }
+}
+
+/// Removes and returns the smallest timestamp waiting for a decoded picture.
+fn take_earliest_pts(q: &mut Vec<f64>) -> Option<f64> {
+    let mut best: Option<usize> = None;
+    for i in 0..q.len() {
+        if best.is_none_or(|b| q[i] < q[b]) {
+            best = Some(i);
+        }
+    }
+    best.map(|i| q.swap_remove(i))
 }
 
 fn push_error(shared: &Shared, e: String) {

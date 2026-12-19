@@ -7,7 +7,7 @@
 //! through `update_frames`.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -73,6 +73,13 @@ pub struct MediaElement {
     pub tracks: Vec<veyra_media::InitTrack>,
     pub samples: Vec<StoredSample>,
     pub pushed_max: f64,
+    /// (track, pts bits) already handed to the decoder worker. Frames arrive
+    /// in decode order, so B-frames have lower pts than the frame before them;
+    /// a "pts above the last pushed" filter dropped them, and dedup that way
+    /// also skipped audio interspersed with video. The key set remembers only
+    /// what was really pushed (a repeated segment after a player retry is
+    /// skipped without losing reordered frames).
+    pushed_keys: HashSet<(u32, bool, u64)>,
     pub buffered: Vec<(f64, f64)>,
     pub network_state: u16,
     pub ready_state: u16,
@@ -125,6 +132,7 @@ impl MediaElement {
             tracks: Vec::new(),
             samples: Vec::new(),
             pushed_max: -1.0,
+            pushed_keys: HashSet::new(),
             buffered: Vec::new(),
             network_state: NETWORK_EMPTY,
             ready_state: HAVE_NOTHING,
@@ -173,6 +181,7 @@ impl MediaElement {
         self.tracks.clear();
         self.samples.clear();
         self.pushed_max = -1.0;
+        self.pushed_keys.clear();
         self.buffered.clear();
         self.network_state = NETWORK_EMPTY;
         self.ready_state = HAVE_NOTHING;
@@ -478,6 +487,7 @@ impl MediaHub {
             el.duration = dur;
             el.samples = timed;
             el.pushed_max = -1.0;
+            el.pushed_keys.clear();
             el.buffered = if dur > 0.0 { vec![(0.0, dur)] } else { Vec::new() };
             if el.player.is_none() {
                 el.player = Some(MediaPlayer::new());
@@ -514,12 +524,17 @@ impl MediaHub {
         let epoch = el.epoch;
         let mut last = el.pushed_max;
         for s in &el.samples {
-            if !all && s.pts <= el.pushed_max + 1e-6 {
-                continue;
-            }
             if !s.pts.is_finite() {
                 continue;
             }
+            // Audio and video track ids can repeat across source buffers, so
+            // the kind is part of the key: pts alone collides between a video
+            // frame and an audio sample and would drop one of them.
+            let key = (s.track_id, s.is_video, s.pts.to_bits());
+            if !all && el.pushed_keys.contains(&key) {
+                continue;
+            }
+            el.pushed_keys.insert(key);
             if s.is_video {
                 player.push_video(epoch, s.pts, s.keyframe, (*s.data).clone());
             } else {
@@ -629,6 +644,7 @@ impl MediaHub {
         el.seeking = true;
         el.seek_started_ms = now;
         el.pushed_max = -1.0;
+        el.pushed_keys.clear();
         if let Some(p) = el.player.as_mut() {
             let epoch = p.flush();
             el.epoch = epoch;
@@ -697,6 +713,10 @@ impl MediaHub {
                 s.pts >= audio_start - 1e-6 && s.pts <= t + 3.0
             };
             if !window {
+                continue;
+            }
+            let key = (s.track_id, s.is_video, s.pts.to_bits());
+            if !el.pushed_keys.insert(key) {
                 continue;
             }
             if s.is_video {
@@ -997,6 +1017,23 @@ impl MediaHub {
         }
         if init_changed {
             if let Some(init) = &init {
+                // A new init segment can carry different codec parameters
+                // (adaptive quality switch). The decoder must then be rebuilt
+                // with the new avcC/ESDS, otherwise later samples reference
+                // frames the old parameter sets cannot decode (dsRefLost).
+                let codec_key = |tracks: &[veyra_media::InitTrack], video: bool| -> Option<(Vec<u8>, usize)> {
+                    tracks.iter().find(|t| (t.kind == TrackKind::Video) == video).and_then(|t| match &t.codec {
+                        Codec::Avc { avcc, nal_len } => Some((avcc.clone(), *nal_len)),
+                        Codec::Aac { asc, .. } => Some((asc.clone(), 0)),
+                        _ => None,
+                    })
+                };
+                if codec_key(&el.tracks, true) != codec_key(&init.tracks, true) {
+                    el.inited_video = false;
+                }
+                if codec_key(&el.tracks, false) != codec_key(&init.tracks, false) {
+                    el.inited_audio = false;
+                }
                 el.tracks = init.tracks.clone();
                 if let Some(d) = init.duration_secs {
                     if d.is_finite() && d > 0.0 && !el.duration.is_finite() {

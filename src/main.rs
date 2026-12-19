@@ -379,7 +379,7 @@ fn shot(args: &[String]) -> ExitCode {
     let flags = parse_flags(args);
     if flags.positional.len() < 2 {
         eprintln!(
-            "usage: veyra shot <url> <out.png> [--width N] [--height N] [--wait MS] [--scroll Y] \
+            "usage: veyra shot <url> <out.png> [--width N] [--height N] [--wait MS] [--after MS] [--scroll Y] \
              [--full-page] [--script JS] [--hover X,Y] [--focus SELECTOR]"
         );
         return ExitCode::FAILURE;
@@ -391,6 +391,9 @@ fn shot(args: &[String]) -> ExitCode {
         if let Err(e) = page.run_js(js) {
             eprintln!("script error: {e}");
         }
+    }
+    if flags.after > 0 {
+        page.run_event_loop_for(flags.after);
     }
     // Live-state pseudo-classes, so a :hover or :focus rule can be rendered
     // and compared. A normal load leaves both unset.
