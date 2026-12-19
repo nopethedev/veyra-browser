@@ -96,13 +96,20 @@ fn direct_src_plays_seeks_and_paints() {
         &mut page,
         r#"(function(){var v=document.getElementById('v');
             v.pause(); var pa=v.paused; var a=v.currentTime;
-            v.currentTime=1.2; var b=v.currentTime;
+            v.currentTime=1.2; var b=v.currentTime; var sk=v.seeking;
             v.playbackRate=2; v.play();
-            return JSON.stringify({paused:pa,a:a,b:b});})()"#,
+            return JSON.stringify({paused:pa,a:a,b:b,seeking:sk});})()"#,
     );
     assert!(out.contains(r#""paused":true"#), "{out}");
     assert!(out.contains(r#""b":1.2"#), "{out}");
+    assert!(out.contains(r#""seeking":true"#), "seeking must read true during the seek: {out}");
     page.run_event_loop_for(300);
+    let out = json(
+        &mut page,
+        r#"(function(){var v=document.getElementById('v');return JSON.stringify({seeking:v.seeking,ev:window.__events.slice()});})()"#,
+    );
+    assert!(out.contains(r#""seeking":false"#), "seek did not finish: {out}");
+    assert!(out.contains("seeking") && out.contains("seeked"), "{out}");
     let out = json(
         &mut page,
         r#"(function(){var v=document.getElementById('v');return JSON.stringify({ct:v.currentTime,paused:v.paused,rate:v.playbackRate});})()"#,
@@ -176,3 +183,4 @@ fn autoplay_requires_muted_or_user_gesture() {
     assert!(out.contains(r#""muted":"resolved""#), "{out}");
     assert!(out.contains(r#""paused":false"#), "{out}");
 }
+

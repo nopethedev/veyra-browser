@@ -76,6 +76,8 @@ pub struct MediaElement {
     pub playback_rate: f64,
     pub default_playback_rate: f64,
     pub seeking: bool,
+    /// When the current seek started (ms), for the decoded-or-timeout check.
+    seek_started_ms: f64,
     pub ended: bool,
     pub error: Option<(u16, String)>,
     fired_loadstart: bool,
@@ -126,6 +128,7 @@ impl MediaElement {
             playback_rate: 1.0,
             default_playback_rate: 1.0,
             seeking: false,
+            seek_started_ms: 0.0,
             ended: false,
             error: None,
             fired_loadstart: false,
@@ -168,6 +171,7 @@ impl MediaElement {
         self.current_time = 0.0;
         self.duration = f64::NAN;
         self.seeking = false;
+        self.seek_started_ms = 0.0;
         self.ended = false;
         self.error = None;
         self.fired_loadstart = false;
@@ -612,6 +616,7 @@ impl MediaHub {
         el.last_timeupdate_emit = -1.0;
         el.last_tick_ms = now;
         el.seeking = true;
+        el.seek_started_ms = now;
         el.pushed_max = -1.0;
         if let Some(p) = el.player.as_mut() {
             let epoch = p.flush();
@@ -621,18 +626,11 @@ impl MediaHub {
         }
         el.events.push_back("seeking".into());
         // Re-enqueue from the keyframe at or before the target so decoding can
-        // start without waiting for a new segment.
+        // start without waiting for a new segment. The seek stays in progress
+        // (`seeking` reads true, the clock is frozen) until a later poll sees
+        // the target frame decoded, or the timeout passes when no frame can
+        // arrive (an unseekable region or an audio-only stream).
         self.push_seek_window(node, t);
-        if let Some(el) = self.elements.get_mut(&node) {
-            el.seeking = false;
-            el.events.push_back("seeked".into());
-            if let Some(p) = el.player.as_ref() {
-                let eos = p.is_end_of_stream();
-                if eos {
-                    el.events.push_back("timeupdate".into());
-                }
-            }
-        }
     }
 
     fn push_seek_window(&mut self, node: NodeId, t: f64) {
@@ -758,6 +756,20 @@ impl MediaHub {
             let frames = player.stats().0;
             let has_video = el.tracks.iter().any(|t| t.kind == TrackKind::Video);
             let has_frame = !has_video || frames > 0;
+            if el.seeking {
+                let target_ready = if has_video {
+                    player.frame_at(el.current_time).is_some()
+                } else {
+                    !el.tracks.is_empty() || el.duration.is_finite()
+                };
+                if target_ready || now - el.seek_started_ms >= 400.0 {
+                    el.seeking = false;
+                    el.events.push_back("seeked".into());
+                    if player.is_end_of_stream() {
+                        el.events.push_back("timeupdate".into());
+                    }
+                }
+            }
             if el.fired_metadata && has_frame && el.ready_state < HAVE_FUTURE_DATA {
                 el.ready_state = HAVE_FUTURE_DATA;
                 if el.duration.is_finite() && el.duration > 0.0 && el.buffered.iter().any(|r| r.1 >= el.duration - 0.05) {
