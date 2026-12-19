@@ -6749,17 +6749,15 @@ impl Page {
     /// taking it over; the CLI leaves it unset for reproducible timing.
     pub fn set_frame_budget(&mut self, budget: Option<Duration>) {
         self.frame_budget = budget;
-        // A frame-sized load slice is useless if one script turn can run for
-        // minutes inside it. Windowed pages get a short per-turn wall cap so
-        // the shell can handle the top bar between load steps; CLI and
-        // screenshot callers keep the interpreter's generous default.
-        if budget.is_some() {
-            let ms = std::env::var("VEYRA_WINDOW_JS_TURN_MS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(2_000);
-            self.js.set_turn_limit_ms(ms);
-        }
+    }
+
+    /// Caps how long one script turn in a windowed page may run. This is a
+    /// separate knob from `set_frame_budget`: `perf_page` sets a frame budget
+    /// after settling to fetch lazy images like the window does, and must not
+    /// inherit the window's JS turn cap (which aborted legitimate multi-second
+    /// Polymer hydration timers as "script exceeded its time limit").
+    pub fn set_js_turn_limit_ms(&mut self, ms: u64) {
+        self.js.set_turn_limit_ms(ms);
     }
 
     /// Pumps timers, observers and late stylesheets, giving up after `budget`.

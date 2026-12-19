@@ -9,6 +9,17 @@ use std::time::Duration;
 /// How long one load step in the window may spend before the shell paints.
 const FRAME_BUDGET: Duration = Duration::from_millis(300);
 
+/// Wall-clock cap for one script turn in the window. Polymer hydration of a
+/// watch page legitimately has timer turns several seconds long, so this is
+/// a runaway safety net, not a frame scheduler; the frame budget still lets
+/// the shell paint between load steps.
+fn window_js_turn_limit_ms() -> u64 {
+    std::env::var("VEYRA_WINDOW_JS_TURN_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30_000)
+}
+
 /// How many stylesheets deep a complete save follows `@import` and `url()`.
 /// A cycle stops earlier, because a URL that was already fetched is never
 /// fetched again.
@@ -718,6 +729,7 @@ impl Browser {
                     let client = self.client.clone();
                     let mut page = Page::start_load(client, loaded, options);
                     page.set_frame_budget(Some(FRAME_BUDGET));
+                    page.set_js_turn_limit_ms(window_js_turn_limit_ms());
                     crate::extensions::attach_extension_page(&self.extensions, &mut page);
                     // Run content scripts before poll_load dispatches
                     // DOMContentLoaded; otherwise `document.addEventListener`
@@ -1067,6 +1079,7 @@ impl Browser {
 
     fn install(&mut self, tab_index: usize, index: Option<usize>, kind: NavKind, mut page: Page) {
         page.set_frame_budget(Some(FRAME_BUDGET));
+        page.set_js_turn_limit_ms(window_js_turn_limit_ms());
         self.attach_extensions(&mut page);
         if kind == NavKind::Navigate {
             self.record_visit(&page);
