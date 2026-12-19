@@ -2480,6 +2480,7 @@ dependencies = [
  "veyra-html",
  "veyra-js",
  "veyra-layout",
+ "veyra-media",
  "veyra-net",
  "veyra-paint",
 ]
