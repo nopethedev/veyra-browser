@@ -2539,7 +2539,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-media"
-version = "0.2.0"
+version = "0.2.0-alpha.1"
 dependencies = [
  "cpal",
  "openh264",
