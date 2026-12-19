@@ -2181,10 +2181,11 @@ fn install_dom_prototypes(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
     ] {
         forward(it, name, document.clone());
     }
+    // Tree mutation methods stay on Node.prototype so a polyfill patch there
+    // also reaches DocumentFragment and ShadyDOM's swapped ShadowRoot nodes.
     for name in [
         "querySelector", "querySelectorAll", "getElementById",
         "getElementsByTagName", "getElementsByClassName",
-        "appendChild", "insertBefore", "removeChild", "replaceChild",
     ] {
         forward(it, name, fragment.clone());
     }
@@ -2740,7 +2741,7 @@ pub(crate) fn collect_elements(doc: &Document) -> Vec<NodeId> {
         if doc.node(n).map(|node| node.is_element()).unwrap_or(false) {
             out.push(n);
         }
-        if let Some(root) = doc.shadow_root(n) {
+        if let Some(root) = doc.shadow_root(n).or_else(|| doc.shady_root(n)) {
             stack.extend(doc.children(root).iter().rev().copied());
         }
         stack.extend(doc.children(n).iter().rev().copied());
@@ -2859,6 +2860,31 @@ pub(crate) fn upgrade_element(it: &mut Interp, state: &Rc<RefCell<DomState>>, no
             define(proto_obj, "__data", Value::Object(new_object(None)));
         }
     }
+    // A binding may have assigned properties before the element was upgraded
+    // (for example Polymer template bindings on a custom element created in
+    // inert template content). Own data properties would shadow the class
+    // accessors installed during upgrade, so keep their values aside and
+    // re-apply them through the upgraded wrapper after construction.
+    let mut pre_props: Vec<(String, Value)> = Vec::new();
+    if let Some(obj) = wrapper.as_object().cloned() {
+        let mut o = obj.borrow_mut();
+        let keys: Vec<String> = o
+            .props
+            .iter()
+            .filter(|(k, p)| {
+                !k.starts_with("__")
+                    && p.get.is_none()
+                    && p.set.is_none()
+                    && !p.value.is_callable()
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in keys {
+            if let Some(p) = o.props.remove(&k) {
+                pre_props.push((k, p.value));
+            }
+        }
+    }
     if let (Some(obj), Some(proto)) = (wrapper.as_object().cloned(), proto) {
         set_wrapper_class(it, state, &obj, node, proto);
     }
@@ -2888,6 +2914,9 @@ pub(crate) fn upgrade_element(it: &mut Interp, state: &Rc<RefCell<DomState>>, no
     let construct_result = it.call_value(&ctor, wrapper.clone(), Vec::new());
     it.allow_class_call = false;
     state.borrow_mut().constructing_element = saved_constructing;
+    for (name, value) in pre_props {
+        let _ = it.set_member(wrapper.clone(), &name, value);
+    }
     if let Err(err) = construct_result {
         // A constructor exception during upgrade is reported to the page's
         // error channel (as the HTML standard requires) rather than swallowed.
@@ -2969,7 +2998,7 @@ pub(crate) fn subtree_elements(doc: &Document, root: NodeId) -> Vec<NodeId> {
         if doc.is_element(n) {
             out.push(n);
         }
-        if let Some(shadow) = doc.shadow_root(n) {
+        if let Some(shadow) = doc.shadow_root(n).or_else(|| doc.shady_root(n)) {
             stack.extend(doc.children(shadow).iter().rev().copied());
         }
         stack.extend(doc.children(n).iter().rev().copied());

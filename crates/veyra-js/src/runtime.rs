@@ -223,6 +223,15 @@ pub struct Interp {
     /// wrapper as `this`; ordinary calls must not be able to do that.
     pub allow_class_call: bool,
     pub now: f64,
+    /// Nesting depth of timer callbacks; an `await` inside a timer must
+    /// suspend instead of synchronously driving the timer queue again.
+    pub timer_depth: usize,
+    /// Nesting depth of microtasks/host callbacks; an `await` in a task must
+    /// suspend so the page event loop can resume it when the promise settles.
+    pub task_depth: usize,
+    /// Nesting depth of synchronous await settling; reactions that run while
+    /// settling must suspend rather than start another timer drain.
+    pub settle_depth: usize,
     pub steps: u64,
     /// Source line of the statement currently executing, used in error stacks.
     pub current_line: u32,
@@ -406,6 +415,9 @@ impl Interp {
             intrinsics,
             host,
             microtasks: VecDeque::new(),
+            timer_depth: 0,
+            task_depth: 0,
+            settle_depth: 0,
             checkpoint_hook: None,
             timers: Vec::new(),
             next_timer: 1.0,
@@ -1514,7 +1526,10 @@ impl Interp {
         let mut count = 0;
         loop {
             while let Some(job) = self.microtasks.pop_front() {
-                job(self)?;
+                self.task_depth += 1;
+                let job_result = job(self);
+                self.task_depth -= 1;
+                job_result?;
                 self.check_turn()?;
                 count += 1;
                 if count > 100_000 {
@@ -1525,7 +1540,11 @@ impl Interp {
             // before the next task (Polymer and ShadyDOM schedule their
             // work through exactly this).
             let Some(hook) = self.checkpoint_hook.clone() else { break };
-            if !hook(self)? {
+            self.task_depth += 1;
+            let hooked_result = hook(self);
+            self.task_depth -= 1;
+            let hooked = hooked_result?;
+            if !hooked {
                 break;
             }
             count += 1;
@@ -1547,7 +1566,9 @@ impl Interp {
         // real time, otherwise every inline settle pushes idle and animation
         // work further into the future.
         let wall = self.host.now_ms();
+        self.settle_depth += 1;
         let result = self.pump_until_settled_inner(data);
+        self.settle_depth -= 1;
         self.now = wall;
         result
     }
@@ -1658,14 +1679,15 @@ impl Interp {
             // "script exceeded its step limit", even though no callback was
             // anywhere near it.
             self.begin_turn();
-            match &timer.callback {
-                Value::String(src) => {
-                    self.eval_script(src)?;
-                }
-                cb => {
-                    self.call_value(cb, Value::Undefined, timer.args)?;
-                }
-            }
+            self.timer_depth += 1;
+            self.task_depth += 1;
+            let timer_result = match &timer.callback {
+                Value::String(src) => self.eval_script(src),
+                cb => self.call_value(cb, Value::Undefined, timer.args),
+            };
+            self.task_depth -= 1;
+            self.timer_depth -= 1;
+            timer_result?;
             self.run_microtasks()?;
             ran += 1;
             if ran > 1000 {
@@ -1948,8 +1970,177 @@ impl Interp {
             return self.run_user_body(f, this_arg, args, self_value);
         }
         let (promise, data) = self.new_promise();
-        self.resume_async(f.clone(), this_arg, args, self_value, data, false, None, None);
+        let this = if f.node.is_arrow {
+            env_this(&f.closure)
+        } else if this_arg.is_nullish() {
+            Value::Object(self.global.clone())
+        } else {
+            this_arg
+        };
+        let gen = Rc::new(RefCell::new(GenState {
+            func: f.clone(),
+            this,
+            self_value,
+            args,
+            env: None,
+            started: false,
+            done: false,
+            path: vec![0],
+            sent: HashMap::new(),
+            delegates: HashMap::new(),
+            loops: Vec::new(),
+            envs: Vec::new(),
+            branch: Vec::new(),
+            stmt_state: Vec::new(),
+            pending: None,
+            suspend_depth: 0,
+            steps: 0,
+            frame: 0,
+            delivery: None,
+            result: Value::Undefined,
+        }));
+        self.drive_async_gen(&gen, &data, GenStep::Next, Value::Undefined);
         Ok(promise)
+    }
+
+    /// Drives an async function's generator state: a plain `await` value
+    /// resumes immediately, a promise or thenable is adopted and the generator
+    /// resumes when it settles. Suspension and replay now follow the generator
+    /// path state, so an await inside a loop or `try` resumes where it stopped.
+    fn drive_async_gen(
+        &mut self,
+        gen: &Rc<RefCell<GenState>>,
+        data: &Rc<RefCell<PromiseData>>,
+        mut step: GenStep,
+        mut arg: Value,
+    ) {
+        loop {
+            let res = match self.generator_step(gen, step, arg) {
+                Ok(v) => v,
+                Err(e) => {
+                    let value = self.error_value(&e);
+                    self.reject_promise(data, value);
+                    return;
+                }
+            };
+            let done = self.get_member(res.clone(), "done").map(|v| v.truthy()).unwrap_or(false);
+            let value = self.get_member(res, "value").unwrap_or(Value::Undefined);
+            if done {
+                self.resolve_promise(data, value);
+                return;
+            }
+            match self.classify_async_await(gen, data, value) {
+                ModuleAwaitAction::Next(v) => {
+                    step = GenStep::Next;
+                    arg = v;
+                }
+                ModuleAwaitAction::Throw(v) => {
+                    step = GenStep::Throw;
+                    arg = v;
+                }
+                ModuleAwaitAction::Waiting => return,
+                ModuleAwaitAction::Failed(e) => {
+                    let value = self.error_value(&e);
+                    self.reject_promise(data, value);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn classify_async_await(
+        &mut self,
+        gen: &Rc<RefCell<GenState>>,
+        data: &Rc<RefCell<PromiseData>>,
+        value: Value,
+    ) -> ModuleAwaitAction {
+        if let Some(obj) = value.as_object() {
+            let promise = match &obj.borrow().kind {
+                ObjKind::Promise(p) => Some(p.clone()),
+                _ => None,
+            };
+            if let Some(pd) = promise {
+                return self.async_await_promise(gen, data, pd);
+            }
+            let then = match self.get_from_object(&obj, "then", &value) {
+                Ok(t) => t,
+                Err(e) => return ModuleAwaitAction::Throw(self.error_value(&e)),
+            };
+            if then.is_callable() {
+                let (adapted, adata) = self.new_promise();
+                let resolve = self.native("await.resolve", 1, {
+                    let adata = adata.clone();
+                    move |it: &mut Interp, _, args: Vec<Value>| {
+                        it.resolve_promise(&adata, args.first().cloned().unwrap_or(Value::Undefined));
+                        Ok(Value::Undefined)
+                    }
+                });
+                let reject = self.native("await.reject", 1, {
+                    let adata = adata.clone();
+                    move |it: &mut Interp, _, args: Vec<Value>| {
+                        it.reject_promise(&adata, args.first().cloned().unwrap_or(Value::Undefined));
+                        Ok(Value::Undefined)
+                    }
+                });
+                if let Err(e) = self.call_value(&then, value, vec![resolve, reject]) {
+                    return ModuleAwaitAction::Throw(self.error_value(&e));
+                }
+                return self.async_await_promise(gen, data, adata);
+            }
+        }
+        ModuleAwaitAction::Next(value)
+    }
+
+    fn async_await_promise(
+        &mut self,
+        gen: &Rc<RefCell<GenState>>,
+        data: &Rc<RefCell<PromiseData>>,
+        pd: Rc<RefCell<PromiseData>>,
+    ) -> ModuleAwaitAction {
+        let (state, value) = {
+            let d = pd.borrow();
+            (d.state, d.value.clone())
+        };
+        if state == PromiseState::Pending
+            && self.timer_depth == 0
+            && self.task_depth == 0
+            && self.settle_depth == 0
+        {
+            if let Err(e) = self.pump_until_settled(&pd) {
+                return ModuleAwaitAction::Throw(self.error_value(&e));
+            }
+            let (state, value) = {
+                let d = pd.borrow();
+                (d.state, d.value.clone())
+            };
+            match state {
+                PromiseState::Fulfilled => return ModuleAwaitAction::Next(value),
+                PromiseState::Rejected => return ModuleAwaitAction::Throw(value),
+                PromiseState::Pending => {}
+            }
+        }
+        match state {
+            PromiseState::Fulfilled => ModuleAwaitAction::Next(value),
+            PromiseState::Rejected => ModuleAwaitAction::Throw(value),
+            PromiseState::Pending => {
+                let ok_gen = gen.clone();
+                let ok_data = data.clone();
+                let on_ok = self.native("asyncAwaitResume", 1, move |it: &mut Interp, _, args: Vec<Value>| {
+                    let v = args.first().cloned().unwrap_or(Value::Undefined);
+                    it.drive_async_gen(&ok_gen, &ok_data, GenStep::Next, v);
+                    Ok(Value::Undefined)
+                });
+                let err_gen = gen.clone();
+                let err_data = data.clone();
+                let on_err = self.native("asyncAwaitReject", 1, move |it: &mut Interp, _, args: Vec<Value>| {
+                    let v = args.first().cloned().unwrap_or(Value::Undefined);
+                    it.drive_async_gen(&err_gen, &err_data, GenStep::Throw, v);
+                    Ok(Value::Undefined)
+                });
+                self.promise_then(&pd, on_ok, on_err);
+                ModuleAwaitAction::Waiting
+            }
+        }
     }
 
     fn resume_async(
@@ -5928,7 +6119,9 @@ impl Interp {
                                 // The interpreter is synchronous. Drain the microtask
                                 // queue (promise reactions, async continuations) so
                                 // awaits on work that is already resolving can settle.
-                                self.pump_until_settled(&p)?;
+                                if self.timer_depth == 0 && self.task_depth == 0 && self.settle_depth == 0 {
+                                    self.pump_until_settled(&p)?;
+                                }
                                 let (state, value) = {
                                     let d = p.borrow();
                                     (d.state, d.value.clone())

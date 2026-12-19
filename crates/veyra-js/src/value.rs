@@ -1046,6 +1046,37 @@ pub fn set_object_proto(obj: &ObjRef, proto: Option<ObjRef>) {
     if let Some(old) = old {
         let same = proto.as_ref().is_some_and(|p| Rc::ptr_eq(p, &old));
         if !same && old.borrow().props.contains_key("__veyra_dom_api") {
+            // Only copy API members the new prototype chain does not provide.
+            // A ShadyDOM ShadyRoot reuses a DocumentFragment node and swaps
+            // its prototype to ShadyRoot.prototype: the polyfill's logical
+            // appendChild/insertBefore/accessors must win over the node API.
+            // Copying every API member as an own property shadowed them.
+            let provided = |name: &str| {
+                let mut cur = proto.clone();
+                while let Some(p) = cur {
+                    let prop = p.borrow().props.get(name).cloned();
+                    if let Some(prop) = prop {
+                        // The engine's forwarding stubs on interface prototypes
+                        // dispatch back to the wrapper's own method. They do
+                        // not provide an implementation, so keep the node API
+                        // method when a polyfill swaps the prototype.
+                        let stub = prop
+                            .value
+                            .as_object()
+                            .map(|o| {
+                                let o = o.borrow();
+                                o.props.contains_key("__veyra_forward")
+                                    || o.props.contains_key("__veyra_non_node_event_target")
+                            })
+                            .unwrap_or(false);
+                        if !stub {
+                            return true;
+                        }
+                    }
+                    cur = p.borrow().proto.clone();
+                }
+                false
+            };
             let inherited: Vec<(String, Prop)> = old
                 .borrow()
                 .props
@@ -1055,7 +1086,7 @@ pub fn set_object_proto(obj: &ObjRef, proto: Option<ObjRef>) {
                 .collect();
             let mut o = obj.borrow_mut();
             for (k, v) in inherited {
-                if !o.props.contains_key(&k) {
+                if !o.props.contains_key(&k) && !provided(&k) {
                     o.props.insert(k, v);
                 }
             }

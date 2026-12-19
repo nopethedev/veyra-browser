@@ -675,6 +675,45 @@ Fixed in the engine and pinned by existing testsite rows (so the testsite stays
   calls `polymerController.attributeChangedCallbackWrapper` when the element
   has no own `attributeChangedCallback`.
 
+### Round 129 follow-up: title, search and player layout (2026-12-19)
+
+Same-day continuation of the YouTube pass on the next commit. Changes:
+
+- ShadyDOM roots are traversed by element collection and lifecycle walks
+  (`Document.shady_roots` host mapping, ShadyRoot parent helpers), and
+  `DocumentFragment` no longer forwards `appendChild`/`insertBefore`/
+  `removeChild`/`replaceChild` so ShadyDOM's `Node.prototype` patch wins.
+  Prototype swapping skips engine forward stubs, and custom element upgrade
+  keeps pre-upgrade own data properties across the prototype swap. Result:
+  `yt-formatted-string` metadata and result titles render.
+- `hidden` reflects the content attribute with mutation records on both the
+  wrapper and `Element.prototype`, and ignores Polymer Resin's `"zClosurez"`
+  rejection sentinel so boolean bindings do not hide content.
+- Async functions use the generator path-state driver with task/timer/settle
+  depth guards; testsite assertions for hidden reflection/prototype, template
+  cloning and custom element pre-upgrade properties are folded into existing
+  DOM rows (still 164 checks).
+
+Current observed state (1280x900, release binary, 3 s wait):
+- **Home**: title `YouTube`; history-off message is shown in `ytd-browse`
+  (locale/session has no recommendations, same as Chromium); `ytd-browse`
+  `[72,56,604,416]`; 3 console errors (promise `undefined`). The viewport
+  screenshot is still white.
+- **Watch**: document title and `h1 yt-formatted-string` both show
+  `Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)`
+  (`ytd-watch-metadata [16,575,880,210]`, title `[16,577,644,24]`). The real
+  `#player` is inside `#primary-inner` at `[16,68,880,495]`; the server
+  skeleton `#player.skeleton` remains under `BODY` at `[0,56,1280,48]`.
+  `<video>` is `[24,80,806,453]` with readyState 0. 3 console errors (promise
+  `undefined`) plus 1 timer error (`__shady_insertBefore` on null).
+- **Search**: title `lofi music - YouTube`; `ytd-two-column-search-results-
+  renderer` is visible (`hidden=false`, `display:flex`, `[96,112,1160,7076]`);
+  result titles render (`lofi hip hop radio ...`); 6 result rows in the
+  latest run (6-12 across runs vs Chromium 19); first row `[96,112,1160,162]`
+  vs Chromium 281 because `ytd-thumbnail` is `500x0` while its image is
+  `500x500`; 6 console errors (4 promise `undefined`, `Error: Bi`, TypeError
+  reading `message`).
+
 Current observed state (same build):
 
 - **Home**: document title `YouTube`; `ytd-app` and `ytd-rich-grid-renderer`
@@ -713,12 +752,14 @@ Out of reach by design:
   pipeline. No video or audio plays here, including unprotected videos. The
   player's zero height follows from the missing video metadata
   (`height-ratio: NaN`), not from a CSS padding rule.
-- **Remaining engine gaps**: `yt-attributed-string`/ShadyDOM `_renderSelf`
-  recursion and PolySi attribute/render lifecycle still block metadata title
-  text; Polymer `dataChanged`/search contents commands do not run
-  automatically; unhandled promise rejections are reported late/as
-  `undefined`; several page scripts still hit null elements. Home, search and
-  watch therefore render as blank shells, not usable pages.
+- **Remaining engine gaps**: home/watch screenshots are still white (paint
+  order/background or screenshot cache issue); search thumbnails compute
+  `500x0` (image `500x500`) so rows are shorter than Chromium; the watch
+  skeleton is not removed; unhandled promise rejections are reported late/as
+  `undefined`; a timer still calls `__shady_insertBefore` on null; search
+  results are 6-12 vs Chromium 19 and the guide-data handler hits a TypeError.
+  Home, watch and search now have real DOM text/layout, but are not yet fully
+  usable pages.
 
 ## Remaining
 

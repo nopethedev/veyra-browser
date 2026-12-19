@@ -706,11 +706,9 @@ impl Parser {
 
     fn parse_await_expr(&mut self) -> Result<Expr, ParseError> {
         self.bump();
-        let id = if self.module_mode && self.fn_depth == 0 {
-            Some(next_yield_id())
-        } else {
-            None
-        };
+        // Every await gets a suspension id; async functions run on the same
+        // resumable generator machinery as module top-level await.
+        let id = Some(next_yield_id());
         Ok(Expr::Await(Box::new(self.parse_unary()?), id))
     }
 

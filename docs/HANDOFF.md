@@ -5606,6 +5606,62 @@ initial 16px font; `getComputedStyle` for SVG text does not serialize
 presentation-attribute `font-size` or `letter-spacing`; Dawn's search sprite
 still could not be retested because `dawn.dev` DNS did not resolve.
 
+### Round 129: YouTube title, search and player layout (2026-12-19)
+
+**Target.** Continue the YouTube pass from `e8b845a` on branch
+`freebuff/fbeb3cb74dd602662765f8ca` until metadata/result titles, search
+visibility and the watch player layout render in the DOM and layout tree.
+
+**What changed.** `crates/veyra-dom/src/node.rs`: `Document.shady_roots`
+(host -> ShadyDOM root) and ShadyRoot-aware `is_in_document`.
+`crates/veyra-engine/src/bindings.rs`: element collection and subtree walks
+follow shady roots; ShadyRoot lifecycle covers logical children; fragment
+forward stubs for tree mutation removed; upgrade preserves pre-upgrade own
+data properties. `crates/veyra-engine/src/dom_api.rs`: Shady parent helpers
+keep logical ShadyRoot parents; `hidden` setter records mutations/observed
+attributes and ignores Polymer Resin's `"zClosurez"` sentinel; `hidden`
+accessor added to `Element.prototype`. `crates/veyra-js/src/value.rs`:
+prototype copies skip engine forward stubs. `crates/veyra-js/src/runtime.rs`
+and `parser.rs`: async function generator/path-state driver with depth guards.
+`testsite/public/tests.js`: assertions folded into the existing DOM rows for
+hidden reflection/prototype, template attribute cloning and custom element
+pre-upgrade properties (still 164 rows).
+
+**Evidence (1280x900, 3 s wait; logs/screenshots in `artifacts/youtube/`).**
+- Home: `YouTube`; history-off message in `ytd-browse` `[72,56,604,416]`;
+  3 console errors (promise `undefined`); viewport screenshot still white.
+- Watch: title text renders in `h1 yt-formatted-string` and `ytd-watch-metadata`
+  `[16,575,880,210]`; real `#player` in `#primary-inner`
+  `[16,68,880,495]`; skeleton `#player` still under `BODY` `[0,56,1280,48]`;
+  `<video>` readyState 0; 3 promise errors + 1 null `__shady_insertBefore`
+  timer error; screenshot still header-only.
+- Search: title `lofi music - YouTube`; results renderer visible
+  (`display:flex`, `[96,112,1160,7076]`), first row `[96,112,1160,162]`,
+  title text renders; 6 rows in latest run (6-12 across runs vs Chromium 19);
+  thumbnail `500x0` (image `500x500`); 6 console errors (4 promise
+  `undefined`, `Error: Bi`, TypeError reading `message`). Full-page screenshot
+  now shows results.
+
+**Round 129 gate (measured):** `cargo test --release --locked --workspace
+--no-fail-fast` **906 passed, 0 failed, 1 ignored**; `scroll_repaint` **9/9**;
+layout conformance **155/155**; testsite **164/164 in Veyra and 164/164 in
+Chromium**. Perf testsite 1024x768 direct `--frames=200`:
+`paint_overdraw_px=387314` (<=390k), `paint_overdraw_extra_px=406453`
+(<=410k), `full_frame_paints=1`, `damage_only_paints=200`,
+`paint_check_diff=0`, document height 11409. Checks `--frames=200
+--paintcheck=1 --scrollcheck=24 --boxcheck=1 --bottomcheck=1`:
+`paint_overdraw_px=371752`, `paint_overdraw_extra_px=390837`,
+`full_frame_paints=4`, `damage_only_paints=199`, paint diff 0, scroll check 24
+steps maxdiff 0, ROWCHECK boxes=1029 boxes_diff=0 table_boxes=689 table_diff=0
+metrics/text/image/content diffs 0 (`max_delta=0.0002`), content
+`1024.00x11409.20`, BOTTOMCHECK `differing_bytes=0`.
+
+**Remaining.** Home/watch screenshots still paint blank/header-only; search
+thumbnail `500x0` and row height 162 vs 281; watch skeleton not removed;
+search result count 6-12 vs 19; console promise `undefined`, `Error: Bi`,
+TypeError and null `__shady_insertBefore` timer error. DRM/Widevine playback
+remains out of reach by design. Android/Windows/macOS builds not verified.
+
 ### Round 128: YouTube compatibility pass (2026-12-19)
 
 **Target.** Load YouTube home, watch and search; record crash/console/layout

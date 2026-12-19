@@ -105,6 +105,10 @@ pub struct Document {
     pub body: Option<NodeId>,
     /// Shadow trees: host element -> shadow root node.
     pub shadow_roots: NodeMap<NodeId>,
+    /// Host -> ShadyDOM root fragment. These roots emulate shadow trees in the
+    /// light tree, so layout and `shadow_root()` keep ignoring them; lifecycle
+    /// walks use this map to reach their children.
+    pub shady_roots: NodeMap<NodeId>,
     /// Reverse map: shadow root -> host element.
     pub shadow_hosts: NodeMap<NodeId>,
     /// Slot element -> assigned light-DOM nodes.
@@ -143,6 +147,7 @@ impl Document {
             head: None,
             body: None,
             shadow_roots: Default::default(),
+            shady_roots: Default::default(),
             shadow_hosts: Default::default(),
             template_contents: Default::default(),
             slot_assignments: Default::default(),
@@ -304,6 +309,7 @@ impl Document {
         self.nodes.clear();
         self.nodes.shrink_to_fit();
         self.shadow_roots.clear();
+        self.shady_roots.clear();
         self.shadow_hosts.clear();
         self.slot_assignments.clear();
         self.assigned_slot.clear();
@@ -333,7 +339,12 @@ impl Document {
     /// (the ShadyDOM compatibility layer builds its own fragment).
     pub fn set_shadow_host(&mut self, root: NodeId, host: NodeId) {
         self.shadow_hosts.insert(root, host);
+        self.shady_roots.insert(host, root);
         self.bump_child_epoch();
+    }
+
+    pub fn shady_root(&self, host: NodeId) -> Option<NodeId> {
+        self.shady_roots.get(&host).copied()
     }
 
     /// Attaches a shadow root to `host`, or returns the existing one.

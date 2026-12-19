@@ -295,10 +295,33 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         node,
         |_, st, n| Ok(Value::Bool(st.borrow().doc.attr(n, "hidden").is_some())),
         |_, st, n, v| {
-            if v.truthy() {
+            // Polymer's DOM sanitizer returns its "innocuous string" sentinel
+            // ("zClosurez") when it rejects a binding value. Treat the sentinel
+            // as an absent value so a rejected boolean binding does not hide
+            // the element.
+            let closure_sentinel = v.as_str() == Some("zClosurez");
+            if v.truthy() && !closure_sentinel {
                 set_attribute(st, n, "hidden", "");
             } else {
-                st.borrow_mut().doc.remove_attr(n, "hidden");
+                let mut s = st.borrow_mut();
+                if s.doc.attr(n, "hidden").is_some() {
+                    let old = s.doc.attr(n, "hidden").map(|v| v.to_string());
+                    s.doc.remove_attr(n, "hidden");
+                    if s.observed_attributes
+                        .get(&n)
+                        .map(|attrs| attrs.iter().any(|a| a == "hidden"))
+                        .unwrap_or(false)
+                    {
+                        s.attribute_changes.push((n, "hidden".to_string(), old, None));
+                    }
+                    s.note_mutation(Mutation {
+                        kind: "attributes",
+                        target: n,
+                        added: vec![],
+                        removed: vec![],
+                        attribute: Some("hidden".to_string()),
+                    });
+                }
             }
             Ok(())
         },
@@ -3110,6 +3133,26 @@ fn place_pending_slots(state: &Rc<RefCell<DomState>>, host: NodeId) {
     }
 }
 
+fn is_shady_root_value(v: &Value) -> bool {
+    let mut cur = v.as_object().cloned();
+    while let Some(o) = cur {
+        if o.borrow().props.contains_key("_renderSelf") {
+            return true;
+        }
+        cur = o.borrow().proto.clone();
+    }
+    false
+}
+
+fn shady_current_parent(shady: &ObjRef) -> Value {
+    shady
+        .borrow()
+        .props
+        .get("parentNode")
+        .map(|p| p.value.clone())
+        .unwrap_or(Value::Undefined)
+}
+
 fn set_shady_parent(it: &mut Interp, state: &Rc<RefCell<DomState>>, child: NodeId, parent: NodeId) {
     let child_value = wrap(it, state, child);
     let parent_value = wrap(it, state, parent);
@@ -3120,6 +3163,12 @@ fn set_shady_parent(it: &mut Interp, state: &Rc<RefCell<DomState>>, child: NodeI
             .get("__shady")
             .and_then(|p| p.value.as_object().cloned());
         if let Some(shady) = shady {
+            // ShadyDOM sets the logical parent (a ShadyRoot) before it makes
+            // the backing native DOM insertion. Keep that logical parent; the
+            // engine only fills in the native parent when ShadyDOM has not.
+            if is_shady_root_value(&shady_current_parent(&shady)) {
+                return;
+            }
             define(&shady, "parentNode", parent_value);
         }
     }
@@ -3134,6 +3183,10 @@ fn clear_shady_parent(it: &mut Interp, state: &Rc<RefCell<DomState>>, child: Nod
             .get("__shady")
             .and_then(|p| p.value.as_object().cloned());
         if let Some(shady) = shady {
+            let current = shady_current_parent(&shady);
+            if current.is_undefined() || is_shady_root_value(&current) {
+                return;
+            }
             define(&shady, "parentNode", Value::Undefined);
         }
     }
@@ -3442,6 +3495,40 @@ pub fn install_prototype_methods(it: &mut Interp, state: &Rc<RefCell<DomState>>)
                 Ok(Value::Null)
             }
         }));
+    }
+    if let Some(obj) = element_proto {
+        // `hidden` reflects the content attribute on the interface prototype,
+        // as it does on HTMLElement in browsers. Template compilers inspect
+        // the prototype to decide whether a binding is a property or an
+        // attribute binding.
+        let st = state.clone();
+        let get = it.native("get hidden", 0, move |it, this, _| {
+            let node = node_of(it, &this)?;
+            Ok(Value::Bool(st.borrow().doc.attr(node, "hidden").is_some()))
+        });
+        let st2 = state.clone();
+        let set = it.native("set hidden", 1, move |it, this, args| {
+            let node = node_of(it, &this)?;
+            let value = arg(&args, 0);
+            let closure_sentinel = value.as_str() == Some("zClosurez");
+            let mut s = st2.borrow_mut();
+            if value.truthy() && !closure_sentinel {
+                let old = s.doc.attr(node, "hidden").map(|v| v.to_string());
+                if old.as_deref() != Some("") {
+                    s.doc.set_attr(node, "hidden", "");
+                    s.note_mutation(Mutation { kind: "attributes", target: node, added: vec![], removed: vec![], attribute: Some("hidden".into()) });
+                }
+            } else if s.doc.attr(node, "hidden").is_some() {
+                let old = s.doc.attr(node, "hidden").map(|v| v.to_string());
+                s.doc.remove_attr(node, "hidden");
+                if s.observed_attributes.get(&node).map(|a| a.iter().any(|x| x == "hidden")).unwrap_or(false) {
+                    s.attribute_changes.push((node, "hidden".into(), old, None));
+                }
+                s.note_mutation(Mutation { kind: "attributes", target: node, added: vec![], removed: vec![], attribute: Some("hidden".into()) });
+            }
+            Ok(Value::Undefined)
+        });
+        define_accessor(&obj, "hidden", Some(get), Some(set), true);
     }
     for obj in [document_proto, fragment_proto].into_iter().flatten() {
         define(&obj, "querySelector", it.native("querySelector", 1, {
