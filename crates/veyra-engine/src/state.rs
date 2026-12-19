@@ -638,7 +638,11 @@ impl DomState {
     }
 
     /// A stylesheet was added to the document (a `<link>` finished loading).
+    #[track_caller]
     pub fn mark_sheets_dirty(&mut self) {
+        if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() {
+            eprintln!("[dirty] mark_sheets_dirty from {}", std::panic::Location::caller());
+        }
         self.dirty = true;
         self.geom_epoch += 1;
         self.layout_full = true;
@@ -646,17 +650,25 @@ impl DomState {
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
     }
 
+    /// A CSS rule was added to or removed from a `<style>` element through
+    /// CSSOM (`sheet.insertRule`/`deleteRule`). Unlike a whole new `<link>` or
+    /// `<style>`, this can often be applied incrementally: restyle treats it as
+    /// a sheet change and invalidates only the elements the new rule matches,
+    /// and layout stays incremental when their boxes move. Polymer's ShadyCSS
+    /// inserts component rules one at a time while a page boots; forcing the
+    /// full cascade and a full layout for each rule made every pump of a large
+    /// app pay a whole-document layout.
+    pub fn mark_rule_dirty(&mut self) {
+        self.dirty = true;
+        self.doc_sheets_dirty = true;
+        self.full_restyle = false;
+        self.mutation_seq = self.mutation_seq.wrapping_add(1);
+    }
+
+    #[track_caller]
     pub fn mark_dirty(&mut self) {
         if std::env::var_os("VEYRA_DEBUG_DIRTY").is_some() {
-            let bt = std::backtrace::Backtrace::force_capture().to_string();
-            let site = bt
-                .lines()
-                .filter(|l| l.contains("crates/veyra-engine/src") && !l.contains("state.rs"))
-                .next()
-                .unwrap_or("?")
-                .trim()
-                .to_string();
-            eprintln!("[dirty] mark_dirty (full restyle) from {site}");
+            eprintln!("[dirty] mark_dirty (full restyle) from {}", std::panic::Location::caller());
         }
         if std::env::var_os("VEYRA_DEBUG_LOAD").is_some() {
             eprintln!("[restyle] mark_dirty forces the full cascade");
@@ -1139,9 +1151,16 @@ impl DomState {
         }
         if geom {
             self.geom_epoch += 1;
-            if full {
-                self.layout_full = true;
-            }
+            // `full` here means the changed styles need a full repaint (a
+            // transform, opacity, stacking, position or pseudo-element change
+            // can move pixels outside the changed box). It does not mean the
+            // whole document must be laid out again: the changed nodes are in
+            // `layout_dirty`, and the incremental pass relayouts their
+            // subtrees (or declines and page.rs falls back to a full layout
+            // when a change really does reach the whole tree). Setting
+            // `layout_full` here made every player UI update (a transform
+            // animation or a pseudo-element appearing) pay a full-document
+            // layout on a 10,000-element page.
             // A changed element with no box of its own (an SVG's contents) is
             // repainted through the nearest ancestor box, which the paint pass
             // resolves from these ids.

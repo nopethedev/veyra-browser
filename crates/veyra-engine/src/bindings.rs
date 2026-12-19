@@ -2616,7 +2616,7 @@ pub fn wrap(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) -> Val
                 };
                 ins.borrow_mut().push((index, rule.clone()));
                 st2.borrow_mut().extra_css.push(rule);
-                st2.borrow_mut().mark_dirty();
+                st2.borrow_mut().mark_rule_dirty();
                 Ok(Value::Number(index as f64))
             }));
             let st2 = st.clone();
@@ -2634,7 +2634,7 @@ pub fn wrap(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) -> Val
                     if let Some(p) = s.extra_css.iter().position(|r| *r == text) {
                         s.extra_css.remove(p);
                     }
-                    s.mark_dirty();
+                    s.mark_rule_dirty();
                 }
                 Ok(Value::Undefined)
             }));

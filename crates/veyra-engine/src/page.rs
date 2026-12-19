@@ -6083,8 +6083,12 @@ impl Page {
             }
         }
         let turn_started = Instant::now();
-        for _ in 0..4 {
-            if expired(deadline) {
+        for round in 0..4 {
+            // Always give due timers one pass: the initial microtask drain
+            // above is not bounded by the slice deadline, so checking it here
+            // first skipped every timer on a page whose promise work alone
+            // exceeded the budget.
+            if round > 0 && expired(deadline) {
                 break;
             }
             let ws_ran = self.pump_websocket_events();
