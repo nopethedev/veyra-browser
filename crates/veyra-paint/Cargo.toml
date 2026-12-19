@@ -10,11 +10,17 @@ veyra-common.workspace = true
 veyra-css.workspace = true
 veyra-dom.workspace = true
 veyra-layout.workspace = true
-fontdue = "0.9"
-rustybuzz = "0.20"
+freetype-sys = "0.23"
+harfbuzz-sys = { version = "0.8", default-features = false }
 png = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 wuff = "0.2.10"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Android has no system FreeType/HarfBuzz development packages; build both
+# from the sources bundled in the crates with the NDK clang/clang++.
+freetype-sys = { version = "0.23", features = ["bundled"] }
+harfbuzz-sys = { version = "0.8", default-features = false, features = ["bundled"] }
 
 [dev-dependencies]
 veyra-html.workspace = true

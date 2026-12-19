@@ -6,6 +6,10 @@ starts from facts instead of guesses.
 
 ## How to verify
 
+Native build prerequisites are FreeType and HarfBuzz with `pkg-config`
+(`libfreetype-dev libharfbuzz-dev pkg-config` on Debian/Ubuntu; `brew install
+freetype harfbuzz pkg-config` on macOS; vcpkg on Windows).
+
 ```bash
 cargo build --release && cargo test --release --workspace
 export LD_LIBRARY_PATH=$PWD/artifacts/sysroot/usr/lib/x86_64-linux-gnu
@@ -46,6 +50,28 @@ Layout, measured with `scripts/layout_conformance.mjs` (case count in brackets):
 - **Intrinsic sizing**: `max-content`/`min-content` apply `text-transform`,
   count the space between adjacent inline content, sum a grid's columns, and
   measure bare text in a flex container with the initial flex-item style.
+
+Text rendering and shaping (Round 127):
+
+- **Native FreeType + HarfBuzz text stack.** Glyphs are loaded, hinted,
+  measured and rasterised by native FreeType (grayscale `FT_LOAD_DEFAULT` /
+  `FT_RENDER_MODE_NORMAL`; face ascender/descender/height and OS/2 metrics) and
+  runs are shaped by native HarfBuzz over the original Unicode text, so kerning,
+  standard ligatures, Arabic joining and possible visual ordering come from the
+  font's OpenType tables. Downloaded `@font-face` faces (TTF/OTF/WOFF/WOFF2)
+  and bundled DejaVu faces share the same path; variable `wght`/`opsz` axes are
+  applied to both FreeType and HarfBuzz. Shaped glyph advances are FreeType's
+  hinted base plus HarfBuzz's GPOS delta rounded to whole pixels before
+  `letter-spacing` is added, matching Chromium's 1x layout (for example
+  DejaVu `Square` is 57 px in both engines, and the details-marker fixture's
+  spans 53/57/51/59/41 match Chromium exactly). `letter-spacing` disables
+  `liga`/`clig` as browsers do. Pinned by 9 `veyra-paint` font unit tests
+  (Arabic visual order, ligatures, kerning, hinted advances, family/style
+  resolution), layout conformance 155/155 and testsite 164/164 in both engines.
+  Desktop builds link shared `libfreetype`/`libharfbuzz` and need them at
+  runtime; Android builds use the crates' bundled sources (not verified on this
+  VM, which has no Android NDK/SDK). `docs/HANDOFF.md` Round 127 records the
+  build changes, gate counters and CI staging.
 
 JavaScript and CSS APIs:
 
@@ -624,15 +650,39 @@ scroll delta that is not a whole number of pixels falls back to a full repaint
 
 Ordered by how much they cost on real pages.
 
-1. **Web-font advance widths at small sizes.** A variable font (`Mona Sans`,
-   `@fontsource` wght axis) measured in both engines after the `file:` fix
-   below: 16px/400 Chromium 544.0 → Veyra 535.9, 16px/700 554.0 → 561.9,
-   32px/400 656.0 → 657.1. At 32px the two agree to 0.2%; at 16px they differ
-   by ~1.5% because Chromium's FreeType path rounds hinted advances to whole
-   pixels while Veyra keeps the font's fractional advances. Long lines can
-   therefore wrap one word earlier or later. Most of what the ledger blamed on
-   shaping was really the `file:` fallback: local pages fell back to DejaVu
-   Sans and measured 6–17% wide.
+1. **Text stack approximations after Round 127 (FreeType + HarfBuzz).** The
+   pure-Rust `fontdue` path and the old web-font hinted-advance gap are gone:
+   native FreeType supplies hinted metrics/rasterisation and HarfBuzz shapes
+   kerning, ligatures, Arabic joining and variable `wght`/`opsz`. Remaining
+   approximations and gaps:
+   - **Native library dependency.** Desktop builds link shared
+     `libfreetype`/`libharfbuzz` (system packages on Linux/macOS; vcpkg DLLs
+     staged for Windows). The Linux/macOS release archives do not bundle those
+     shared libraries, so the runtime machine needs them installed. Android
+     builds switch both crates to bundled sources and need the NDK C/C++
+     compilers, but that path was not built here (no NDK/SDK/JDK). The
+     Windows/macOS CI steps were not run here either.
+   - **Font sources.** Only the bundled DejaVu Sans/Serif/Mono faces and
+     downloaded `@font-face` faces are used; there is no system-font discovery
+     beyond those, no color glyphs (COLR/sbix), no bitmap strikes and no
+     vertical-text layout.
+   - **OpenType controls.** HarfBuzz runs with its default features (turning
+     `liga`/`clig` off under letter-spacing); `font-feature-settings`,
+     `font-kerning` and `font-variant-*` are not plumbed into shaping.
+     `font-variation-settings` is unsupported: only the `wght` and `opsz`
+     design axes are set, all other axes keep their defaults.
+   - **Faces and styles.** Missing bold/italic faces are synthesised in
+     software (embolden/skew) rather than selected from a real face; runs split
+     at face boundaries for fallback, so kerning/ligatures cannot span two
+     faces. Antialiasing is grayscale only, not LCD subpixel.
+   - **Hinting/rounding.** Advances are grid-fitted to whole CSS pixels to match
+     Chromium's 1x FreeType layout; unusual fonts, variable-font instances or
+     fractional-DPI/subpixel layouts can still differ by a fraction and wrap or
+     space differently. All 155 layout-conformance cases, the details-marker
+     text spans and the testsite metric rows currently match Chromium.
+   - The old `shape.rs`/`arabic_tables.rs` modules stay compiled with their
+     existing tests, but painting/shaping no longer uses their precomputed
+     presentation-form substitution; HarfBuzz shapes original Unicode.
 2. **Narrow grid leftovers.** Repeated tracks (`repeat(auto-fill|auto-fit,
    ...)`), `inline-grid` intrinsic/layout sizing, `minmax()` flex factors,
    percentage bounds and keyword maximums (`auto`, `min-content`, `max-content`),

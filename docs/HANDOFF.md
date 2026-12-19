@@ -938,9 +938,11 @@ Veyra** and **161/161 in Chromium**.
 
 Environment note: this VM has no GPU. Chromium needs
 `artifacts/sysroot` (`python3 artifacts/fetch-libs.py`), and WebGL needs
-lavapipe: `artifacts/gpu-sysroot` with `libvulkan1`, `mesa-vulkan-drivers` and
-`libllvm17t64`, `lvp_icd.x86_64.json`'s `library_path` rewritten to the local
-copy, then `VK_ICD_FILENAMES` plus both sysroot lib dirs on `LD_LIBRARY_PATH`.
+  lavapipe: `artifacts/gpu-sysroot` with `libvulkan1`, `mesa-vulkan-drivers` and
+  its current LLVM runtime (`libllvm20` for noble-updates Mesa 25.2), and a
+  `lvp_icd.x86_64.json` copy of `lvp_icd.json` whose `library_path` names the
+  local `libvulkan_lvp.so`, then `VK_ICD_FILENAMES` plus both sysroot lib dirs
+  on `LD_LIBRARY_PATH`.
 Without that the testsite reports 160/161 (`Graphics / WebGL context: FAIL (no
 WebGL)`), which is the missing adapter, not a code failure.
 
@@ -5604,6 +5606,105 @@ initial 16px font; `getComputedStyle` for SVG text does not serialize
 presentation-attribute `font-size` or `letter-spacing`; Dawn's search sprite
 still could not be retested because `dawn.dev` DNS did not resolve.
 
+### Round 127: native FreeType + HarfBuzz text stack (2026-12-19)
+
+**Target picked:** the approved replacement of the pure-Rust `fontdue` /
+`rustybuzz` path with native **FreeType** (rasterisation, hinting, metrics) and
+**HarfBuzz** (shaping: kerning, ligatures, complex scripts and variable axes).
+The working tree had no R127 partial change from the stopped chat; the branch
+was clean at `377ac72`.
+
+**What changed.**
+
+- `crates/veyra-paint/Cargo.toml` drops `fontdue`/`rustybuzz` and depends on
+  `freetype-sys = "0.23"` and `harfbuzz-sys = "0.8"`
+  (`default-features = false`; system libraries through `pkg-config` on
+  desktop). For `target_os = "android"` both crates use their `bundled`
+  sources because Android has no FreeType/HarfBuzz development packages;
+  `scripts/android-env.sh` now exports the NDK `CXX_*` compilers HarfBuzz's
+  C++ source needs. `Cargo.lock` is updated.
+- `crates/veyra-paint/src/fonts.rs` is rewritten around two native states.
+  `FtState` owns a raw `FT_Library`, lazily opens faces from the bundled
+  DejaVu bytes or downloaded `@font-face` bytes, sets the size with
+  `FT_Set_Char_Size` at 1/64 px, applies variable `wght`/`opsz` with
+  `FT_Set_Var_Design_Coordinates` (other axes keep their defaults), loads glyphs
+  with `FT_LOAD_DEFAULT` and rasterises with `FT_Render_Glyph` in grayscale
+  `FT_RENDER_MODE_NORMAL` hinting. `face_metrics` reads the FreeType face
+  ascender/descender/height; `char_widths` reads `OS/2.xAvgCharWidth` and the
+  face bbox through `FT_Get_Sfnt_Table`. `HbState` caches one
+  `hb_font_t` per face/weight/size at `scale = upem` (with the same variable
+  axes), reuses one `hb_buffer_t`, and shapes the original Unicode text with
+  `hb_shape`; `liga`/`clig` are turned off when `letter-spacing` is non-zero.
+  Each shaped glyph's advance is the FreeType hinted base plus HarfBuzz's GPOS
+  delta, **rounded to a whole pixel** before `letter-spacing` is added. That
+  last rounding matches Chromium's 1x FreeType layout: HarfBuzz's fractional
+  pair adjustment (for example DejaVu `Square`'s `r` at 6.66 px) must grid-fit
+  to 7 px or the run is 0.34 px short and Chromium-matched boxes fail.
+  Glyph caches include the face/flags, glyph id, 1/64 px size and weight;
+  advances are cached per (face, weight, size, glyph). `TextMeasure::shape`
+  returns the input unchanged because HarfBuzz shapes original Unicode at
+  measure and paint time; `shape.rs`/`arabic_tables.rs` remain compiled for
+  their existing helpers/tests but the paint path no longer substitutes
+  presentation forms.
+- `crates/veyra-paint/src/painter.rs` (`draw_run`, `draw_text`) and
+  `crates/veyra-engine/src/canvas_api.rs` draw every run through
+  `FontSystem::shape_run`, which handles face fallback and returns glyphs in
+  visual left-to-right order for both directions. Per-character fallback and
+  kern shortcuts are gone.
+- Native build/packaging/docs: `README.md` lists `libfreetype`/`libharfbuzz` +
+  `pkg-config` prerequisites for Linux/macOS and vcpkg for Windows;
+  `.github/workflows/build-alpha.yml` and `build-windows.yml` install them
+  (apt, brew, vcpkg + pkgconfiglite), stage the vcpkg runtime DLLs next to the
+  Windows executable and upload them with the artifact. `docs/HANDOFF.md` and
+  `COMPATIBILITY.md` record the new stack and its remaining approximations.
+  **Not built or verified here:** no Android NDK/SDK/JDK, Windows toolchain or
+  macOS host is present, so the Android bundled-source path and the
+  Linux-hosted Windows/macOS CI steps are documented but unverified.
+
+**Covered by tests.** `veyra-paint` has 9 font unit tests (now 83 tests in the
+crate): hinted web-font base advances, embedded `ff`/`office`/`K` FreeType
+advances, HarfBuzz ligatures, HarfBuzz kerning, letter-spacing disabling
+ligatures, and Arabic joining/visual order (`مرحبا` glyph ids 5253→5338), plus
+the existing family/style tests. The layout regression fixture spans were
+rechecked in Chromium (`Closed` 53, `Square` 57, `Big` 51, `Second` 59,
+`Third` 41 CSS px); with whole-pixel advance grid-fitting Veyra matches all
+five exactly, so no stored text fixture needed changing. `layout_conformance`
+remains 155/155.
+
+**Round 127 gate (measured):** `cargo test --release --locked --workspace`
+(plus `--no-fail-fast`; local VM run used
+`CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` because
+thin-LTO linking each of the ~60 integration test binaries took minutes)
+**906 passed, 0 failed, 1 ignored**; `scroll_repaint` **9/9**; layout
+conformance **155/155** cases match Chromium; testsite **164/164 in Veyra and
+164/164 in Chromium**. Perf on the testsite at 1024x768, direct normal-mode run
+(`--frames=200`): `paint_overdraw_px=387900` (≤390k),
+`paint_overdraw_extra_px=407057` (≤410k), `full_frame_paints=1`,
+`damage_only_paints=200`, `paint_check_diff=0`, `scroll_check_maxdiff=0`,
+document height 11409. Checks run (`--frames=200 --paintcheck=1
+--scrollcheck=24 --boxcheck=1 --bottomcheck=1`):
+`paint_overdraw_px=371368`, `paint_overdraw_extra_px=390471`,
+`full_frame_paints=4`, `damage_only_paints=199`, box/table/metric/text/image/
+content diffs 0 (`max_delta=0.0002`), bottom check `differing_bytes=0`, paint
+diff 0, scroll check 24 steps `maxdiff=0`, content `1024.00x11409.20`, document
+height 11409. A separate `--rowmut=1 --boxcheck=1` probe inserted/removed a
+result row and reported boxes/table/metrics/text/image/content diffs 0
+(`max_delta=0.0000`). The `--frames=200` direct run is the one that produces
+200 damage-only paints; the default 48 frames produces 48 damage paints.
+
+**Limits (also in `COMPATIBILITY.md`).** Desktop builds link shared
+libfreetype/libharfbuzz, so the runtime machine needs them too (standard on
+Linux desktops; the Linux/macOS CI archives do not bundle them; Windows archives
+copy the vcpkg DLLs). Only the bundled DejaVu faces and downloaded webfonts are
+available — no system-font discovery, color glyphs (COLR/sbix), bitmap strikes
+or vertical text. `font-feature-settings`/`font-kerning`/`font-variant-*` are
+not passed to HarfBuzz (default OpenType features apply; ligatures turn off
+under letter-spacing); only `wght`/`opsz` variable axes are set
+(`font-variation-settings` remains unsupported); synthetic bold/oblique are
+approximated in software for missing faces; mixed-face runs shape per face
+segment; antialiasing is grayscale, not LCD subpixel. The Android bundled
+source path and Windows/macOS CI remain unverified on this VM.
+
 ### Round 126: CSS Grid spanning-item track sizing (2026-12-18)
 
 **Target picked:** the narrow grid leftovers in `COMPATIBILITY.md` Remaining #2,
@@ -5879,10 +5980,12 @@ Ranked by how many of the 31 sweep pages each one visibly affects.
   structural pages (CSS2's 18%/20%, Dawn collection's +154px, Python docs'
   +69px) before touching formulas. Keep `cargo test --workspace`,
   `node scripts/layout_conformance.mjs` (132) and the 161-check testsite green.
-2. **Decide glyph rasterisation with the user.** The final ~8.3% text pixel floor
-   is dominated by fontdue versus FreeType coverage, not advances. Ask before
-   adding a native font library; if the answer is no, document the floor and move
-   to layout/height outliers instead.
+2. **Native text stack is in (Round 127).** FreeType rasterisation/hinting/
+   metrics and HarfBuzz shaping now replace fontdue/rustybuzz; the remaining
+   text approximations are listed in `COMPATIBILITY.md` Remaining #1 (no
+   color/bitmap glyphs, no system-font discovery, limited OpenType feature
+   plumbing, Android/Windows/macOS native packaging unverified here). Measure
+   text-led pages again before touching font formulas.
 3. **usa.gov's GTM callback** — 42.4% at 1440 and 46.8% at 1024, still the worst
    page. Its heights are close (−5.8%) but content is laid out differently; GTM
    hits the step limit. Root-cause the first large divergence with `--first=80`,
@@ -5953,7 +6056,10 @@ explicit refusals; evidence is in the closed-gaps section. Sweep numbers are
 recorded there; compare builds only against the same Chromium captures, and
 never report live-content swings as code wins.
 
-Build: cargo build --release -p veyra
+Build: cargo build --release -p veyra; prerequisites are libfreetype/libharfbuzz
+  and pkg-config (Ubuntu: libfreetype-dev libharfbuzz-dev pkg-config;
+  macOS: brew install freetype harfbuzz pkg-config; Windows: vcpkg freetype
+  harfbuzz + pkgconfiglite)
 Test:  cargo test --workspace
 Perf:  cargo build --release -p veyra-engine --example perf_page, then
   VEYRA_LOAD_BUDGET_MS=300 node scripts/perf_sweep.mjs --set=wide --viewports=1024
@@ -5975,11 +6081,13 @@ Current open levers: script-driven restyles (>256 dirty nodes restyle the
 whole document; IANA's DataTables load, Dawn's ~2 s of style); extension
 filters on worker threads; CSS2's 18%/20.12% table diff;
 Dawn collection's +154px and Python docs' +69px heights; HN's separate-table 860.8 vs 856.8 and 12px
-spacing; glyph rasterisation, which needs a native font library and the user's
-explicit approval; and usa.gov's GTM callback at ~42% pixel diff at 1440.
+spacing; usa.gov's GTM callback at ~42% pixel diff at 1440. The native text
+stack (FreeType + HarfBuzz) is in as of Round 127; its remaining approximations
+are in COMPATIBILITY.md Remaining #1.
 
 Rules: rank fixes by page count, not the worst page; report honest before/after
 medians and name live-content captures; treat dawn-product's Shopify challenge
-as an excluded capture; never add native dependencies without asking. Do not
-claim a visual fix without a measured sweep or a rendered check.
+as an excluded capture; FreeType and HarfBuzz are approved native dependencies;
+ask before adding any other native dependency. Do not claim a visual fix without
+a measured sweep or a rendered check.
 ```

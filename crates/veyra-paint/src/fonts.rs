@@ -1,12 +1,18 @@
-//! Font loading, shaping (advance-width based) and glyph rasterisation.
+//! Font loading, shaping and glyph rasterisation.
 //!
 //! Veyra ships DejaVu fonts so that pages render identically regardless of
-//! what the operating system provides.
+//! what the operating system provides. Text is shaped with native HarfBuzz
+//! (kerning, ligatures, complex scripts and variable-font axes) and glyphs are
+//! rasterised and measured with native FreeType (hinting, metrics and
+//! outlines), matching the stack Chromium uses.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::ffi::c_char;
+use std::ptr::null_mut;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-use fontdue::{Font, FontSettings};
+use freetype_sys as ft;
+use harfbuzz_sys as hb;
 use veyra_layout::{FontMetrics, FontSpec, TextMeasure};
 
 const REGULAR: &[u8] = include_bytes!("../../../assets/fonts/DejaVuSans.ttf");
@@ -46,9 +52,7 @@ pub struct WebFace {
     pub italic: bool,
     /// Descriptor ranges of the `@font-face` rule that registered the face.
     pub desc: FaceDescriptor,
-    font: Font,
-    /// The decoded sfnt, kept for shaping: fontdue only knows the font's
-    /// default instance, while a page's text uses the axes its styles ask for.
+    /// The decoded sfnt, shared by FreeType and HarfBuzz.
     data: Arc<Vec<u8>>,
 }
 
@@ -94,77 +98,349 @@ impl FaceDescriptor {
     }
 }
 
-// Parsed embedded faces, shared by every `FontSystem` on this thread.
-//
-// Parsing DejaVu copies the tables fontdue needs and costs ~70 MB of
-// resident memory per set of five faces, which a browser should pay once per
-// process, not once per page: every navigation used to allocate (and, while
-// a page's Rc cycle lived, keep) a fresh 70 MB copy.
-thread_local! {
-    static BASE_FONTS: std::cell::RefCell<Option<Vec<Arc<Font>>>> =
-        const { std::cell::RefCell::new(None) };
+/// The bundled DejaVu faces, copied once per process. FreeType and HarfBuzz
+/// only read them; they are small (about 2.8 MB for all five) and shared.
+fn base_bytes() -> &'static Vec<Arc<Vec<u8>>> {
+    static BASE: OnceLock<Vec<Arc<Vec<u8>>>> = OnceLock::new();
+    BASE.get_or_init(|| {
+        [REGULAR, BOLD, OBLIQUE, SERIF, MONO]
+            .iter()
+            .map(|b| Arc::new(b.to_vec()))
+            .collect()
+    })
 }
 
-fn base_fonts() -> Vec<Arc<Font>> {
-    BASE_FONTS.with(|cell| {
-        if let Some(fonts) = cell.borrow().as_ref() {
-            return fonts.clone();
+fn ft_tag(s: &[u8; 4]) -> u64 {
+    ((s[0] as u64) << 24) | ((s[1] as u64) << 16) | ((s[2] as u64) << 8) | s[3] as u64
+}
+
+fn hb_tag(s: &[u8; 4]) -> u32 {
+    ((s[0] as u32) << 24) | ((s[1] as u32) << 16) | ((s[2] as u32) << 8) | s[3] as u32
+}
+
+/// One FreeType face, kept alive with the bytes it reads from.
+struct FtFace {
+    face: ft::FT_Face,
+    _data: Arc<Vec<u8>>,
+}
+
+impl Drop for FtFace {
+    fn drop(&mut self) {
+        unsafe {
+            ft::FT_Done_Face(self.face);
         }
-        let load = |bytes: &[u8]| {
-            Arc::new(
-                Font::from_bytes(bytes, FontSettings::default())
-                    .expect("embedded font must parse"),
+    }
+}
+unsafe impl Send for FtFace {}
+
+/// FreeType state for one [`FontSystem`]. Every call holds the mutex; faces
+/// are created lazily from the font bytes and reused for all sizes.
+struct FtState {
+    lib: ft::FT_Library,
+    faces: HashMap<usize, FtFace>,
+    /// Variable-axis tags per face, read once from `FT_Get_MM_Var`.
+    axes: HashMap<usize, Vec<u64>>,
+    /// Last size/variation prepared on a face, to skip redundant calls.
+    prepared: HashMap<usize, (u16, u32)>,
+}
+
+impl Drop for FtState {
+    fn drop(&mut self) {
+        self.faces.clear();
+        unsafe {
+            ft::FT_Done_FreeType(self.lib);
+        }
+    }
+}
+unsafe impl Send for FtState {}
+
+impl FtState {
+    fn new() -> Option<FtState> {
+        let mut lib: ft::FT_Library = null_mut();
+        let err = unsafe { ft::FT_Init_FreeType(&mut lib) };
+        if err != 0 || lib.is_null() {
+            return None;
+        }
+        Some(FtState {
+            lib,
+            faces: HashMap::new(),
+            axes: HashMap::new(),
+            prepared: HashMap::new(),
+        })
+    }
+
+    fn ensure_face(&mut self, face_idx: usize, data: &Arc<Vec<u8>>) -> Option<ft::FT_Face> {
+        if let Some(entry) = self.faces.get(&face_idx) {
+            return Some(entry.face);
+        }
+        let mut face: ft::FT_Face = null_mut();
+        let err = unsafe {
+            ft::FT_New_Memory_Face(
+                self.lib,
+                data.as_ptr(),
+                data.len() as ft::FT_Long,
+                0,
+                &mut face,
             )
         };
-        // Five DejaVu faces take about 115 ms to parse in series, which was
-        // three quarters of the cost of loading a one-line page. The parses
-        // are independent, so they run on the free cores and the page waits
-        // for the slowest one instead of the sum.
-        let bytes = [REGULAR, BOLD, OBLIQUE, SERIF, MONO];
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .min(bytes.len());
-        // Hand the faces out largest first: the wall clock is the makespan, so
-        // the biggest parse must not be the one that starts last.
-        let mut order: Vec<usize> = (0..bytes.len()).collect();
-        order.sort_by_key(|i| std::cmp::Reverse(bytes[*i].len()));
-        let debug = std::env::var_os("VEYRA_DEBUG_STARTUP").is_some();
-        let started = std::time::Instant::now();
-        let fonts = if workers > 1 {
-            let next = std::sync::atomic::AtomicUsize::new(0);
-            let slots: Vec<std::sync::Mutex<Option<Arc<Font>>>> =
-                (0..bytes.len()).map(|_| std::sync::Mutex::new(None)).collect();
-            std::thread::scope(|scope| {
-                for _ in 0..workers {
-                    let order = &order;
-                    let next = &next;
-                    let slots = &slots;
-                    scope.spawn(move || loop {
-                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&i) = order.get(k) else { break };
-                        let t = std::time::Instant::now();
-                        let font = load(bytes[i]);
-                        if debug {
-                            eprintln!("FONT face={i} bytes={} ms={}", bytes[i].len(), t.elapsed().as_millis());
-                        }
-                        *slots[i].lock().unwrap() = Some(font);
-                    });
-                }
-            });
-            slots
-                .into_iter()
-                .map(|slot| slot.into_inner().unwrap().expect("embedded font must load"))
-                .collect::<Vec<_>>()
-        } else {
-            bytes.iter().map(|bytes| load(bytes)).collect::<Vec<_>>()
-        };
-        if debug {
-            eprintln!("FONT all faces ready ms={}", started.elapsed().as_millis());
+        if err != 0 || face.is_null() {
+            return None;
         }
-        *cell.borrow_mut() = Some(fonts.clone());
-        fonts
-    })
+        self.faces.insert(
+            face_idx,
+            FtFace {
+                face,
+                _data: data.clone(),
+            },
+        );
+        Some(face)
+    }
+
+    /// Reads the design-space axes of a variable face, once.
+    fn face_axes(&mut self, face_idx: usize, face: ft::FT_Face) -> Vec<u64> {
+        if let Some(axes) = self.axes.get(&face_idx) {
+            return axes.clone();
+        }
+        let mut axes = Vec::new();
+        let flags = unsafe { (*face).face_flags };
+        if flags & ft::FT_FACE_FLAG_MULTIPLE_MASTERS != 0 {
+            let mut mm: *mut ft::FT_MM_Var = null_mut();
+            if unsafe { ft::FT_Get_MM_Var(face, &mut mm) } == 0 && !mm.is_null() {
+                let n = unsafe { (*mm).num_axis } as usize;
+                let ptr = unsafe { (*mm).axis };
+                for i in 0..n {
+                    axes.push(unsafe { (*ptr.add(i)).tag });
+                }
+                unsafe {
+                    ft::FT_Done_MM_Var(self.lib, mm);
+                }
+            }
+        }
+        self.axes.insert(face_idx, axes.clone());
+        axes
+    }
+
+    /// Sets pixel size (from a 1/64 px key) and variable axes (`wght`, `opsz`)
+    /// before loading glyphs or reading metrics.
+    fn prepare(&mut self, face_idx: usize, face: ft::FT_Face, weight: u16, size_q: u32) {
+        if self.prepared.get(&face_idx) == Some(&(weight, size_q)) {
+            return;
+        }
+        let size = (size_q as f32 / 64.0).max(0.01);
+        let char_height = ((size * 64.0).round() as ft::FT_Long).max(1);
+        unsafe {
+            ft::FT_Set_Char_Size(face, 0, char_height as ft::FT_F26Dot6, 72, 72);
+        }
+        let axes = self.face_axes(face_idx, face);
+        if !axes.is_empty() {
+            let mut coords: Vec<ft::FT_Fixed> = Vec::with_capacity(axes.len());
+            for tag in &axes {
+                // Until we read the defaults below, start from the requested
+                // values only for the two axes CSS sets.
+                let v = if *tag == ft_tag(b"wght") {
+                    weight as f32
+                } else if *tag == ft_tag(b"opsz") {
+                    size
+                } else {
+                    f32::NAN
+                };
+                coords.push(if v.is_nan() { 0 } else { (v * 65536.0).round() as ft::FT_Fixed });
+            }
+            // Keep the font's default for every axis we do not set.
+            let mut mm: *mut ft::FT_MM_Var = null_mut();
+            if unsafe { ft::FT_Get_MM_Var(face, &mut mm) } == 0 && !mm.is_null() {
+                let ptr = unsafe { (*mm).axis };
+                for (i, tag) in axes.iter().enumerate() {
+                    if *tag != ft_tag(b"wght") && *tag != ft_tag(b"opsz") {
+                        coords[i] = unsafe { (*ptr.add(i)).def };
+                    }
+                }
+                unsafe {
+                    ft::FT_Done_MM_Var(self.lib, mm);
+                }
+            }
+            unsafe {
+                ft::FT_Set_Var_Design_Coordinates(face, axes.len() as ft::FT_UInt, coords.as_ptr());
+            }
+        }
+        self.prepared.insert(face_idx, (weight, size_q));
+    }
+
+    fn char_index(&mut self, face_idx: usize, data: &Arc<Vec<u8>>, ch: char) -> Option<u32> {
+        let face = self.ensure_face(face_idx, data)?;
+        let gi = unsafe { ft::FT_Get_Char_Index(face, ch as ft::FT_ULong) };
+        Some(gi as u32)
+    }
+
+    /// Loads one glyph and returns its FreeType hinted advance and its
+    /// linear (unhinted) advance in pixels, without rasterising it.
+    fn load_advance(
+        &mut self,
+        face_idx: usize,
+        data: &Arc<Vec<u8>>,
+        weight: u16,
+        size_q: u32,
+        glyph_id: u32,
+    ) -> Option<(f32, f32)> {
+        let face = self.ensure_face(face_idx, data)?;
+        self.prepare(face_idx, face, weight, size_q);
+        let err = unsafe { ft::FT_Load_Glyph(face, glyph_id as ft::FT_UInt, ft::FT_LOAD_DEFAULT) };
+        if err != 0 {
+            return None;
+        }
+        let slot = unsafe { (*face).glyph };
+        if slot.is_null() {
+            return None;
+        }
+        let adv = unsafe { (*slot).advance.x as f32 / 64.0 };
+        let linear = unsafe { (*slot).linearHoriAdvance as f32 / 65536.0 };
+        Some((adv, linear))
+    }
+
+    /// Rasterises one glyph with FreeType's normal grayscale hinting.
+    fn rasterize(
+        &mut self,
+        face_idx: usize,
+        data: &Arc<Vec<u8>>,
+        weight: u16,
+        size_q: u32,
+        glyph_id: u32,
+    ) -> Option<Glyph> {
+        let face = self.ensure_face(face_idx, data)?;
+        self.prepare(face_idx, face, weight, size_q);
+        let err = unsafe { ft::FT_Load_Glyph(face, glyph_id as ft::FT_UInt, ft::FT_LOAD_DEFAULT) };
+        if err != 0 {
+            return None;
+        }
+        let slot = unsafe { (*face).glyph };
+        if slot.is_null() {
+            return None;
+        }
+        let advance = unsafe { (*slot).advance.x as f32 / 64.0 };
+        let err = unsafe { ft::FT_Render_Glyph(slot, ft::FT_RENDER_MODE_NORMAL) };
+        if err != 0 {
+            return Some(Glyph { width: 0, height: 0, xmin: 0, ymin: 0, advance, bitmap: Vec::new() });
+        }
+        let bitmap = unsafe { &(*slot).bitmap };
+        let width = bitmap.width.max(0) as usize;
+        let height = bitmap.rows.max(0) as usize;
+        let mut out = Vec::with_capacity(width * height);
+        if width > 0 && height > 0 && !bitmap.buffer.is_null() && bitmap.pixel_mode as i32 == ft::FT_PIXEL_MODE_GRAY as i32 {
+            let pitch = bitmap.pitch;
+            for y in 0..height {
+                let row = if pitch >= 0 {
+                    unsafe { bitmap.buffer.offset((y as isize) * pitch as isize) }
+                } else {
+                    unsafe { bitmap.buffer.offset((height as isize - 1 - y as isize) * -(pitch as isize)) }
+                };
+                let slice = unsafe { std::slice::from_raw_parts(row, width) };
+                out.extend_from_slice(slice);
+            }
+        } else {
+            out.resize(width * height, 0);
+        }
+        let xmin = unsafe { (*slot).bitmap_left };
+        let top = unsafe { (*slot).bitmap_top };
+        let ymin = top - height as i32;
+        Some(Glyph { width, height, xmin, ymin, advance, bitmap: out })
+    }
+}
+
+/// One HarfBuzz font, kept alive with the bytes its face reads from.
+struct HbFont {
+    font: *mut hb::hb_font_t,
+    _data: Arc<Vec<u8>>,
+}
+
+impl Drop for HbFont {
+    fn drop(&mut self) {
+        unsafe {
+            hb::hb_font_destroy(self.font);
+        }
+    }
+}
+unsafe impl Send for HbFont {}
+
+/// HarfBuzz state for one [`FontSystem`]: cached fonts per face/variation and
+/// one reusable shape buffer (the mutex serialises access).
+struct HbState {
+    fonts: HashMap<(usize, u16, u32), HbFont>,
+    buffer: *mut hb::hb_buffer_t,
+}
+
+impl Drop for HbState {
+    fn drop(&mut self) {
+        self.fonts.clear();
+        unsafe {
+            hb::hb_buffer_destroy(self.buffer);
+        }
+    }
+}
+unsafe impl Send for HbState {}
+
+impl HbState {
+    fn new() -> HbState {
+        HbState {
+            fonts: HashMap::new(),
+            buffer: unsafe { hb::hb_buffer_create() },
+        }
+    }
+
+    fn ensure_font(
+        &mut self,
+        face_idx: usize,
+        data: &Arc<Vec<u8>>,
+        weight: u16,
+        size_q: u32,
+        upem: u32,
+    ) -> Option<*mut hb::hb_font_t> {
+        let key = (face_idx, weight, size_q);
+        if let Some(f) = self.fonts.get(&key) {
+            return Some(f.font);
+        }
+        let font = unsafe {
+            let blob = hb::hb_blob_create(
+                data.as_ptr() as *const c_char,
+                data.len() as u32,
+                hb::HB_MEMORY_MODE_READONLY,
+                null_mut(),
+                None,
+            );
+            if blob.is_null() {
+                return None;
+            }
+            let face = hb::hb_face_create(blob, 0);
+            hb::hb_blob_destroy(blob);
+            if face.is_null() {
+                return None;
+            }
+            let font = hb::hb_font_create(face);
+            hb::hb_face_destroy(face);
+            if font.is_null() {
+                return None;
+            }
+            hb::hb_ot_font_set_funcs(font);
+            hb::hb_font_set_scale(font, upem as i32, upem as i32);
+            let size = size_q as f32 / 64.0;
+            let variations = [
+                hb::hb_variation_t { tag: hb_tag(b"wght"), value: weight as f32 },
+                hb::hb_variation_t { tag: hb_tag(b"opsz"), value: size },
+            ];
+            hb::hb_font_set_variations(font, variations.as_ptr(), variations.len() as u32);
+            font
+        };
+        if self.fonts.len() >= 256 {
+            self.fonts.clear();
+        }
+        self.fonts.insert(
+            key,
+            HbFont {
+                font,
+                _data: data.clone(),
+            },
+        );
+        Some(font)
+    }
 }
 
 /// Bounds the per-page caches. A feed that renders an hour of changing text
@@ -172,41 +448,30 @@ fn base_fonts() -> Vec<Arc<Font>> {
 /// alive for the lifetime of the tab.
 const GLYPH_CACHE_LIMIT: usize = 12_000;
 const RESOLVED_LIMIT: usize = 4_096;
+const WIDTH_CACHE_LIMIT: usize = 200_000;
+const ADVANCE_CACHE_LIMIT: usize = 100_000;
 
 pub struct FontSystem {
-    fonts: Vec<Arc<Font>>,
+    base: &'static Vec<Arc<Vec<u8>>>,
     /// Faces registered from `@font-face` rules, in load order.
     web: RwLock<Vec<WebFace>>,
     /// Resolved face per (family list, weight, italic), so layout does not
     /// re-walk the family list for every measured word.
     resolved: Mutex<HashMap<(String, u16, bool), usize>>,
-    cache: Mutex<HashMap<(u32, u32, u32), Arc<Glyph>>>,
-    /// Compiled rustybuzz shape plans per face and segment properties.
-    /// Building a plan walks the font's GSUB/GPOS lookups; doing it for
-    /// every measured word was about a seventh of IANA's load time.
-    plans: Mutex<HashMap<PlanKey, Arc<rustybuzz::ShapePlan>>>,
+    /// Rasterised glyph bitmaps keyed by (face/flags, glyph id, 1/64 px size,
+    /// weight).
+    cache: Mutex<HashMap<(u32, u32, u32, u32), Arc<Glyph>>>,
     /// Measured widths. Layout measures the same words many times per pass
     /// (intrinsic sizes, then the real layout, then every re-layout a script
     /// forces); on IANA's TLD table measuring was 30% of the load.
     widths: Mutex<HashMap<u64, Vec<WidthEntry>>>,
-    /// Parsed rustybuzz faces with their variation coordinates set, per
-    /// (face index, weight, size in quarter pixels). Parsing walks the
-    /// font's GSUB/GPOS lookups; doing it per shaped run was 7% of a load.
-    shape_faces: Mutex<HashMap<(usize, u16, u32), Arc<ShapeFace>>>,
-    /// Per embedded face: whether FreeType hints it at whole-pixel sizes.
-    embedded_integer_ppem: std::sync::OnceLock<Vec<bool>>,
-    /// The embedded faces' bytes as shaping input (`embedded_shaped_glyphs`).
-    embedded_bytes: std::sync::OnceLock<Vec<Arc<Vec<u8>>>>,
+    /// Whether a face's cmap covers a character.
+    coverage: Mutex<HashMap<(usize, char), bool>>,
+    /// FreeType hinted advances per (face, weight, 1/64 px size, glyph id).
+    advances: Mutex<HashMap<(usize, u16, u32, u32), f32>>,
+    ft: Mutex<Option<FtState>>,
+    hb: Mutex<HbState>,
 }
-
-/// A parsed face that borrows its font bytes from the `Arc` it keeps.
-struct ShapeFace {
-    // Declared before `_data` so it is dropped first.
-    face: rustybuzz::Face<'static>,
-    _data: Arc<Vec<u8>>,
-}
-
-const WIDTH_CACHE_LIMIT: usize = 200_000;
 
 /// One measured width. The map is keyed by a hash and these entries are
 /// compared against it, so a cache hit costs no allocation at all: layout
@@ -252,22 +517,37 @@ fn width_hash(text: &str, spec: &FontSpec) -> u64 {
     h
 }
 
-/// (face index, weight, size in quarter pixels, direction, script tag, language).
-type PlanKey = (usize, u16, u32, u8, u32, String);
+/// Raw glyph from HarfBuzz before FreeType's hinted base advance is added.
+struct RawGlyph {
+    glyph_id: u32,
+    cluster: u32,
+    /// Shaped advance minus the glyph's own advance, in pixels.
+    delta: f32,
+    x_offset: f32,
+    y_offset: f32,
+}
+
+fn size_q64(px: f32) -> u32 {
+    ((px.max(0.1)) * 64.0).round().clamp(1.0, 400.0 * 64.0) as u32
+}
 
 impl FontSystem {
     pub fn new() -> FontSystem {
         FontSystem {
-            fonts: base_fonts(),
+            base: base_bytes(),
             web: RwLock::new(Vec::new()),
             resolved: Mutex::new(HashMap::new()),
             cache: Mutex::new(HashMap::new()),
-            plans: Mutex::new(HashMap::new()),
             widths: Mutex::new(HashMap::new()),
-            shape_faces: Mutex::new(HashMap::new()),
-            embedded_integer_ppem: std::sync::OnceLock::new(),
-            embedded_bytes: std::sync::OnceLock::new(),
+            coverage: Mutex::new(HashMap::new()),
+            advances: Mutex::new(HashMap::new()),
+            ft: Mutex::new(FtState::new()),
+            hb: Mutex::new(HbState::new()),
         }
+    }
+
+    fn base_len(&self) -> usize {
+        self.base.len()
     }
 
     /// Registers a downloadable font. Accepts WOFF2, WOFF and raw TrueType or
@@ -299,19 +579,38 @@ impl FontSystem {
         } else {
             data.to_vec()
         };
-        let Ok(font) = Font::from_bytes(sfnt.clone(), FontSettings::default()) else {
-            return false;
-        };
         let family = normalize_family(family);
         if family.is_empty() {
             return false;
         }
+        let data = Arc::new(sfnt);
+        // Prove FreeType can open the bytes before keeping the face.
         {
-            let data = Arc::new(sfnt);
+            let mut ft_state = self.ft.lock().unwrap();
+            let Some(state) = ft_state.as_mut() else { return false };
+            let mut face: ft::FT_Face = null_mut();
+            let err = unsafe {
+                ft::FT_New_Memory_Face(
+                    state.lib,
+                    data.as_ptr(),
+                    data.len() as ft::FT_Long,
+                    0,
+                    &mut face,
+                )
+            };
+            if err != 0 || face.is_null() {
+                return false;
+            }
+            unsafe {
+                ft::FT_Done_Face(face);
+            }
+        }
+        {
             let mut web = self.web.write().unwrap();
             match web.iter_mut().find(|f| f.family == family && f.desc == desc) {
                 Some(existing) => {
-                    existing.font = font;
+                    existing.weight = weight;
+                    existing.italic = italic;
                     existing.data = data;
                 }
                 None => web.push(WebFace {
@@ -319,14 +618,27 @@ impl FontSystem {
                     weight,
                     italic,
                     desc,
-                    font,
                     data,
                 }),
             }
         }
+        // Face indices may be reused, so every per-index cache starts fresh.
         self.resolved.lock().unwrap().clear();
         self.widths.lock().unwrap().clear();
+        self.cache.lock().unwrap().clear();
+        self.coverage.lock().unwrap().clear();
+        self.advances.lock().unwrap().clear();
+        self.reset_native_caches();
         true
+    }
+
+    fn reset_native_caches(&self) {
+        if let Some(state) = self.ft.lock().unwrap().as_mut() {
+            state.faces.clear();
+            state.axes.clear();
+            state.prepared.clear();
+        }
+        self.hb.lock().unwrap().fonts.clear();
     }
 
     /// Number of downloaded faces currently registered.
@@ -365,12 +677,44 @@ impl FontSystem {
     /// Only embedded faces are synthesised; downloaded faces are drawn as
     /// declared.
     fn synthetic_style(&self, idx: usize, spec: &FontSpec) -> (bool, bool) {
-        if idx >= self.fonts.len() {
+        if idx >= self.base_len() {
             return (false, false);
         }
         let has_bold = idx == 1;
         let has_italic = idx == 2;
         (spec.bold() && !has_bold, spec.italic && !has_italic)
+    }
+
+    fn base_data(&self, idx: usize) -> Option<(Arc<Vec<u8>>, f32)> {
+        self.base.get(idx).map(|d| (d.clone(), 1.0))
+    }
+
+    fn global_data(&self, face: usize) -> Option<(Arc<Vec<u8>>, f32)> {
+        if face < self.base_len() {
+            return self.base_data(face);
+        }
+        let web = self.web.read().unwrap();
+        let wf = web.get(face - self.base_len())?;
+        Some((wf.data.clone(), wf.desc.size_adjust))
+    }
+
+    fn has_char_data(&self, face: usize, data: &Arc<Vec<u8>>, ch: char) -> bool {
+        if let Some(&hit) = self.coverage.lock().unwrap().get(&(face, ch)) {
+            return hit;
+        }
+        let hit = {
+            let mut ft_state = self.ft.lock().unwrap();
+            ft_state
+                .as_mut()
+                .and_then(|s| s.char_index(face, data, ch))
+                .is_some_and(|g| g != 0)
+        };
+        let mut coverage = self.coverage.lock().unwrap();
+        if coverage.len() >= 60_000 {
+            coverage.clear();
+        }
+        coverage.insert((face, ch), hit);
+        hit
     }
 
     /// First downloaded face that matches one of the requested families, best
@@ -398,12 +742,13 @@ impl FontSystem {
                 .rev()
                 .filter(|(_, f)| f.family == family && f.desc.score(spec.weight, spec.italic) == best);
             let probe = ch.unwrap_or('a');
+            let base = self.base_len();
             let mut fallback = None;
             for (i, face) in segments {
                 if fallback.is_none() {
                     fallback = Some(i);
                 }
-                if face.desc.covers(probe) && face.font.lookup_glyph_index(probe) != 0 {
+                if face.desc.covers(probe) && self.has_char_data(base + i, &face.data, probe) {
                     return Some(i);
                 }
             }
@@ -427,7 +772,7 @@ impl FontSystem {
         let idx = {
             let web = self.web.read().unwrap();
             match self.web_face(&web, spec, None) {
-                Some(i) => self.fonts.len() + i,
+                Some(i) => self.base_len() + i,
                 None => self.base_index(spec),
             }
         };
@@ -439,148 +784,318 @@ impl FontSystem {
         idx
     }
 
-    /// The parsed face for web face `face_idx` at `weight` and optical size
-    /// `size`, from the cache when it has been parsed before.
-    fn shape_face(&self, face_idx: usize, data: &Arc<Vec<u8>>, weight: u16, size: f32) -> Option<Arc<ShapeFace>> {
-        use rustybuzz::ttf_parser::Tag;
-        let key = (face_idx, weight, (size * 4.0).round() as u32);
-        if let Some(f) = self.shape_faces.lock().unwrap().get(&key) {
-            return Some(f.clone());
-        }
-        // SAFETY: the bytes live in the `Arc<Vec<u8>>` stored alongside the
-        // face and are never mutated; the face is dropped before them.
-        let bytes: &'static [u8] = unsafe { std::slice::from_raw_parts(data.as_ptr(), data.len()) };
-        let mut face = rustybuzz::Face::from_slice(bytes, 0)?;
-        // `font-optical-sizing: auto` maps opsz to the used size, and the
-        // weight axis follows font-weight; other axes keep their default.
-        face.set_variations(&[
-            rustybuzz::Variation { tag: Tag::from_bytes(b"wght"), value: weight as f32 },
-            rustybuzz::Variation { tag: Tag::from_bytes(b"opsz"), value: size },
-        ]);
-        let f = Arc::new(ShapeFace { face, _data: data.clone() });
-        let mut faces = self.shape_faces.lock().unwrap();
-        if faces.len() > 256 {
-            faces.clear();
-        }
-        faces.insert(key, f.clone());
-        Some(f)
-    }
-
-    /// `rustybuzz::shape`, with the plan compiled once per face and segment
-    /// properties instead of once per call.
-    fn shape_cached(
-        &self,
-        face_idx: usize,
-        rb: &rustybuzz::Face,
-        weight: u16,
-        size: f32,
-        text: &str,
-    ) -> rustybuzz::GlyphBuffer {
-        let mut buf = rustybuzz::UnicodeBuffer::new();
-        buf.push_str(text);
-        buf.guess_segment_properties();
-        let dir = buf.direction();
-        let script = buf.script();
-        // `script()` reports an unguessed script (digits, punctuation) as
-        // Unknown; the plan `shape` would build sees None.
-        let script_opt = (script != rustybuzz::script::UNKNOWN).then_some(script);
-        let lang = buf.language();
-        let key: PlanKey = (
-            face_idx,
-            weight,
-            (size * 4.0).round() as u32,
-            match dir {
-                rustybuzz::Direction::LeftToRight => 0,
-                rustybuzz::Direction::RightToLeft => 1,
-                rustybuzz::Direction::TopToBottom => 2,
-                rustybuzz::Direction::BottomToTop => 3,
-                rustybuzz::Direction::Invalid => 4,
-            },
-            u32::from_be_bytes(script.tag().to_bytes()),
-            lang.as_ref().map(|l| l.as_str().to_string()).unwrap_or_default(),
-        );
-        let cached = self.plans.lock().unwrap().get(&key).cloned();
-        let plan = match cached {
-            Some(p) => p,
-            None => {
-                let p = Arc::new(rustybuzz::ShapePlan::new(rb, dir, script_opt, lang.as_ref(), &[]));
-                let mut plans = self.plans.lock().unwrap();
-                if plans.len() > RESOLVED_LIMIT {
-                    plans.clear();
-                }
-                plans.insert(key, p.clone());
-                p
-            }
-        };
-        rustybuzz::shape_with_plan(rb, &plan, buf)
-    }
-
     /// The face that covers `ch`, as an index into the combined face list.
     fn face_for(&self, web: &[WebFace], spec: &FontSpec, ch: char) -> usize {
         if web.is_empty() {
             return self.font_index(spec);
         }
         match self.web_face(web, spec, Some(ch)) {
-            Some(i) => self.fonts.len() + i,
+            Some(i) => self.base_len() + i,
             None => self.base_index(spec),
         }
     }
 
-    /// Pen advance after each character of `text`, as shaping places it, when
-    /// the whole run is drawn by one downloaded face. Layout measures such
-    /// runs by shaping at the requested weight and optical size, while the
-    /// rasteriser only knows the font's default instance; painting with the
-    /// default instance's wider advances ran MDN's 24px Inter words into
-    /// their spaces ("Resourcesfor Developers"). `None` means the caller
-    /// should use the glyphs' own advances.
-    pub fn shaped_advances(&self, text: &str, spec: &FontSpec) -> Option<Vec<f32>> {
-        let web = self.web.read().unwrap();
-        if web.is_empty() || text.is_empty() {
-            return None;
+    /// FreeType char index for a face; `None` when the face cannot be opened.
+    fn char_index(&self, face: usize, data: &Arc<Vec<u8>>, ch: char) -> Option<u32> {
+        let mut ft_state = self.ft.lock().unwrap();
+        ft_state.as_mut()?.char_index(face, data, ch)
+    }
+
+    /// A face's hinted advance for one glyph id, cached. This is the base
+    /// advance Chromium's FreeType measures with; HarfBuzz's kerning and
+    /// ligature positioning is added on top in `shape_segment`.
+    fn advance_cached(
+        &self,
+        face: usize,
+        data: &Arc<Vec<u8>>,
+        weight: u16,
+        size_q: u32,
+        glyph_id: u32,
+    ) -> f32 {
+        let key = (face, weight, size_q, glyph_id);
+        if let Some(&adv) = self.advances.lock().unwrap().get(&key) {
+            return adv;
         }
-        let base = self.fonts.len();
-        let mut face = None;
-        for ch in text.chars() {
-            let f = self.face_for(&web, spec, ch);
-            if f < base || face.map(|x| x != f).unwrap_or(false) {
-                return None;
+        let adv = {
+            let mut ft_state = self.ft.lock().unwrap();
+            ft_state
+                .as_mut()
+                .and_then(|s| s.load_advance(face, data, weight, size_q, glyph_id))
+                .map(|(a, _)| a)
+                .unwrap_or(0.0)
+        };
+        let mut advances = self.advances.lock().unwrap();
+        if advances.len() >= ADVANCE_CACHE_LIMIT {
+            advances.clear();
+        }
+        advances.insert(key, adv);
+        adv
+    }
+
+    /// Shapes one run drawn by one face. `size` is the used font size in
+    /// pixels (after `size-adjust`). Returns HarfBuzz glyphs with FreeType
+    /// hinted base advances plus HarfBuzz's GPOS deltas.
+    fn raw_shape(
+        &self,
+        face: usize,
+        data: &Arc<Vec<u8>>,
+        weight: u16,
+        size: f32,
+        text: &str,
+        rtl: bool,
+        letter_spacing: f32,
+    ) -> Vec<RawGlyph> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let size_q = size_q64(size);
+        let upem = {
+            let mut ft_state = self.ft.lock().unwrap();
+            let Some(state) = ft_state.as_mut() else { return Vec::new() };
+            let Some(ft_face) = state.ensure_face(face, data) else { return Vec::new() };
+            let u = unsafe { (*ft_face).units_per_EM } as u32;
+            u.max(1)
+        };
+        let mut hb_state = self.hb.lock().unwrap();
+        let Some(font) = hb_state.ensure_font(face, data, weight, size_q, upem) else {
+            return Vec::new();
+        };
+        let upem_f = upem as f32;
+        let mut out = Vec::new();
+        unsafe {
+            let buf = hb_state.buffer;
+            if buf.is_null() {
+                return out;
             }
-            face = Some(f);
+            hb::hb_buffer_clear_contents(buf);
+            hb::hb_buffer_add_utf8(
+                buf,
+                text.as_ptr() as *const c_char,
+                text.len() as i32,
+                0,
+                text.len() as i32,
+            );
+            hb::hb_buffer_guess_segment_properties(buf);
+            hb::hb_buffer_set_direction(
+                buf,
+                if rtl { hb::HB_DIRECTION_RTL } else { hb::HB_DIRECTION_LTR },
+            );
+            let mut features = Vec::new();
+            if letter_spacing != 0.0 {
+                // Browsers turn standard ligatures off under letter-spacing.
+                features.push(hb::hb_feature_t {
+                    tag: hb_tag(b"liga"),
+                    value: 0,
+                    start: 0,
+                    end: u32::MAX,
+                });
+                features.push(hb::hb_feature_t {
+                    tag: hb_tag(b"clig"),
+                    value: 0,
+                    start: 0,
+                    end: u32::MAX,
+                });
+            }
+            hb::hb_shape(font, buf, features.as_ptr(), features.len() as u32);
+            let mut len = 0u32;
+            let infos = hb::hb_buffer_get_glyph_infos(buf, &mut len);
+            let positions = hb::hb_buffer_get_glyph_positions(buf, &mut len);
+            if infos.is_null() || positions.is_null() {
+                return out;
+            }
+            out.reserve(len as usize);
+            for i in 0..len as usize {
+                let info = &*infos.add(i);
+                let pos = &*positions.add(i);
+                let gid = info.codepoint;
+                let raw_adv = hb::hb_font_get_glyph_h_advance(font, gid) as i64;
+                let delta = (pos.x_advance as i64 - raw_adv) as f32 / upem_f * size;
+                out.push(RawGlyph {
+                    glyph_id: gid,
+                    cluster: info.cluster,
+                    delta,
+                    x_offset: pos.x_offset as f32 / upem_f * size,
+                    y_offset: pos.y_offset as f32 / upem_f * size,
+                });
+            }
         }
-        let wf = &web[face? - base];
-        let adjust = wf.desc.size_adjust;
-        let size = (spec.size * adjust).max(0.1);
-        let sf = self.shape_face(face?, &wf.data, spec.weight, size)?;
-        let rb = &sf.face;
-        let upem = rb.units_per_em() as f32;
-        if upem <= 0.0 {
-            return None;
+        out
+    }
+
+    /// Finishes shaped glyphs with FreeType hinted advances and letter spacing.
+    /// Chromium's 1x FreeType path grid-fits each shaped glyph advance to a
+    /// whole pixel before letter-spacing is added; without this rounding the
+    /// fractional GPOS kern (e.g. `Square`'s `r` at 6.66 px) shortens runs by
+    /// a fraction and breaks Chromium-matched boxes.
+    fn finish_shape(
+        &self,
+        face: usize,
+        data: &Arc<Vec<u8>>,
+        weight: u16,
+        size: f32,
+        letter_spacing: f32,
+        raw: Vec<RawGlyph>,
+    ) -> Vec<(ShapedGlyph, u32)> {
+        let size_q = size_q64(size);
+        raw.into_iter()
+            .map(|g| {
+                let base = self.advance_cached(face, data, weight, size_q, g.glyph_id);
+                (
+                    ShapedGlyph {
+                        face,
+                        glyph_id: g.glyph_id,
+                        x_advance: (base + g.delta).round() + letter_spacing,
+                        x_offset: g.x_offset,
+                        y_offset: g.y_offset,
+                    },
+                    g.cluster,
+                )
+            })
+            .collect()
+    }
+
+    /// Shapes a whole run for painting. Handles fallback between faces, so a
+    /// ligature across a subset boundary is still split at the right glyphs.
+    /// Glyphs are returned in visual order (left to right, positive advances),
+    /// including for right-to-left runs.
+    pub fn shape_run(&self, text: &str, spec: &FontSpec, rtl: bool) -> Vec<ShapedGlyph> {
+        if text.is_empty() {
+            return Vec::new();
         }
-        let shaped = self.shape_cached(face?, rb, spec.weight, size, text);
-        // Byte offset of each char -> its index, so cluster advances land on
-        // the first character of their cluster.
-        let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
-        let mut out = vec![0.0f32; starts.len()];
-        for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-            let idx = starts.partition_point(|b| *b < info.cluster as usize).min(out.len().saturating_sub(1));
-            out[idx] += hinted_advance(rb, info.glyph_id, pos.x_advance, upem, size);
+        let web = self.web.read().unwrap();
+        // Split by resolved face (and, for measuring through `measure`, by
+        // direction). Painting passes a run that is already one direction.
+        let mut segments: Vec<(usize, String)> = Vec::new();
+        let mut cur_face = usize::MAX;
+        let mut cur = String::new();
+        for ch in text.chars() {
+            let face = self.face_for(&web, spec, ch);
+            if face != cur_face {
+                if !cur.is_empty() {
+                    segments.push((cur_face, std::mem::take(&mut cur)));
+                }
+                cur_face = face;
+            }
+            cur.push(ch);
         }
-        for v in out.iter_mut() {
-            *v += spec.letter_spacing;
+        if !cur.is_empty() {
+            segments.push((cur_face, cur));
         }
+        drop(web);
+        if rtl {
+            segments.reverse();
+        }
+        let mut out = Vec::new();
+        for (face, seg) in segments {
+            let Some((data, adjust)) = self.global_data(face) else { continue };
+            let size = (spec.size * adjust).max(0.1);
+            let raw = self.raw_shape(face, &data, spec.weight, size, &seg, rtl, spec.letter_spacing);
+            out.extend(self.finish_shape(face, &data, spec.weight, size, spec.letter_spacing, raw).into_iter().map(|(g, _)| g));
+        }
+        out
+    }
+
+    /// Measures one single-face segment, splitting mixed-direction text the
+    /// same way the paint walk does so Arabic inside Latin text shapes right.
+    fn measure_run(
+        &self,
+        face: usize,
+        data: &Arc<Vec<u8>>,
+        text: &str,
+        spec: &FontSpec,
+        size: f32,
+    ) -> f32 {
+        let mut width = 0.0f32;
+        let mut start = 0usize;
+        let mut cur_rtl: Option<bool> = None;
+        for (i, ch) in text.char_indices() {
+            let rtl = veyra_layout::bidi::level_for(ch, 0) % 2 == 1;
+            match cur_rtl {
+                Some(r) if r == rtl => {}
+                Some(r) => {
+                    let seg = &text[start..i];
+                    let raw = self.raw_shape(face, data, spec.weight, size, seg, r, spec.letter_spacing);
+                    let shaped = self.finish_shape(face, data, spec.weight, size, spec.letter_spacing, raw);
+                    width += shaped.iter().map(|(g, _)| g.x_advance).sum::<f32>();
+                    start = i;
+                    cur_rtl = Some(rtl);
+                }
+                None => cur_rtl = Some(rtl),
+            }
+        }
+        if let Some(r) = cur_rtl {
+            let seg = &text[start..];
+            let raw = self.raw_shape(face, data, spec.weight, size, seg, r, spec.letter_spacing);
+            let shaped = self.finish_shape(face, data, spec.weight, size, spec.letter_spacing, raw);
+            width += shaped.iter().map(|(g, _)| g.x_advance).sum::<f32>();
+        }
+        width
+    }
+
+    /// Pen advance after each character of `text`, as shaping places it.
+    /// Ligature advances land on the first character of their cluster and the
+    /// rest of the cluster gets zero. Used by canvas text drawing.
+    pub fn shaped_advances(&self, text: &str, spec: &FontSpec) -> Option<Vec<f32>> {
+        if text.is_empty() {
+            return Some(Vec::new());
+        }
+        let web = self.web.read().unwrap();
+        let mut starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+        starts.push(text.len());
+        let mut out = vec![0.0f32; text.chars().count()];
+        let mut cur_face = usize::MAX;
+        let mut seg_start = 0usize;
+        let mut seg_chars: Vec<char> = Vec::new();
+        let flush = |out: &mut Vec<f32>,
+                     face: usize,
+                     seg: &str,
+                     seg_chars: &[char],
+                     spec: &FontSpec,
+                     base_byte: usize| {
+            let Some((data, adjust)) = self.global_data(face) else { return };
+            let size = (spec.size * adjust).max(0.1);
+            let rtl = seg_chars.first().is_some_and(|c| veyra_layout::bidi::level_for(*c, 0) % 2 == 1);
+            let raw = self.raw_shape(face, &data, spec.weight, size, seg, rtl, spec.letter_spacing);
+            let shaped = self.finish_shape(face, &data, spec.weight, size, spec.letter_spacing, raw);
+            for (g, cluster) in shaped {
+                let abs_byte = base_byte + cluster as usize;
+                let idx = starts.partition_point(|b| *b <= abs_byte).saturating_sub(1);
+                if idx < out.len() {
+                    out[idx] += g.x_advance;
+                }
+            }
+        };
+        for (byte_i, ch) in text.char_indices() {
+            let face = self.face_for(&web, spec, ch);
+            if face != cur_face {
+                if !seg_chars.is_empty() {
+                    let seg: String = seg_chars.iter().collect();
+                    flush(&mut out, cur_face, &seg, &seg_chars, spec, seg_start);
+                    seg_chars.clear();
+                }
+                cur_face = face;
+                seg_start = byte_i;
+            }
+            seg_chars.push(ch);
+        }
+        if !seg_chars.is_empty() {
+            let seg: String = seg_chars.iter().collect();
+            flush(&mut out, cur_face, &seg, &seg_chars, spec, seg_start);
+        }
+        // The closure captured `starts` by value above? No: it borrows it; keep
+        // the borrow ending here.
+        drop(web);
         Some(out)
     }
 
     /// The shaped glyphs of a run entirely drawn by one downloaded face, in
-    /// visual order. `None` means the caller should keep the per-character
-    /// embedded-font path. Layout and painting both use rustybuzz here, so a
-    /// standard ligature is one glyph in both the advance and the bitmap.
+    /// visual order. `None` means another face is involved.
     pub fn shaped_glyphs(&self, text: &str, spec: &FontSpec) -> Option<Vec<ShapedGlyph>> {
         let web = self.web.read().unwrap();
         if web.is_empty() || text.is_empty() {
             return None;
         }
-        let base = self.fonts.len();
+        let base = self.base_len();
         let mut face = None;
         for ch in text.chars() {
             let f = self.face_for(&web, spec, ch);
@@ -589,197 +1104,62 @@ impl FontSystem {
             }
             face = Some(f);
         }
-        let face = face?;
-        let wf = &web[face - base];
-        let size = (spec.size * wf.desc.size_adjust).max(0.1);
-        let sf = self.shape_face(face, &wf.data, spec.weight, size)?;
-        let rb = &sf.face;
-        let upem = rb.units_per_em() as f32;
-        if upem <= 0.0 {
-            return None;
-        }
-        let shaped = self.shape_cached(face, rb, spec.weight, size, text);
-        let mut out = Vec::with_capacity(shaped.len());
-        for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-            out.push(ShapedGlyph {
-                face,
-                glyph_id: info.glyph_id,
-                x_advance: hinted_advance(&rb, info.glyph_id, pos.x_advance, upem, size)
-                    + spec.letter_spacing,
-                x_offset: pos.x_offset as f32 / upem * size,
-                // Positive y offsets move the glyph up, away from the baseline.
-                y_offset: pos.y_offset as f32 / upem * size,
-            });
-        }
-        Some(out)
-    }
-
-    /// Rasterises one glyph id from a shaped downloaded-face run.
-    pub fn glyph_by_id(&self, spec: &FontSpec, face: usize, glyph_id: u32) -> Arc<Glyph> {
-        let size_q = ((spec.size.max(1.0)) * 2.0).round().clamp(2.0, 800.0) as u32;
-        let web = self.web.read().unwrap();
-        let base = self.fonts.len();
-        if face < base {
-            drop(web);
-            return self.embedded_glyph_by_id(spec, face, glyph_id, size_q);
-        }
-        if face - base >= web.len() {
-            return self.glyph(spec, '\u{FFFD}');
-        }
-        let cache_key = (face as u32, 0x8000_0000 | (glyph_id & 0x7fff_ffff), size_q);
-        if let Some(g) = self.cache.lock().unwrap().get(&cache_key) {
-            return g.clone();
-        }
-        let wf = &web[face - base];
-        let px = size_q as f32 / 2.0 * wf.desc.size_adjust;
-        let (metrics, bitmap) = wf.font.rasterize_indexed(glyph_id as u16, px);
-        let glyph = Arc::new(Glyph {
-            width: metrics.width,
-            height: metrics.height,
-            xmin: metrics.xmin,
-            ymin: metrics.ymin,
-            advance: metrics.advance_width,
-            bitmap,
-        });
         drop(web);
-        let mut cache = self.cache.lock().unwrap();
-        if cache.len() >= GLYPH_CACHE_LIMIT {
-            cache.retain(|_, g| Arc::strong_count(g) > 1);
-            if cache.len() >= GLYPH_CACHE_LIMIT {
-                cache.clear();
-            }
-        }
-        cache.insert(cache_key, glyph.clone());
-        glyph
+        Some(self.shape_run(text, spec, false))
     }
 
-    /// A glyph id from an embedded face (a ligature from
-    /// `embedded_shaped_glyphs`), with the same synthetic bold/oblique the
-    /// per-character path applies.
-    fn embedded_glyph_by_id(&self, spec: &FontSpec, face: usize, glyph_id: u32, size_q: u32) -> Arc<Glyph> {
-        let (fake_bold, fake_italic) = self.synthetic_style(face, spec);
-        let key = (
-            face as u32 | if fake_bold { 0x4000_0000 } else { 0 } | if fake_italic { 0x2000_0000 } else { 0 },
-            0x8000_0000 | (glyph_id & 0x7fff_ffff),
-            size_q,
-        );
-        if let Some(g) = self.cache.lock().unwrap().get(&key) {
-            return g.clone();
-        }
-        let px = size_q as f32 / 2.0;
-        let (metrics, bitmap) = self.fonts[face].rasterize_indexed(glyph_id as u16, px);
-        let mut g = Glyph {
-            width: metrics.width,
-            height: metrics.height,
-            xmin: metrics.xmin,
-            ymin: metrics.ymin,
-            advance: metrics.advance_width,
-            bitmap,
-        };
-        if fake_bold {
-            g = embolden(g, px);
-        }
-        if fake_italic {
-            g = skew_oblique(g);
-        }
-        let glyph = Arc::new(g);
-        let mut cache = self.cache.lock().unwrap();
-        if cache.len() >= GLYPH_CACHE_LIMIT {
-            cache.retain(|_, g| Arc::strong_count(g) > 1);
-            if cache.len() >= GLYPH_CACHE_LIMIT {
-                cache.clear();
-            }
-        }
-        cache.insert(key, glyph.clone());
-        glyph
-    }
-
-    /// The shaped glyphs of a run drawn entirely by one embedded face, when
-    /// it contains an `f` ligature (`ff`, `fi`, `fl`, `ffi`, `ffl`) and no
-    /// letter-spacing. Chromium shapes the embedded DejaVu faces with
-    /// HarfBuzz, so `ff` is one 11px glyph at 16px, not two 6px `f`s: every
-    /// "office" and "different" was a pixel wider than Chromium's. Other runs
-    /// keep the per-character path. Layout measures with the same glyphs.
+    /// The shaped glyphs of a run drawn entirely by one embedded face when it
+    /// contains an `f` ligature (`ff`, `fi`, `fl`, `ffi`, `ffl`) and no
+    /// letter-spacing. Kept for callers that ask for the embedded ligature
+    /// path explicitly; painting now uses `shape_run` for every face.
     pub fn embedded_shaped_glyphs(&self, text: &str, spec: &FontSpec) -> Option<Vec<ShapedGlyph>> {
-        if !has_f_ligature(text) {
+        if !has_f_ligature(text) || spec.letter_spacing != 0.0 {
             return None;
         }
         let web = self.web.read().unwrap();
         let mut face = None;
         for ch in text.chars() {
             let f = self.face_for(&web, spec, ch);
-            if f >= self.fonts.len() || face.is_some_and(|x| x != f) {
+            if f >= self.base_len() || face.is_some_and(|x| x != f) {
                 return None;
             }
             face = Some(f);
         }
         drop(web);
-        self.embedded_ligature_run(face?, text, spec)
+        Some(self.shape_run(text, spec, false))
     }
 
-    fn embedded_ligature_run(&self, face: usize, text: &str, spec: &FontSpec) -> Option<Vec<ShapedGlyph>> {
-        if spec.letter_spacing != 0.0 || !has_f_ligature(text) {
-            return None;
-        }
-        let data = self
-            .embedded_bytes
-            .get_or_init(|| [REGULAR, BOLD, OBLIQUE, SERIF, MONO].iter().map(|d| Arc::new(d.to_vec())).collect())
-            .get(face)?
-            .clone();
-        let size = spec.size.max(0.1);
-        let sf = self.shape_face(face, &data, 400, size)?;
-        let rb = &sf.face;
-        let upem = rb.units_per_em() as f32;
-        if upem <= 0.0 {
-            return None;
-        }
-        let integer_ppem = forces_integer_ppem(rb);
-        let shaped = self.shape_cached(face, rb, 400, size, text);
-        let mut out = Vec::with_capacity(shaped.len());
-        for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-            let raw = rb.glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(info.glyph_id as u16)).unwrap_or(0) as f32;
-            // Embedded faces kern on the pixel grid, as the per-character
-            // path does.
-            let kern = ((pos.x_advance as f32 - raw) / upem * size).round();
-            out.push(ShapedGlyph {
-                face,
-                glyph_id: info.glyph_id,
-                x_advance: freetype_hinted_advance(raw as i64, upem as i64, size, integer_ppem) + kern,
-                x_offset: pos.x_offset as f32 / upem * size,
-                y_offset: pos.y_offset as f32 / upem * size,
-            });
-        }
-        Some(out)
-    }
-
-    pub fn glyph(&self, spec: &FontSpec, ch: char) -> Arc<Glyph> {
-        let size_q = ((spec.size.max(1.0)) * 2.0).round().clamp(2.0, 800.0) as u32;
-        let web = self.web.read().unwrap();
-        let idx = self.face_for(&web, spec, ch) as u32;
-        let (fake_bold, fake_italic) = self.synthetic_style(idx as usize, spec);
+    /// Rasterises one glyph id, from either an embedded or a downloaded face.
+    pub fn glyph_by_id(&self, spec: &FontSpec, face: usize, glyph_id: u32) -> Arc<Glyph> {
+        let Some((data, adjust)) = self.global_data(face) else {
+            return self.glyph(spec, '\u{FFFD}');
+        };
+        let (fake_bold, fake_italic) = self.synthetic_style(face, spec);
+        let px = (spec.size * adjust).max(0.1);
+        let size_q = size_q64(px);
         let key = (
-            idx | if fake_bold { 0x4000_0000 } else { 0 } | if fake_italic { 0x2000_0000 } else { 0 },
-            ch as u32,
+            face as u32 | if fake_bold { 0x4000_0000 } else { 0 } | if fake_italic { 0x2000_0000 } else { 0 },
+            0x8000_0000 | (glyph_id & 0x7fff_ffff),
             size_q,
+            spec.weight as u32,
         );
         if let Some(g) = self.cache.lock().unwrap().get(&key) {
             return g.clone();
         }
-        let (font, adjust): (&Font, f32) = if (idx as usize) < self.fonts.len() {
-            (&self.fonts[idx as usize], 1.0)
-        } else {
-            let f = &web[idx as usize - self.fonts.len()];
-            (&f.font, f.desc.size_adjust)
-        };
-        let px = size_q as f32 / 2.0 * adjust;
-        let (metrics, bitmap) = font.rasterize(ch, px);
-        let mut g = Glyph {
-            width: metrics.width,
-            height: metrics.height,
-            xmin: metrics.xmin,
-            ymin: metrics.ymin,
-            advance: metrics.advance_width,
-            bitmap,
+        let weight = spec.weight;
+        let mut g = {
+            let mut ft_state = self.ft.lock().unwrap();
+            ft_state
+                .as_mut()
+                .and_then(|s| s.rasterize(face, &data, weight, size_q, glyph_id))
+                .unwrap_or(Glyph {
+                    width: 0,
+                    height: 0,
+                    xmin: 0,
+                    ymin: 0,
+                    advance: 0.0,
+                    bitmap: Vec::new(),
+                })
         };
         if fake_bold {
             g = embolden(g, px);
@@ -788,11 +1168,8 @@ impl FontSystem {
             g = skew_oblique(g);
         }
         let glyph = Arc::new(g);
-        drop(web);
         let mut cache = self.cache.lock().unwrap();
         if cache.len() >= GLYPH_CACHE_LIMIT {
-            // Glyphs still held by a caller survive; only cache-only entries
-            // are dropped, so this never invalidates a glyph in use.
             cache.retain(|_, g| Arc::strong_count(g) > 1);
             if cache.len() >= GLYPH_CACHE_LIMIT {
                 cache.clear();
@@ -800,6 +1177,18 @@ impl FontSystem {
         }
         cache.insert(key, glyph.clone());
         glyph
+    }
+
+    pub fn glyph(&self, spec: &FontSpec, ch: char) -> Arc<Glyph> {
+        let web = self.web.read().unwrap();
+        let idx = self.face_for(&web, spec, ch);
+        drop(web);
+        let Some((data, adjust)) = self.global_data(idx) else {
+            return Arc::new(Glyph { width: 0, height: 0, xmin: 0, ymin: 0, advance: 0.0, bitmap: Vec::new() });
+        };
+        let glyph_id = self.char_index(idx, &data, ch).unwrap_or(0);
+        let _ = adjust;
+        self.glyph_by_id(spec, idx, glyph_id)
     }
 
     pub fn glyph_count(&self) -> usize {
@@ -815,106 +1204,54 @@ impl FontSystem {
         self.cache.lock().unwrap().clear();
         self.resolved.lock().unwrap().clear();
         self.widths.lock().unwrap().clear();
-        self.shape_faces.lock().unwrap().clear();
+        self.coverage.lock().unwrap().clear();
+        self.advances.lock().unwrap().clear();
         self.web.write().unwrap().clear();
+        self.reset_native_caches();
     }
 
-    /// Kerning between two adjacent characters, as a browser applies it for
-    /// `font-kerning: auto`. Both characters must resolve to the same face;
-    /// a face boundary has no pair to look up.
+    /// Kerning between two adjacent characters is handled by HarfBuzz when a
+    /// run is shaped (`shape_run` / `measure`); this per-pair entry point is
+    /// kept for compatibility and reports the shaped adjustment of a pair.
     pub fn kern(&self, spec: &FontSpec, left: char, right: char) -> f32 {
-        let web = self.web.read().unwrap();
-        let a = self.face_for(&web, spec, left);
-        let b = self.face_for(&web, spec, right);
-        if a != b {
+        if spec.letter_spacing != 0.0 {
             return 0.0;
         }
-        let base = self.fonts.len();
-        let font: &Font = if a < base {
-            &self.fonts[a]
-        } else {
-            &web[a - base].font
-        };
-        kern(font, left, right, spec.size.max(0.1))
+        let mut pair = String::with_capacity(8);
+        pair.push(left);
+        pair.push(right);
+        let widths = self.measure(&left.to_string(), spec)
+            + self.measure(&right.to_string(), spec);
+        let both = self.measure(&pair, spec);
+        both - widths
+    }
+
+    /// FreeType face metrics scaled to `spec`'s size.
+    fn face_metrics(&self, spec: &FontSpec) -> Option<(f32, f32, f32)> {
+        let idx = self.font_index(spec);
+        let (data, adjust) = self.global_data(idx)?;
+        let mut ft_state = self.ft.lock().unwrap();
+        let state = ft_state.as_mut()?;
+        let face = state.ensure_face(idx, &data)?;
+        let upem = unsafe { (*face).units_per_EM } as f32;
+        if upem <= 0.0 {
+            return None;
+        }
+        let asc = unsafe { (*face).ascender } as f32;
+        let desc = unsafe { (*face).descender } as f32;
+        let height = unsafe { (*face).height } as f32;
+        let scale = (spec.size * adjust).max(0.1) / upem;
+        let ascent = asc * scale;
+        let descent = -desc * scale;
+        let line_gap = (height + desc - asc) * scale;
+        Some((ascent, descent, line_gap.max(0.0)))
     }
 
     pub fn ascent_descent(&self, spec: &FontSpec) -> (f32, f32) {
-        let idx = self.font_index(spec);
-        let web = self.web.read().unwrap();
-        let (font, adjust): (&Font, f32) = if idx < self.fonts.len() {
-            (&*self.fonts[idx], 1.0)
-        } else {
-            let f = &web[idx - self.fonts.len()];
-            (&f.font, f.desc.size_adjust)
-        };
-        match font.horizontal_line_metrics((spec.size * adjust).max(1.0)) {
-            Some(m) => (m.ascent, -m.descent),
+        match self.face_metrics(spec) {
+            Some((asc, desc, _)) => (asc, desc),
             None => (spec.size * 0.8, spec.size * 0.2),
         }
-    }
-
-    /// Width of a run of characters that all resolve to `face`.
-    fn measure_run(
-        &self,
-        web: &[WebFace],
-        run: &str,
-        face: usize,
-        spec: &FontSpec,
-        size: f32,
-    ) -> f32 {
-        let base = self.fonts.len();
-        if face >= base {
-            let web_face = &web[face - base];
-            let adjust = web_face.desc.size_adjust;
-            let adjusted;
-            let spec = if (adjust - 1.0).abs() > f32::EPSILON {
-                adjusted = FontSpec { size: spec.size * adjust, ..spec.clone() };
-                &adjusted
-            } else {
-                spec
-            };
-            if let Some(w) = self.shape_width(face, &web_face.data, run, spec) {
-                return w;
-            }
-            return run
-                .chars()
-                .map(|c| web_face.font.metrics(c, size * adjust).advance_width + spec.letter_spacing)
-                .sum();
-        }
-        // Embedded faces are hinted system fonts: a browser lays their
-        // advances out on the pixel grid (DejaVu's `a` is 9.80px unhinted but
-        // 10px as Chromium measures it), and measuring them with the raw
-        // floats makes every line ~1% too wide. Downloadable fonts carry no
-        // hinting, so their rendering path above keeps the fractional values.
-        if let Some(glyphs) = self.embedded_ligature_run(face, run, spec) {
-            return glyphs.iter().map(|g| g.x_advance).sum();
-        }
-        let font = &self.fonts[face];
-        let mut width = 0.0f32;
-        let mut prev: Option<char> = None;
-        for ch in run.chars() {
-            if let Some(p) = prev {
-                width += kern(font, p, ch, size).round();
-            }
-            width += self.embedded_advance(face, ch, size) + spec.letter_spacing;
-            prev = Some(ch);
-        }
-        width
-    }
-
-    /// An embedded face's advance for `ch` on the pixel grid, with
-    /// FreeType's arithmetic (`freetype_hinted_advance`). Layout and paint
-    /// both use this, so glyphs land where the line was measured.
-    fn embedded_advance(&self, face: usize, ch: char, size: f32) -> f32 {
-        let font = &self.fonts[face];
-        let upem = font.units_per_em();
-        let raw = font.metrics(ch, upem).advance_width.round() as i64;
-        let integer_ppem = *self.embedded_integer_ppem.get_or_init(|| {
-            [REGULAR, BOLD, OBLIQUE, SERIF, MONO].iter().map(|d| data_forces_integer_ppem(d)).collect()
-        })
-        .get(face)
-        .unwrap_or(&false);
-        freetype_hinted_advance(raw, upem as i64, size, integer_ppem)
     }
 
     /// The pixel-grid advance painting uses for `ch` when it is drawn from an
@@ -923,13 +1260,14 @@ impl FontSystem {
         let web = self.web.read().unwrap();
         let face = self.face_for(&web, spec, ch);
         drop(web);
-        (face < self.fonts.len()).then(|| self.embedded_advance(face, ch, spec.size.max(0.1)))
+        if face >= self.base_len() {
+            return None;
+        }
+        let (data, adjust) = self.base_data(face)?;
+        let glyph_id = self.char_index(face, &data, ch)?;
+        let size_q = size_q64((spec.size * adjust).max(0.1));
+        Some(self.advance_cached(face, &data, 400, size_q, glyph_id))
     }
-}
-
-/// Kerning adjustment for a pair in `font`, in pixels.
-fn kern(font: &Font, left: char, right: char, px: f32) -> f32 {
-    font.horizontal_kern(left, right, px).unwrap_or(0.0)
 }
 
 fn normalize_family(family: &str) -> String {
@@ -947,113 +1285,8 @@ impl Default for FontSystem {
     }
 }
 
-/// Advance width of `text` in a downloaded face, as Chromium lays it out.
-///
-/// fontdue only measures a font's default instance and only knows the legacy
-/// `kern` table, while a page's styles pick a position in the variable font's
-/// design space (`font-weight: 440`, or the automatic `opsz` of a 56px
-/// heading) and the font kerns through GPOS. Shaping the run applies all
-/// three: the axes, the pair adjustments and any ligature. Returns `None` when
-/// the bytes do not shape, so the caller can fall back to fontdue.
-impl FontSystem {
-fn shape_width(&self, face_idx: usize, data: &Arc<Vec<u8>>, text: &str, spec: &FontSpec) -> Option<f32> {
-    let size = spec.size.max(0.1);
-    let sf = self.shape_face(face_idx, data, spec.weight, size)?;
-    let face = &sf.face;
-    let upem = face.units_per_em() as f32;
-    if upem <= 0.0 {
-        return None;
-    }
-    let glyphs = self.shape_cached(face_idx, face, spec.weight, size, text);
-    let mut width = 0.0f32;
-    for (info, pos) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
-        width += hinted_advance(face, info.glyph_id, pos.x_advance, upem, size);
-    }
-    Some(width + spec.letter_spacing * text.chars().count() as f32)
-}
-}
-
-/// One glyph's advance as Chromium lays it out.
-///
-/// FreeType hints the base advance to a whole pixel at 1x, while GPOS kerning
-/// remains fractional. On Assistant 16px that is `T=9`, `h=9`, `i=4`, `s=7`
-/// (raw 8.528/8.64/3.872/6.656), and the per-word sums are what Chromium's wrap
-/// points are built from. Rounding only the run total, or keeping every
-/// advance fractional, made a paragraph 6px narrower and wrapped it one line
-/// early.
-fn hinted_advance(
-    face: &rustybuzz::Face,
-    glyph_id: u32,
-    shaped_advance: i32,
-    upem: f32,
-    size: f32,
-) -> f32 {
-    let raw = face
-        .glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(glyph_id as u16))
-        .unwrap_or(0) as f32;
-    let base = freetype_hinted_advance(raw as i64, upem as i64, size, forces_integer_ppem(face));
-    let kern = (shaped_advance as f32 - raw) / upem * size;
-    base + kern
-}
-
 fn has_f_ligature(text: &str) -> bool {
     text.as_bytes().windows(2).any(|w| w[0] == b'f' && matches!(w[1], b'f' | b'i' | b'l'))
-}
-
-/// `head.flags` bit 3: the font asks for integer ppem sizes, so FreeType
-/// hints it at the size rounded to whole pixels (DejaVu sets it).
-fn forces_integer_ppem(face: &rustybuzz::Face) -> bool {
-    let raw = face.raw_face();
-    // FreeType rounds the ppem in its TrueType driver only; CFF fonts keep
-    // the fractional size whatever their `head` says.
-    raw.table(rustybuzz::ttf_parser::Tag::from_bytes(b"glyf")).is_some()
-        && raw
-            .table(rustybuzz::ttf_parser::Tag::from_bytes(b"head"))
-            .and_then(|head| head.get(16..18))
-            .is_some_and(|flags| flags[1] & 0x08 != 0)
-}
-
-/// The same flag read from a font file's bytes (embedded faces are fontdue
-/// fonts without a parsed rustybuzz face).
-fn data_forces_integer_ppem(data: &[u8]) -> bool {
-    rustybuzz::Face::from_slice(data, 0).is_some_and(|f| forces_integer_ppem(&f))
-}
-
-/// FreeType's hinted advance in whole pixels, with its fixed-point steps:
-/// the size goes to 26.6 (to whole pixels when the font forces integer
-/// ppem), the scale is a rounded 16.16 division, the scaled advance is
-/// rounded to 1/64 px and then to a pixel. Rounding the float advance once
-/// differs on halves: DejaVu `K` is 10.492 px at 16px, FreeType's 10.5 rounds
-/// to 11 as Chromium measures it; at 13.33px (form controls, `small`)
-/// Chromium measures DejaVu at 13 ppem, which a float rounding missed on 43 of
-/// 368 ASCII glyphs.
-fn freetype_hinted_advance(raw: i64, upem: i64, size: f32, integer_ppem: bool) -> f32 {
-    if upem <= 0 {
-        return 0.0;
-    }
-    let mut size26 = (size * 64.0).round() as i64;
-    if integer_ppem {
-        size26 = (size26 + 32) & !63;
-    }
-    let x_scale = ((size26 << 16) + upem / 2) / upem;
-    let adv26 = (raw * x_scale + 0x8000) >> 16;
-    ((adv26 + 32) & !63) as f32 / 64.0
-}
-
-#[cfg(test)]
-mod hinted_advance_tests {
-    use super::freetype_hinted_advance;
-
-    #[test]
-    fn matches_freetype_rounding_on_dejavu() {
-        // DejaVu Sans (upem 2048): K = 1343, M = 1767, F = 1178, i = 569.
-        assert_eq!(freetype_hinted_advance(1343, 2048, 16.0, true), 11.0);
-        assert_eq!(freetype_hinted_advance(569, 2048, 16.0, true), 4.0);
-        assert_eq!(freetype_hinted_advance(1767, 2048, 13.333, true), 11.0);
-        assert_eq!(freetype_hinted_advance(1178, 2048, 13.333, true), 7.0);
-        // Without integer ppem the fractional size is kept.
-        assert_eq!(freetype_hinted_advance(1767, 2048, 13.333, false), 12.0);
-    }
 }
 
 impl TextMeasure for FontSystem {
@@ -1086,55 +1319,37 @@ impl TextMeasure for FontSystem {
         w
     }
 
-    fn shape(&self, text: &str, spec: &FontSpec) -> String {
-        // Only shapes when the resolved face can draw the positional forms, so
-        // a Latin-only web font never turns Arabic into missing-glyph boxes.
-        let idx = self.font_index(spec);
-        let web = self.web.read().unwrap();
-        let font = if idx < self.fonts.len() {
-            &self.fonts[idx]
-        } else {
-            &web[idx - self.fonts.len()].font
-        };
-        crate::shape::shape(text, |c| font.lookup_glyph_index(c) != 0)
+    fn shape(&self, text: &str, _spec: &FontSpec) -> String {
+        // HarfBuzz shapes the original Unicode text at measure and paint time;
+        // pre-substituting Arabic presentation forms would stop OpenType
+        // joining and ligatures from working.
+        text.to_string()
     }
 
     fn char_widths(&self, spec: &FontSpec) -> Option<(f32, f32)> {
         let idx = self.font_index(spec);
-        let web = self.web.read().unwrap();
-        let (data, adjust): (&[u8], f32) = if idx < self.fonts.len() {
-            ([REGULAR, BOLD, OBLIQUE, SERIF, MONO].get(idx).copied()?, 1.0)
-        } else {
-            let f = &web[idx - self.fonts.len()];
-            (&f.data[..], f.desc.size_adjust)
-        };
-        let face = rustybuzz::ttf_parser::Face::parse(data, 0).ok()?;
-        let os2 = face.raw_face().table(rustybuzz::ttf_parser::Tag::from_bytes(b"OS/2"))?;
-        let avg = i16::from_be_bytes([*os2.get(2)?, *os2.get(3)?]) as f32;
-        let upem = face.units_per_em() as f32;
-        if avg <= 0.0 || upem <= 0.0 {
+        let (data, adjust) = self.global_data(idx)?;
+        let mut ft_state = self.ft.lock().unwrap();
+        let state = ft_state.as_mut()?;
+        let face = state.ensure_face(idx, &data)?;
+        let upem = unsafe { (*face).units_per_EM } as f32;
+        if upem <= 0.0 {
             return None;
         }
-        let bbox = face.global_bounding_box();
+        let os2 = unsafe { ft::FT_Get_Sfnt_Table(face, ft::FT_SFNT_OS2) as *const ft::TT_OS2 };
+        if os2.is_null() {
+            return None;
+        }
+        let avg = unsafe { (*os2).xAvgCharWidth } as f32;
+        let bbox = unsafe { (*face).bbox };
+        let bbox_w = (bbox.xMax - bbox.xMin) as f32;
         let scale = spec.size * adjust / upem;
-        Some((avg * scale, (bbox.x_max as f32 - bbox.x_min as f32) * scale))
+        Some((avg * scale, bbox_w * scale))
     }
 
     fn metrics(&self, spec: &FontSpec) -> FontMetrics {
-        let idx = self.font_index(spec);
-        let web = self.web.read().unwrap();
-        let (font, adjust): (&Font, f32) = if idx < self.fonts.len() {
-            (&*self.fonts[idx], 1.0)
-        } else {
-            let f = &web[idx - self.fonts.len()];
-            (&f.font, f.desc.size_adjust)
-        };
-        match font.horizontal_line_metrics((spec.size * adjust).max(0.1)) {
-            Some(m) => FontMetrics {
-                ascent: m.ascent,
-                descent: -m.descent,
-                line_gap: m.line_gap,
-            },
+        match self.face_metrics(spec) {
+            Some((ascent, descent, line_gap)) => FontMetrics { ascent, descent, line_gap },
             None => FontMetrics {
                 ascent: spec.size * 0.8,
                 descent: spec.size * 0.2,
@@ -1149,8 +1364,7 @@ impl FontSystem {
         let web = self.web.read().unwrap();
         let size = spec.size.max(0.1);
         // Split the text into runs by resolved face so each run can be shaped
-        // on its own; a page font usually covers the whole string, and the
-        // embedded faces keep their independently rounded advances.
+        // on its own; a page font usually covers the whole string.
         let mut width = 0.0f32;
         let mut run = String::new();
         let mut run_face = usize::MAX;
@@ -1158,7 +1372,7 @@ impl FontSystem {
             let face = self.face_for(&web, spec, ch);
             if face != run_face {
                 if !run.is_empty() {
-                    width += self.measure_run(&web, &run, run_face, spec, size);
+                    width += self.measure_face_run(&web, &run, run_face, spec, size);
                     run.clear();
                 }
                 run_face = face;
@@ -1166,12 +1380,33 @@ impl FontSystem {
             run.push(ch);
         }
         if !run.is_empty() {
-            width += self.measure_run(&web, &run, run_face, spec, size);
+            width += self.measure_face_run(&web, &run, run_face, spec, size);
         }
         width
     }
-}
 
+    fn measure_face_run(
+        &self,
+        web: &[WebFace],
+        run: &str,
+        face: usize,
+        spec: &FontSpec,
+        size: f32,
+    ) -> f32 {
+        let base = self.base_len();
+        let (data, adjust): (Arc<Vec<u8>>, f32) = if face < base {
+            match self.base_data(face) {
+                Some(v) => v,
+                None => return 0.0,
+            }
+        } else {
+            let Some(wf) = web.get(face - base) else { return 0.0 };
+            (wf.data.clone(), wf.desc.size_adjust)
+        };
+        // `size_adjust` scales the used font size; letter-spacing is in CSS px.
+        self.measure_run(face, &data, run, spec, (size * adjust).max(0.1))
+    }
+}
 
 /// Synthetic bold, as Skia asks FreeType for it: the outline grows by
 /// ppem/24 (`FT_Outline_Embolden`), the advance stays the same. Here the
@@ -1342,6 +1577,8 @@ mod tests {
         let mut spaced = spec(16.0);
         spaced.letter_spacing = 1.0;
         assert!(fonts.embedded_shaped_glyphs("ff", &spaced).is_none());
+        let spaced_run = fonts.shape_run("ff", &spaced, false);
+        assert_eq!(spaced_run.len(), 2);
     }
 
     #[test]
@@ -1354,6 +1591,38 @@ mod tests {
         assert_eq!(glyphs.len(), 1, "liga should substitute one glyph for fi");
         let g = fonts.glyph_by_id(&s, glyphs[0].face, glyphs[0].glyph_id);
         assert!(!g.bitmap.is_empty(), "ligature glyph should rasterise");
+    }
+
+    #[test]
+    fn harfbuzz_joins_arabic_and_keeps_visual_order() {
+        let fonts = FontSystem::new();
+        let s = spec(16.0);
+        // `لا` collapses to one lam-alef glyph, and a right-to-left run is
+        // returned in left-to-right draw order.
+        let lig = fonts.shape_run("لا", &s, true);
+        assert_eq!(lig.len(), 1);
+        let word = fonts.shape_run("مرحبا", &s, true);
+        assert_eq!(word.len(), 5);
+        // HarfBuzz returns the RTL glyphs in visual (left-to-right) order:
+        // alef (last logical letter) is drawn first, meem last. These are the
+        // DejaVu Sans glyph ids for the joined forms of `مرحبا`.
+        assert_eq!(word[0].glyph_id, 5253, "visual order starts at alef");
+        assert_eq!(word[4].glyph_id, 5338, "visual order ends at meem");
+        for g in &word {
+            assert!(!fonts.glyph_by_id(&s, g.face, g.glyph_id).bitmap.is_empty());
+        }
+    }
+
+    #[test]
+    fn kerning_comes_from_harfbuzz() {
+        let fonts = FontSystem::new();
+        let s = spec(32.0);
+        let av = fonts.shape_run("AV", &s, false);
+        assert_eq!(av.len(), 2);
+        let sum: f32 = av.iter().map(|g| g.x_advance).sum();
+        let a = fonts.measure("A", &s);
+        let v = fonts.measure("V", &s);
+        assert!(sum < a + v, "AV should kern tighter than its parts: {sum} vs {}", a + v);
     }
 
     #[test]

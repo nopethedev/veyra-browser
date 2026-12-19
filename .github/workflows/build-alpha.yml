@@ -72,6 +72,32 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
+      # Native text stack: FreeType (rasterisation/hinting/metrics) and
+      # HarfBuzz (shaping). Linux and macOS use the system libraries; Windows
+      # uses vcpkg's x64-windows DLLs (copied into the packaged archive).
+      - name: Install native text libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.os }}" in
+            ubuntu*)
+              sudo apt-get update
+              sudo apt-get install -y libfreetype-dev libharfbuzz-dev pkg-config
+              ;;
+            macos*)
+              brew install freetype harfbuzz pkg-config
+              echo "PKG_CONFIG_PATH=$(brew --prefix freetype)/lib/pkgconfig:$(brew --prefix harfbuzz)/lib/pkgconfig" >> "$GITHUB_ENV"
+              ;;
+            windows*)
+              choco install pkgconfiglite -y
+              v="${VCPKG_ROOT:-C:/vcpkg}"
+              v="${v//\\//}"
+              "$v/vcpkg.exe" install --triplet x64-windows freetype harfbuzz
+              echo "PKG_CONFIG_PATH=$v/installed/x64-windows/lib/pkgconfig" >> "$GITHUB_ENV"
+              echo "$v/installed/x64-windows/bin" >> "$GITHUB_PATH"
+              ;;
+          esac
+
       - name: Add the target
         run: rustup target add ${{ matrix.target }}
 
@@ -113,6 +139,11 @@ jobs:
           mkdir -p "$stage" dist
           cp "$bin" "$stage/"
           cp README.md "$stage/" 2>/dev/null || true
+          if [ "${{ matrix.name }}" = "windows-x86_64" ]; then
+            v="${VCPKG_ROOT:-C:/vcpkg}"
+            v="${v//\\//}"
+            cp "$v"/installed/x64-windows/bin/*.dll "$stage/" 2>/dev/null || true
+          fi
           # Write the archive outside the directory being archived: creating it
           # inside makes GNU tar exit 1 with "file changed as we read it".
           arch="${{ matrix.archive }}"

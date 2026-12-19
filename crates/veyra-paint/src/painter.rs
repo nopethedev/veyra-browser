@@ -1902,60 +1902,17 @@ impl<'a> Painter<'a> {
         clip: Rect,
         rtl: bool,
     ) {
-        if rtl {
-            let mut pen = left + width;
-            for ch in text.chars() {
-                if ch == '\n' || ch == '\r' {
-                    continue;
-                }
-                let g = self.fonts.glyph(spec, ch);
-                // Advances are hinted to whole pixels, matching `measure`.
-                pen -= self.fonts.grid_advance(spec, ch).unwrap_or_else(|| g.advance.round()) + spec.letter_spacing;
-                let gx = (pen + g.xmin as f32).round() as i32;
-                let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
-                self.canvas
-                    .draw_glyph(&g, gx, gy, color, clip, opacity);
-            }
-            return;
-        }
-        if !rtl {
-            if let Some(glyphs) = self.fonts.shaped_glyphs(text, spec).or_else(|| self.fonts.embedded_shaped_glyphs(text, spec)) {
-                let mut pen = left;
-                for sg in glyphs {
-                    let g = self.fonts.glyph_by_id(spec, sg.face, sg.glyph_id);
-                    let gx = (pen + sg.x_offset + g.xmin as f32).round() as i32;
-                    let gy = (baseline - sg.y_offset - g.ymin as f32 - g.height as f32).round() as i32;
-                    self.canvas.draw_glyph(&g, gx, gy, color, clip, opacity);
-                    pen += sg.x_advance;
-                }
-                return;
-            }
-        }
+        let _ = width;
+        // HarfBuzz shapes the run (kerning, ligatures, complex scripts,
+        // variable axes) and returns glyphs in visual order, left to right,
+        // for both directions; FreeType hints their base advances.
         let mut pen = left;
-        let mut prev: Option<char> = None;
-        // A run in a downloaded font follows the advances layout shaped it
-        // with (requested weight and optical size, GPOS kerning); embedded
-        // faces keep their pixel-grid advances.
-        let shaped = self.fonts.shaped_advances(text, spec);
-        for (i, ch) in text.chars().enumerate() {
-            if ch == '\n' {
-                continue;
-            }
-            if shaped.is_none() {
-                if let Some(p) = prev {
-                    pen += self.fonts.kern(spec, p, ch).round();
-                }
-            }
-            prev = Some(ch);
-            let g = self.fonts.glyph(spec, ch);
-            let gx = (pen + g.xmin as f32).round() as i32;
-            let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
-            self.canvas
-                .draw_glyph(&g, gx, gy, color, clip, opacity);
-            pen += match &shaped {
-                Some(adv) => adv.get(i).copied().unwrap_or(g.advance),
-                None => self.fonts.grid_advance(spec, ch).unwrap_or_else(|| g.advance.round()) + spec.letter_spacing,
-            };
+        for sg in self.fonts.shape_run(text, spec, rtl) {
+            let g = self.fonts.glyph_by_id(spec, sg.face, sg.glyph_id);
+            let gx = (pen + sg.x_offset + g.xmin as f32).round() as i32;
+            let gy = (baseline - sg.y_offset - g.ymin as f32 - g.height as f32).round() as i32;
+            self.canvas.draw_glyph(&g, gx, gy, color, clip, opacity);
+            pen += sg.x_advance;
         }
     }
 
@@ -2298,41 +2255,13 @@ impl<'a> Painter<'a> {
         opacity: f32,
         clip: Rect,
     ) {
-        if let Some(glyphs) = self.fonts.shaped_glyphs(text, spec).or_else(|| self.fonts.embedded_shaped_glyphs(text, spec)) {
-            let mut pen = x;
-            for sg in glyphs {
-                let g = self.fonts.glyph_by_id(spec, sg.face, sg.glyph_id);
-                let gx = (pen + sg.x_offset + g.xmin as f32).round() as i32;
-                let gy = (baseline - sg.y_offset - g.ymin as f32 - g.height as f32).round() as i32;
-                self.canvas.draw_glyph(&g, gx, gy, color, clip, opacity);
-                pen += sg.x_advance;
-            }
-            return;
-        }
         let mut pen = x;
-        let mut prev: Option<char> = None;
-        // Web fonts are placed with the shaped advances layout measured them
-        // with; embedded faces keep their pixel-grid advances.
-        let shaped = self.fonts.shaped_advances(text, spec);
-        for (i, ch) in text.chars().enumerate() {
-            if ch == '\n' || ch == '\r' {
-                continue;
-            }
-            if shaped.is_none() {
-                if let Some(p) = prev {
-                    pen += self.fonts.kern(spec, p, ch).round();
-                }
-            }
-            prev = Some(ch);
-            let g = self.fonts.glyph(spec, ch);
-            let gx = (pen + g.xmin as f32).round() as i32;
-            let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
-            self.canvas
-                .draw_glyph(&g, gx, gy, color, clip, opacity);
-            pen += match &shaped {
-                Some(adv) => adv.get(i).copied().unwrap_or(g.advance),
-                None => self.fonts.grid_advance(spec, ch).unwrap_or_else(|| g.advance.round()) + spec.letter_spacing,
-            };
+        for sg in self.fonts.shape_run(text, spec, false) {
+            let g = self.fonts.glyph_by_id(spec, sg.face, sg.glyph_id);
+            let gx = (pen + sg.x_offset + g.xmin as f32).round() as i32;
+            let gy = (baseline - sg.y_offset - g.ymin as f32 - g.height as f32).round() as i32;
+            self.canvas.draw_glyph(&g, gx, gy, color, clip, opacity);
+            pen += sg.x_advance;
         }
     }
 

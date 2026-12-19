@@ -66,6 +66,18 @@ Headless screenshots taken 2026-12-05 at 1280×800. The good and the bad are bot
 
 ## Quick start
 
+Native build prerequisites: **FreeType** (glyph rasterisation, hinting and
+metrics) and **HarfBuzz** (shaping: kerning, ligatures, complex scripts).
+
+```bash
+# Ubuntu / Debian
+sudo apt-get install libfreetype-dev libharfbuzz-dev pkg-config
+# macOS
+brew install freetype harfbuzz pkg-config
+# Windows (vcpkg, x64-windows; pkg-config from Chocolatey)
+vcpkg install freetype:x64-windows harfbuzz:x64-windows
+```
+
 ```bash
 cargo build --release
 
@@ -180,7 +192,9 @@ and verified without a display.
 - Element metrics: `clientWidth`/`clientHeight` (padding box), and
   `scrollWidth`/`scrollHeight` as the overflow extent, including text that
   overflows its block and the end padding of a scroll container
-- Text measurement and line breaking with embedded DejaVu fonts (fontdue)
+- Text measurement, shaping and line breaking with embedded DejaVu fonts and
+  downloaded web fonts: native FreeType rasterisation/hinting/metrics, native
+  HarfBuzz shaping (kerning, ligatures, complex scripts, variable-font axes)
 - Intrinsic sizing for buttons/form controls including padding, border and text
 - Software RGBA rasterizer: anti-aliased glyphs, rounded rectangles, gradients,
   images (PNG/JPEG/GIF/WebP/BMP/ICO via `image`), clipping, opacity layers
@@ -333,7 +347,10 @@ The fixtures live in `tests/fixtures/`:
   `aarch64-linux-android-clang`. The window shell uses `minifb`, which has no Android
   back-end; an APK would need a native-activity/EGL surface plus an Android SDK
   (aapt2/d8/apksigner) to package it. Neither exists here, so no APK is shipped and
-  no Android runtime behaviour is claimed.
+  no Android runtime behaviour is claimed. The Android build also compiles
+  FreeType and HarfBuzz from the bundled crate sources (see the `android`
+  target in `crates/veyra-paint/Cargo.toml`), which needs the NDK clang/clang++
+  exported by `scripts/android-env.sh`; that path is unverified here.
 - **SVG**: inline `<svg>` shapes, paths, nested transforms, `<text>`/`<tspan>`,
   `<use>`/`<symbol>`/`<switch>` and data-URI `<image>` rasterize (the same
   rasteriser draws SVG images such as favicons). Paint servers include linear and
@@ -407,8 +424,10 @@ The fixtures live in `tests/fixtures/`:
   HTTP errors, wrong content types, CORS failures and network failures close without
   retrying; `close()` and page teardown shut the socket down.
 - **Iframes**: not implemented.
-- **Fonts**: bundled DejaVu faces plus system CJK fallbacks; webfont files are parsed
-  but not downloaded as font resources.
+- **Fonts**: bundled DejaVu faces and downloaded `@font-face` faces (WOFF2,
+  WOFF, TTF/OTF), shaped with HarfBuzz and rasterised with FreeType. System
+  fonts are not discovered beyond the bundled faces and the harness fontconfig;
+  there is no color-glyph (COLR/sbix), bitmap-strike or vertical-text path.
 - **Forms**: inputs, textareas, selects and buttons lay out and accept text; they do
   not submit to a server by themselves.
 - **JS engine semantics** that differ from spec: generators and `async` functions are
@@ -429,20 +448,29 @@ cargo build --release          # target/release/veyra
 cargo test --workspace         # unit + integration tests
 ```
 
-Runtime window dependencies are the usual X11/Wayland libraries used by `minifb`
-(`libxkbcommon`, X11). The headless commands need none of them.
+Native build/runtime dependencies are **libfreetype** and **libharfbuzz** with
+`pkg-config` (`libfreetype-dev libharfbuzz-dev pkg-config` on Debian/Ubuntu;
+`brew install freetype harfbuzz pkg-config` on macOS). The current build links
+them as shared libraries, so the runtime machine needs those libraries too
+(standard on most Linux desktops). Runtime window dependencies are the usual
+X11/Wayland libraries used by `minifb` (`libxkbcommon`, X11). The headless
+commands need none of them.
 
 ### Windows
 
 Option A — build on Windows:
 ```powershell
-cargo build --release          # target\release\veyra.exe
+choco install pkgconfiglite -y
+vcpkg install freetype:x64-windows harfbuzz:x64-windows
+$env:PKG_CONFIG_PATH = "$env:VCPKG_ROOT\installed\x64-windows\lib\pkgconfig"
+cargo build --release          # target\release\veyra.exe (copy the vcpkg DLLs beside it)
 ```
 
 Option B — cross-compile from Linux with MinGW-w64:
 ```bash
 rustup target add x86_64-pc-windows-gnu
 sudo apt install gcc-mingw-w64-x86-64-posix      # or extract the .debs without root
+# Cross-builds also need x86_64-w64-mingw32 FreeType/HarfBuzz libraries + .pc files
 cargo build --release --target x86_64-pc-windows-gnu
 # → target/x86_64-pc-windows-gnu/release/veyra.exe
 ```
@@ -453,8 +481,9 @@ unverified and stale — the workflow below is the supported way to get a
 Windows executable.
 
 Every push builds a fresh executable on a Windows runner:
-`.github/workflows/build-windows.yml` runs `cargo build --release --locked` and
-uploads `target/release/veyra.exe` as the run artifact
+`.github/workflows/build-windows.yml` installs FreeType/HarfBuzz with vcpkg
+and `pkgconfiglite`, runs `cargo build --release --locked`, stages the vcpkg
+runtime DLLs next to `veyra.exe`, and uploads both as the run artifact
 `veyra-windows-x86_64-<commit sha>` (Actions → the run → Artifacts).
 
 ## Layout
@@ -480,7 +509,8 @@ dist/                    older prebuilt Windows executables (not rebuilt by CI)
 ## Third-party crates (infrastructure only)
 
 `rustls`/`webpki-roots` (TLS and trust anchors), `flate2` (gzip), `regress`
-(ECMAScript regex grammar), `fontdue` (glyph rasterization), `image`/`png`
+(ECMAScript regex grammar), `freetype-sys`/`harfbuzz-sys` (native FreeType
+rasterisation/metrics and HarfBuzz shaping), `image`/`png`
 (decode/encode), `minifb` (windowing and input), `wgpu` (GPU access; Veyra's own shaders draw its display lists). None of these is
 a browser engine or a JavaScript engine; all parsing, styling, layout, painting and
 script execution are Veyra's own code.

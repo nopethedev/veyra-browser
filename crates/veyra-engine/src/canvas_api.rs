@@ -2094,14 +2094,10 @@ fn draw_text(
         y
     };
     let mut pen = x0;
-    let shaped = fonts.shaped_advances(text, &spec);
-    for (i, ch) in text.chars().enumerate() {
-        if ch == '\n' {
-            continue;
-        }
-        let g = fonts.glyph(&spec, ch);
-        let gx = (pen + g.xmin as f32).round() as i32;
-        let gy = (baseline - g.ymin as f32 - g.height as f32).round() as i32;
+    for sg in fonts.shape_run(text, &spec, false) {
+        let g = fonts.glyph_by_id(&spec, sg.face, sg.glyph_id);
+        let gx = (pen + sg.x_offset + g.xmin as f32).round() as i32;
+        let gy = (baseline - sg.y_offset - g.ymin as f32 - g.height as f32).round() as i32;
         let color = s.paint_color(paint, pen, baseline);
         if stroke {
             let width = s.state.line_width.max(1.0);
@@ -2109,6 +2105,6 @@ fn draw_text(
         } else {
             s.canvas.draw_glyph(&g, gx, gy, color, s.clip(), alpha);
         }
-        pen += shaped.as_ref().and_then(|a| a.get(i).copied()).unwrap_or(g.advance);
+        pen += sg.x_advance;
     }
 }
