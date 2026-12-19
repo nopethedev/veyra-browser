@@ -209,7 +209,7 @@ impl FtState {
                 let n = unsafe { (*mm).num_axis } as usize;
                 let ptr = unsafe { (*mm).axis };
                 for i in 0..n {
-                    axes.push(unsafe { (*ptr.add(i)).tag });
+                    axes.push(unsafe { (*ptr.add(i)).tag as u64 });
                 }
                 unsafe {
                     ft::FT_Done_MM_Var(self.lib, mm);

@@ -205,11 +205,19 @@ pub fn reveal(path: &Path, folder: bool) -> Result<(), String> {
         c.arg(&target);
         c
     };
-    cmd.stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("could not open {}: {e}", target.display()))
+    #[cfg(not(target_os = "android"))]
+    {
+        cmd.stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("could not open {}: {e}", target.display()))
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (target, folder);
+        Err("opening a folder is not available on Android".to_string())
+    }
 }
 
 /// Resolve an attribute against the page URL: absolute, protocol-relative,
