@@ -369,6 +369,15 @@ impl Default for BreakPage {
     }
 }
 
+/// CSS `user-select`: whether the text of an element can be selected.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UserSelect {
+    Auto,
+    Text,
+    All,
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComputedStyle {
     // Box generation and layout.
@@ -531,6 +540,8 @@ pub struct ComputedStyle {
     pub text_transform: TextTransform,
     pub text_indent: f32,
     pub white_space: WhiteSpace,
+    /// CSS `user-select`; `None` excludes the element's text from selection.
+    pub user_select: UserSelect,
     pub word_break: WordBreak,
     pub overflow_wrap: OverflowWrap,
     /// `break-before`/`page-break-before: page` starts a printed page here.
@@ -1332,6 +1343,7 @@ impl ComputedStyle {
             text_transform: TextTransform::None,
             text_indent: 0.0,
             white_space: WhiteSpace::Normal,
+            user_select: UserSelect::Auto,
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
             break_before: BreakPage::Auto,
@@ -1454,6 +1466,7 @@ impl ComputedStyle {
         s.text_transform = parent.text_transform;
         s.text_indent = parent.text_indent;
         s.white_space = parent.white_space;
+        s.user_select = parent.user_select;
         s.word_break = parent.word_break;
         s.overflow_wrap = parent.overflow_wrap;
         s.direction = parent.direction;
@@ -2296,6 +2309,15 @@ impl ComputedStyle {
                     self.white_space = w;
                 }
             }
+            "user-select" | "-webkit-user-select" | "-moz-user-select" | "-ms-user-select" => {
+                let low = v.trim().to_ascii_lowercase();
+                self.user_select = match low.as_str() {
+                    "none" => UserSelect::None,
+                    "all" => UserSelect::All,
+                    "text" | "contain" => UserSelect::Text,
+                    _ => UserSelect::Auto,
+                };
+            }
             "word-break" => {
                 self.word_break = match v {
                     "break-all" => WordBreak::BreakAll,
@@ -3044,7 +3066,7 @@ impl ComputedStyle {
             }
             // Properties we knowingly ignore but do not treat as errors.
             "text-shadow" | "filter" | "backdrop-filter" | "will-change"
-            | "user-select" | "-webkit-user-select" | "pointer-events" | "outline" | "outline-offset"
+            | "pointer-events" | "outline" | "outline-offset"
             | "outline-color" | "outline-style" | "outline-width" | "caret-color" | "resize" | "scroll-behavior" | "touch-action"
             | "content-visibility" | "clip-path" | "isolation" | "mix-blend-mode"
             | "column-rule" | "white-space-collapse" | "text-wrap" | "text-overflow"
@@ -3234,6 +3256,9 @@ impl ComputedStyle {
             "text-transform" => self.text_transform = src.text_transform,
             "text-indent" => self.text_indent = src.text_indent,
             "white-space" => self.white_space = src.white_space,
+            "user-select" | "-webkit-user-select" | "-moz-user-select" | "-ms-user-select" => {
+                self.user_select = src.user_select
+            }
             "word-break" => self.word_break = src.word_break,
             "overflow-wrap" => self.overflow_wrap = src.overflow_wrap,
             "break-before" | "page-break-before" => self.break_before = src.break_before,

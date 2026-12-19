@@ -1186,6 +1186,22 @@ pub struct ExtensionWorld {
     pub listeners: crate::extensions::Listeners,
 }
 
+/// What a held mouse button is selecting.
+#[derive(Clone, Copy, Debug)]
+enum DragState {
+    Page { keep_x: Option<f32> },
+    Field { node: veyra_dom::NodeId, multiline: bool },
+}
+
+/// Right-click context information for the shell's menu.
+#[derive(Clone, Debug)]
+pub struct ContextMenuInfo {
+    pub editable: bool,
+    pub has_selection: bool,
+    pub has_text: bool,
+    pub link: Option<String>,
+}
+
 pub struct Page {
     /// The document bytes as they arrived, before any script touched the DOM.
     /// Save-page-as and view-source read this, so they show what the server
@@ -1194,6 +1210,12 @@ pub struct Page {
     /// Caret state the paint cache was drawn with; a caret move repaints
     /// without relayout.
     painted_caret: Option<(veyra_dom::NodeId, usize, usize)>,
+    /// Pointer selection drag in progress, if any.
+    drag: Option<DragState>,
+    /// The press that started the current mouse button, for click counting.
+    press_pos: Option<(f32, f32)>,
+    press_moved: bool,
+    last_press: Option<(f32, f32, Instant, u8, u8)>,
     /// Image URLs this page has already fetched and decoded once. The decoded
     /// cache has a memory budget and evicts; without this record the loader
     /// saw an evicted image as never loaded and decoded it again, forever, on
@@ -2211,6 +2233,8 @@ fn paint_region_from_bands(
             scale: cfg.scale,
             background: cfg.background,
             caret: cfg.caret,
+            text_selection: cfg.text_selection,
+            text_caret: cfg.text_caret,
             canvases: cfg.canvases,
             cache: cfg.cache,
             paint_key: cfg.paint_key,
@@ -2754,6 +2778,10 @@ impl Page {
             paint_stale: false,
             image_attempts: HashSet::new(),
             painted_caret: None,
+            drag: None,
+            press_pos: None,
+            press_moved: false,
+            last_press: None,
             loading: true,
             load_jobs: None,
             preload_scanned: false,
@@ -4524,6 +4552,7 @@ impl Page {
         }
         let scroll = self.state.borrow().scroll;
         let caret_now = self.focused_caret();
+        let (sel_rects, sel_caret) = self.selection_overlay();
         let key = self.record_key(scroll);
         if let Some((cached_key, caret, list)) = &self.recorded {
             if *cached_key == key && *caret == caret_now {
@@ -4542,6 +4571,8 @@ impl Page {
                 scale: self.dpr,
                 background: veyra_common::Color::WHITE,
                 caret: caret_now,
+                text_selection: if sel_rects.is_empty() { None } else { Some(sel_rects.as_slice()) },
+                text_caret: sel_caret,
                 canvases: Some(&state.canvas_images),
                 cache: Some(&self.paint_snapshot_cache),
                 paint_key: Some(veyra_paint::PaintKey {
@@ -4679,6 +4710,7 @@ impl Page {
             }
         }
         let layout = self.layout.as_ref().expect("layout");
+        let (sel_rects_full, sel_caret_full) = self.selection_overlay();
         let (canvas, background) = {
             let state = self.state.borrow();
             let background = page_background(layout, veyra_common::Color::WHITE);
@@ -4699,6 +4731,8 @@ impl Page {
                 scale: self.dpr,
                 background: veyra_common::Color::WHITE,
                 caret: caret_now,
+                text_selection: if sel_rects_full.is_empty() { None } else { Some(sel_rects_full.as_slice()) },
+                text_caret: sel_caret_full,
                 canvases: Some(&state.canvas_images),
                 cache: Some(&self.paint_snapshot_cache),
                 paint_key: Some(veyra_paint::PaintKey {
@@ -4925,6 +4959,7 @@ impl Page {
             eprintln!("PAINT regions={kept:?} fixed={fixed:?}");
         }
         let layout = self.layout.as_ref().expect("layout");
+        let (sel_rects_dmg, sel_caret_dmg) = self.selection_overlay();
         let state = self.state.borrow();
         let config = PaintConfig {
             tree: layout,
@@ -4935,6 +4970,8 @@ impl Page {
             scale: self.dpr,
             background: veyra_common::Color::WHITE,
             caret: caret_now,
+            text_selection: if sel_rects_dmg.is_empty() { None } else { Some(sel_rects_dmg.as_slice()) },
+            text_caret: sel_caret_dmg,
             canvases: Some(&state.canvas_images),
             cache: Some(&self.paint_snapshot_cache),
             paint_key: Some(veyra_paint::PaintKey {
@@ -5161,6 +5198,8 @@ impl Page {
             scale: self.dpr,
             background: veyra_common::Color::WHITE,
             caret: None,
+            text_selection: None,
+            text_caret: None,
             canvases: Some(&state.canvas_images),
             cache: Some(&self.paint_snapshot_cache),
             paint_key: Some(veyra_paint::PaintKey {
@@ -5177,7 +5216,31 @@ impl Page {
     /// Dispatch a click at content coordinates and return a navigation target
     /// when a link/JS navigation was requested.
     pub fn handle_click(&mut self, x: f32, y: f32) -> Option<Url> {
+        self.handle_pointer_down(x, y, 0, false);
+        self.handle_pointer_up(x, y)
+    }
+
+    /// Left/right button press in page content coordinates. Starts a text
+    /// selection drag, sets a field caret, focuses a control and fires
+    /// `mousedown`.
+    pub fn handle_pointer_down(&mut self, x: f32, y: f32, button: u8, shift: bool) {
         self.ensure_layout();
+        let now = Instant::now();
+        let mut count = 1u8;
+        if button == 0 {
+            if let Some((lx, ly, t, lb, lc)) = self.last_press {
+                if lb == button
+                    && now.duration_since(t) <= std::time::Duration::from_millis(450)
+                    && (lx - x).abs() <= 4.0
+                    && (ly - y).abs() <= 4.0
+                {
+                    count = lc.saturating_add(1).min(3);
+                }
+            }
+            self.last_press = Some((x, y, now, button, count));
+        }
+        self.press_pos = Some((x, y));
+        self.press_moved = false;
         let scroll = self.state.borrow().scroll;
         let point = Point::new(x + scroll.x, y + scroll.y);
         let hit = self
@@ -5197,10 +5260,90 @@ impl Page {
             n
         };
         let down_prevented = self.dispatch_mouse("mousedown", target, x, y);
-        if !down_prevented {
-            self.focus_from_click(target, point);
+        if button == 0 && !down_prevented {
+            self.focus_from_pointer(target, point, count, shift);
         }
+    }
+
+    /// Pointer movement with a button held (or hovering): extends a page or
+    /// field selection drag.
+    pub fn handle_pointer_move(&mut self, x: f32, y: f32) {
+        if let Some((px, py)) = self.press_pos {
+            if (px - x).abs() > 3.0 || (py - y).abs() > 3.0 {
+                self.press_moved = true;
+            }
+        }
+        let Some(drag) = self.drag else { return };
+        self.ensure_layout();
+        let scroll = self.state.borrow().scroll;
+        let point = Point::new(x + scroll.x, y + scroll.y);
+        match drag {
+            DragState::Page { .. } => {
+                let Some(map) = self.page_text_map() else { return };
+                let Some(pos) = crate::textsel::hit_test(&self.fonts, &map, point, true) else { return };
+                let mut changed = false;
+                {
+                    let mut s = self.state.borrow_mut();
+                    if let Some(sel) = s.page_sel.as_mut() {
+                        if sel.sig == map.sig && sel.focus != pos {
+                            sel.focus = pos;
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    self.invalidate_selection_paint();
+                }
+            }
+            DragState::Field { node, .. } => {
+                let Some(c) = self.caret_at_point(node, point) else { return };
+                let mut changed = false;
+                {
+                    let mut s = self.state.borrow_mut();
+                    let anchor = s.carets.get(&node).map(|(_, a)| *a).unwrap_or(c);
+                    if s.carets.get(&node).copied() != Some((c, anchor)) {
+                        s.carets.insert(node, (c, anchor));
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.invalidate_selection_paint();
+                }
+            }
+        }
+    }
+
+    /// Button release: ends a drag, then fires `mouseup` and (unless the
+    /// pointer dragged) `click` with its default actions.
+    pub fn handle_pointer_up(&mut self, x: f32, y: f32) -> Option<Url> {
+        self.ensure_layout();
+        self.drag = None;
+        let moved = self.press_moved;
+        self.press_pos = None;
+        let scroll = self.state.borrow().scroll;
+        let point = Point::new(x + scroll.x, y + scroll.y);
+        let hit = self
+            .layout
+            .as_ref()
+            .and_then(|l| l.hit_test(point))
+            .unwrap_or_else(|| self.state.borrow().doc.root);
+        let target = {
+            let s = self.state.borrow();
+            let mut n = hit;
+            while !s.doc.is_element(n) && n != s.doc.root {
+                match s.doc.parent(n) {
+                    Some(p) => n = p,
+                    None => break,
+                }
+            }
+            n
+        };
         self.dispatch_mouse("mouseup", target, x, y);
+        if moved {
+            self.press_moved = false;
+            self.pump();
+            return self.take_navigation();
+        }
         // `click` runs the default actions (links, checkboxes, submit).
         self.state.borrow_mut().media.autoplay_allowed = true;
         let click = self.mouse_event("click", x, y);
@@ -5209,6 +5352,418 @@ impl Page {
         }
         self.pump();
         self.take_navigation()
+    }
+
+    /// Deepest element box that contains `point` (walks boxes, preferring
+    /// descendants so an inline link resolves to its own node).
+    fn deep_hit(&mut self, point: Point) -> Option<veyra_dom::NodeId> {
+        let layout = self.layout.as_ref()?;
+        let root = layout.root.as_ref()?;
+        let mut found: Option<(u32, veyra_dom::NodeId)> = None;
+        fn visit(b: &veyra_layout::LayoutBox, p: Point, depth: u32, best: &mut Option<(u32, veyra_dom::NodeId)>) {
+            if b.clip && !b.rect.contains(p) {
+                return;
+            }
+            if b.rect.contains(p) {
+                if let Some(n) = b.node {
+                    if best.map(|(d, _)| depth >= d).unwrap_or(true) {
+                        *best = Some((depth, n));
+                    }
+                }
+            }
+            for c in &b.children {
+                visit(c, p, depth + 1, best);
+            }
+        }
+        visit(root, point, 0, &mut found);
+        found.map(|(_, n)| n)
+    }
+
+    /// Focuses an editable field (input, textarea or contenteditable) without
+    /// changing its caret.
+    fn set_focus_for_field(&mut self, node: veyra_dom::NodeId) {
+        let old = self.state.borrow().focused;
+        if old == Some(node) {
+            return;
+        }
+        if let Some(o) = old {
+            let _ = self.dispatch_simple(o, "blur");
+            let _ = self.dispatch_simple(o, "focusout");
+        }
+        self.state.borrow_mut().focused = Some(node);
+        let _ = self.dispatch_simple(node, "focus");
+        let _ = self.dispatch_simple(node, "focusin");
+        self.paint_cache = None;
+        self.band_cache.borrow_mut().clear();
+        self.recorded = None;
+        self.layout_generation += 1;
+    }
+
+    /// Context-menu request at page coordinates: fires `contextmenu` and
+    /// reports what the menu can act on. `None` when the page cancelled it.
+    pub fn context_menu_info(&mut self, x: f32, y: f32) -> Option<ContextMenuInfo> {
+        self.ensure_layout();
+        let scroll = self.state.borrow().scroll;
+        let point = Point::new(x + scroll.x, y + scroll.y);
+        let hit = self
+            .layout
+            .as_ref()
+            .and_then(|l| l.hit_test(point))
+            .unwrap_or_else(|| self.state.borrow().doc.root);
+        // The hit box for inline text is the paragraph; find the deepest
+        // element whose box contains the point so links and inline controls
+        // resolve to their own node.
+        let hit = self.deep_hit(point).unwrap_or(hit);
+        // A right click inside an editable field focuses it first, the way a
+        // browser does, so Cut/Paste apply to that field.
+        {
+            let s = self.state.borrow();
+            let mut cur = Some(hit);
+            let mut field = None;
+            while let Some(n) = cur {
+                if s.doc.is_element(n) {
+                    let tag = s.doc.tag_name(n);
+                    let ce = s.doc.attr(n, "contenteditable").map(|v| v != "false").unwrap_or(false);
+                    if (matches!(tag, "input" | "textarea") || ce)
+                        && s.doc.attr(n, "disabled").is_none()
+                        && !(tag == "input" && s.doc.attr(n, "type").map(|t| t.eq_ignore_ascii_case("hidden")).unwrap_or(false))
+                    {
+                        field = Some(n);
+                        break;
+                    }
+                }
+                cur = s.doc.parent(n);
+            }
+            drop(s);
+            if let Some(node) = field {
+                self.set_focus_for_field(node);
+                let had_sel = self.state.borrow().carets.get(&node).map(|(c, a)| c != a).unwrap_or(false);
+                if !had_sel {
+                    if let Some(caret) = self.caret_at_point(node, point) {
+                        self.state.borrow_mut().carets.insert(node, (caret, caret));
+                    }
+                }
+                self.invalidate_selection_paint();
+            }
+        }
+        // A right click on unselected page text places a collapsed caret there
+        // (it is not a visible highlight); a right click on an existing
+        // selection leaves it alone, as in Chrome.
+        let place_caret = self.state.borrow().page_sel.is_none() && self.editable_focus().is_none();
+        if place_caret {
+            if let Some(map) = self.page_text_map() {
+                if let Some(pos) = crate::textsel::hit_test(&self.fonts, &map, point, false) {
+                    let mut s = self.state.borrow_mut();
+                    s.page_sel = Some(crate::textsel::PageSelection { anchor: pos, focus: pos, sig: map.sig });
+                }
+            }
+        }
+        let target = {
+            let s = self.state.borrow();
+            let mut n = hit;
+            while !s.doc.is_element(n) && n != s.doc.root {
+                match s.doc.parent(n) {
+                    Some(p) => n = p,
+                    None => break,
+                }
+            }
+            n
+        };
+        let prevented = self.dispatch_mouse("contextmenu", target, x, y);
+        if prevented {
+            return None;
+        }
+        let editable = self.editable_focus();
+        let (editable_flag, has_selection) = match editable {
+            Some(node) => {
+                let edit = self.field_edit(node);
+                (true, edit.has_selection() && !edit.selected_text().is_empty())
+            }
+            None => {
+                let map = self.page_text_map();
+                let has = map
+                    .as_ref()
+                    .zip(self.state.borrow().page_sel)
+                    .map(|(m, sel)| sel.sig == m.sig && sel.anchor != sel.focus)
+                    .unwrap_or(false);
+                (false, has)
+            }
+        };
+        let has_text = editable.is_some()
+            || self
+                .page_text_map()
+                .map(|m| !m.is_empty())
+                .unwrap_or(false);
+        let link = {
+            let s = self.state.borrow();
+            let mut cur = Some(target);
+            let mut found = None;
+            while let Some(n) = cur {
+                if s.doc.is_element(n) && s.doc.tag_name(n) == "a" {
+                    if let Some(href) = s.doc.attr(n, "href") {
+                        let resolved = s.base.resolve(href).to_string();
+                        found = Some(resolved);
+                        break;
+                    }
+                }
+                cur = s.doc.parent(n);
+            }
+            // The hit box can be the paragraph that holds the inline link, so
+            // check the text fragments under the point for a link ancestor.
+            if found.is_none() {
+                if let Some(layout) = self.layout.as_ref() {
+                    for t in &layout.texts {
+                        if t.rect.contains(point) {
+                            let mut n = t.node;
+                            while let Some(id) = n {
+                                if s.doc.is_element(id) && s.doc.tag_name(id) == "a" {
+                                    if let Some(href) = s.doc.attr(id, "href") {
+                                        found = Some(s.base.resolve(href).to_string());
+                                        break;
+                                    }
+                                }
+                                n = s.doc.parent(id);
+                            }
+                            if found.is_some() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            found
+        };
+        Some(ContextMenuInfo { editable: editable_flag, has_selection, has_text, link })
+    }
+
+    /// Selects everything: the focused field's text, or all selectable page
+    /// text.
+    pub fn select_all(&mut self) {
+        self.ensure_layout();
+        if let Some(node) = self.editable_focus() {
+            let mut edit = self.field_edit(node);
+            let changed = edit.apply(veyra_common::EditCommand::SelectAll);
+            self.commit_field(node, &edit, changed, "selectAll", None);
+            self.invalidate_selection_paint();
+            return;
+        }
+        if let Some(map) = self.page_text_map() {
+            if !map.is_empty() {
+                let mut s = self.state.borrow_mut();
+                s.page_sel = Some(crate::textsel::PageSelection {
+                    anchor: 0,
+                    focus: map.len(),
+                    sig: map.sig,
+                });
+                drop(s);
+                self.invalidate_selection_paint();
+            }
+        }
+    }
+
+    /// Clears the page selection, if any.
+    pub fn clear_selection(&mut self) {
+        let had = self.state.borrow_mut().page_sel.take().is_some();
+        if had {
+            self.invalidate_selection_paint();
+        }
+    }
+
+    /// Text of the current selection (field or page), for clipboard copy.
+    pub fn selected_text(&self) -> String {
+        if let Some(node) = self.editable_focus() {
+            return self.field_edit(node).selected_text();
+        }
+        let Some(map) = self.page_text_map() else { return String::new() };
+        let s = self.state.borrow();
+        let Some(sel) = s.page_sel else { return String::new() };
+        if sel.sig != map.sig {
+            return String::new();
+        }
+        crate::textsel::selection_text(&map, sel.anchor, sel.focus)
+    }
+
+    /// True when the focused editable element has a non-empty selection.
+    pub fn has_selection(&self) -> bool {
+        if let Some(node) = self.editable_focus() {
+            return self.field_edit(node).has_selection();
+        }
+        let Some(map) = self.page_text_map() else { return false };
+        let s = self.state.borrow();
+        s.page_sel
+            .map(|sel| sel.sig == map.sig && sel.anchor != sel.focus)
+            .unwrap_or(false)
+    }
+
+    fn invalidate_selection_paint(&mut self) {
+        self.paint_cache = None;
+        self.band_cache.borrow_mut().clear();
+        self.recorded = None;
+        self.layout_generation += 1;
+    }
+
+    /// Nearest contenteditable root at or above `node`, stopping at
+    /// `contenteditable="false"`.
+    pub fn contenteditable_root(&self, node: veyra_dom::NodeId) -> Option<veyra_dom::NodeId> {
+        let s = self.state.borrow();
+        let mut cur = Some(node);
+        while let Some(n) = cur {
+            if s.doc.is_element(n) {
+                if let Some(v) = s.doc.attr(n, "contenteditable") {
+                    let low = v.trim().to_ascii_lowercase();
+                    if low == "false" {
+                        return None;
+                    }
+                    if low.is_empty() || low == "true" || low == "plaintext-only" {
+                        return Some(n);
+                    }
+                }
+            }
+            cur = s.doc.parent(n);
+        }
+        None
+    }
+
+    /// Builds the selectable page map: fragments not inside disabled or
+    /// `user-select: none` elements, form controls, or script/style content.
+    fn page_text_map(&self) -> Option<crate::textsel::TextMap> {
+        let layout = self.layout.as_ref()?;
+        let s = self.state.borrow();
+        let doc = &s.doc;
+        let mut user_select: HashMap<veyra_dom::NodeId, veyra_css::style::UserSelect> = HashMap::new();
+        fn collect(
+            b: &veyra_layout::LayoutBox,
+            out: &mut HashMap<veyra_dom::NodeId, veyra_css::style::UserSelect>,
+        ) {
+            if let Some(n) = b.node {
+                out.insert(n, b.style.user_select);
+            }
+            for c in &b.children {
+                collect(c, out);
+            }
+        }
+        if let Some(root) = layout.root.as_ref() {
+            collect(root, &mut user_select);
+        }
+        let wanted = |frag: &veyra_layout::TextFragment| -> bool {
+            if frag.is_marker || frag.text.is_empty() {
+                return false;
+            }
+            let Some(start) = frag.node.or(frag.owner) else { return false };
+            let mut elem = start;
+            while !doc.is_element(elem) {
+                match doc.parent(elem) {
+                    Some(p) => elem = p,
+                    None => return false,
+                }
+            }
+            if let Some(veyra_css::style::UserSelect::None) = user_select.get(&elem) {
+                return false;
+            }
+            let mut cur = Some(elem);
+            while let Some(n) = cur {
+                if doc.is_element(n) {
+                    let tag = doc.tag_name(n);
+                    if matches!(tag, "input" | "textarea" | "select" | "option" | "button" | "script" | "style" | "noscript") {
+                        return false;
+                    }
+                    if doc.attr(n, "disabled").is_some() {
+                        return false;
+                    }
+                }
+                cur = doc.parent(n);
+            }
+            true
+        };
+        Some(crate::textsel::build_map(&self.fonts, layout, wanted))
+    }
+
+    /// Text geometry for a contenteditable element: the fragment map plus the
+    /// map flat position -> document text char index alignment.
+    fn contenteditable_map(&self, node: veyra_dom::NodeId) -> Option<(crate::textsel::TextMap, Vec<usize>, usize)> {
+        let layout = self.layout.as_ref()?;
+        let text = {
+            let s = self.state.borrow();
+            s.form_values
+                .get(&node)
+                .cloned()
+                .unwrap_or_else(|| s.doc.text_content(node))
+        };
+        let map = {
+            let s = self.state.borrow();
+            crate::textsel::build_map_under(&self.fonts, layout, &s.doc, node)
+        };
+        let text_chars: Vec<char> = text.chars().collect();
+        let mut m2d = Vec::with_capacity(map.chars.len());
+        let mut from = 0usize;
+        for c in &map.chars {
+            let mut found = None;
+            for j in from..text_chars.len() {
+                if text_chars[j] == c.ch {
+                    found = Some(j);
+                    break;
+                }
+            }
+            let j = found.unwrap_or(from.min(text_chars.len()));
+            m2d.push(j);
+            from = if j < text_chars.len() { j + 1 } else { j };
+        }
+        Some((map, m2d, text_chars.len()))
+    }
+
+    fn ce_doc_to_flat(m2d: &[usize], caret: usize, map_len: usize) -> usize {
+        m2d.iter().filter(|&&j| j < caret).count().min(map_len)
+    }
+
+    fn ce_flat_to_doc(m2d: &[usize], flat: usize, doc_len: usize) -> usize {
+        if flat < m2d.len() {
+            m2d[flat]
+        } else {
+            doc_len
+        }
+    }
+
+    /// Selection highlight rectangles (page coords) and contenteditable caret
+    /// rectangle for the current paint.
+    fn selection_overlay(&self) -> (Vec<Rect>, Option<Rect>) {
+        let editable = self.editable_focus();
+        if let Some(node) = editable {
+            // A focused input/textarea paints its own selection in the field
+            // painter; only contenteditable needs the overlay.
+            if self.contenteditable_root(node) == Some(node) {
+                let edit = self.field_edit(node);
+                if let Some((map, m2d, doc_len)) = self.contenteditable_map(node) {
+                    let a = Self::ce_doc_to_flat(&m2d, edit.anchor.min(edit.caret), map.len());
+                    let b = Self::ce_doc_to_flat(&m2d, edit.anchor.max(edit.caret), map.len());
+                    let rects = crate::textsel::selection_rects(&map, a, b);
+                    if a == b {
+                        let caret = crate::textsel::caret_rect(&map, a).or_else(|| {
+                            // Empty contenteditable: draw at the element's box.
+                            let layout = self.layout.as_ref()?;
+                            fn find(b: &veyra_layout::LayoutBox, node: veyra_dom::NodeId) -> Option<Rect> {
+                                if b.node == Some(node) {
+                                    return Some(b.content);
+                                }
+                                b.children.iter().find_map(|c| find(c, node))
+                            }
+                            let r = find(layout.root.as_ref()?, node)?;
+                            let _ = doc_len;
+                            Some(Rect::new(r.x + 1.0, r.y + 2.0, 1.0, (r.h - 4.0).max(12.0)))
+                        });
+                        return (Vec::new(), caret);
+                    }
+                    return (rects, None);
+                }
+            }
+            return (Vec::new(), None);
+        }
+        let Some(map) = self.page_text_map() else { return (Vec::new(), None) };
+        let s = self.state.borrow();
+        let Some(sel) = s.page_sel else { return (Vec::new(), None) };
+        if sel.sig != map.sig {
+            return (Vec::new(), None);
+        }
+        (crate::textsel::selection_rects(&map, sel.anchor, sel.focus), None)
     }
 
     fn mouse_event(&mut self, ty: &str, x: f32, y: f32) -> Value {
@@ -5256,8 +5811,15 @@ impl Page {
     }
 
     /// Mousedown's default action: focus the nearest focusable ancestor (or
-    /// clear focus), and put a text field's caret where the user clicked.
-    fn focus_from_click(&mut self, target: veyra_dom::NodeId, point: Point) {
+    /// clear focus), then set a field caret/selection or start a page text
+    /// selection.
+    fn focus_from_pointer(
+        &mut self,
+        target: veyra_dom::NodeId,
+        point: Point,
+        count: u8,
+        shift: bool,
+    ) {
         let focusable = {
             let s = self.state.borrow();
             let mut cur = Some(target);
@@ -5265,11 +5827,12 @@ impl Page {
             while let Some(n) = cur {
                 if s.doc.is_element(n) {
                     let tag = s.doc.tag_name(n);
+                    let ce = s.doc.attr(n, "contenteditable").map(|v| v != "false").unwrap_or(false);
                     let ok = s.doc.attr(n, "disabled").is_none()
                         && (matches!(tag, "input" | "textarea" | "select" | "button")
                             || (tag == "a" && s.doc.attr(n, "href").is_some())
                             || s.doc.attr(n, "tabindex").is_some()
-                            || s.doc.attr(n, "contenteditable").map(|v| v != "false").unwrap_or(false));
+                            || ce);
                     if ok {
                         found = Some(n);
                         break;
@@ -5292,23 +5855,102 @@ impl Page {
             }
             self.paint_cache = None;
             self.band_cache.borrow_mut().clear();
+            self.recorded = None;
             self.layout_generation += 1;
         }
-        let Some(node) = focusable else { return };
-        if self.editable_focus() != Some(node) {
+        let Some(node) = focusable else {
+            // Clicking plain content drops any page selection.
+            let had = self.state.borrow_mut().page_sel.take().is_some();
+            self.drag = None;
+            if had {
+                self.invalidate_selection_paint();
+            }
+            return;
+        };
+        if let Some(edit_node) = self.editable_focus() {
+            // Contenteditable, input or textarea: select text in the field.
+            let text = self.field_edit(edit_node).text;
+            let is_input = self.state.borrow().doc.tag_name(edit_node) == "input";
+            let caret = self.caret_at_point(edit_node, point).unwrap_or_else(|| text.chars().count());
+            let prev = self.state.borrow().carets.get(&edit_node).copied().unwrap_or((caret, caret));
+            let (c_new, a_new) = if count >= 3 {
+                if is_input {
+                    (text.chars().count(), 0)
+                } else {
+                    let (a, b) = field_line_bounds(&text, caret);
+                    (b, a)
+                }
+            } else if count == 2 {
+                let (a, b) = field_word_bounds(&text, caret);
+                (b, a)
+            } else if shift {
+                (caret, prev.1)
+            } else {
+                (caret, caret)
+            };
+            {
+                let mut s = self.state.borrow_mut();
+                s.carets.insert(edit_node, (c_new, a_new));
+                s.page_sel = None;
+            }
+            self.drag = Some(DragState::Field { node: edit_node, multiline: !is_input });
+            self.invalidate_selection_paint();
             return;
         }
-        let caret = self.caret_at_point(node, point);
-        if let Some(c) = caret {
-            self.state.borrow_mut().carets.insert(node, (c, c));
-            self.paint_cache = None;
-            self.band_cache.borrow_mut().clear();
-            self.layout_generation += 1;
+        // Page content: hit test selectable text.
+        let Some(map) = self.page_text_map() else {
+            let had = self.state.borrow_mut().page_sel.take().is_some();
+            self.drag = None;
+            if had {
+                self.invalidate_selection_paint();
+            }
+            return;
+        };
+        let hit = crate::textsel::hit_test(&self.fonts, &map, point, false);
+        if let Some(pos) = hit {
+            let (anchor, focus) = if count >= 3 {
+                crate::textsel::line_range(&map, pos)
+            } else if count == 2 {
+                crate::textsel::word_range(&map, pos)
+            } else if shift {
+                match self.state.borrow().page_sel {
+                    Some(sel) if sel.sig == map.sig => (sel.anchor, pos),
+                    _ => (pos, pos),
+                }
+            } else {
+                (pos, pos)
+            };
+            {
+                let mut s = self.state.borrow_mut();
+                // A plain click only places the caret; drag, double and triple
+                // clicks create a highlight.
+                s.page_sel = if count == 1 && !shift && anchor == focus {
+                    None
+                } else {
+                    Some(crate::textsel::PageSelection { anchor, focus, sig: map.sig })
+                };
+            }
+            self.drag = Some(DragState::Page { keep_x: None });
+            self.invalidate_selection_paint();
+        } else {
+            let had = self.state.borrow_mut().page_sel.take().is_some();
+            self.drag = None;
+            if had {
+                self.invalidate_selection_paint();
+            }
         }
     }
 
-    /// Character index nearest to `point` inside a single-line field.
+    /// Character index nearest to `point` inside a field or contenteditable.
     fn caret_at_point(&self, node: veyra_dom::NodeId, point: Point) -> Option<usize> {
+        if let Some((map, m2d, doc_len)) = self.contenteditable_map(node) {
+            if map.is_empty() {
+                return Some(0);
+            }
+            let pos = crate::textsel::hit_test(&self.fonts, &map, point, false)
+                .or_else(|| crate::textsel::hit_test(&self.fonts, &map, point, true))?;
+            return Some(Self::ce_flat_to_doc(&m2d, pos, doc_len));
+        }
         fn find(b: &LayoutBox, node: veyra_dom::NodeId) -> Option<&LayoutBox> {
             if b.node == Some(node) && b.form.is_some() {
                 return Some(b);
@@ -5318,19 +5960,70 @@ impl Page {
         let layout = self.layout.as_ref()?;
         let b = find(layout.root.as_ref()?, node)?;
         let form = b.form.as_ref()?;
-        if form.kind == FormControlKind::Textarea {
-            return None;
-        }
         let text: Vec<char> = if form.kind == FormControlKind::PasswordInput {
             std::iter::repeat('•').take(form.value.chars().count()).collect()
         } else {
             form.value.chars().collect()
         };
         let spec = veyra_layout::FontSpec::from_style(&b.style);
-        let rel = point.x - (b.content.x + 2.0);
+        let content = b.content;
+        let pad = 2.0;
+        if form.kind == FormControlKind::Textarea {
+            let (asc, desc) = self.fonts.ascent_descent(&spec);
+            let line_h = asc + desc;
+            let inner_w = (content.w - pad * 2.0).max(1.0);
+            let mut lines: Vec<(usize, usize)> = Vec::new();
+            let mut start = 0usize;
+            let mut w = 0.0f32;
+            for (i, ch) in text.iter().enumerate() {
+                if *ch == '\n' {
+                    lines.push((start, i));
+                    start = i + 1;
+                    w = 0.0;
+                    continue;
+                }
+                let cw = self.fonts.measure(&ch.to_string(), &spec);
+                if w + cw > inner_w && i > start {
+                    lines.push((start, i));
+                    start = i;
+                    w = 0.0;
+                }
+                w += cw;
+            }
+            lines.push((start, text.len()));
+            let top = content.y + pad;
+            let li = ((point.y - top) / line_h.max(1.0)).floor();
+            let li = li.clamp(0.0, (lines.len().saturating_sub(1)) as f32) as usize;
+            let (s, e) = lines[li];
+            let mut best = (s, f32::INFINITY);
+            for i in s..=e {
+                let prefix: String = text[s..i].iter().collect();
+                let x = content.x + pad + veyra_layout::TextMeasure::measure(&*self.fonts, &prefix, &spec);
+                let d = (x - point.x).abs();
+                if d < best.1 {
+                    best = (i, d);
+                }
+            }
+            return Some(best.0);
+        }
+        // Single-line input: nearest boundary to the click x, honouring the
+        // field's horizontal caret scroll the painter applies.
+        let rel = point.x - (content.x + pad);
+        let caret_now = self
+            .state
+            .borrow()
+            .carets
+            .get(&node)
+            .map(|(c, _)| (*c).min(text.len()))
+            .unwrap_or(text.len());
+        let caret_prefix: String = text[..caret_now].iter().collect();
+        let inner_w = (content.w - pad * 2.0).max(1.0);
+        let scroll_x = (veyra_layout::TextMeasure::measure(&*self.fonts, &caret_prefix, &spec) - inner_w + 2.0).max(0.0);
+        let rel = rel + scroll_x;
         let mut best = (text.len(), f32::INFINITY);
         for i in 0..=text.len() {
-            let w = veyra_layout::TextMeasure::measure(&*self.fonts, &text[..i].iter().collect::<String>(), &spec);
+            let prefix: String = text[..i].iter().collect();
+            let w = veyra_layout::TextMeasure::measure(&*self.fonts, &prefix, &spec);
             let d = (w - rel).abs();
             if d < best.1 {
                 best = (i, d);
@@ -5501,26 +6194,39 @@ impl Page {
         }
     }
 
-    /// The focused element when it is a text field the user can type into.
-    fn editable_focus(&self) -> Option<veyra_dom::NodeId> {
-        let s = self.state.borrow();
-        let node = s.focused?;
-        let editable = match s.doc.tag_name(node) {
-            "textarea" => true,
-            "input" => matches!(
-                s.doc.attr(node, "type").unwrap_or("text").to_ascii_lowercase().as_str(),
-                "text" | "search" | "email" | "url" | "tel" | "password" | "number" | ""
-            ),
-            _ => false,
+    /// The focused element when it is a text field the user can type into:
+    /// an input, a textarea, or a contenteditable element.
+    pub fn editable_focus(&self) -> Option<veyra_dom::NodeId> {
+        let (node, editable, blocked, plain) = {
+            let s = self.state.borrow();
+            let node = s.focused?;
+            let tag = s.doc.tag_name(node);
+            let editable = match tag {
+                "textarea" => true,
+                "input" => matches!(
+                    s.doc.attr(node, "type").unwrap_or("text").to_ascii_lowercase().as_str(),
+                    "text" | "search" | "email" | "url" | "tel" | "password" | "number" | ""
+                ),
+                _ => false,
+            };
+            let blocked = s.doc.attr(node, "disabled").is_some() || s.doc.attr(node, "readonly").is_some();
+            let plain = matches!(tag, "input" | "textarea" | "select" | "button" | "option");
+            (node, editable, blocked, plain)
         };
-        let blocked = s.doc.attr(node, "disabled").is_some() || s.doc.attr(node, "readonly").is_some();
-        (editable && !blocked).then_some(node)
+        if editable {
+            return if blocked { None } else { Some(node) };
+        }
+        if plain {
+            return None;
+        }
+        self.contenteditable_root(node)
     }
 
     fn field_edit(&self, node: veyra_dom::NodeId) -> veyra_common::TextEdit {
         let s = self.state.borrow();
+        let is_ce = s.doc.tag_name(node) != "input" && s.doc.tag_name(node) != "textarea";
         let text = s.form_values.get(&node).cloned().unwrap_or_else(|| {
-            if s.doc.tag_name(node) == "textarea" {
+            if s.doc.tag_name(node) == "textarea" || is_ce {
                 s.doc.text_content(node)
             } else {
                 s.doc.attr(node, "value").unwrap_or("").to_string()
@@ -5555,8 +6261,12 @@ impl Page {
                     .map(|v| v.is_empty())
                     .unwrap_or_else(|| s.doc.attr(node, "value").map(|v| v.is_empty()).unwrap_or(true));
                 s.form_values.insert(node, edit.text.clone());
-                if s.doc.tag_name(node) == "textarea" {
+                let content_editable = s.doc.tag_name(node) != "input" && s.doc.tag_name(node) != "textarea";
+                if s.doc.tag_name(node) == "textarea" || content_editable {
                     s.doc.set_text_content(node, &edit.text);
+                    // Contenteditable text is regular page text, so a change
+                    // must re-lay it out to paint and hit-test the new glyphs.
+                    s.mark_node_dirty(node);
                 } else {
                     s.doc.set_attr(node, "value", &edit.text);
                 }
@@ -5564,7 +6274,7 @@ impl Page {
                 // flip between empty and filled can restyle it
                 // (`:placeholder-shown`). Relaying out the page per keystroke
                 // made typing lag on long pages.
-                if was_empty != edit.text.is_empty() {
+                if s.doc.tag_name(node) == "input" && was_empty != edit.text.is_empty() {
                     s.mark_node_dirty(node);
                 }
             }
@@ -5636,7 +6346,10 @@ impl Page {
                 return Some(text);
             }
             if k.key == "Enter" {
-                let is_textarea = self.state.borrow().doc.tag_name(node) == "textarea";
+                let is_textarea = {
+                    let s = self.state.borrow();
+                    s.doc.tag_name(node) == "textarea" || (s.doc.tag_name(node) != "input" && self.contenteditable_root(node) == Some(node))
+                };
                 if is_textarea {
                     edit.insert("\n");
                     self.commit_field(node, &edit, true, "insertLineBreak", None);
@@ -5666,6 +6379,33 @@ impl Page {
             }
             return None;
         }
+        // Page text selection keys when no field has focus.
+        if k.key == "Escape" {
+            if self.state.borrow().page_sel.is_some() {
+                self.clear_selection();
+            }
+            return None;
+        }
+        if k.ctrl && matches!(k.key.as_str(), "a" | "A") {
+            self.select_all();
+            return None;
+        }
+        if k.ctrl && matches!(k.key.as_str(), "c" | "C" | "x" | "X") {
+            let text = self.selected_text();
+            if !text.is_empty() {
+                return Some(text);
+            }
+            return None;
+        }
+        if k.shift
+            && matches!(
+                k.key.as_str(),
+                "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" | "PageUp" | "PageDown"
+            )
+        {
+            self.extend_page_selection(k);
+            return None;
+        }
         // Keyboard scrolling when no field has focus.
         let _ = focused;
         let page = (self.viewport.h * 0.875).max(40.0);
@@ -5685,6 +6425,78 @@ impl Page {
             _ => {}
         }
         None
+    }
+
+    /// Shift+arrow / Home / End / PageUp / PageDown on page text: moves the
+    /// selection focus and scrolls for the paging keys.
+    fn extend_page_selection(&mut self, k: &KeyInput) {
+        self.ensure_layout();
+        let Some(map) = self.page_text_map() else { return };
+        if map.is_empty() {
+            return;
+        }
+        let page = (self.viewport.h * 0.875).max(40.0);
+        let (sel, new_focus, scroll_dy) = {
+            let s = self.state.borrow();
+            let mut sel = match s.page_sel {
+                Some(sel) if sel.sig == map.sig => sel,
+                _ => crate::textsel::PageSelection { anchor: 0, focus: 0, sig: map.sig },
+            };
+            let pos = sel.focus.min(map.len());
+            let (new_focus, dy) = match k.key.as_str() {
+                "ArrowLeft" => (
+                    if k.ctrl {
+                        crate::textsel::move_word(&map, pos, -1)
+                    } else {
+                        crate::textsel::move_horizontal(&map, pos, -1)
+                    },
+                    None,
+                ),
+                "ArrowRight" => (
+                    if k.ctrl {
+                        crate::textsel::move_word(&map, pos, 1)
+                    } else {
+                        crate::textsel::move_horizontal(&map, pos, 1)
+                    },
+                    None,
+                ),
+                "ArrowUp" => (crate::textsel::move_line(&map, pos, -1, None).map(|(p, _)| p).unwrap_or(pos), None),
+                "ArrowDown" => (crate::textsel::move_line(&map, pos, 1, None).map(|(p, _)| p).unwrap_or(pos), None),
+                "Home" => (
+                    if k.ctrl {
+                        0
+                    } else {
+                        crate::textsel::line_bounds(&map, pos).0
+                    },
+                    None,
+                ),
+                "End" => (
+                    if k.ctrl {
+                        map.len()
+                    } else {
+                        crate::textsel::line_bounds(&map, pos).1
+                    },
+                    None,
+                ),
+                "PageDown" | "PageUp" => {
+                    let dir = if k.key == "PageDown" { 1.0f32 } else { -1.0f32 };
+                    let (x, y, _) = crate::textsel::pos_geometry(&map, pos).unwrap_or((0.0, 0.0, 16.0));
+                    let target_y = y + dir * page;
+                    let target = crate::textsel::hit_test(&self.fonts, &map, Point::new(x, target_y), true)
+                        .unwrap_or(pos);
+                    (target, Some(dir * page))
+                }
+                _ => (pos, None),
+            };
+            sel.focus = new_focus.min(map.len());
+            (sel, new_focus, dy)
+        };
+        let _ = new_focus;
+        if let Some(dy) = scroll_dy {
+            self.scroll_by(0.0, dy);
+        }
+        self.state.borrow_mut().page_sel = Some(sel);
+        self.invalidate_selection_paint();
     }
 
     /// Moves focus to the next (or previous) focusable element in tree
@@ -8841,6 +9653,56 @@ pub struct KeyInput {
 
 /// `KeyboardEvent.code` for a typed character on a US layout, which is what
 /// the physical-key code means.
+/// Word boundaries around a caret in a field's text (double-click).
+fn field_word_bounds(text: &str, caret: usize) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    if n == 0 {
+        return (0, 0);
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '\'';
+    let mut i = caret.min(n.saturating_sub(1));
+    if i + 1 < n && !is_word(chars[i]) && is_word(chars[i + 1]) {
+        i += 1;
+    }
+    let word = is_word(chars[i]);
+    let mut a = i;
+    while a > 0 {
+        let c = chars[a - 1];
+        if (is_word(c) && word) || (!is_word(c) && !word && c.is_whitespace() == chars[i].is_whitespace() && !c.is_whitespace()) {
+            a -= 1;
+        } else {
+            break;
+        }
+    }
+    let mut b = i + 1;
+    while b < n {
+        let c = chars[b];
+        if (is_word(c) && word) || (!is_word(c) && !word && c.is_whitespace() == chars[i].is_whitespace() && !c.is_whitespace()) {
+            b += 1;
+        } else {
+            break;
+        }
+    }
+    (a, b)
+}
+
+/// The logical line around a caret in a field's text (triple-click).
+fn field_line_bounds(text: &str, caret: usize) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let c = caret.min(n);
+    let mut a = c;
+    while a > 0 && chars[a - 1] != '\n' {
+        a -= 1;
+    }
+    let mut b = c;
+    while b < n && chars[b] != '\n' {
+        b += 1;
+    }
+    (a, b)
+}
+
 pub fn key_code_for(ch: char) -> String {
     match ch {
         'a'..='z' | 'A'..='Z' => format!("Key{}", ch.to_ascii_uppercase()),

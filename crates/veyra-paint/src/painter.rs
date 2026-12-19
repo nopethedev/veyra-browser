@@ -31,6 +31,11 @@ pub struct PaintConfig<'a> {
     /// The focused text field's caret and selection anchor (character
     /// indices), drawn inside that field.
     pub caret: Option<(NodeId, usize, usize)>,
+    /// Page text selection highlight rectangles, in page coordinates.
+    pub text_selection: Option<&'a [Rect]>,
+    /// Caret for a contenteditable element, in page coordinates.
+    pub text_caret: Option<Rect>,
+    /// Clip for the selection highlight (the owning scroller or viewport).
     /// Backing pixels for script-drawn `<canvas>` elements, keyed by DOM node.
     pub canvases: Option<&'a HashMap<NodeId, Arc<Image>>>,
     /// Reusable whole-tree paint index. The key carries the layout epoch and
@@ -63,6 +68,8 @@ impl<'a> PaintConfig<'a> {
             scale: 1.0,
             background: Color::rgb(255, 255, 255),
             caret: None,
+            text_selection: None,
+            text_caret: None,
             canvases: None,
             cache: None,
             paint_key: None,
@@ -492,6 +499,33 @@ pub fn paint_region(cfg: &PaintConfig, canvas: Canvas, clip: Rect, mode: FixedMo
     let t1 = std::time::Instant::now();
     if let Some(root) = &cfg.tree.root {
         painter.paint_box(root, false);
+    }
+    // Selection highlight and contenteditable caret sit above the text like a
+    // browser's own selection layer; the canvas clip keeps them inside the
+    // region being painted.
+    let canvas_bounds = painter.canvas.bounds();
+    if let Some(rects) = cfg.text_selection {
+        let s = painter.scale;
+        let (sx, sy) = (cfg.scroll.x, cfg.scroll.y);
+        let color = Color::rgba(51, 144, 255, 105);
+        for r in rects {
+            let dev = Rect::new((r.x - sx) * s, (r.y - sy) * s, r.w * s, r.h * s);
+            if !dev.intersection(&canvas_bounds).is_empty() {
+                painter.canvas.fill_rect(dev, color, canvas_bounds);
+            }
+        }
+    }
+    if let Some(r) = cfg.text_caret {
+        let s = painter.scale;
+        let dev = Rect::new(
+            (r.x - cfg.scroll.x) * s,
+            (r.y - cfg.scroll.y) * s,
+            (r.w * s).max(1.0),
+            r.h * s,
+        );
+        if !dev.intersection(&canvas_bounds).is_empty() {
+            painter.canvas.fill_rect(dev, Color::rgb(0, 0, 0), canvas_bounds);
+        }
     }
     shadow::flush("region");
     if std::env::var_os("VEYRA_DEBUG_PAINT_TIME").is_some() {
@@ -2509,6 +2543,8 @@ mod tests {
             scale: 1.0,
             background: Color::rgb(255, 255, 255),
             caret: None,
+            text_selection: None,
+            text_caret: None,
             canvases: None,
             cache: None,
             paint_key: None,
@@ -2539,6 +2575,8 @@ mod tests {
             scale: 1.0,
             background: Color::rgb(255, 255, 255),
             caret: None,
+            text_selection: None,
+            text_caret: None,
             canvases: None,
             cache: None,
             paint_key: None,
@@ -2814,6 +2852,8 @@ mod tests {
             scale: 1.0,
             background: Color::rgb(255, 255, 255),
             caret: None,
+            text_selection: None,
+            text_caret: None,
             canvases: None,
             cache: None,
             paint_key: None,

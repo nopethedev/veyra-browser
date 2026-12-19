@@ -363,6 +363,14 @@ pub(crate) struct Shell {
     /// A window the user asked for while this one had the focus. The run loop
     /// reads it and opens the window; the shell itself cannot.
     window_request: Option<WindowRequest>,
+    /// The link under the pointer when the context menu opened.
+    context_link: Option<String>,
+    /// Text-editing state at the pointer when the context menu opened.
+    context_info: Option<veyra_engine::ContextMenuInfo>,
+    /// Left button press is selecting in page content.
+    page_dragging: bool,
+    /// Last page CSS position sent to a drag move, to skip repeats.
+    last_page_move: Option<(f32, f32)>,
 }
 
 pub fn run(home: Option<String>) -> Result<(), String> {
@@ -674,6 +682,37 @@ pub struct Snapshot {
     pub script: Option<String>,
     /// Longest time to wait for the page to finish loading.
     pub wait: Duration,
+    /// Input steps run against the real shell after the page settles, before
+    /// the frame is drawn (used for headless text-editing screenshots).
+    pub actions: Vec<SnapshotAction>,
+}
+
+/// One headless input step for `veyra chrome --do`.
+#[derive(Clone, Debug)]
+pub enum SnapshotAction {
+    /// Move the pointer (page CSS pixels, viewport origin).
+    Move(f32, f32),
+    /// Press the left button in page content.
+    Down(f32, f32),
+    /// Release the left button in page content.
+    Up(f32, f32),
+    Click(f32, f32, u8),
+    RightClick(f32, f32),
+    Drag(f32, f32, f32, f32),
+    /// A key with modifiers: "a", "ArrowLeft", "Escape", "Insert", "Enter"...
+    Key { key: String, ctrl: bool, shift: bool, alt: bool },
+    /// Typed characters.
+    Type(String),
+    /// Put text into the clipboard through the shell's clipboard path.
+    Clipboard(String),
+    /// Paste from the clipboard.
+    Paste,
+    /// Activate a row of the open context menu by item id.
+    MenuItem(String),
+    /// Scroll the page vertically by dy CSS pixels.
+    Scroll(f32),
+    /// Let timers and rendering run for ms milliseconds.
+    Wait(u64),
 }
 
 impl Default for Snapshot {
@@ -693,6 +732,7 @@ impl Default for Snapshot {
             extensions: Vec::new(),
             script: None,
             wait: Duration::from_secs(20),
+            actions: Vec::new(),
         }
     }
 }
@@ -808,6 +848,9 @@ pub fn snapshot(opts: Snapshot, out: &std::path::Path) -> Result<(), String> {
     if opts.print_dialog {
         shell.open_print();
     }
+    if !opts.actions.is_empty() {
+        shell.run_snapshot_actions(&opts.actions, w, h);
+    }
     let mut canvas = Canvas::new(w, h);
     shell.compose(&mut canvas, w, h);
     canvas.save_png(out).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
@@ -889,6 +932,10 @@ impl Shell {
             find: None,
             print: None,
             window_request: None,
+            context_link: None,
+            context_info: None,
+            page_dragging: false,
+            last_page_move: None,
         }
     }
 
@@ -1187,6 +1234,8 @@ impl Shell {
                 Key::C if ctrl => self.edit_shortcut('c'),
                 Key::X if ctrl => self.edit_shortcut('x'),
                 Key::V if ctrl => self.paste(),
+                Key::Insert if ctrl && !shift => self.edit_shortcut('c'),
+                Key::Insert if shift && !ctrl => self.paste(),
                 _ => {}
             }
         }
@@ -1365,7 +1414,25 @@ impl Shell {
             let (x, y) = (mx as f32, my as f32);
             // The bar is on top of the page: a press inside it never reaches
             // the document. A press on a highlight stands on that match.
-            if !self.find_bar_click(x, y, w) {
+            let over_page = y >= CHROME_H
+                && !self.menu_open()
+                && self.overlay == Overlay::None
+                && self.print.is_none()
+                && !(self.dev.open && y >= self.dev_panel_rect(w, h).y)
+                && !(self.dev.open && self.dev.picker);
+            if over_page && self.active_page_mut().is_some() && !self.find_bar_click(x, y, w) && self.find_match_at(x, y).is_none() {
+                // A left press in page content starts a text selection (or a
+                // field caret); the release finishes it in `handle_pointer_up`.
+                let zoom = self.zoom_scale();
+                let (px, py) = (x / zoom, (y - CHROME_H) / zoom);
+                if let Some(page) = self.active_page_mut() {
+                    page.handle_pointer_down(px, py, 0, shift);
+                }
+                self.page_dragging = true;
+                self.last_page_move = Some((px, py));
+                self.pending_render = true;
+                activity = true;
+            } else if !self.find_bar_click(x, y, w) {
                 if let Some(i) = self.find_match_at(x, y) {
                     if let Some(bar) = self.find.as_mut() {
                         bar.index = i;
@@ -1377,6 +1444,39 @@ impl Shell {
             } else {
                 activity = true;
             }
+        }
+        if self.page_dragging && down && mx >= 0.0 && my >= 0.0 {
+            let zoom = self.zoom_scale();
+            let (px, py) = (mx as f32 / zoom, (my as f32 - CHROME_H) / zoom);
+            if self.last_page_move != Some((px, py)) {
+                self.last_page_move = Some((px, py));
+                if let Some(page) = self.active_page_mut() {
+                    page.handle_pointer_move(px, py);
+                }
+                activity = true;
+                self.pending_render = true;
+            }
+        }
+        if self.page_dragging && released {
+            self.page_dragging = false;
+            let zoom = self.zoom_scale();
+            let (px, py) = (mx as f32 / zoom, (my as f32 - CHROME_H) / zoom);
+            let (mut nav, mut blank, mut reload) = (None, None, false);
+            if let Some(page) = self.active_page_mut() {
+                nav = page.handle_pointer_up(px, py);
+                blank = page.take_new_window();
+                reload = page.reload_requested();
+                if reload {
+                    self.browser.reload();
+                }
+            }
+            if let Some(url) = blank {
+                self.request_window(Some(url.to_string()));
+            } else if let Some(url) = nav {
+                self.navigate(&url.to_string());
+            }
+            activity = true;
+            self.pending_render = true;
         }
         // Each axis scrolls its own direction. Feeding the vertical wheel into
         // the horizontal offset as well dragged the page sideways on every
@@ -1495,15 +1595,22 @@ impl Shell {
         }
     }
 
+    fn clipboard_handle(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        self.clipboard.as_mut()
+    }
+
     fn set_clipboard(&mut self, text: &str) {
         self.local_clipboard = text.to_string();
-        if let Some(cb) = self.clipboard.as_mut() {
+        if let Some(cb) = self.clipboard_handle() {
             let _ = cb.set_text(text.to_string());
         }
     }
 
     fn get_clipboard(&mut self) -> String {
-        if let Some(cb) = self.clipboard.as_mut() {
+        if let Some(cb) = self.clipboard_handle() {
             if let Ok(t) = cb.get_text() {
                 return t;
             }
@@ -2047,13 +2154,96 @@ impl Shell {
         self.pending_render = true;
     }
 
+    /// Rows of the page content context menu: text editing first, then link
+    /// rows when the pointer is on a link, then the page rows.
+    fn page_context_menu_items(
+        &self,
+        info: Option<veyra_engine::ContextMenuInfo>,
+        clip_has_text: bool,
+    ) -> Vec<menu::MenuItem> {
+        use menu::MenuItem as I;
+        let (can_back, can_forward) = self
+            .browser
+            .active_tab()
+            .map(|t| (t.can_go_back(), t.can_go_forward()))
+            .unwrap_or((false, false));
+        let has_sel = info.as_ref().map(|i| i.has_selection).unwrap_or(false);
+        let editable = info.as_ref().map(|i| i.editable).unwrap_or(false);
+        let has_text = info.as_ref().map(|i| i.has_text).unwrap_or(false);
+        let link = info.as_ref().and_then(|i| i.link.clone());
+        let mut items = vec![
+            I::action("copy", "Copy", has_sel, "Select text first.").with_hint("Ctrl+C"),
+            I::action(
+                "cut",
+                "Cut",
+                editable && has_sel,
+                if editable { "Select text first." } else { "Cut works only in an editable field." },
+            )
+            .with_hint("Ctrl+X"),
+            I::action(
+                "paste",
+                "Paste",
+                editable && clip_has_text,
+                if !editable {
+                    "Paste works only in an editable field."
+                } else {
+                    "The clipboard has no text."
+                },
+            )
+            .with_hint("Ctrl+V"),
+            I::action("select_all", "Select All", has_text, "There is no text to select.").with_hint("Ctrl+A"),
+        ];
+        if link.is_some() {
+            items.push(I::separator());
+            items.push(I::action("open_link", "Open link in new tab", true, ""));
+            items.push(I::action("copy_link", "Copy link address", true, ""));
+        }
+        items.extend([
+            I::separator(),
+            I::action("back", "Back", can_back, "There is no earlier page in this tab."),
+            I::action("forward", "Forward", can_forward, "There is no later page in this tab."),
+            I::action("reload", "Reload", true, "").with_hint("F5"),
+            I::separator(),
+            I::action("save", "Save page as\u{2026}", true, "")
+                .with_hint("Ctrl+S \u{b7} the source the server sent"),
+            I::action("inspect", "Inspect", true, "")
+                .with_hint("Opens the panel and picks the element under the pointer"),
+            I::action("view_source", "View page source", true, "")
+                .with_hint("Ctrl+U \u{b7} read-only source in a new tab"),
+        ]);
+        items
+    }
+
     fn open_context_menu(&mut self, x: f32, y: f32, w: usize, h: usize) {
         self.overlay = Overlay::None;
-        let items = self.context_menu_items();
+        let zoom = self.zoom_scale();
+        let info = if y >= CHROME_H {
+            self.browser
+                .active_page_mut()
+                .and_then(|p| p.context_menu_info(x / zoom, (y - CHROME_H) / zoom))
+        } else {
+            None
+        };
+        // A page that cancelled `contextmenu` gets no menu.
+        if info.is_none() && y >= CHROME_H && self.browser.active_page_mut().is_some() {
+            return;
+        }
+        self.context_link = info.as_ref().and_then(|i| i.link.clone());
+        self.context_info = info.clone();
+        let clip_has = !self.get_clipboard().is_empty();
+        let items = if y >= CHROME_H {
+            self.page_context_menu_items(info.clone(), clip_has)
+        } else {
+            self.context_menu_items()
+        };
         let mut opened = menu::Menu::new(items, Rect::new(x, y, 0.0, 0.0), w as f32, h as f32);
         opened.align_left = true;
         opened.place(w as f32, h as f32);
-        opened.focus_first();
+        // The pointer opened the menu; no row starts keyboard-focused, and
+        // the row under the pointer carries the hover highlight instead.
+        opened.focus = None;
+        opened.hover = None;
+        opened.note.clear();
         self.menu = None;
         self.ctx = Some(opened);
         self.pending_render = true;
@@ -2107,6 +2297,23 @@ impl Shell {
             "cut" => self.edit_shortcut('x'),
             "copy" => self.edit_shortcut('c'),
             "paste" => self.paste(),
+            "select_all" => {
+                if self.editing {
+                    self.address.apply(EditCommand::SelectAll);
+                } else if let Some(page) = self.active_page_mut() {
+                    page.select_all();
+                }
+            }
+            "open_link" => {
+                if let Some(link) = self.context_link.clone() {
+                    self.browser.new_tab(&link);
+                }
+            }
+            "copy_link" => {
+                if let Some(link) = self.context_link.clone() {
+                    self.set_clipboard(&link);
+                }
+            }
             "settings" => self.navigate("veyra://settings"),
             "help" => self.navigate("veyra://settings#about"),
             "about" => self.navigate("veyra://about"),
@@ -2272,18 +2479,27 @@ impl Shell {
                         clip,
                     );
                     if !item.enabled {
-                        draw_text(
-                            &mut self.fonts,
-                            canvas,
-                            "not built",
-                            row.x + row.w - 74.0,
-                            row.y,
-                            row.h,
-                            10.5,
-                            false,
-                            p.dim,
-                            clip,
-                        );
+                        // Context-menu rows explain why they are off; the
+                        // browser-menu rows that are not built say so.
+                        let note = if item.reason.is_empty() || item.reason == "not built" {
+                            "not built"
+                        } else {
+                            ""
+                        };
+                        if !note.is_empty() {
+                            draw_text(
+                                &mut self.fonts,
+                                canvas,
+                                note,
+                                row.x + row.w - 74.0,
+                                row.y,
+                                row.h,
+                                10.5,
+                                false,
+                                p.dim,
+                                clip,
+                            );
+                        }
                     }
                 }
                 menu::ItemKind::Zoom => {
@@ -2569,6 +2785,282 @@ impl Shell {
         let mut canvas = Canvas::recording(w, h, true);
         self.compose(&mut canvas, w, h);
         canvas.into_display_list()
+    }
+
+    /// Run headless input steps for `veyra chrome --do`.
+    fn run_snapshot_actions(&mut self, actions: &[SnapshotAction], w: usize, h: usize) {
+        let ch = CHROME_H;
+        let press = |shell: &mut Shell, x: f32, y: f32, shift: bool| {
+            let zoom = shell.zoom_scale();
+            if let Some(page) = shell.active_page_mut() {
+                page.handle_pointer_down(x / zoom, y / zoom, 0, shift);
+            }
+            shell.page_dragging = true;
+            shell.last_page_move = Some((x, y));
+            shell.pending_render = true;
+        };
+        let release = |shell: &mut Shell, x: f32, y: f32| {
+            shell.page_dragging = false;
+            let zoom = shell.zoom_scale();
+            let mut nav = None;
+            let mut blank = None;
+            if let Some(page) = shell.active_page_mut() {
+                nav = page.handle_pointer_up(x / zoom, y / zoom);
+                blank = page.take_new_window();
+            }
+            if let Some(url) = blank {
+                shell.request_window(Some(url.to_string()));
+            } else if let Some(url) = nav {
+                shell.navigate(&url.to_string());
+            }
+            shell.pending_render = true;
+        };
+        for action in actions {
+            match action {
+                SnapshotAction::Move(x, y) => {
+                    let (wx, wy) = (*x, *y + ch);
+                    self.pointer = (wx, wy);
+                    if self.page_dragging {
+                        let zoom = self.zoom_scale();
+                        if let Some(page) = self.active_page_mut() {
+                            page.handle_pointer_move(wx / zoom, wy / zoom);
+                        }
+                    }
+                    if self.menu_open() {
+                        if let Some(m) = self.focused_menu_mut() {
+                            m.set_hover(wx, wy);
+                        }
+                    }
+                    self.pending_render = true;
+                }
+                SnapshotAction::Down(x, y) => {
+                    self.pointer = (*x, *y + ch);
+                    press(self, *x, *y + ch, false);
+                }
+                SnapshotAction::Up(x, y) => {
+                    self.pointer = (*x, *y + ch);
+                    release(self, *x, *y + ch);
+                }
+                SnapshotAction::Click(x, y, count) => {
+                    self.pointer = (*x, *y + ch);
+                    for _ in 0..(*count).max(1) {
+                        press(self, *x, *y + ch, false);
+                        release(self, *x, *y + ch);
+                    }
+                }
+                SnapshotAction::RightClick(x, y) => {
+                    let (wx, wy) = (*x, *y + ch);
+                    self.pointer = (wx, wy);
+                    // A right press opens the context menu; when the page has
+                    // no text selection yet it first runs the page's
+                    // `contextmenu` default action, as a real right click does.
+                    let zoom = self.zoom_scale();
+                    if self.active_page_mut().is_some() && !self.menu_open() {
+                        if let Some(page) = self.active_page_mut() {
+                            let _ = page.context_menu_info(wx / zoom, wy / zoom);
+                        }
+                    }
+                    self.open_context_menu(wx, wy, w, h);
+                }
+                SnapshotAction::Drag(x1, y1, x2, y2) => {
+                    self.pointer = (*x1, *y1 + ch);
+                    press(self, *x1, *y1 + ch, false);
+                    let steps = 8;
+                    for i in 1..=steps {
+                        let t = i as f32 / steps as f32;
+                        let (x, y) = (x1 + (x2 - x1) * t, y1 + (y2 - y1) * t);
+                        self.pointer = (x, y + ch);
+                        let zoom = self.zoom_scale();
+                        if let Some(page) = self.active_page_mut() {
+                            page.handle_pointer_move(x / zoom, (y + ch) / zoom);
+                        }
+                    }
+                    release(self, *x2, *y2 + ch);
+                }
+                SnapshotAction::Key { key, ctrl, shift, alt } => {
+                    self.snapshot_key(key, *ctrl, *shift, *alt, w, h);
+                }
+                SnapshotAction::Type(text) => {
+                    if self.editing {
+                        self.address.insert(text);
+                    } else if let Some(page) = self.active_page_mut() {
+                        page.handle_text_input(text);
+                        if let Some(url) = page.take_navigation() {
+                            self.navigate(&url.to_string());
+                        }
+                    }
+                    self.pending_render = true;
+                }
+                SnapshotAction::Clipboard(text) => self.set_clipboard(text),
+                SnapshotAction::Paste => self.paste(),
+                SnapshotAction::MenuItem(id) => {
+                    let xy = self.focused_menu_mut().and_then(|m| {
+                        m.items
+                            .iter()
+                            .position(|it| it.id == *id)
+                            .filter(|&i| m.items[i].enabled && m.items[i].kind == menu::ItemKind::Action)
+                            .map(|i| {
+                                let r = m.row_rect(i);
+                                (r.x + r.w * 0.5, r.y + r.h * 0.5)
+                            })
+                    });
+                    if let Some((x, y)) = xy {
+                        self.pointer = (x, y);
+                        // A pointer press inside the open menu activates the row;
+                        // clicking a row leaves the page selection alone.
+                        self.run_menu_action(id, w, h);
+                        self.close_menus();
+                        self.pending_render = true;
+                    }
+                }
+                SnapshotAction::Scroll(dy) => {
+                    if let Some(page) = self.active_page_mut() {
+                        page.scroll_by(0.0, *dy);
+                    }
+                    self.pending_render = true;
+                }
+                SnapshotAction::Wait(ms) => {
+                    let end = std::time::Instant::now() + Duration::from_millis(*ms);
+                    while std::time::Instant::now() < end {
+                        self.browser.poll();
+                        std::thread::sleep(Duration::from_millis(4));
+                    }
+                    self.pending_render = true;
+                }
+            }
+        }
+        // Let the last paint settle through the browser loop.
+        let end = std::time::Instant::now() + Duration::from_millis(40);
+        while std::time::Instant::now() < end {
+            self.browser.poll();
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        self.compose_actions_done();
+    }
+
+    fn compose_actions_done(&mut self) {
+        self.pending_render = true;
+    }
+
+    /// One key press for the headless driver: same rules as the window loop
+    /// for the address bar, menus, fields and page selection.
+    fn snapshot_key(&mut self, key: &str, ctrl: bool, shift: bool, alt: bool, w: usize, h: usize) {
+        if self.menu_open() {
+            match key {
+                "ArrowDown" => {
+                    if let Some(m) = self.focused_menu_mut() {
+                        m.move_focus(1);
+                    }
+                }
+                "ArrowUp" => {
+                    if let Some(m) = self.focused_menu_mut() {
+                        m.move_focus(-1);
+                    }
+                }
+                "Enter" | " " => {
+                    let focused = self
+                        .focused_menu_mut()
+                        .and_then(|m| m.focus.filter(|&i| m.items.get(i).map(|it| it.enabled && it.kind == menu::ItemKind::Action).unwrap_or(false)).map(|i| m.items[i].id));
+                    if let Some(id) = focused {
+                        self.run_menu_action(id, w, h);
+                    }
+                }
+                _ => self.close_menus(),
+            }
+            self.pending_render = true;
+            return;
+        }
+        if key == "Escape" {
+            if self.print.is_some() {
+                self.close_print();
+            } else if self.find.is_some() {
+                self.find = None;
+            } else if self.editing {
+                self.editing = false;
+            } else {
+                // Escape drops a page selection first, then reaches the page.
+                let had_sel = self
+                    .active_page_mut()
+                    .map(|p| p.has_selection())
+                    .unwrap_or(false);
+                if had_sel {
+                    if let Some(page) = self.active_page_mut() {
+                        page.clear_selection();
+                    }
+                } else {
+                    self.forward_key("Escape", "Escape", false, false, false, false);
+                }
+            }
+            self.pending_render = true;
+            return;
+        }
+        if self.print.is_some() {
+            self.forward_key(key, key, ctrl, shift, alt, false);
+            return;
+        }
+        if ctrl && !alt {
+            match key.to_ascii_lowercase().as_str() {
+                "a" => self.edit_shortcut('a'),
+                "c" => self.edit_shortcut('c'),
+                "x" => self.edit_shortcut('x'),
+                "v" => self.paste(),
+                s if s == "s" && self.editing => self.edit_shortcut('s'),
+                _ => {
+                    let l = key.to_ascii_lowercase();
+                    let code = format!("Key{}", l.to_ascii_uppercase());
+                    self.forward_key(&l, &code, true, false, false, false);
+                }
+            }
+            self.pending_render = true;
+            return;
+        }
+        if key.eq_ignore_ascii_case("Insert") && shift && !ctrl {
+            self.paste();
+            self.pending_render = true;
+            return;
+        }
+        if key.eq_ignore_ascii_case("Insert") && ctrl && !shift {
+            self.edit_shortcut('c');
+            self.pending_render = true;
+            return;
+        }
+        if key.chars().count() == 1 && !ctrl && !alt {
+            let ch = key.chars().next().unwrap();
+            if self.editing {
+                self.address.insert(&ch.to_string());
+            } else {
+                if self.find.is_some() {
+                    if let Some(bar) = self.find.as_mut() {
+                        bar.query.insert(&ch.to_string());
+                    }
+                    self.find_refresh();
+                } else if let Some(page) = self.active_page_mut() {
+                    page.handle_text_input(&key.to_string());
+                    if let Some(url) = page.take_navigation() {
+                        self.navigate(&url.to_string());
+                    }
+                }
+            }
+            self.pending_render = true;
+            return;
+        }
+        if key == "Enter" {
+            if self.find.is_some() {
+                self.find_step(shift);
+            } else if self.editing {
+                let value = self.address.text.clone();
+                self.navigate(&value);
+            } else {
+                self.forward_key("Enter", "Enter", ctrl, shift, alt, false);
+            }
+        } else {
+            let code = match key {
+                "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" | "PageUp" | "PageDown" | "Tab" => key,
+                other => other,
+            };
+            self.forward_key(key, code, ctrl, shift, alt, false);
+        }
+        self.pending_render = true;
     }
 
     pub(crate) fn compose(&mut self, canvas: &mut Canvas, w: usize, h: usize) {

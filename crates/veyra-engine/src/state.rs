@@ -209,6 +209,8 @@ pub struct DomState {
     /// Caret and selection anchor (character indices) of form fields that
     /// have been edited or focused.
     pub carets: HashMap<NodeId, (usize, usize)>,
+    /// Page (non-field) text selection, in flat selectable-fragment chars.
+    pub page_sel: Option<crate::textsel::PageSelection>,
     /// A document `<style>` or stylesheet changed (see `update_document_sheets`).
     pub doc_sheets_dirty: bool,
     /// Restyle counts and time, split by the full cascade and the targeted
@@ -428,6 +430,7 @@ impl DomState {
             full_restyle: true,
             sheets_dirty: false,
             carets: HashMap::new(),
+            page_sel: None,
             doc_sheets_dirty: false,
             full_restyles: 0,
             subtree_restyles: 0,
