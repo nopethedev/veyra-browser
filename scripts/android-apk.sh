@@ -71,6 +71,9 @@ build_abi() {
     mkdir -p "$root/android/app/src/main/jniLibs/$abi"
     cp "$root/android/target/$triple/release/libveyra_android.so" \
         "$root/android/app/src/main/jniLibs/$abi/libveyra_android.so"
+    # The bundled HarfBuzz C++ code links the NDK's shared C++ runtime.
+    cp "$NDK_TOOLCHAIN/sysroot/usr/lib/$triple/libc++_shared.so" \
+        "$root/android/app/src/main/jniLibs/$abi/libc++_shared.so"
 }
 
 build_abi aarch64-linux-android arm64-v8a

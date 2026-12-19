@@ -73,8 +73,9 @@ jobs:
           key: ${{ matrix.target }}
 
       # Native text stack: FreeType (rasterisation/hinting/metrics) and
-      # HarfBuzz (shaping). Linux and macOS use the system libraries; Windows
-      # uses vcpkg's x64-windows DLLs (copied into the packaged archive).
+      # HarfBuzz (shaping). Linux uses the system libraries, macOS and Android
+      # bundle them from the crates' sources, and Windows uses vcpkg's
+      # x64-windows DLLs (copied into the packaged archive).
       - name: Install native text libraries
         shell: bash
         run: |
@@ -85,8 +86,9 @@ jobs:
               sudo apt-get install -y libfreetype-dev libharfbuzz-dev pkg-config
               ;;
             macos*)
-              brew install freetype harfbuzz pkg-config
-              echo "PKG_CONFIG_PATH=$(brew --prefix freetype)/lib/pkgconfig:$(brew --prefix harfbuzz)/lib/pkgconfig" >> "$GITHUB_ENV"
+              # freetype-sys/harfbuzz-sys are built with their bundled
+              # sources on macOS (see crates/veyra-paint/Cargo.toml).
+              echo "macOS uses bundled FreeType/HarfBuzz"
               ;;
             windows*)
               choco install pkgconfiglite -y
