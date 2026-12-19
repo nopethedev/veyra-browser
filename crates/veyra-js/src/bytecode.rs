@@ -1549,11 +1549,12 @@ mod profile {
             out.push_str("@function time (sampled)\n");
             let mut fns: Vec<(&String, &(u64, Duration))> = p.funcs.iter().collect();
             fns.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
-            for (name, (_ops, time)) in fns.iter().take(20) {
+            for (name, (fops, time)) in fns.iter().take(40) {
                 out.push_str(&format!(
-                    "  {:>8.3} s  {:>6.1}%\t{}\n",
+                    "  {:>8.3} s  {:>6.1}%  {:>10} ops\t{}\n",
                     time.as_secs_f64(),
                     time.as_secs_f64() * 100.0 / attributed.as_secs_f64().max(1e-9),
+                    fops,
                     name
                 ));
             }

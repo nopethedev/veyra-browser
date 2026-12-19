@@ -810,8 +810,12 @@ impl Interp {
         }
         if std::env::var_os("VEYRA_DEBUG_SAMPLE").is_some() {
             let ms = self.started.elapsed().as_millis() as u64;
-            if self.turn_started.elapsed().as_millis() > 1500
-                && ms > LAST_SAMPLE.load(std::sync::atomic::Ordering::Relaxed) + 1000
+            let thresh = std::env::var("VEYRA_DEBUG_SAMPLE_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(1500);
+            if self.turn_started.elapsed().as_millis() as u64 > thresh
+                && ms > LAST_SAMPLE.load(std::sync::atomic::Ordering::Relaxed) + thresh.min(1000) / 2
             {
                 LAST_SAMPLE.store(ms, std::sync::atomic::Ordering::Relaxed);
                 let frames: Vec<&str> =
@@ -1523,6 +1527,7 @@ impl Interp {
     pub fn run_microtasks(&mut self) -> Result<(), JsError> {
         let _registry_guard = self.enter_registry();
         self.begin_turn();
+        let trace_t0 = std::time::Instant::now();
         let mut count = 0;
         loop {
             while let Some(job) = self.microtasks.pop_front() {
@@ -1552,6 +1557,9 @@ impl Interp {
                 return Err(JsError::range_error("microtask loop exceeded limit"));
             }
         }
+        if count > 0 && trace_t0.elapsed().as_millis() > 30 {
+            eprintln!("[tasks] microtasks count={count} elapsed={:?}", trace_t0.elapsed());
+        }
         Ok(())
     }
 
@@ -1578,51 +1586,28 @@ impl Interp {
         if data.borrow().state != PromiseState::Pending {
             return Ok(());
         }
-        let base = self.now_ms();
-        if self.now <= 0.0 {
-            self.now = base;
-        }
-        let horizon = base + 5_000.0;
-        let mut fired = 0usize;
-        loop {
-            if data.borrow().state != PromiseState::Pending {
-                return Ok(());
-            }
-            let now = self.now.max(base);
-            // A timer callback that throws must not reject the awaiting
-            // function; report it and keep driving the queue.
-            let ran = match self.run_due_timers(now) {
-                Ok(n) => n,
-                Err(e) => {
+        // Only work that is already due at the real wall clock may run inside
+        // an await. This used to advance a virtual clock and fire timers up to
+        // five seconds into the future, up to 2,000 callbacks per pending
+        // await. A page that awaits a network answer while a 25 ms polling
+        // timer (YouTube's player ticker) is armed got 2,001 ticks per await:
+        // the timer queue ran for tens of seconds inside one `await` and the
+        // player's own scheduler never got to real I/O. A promise that needs
+        // a later timer stays pending and resumes from the event loop.
+        let now = self.now_ms();
+        if self.timers.iter().any(|t| t.due <= now) {
+            if let Err(e) = self.run_due_timers_within(now, None) {
+                if e.kind != "__Suspend" {
                     self.host.log("error", &e.to_string());
-                    1
                 }
-            };
+            }
             if let Err(e) = self.run_microtasks() {
                 if e.kind != "__Suspend" {
                     self.host.log("error", &e.to_string());
                 }
             }
-            if data.borrow().state != PromiseState::Pending {
-                return Ok(());
-            }
-            if ran > 0 {
-                fired += ran;
-                if fired > 2_000 {
-                    return Ok(());
-                }
-                continue;
-            }
-            let next = self
-                .timers
-                .iter()
-                .map(|t| t.due)
-                .fold(f64::INFINITY, f64::min);
-            if !next.is_finite() || next > horizon {
-                return Ok(());
-            }
-            self.now = next;
         }
+        Ok(())
     }
 
     pub fn pending_tasks(&self) -> usize {
@@ -1645,10 +1630,18 @@ impl Interp {
         self.begin_turn();
         self.now = now_ms;
         let mut ran = 0;
+        let trace_tasks = std::env::var_os("VEYRA_TRACE_TASKS").is_some();
+        let t0 = std::time::Instant::now();
         loop {
-            if let Some(deadline) = deadline {
-                if std::time::Instant::now() >= deadline {
-                    break;
+            // The first due timer always runs, even when the pump arrived late
+            // (heavy microtask work in the same slice can exhaust the budget
+            // before this point). Skipping it starved the page's timers forever
+            // while promise work kept each pump over budget.
+            if ran > 0 {
+                if let Some(deadline) = deadline {
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
                 }
             }
             let mut due: Vec<(usize, f64)> = self
@@ -1660,6 +1653,20 @@ impl Interp {
                 .collect();
             if due.is_empty() {
                 break;
+            }
+            if trace_tasks && ran > 0 && ran % 200 == 1 {
+                let label = match &self.timers[due[0].0].callback {
+                    Value::String(src) => format!("code:{}", src.chars().take(80).collect::<String>()),
+                    Value::Object(o) => {
+                        let b = o.borrow();
+                        match &b.kind {
+                            ObjKind::Function(f) => format!("fn:{}", f.name()),
+                            _ => "object".to_string(),
+                        }
+                    }
+                    _ => "other".to_string(),
+                };
+                eprintln!("[tasks] timers ran={ran} visible_due={} pending={} call_elapsed={:?} due={:?} label={label}", due.len(), self.timers.len(), t0.elapsed(), due[0].1);
             }
             due.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
             let timer = self.timers.remove(due[0].0);
@@ -1693,6 +1700,9 @@ impl Interp {
             if ran > 1000 {
                 break;
             }
+        }
+        if trace_tasks && ran > 0 {
+            eprintln!("[tasks] timers done ran={ran} pending={} elapsed={:?}", self.timers.len(), t0.elapsed());
         }
         Ok(ran)
     }
@@ -7424,6 +7434,12 @@ impl Interp {
         // inline await may have advanced to, so scheduled work stays reachable
         // by the event loop.
         let now = self.host.now_ms();
+        if std::env::var_os("VEYRA_TRACE_TASKS").is_some()
+            && (id < 40.0 || (id as u64) % 500 == 0)
+        {
+            let frames: Vec<&str> = self.stack.iter().rev().take(5).map(|s| &**s).collect();
+            eprintln!("[tasks] add_timer id={id} delay={delay} repeat={repeat} stack={frames:?}");
+        }
         self.timers.push(Timer {
             id,
             due: now + delay,

@@ -454,8 +454,21 @@ fn eval_with_timers(src: &str) -> String {
     it.eval_script(src)
         .unwrap_or_else(|e| panic!("eval failed: {e}\nstack: {:?}", e.stack));
     it.run_microtasks().unwrap();
-    it.run_due_timers(10_000.0).unwrap();
-    it.run_microtasks().unwrap();
+    // Run the timer queue the way the event loop does: each timer fires at
+    // its own deadline, and awaits that were suspended on a timer resume
+    // between timers instead of blocking the script that is evaluating.
+    for _ in 0..10_000 {
+        let next = it
+            .timers
+            .iter()
+            .map(|t| t.due)
+            .fold(f64::INFINITY, f64::min);
+        if !next.is_finite() {
+            break;
+        }
+        it.run_due_timers(next).unwrap();
+        it.run_microtasks().unwrap();
+    }
     it.get_global("result")
         .map(|v| it.to_string(&v).unwrap())
         .unwrap_or_default()
@@ -473,7 +486,7 @@ fn await_on_a_thenable_uses_its_value_and_runs_the_prefix_once() {
             var v = await task;
             trace.push('v:' + (v + 1));
         })();
-        result = started + ':' + trace.join(',');
+        setTimeout(function () { result = started + ':' + trace.join(','); }, 100);
     "#,
     );
     assert_eq!(out, "1:v:42");
@@ -513,7 +526,7 @@ fn await_on_a_timer_runs_the_prefix_exactly_once() {
             var v = await new Promise(function (r) { setTimeout(function () { r('t'); }, 20); });
             trace.push('resumed:' + v);
         })();
-        result = started + ':' + trace.join(',');
+        setTimeout(function () { result = started + ':' + trace.join(','); }, 100);
     "#,
     );
     assert_eq!(out, "1:start,resumed:t");
@@ -530,7 +543,7 @@ fn locals_are_intact_after_a_timer_await() {
             await new Promise(function (r) { setTimeout(r, 5); });
             out = String(a + 1) + ':' + box.v;
         })();
-        result = out;
+        setTimeout(function () { result = out; }, 100);
     "#,
     );
     assert_eq!(out, "42:kept");
@@ -551,7 +564,7 @@ fn await_in_a_loop_iterates_the_whole_sequence_in_order() {
                 seq.push(item);
             }
         })();
-        result = seq.join(',') + ':' + seq.length;
+        setTimeout(function () { result = seq.join(',') + ':' + seq.length; }, 100);
     "#,
     );
     assert_eq!(out, "0,1,2,a,b:5");
@@ -582,7 +595,7 @@ fn await_inside_try_runs_finally_exactly_once() {
                 fin++;
             }
         })();
-        result = after + ':' + fin;
+        setTimeout(function () { result = after + ':' + fin; }, 100);
     "#,
     );
     assert_eq!(out, "body:finally:caught:boom:2");
@@ -606,7 +619,7 @@ fn await_in_a_class_method_and_callback_keeps_state() {
             }, 2); });
             log.push(await l.step());
         })();
-        result = log.join(',') + ':' + JSON.stringify(log.length === 4);
+        setTimeout(function () { result = log.join(',') + ':' + JSON.stringify(log.length === 4); }, 100);
     "#,
     );
     assert_eq!(out, "2,cb,cb2,4:true");
