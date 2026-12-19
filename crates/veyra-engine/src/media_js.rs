@@ -378,6 +378,7 @@ fn install_element_props(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
         } else {
             ""
         };
+        crate::media_api::trace(format!("video.canPlayType({ty:?}) -> {ans:?}"));
         Ok(Value::string(ans))
     });
 
@@ -628,7 +629,9 @@ fn install_mse_bridge(it: &mut Interp, state: &Rc<RefCell<DomState>>) {
         "__veyraMseSupported",
         it.native("__veyraMseSupported", 1, move |it, _, args| {
             let mime = it.to_string(&arg(&args, 0))?;
-            Ok(Value::Bool(supported_mime(&mime)))
+            let ok = supported_mime(&mime);
+            crate::media_api::trace(format!("MediaSource.isTypeSupported({mime:?}) -> {ok}"));
+            Ok(Value::Bool(ok))
         }),
     );
 }

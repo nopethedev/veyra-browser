@@ -6215,3 +6215,26 @@ generated locally with a downloaded static ffmpeg 7.0.2 and contain a
 generated testsrc pattern with a running timecode; no copyrighted media.
 `play.html`, `play_mse.html`, `autoplay.html` and `fit_test.html` are the
 manual fixtures used for console/screenshot checks.
+
+**Follow-up (2026-12-19, same branch).** `seeking` now reads true until the
+target frame is decoded (or a 400 ms timeout), `getComputedStyle` reports real
+`objectFit`/`objectPosition` values (and `el.style.objectPosition` exists),
+and `object-position` accepts the 3- and 4-value keyword+offset forms.
+`VEYRA_MEDIA_TRACE=1` prints every media call (load, play, canPlayType,
+isTypeSupported, addSourceBuffer, appendBuffer, endOfStream, element errors).
+A live `youtube.com/watch?v=dQw4w9WgXcQ` run at 1280x900 with that variable
+(`VEYRA_LOAD_BUDGET_MS=1500`) logged: `MediaSource.isTypeSupported` probes for
+`video/webm; codecs="vp9"` (false), `video/webm; codecs="vp09.02.51.10.01.09.16.09.00"`
+(false), `video/mp4; codecs="av01.0.05M.08"` (false), `audio/webm; codecs="opus"`
+(false), `video/mp4; codecs="avc1.42001E"`/`avc1.640028`/`avc1.4d401e` with
+codec options (true) and `audio/mp4; codecs="mp4a.40.2"` (true). The page
+uses MSE (blob URL), sets `ms.duration=213`, calls
+`addSourceBuffer('audio/mp4; codecs="mp4a.40.2"')` and
+`addSourceBuffer('video/mp4; codecs="avc1.4D401E"')`, but never reaches
+`appendBuffer`: load stalls in a player-script turn (base.js `tx`/`ux`/`Vwa`).
+Without the load budget the CLI spends >60 s at ~95% CPU in that turn and never
+finishes load; with the budget the turn is cut by `RangeError: script exceeded
+its time limit` at `base.js` 1814/1811/2246. After load the `<video>` reports
+readyState 3, duration 213, videoWidth 0, buffered 0; the player area paints
+black with a play button. Evidence: `artifacts/youtube/watch-media.log`,
+`watch-media-shot.log`, `watch-media.png`.

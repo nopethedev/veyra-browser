@@ -26,7 +26,15 @@ use veyra_paint::Image;
 use crate::bindings::{arg, node_of};
 use crate::state::DomState;
 
-pub const HAVE_NOTHING: u16 = 0;
+/// Prints one media diagnostic line when `VEYRA_MEDIA_TRACE` is set, so a
+/// live page's media calls can be recorded without changing the page.
+pub fn trace(line: impl AsRef<str>) {
+    if std::env::var_os("VEYRA_MEDIA_TRACE").is_some() {
+        eprintln!("[media] {}", line.as_ref());
+    }
+}
+
+const HAVE_NOTHING: u16 = 0;
 pub const HAVE_METADATA: u16 = 1;
 pub const HAVE_CURRENT_DATA: u16 = 2;
 pub const HAVE_FUTURE_DATA: u16 = 3;
@@ -330,6 +338,7 @@ impl MediaHub {
 
     /// Starts (or restarts) loading `src` for `node`.
     pub fn load(&mut self, node: NodeId, is_video: bool, src: String) {
+        trace(format!("load node={node:?} video={is_video} src={src}"));
         let now = self.now_ms();
         {
             let el = self.element(node, is_video);
@@ -573,6 +582,7 @@ impl MediaHub {
     }
 
     pub fn play(&mut self, node: NodeId, is_video: bool) -> Result<(), (&'static str, String)> {
+        trace(format!("play node={node:?} video={is_video}"));
         let now = self.now_ms();
         let allowed = self.autoplay_allowed;
         let Some(el) = self.elements.get_mut(&node) else {
@@ -587,6 +597,7 @@ impl MediaHub {
             return Err(("NotSupportedError", "The element has no supported sources.".into()));
         }
         if !el.muted && !allowed {
+            trace("play rejected NotAllowedError (unmuted, no gesture)");
             return Err((
                 "NotAllowedError",
                 "play() failed because the user didn't interact with the document first.".into(),
@@ -741,6 +752,9 @@ impl MediaHub {
             if el.error.is_some() {
                 if !el.fired_error {
                     el.fired_error = true;
+                    if let Some((code, msg)) = el.error.as_ref() {
+                        trace(format!("element error node={node:?} code={code} message={msg}"));
+                    }
                     el.events.push_back("error".into());
                 }
                 el.network_state = NETWORK_IDLE;
@@ -890,7 +904,9 @@ impl MediaHub {
     }
 
     pub fn mse_add_source_buffer(&mut self, ms_id: u64, mime: &str) -> Result<u64, (&'static str, String)> {
+        trace(format!("addSourceBuffer ms={ms_id} mime={mime}"));
         if !supported_mime(mime) {
+            trace(format!("addSourceBuffer rejected mime={mime}"));
             return Err(("NotSupportedError", format!("Unsupported MIME type: {mime}")));
         }
         let Some(ms) = self.mse.get(&ms_id) else {
@@ -924,6 +940,7 @@ impl MediaHub {
     }
 
     pub fn sb_append(&mut self, sb_id: u64, bytes: &[u8]) -> Result<(), (&'static str, String)> {
+        trace(format!("appendBuffer sb={sb_id} bytes={}", bytes.len()));
         let Some(sb) = self.sbs.get(&sb_id) else {
             return Err(("InvalidStateError", "Unknown SourceBuffer".into()));
         };
@@ -1053,6 +1070,7 @@ impl MediaHub {
     }
 
     pub fn sb_change_type(&mut self, sb_id: u64, mime: &str) -> Result<(), (&'static str, String)> {
+        trace(format!("changeType sb={sb_id} mime={mime}"));
         if !supported_mime(mime) {
             return Err(("NotSupportedError", format!("Unsupported MIME type: {mime}")));
         }
@@ -1067,6 +1085,7 @@ impl MediaHub {
     }
 
     pub fn ms_end_of_stream(&mut self, ms_id: u64, _error: &str) -> Result<(), (&'static str, String)> {
+        trace(format!("endOfStream ms={ms_id} error={_error}"));
         let Some(ms) = self.mse.get_mut(&ms_id) else {
             return Err(("InvalidStateError", "Unknown MediaSource".into()));
         };
