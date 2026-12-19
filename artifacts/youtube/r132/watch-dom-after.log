@@ -1,0 +1,31 @@
+[tasks] microtasks count=17 elapsed=677.541821ms
+[tasks] microtasks count=5 elapsed=3.326146633s
+[tasks] microtasks count=180 elapsed=977.285611ms
+[tasks] microtasks count=180 elapsed=800.893675ms
+[tasks] microtasks count=6 elapsed=802.635943ms
+[tasks] microtasks count=2 elapsed=413.587056ms
+[tasks] microtasks count=234 elapsed=4.517189662s
+[tasks] microtasks count=180 elapsed=1.036219832s
+[tasks] microtasks count=498 elapsed=14.613952467s
+[tasks] microtasks count=180 elapsed=1.051417763s
+[tasks] microtasks count=264 elapsed=6.784148355s
+[tasks] microtasks count=205 elapsed=3.615949482s
+url: https://www.youtube.com/watch?v=dQw4w9WgXcQ
+status: 200
+title: Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube
+viewport: 1280x900
+elements: 3497
+layout boxes: 666
+scripts: 57 run, 0 modules skipped
+stylesheets: 6 network, 12 inserted
+images: 12 cached
+errors: 0
+
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: error: Uncaught (in promise) RangeError: script exceeded its step limit
+RangeError: script exceeded its step limit
+    at line 1990
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+saved artifacts/youtube/r132/after-watch.png (779360 bytes)

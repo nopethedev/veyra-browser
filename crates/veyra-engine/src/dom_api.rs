@@ -3145,6 +3145,9 @@ fn set_shady_parent(it: &mut Interp, state: &Rc<RefCell<DomState>>, child: NodeI
 }
 
 fn clear_shady_parent(it: &mut Interp, state: &Rc<RefCell<DomState>>, child: NodeId) {
+    if crate::bindings::shady_active(it) {
+        return;
+    }
     let child_value = wrap(it, state, child);
     if let Some(obj) = child_value.as_object() {
         let shady = obj

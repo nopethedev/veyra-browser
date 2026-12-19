@@ -1,0 +1,18 @@
+=== fix run 1 ===
+exit=0 wall=85.84
+{"meta":true,"metaText":1247,"recs":4,"elements":3594,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+timer_errors=0
+step_errors=0
+other_errors=0
+=== fix run 2 ===
+exit=0 wall=79.75
+{"meta":true,"metaText":1247,"recs":4,"elements":3578,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+timer_errors=0
+step_errors=0
+other_errors=0
+=== fix run 3 ===
+exit=0 wall=108.86
+{"meta":true,"metaText":1247,"recs":4,"elements":3503,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+timer_errors=0
+step_errors=0
+other_errors=0

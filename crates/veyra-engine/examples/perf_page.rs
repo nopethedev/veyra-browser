@@ -141,6 +141,12 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[index]
 }
 
+/// Reports whether a YouTube watch page has finished hydrating: the metadata
+/// element exists with real text and the recommendation list has items. A
+/// skeleton page has the element shell but zero metadata text and no
+/// recommendations, so it must not be measured as a settled load.
+const SETTLE_PROBE_JS: &str = "(()=>{const watch=location.href.indexOf('youtube.com/watch')>=0;if(!watch)return JSON.stringify({settled:true,watch:false});const m=document.querySelector('ytd-watch-metadata');const mt=m?((m.innerText||m.textContent||'').trim().length):0;const recs=document.querySelectorAll('ytd-compact-video-renderer').length+document.querySelectorAll('yt-lockup-view-model').length;return JSON.stringify({settled:!!m&&mt>100,watch:true,meta:!!m,metaText:mt,recs:recs,elements:document.querySelectorAll('*').length});})()";
+
 fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     COUNTING.store(std::env::args().any(|a| a == "--alloc"), Ordering::Relaxed);
     let (proc_user_start, proc_sys_start) = proc_cpu_ticks();
@@ -170,13 +176,41 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
     let mut settle_work_wall_ms = 0.0;
     let mut wait_sleep_wall_ms = 0.0;
     let mut settle_work_cpu_ms = 0.0;
-    if wait_ms > 0 {
+    let settle_timeout_ms = arg("settle-timeout", 90_000.0) as u64;
+    let mut settled = true;
+    let mut settle_ms = 0.0;
+    let mut settle_probe = String::new();
+    if url.contains("youtube.com/watch") {
+        // Wait for hydration to finish before taking any measurement. The
+        // old fixed window could end on the skeleton; a settled run must have
+        // metadata text and recommendations in the DOM.
+        loop {
+            settle_probe = page.run_js(SETTLE_PROBE_JS).unwrap_or_else(|e| format!("probe error: {e}"));
+            if settle_probe.contains("\"settled\":true") {
+                break;
+            }
+            let elapsed = wait_started.elapsed().as_millis() as u64;
+            if elapsed >= settle_timeout_ms {
+                settled = false;
+                break;
+            }
+            let slice = 500u64.min(settle_timeout_ms - elapsed);
+            let (work_wall, sleep_wall, work_cpu) = page.run_event_loop_for_timed(slice);
+            settle_work_wall_ms += work_wall;
+            wait_sleep_wall_ms += sleep_wall;
+            settle_work_cpu_ms += work_cpu;
+        }
+        settle_ms = wait_started.elapsed().as_secs_f64() * 1000.0;
+    } else if wait_ms > 0 {
         let (work_wall, sleep_wall, work_cpu) = page.run_event_loop_for_timed(wait_ms);
         settle_work_wall_ms = work_wall;
         wait_sleep_wall_ms = sleep_wall;
         settle_work_cpu_ms = work_cpu;
     }
     let wait_wall_ms = wait_started.elapsed().as_secs_f64() * 1000.0;
+    if settle_ms == 0.0 && wait_ms > 0 && !url.contains("youtube.com/watch") {
+        settle_ms = wait_wall_ms;
+    }
     let wait_cpu_ms = ns_ms(thread_cpu_ns().saturating_sub(wait_thread_cpu_start));
     let (proc_user_after_wait, proc_sys_after_wait) = proc_cpu_ticks();
     let (allocs_settle, _) = alloc_counts();
@@ -540,16 +574,22 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "url": url,
         "viewport": format!("{}x{}", viewport.w as u32, viewport.h as u32),
         "wait_ms": wait_ms,
+        "settled": settled,
+        "settle_ms": (settle_ms * 10.0).round() / 10.0,
+        "time_to_settled_ms": ((load_only_ms + settle_ms) * 10.0).round() / 10.0,
+        "settle_timeout_ms": settle_timeout_ms,
+        "settle_probe": settle_probe,
         "frames": frames,
         "fetch_ms": timings.fetch_ms,
         "dcl_ms": timings.dcl_ms,
         "dcl_total_ms": timings.fetch_ms + timings.dcl_ms,
-        "nav_to_first_paint_ms": (nav_to_first_paint_ms * 10.0).round() / 10.0,
+        "nav_to_first_paint_ms": if settled { serde_json::json!((nav_to_first_paint_ms * 10.0).round() / 10.0) } else { serde_json::Value::Null },
         // Active work wall: load + active settle work + first paint + timed
-        // scroll/paint sequence. Fixed sleeps are excluded.
-        "wall_ms": (work_wall_ms * 10.0).round() / 10.0,
+        // scroll/paint sequence. Fixed sleeps are excluded. Load/wall are only
+        // reported for a settled page; an unsettled skeleton gets null.
+        "wall_ms": if settled { serde_json::json!((work_wall_ms * 10.0).round() / 10.0) } else { serde_json::Value::Null },
         "work_wall_ms": (work_wall_ms * 10.0).round() / 10.0,
-        "load_wall_ms": (load_only_ms * 10.0).round() / 10.0,
+        "load_wall_ms": if settled { serde_json::json!((load_only_ms * 10.0).round() / 10.0) } else { serde_json::Value::Null },
         "settle_work_wall_ms": (settle_work_wall_ms * 10.0).round() / 10.0,
         "scroll_wall_ms": (scroll_wall_ms * 10.0).round() / 10.0,
         "wait_wall_ms": (wait_wall_ms * 10.0).round() / 10.0,
@@ -582,7 +622,7 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "allocs_settle": allocs_settle.saturating_sub(allocs_load),
         "allocs_scroll": allocs_end.saturating_sub(allocs_settle),
         "alloc_kb_scroll": (bytes_end / 1024).saturating_sub(bytes_load / 1024),
-        "load_ms": timings.load_ms,
+        "load_ms": if settled { serde_json::json!(timings.load_ms) } else { serde_json::Value::Null },
         "style_ms": timings.style_ms,
         // Elements served from the per-pass style memo instead of the cascade.
         "style_cache_hits": style_cache_hits,

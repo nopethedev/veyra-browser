@@ -1531,6 +1531,13 @@ impl Interp {
         let mut count = 0;
         loop {
             while let Some(job) = self.microtasks.pop_front() {
+                // Each microtask job gets a fresh step allowance, just like a
+                // timer callback, so a hydration chain of many small promise
+                // reactions cannot pool its steps into a spurious "script
+                // exceeded its step limit". The wall-clock cap stays anchored
+                // to the start of the checkpoint (not reset here), and the
+                // checkpoint count cap below still bounds a runaway chain.
+                self.steps = 0;
                 self.task_depth += 1;
                 let job_result = job(self);
                 self.task_depth -= 1;
@@ -1545,6 +1552,7 @@ impl Interp {
             // before the next task (Polymer and ShadyDOM schedule their
             // work through exactly this).
             let Some(hook) = self.checkpoint_hook.clone() else { break };
+            self.steps = 0;
             self.task_depth += 1;
             let hooked_result = hook(self);
             self.task_depth -= 1;
@@ -7702,6 +7710,26 @@ mod tests {
         .expect("timer setup failed");
         it.run_due_timers(0.0)
             .unwrap_or_else(|e| panic!("second timer shared the first's budget: {e}"));
+        let value = it.get_global("ticks").and_then(|v| it.to_string(&v).ok());
+        assert_eq!(value.as_deref(), Some("1600"));
+    }
+
+    /// Promise jobs are separate microtasks. A hydration chain of many small
+    /// reactions must not pool its step counts into one turn budget, exactly
+    /// like timer callbacks; the wall-clock turn cap still covers the whole
+    /// checkpoint because `run_microtasks` does not reset `turn_started`.
+    #[test]
+    fn microtask_jobs_each_get_a_fresh_step_budget() {
+        let mut it = Interp::new(Box::new(NullHost::default()));
+        it.step_limit = 6_000;
+        it.eval_script(
+            "var ticks = 0;\n\
+             function tick(){ for (var i = 0; i < 800; i++) { ticks++; } }\n\
+             Promise.resolve().then(tick).then(tick);",
+        )
+        .expect("promise setup failed");
+        it.run_microtasks()
+            .unwrap_or_else(|e| panic!("second microtask shared the first's budget: {e}"));
         let value = it.get_global("ticks").and_then(|v| it.to_string(&v).ok());
         assert_eq!(value.as_deref(), Some("1600"));
     }

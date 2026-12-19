@@ -184,3 +184,51 @@ fn autoplay_requires_muted_or_user_gesture() {
     assert!(out.contains(r#""paused":false"#), "{out}");
 }
 
+
+#[test]
+fn trusted_click_unmutes_playing_video_without_second_click() {
+    let port = serve();
+    let mut page = Page::load(&format!("http://127.0.0.1:{port}/autoplay.html"), LoadOptions::default());
+    page.run_event_loop_for(200);
+    let pos = json(
+        &mut page,
+        r#"(function(){var v=document.getElementById('v');window.__g={};
+            v.muted=true;
+            v.play().then(function(){window.__g.start='resolved';},function(e){window.__g.start='rejected:'+e.name;});
+            document.getElementById('b').addEventListener('click',function(e){
+                window.__g.trusted=e.isTrusted;
+                window.__g.active=!!(navigator.userActivation&&navigator.userActivation.isActive);
+                window.__g.has=!!(navigator.userActivation&&navigator.userActivation.hasBeenActive);
+                v.muted=false;
+            });
+            var r=document.getElementById('b').getBoundingClientRect();
+            return JSON.stringify([r.left+r.width/2,r.top+r.height/2]);})()"#,
+    );
+    let coords: Vec<f32> = pos
+        .trim_matches(|c| c == '[' || c == ']')
+        .split(',')
+        .filter_map(|s| s.trim().parse().ok())
+        .collect();
+    assert_eq!(coords.len(), 2, "button rect: {pos}");
+    page.run_event_loop_for(300);
+    page.handle_pointer_down(coords[0], coords[1], 0, false);
+    page.handle_pointer_up(coords[0], coords[1]);
+    page.run_event_loop_for(600);
+    let out = json(
+        &mut page,
+        r#"(function(){var v=document.getElementById('v');return JSON.stringify({g:window.__g,muted:v.muted,paused:v.paused,ct:v.currentTime});})()"#,
+    );
+    assert!(out.contains(r#""start":"resolved""#), "{out}");
+    assert!(out.contains(r#""trusted":true"#), "{out}");
+    assert!(out.contains(r#""active":true"#), "{out}");
+    assert!(out.contains(r#""has":true"#), "{out}");
+    assert!(out.contains(r#""muted":false"#), "{out}");
+    assert!(out.contains(r#""paused":false"#), "{out}");
+    let ct: f64 = out
+        .split(r#""ct":"#)
+        .nth(1)
+        .and_then(|s| s.split([',', '}']).next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.0);
+    assert!(ct > 0.2, "playback did not continue after the click: {out}");
+}

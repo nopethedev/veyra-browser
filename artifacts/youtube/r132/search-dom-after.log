@@ -1,0 +1,26 @@
+[tasks] microtasks count=15 elapsed=1.454829459s
+[tasks] microtasks count=2 elapsed=245.912104ms
+[tasks] microtasks count=21 elapsed=703.406743ms
+[tasks] microtasks count=8 elapsed=857.693632ms
+[tasks] microtasks count=251 elapsed=5.593286965s
+[tasks] microtasks count=28 elapsed=59.444223ms
+[tasks] microtasks count=106 elapsed=65.537747ms
+[tasks] microtasks count=27 elapsed=60.876048ms
+[tasks] microtasks count=25 elapsed=59.809279ms
+url: https://www.youtube.com/results?search_query=lofi+music
+status: 200
+title: lofi music - YouTube
+viewport: 1280x900
+elements: 2318
+layout boxes: 679
+scripts: 41 run, 0 modules skipped
+stylesheets: 5 network, 0 inserted
+images: 6 cached
+errors: 0
+
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data.detailedMetadataSnippets]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[getMetadata(data)]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data.additionalMetadatas]]
+saved artifacts/youtube/r132/after-search.png (864242 bytes)
