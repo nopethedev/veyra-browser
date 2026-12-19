@@ -1,0 +1,43 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Veyra text editing test</title>
+<style>
+body { margin: 0; font-family: sans-serif; background: #fff; color: #111; }
+.wrap { padding: 24px 32px; width: 760px; }
+h1 { font-size: 26px; margin: 0 0 12px; }
+p { font-size: 17px; line-height: 1.55; margin: 0 0 12px; }
+.serif { font-family: serif; font-size: 21px; line-height: 1.9; }
+.mono { font-family: monospace; font-size: 14px; line-height: 1.4; }
+input, textarea { display: block; font: 16px/1.5 sans-serif; padding: 8px 10px; border: 1px solid #999; width: 520px; margin-bottom: 10px; }
+textarea { height: 78px; resize: none; }
+[contenteditable] { border: 1px solid #999; padding: 8px 10px; width: 520px; font-size: 16px; line-height: 1.5; margin-bottom: 10px; }
+.nosel { user-select: none; background: #eee; padding: 6px 10px; margin-bottom: 10px; }
+.dis { color: #888; }
+a { color: #0b57d0; }
+.spacer { height: 620px; }
+#log { font: 13px monospace; color: #444; }
+</style></head>
+<body><div class="wrap">
+<h1>Text editing in Veyra</h1>
+<p id="p1">Veyra now selects page text with the mouse. Drag across these words to pick a phrase, double-click to pick one word, and triple-click to pick the whole line. The blue highlight must stay on the right glyphs while the page scrolls.</p>
+<p id="p2" class="serif">A serif paragraph with a taller line height checks that selection rectangles follow the font metrics of each line, not a fixed row height.</p>
+<p id="p3" class="mono">monospace selection text: iiii WWWW 0123456789 a quick brown fox jumps over the lazy dog</p>
+<p id="p4" class="nosel">This user-select:none paragraph cannot be selected with the mouse.</p>
+<p id="p5">A link follows: <a id="link1" href="https://example.com/vegra-link">this link opens elsewhere</a> and the text continues after it.</p>
+<p><input id="in1" type="text" value="Edit this single line input with the mouse"></p>
+<p><textarea id="ta1">A textarea holds several lines of text.
+Drag here to select a phrase, then type or paste over it.
+Shift and the arrow keys extend this field selection.</textarea></p>
+<p><div id="ce1" contenteditable="true">A contenteditable block. Select these words, then paste to replace them.</div></p>
+<p><input id="dis1" class="dis" type="text" value="disabled input" disabled></p>
+<p id="log">edits: none</p>
+<div class="spacer"></div>
+<p id="p6">Bottom paragraph after the spacer: selected text here verifies a scroll-correct highlight near the end of the page.</p>
+</div>
+<script>
+var log = document.getElementById('log');
+function note(msg) { log.textContent = msg; }
+document.getElementById('in1').addEventListener('input', function(){ note('input: ' + this.value); });
+document.getElementById('ta1').addEventListener('input', function(){ note('textarea: ' + this.value.replace(/\n/g, ' | ')); });
+document.getElementById('ce1').addEventListener('input', function(){ note('contenteditable: ' + this.textContent); });
+</script>
+</body></html>

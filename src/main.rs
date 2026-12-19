@@ -181,6 +181,8 @@ struct Flags {
     zoom_right: Option<u32>,
     /// `veyra chrome`: extension folders or `.crx` files to install first.
     extensions: Vec<String>,
+    /// `veyra chrome --do STEP`: input steps run before the frame is drawn.
+    do_steps: Vec<String>,
     positional: Vec<String>,
 }
 
@@ -223,6 +225,12 @@ fn parse_flags(args: &[String]) -> Flags {
             }
             "--script" => {
                 flags.script = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--do" => {
+                if let Some(v) = args.get(i + 1) {
+                    flags.do_steps.push(v.clone());
+                }
                 i += 2;
             }
             "--hover" => {
@@ -453,6 +461,53 @@ fn shot(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Parse `--do` steps for the headless browser driver.
+fn parse_actions(steps: &[String]) -> Vec<veyra_shell::SnapshotAction> {
+    use veyra_shell::SnapshotAction as A;
+    let mut out = Vec::new();
+    let nums = |s: &str| -> Vec<f32> { s.split(',').filter_map(|v| v.trim().parse::<f32>().ok()).collect() };
+    for step in steps {
+        let (name, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
+        let n = nums(arg);
+        let a = match name {
+            "move" if n.len() >= 2 => A::Move(n[0], n[1]),
+            "down" if n.len() >= 2 => A::Down(n[0], n[1]),
+            "up" if n.len() >= 2 => A::Up(n[0], n[1]),
+            "click" if n.len() >= 2 => A::Click(n[0], n[1], 1),
+            "dblclick" if n.len() >= 2 => A::Click(n[0], n[1], 2),
+            "tripleclick" if n.len() >= 2 => A::Click(n[0], n[1], 3),
+            "rclick" if n.len() >= 2 => A::RightClick(n[0], n[1]),
+            "drag" if n.len() >= 4 => A::Drag(n[0], n[1], n[2], n[3]),
+            "key" => {
+                let mut parts = arg.split(':');
+                let key = parts.next().unwrap_or("").to_string();
+                let (mut ctrl, mut shift, mut alt) = (false, false, false);
+                for m in parts {
+                    match m.to_ascii_lowercase().as_str() {
+                        "ctrl" => ctrl = true,
+                        "shift" => shift = true,
+                        "alt" => alt = true,
+                        _ => {}
+                    }
+                }
+                A::Key { key, ctrl, shift, alt }
+            }
+            "type" => A::Type(arg.to_string()),
+            "clipboard" => A::Clipboard(arg.to_string()),
+            "paste" => A::Paste,
+            "menuitem" => A::MenuItem(arg.to_string()),
+            "scroll" => A::Scroll(n.first().copied().unwrap_or(0.0)),
+            "wait" => A::Wait(arg.parse::<u64>().unwrap_or(0)),
+            other => {
+                eprintln!("veyra: unknown --do step: {other}");
+                continue;
+            }
+        };
+        out.push(a);
+    }
+    out
+}
+
 /// `veyra chrome`: the browser's own UI, drawn by the same shell code the
 /// window uses, so the toolbar menu and the settings page can be checked on a
 /// machine with no display.
@@ -481,6 +536,7 @@ fn chrome(args: &[String]) -> ExitCode {
         extensions: flags.extensions.clone(),
         script: flags.script.clone(),
         wait: std::time::Duration::from_millis(wait),
+        actions: parse_actions(&flags.do_steps),
     };
     match veyra_shell::snapshot(opts, std::path::Path::new(out)) {
         Ok(()) => {

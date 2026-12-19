@@ -23,6 +23,7 @@ pub mod service_worker;
 pub mod settings;
 pub mod state;
 pub mod style_api;
+pub mod textsel;
 pub mod webgl_api;
 pub mod waapi_api;
 pub mod worker;
@@ -30,7 +31,8 @@ mod webgl_constants;
 
 pub use browser::{Bookmark, Browser, HistoryEntry, Tab};
 pub use downloads::{Download, Downloads};
-pub use page::{extension_readable, fetch_document, key_code_for, live_pages, FindMatch, KeyInput, LoadOptions, LoadStep, LoadedDocument, Page, MAX_DPR};
+pub use page::{
+    ContextMenuInfo,extension_readable, fetch_document, key_code_for, live_pages, FindMatch, KeyInput, LoadOptions, LoadStep, LoadedDocument, Page, MAX_DPR};
 pub use devtools::{dock_height, panel_rect, DevConsoleEntry, DevPanel, DevSelection, DevTab};
 pub use state::DomState;
 pub use settings::{load_user_scripts, applies as user_script_applies, Settings, UserScript};
