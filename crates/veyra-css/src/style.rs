@@ -523,6 +523,9 @@ pub struct ComputedStyle {
     pub letter_spacing: f32,
     pub word_spacing: f32,
     pub text_align: TextAlign,
+    /// Used for replaced content whose pixels come from the engine (video).
+    pub object_fit: ObjectFit,
+    pub object_position: (Length, Length),
     pub text_decoration: TextDecoration,
     pub text_decoration_color: Option<Color>,
     pub text_transform: TextTransform,
@@ -1322,6 +1325,8 @@ impl ComputedStyle {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             text_align: TextAlign::Start,
+            object_fit: ObjectFit::Fill,
+            object_position: (Length::percent(50.0), Length::percent(50.0)),
             text_decoration: TextDecoration::None,
             text_decoration_color: None,
             text_transform: TextTransform::None,
@@ -2251,6 +2256,16 @@ impl ComputedStyle {
                     self.text_align = t;
                 }
             }
+            "object-fit" => {
+                if let Some(f) = ObjectFit::parse(v) {
+                    self.object_fit = f;
+                }
+            }
+            "object-position" => {
+                if let Some(pos) = parse_object_position(v, self.font_size, ctx.root_font_size, vp) {
+                    self.object_position = pos;
+                }
+            }
             "text-decoration" | "text-decoration-line" => {
                 self.text_decoration = if v.contains("underline") {
                     TextDecoration::Underline
@@ -3032,7 +3047,6 @@ impl ComputedStyle {
             | "user-select" | "-webkit-user-select" | "pointer-events" | "outline" | "outline-offset"
             | "outline-color" | "outline-style" | "outline-width" | "caret-color" | "resize" | "scroll-behavior" | "touch-action"
             | "content-visibility" | "clip-path" | "isolation" | "mix-blend-mode"
-            | "object-fit" | "object-position"
             | "column-rule" | "white-space-collapse" | "text-wrap" | "text-overflow"
             | "line-clamp" | "-webkit-line-clamp" | "unicode-bidi" | "tab-size" | "hyphens"
             | "font-variant" | "font-feature-settings" | "font-stretch" | "text-rendering"
@@ -3213,6 +3227,8 @@ impl ComputedStyle {
             "letter-spacing" => self.letter_spacing = src.letter_spacing,
             "word-spacing" => self.word_spacing = src.word_spacing,
             "text-align" => self.text_align = src.text_align,
+            "object-fit" => self.object_fit = src.object_fit,
+            "object-position" => self.object_position = src.object_position,
             "text-decoration" => self.text_decoration = src.text_decoration,
             "text-decoration-color" => self.text_decoration_color = src.text_decoration_color,
             "text-transform" => self.text_transform = src.text_transform,
@@ -5441,4 +5457,59 @@ fn clip_rect_is_empty(value: &str) -> bool {
     // rect(top, right, bottom, left): empty when the edges cross.
     let (top, right, bottom, left) = (nums[0], nums[1], nums[2], nums[3]);
     right <= left || bottom <= top
+}
+
+/// Parses the one- and two-value forms of `object-position`, plus the common
+/// keyword pairs (`left top`, `right bottom`, `center`). Percentages and
+/// lengths resolve against the free space in the content box.
+fn parse_object_position(
+    v: &str,
+    font_size: f32,
+    root_font_size: f32,
+    vp: Size,
+) -> Option<(Length, Length)> {
+    let center = Length::percent(50.0);
+    let toks: Vec<&str> = v.split_whitespace().collect();
+    if toks.is_empty() || toks.len() > 2 {
+        return None;
+    }
+    let kw = |t: &str| -> Option<(bool, Length)> {
+        match t.to_ascii_lowercase().as_str() {
+            "left" => Some((false, Length::percent(0.0))),
+            "right" => Some((false, Length::percent(100.0))),
+            "top" => Some((true, Length::percent(0.0))),
+            "bottom" => Some((true, Length::percent(100.0))),
+            "center" => Some((false, center)),
+            _ => None,
+        }
+    };
+    let parse_one = |t: &str| -> Option<Length> {
+        if let Some((_, l)) = kw(t) {
+            return Some(l);
+        }
+        parse_length(t, font_size, root_font_size, vp)
+    };
+    if toks.len() == 1 {
+        let t = toks[0];
+        if let Some((is_y, l)) = kw(t) {
+            if is_y {
+                return Some((center, l));
+            }
+            if t.eq_ignore_ascii_case("center") {
+                return Some((center, center));
+            }
+            return Some((l, center));
+        }
+        return Some((parse_one(t)?, center));
+    }
+    if let (Some((true, y)), Some((false, x))) = (kw(toks[0]), kw(toks[1])) {
+        return Some((x, y));
+    }
+    let x = parse_one(toks[0])?;
+    let y = if matches!(toks[1].to_ascii_lowercase().as_str(), "left" | "right") {
+        center
+    } else {
+        parse_one(toks[1])?
+    };
+    Some((x, y))
 }
