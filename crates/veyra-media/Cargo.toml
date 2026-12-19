@@ -1,0 +1,23 @@
+[package]
+name = "veyra-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Media demuxing, decoding and MSE buffering for the Veyra browser engine"
+
+[dependencies]
+# H.264 decoding. The crate bundles the openh264 C sources and builds them
+# with cc; nasm-rs supplies the assembler, so no system FFmpeg or nasm is
+# needed.
+openh264 = { version = "0.9.10", default-features = false, features = ["source"] }
+# AAC decoding and whole-file audio fallback (MP3/WAV/FLAC/Vorbis/OGG/MKV).
+symphonia = { version = "0.5.4", default-features = false, features = ["aac", "isomp4", "mkv", "ogg", "vorbis", "wav", "pcm", "flac", "mp3"] }
+# System audio output. Off by default: the build needs ALSA or PulseAudio
+# development files, and headless CI has no audio device.
+symphonia-core = "0.5.4"
+symphonia-codec-aac = "0.5.4"
+cpal = { version = "0.15", optional = true }
+
+[features]
+default = []
+audio = ["dep:cpal"]

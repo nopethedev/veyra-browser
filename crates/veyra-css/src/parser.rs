@@ -1489,6 +1489,7 @@ fn keyword_value_valid(prop: &str, value: &str) -> bool {
         "float" => &["none", "left", "right", "inline-start", "inline-end"],
         "clear" => &["none", "left", "right", "both", "inline-start", "inline-end"],
         "visibility" => &["visible", "hidden", "collapse"],
+        "object-fit" => &["fill", "contain", "cover", "none", "scale-down"],
         "box-sizing" => &["content-box", "border-box"],
         "flex-direction" => &["row", "row-reverse", "column", "column-reverse"],
         "flex-wrap" => &["nowrap", "wrap", "wrap-reverse"],

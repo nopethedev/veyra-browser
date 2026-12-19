@@ -195,7 +195,7 @@ const STYLE_PROPS: &[&str] = &[
     "transitionProperty", "transitionDuration", "transitionDelay", "transitionTimingFunction",
     "zIndex", "flex", "flexDirection",
     "justifyContent", "alignItems", "gap", "overflow", "overflowX", "overflowY", "cursor",
-    "visibility", "objectFit", "whiteSpace", "wordBreak", "gridTemplateColumns", "order",
+    "visibility", "objectFit", "objectPosition", "whiteSpace", "wordBreak", "gridTemplateColumns", "order",
 ];
 
 pub fn make_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) -> Value {
@@ -477,7 +477,7 @@ pub fn make_computed_style(
         "justifyItems", "justifySelf", "alignItems", "alignSelf", "justifyContent",
         "alignContent", "gridTemplateAreas", "gridAutoColumns", "gridAutoRows", "flexDirection",
         "flexGrow", "flexShrink", "flexBasis", "minWidth", "maxWidth", "minHeight", "maxHeight",
-        "boxSizing", "objectFit", "cursor", "border", "borderWidth", "borderStyle", "borderColor",
+        "boxSizing", "objectFit", "objectPosition", "cursor", "border", "borderWidth", "borderStyle", "borderColor",
         "transitionProperty", "transitionDuration", "transitionDelay", "transitionTimingFunction",
         "transition", "animationName", "animationDuration", "animationDelay",
         "animationIterationCount", "animationDirection", "animationFillMode",
@@ -1316,6 +1316,12 @@ fn computed_value(style: &ComputedStyle, name: &str) -> String {
             Visibility::Collapse => "collapse",
         }
         .into(),
+        "object-fit" => style.object_fit.css().into(),
+        "object-position" => format!(
+            "{} {}",
+            length_css(style.object_position.0),
+            length_css(style.object_position.1)
+        ),
         "text-decoration" | "text-decoration-line" => match style.text_decoration {
             TextDecoration::Underline => "underline",
             TextDecoration::LineThrough => "line-through",

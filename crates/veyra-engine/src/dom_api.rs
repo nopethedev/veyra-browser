@@ -2044,41 +2044,11 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
     });
 
     let tag = state.borrow().doc.tag_name(node).to_string();
-    // `HTMLMediaElement` surface: pages drive autoplaying hero videos through
-    // it, and a missing `play()` aborts the whole script that calls it. Media
-    // decoding is not implemented, so playback is a no-op that reports the
-    // element as playing (the same shape Chromium exposes before metadata).
+    // `<video>`/`<audio>` properties and methods live on the shared
+    // HTMLMediaElement prototype (see media_js.rs); the only per-element stub
+    // left is addTextTrack, which pages feature-test.
     if tag == "video" || tag == "audio" {
-        for (name, value) in [
-            ("currentTime", Value::Number(0.0)),
-            ("duration", Value::Number(f64::NAN)),
-            ("paused", Value::Bool(true)),
-            ("ended", Value::Bool(false)),
-            ("seeking", Value::Bool(false)),
-            ("muted", Value::Bool(false)),
-            ("volume", Value::Number(1.0)),
-            ("playbackRate", Value::Number(1.0)),
-            ("defaultPlaybackRate", Value::Number(1.0)),
-            ("readyState", Value::Number(0.0)),
-            ("networkState", Value::Number(0.0)),
-            ("currentSrc", Value::string("")),
-            ("error", Value::Null),
-        ] {
-            define(obj, name, value);
-        }
-        for name in ["play", "pause", "load"] {
-            method(it, obj, name, 0, state, node, |it, _, _, _| {
-                let (p, d) = it.new_promise();
-                it.resolve_promise(&d, Value::Undefined);
-                Ok(p)
-            });
-        }
-        method(it, obj, "canPlayType", 1, state, node, |_, _, _, _| {
-            Ok(Value::string("maybe"))
-        });
-        method(it, obj, "addTextTrack", 1, state, node, |it, _, _, _| {
-            Ok(it.object())
-        });
+        method(it, obj, "addTextTrack", 1, state, node, |it, _, _, _| Ok(it.object()));
     }
     if tag == "canvas" {
         // `canvas.width` / `height` are content attributes, and changing one

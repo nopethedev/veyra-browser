@@ -523,6 +523,9 @@ pub struct ComputedStyle {
     pub letter_spacing: f32,
     pub word_spacing: f32,
     pub text_align: TextAlign,
+    /// Used for replaced content whose pixels come from the engine (video).
+    pub object_fit: ObjectFit,
+    pub object_position: (Length, Length),
     pub text_decoration: TextDecoration,
     pub text_decoration_color: Option<Color>,
     pub text_transform: TextTransform,
@@ -1322,6 +1325,8 @@ impl ComputedStyle {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             text_align: TextAlign::Start,
+            object_fit: ObjectFit::Fill,
+            object_position: (Length::percent(50.0), Length::percent(50.0)),
             text_decoration: TextDecoration::None,
             text_decoration_color: None,
             text_transform: TextTransform::None,
@@ -2251,6 +2256,16 @@ impl ComputedStyle {
                     self.text_align = t;
                 }
             }
+            "object-fit" => {
+                if let Some(f) = ObjectFit::parse(v) {
+                    self.object_fit = f;
+                }
+            }
+            "object-position" => {
+                if let Some(pos) = parse_object_position(v, self.font_size, ctx.root_font_size, vp) {
+                    self.object_position = pos;
+                }
+            }
             "text-decoration" | "text-decoration-line" => {
                 self.text_decoration = if v.contains("underline") {
                     TextDecoration::Underline
@@ -3032,7 +3047,6 @@ impl ComputedStyle {
             | "user-select" | "-webkit-user-select" | "pointer-events" | "outline" | "outline-offset"
             | "outline-color" | "outline-style" | "outline-width" | "caret-color" | "resize" | "scroll-behavior" | "touch-action"
             | "content-visibility" | "clip-path" | "isolation" | "mix-blend-mode"
-            | "object-fit" | "object-position"
             | "column-rule" | "white-space-collapse" | "text-wrap" | "text-overflow"
             | "line-clamp" | "-webkit-line-clamp" | "unicode-bidi" | "tab-size" | "hyphens"
             | "font-variant" | "font-feature-settings" | "font-stretch" | "text-rendering"
@@ -3213,6 +3227,8 @@ impl ComputedStyle {
             "letter-spacing" => self.letter_spacing = src.letter_spacing,
             "word-spacing" => self.word_spacing = src.word_spacing,
             "text-align" => self.text_align = src.text_align,
+            "object-fit" => self.object_fit = src.object_fit,
+            "object-position" => self.object_position = src.object_position,
             "text-decoration" => self.text_decoration = src.text_decoration,
             "text-decoration-color" => self.text_decoration_color = src.text_decoration_color,
             "text-transform" => self.text_transform = src.text_transform,
@@ -5441,4 +5457,147 @@ fn clip_rect_is_empty(value: &str) -> bool {
     // rect(top, right, bottom, left): empty when the edges cross.
     let (top, right, bottom, left) = (nums[0], nums[1], nums[2], nums[3]);
     right <= left || bottom <= top
+}
+
+/// Parses `object-position`: the one- and two-value forms, plus the
+/// three- and four-value keyword forms (`left 10px top 20px`, `right 10%
+/// bottom`, `top center`). A keyword and its offset are folded into one
+/// length (`right 10px` becomes `calc(100% - 10px)`), because the computed
+/// style keeps one length per axis.
+fn parse_object_position(
+    v: &str,
+    font_size: f32,
+    root_font_size: f32,
+    vp: Size,
+) -> Option<(Length, Length)> {
+    let center = Length::percent(50.0);
+    let toks: Vec<&str> = v.split_whitespace().collect();
+    if toks.is_empty() || toks.len() > 4 {
+        return None;
+    }
+    let kw_of = |t: &str| -> Option<(u8, Length)> {
+        match t.to_ascii_lowercase().as_str() {
+            "left" => Some((0, Length::percent(0.0))),
+            "right" => Some((0, Length::percent(100.0))),
+            "top" => Some((1, Length::percent(0.0))),
+            "bottom" => Some((1, Length::percent(100.0))),
+            "center" => Some((2, center)),
+            _ => None,
+        }
+    };
+    let parse_one = |t: &str| -> Option<Length> {
+        if let Some((_, l)) = kw_of(t) {
+            return Some(l);
+        }
+        parse_length(t, font_size, root_font_size, vp)
+    };
+    if toks.len() <= 2 {
+        // Positional form: the first value is horizontal, the second vertical,
+        // unless the first is a vertical keyword (`top left`).
+        if toks.len() == 1 {
+            let t = toks[0];
+            if let Some((axis, l)) = kw_of(t) {
+                return Some(if axis == 1 {
+                    (center, l)
+                } else if axis == 2 {
+                    (center, center)
+                } else {
+                    (l, center)
+                });
+            }
+            return Some((parse_one(t)?, center));
+        }
+        if let (Some((1, y)), Some((0, x))) = (kw_of(toks[0]), kw_of(toks[1])) {
+            return Some((x, y));
+        }
+        let x = parse_one(toks[0])?;
+        let y = if matches!(toks[1].to_ascii_lowercase().as_str(), "left" | "right") {
+            center
+        } else {
+            parse_one(toks[1])?
+        };
+        return Some((x, y));
+    }
+    // Three- and four-value form: [left|right|center] [offset]? &&
+    // [top|bottom|center] [offset]?.
+    let mut x: Option<(f32, f32, Option<Length>)> = None; // (base %, sign, offset)
+    let mut y: Option<(f32, f32, Option<Length>)> = None;
+    let mut center_at: Option<usize> = None;
+    let mut used = vec![false; toks.len()];
+    let is_kw = |t: &str| kw_of(t).is_some();
+    let mut i = 0;
+    while i < toks.len() {
+        let low = toks[i].to_ascii_lowercase();
+        let slot = match low.as_str() {
+            "left" => Some((0usize, 0.0f32, 1.0f32)),
+            "right" => Some((0, 100.0, -1.0)),
+            "top" => Some((1, 0.0, 1.0)),
+            "bottom" => Some((1, 100.0, -1.0)),
+            "center" => {
+                if center_at.is_some() {
+                    return None;
+                }
+                center_at = Some(i);
+                used[i] = true;
+                i += 1;
+                continue;
+            }
+            _ => None,
+        };
+        let Some((axis, base, sign)) = slot else {
+            // Lengths are only accepted right after `left`/`right`/`top`/`bottom`.
+            return None;
+        };
+        used[i] = true;
+        let target = if axis == 0 { &mut x } else { &mut y };
+        if target.is_some() {
+            return None;
+        }
+        let mut off = None;
+        if i + 1 < toks.len() && !used[i + 1] && !is_kw(toks[i + 1]) {
+            let l = parse_length(toks[i + 1], font_size, root_font_size, vp)?;
+            off = Some(l);
+            used[i + 1] = true;
+            i += 1;
+        }
+        *target = Some((base, sign, off));
+        i += 1;
+    }
+    if let Some(_) = center_at {
+        if x.is_none() {
+            x = Some((50.0, 1.0, None));
+        } else if y.is_none() {
+            y = Some((50.0, 1.0, None));
+        } else {
+            return None;
+        }
+    }
+    if used.iter().any(|u| !u) {
+        return None;
+    }
+    let resolve = |slot: Option<(f32, f32, Option<Length>)>| -> Length {
+        let (base, sign, off) = slot.unwrap_or((50.0, 1.0, None));
+        let Some(l) = off else {
+            return Length::percent(base);
+        };
+        let (px, pct) = match l {
+            Length::Px(p) => (p, 0.0),
+            Length::Percent(p) => (0.0, p),
+            Length::Calc { px, pct } => (px, pct),
+            other => {
+                let _ = other;
+                (0.0, 0.0)
+            }
+        };
+        let px = px * sign;
+        let pct = base + pct * sign;
+        if pct == 0.0 {
+            Length::Px(px)
+        } else if px == 0.0 {
+            Length::percent(pct)
+        } else {
+            Length::Calc { px, pct }
+        }
+    };
+    Some((resolve(x), resolve(y)))
 }

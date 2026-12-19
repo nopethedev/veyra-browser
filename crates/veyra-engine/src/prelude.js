@@ -4496,3 +4496,156 @@
   Object.defineProperty(G, 'IDBKeyRange', { value: IDBKeyRange, writable: true, configurable: true, enumerable: false });
   Object.defineProperty(G, 'indexedDB', { value: factory, writable: true, configurable: true, enumerable: true });
 })();
+
+// ---- Media Source Extensions ---------------------------------------------
+// MediaSource and SourceBuffer are small JavaScript classes; demuxing,
+// decoding and buffer bookkeeping live in Rust. Events fire on a later task
+// through __veyraMsePump, which the engine calls after each event-loop turn.
+(function () {
+  'use strict';
+  var G = globalThis;
+  if (typeof G.__veyraMseCreate !== 'function') return;
+  var objects = new Map();
+  function Base() {}
+  Base.prototype.addEventListener = function (type, cb) {
+    if (typeof cb !== 'function' && !(cb && typeof cb.handleEvent === 'function')) return;
+    var m = this._l || (this._l = {});
+    var list = m[type] || (m[type] = []);
+    if (list.indexOf(cb) < 0) list.push(cb);
+  };
+  Base.prototype.removeEventListener = function (type, cb) {
+    var m = this._l;
+    if (!m || !m[type]) return;
+    var i = m[type].indexOf(cb);
+    if (i >= 0) m[type].splice(i, 1);
+  };
+  Base.prototype.dispatchEvent = function (ev) {
+    if (!ev || typeof ev.type !== 'string') return true;
+    try { ev.target = this; ev.currentTarget = this; } catch (e) {}
+    var m = this._l, list = m && m[ev.type] ? m[ev.type].slice() : [];
+    var h = this['on' + ev.type];
+    if (typeof h === 'function') list.push(h);
+    for (var i = 0; i < list.length; i++) {
+      var cb = list[i];
+      try {
+        if (typeof cb === 'function') cb.call(this, ev);
+        else cb.handleEvent(ev);
+      } catch (e) {}
+    }
+    return !ev.defaultPrevented;
+  };
+  function makeEvent(type) {
+    var ev;
+    try { ev = new Event(type); } catch (e) {
+      ev = { type: type, defaultPrevented: false, preventDefault: function () { this.defaultPrevented = true; } };
+    }
+    try { ev.type = type; } catch (e2) {}
+    return ev;
+  }
+  function rangesObject(flat) {
+    var n = flat && flat.length ? flat.length >> 1 : 0;
+    return {
+      length: n,
+      start: function (i) { if (i < 0 || i >= n) throw new RangeError('Index out of range'); return flat[i * 2]; },
+      end: function (i) { if (i < 0 || i >= n) throw new RangeError('Index out of range'); return flat[i * 2 + 1]; }
+    };
+  }
+  function SourceBuffer(id) {
+    this._id = id;
+    this._l = {};
+  }
+  SourceBuffer.prototype = Object.create(Base.prototype);
+  SourceBuffer.prototype.constructor = SourceBuffer;
+  Object.defineProperties(SourceBuffer.prototype, {
+    updating: { get: function () { return !!G.__veyraSbUpdating(this._id); }, configurable: true },
+    buffered: { get: function () { return rangesObject(G.__veyraSbBuffered(this._id)); }, configurable: true },
+    mode: {
+      get: function () { return G.__veyraSbGetMode(this._id); },
+      set: function (v) { G.__veyraSbSetMode(this._id, String(v)); }, configurable: true
+    },
+    timestampOffset: {
+      get: function () { return G.__veyraSbGetTimestampOffset(this._id); },
+      set: function (v) { G.__veyraSbSetTimestampOffset(this._id, Number(v)); }, configurable: true
+    },
+    appendWindowStart: {
+      get: function () { return G.__veyraSbGetAppendWindowStart(this._id); },
+      set: function (v) { G.__veyraSbSetAppendWindowStart(this._id, Number(v)); }, configurable: true
+    },
+    appendWindowEnd: {
+      get: function () { return G.__veyraSbGetAppendWindowEnd(this._id); },
+      set: function (v) { G.__veyraSbSetAppendWindowEnd(this._id, Number(v)); }, configurable: true
+    }
+  });
+  SourceBuffer.prototype.appendBuffer = function (data) {
+    if (!data || typeof data.byteLength !== 'number') {
+      throw new TypeError("Failed to execute 'appendBuffer' on 'SourceBuffer': parameter 1 is not of type 'BufferSource'.");
+    }
+    G.__veyraSbAppend(this._id, data);
+  };
+  SourceBuffer.prototype.abort = function () { G.__veyraSbAbort(this._id); };
+  SourceBuffer.prototype.remove = function (start, end) { G.__veyraSbRemove(this._id, Number(start), Number(end)); };
+  SourceBuffer.prototype.changeType = function (type) { G.__veyraSbChangeType(this._id, String(type)); };
+
+  function MediaSource() {
+    if (!(this instanceof MediaSource)) {
+      throw new TypeError("Failed to construct 'MediaSource': Please use the 'new' operator.");
+    }
+    this._id = G.__veyraMseCreate();
+    this._l = {};
+    this._sbs = [];
+    objects.set(this._id, this);
+  }
+  MediaSource.prototype = Object.create(Base.prototype);
+  MediaSource.prototype.constructor = MediaSource;
+  MediaSource.isTypeSupported = function (type) { return !!G.__veyraMseSupported(String(type)); };
+  Object.defineProperties(MediaSource.prototype, {
+    readyState: { get: function () { return G.__veyraMseState(this._id); }, configurable: true },
+    duration: {
+      get: function () { return G.__veyraMseGetDuration(this._id); },
+      set: function (v) { G.__veyraMseSetDuration(this._id, Number(v)); },
+      configurable: true
+    },
+    sourceBuffers: { get: function () { return this._sbs.slice(); }, configurable: true },
+    activeSourceBuffers: {
+      get: function () { return this.readyState === 'closed' ? [] : this._sbs.slice(); },
+      configurable: true
+    }
+  });
+  MediaSource.prototype.addSourceBuffer = function (type) {
+    var id = G.__veyraMseAddSourceBuffer(this._id, String(type));
+    var sb = new SourceBuffer(id);
+    objects.set(id, sb);
+    this._sbs.push(sb);
+    return sb;
+  };
+  MediaSource.prototype.endOfStream = function (error) {
+    G.__veyraMseEndOfStream(this._id, error === undefined ? '' : String(error));
+  };
+  MediaSource.prototype.clearLiveSeekableRange = function () {};
+  MediaSource.prototype.setLiveSeekableRange = function () {};
+  MediaSource.prototype._attachUrl = function (url) { G.__veyraMseUrl(this._id, String(url)); };
+
+  if (typeof URL.createObjectURL === 'function') {
+    var baseCreate = URL.createObjectURL;
+    URL.createObjectURL = function (obj) {
+      var url = baseCreate.call(URL, obj);
+      if (obj instanceof MediaSource && typeof obj._attachUrl === 'function') obj._attachUrl(url);
+      return url;
+    };
+  }
+  G.MediaSource = MediaSource;
+  G.SourceBuffer = SourceBuffer;
+  G.ManagedMediaSource = MediaSource;
+  G.WebKitMediaSource = MediaSource;
+
+  G.__veyraMsePump = function (events) {
+    var list = events && typeof events.length === 'number' ? events : (typeof G.__veyraMseTakeEvents === 'function' ? G.__veyraMseTakeEvents() : []);
+    for (var i = 0; i < list.length; i++) {
+      var parts = String(list[i]).split('|');
+      var obj = objects.get(Number(parts[0]));
+      if (!obj) continue;
+      obj.dispatchEvent(makeEvent(parts[1]));
+    }
+    return list.length;
+  };
+})();

@@ -1,0 +1,19 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; background: #333; }
+video { display: block; float: left; width: 120px; height: 120px; margin: 4px; background: #000; }
+#fill { object-fit: fill; }
+#contain { object-fit: contain; }
+#cover { object-fit: cover; }
+#none { object-fit: none; }
+#pos { width: 160px; height: 160px; object-fit: none; object-position: left top; }
+#sd { object-fit: scale-down; width: 80px; height: 80px; }
+</style></head>
+<body>
+<video id="fill" muted playsinline src="clip.mp4"></video>
+<video id="contain" muted playsinline src="clip.mp4"></video>
+<video id="cover" muted playsinline src="clip.mp4"></video>
+<video id="none" muted playsinline src="clip.mp4"></video>
+<video id="pos" muted playsinline src="clip.mp4"></video>
+<video id="sd" muted playsinline src="clip.mp4"></video>
+</body></html>

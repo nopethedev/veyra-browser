@@ -11,7 +11,7 @@ use std::sync::Arc;
 use veyra_common::{Color, Point, Rect, Size};
 use veyra_css::style::{BackgroundClip, BackgroundOrigin, BackgroundRepeat, BackgroundSize, Transform2D};
 use veyra_css::style::TextDecoration;
-use veyra_css::values::{BorderStyle, Overflow, Position, TextAlign};
+use veyra_css::values::{BorderStyle, ObjectFit, Overflow, Position, TextAlign};
 use veyra_dom::NodeId;
 use veyra_layout::{FormControlKind, FormInfo, LayoutBox, LayoutTree, MarkerShape, TextFragment, TextMeasure};
 
@@ -780,10 +780,44 @@ impl<'a> Painter<'a> {
 
         if let Some(node) = b.node {
             if let Some(img) = self.canvases.and_then(|c| c.get(&node)) {
-                let dst = self.map(b.content);
-                let clip = self.clip_rect();
-                if dst.w >= 1.0 && dst.h >= 1.0 {
-                    self.canvas.draw_image_shared(img, dst, clip, b.style.border_radius * self.scale, b.style.opacity, true);
+                let content = self.map(b.content);
+                if content.w >= 0.5 && content.h >= 0.5 && b.content.w > 0.0 && b.content.h > 0.0 {
+                    let nw = img.width.max(1) as f32;
+                    let nh = img.height.max(1) as f32;
+                    let (cw, ch) = (b.content.w, b.content.h);
+                    // object-fit, in CSS pixels; the natural size is the frame's
+                    // pixel size, which is also its CSS size for video.
+                    let (fw, fh) = match b.style.object_fit {
+                        ObjectFit::Fill => (cw, ch),
+                        ObjectFit::Contain => {
+                            let s = (cw / nw).min(ch / nh);
+                            (nw * s, nh * s)
+                        }
+                        ObjectFit::Cover => {
+                            let s = (cw / nw).max(ch / nh);
+                            (nw * s, nh * s)
+                        }
+                        ObjectFit::None => (nw, nh),
+                        ObjectFit::ScaleDown => {
+                            let s = (cw / nw).min(ch / nh).min(1.0);
+                            (nw * s, nh * s)
+                        }
+                    };
+                    let (px, py) = b.style.object_position;
+                    let ox = px.resolve_or(cw - fw, (cw - fw) * 0.5);
+                    let oy = py.resolve_or(ch - fh, (ch - fh) * 0.5);
+                    let fitted = Rect::new(b.content.x + ox, b.content.y + oy, fw, fh);
+                    let dst = self.map(fitted);
+                    // Content never paints outside the element's content box.
+                    let inside = fitted.x >= b.content.x - 0.01
+                        && fitted.y >= b.content.y - 0.01
+                        && fitted.x + fitted.w <= b.content.x + b.content.w + 0.01
+                        && fitted.y + fitted.h <= b.content.y + b.content.h + 0.01;
+                    let clip = if inside { self.clip_rect() } else { self.clip_rect().intersection(&content) };
+                    let radius = if inside { b.style.border_radius * self.scale } else { 0.0 };
+                    if dst.w >= 0.5 && dst.h >= 0.5 && clip.w > 0.0 && clip.h > 0.0 {
+                        self.canvas.draw_image_shared(img, dst, clip, radius, b.style.opacity, true);
+                    }
                 }
             }
         }

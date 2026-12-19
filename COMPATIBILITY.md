@@ -809,6 +809,53 @@ Remaining on YouTube: watch skeleton removal, the timer error from a detached
 fixed wait, and slow live load (about 37 s for search and about 100 s for
 watch in these runs).
 
+### Native media playback (Rust): MP4/fMP4, MSE, video paint (2026-12-19)
+
+Merged with the media branch. This supersedes the media notes in Round 128
+above (no `MediaSource`, stub `<video>`): those record the state before this
+merge.
+
+- **Media element** [play/seek/pause/rate/loop/autoplay]: real
+  `HTMLMediaElement`/`HTMLVideoElement` state (`readyState`, `networkState`,
+  `currentTime`, `duration`, `paused`, `muted`, `volume`, `buffered`,
+  `playbackRate`, `seeking`, `videoWidth`/`videoHeight`), `play()`/`pause()`
+  promises, `load()`, `loop`, and `loadstart`/`loadedmetadata`/`loadeddata`/
+  `canplay`/`play`/`playing`/`timeupdate`/`pause`/`seeking`/`seeked`/`ended`/
+  `error` events. `seeking` reads true until the target frame is decoded (or a
+  400 ms timeout); unmuted `play()` without a gesture rejects
+  `NotAllowedError`.
+- **Decoding**: pure C/Rust path, no FFmpeg on the machine. `openh264` 0.9.10
+  (bundled C source, built with `cc` + `nasm-rs`) decodes H.264 video;
+  Symphonia 0.5.4 decodes AAC audio; `veyra-media` demuxes progressive MP4
+  and incremental fMP4 (split appends). Decode runs on a worker thread per
+  element with a bounded 48-frame cache.
+- **MSE**: `MediaSource` + `SourceBuffer` for
+  `video/mp4; codecs="avc1…,mp4a…"`; `addSourceBuffer`, `appendBuffer`,
+  `buffered`, `endOfStream`, `changeType`, `abort`, `remove`,
+  `sourceopen`/`sourceended`/`updateend`, and `URL.createObjectURL(mediaSource)`.
+- **Paint**: decoded frames draw in the node-keyed canvas-image layer with
+  `object-fit` (fill/contain/cover/none/scale-down; `video` defaults to
+  `contain` in the UA sheet) and `object-position` (1–4 value forms;
+  `getComputedStyle` reports real `objectFit`/`objectPosition` values).
+- **Fixtures and tests**: `tests/fixtures/media/{clip.mp4,clip_frag.mp4}` are
+  locally generated (2 s, 160x120, 15 fps, H.264 baseline + AAC 440 Hz, testsrc
+  with timecode; no copyrighted media). Tests: `veyra-media` demux/decode, plus
+  `veyra-engine/tests/media_playback.rs` and `media_style.rs` (direct src, MSE
+  fMP4, seek/pause/rate, autoplay policy, computed style).
+- **Audio output**: behind the optional `audio` cargo feature (`cpal` 0.15,
+  default off). Not built or verified here: no ALSA/Pulse headers and no audio
+  device. No sound was heard in any test.
+- **Not supported**: WebM/VP8/VP9/Opus/AV1 and H.265
+  (`MediaSource.isTypeSupported` returns false); no DRM/Widevine/EME
+  (`navigator.requestMediaKeySystemAccess` is absent).
+- **YouTube watch page (merged build, 1280x900)**: the page uses MSE and
+  accepts `video/mp4; codecs="avc1.4D401E"` and
+  `audio/mp4; codecs="mp4a.40.2"` (`addSourceBuffer` succeeds for both), while
+  VP9/AV1/Opus probes return false. Unmuted `play()` is rejected
+  `NotAllowedError` (no gesture). Playback does not start: the player does not
+  call `appendBuffer` and load stalls in a player-script turn (details in
+  `docs/HANDOFF.md` and `artifacts/youtube/`).
+
 ## Remaining
 
 Ordered by how much they cost on real pages.

@@ -16,6 +16,7 @@ veyra-paint.workspace = true
 veyra-js.workspace = true
 veyra-ext.workspace = true
 veyra-gpu.workspace = true
+veyra-media.workspace = true
 
 [dev-dependencies]
 serde_json = "1"

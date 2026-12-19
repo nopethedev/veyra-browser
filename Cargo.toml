@@ -14,6 +14,7 @@ members = [
     "crates/veyra-engine",
     "crates/veyra-gpu",
     "crates/veyra-shell",
+    "crates/veyra-media",
 ]
 
 [workspace.package]
@@ -34,6 +35,7 @@ veyra-js = { path = "crates/veyra-js" }
 veyra-ext = { path = "crates/veyra-ext" }
 veyra-engine = { path = "crates/veyra-engine" }
 veyra-shell = { path = "crates/veyra-shell" }
+veyra-media = { path = "crates/veyra-media" }
 
 [package]
 name = "veyra"

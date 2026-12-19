@@ -6270,3 +6270,84 @@ as an excluded capture; FreeType and HarfBuzz are approved native dependencies;
 ask before adding any other native dependency. Do not claim a visual fix without
 a measured sweep or a rendered check.
 ```
+
+## Native media playback (Rust): MP4/fMP4, MSE and video paint (2026-12-19)
+
+Branch `freebuff/veyra-media-mse` (4 commits on top of the fbeb tip). FFmpeg is
+not installed on this VM, so the decoder path is OpenH264 (bundled C source via
+the `openh264` crate) for H.264 video and Symphonia for AAC audio, with an
+ISO BMFF demuxer in `crates/veyra-media` that handles progressive MP4 and
+incremental fMP4 (split appends).
+
+**What plays.** `<video src="clip.mp4">` plays H.264 baseline + AAC in a
+progressive MP4, and `MediaSource` + `addSourceBuffer('video/mp4; codecs="avc1...,mp4a..."')`
+plays fragmented MP4 through `appendBuffer` (whole or split at moof), with
+`sourceopen`, `updateend`, `sourceended`, `buffered`, `endOfStream` and
+`duration`. Element state covers `readyState`, `networkState`, `currentTime`,
+`duration`, `paused`, `muted`, `volume`, `buffered`, `playbackRate`,
+`seeking`, `videoWidth`/`videoHeight`, `play()`/`pause()` promises, `load()`,
+`loop`, and `loadstart`/`loadedmetadata`/`loadeddata`/`canplay`/`play`/
+`playing`/`timeupdate`/`pause`/`seeking`/`seeked`/`ended`/`error` events.
+Autoplay is refused with `NotAllowedError` unless the element is muted or the
+document has a click. Decode runs on a worker thread per element with a bounded
+48-frame cache; `frame_at(t)` is looked up on demand. Frames paint in the
+canvas-image layer keyed by node, with `object-fit` (fill/contain/cover/none/
+scale-down; `video` defaults to contain in the UA sheet) and `object-position`.
+MSE object URLs attach through `URL.createObjectURL(mediaSource)`.
+
+**Not done.** WebM/VP8/VP9/Opus/AV1 and H.265 are not supported
+(`MediaSource.isTypeSupported` returns false). Audio output sits behind the
+optional `audio` cargo feature (`cpal`); it was not built or verified here
+(no ALSA headers and no `/dev/snd`). No DRM/Widevine. `seeking` is not read as
+true during a synchronous seek. `object-position` accepts the one- and
+two-value forms only. `getComputedStyle(v).objectFit` returns "" (the style
+API serializer does not list it yet); the painter uses the computed value.
+
+**Added dependencies.** `openh264` (build-time `cc` + `nasm-rs`), `symphonia`
+with `symphonia-core`/`symphonia-codec-aac`, and optional `cpal`. This needs
+approval before a merge: FreeType and HarfBuzz were the only approved native
+dependencies so far.
+
+**Tests and gates measured on this branch (2026-12-19).**
+`cargo test --workspace`: 912 passed, 0 failed, 1 ignored (includes new
+`veyra-media` decode/demux tests and `veyra-engine/tests/media_playback.rs`
+driving direct src, MSE fMP4, seek/pause/rate and autoplay policy against a
+loopback server). `node scripts/layout_conformance.mjs`: **155/155**.
+`node scripts/testsite_check.mjs`: **164/164 in Veyra and 164/164 in Chromium**
+(needs Playwright Chromium, `artifacts/fonts.conf`, and a lavapipe
+`gpu-sysroot` for the WebGL check). `perf_page` on the testsite at 1024x768:
+direct `paint_overdraw_px=105019`, `paint_overdraw_extra_px=113716`,
+`full_frame_paints=1`, `damage_only_paints=48`, `paint_check_diff=0`; with
+`--paintcheck=1 --scrollcheck=6`: `paint_overdraw_px=104986`,
+`paint_overdraw_extra_px=113683`, `full_frame_paints=1`,
+`damage_only_paints=48`, `paint_check_diff=0`, `scroll_check_maxdiff=0`.
+
+**Fixtures.** `tests/fixtures/media/clip.mp4` (39 KB progressive, 2 s,
+160x120, 15 fps, H.264 baseline + AAC 440 Hz) and `clip_frag.mp4` (fMP4) were
+generated locally with a downloaded static ffmpeg 7.0.2 and contain a
+generated testsrc pattern with a running timecode; no copyrighted media.
+`play.html`, `play_mse.html`, `autoplay.html` and `fit_test.html` are the
+manual fixtures used for console/screenshot checks.
+
+**Follow-up (2026-12-19, same branch).** `seeking` now reads true until the
+target frame is decoded (or a 400 ms timeout), `getComputedStyle` reports real
+`objectFit`/`objectPosition` values (and `el.style.objectPosition` exists),
+and `object-position` accepts the 3- and 4-value keyword+offset forms.
+`VEYRA_MEDIA_TRACE=1` prints every media call (load, play, canPlayType,
+isTypeSupported, addSourceBuffer, appendBuffer, endOfStream, element errors).
+A live `youtube.com/watch?v=dQw4w9WgXcQ` run at 1280x900 with that variable
+(`VEYRA_LOAD_BUDGET_MS=1500`) logged: `MediaSource.isTypeSupported` probes for
+`video/webm; codecs="vp9"` (false), `video/webm; codecs="vp09.02.51.10.01.09.16.09.00"`
+(false), `video/mp4; codecs="av01.0.05M.08"` (false), `audio/webm; codecs="opus"`
+(false), `video/mp4; codecs="avc1.42001E"`/`avc1.640028`/`avc1.4d401e` with
+codec options (true) and `audio/mp4; codecs="mp4a.40.2"` (true). The page
+uses MSE (blob URL), sets `ms.duration=213`, calls
+`addSourceBuffer('audio/mp4; codecs="mp4a.40.2"')` and
+`addSourceBuffer('video/mp4; codecs="avc1.4D401E"')`, but never reaches
+`appendBuffer`: load stalls in a player-script turn (base.js `tx`/`ux`/`Vwa`).
+Without the load budget the CLI spends >60 s at ~95% CPU in that turn and never
+finishes load; with the budget the turn is cut by `RangeError: script exceeded
+its time limit` at `base.js` 1814/1811/2246. After load the `<video>` reports
+readyState 3, duration 213, videoWidth 0, buffered 0; the player area paints
+black with a play button. Evidence: `artifacts/youtube/watch-media.log`,
+`watch-media-shot.log`, `watch-media.png`.

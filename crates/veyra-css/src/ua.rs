@@ -193,6 +193,7 @@ q::before { content: "\0022"; }
 q::after { content: "\0022"; }
 iframe { display: inline-block; box-sizing: content-box; border: 2px inset #999; }
 canvas, video { display: inline-block; }
+video { object-fit: contain; }
 br { display: inline; }
 "#;
 

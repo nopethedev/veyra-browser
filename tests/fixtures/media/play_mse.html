@@ -1,0 +1,50 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>MSE playback fixture</title>
+<style>
+  body { margin: 0; background: #202020; color: #eee; font: 14px sans-serif; }
+  video { display: block; width: 320px; height: 240px; background: #000; object-fit: contain; }
+</style>
+</head>
+<body>
+<video id="v" muted playsinline></video>
+<script>
+  window.__log = [];
+  window.__pr = 'pending';
+  var v = document.getElementById('v');
+  var ms = new MediaSource();
+  window.__ms = ms;
+  var url = URL.createObjectURL(ms);
+  window.__url = url;
+  window.__log.push('initial:' + ms.readyState + ':' + MediaSource.isTypeSupported('video/mp4; codecs="avc1.64001f,mp4a.40.2"'));
+  ms.addEventListener('sourceopen', function () {
+    window.__log.push('sourceopen:' + ms.readyState);
+    var sb = ms.addSourceBuffer('video/mp4; codecs="avc1.42c01e,mp4a.40.2"');
+    window.__sb = sb;
+    window.__log.push('sb:' + ms.sourceBuffers.length);
+    fetch('clip_frag.mp4').then(function (r) { return r.arrayBuffer(); }).then(function (buf) {
+      var u8 = new Uint8Array(buf);
+      window.__log.push('bytes:' + u8.length);
+      sb.addEventListener('updateend', function () {
+        window.__log.push('updateend:buf=' + sb.buffered.length + ':' + (sb.buffered.length ? sb.buffered.end(0).toFixed(2) : ''));
+        if (!window.__eos) {
+          window.__eos = true;
+          ms.endOfStream();
+        }
+      });
+      sb.appendBuffer(u8);
+    });
+  });
+  ms.addEventListener('sourceended', function () { window.__log.push('sourceended:' + ms.readyState); });
+  v.addEventListener('loadstart', function () { window.__log.push('loadstart'); });
+  v.addEventListener('loadedmetadata', function () { window.__log.push('loadedmetadata:dur=' + v.duration); });
+  v.addEventListener('canplay', function () { window.__log.push('canplay'); });
+  v.addEventListener('playing', function () { window.__log.push('playing'); });
+  v.addEventListener('ended', function () { window.__log.push('ended'); });
+  v.addEventListener('error', function () { window.__log.push('error:' + (v.error && v.error.message)); });
+  v.src = url;
+  window.__playResult = v.play();
+  window.__playResult.then(function () { window.__pr = 'resolved'; }, function (e) { window.__pr = 'rejected:' + e.name; });
+</script>
+</body>
+</html>
