@@ -5459,9 +5459,11 @@ fn clip_rect_is_empty(value: &str) -> bool {
     right <= left || bottom <= top
 }
 
-/// Parses the one- and two-value forms of `object-position`, plus the common
-/// keyword pairs (`left top`, `right bottom`, `center`). Percentages and
-/// lengths resolve against the free space in the content box.
+/// Parses `object-position`: the one- and two-value forms, plus the
+/// three- and four-value keyword forms (`left 10px top 20px`, `right 10%
+/// bottom`, `top center`). A keyword and its offset are folded into one
+/// length (`right 10px` becomes `calc(100% - 10px)`), because the computed
+/// style keeps one length per axis.
 fn parse_object_position(
     v: &str,
     font_size: f32,
@@ -5470,46 +5472,132 @@ fn parse_object_position(
 ) -> Option<(Length, Length)> {
     let center = Length::percent(50.0);
     let toks: Vec<&str> = v.split_whitespace().collect();
-    if toks.is_empty() || toks.len() > 2 {
+    if toks.is_empty() || toks.len() > 4 {
         return None;
     }
-    let kw = |t: &str| -> Option<(bool, Length)> {
+    let kw_of = |t: &str| -> Option<(u8, Length)> {
         match t.to_ascii_lowercase().as_str() {
-            "left" => Some((false, Length::percent(0.0))),
-            "right" => Some((false, Length::percent(100.0))),
-            "top" => Some((true, Length::percent(0.0))),
-            "bottom" => Some((true, Length::percent(100.0))),
-            "center" => Some((false, center)),
+            "left" => Some((0, Length::percent(0.0))),
+            "right" => Some((0, Length::percent(100.0))),
+            "top" => Some((1, Length::percent(0.0))),
+            "bottom" => Some((1, Length::percent(100.0))),
+            "center" => Some((2, center)),
             _ => None,
         }
     };
     let parse_one = |t: &str| -> Option<Length> {
-        if let Some((_, l)) = kw(t) {
+        if let Some((_, l)) = kw_of(t) {
             return Some(l);
         }
         parse_length(t, font_size, root_font_size, vp)
     };
-    if toks.len() == 1 {
-        let t = toks[0];
-        if let Some((is_y, l)) = kw(t) {
-            if is_y {
-                return Some((center, l));
+    if toks.len() <= 2 {
+        // Positional form: the first value is horizontal, the second vertical,
+        // unless the first is a vertical keyword (`top left`).
+        if toks.len() == 1 {
+            let t = toks[0];
+            if let Some((axis, l)) = kw_of(t) {
+                return Some(if axis == 1 {
+                    (center, l)
+                } else if axis == 2 {
+                    (center, center)
+                } else {
+                    (l, center)
+                });
             }
-            if t.eq_ignore_ascii_case("center") {
-                return Some((center, center));
-            }
-            return Some((l, center));
+            return Some((parse_one(t)?, center));
         }
-        return Some((parse_one(t)?, center));
-    }
-    if let (Some((true, y)), Some((false, x))) = (kw(toks[0]), kw(toks[1])) {
+        if let (Some((1, y)), Some((0, x))) = (kw_of(toks[0]), kw_of(toks[1])) {
+            return Some((x, y));
+        }
+        let x = parse_one(toks[0])?;
+        let y = if matches!(toks[1].to_ascii_lowercase().as_str(), "left" | "right") {
+            center
+        } else {
+            parse_one(toks[1])?
+        };
         return Some((x, y));
     }
-    let x = parse_one(toks[0])?;
-    let y = if matches!(toks[1].to_ascii_lowercase().as_str(), "left" | "right") {
-        center
-    } else {
-        parse_one(toks[1])?
+    // Three- and four-value form: [left|right|center] [offset]? &&
+    // [top|bottom|center] [offset]?.
+    let mut x: Option<(f32, f32, Option<Length>)> = None; // (base %, sign, offset)
+    let mut y: Option<(f32, f32, Option<Length>)> = None;
+    let mut center_at: Option<usize> = None;
+    let mut used = vec![false; toks.len()];
+    let is_kw = |t: &str| kw_of(t).is_some();
+    let mut i = 0;
+    while i < toks.len() {
+        let low = toks[i].to_ascii_lowercase();
+        let slot = match low.as_str() {
+            "left" => Some((0usize, 0.0f32, 1.0f32)),
+            "right" => Some((0, 100.0, -1.0)),
+            "top" => Some((1, 0.0, 1.0)),
+            "bottom" => Some((1, 100.0, -1.0)),
+            "center" => {
+                if center_at.is_some() {
+                    return None;
+                }
+                center_at = Some(i);
+                used[i] = true;
+                i += 1;
+                continue;
+            }
+            _ => None,
+        };
+        let Some((axis, base, sign)) = slot else {
+            // Lengths are only accepted right after `left`/`right`/`top`/`bottom`.
+            return None;
+        };
+        used[i] = true;
+        let target = if axis == 0 { &mut x } else { &mut y };
+        if target.is_some() {
+            return None;
+        }
+        let mut off = None;
+        if i + 1 < toks.len() && !used[i + 1] && !is_kw(toks[i + 1]) {
+            let l = parse_length(toks[i + 1], font_size, root_font_size, vp)?;
+            off = Some(l);
+            used[i + 1] = true;
+            i += 1;
+        }
+        *target = Some((base, sign, off));
+        i += 1;
+    }
+    if let Some(_) = center_at {
+        if x.is_none() {
+            x = Some((50.0, 1.0, None));
+        } else if y.is_none() {
+            y = Some((50.0, 1.0, None));
+        } else {
+            return None;
+        }
+    }
+    if used.iter().any(|u| !u) {
+        return None;
+    }
+    let resolve = |slot: Option<(f32, f32, Option<Length>)>| -> Length {
+        let (base, sign, off) = slot.unwrap_or((50.0, 1.0, None));
+        let Some(l) = off else {
+            return Length::percent(base);
+        };
+        let (px, pct) = match l {
+            Length::Px(p) => (p, 0.0),
+            Length::Percent(p) => (0.0, p),
+            Length::Calc { px, pct } => (px, pct),
+            other => {
+                let _ = other;
+                (0.0, 0.0)
+            }
+        };
+        let px = px * sign;
+        let pct = base + pct * sign;
+        if pct == 0.0 {
+            Length::Px(px)
+        } else if px == 0.0 {
+            Length::percent(pct)
+        } else {
+            Length::Calc { px, pct }
+        }
     };
-    Some((x, y))
+    Some((resolve(x), resolve(y)))
 }

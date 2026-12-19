@@ -383,6 +383,16 @@ pub enum ObjectFit {
 }
 
 impl ObjectFit {
+    pub fn css(self) -> &'static str {
+        match self {
+            ObjectFit::Fill => "fill",
+            ObjectFit::Contain => "contain",
+            ObjectFit::Cover => "cover",
+            ObjectFit::None => "none",
+            ObjectFit::ScaleDown => "scale-down",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<ObjectFit> {
         Some(match s.trim().to_ascii_lowercase().as_str() {
             "fill" => ObjectFit::Fill,
