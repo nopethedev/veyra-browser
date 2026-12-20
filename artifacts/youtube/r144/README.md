@@ -163,14 +163,38 @@ no load regression).
 
 ## 5. Merge, release, gates
 
-**Merge: yes** — offline is neutral (all differences within larger spread,
-identical structural counts, paint diff 0/errors 0) and live is not slower
-beyond spread; see the merge commit on `main`.
+**Merge: yes** — merge commit `928b1b4` (branch commit `ea06182`) on `main`.
+Offline is neutral (all differences within larger spread, identical structural
+counts, paint diff 0/errors 0) and live is not slower beyond spread.
 
 **Release `0.2.0-alpha.5`: no.** Neither live wall nor layout median separates
 by more than the larger spread (wall 1.93 < 36.73; layout 1.04 < 8.18), so no
 version bump was made and no release was cut. `0.2.0-alpha.4` remains latest.
 
-### Gates on `main` after merge
+### Gates on `main` after merge (`928b1b4`)
 
-_PENDING gates._
+| Gate | Result | Log |
+|---|---|---|
+| `cargo test --workspace` run 1 | exit 0, 920 passed, 0 failed, 1 ignored (95 suites) | `gates-cargo-test-run1.log` |
+| `cargo test --workspace` run 2 | exit 0, 920 passed, 0 failed, 1 ignored (95 suites) | `gates-cargo-test-run2.log` |
+| `scripts/layout_conformance.mjs` | 155/155 match Chromium, exit 0 | `gates-layout-conformance.log` |
+| `scripts/testsite_check.mjs` | Veyra 164/164, Chromium 164/164, exit 0 | `gates-testsite-check.log` |
+| testsite perf (`--paintcheck --rowmut --boxcheck --bottomcheck --scrollcheck=24`) | insert/remove/settle stages boxes_diff 0, table_diff 0, metrics/text/image/content/exact diff 0; bottom differing_bytes 0; paint diff 0; scroll maxdiff 0; errors 1 = expected `boom-test` timer; exit 0 | `gates-testsite-perf.log` |
+| 3 clean watch evals | all exit 0, meta true, recs 4, metaText 1226, zero timer/step/promise/Uncaught/error lines; elements 3468 / 3453 / 3472. Eval 2 first attempt hit a transient page `Uncaught (in promise) Error: Bj` and was rerun clean with a fresh HOME; attempt kept as `eval-clean-2-unclean-attempt.log` | `eval-clean-1..3.log` |
+| 3 consecutive paint-diff-0 runs | all exit 0, paint diff 0, errors 0, settled true, meta true, recs 4; wall 65.4 / 66.2 / 68.3 s, layout 20.4 / 22.6 / 23.7 s, flush 23.9 / 26.1 / 22.8 s, full 9 / 7 / 8, flush full 25 / 26 / 25 | `paint-run-1..3.log` |
+
+All gate commands ran on `main` after the merge with `CARGO_TARGET_DIR` under
+`$HOME`; loadavg stayed ~0.5–2.4 on 4 CPUs (`gates-progress.log`).
+
+## 6. Disk
+
+- Before cleanup after gates: 58 GB free (`df -h /workspace`, 42 GB used,
+  42%): `$HOME/target-r144` 33 GB (release plus cargo-test debug), copied
+  `$HOME/target-r144-base` 1.1 GB, repo `target/release/veyra` 28 MB.
+- Final after cleanup: **91 GB free** (`df -h /workspace`, 7.3 GB used, 8%).
+  Removed both r144 target dirs, repo `target`, temp eval homes and the local
+  testsite server log. Kept runtime sysroots, browser cache, evidence
+  (`artifacts/youtube/r144`, 536 KB), and the pre-existing untracked
+  `veyra-android-v0.2.0-alpha.4.apk`. `git status` shows no modified or
+  untracked files from this round after the evidence commit; the only
+  remaining untracked file is that pre-existing alpha.4 APK.

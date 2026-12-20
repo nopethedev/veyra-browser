@@ -1,0 +1,25 @@
+[tasks] microtasks count=17 elapsed=511.244999ms jobs=17 job_ms=511.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=244.799789ms jobs=9 job_ms=244.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=331.725358ms jobs=30 job_ms=331.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=806.904434ms jobs=180 job_ms=806.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=36 elapsed=888.372523ms jobs=36 job_ms=888.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=743.666063ms jobs=180 job_ms=743.6 hooks=1 hook_true=0 hook_ms=0.0
+undefined
+[tasks] microtasks count=263 elapsed=5.024630889s jobs=263 job_ms=5024.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=491 elapsed=7.270268242s jobs=491 job_ms=7270.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=285 elapsed=1.826180969s jobs=285 job_ms=1826.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=67.482045ms jobs=4 job_ms=67.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=705.056812ms jobs=180 job_ms=705.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=119 elapsed=21.596562995s jobs=119 job_ms=21596.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=19 elapsed=126.219218ms jobs=19 job_ms=126.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=750.188569ms jobs=180 job_ms=750.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=736.334628ms jobs=180 job_ms=736.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=810.257726ms jobs=180 job_ms=810.2 hooks=1 hook_true=0 hook_ms=0.0
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+console: info: WATCH_PROBE {"meta":true,"metaText":1226,"recs":4,"elements":3568,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+console: error: Uncaught (in promise) Error: Bj
+Error: Bj
+    at line 2403
