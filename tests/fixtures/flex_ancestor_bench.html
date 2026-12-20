@@ -1,0 +1,93 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Flex ancestor height benchmark</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; font-family: sans-serif; font-size: 14px; background: #111; color: #eee; }
+  #masthead { height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 16px; background: #202020; }
+  #guide { display: block; padding: 0 16px; background: #151515; }
+  #guide .g-row { display: block; height: 18px; line-height: 18px; white-space: nowrap; overflow: hidden; }
+  #page { display: flex; flex-direction: row; align-items: flex-start; gap: 16px; padding: 16px; }
+  #primary { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+  #secondary { flex: 0 0 280px; display: flex; flex-direction: column; gap: 6px; }
+  .panel { display: flex; flex-direction: column; gap: 4px; padding: 8px; background: #181818; }
+  .row { display: block; padding: 4px 6px; border-bottom: 1px solid #2a2a2a; }
+  .row .line { display: block; line-height: 18px; }
+  .rec { height: 52px; display: flex; gap: 6px; flex: 0 0 auto; }
+  .rec .thumb { width: 84px; height: 48px; flex: 0 0 auto; background: #333; }
+  .rec .info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .rec .bar { height: 10px; background: #444; }
+</style>
+</head>
+<body>
+<header id="masthead"><div>Veyra</div><div>flex ancestor bench</div></header>
+<div id="guide"></div>
+<div id="page">
+  <main id="primary"></main>
+  <aside id="secondary"></aside>
+</div>
+<script>
+(() => {
+  const guide = document.getElementById('guide');
+  for (let i = 0; i < 2500; i++) {
+    const g = document.createElement('div');
+    g.className = 'g-row';
+    g.textContent = 'guide item ' + i + ' static navigation row';
+    guide.appendChild(g);
+  }
+  const primary = document.getElementById('primary');
+  const panel = document.createElement('div');
+  panel.className = 'panel';
+  primary.appendChild(panel);
+  const rows = [];
+  for (let i = 0; i < 600; i++) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    for (let j = 0; j < 2; j++) {
+      const line = document.createElement('div');
+      line.className = 'line';
+      line.textContent = 'row ' + i + ' line ' + j + ' short text';
+      row.appendChild(line);
+    }
+    panel.appendChild(row);
+    rows.push(row);
+  }
+  const secondary = document.getElementById('secondary');
+  for (let i = 0; i < 200; i++) {
+    const rec = document.createElement('div');
+    rec.className = 'rec';
+    const thumb = document.createElement('div');
+    thumb.className = 'thumb';
+    const info = document.createElement('div');
+    info.className = 'info';
+    for (let j = 0; j < 3; j++) {
+      const bar = document.createElement('div');
+      bar.className = 'bar';
+      info.appendChild(bar);
+    }
+    rec.appendChild(thumb);
+    rec.appendChild(info);
+    secondary.appendChild(rec);
+  }
+  const page = document.getElementById('page');
+  const longText = 'row text that wraps onto several lines when it becomes long enough to exceed the column width and make the row taller';
+  let tick = 0;
+  const RUNS = 15;
+  const step = () => {
+    tick++;
+    const row = rows[(tick * 37) % rows.length];
+    const line = row.querySelector('.line');
+    line.textContent = (tick % 2) ? 'row ' + tick + ' ' + longText + ' ' + longText : 'row ' + tick + ' short text';
+    // Force a geometry flush from the update loop after the text mutation.
+    const h = page.getBoundingClientRect().height + row.offsetHeight;
+    if (h < 0) console.log('impossible');
+    Promise.resolve().then(() => Promise.resolve()).then(() => {});
+    if (tick < RUNS) setTimeout(step, 10);
+  };
+  setTimeout(step, 10);
+})();
+</script>
+</body>
+</html>

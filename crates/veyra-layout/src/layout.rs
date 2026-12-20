@@ -4000,21 +4000,24 @@ fn try_relayout_table_columns_append(
 
 
 // Flex ancestors can absorb a dirty subtree only when the whole ancestor
-// reflows to exactly its old used box. These helpers keep that proof explicit:
-// flex inputs must not change, the box shape/child count must not change, and
-// no box in the reflowed subtree may gain or lose a scrollbar.
+// reflows and keeps its position and width; an auto-height flex ancestor may
+// change height and propagate that delta like a block. The outermost flex
+// ancestor is promoted so any flex parent above is reflowed too. These helpers
+// keep that proof explicit: flex inputs must not change, the child count must
+// not change, and no box in the reflowed subtree may gain or lose a scrollbar.
 fn flex_ancestor_path(root: &LayoutBox, path: &[usize]) -> Option<Vec<usize>> {
     let mut p = path.to_vec();
+    let mut found = None;
     while !p.is_empty() {
         p.pop();
         let b = box_at(root, &p)?;
         if b.kind == LayoutKind::Flex
             && matches!(b.style.display, Display::Flex | Display::InlineFlex)
         {
-            return Some(p);
+            found = Some(p.clone());
         }
     }
-    None
+    found
 }
 
 fn flex_inputs_equal(a: &ComputedStyle, b: &ComputedStyle) -> bool {
@@ -4049,25 +4052,34 @@ fn box_scrollbars(b: &LayoutBox) -> (bool, bool) {
 }
 
 fn flex_subtree_ok(old: &LayoutBox, new: &LayoutBox) -> bool {
-    let ok = flex_inputs_equal(&old.style, &new.style)
-        && old.children.len() == new.children.len()
-        && box_scrollbars(old) == box_scrollbars(new)
-        && old
-            .children
-            .iter()
-            .zip(&new.children)
-            .all(|(a, b)| flex_subtree_ok(a, b));
+    // The whole candidate subtree is laid out fresh, so children may be added
+    // or removed inside it and surviving boxes may change geometry. Every
+    // surviving box must keep its flex inputs and scrollbar state, and the
+    // candidate root itself must keep its inputs and scrollbars. Added and
+    // removed children are replaced with the rest of the subtree below.
+    let root_ok = flex_inputs_equal(&old.style, &new.style)
+        && box_scrollbars(old) == box_scrollbars(new);
+    let kids_ok = old.children.iter().all(|a| {
+        let found = new.children.iter().find(|b| {
+            a.node.is_some() && a.node == b.node && a.pseudo == b.pseudo
+        });
+        found.map_or(true, |b| {
+            flex_inputs_equal(&a.style, &b.style) && box_scrollbars(a) == box_scrollbars(b)
+        })
+    });
+    let ok = root_ok && kids_ok;
     if !ok && std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
         let any = old.node.or(new.node);
         eprintln!(
-            "[incremental] flex-subtree-mismatch <{}> id={:?} inputs={} children {}->{} scroll={:?}->{:?}",
+            "[incremental] flex-subtree-mismatch <{}> id={:?} inputs={} children {}->{} scroll={:?}->{:?} kids={}",
             any.map(|n| String::new()).unwrap_or_default(),
             None::<String>,
             flex_inputs_equal(&old.style, &new.style),
             old.children.len(),
             new.children.len(),
             box_scrollbars(old),
-            box_scrollbars(new)
+            box_scrollbars(new),
+            kids_ok
         );
     }
     ok
@@ -4571,7 +4583,8 @@ fn relayout_subtree_single(
         if new_box.rect.x != old_x
             || new_box.rect.y != old_y
             || new_box.rect.w != old_w
-            || new_box.rect.h != old_h
+            || !new_box.rect.h.is_finite()
+            || new_box.rect.h < 0.0
         {
             if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
                 eprintln!(
@@ -4582,7 +4595,16 @@ fn relayout_subtree_single(
             }
             decline!("a flex ancestor box changed");
         }
-        if new_box.scroll_size != candidate.scroll_size || new_box.content != candidate.content {
+        // Only the auto height may change. Its content box and scroll width
+        // must stay exactly the same; the height delta then propagates through
+        // the normal following-sibling/auto-ancestor path below. Scrollbar
+        // state and every flex input are still checked by flex_subtree_ok.
+        if new_box.content.x != candidate.content.x
+            || new_box.content.y != candidate.content.y
+            || new_box.content.w != candidate.content.w
+            || new_box.scroll_size.w != candidate.scroll_size.w
+            || !new_box.scroll_size.h.is_finite()
+        {
             decline!("a flex ancestor scroll size changed");
         }
         if !flex_subtree_ok(candidate, &new_box) {
