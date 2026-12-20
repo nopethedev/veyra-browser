@@ -11,7 +11,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL -o /tmp/veyra-android-v0.2.0-alpha.3.apk \
-            https://raw.githubusercontent.com/nopethedev/veyra-browser/tmp-alpha3-apk/dist/veyra-android-v0.2.0-alpha.3.apk
+            https://raw.githubusercontent.com/nopethedev/veyra-browser/acd7eac7cd4ef94cc5f6865020a09f86aa093f15/dist/veyra-android-v0.2.0-alpha.3.apk
           stat -c '%s bytes' /tmp/veyra-android-v0.2.0-alpha.3.apk
           sha256sum /tmp/veyra-android-v0.2.0-alpha.3.apk
       - name: Attach APK to release
