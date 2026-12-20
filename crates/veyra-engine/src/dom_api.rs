@@ -1335,7 +1335,13 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             state,
             node,
             move |_, st, n| {
-            crate::page::Page::flush_layout(st);
+            // scrollTop/scrollLeft are the current scroll offset already kept
+            // in state; reading them does not need pending boxes. Forcing a
+            // layout here made every scroll handler read after a DOM edit lay
+            // out the page. Sizes and positions still flush below.
+            if field <= 7 {
+                crate::page::Page::flush_layout(st);
+            }
             let s = st.borrow();
             let metrics = s.metrics.get(&n).copied().unwrap_or_default();
             let rect = metrics.border_box;
