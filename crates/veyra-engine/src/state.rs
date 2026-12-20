@@ -1693,6 +1693,13 @@ impl DomState {
                 self.element_only.remove(&m.target);
                 self.dirty_nodes.insert(m.target);
             }
+            if m.kind == "childList" && !m.removed.is_empty() && self.doc.is_element(m.target) {
+                // The removed node itself is detached and has no box. The
+                // surviving parent is the connected box whose size or sibling
+                // positions can change, so keep it as a layout root.
+                self.layout_dirty.insert(m.target);
+                self.flush_dirty.insert(m.target);
+            }
             for n in m.added.iter().chain(m.removed.iter()) {
                 if m.kind == "childList" {
                     // A newly attached subtree must be restyled in full, even
@@ -1724,6 +1731,10 @@ impl DomState {
             }
         } else {
             self.full_restyle = true;
+            if m.kind == "childList" && !m.removed.is_empty() && self.doc.is_element(m.target) {
+                self.layout_dirty.insert(m.target);
+                self.flush_dirty.insert(m.target);
+            }
             // Text edits do not change computed styles, so the full-restyle
             // style diff cannot see them. Keep their parent as a layout root.
             for n in std::iter::once(m.target)
