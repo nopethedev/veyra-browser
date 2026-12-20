@@ -1,0 +1,114 @@
+--- watch run 1 ---
+[tasks] microtasks count=17 elapsed=531.3902ms jobs=17 job_ms=531.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=399.73204ms jobs=9 job_ms=399.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=364.156774ms jobs=30 job_ms=364.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=791.860524ms jobs=180 job_ms=791.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=287.805631ms jobs=2 job_ms=287.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=6 elapsed=767.042517ms jobs=6 job_ms=767.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=114 elapsed=132.649258ms jobs=114 job_ms=132.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=120 elapsed=3.109558597s jobs=120 job_ms=3109.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=491 elapsed=6.563728976s jobs=491 job_ms=6563.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=4.095371874s jobs=266 job_ms=4095.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=52.470685ms jobs=4 job_ms=52.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=207 elapsed=862.220296ms jobs=207 job_ms=862.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=7 elapsed=35.999925ms jobs=7 job_ms=36.0 hooks=1 hook_true=0 hook_ms=0.0
+{"meta":true,"metaText":1247,"recs":4,"elements":3582,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+[tasks] microtasks count=180 elapsed=1.004021875s jobs=180 job_ms=1004.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=5 elapsed=40.827335ms jobs=5 job_ms=40.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=821.233661ms jobs=180 job_ms=821.2 hooks=1 hook_true=0 hook_ms=0.0
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+run=1 exit=0
+--- watch run 2 ---
+[tasks] microtasks count=17 elapsed=510.219126ms jobs=17 job_ms=510.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=1.013986693s jobs=9 job_ms=1014.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=308.552283ms jobs=30 job_ms=308.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=833.517429ms jobs=180 job_ms=833.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=7 elapsed=791.374623ms jobs=7 job_ms=791.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=334.042899ms jobs=2 job_ms=334.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=274 elapsed=3.0889551s jobs=274 job_ms=3088.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=491 elapsed=6.113091469s jobs=491 job_ms=6113.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=3.680287461s jobs=266 job_ms=3680.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=59.781299ms jobs=4 job_ms=59.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=723.927223ms jobs=180 job_ms=723.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=7 elapsed=33.650679ms jobs=7 job_ms=33.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=753.408123ms jobs=180 job_ms=753.4 hooks=1 hook_true=0 hook_ms=0.0
+{"meta":true,"metaText":1247,"recs":4,"elements":3578,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+[tasks] microtasks count=180 elapsed=808.634808ms jobs=180 job_ms=808.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=725.607751ms jobs=180 job_ms=725.6 hooks=1 hook_true=0 hook_ms=0.0
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+run=2 exit=0
+--- watch run 3 ---
+[tasks] microtasks count=17 elapsed=460.454356ms jobs=17 job_ms=460.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=979.915223ms jobs=9 job_ms=979.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=332.717794ms jobs=30 job_ms=332.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=3.036221723s jobs=180 job_ms=3036.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=7 elapsed=743.42409ms jobs=7 job_ms=743.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=3.033633125s jobs=180 job_ms=3031.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=285.904087ms jobs=2 job_ms=285.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=6 elapsed=491.266336ms jobs=6 job_ms=491.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=231 elapsed=3.014237857s jobs=231 job_ms=3014.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=491 elapsed=5.880090435s jobs=491 job_ms=5880.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=3.173370716s jobs=266 job_ms=3173.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=51.269565ms jobs=4 job_ms=51.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=3.056401814s jobs=180 job_ms=3056.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=7 elapsed=55.913993ms jobs=7 job_ms=55.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=3.066243209s jobs=180 job_ms=3066.2 hooks=1 hook_true=0 hook_ms=0.0
+{"meta":true,"metaText":1247,"recs":4,"elements":3580,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+[tasks] microtasks count=180 elapsed=3.704395289s jobs=180 job_ms=3704.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=5 elapsed=36.000062ms jobs=5 job_ms=36.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=3.069354379s jobs=180 job_ms=3069.3 hooks=1 hook_true=0 hook_ms=0.0
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+run=3 exit=0
+--- watch run 4 ---
+[tasks] microtasks count=17 elapsed=469.720776ms jobs=17 job_ms=469.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=1.655797595s jobs=9 job_ms=1655.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=322.598895ms jobs=30 job_ms=322.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=753.802981ms jobs=180 job_ms=753.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=7 elapsed=732.157901ms jobs=7 job_ms=732.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=674.780945ms jobs=180 job_ms=674.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=294.63745ms jobs=2 job_ms=294.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=234 elapsed=3.05189321s jobs=234 job_ms=3051.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=442 elapsed=5.101599636s jobs=442 job_ms=5101.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=3.36830792s jobs=266 job_ms=3368.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=52.523317ms jobs=4 job_ms=52.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=709.809436ms jobs=180 job_ms=709.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=690.864314ms jobs=180 job_ms=690.8 hooks=1 hook_true=0 hook_ms=0.0
+{"meta":true,"metaText":1247,"recs":4,"elements":3475,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+[tasks] microtasks count=5 elapsed=39.9244ms jobs=5 job_ms=39.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=761.152093ms jobs=180 job_ms=761.1 hooks=1 hook_true=0 hook_ms=0.0
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+run=4 exit=0
+--- watch run 5 ---
+[tasks] microtasks count=17 elapsed=477.92949ms jobs=17 job_ms=477.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=1.036597445s jobs=9 job_ms=1036.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=321.856255ms jobs=30 job_ms=321.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=189 elapsed=3.202665074s jobs=189 job_ms=3202.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=7 elapsed=749.441786ms jobs=7 job_ms=749.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=346.417331ms jobs=2 job_ms=346.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=234 elapsed=2.917807799s jobs=234 job_ms=2917.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=498 elapsed=6.014598284s jobs=498 job_ms=6014.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=3.48042389s jobs=266 job_ms=3480.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=56.617775ms jobs=4 job_ms=56.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=351 elapsed=6.142074367s jobs=351 job_ms=6142.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=7 elapsed=46.202521ms jobs=7 job_ms=46.2 hooks=1 hook_true=0 hook_ms=0.0
+{"meta":true,"metaText":1247,"recs":4,"elements":3584,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+[tasks] microtasks count=180 elapsed=3.059993567s jobs=180 job_ms=3060.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=3.224793731s jobs=180 job_ms=3224.8 hooks=1 hook_true=0 hook_ms=0.0
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+run=5 exit=0
+FIVE_DONE

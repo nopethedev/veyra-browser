@@ -267,6 +267,13 @@ pub struct DomState {
     /// `(mutation_seq, styles_seq)` the boxes were computed for; a mismatch
     /// means geometry reads must lay out again first.
     pub layout_key: Option<(u64, u64)>,
+    /// Layout tree kept by synchronous geometry flushes (`getBoundingClientRect`
+    /// and friends) so a sequence of reads after small DOM edits can reflow
+    /// with the incremental subtree path instead of laying out the whole page
+    /// each time. Cleared whenever a pump rebuild replaces the painted layout.
+    pub flush_tree: Option<(u64, veyra_layout::LayoutTree)>,
+    /// Layout dirty roots added since the last synchronous geometry flush.
+    pub flush_dirty: HashSet<NodeId>,
     /// Scrollable size of the document (viewport or the overflow bounds).
     pub content_size: Size,
     pub viewport: Size,
@@ -460,6 +467,8 @@ impl DomState {
             metrics: HashMap::new(),
             fonts: None,
             layout_key: None,
+            flush_tree: None,
+            flush_dirty: HashSet::new(),
             content_size: Size::ZERO,
             viewport,
             dpr: 1.0,
@@ -951,6 +960,7 @@ impl DomState {
             self.dirty_nodes.clear();
             self.element_only.clear();
             self.layout_dirty.clear();
+            self.flush_dirty.clear();
             self.full_restyle = false;
             self.geom_epoch += 1;
             self.layout_full = true;
@@ -1020,6 +1030,7 @@ impl DomState {
                 if let Some(parent) = self.doc.parent(node) {
                     if self.doc.is_element(parent) {
                         self.layout_dirty.insert(parent);
+                        self.flush_dirty.insert(parent);
                     }
                 }
             }
@@ -1072,6 +1083,7 @@ impl DomState {
                     }
                     patched.extend_from_slice(&node_changed);
                     self.layout_dirty.extend(node_changed.iter().copied());
+                    self.flush_dirty.extend(node_changed.iter().copied());
                     geom = true;
                     // Rectangle damage can only describe moved boxes. A change
                     // to stacking, a transform or the box's positioning
@@ -1643,6 +1655,7 @@ impl DomState {
                 if let Some(parent) = self.doc.parent(n) {
                     if self.doc.is_element(parent) {
                         self.layout_dirty.insert(parent);
+                        self.flush_dirty.insert(parent);
                     }
                 }
             }

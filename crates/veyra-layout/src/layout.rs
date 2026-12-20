@@ -4076,14 +4076,38 @@ fn relayout_subtree_single(
         candidate_path.pop();
     };
     let Some(node) = candidate.node else { decline!("the candidate block has no node") };
-    if candidate.style.position != Position::Static {
-        decline!("the candidate block is positioned");
+    // A relatively positioned block is still in normal flow: a height change
+    // moves its following siblings and grows auto-height ancestors exactly as
+    // a static block does. Only out-of-flow positions (absolute, fixed) and
+    // sticky offsets need the full document pass.
+    // An absolutely positioned block is out of flow: a size change in its
+    // subtree moves neither its ancestors nor its siblings. Its origin can
+    // still depend on right/bottom; that case is checked after the reflow.
+    let absolute_candidate = candidate.style.position == Position::Absolute;
+    if !matches!(candidate.style.position, Position::Static | Position::Relative)
+        && !absolute_candidate
+    {
+        decline!(format_args!("the candidate block is positioned ({:?})", candidate.style.position));
     }
     if candidate.style.float != Float::None {
         decline!("the candidate block floats");
     }
     if candidate.style.transform.is_some() {
         decline!("the candidate block has a transform");
+    }
+    // The candidate is rebuilt with `forced_w = old_w`; a width input change
+    // needs the full layout pass to compute the new used width.
+    if let Some(new_style) = styles.styles.get(&node) {
+        let old = &candidate.style;
+        if old.width != new_style.width
+            || old.min_width != new_style.min_width
+            || old.max_width != new_style.max_width
+            || old.padding != new_style.padding
+            || old.border_width != new_style.border_width
+            || old.box_sizing != new_style.box_sizing
+        {
+            decline!("the candidate width inputs changed");
+        }
     }
     // A fixed-height scroll container (`overflow: auto|scroll|hidden` with a
     // set height, like testsite's `#log` that receives a line per scroll
@@ -4107,8 +4131,20 @@ fn relayout_subtree_single(
                 c.style.position != Position::Static || has_out_of_flow(c)
             })
         }
-        if has_out_of_flow(candidate) {
-            decline!("a fixed-height candidate contains an out-of-flow box");
+        // A positioned fixed-height container is the containing block for its
+        // absolute and fixed descendants, so reflowing its whole subtree in
+        // place cannot leave an out-of-flow box anchored to an ancestor that
+        // did not move. Static containers still decline: their absolute
+        // descendants can anchor outside the subtree.
+        let establishes_cb = candidate.style.position != Position::Static
+            || candidate.style.transform.is_some();
+        if has_out_of_flow(candidate) && !establishes_cb {
+            decline!(format_args!(
+                "a fixed-height candidate contains an out-of-flow box <{}> id={:?} class={:?}",
+                doc.tag_name(node),
+                doc.attr(node, "id"),
+                doc.attr(node, "class")
+            ));
         }
     }
     if candidate.clip && !scroll_box {
@@ -4186,13 +4222,29 @@ fn relayout_subtree_single(
         anchors: HashMap::new(),
         style_override: None,
     };
+    // A percentage height on the candidate resolves against its parent's
+    // definite height in a full pass. Pass that height here so the in-place
+    // layout computes the same box instead of collapsing (YouTube's
+    // #movie_player is height:100% of a 360 px parent).
+    let parent_cb_height = if candidate_path.is_empty() {
+        None
+    } else {
+        let parent_path = &candidate_path[..candidate_path.len() - 1];
+        box_at(root, parent_path).and_then(|parent| {
+            let definite = matches!(
+                parent.style.height,
+                Length::Px(_) | Length::Calc { .. } | Length::Clamped { .. }
+            ) || parent.style.aspect_ratio.is_some();
+            definite.then_some(parent.content.h)
+        })
+    };
     let mut new_box = engine.layout_element(
         node,
         pseudo,
         old_x,
         old_y,
         old_w,
-        None,
+        parent_cb_height,
         Some(old_w),
         None,
         kind,
@@ -4252,6 +4304,13 @@ fn relayout_subtree_single(
     if scroll_box && !same_box {
         decline!("a fixed-height candidate changed its box");
     }
+    if absolute_candidate
+        && !same_box
+        && (!matches!(candidate.style.right, veyra_css::Length::Auto)
+            || !matches!(candidate.style.bottom, veyra_css::Length::Auto))
+    {
+        decline!("an absolute candidate is anchored by right or bottom");
+    }
     // A reflow with the same box still replaces the subtree: the text or
     // content inside it can differ (testsite's `#frames` counter changes
     // "10" to "18": same box, new glyphs). The swap below only needs a height
@@ -4260,9 +4319,11 @@ fn relayout_subtree_single(
     // full document layout for every same-size text change.
     if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
         eprintln!(
-            "[incremental] candidate <{}> id={:?} h {:.1}->{:.1} delta={:.1} boxes={boxes_built}",
+            "[incremental] candidate <{}> id={:?} w {:.1}->{:.1} h {:.1}->{:.1} delta={:.1} boxes={boxes_built}",
             doc.tag_name(node),
             doc.attr(node, "id"),
+            old_w,
+            new_box.rect.w,
             old_h,
             new_box.rect.h,
             delta
@@ -4290,6 +4351,10 @@ fn relayout_subtree_single(
     if !same_box {
         let mut cur = candidate_path.clone();
         loop {
+            if absolute_candidate {
+                // Out of flow: nothing above the candidate moves.
+                break;
+            }
             if cur.is_empty() {
                 // Reached the root; nothing above it moves.
                 break;

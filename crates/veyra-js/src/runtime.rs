@@ -1529,6 +1529,11 @@ impl Interp {
         self.begin_turn();
         let trace_t0 = std::time::Instant::now();
         let mut count = 0;
+        let mut job_count = 0u64;
+        let mut job_ns = 0u128;
+        let mut hook_count = 0u64;
+        let mut hook_true = 0u64;
+        let mut hook_ns = 0u128;
         loop {
             while let Some(job) = self.microtasks.pop_front() {
                 // Each microtask job gets a fresh step allowance, just like a
@@ -1539,7 +1544,10 @@ impl Interp {
                 // checkpoint count cap below still bounds a runaway chain.
                 self.steps = 0;
                 self.task_depth += 1;
+                let jt = std::time::Instant::now();
                 let job_result = job(self);
+                job_ns += jt.elapsed().as_nanos();
+                job_count += 1;
                 self.task_depth -= 1;
                 job_result?;
                 self.check_turn()?;
@@ -1554,9 +1562,15 @@ impl Interp {
             let Some(hook) = self.checkpoint_hook.clone() else { break };
             self.steps = 0;
             self.task_depth += 1;
+            let ht = std::time::Instant::now();
             let hooked_result = hook(self);
+            hook_ns += ht.elapsed().as_nanos();
+            hook_count += 1;
             self.task_depth -= 1;
             let hooked = hooked_result?;
+            if hooked {
+                hook_true += 1;
+            }
             if !hooked {
                 break;
             }
@@ -1566,7 +1580,12 @@ impl Interp {
             }
         }
         if count > 0 && trace_t0.elapsed().as_millis() > 30 {
-            eprintln!("[tasks] microtasks count={count} elapsed={:?}", trace_t0.elapsed());
+            eprintln!(
+                "[tasks] microtasks count={count} elapsed={:?} jobs={job_count} job_ms={:.1} hooks={hook_count} hook_true={hook_true} hook_ms={:.1}",
+                trace_t0.elapsed(),
+                job_ns as f64 / 1e6,
+                hook_ns as f64 / 1e6
+            );
         }
         Ok(())
     }

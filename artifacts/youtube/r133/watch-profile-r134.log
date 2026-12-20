@@ -1,0 +1,32 @@
+Watch profile run (phase timings from perf_page JSON):
+settled: True
+errors: 0
+load_ms: 18167
+wall_ms: 116160.0
+time_to_settled_ms: 83431.4
+settle_ms: 65263.8
+fetch_ms: 495
+dcl_ms: 5853
+parse_ms: 4
+script_ms: 7010
+evloop_ms: 79257
+style_ms: 1196
+layout_ms: 32879
+paint_ms: 5696
+first_paint_ms: 949.1
+wait_wall_ms: 65263.8
+scroll_wall_ms: 47434.1
+settle_work_wall_ms: 49609.3
+rebuilds: 38
+full_layouts: 38
+subtree_layouts: 0
+full_restyles: 4
+subtree_restyles: 274
+paints: 21
+full_frame_paints: 15
+damage_paints: 6
+elements: 4245
+frame_max_ms: 4750.9
+paint_check_diff: 0
+
+Trace task checkpoints (VEYRA_TRACE_TASKS=1): microtask checkpoints 32 calls, 44,506.4 ms total; timer batches 39 calls, 57,699.5 ms including nested microtasks.

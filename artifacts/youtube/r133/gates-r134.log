@@ -1,0 +1,139 @@
+=== cargo test workspace ===
+CARGO_TEST_EXIT=0
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== testsite_check ===
+fonts: /workspace/chats/6e9f74fe4042b710d4da3954/artifacts/fonts.conf
+vulkan ICD: /workspace/homes/6e9f74fe4042b710d4da3954/veyra-tools/lvp_icd.json
+libs: /workspace/homes/6e9f74fe4042b710d4da3954/veyra-tools/prefix/lib:/workspace/chats/6e9f74fe4042b710d4da3954/artifacts/gpu-sysroot/usr/lib/x86_64-linux-gnu:/workspace/chats/6e9f74fe4042b710d4da3954/artifacts/sysroot/usr/lib/x86_64-linux-gnu
+starting the testsite on 7088
+Skipping host requirements validation logic because `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS` env variable is set.
+veyra: 164/164 pass, 0 fail
+chromium: 164/164 pass, 0 fail
+RESULT: OK (164/164 in both engines)
+TESTSITE_EXIT=0
+=== perf testsite ===
+PERF_TESTSITE_EXIT=0
+{"alloc_kb_load":0,"alloc_kb_scroll":0,"allocs_load":0,"allocs_scroll":0,"allocs_settle":0,"band_cleared":108,"band_fallbacks":24,"band_invalidated":17,"band_n":0,"band_p50_ms":0.0,"band_p95_ms":0.0,"band_rasterised":137,"band_reused":230,"boxes_laid":10811,"boxes_laid_max":153,"cpu_load_ms":60.1,"cpu_scroll_ms":1304.5,"cpu_settle_ms":484.8,"cpu_total_ms":1861.5,"damage_only_paints":199,"damage_paints":199,"dcl_ms":48,"dcl_total_ms":52,"dirty_roots_collected":1287,"dirty_roots_max":10,"document_height":11409.0,"elements":1212,"error_sample":["uncaught timer: Uncaught Error: boom-test [line 2] [stack: at anonymous:2[]]"],"errors":1,"evloop_ms":240,"fetch_ms":4,"finish_tree_box_passes":6,"finish_tree_boxes":4888,"finish_tree_calls":6,"finish_tree_cpu_ms":1.7,"finish_tree_incremental_calls":389,"finish_tree_incremental_overflow_passes":389,"finish_tree_skipped":261,"finish_tree_text_passes":6,"finish_tree_texts":6942,"first_paint_cpu_ms":39.0,"first_paint_ms":39.1,"fixed_borrows":3799,"fixed_borrows_max":11,"fixed_box_path_calls":2481,"fixed_box_path_visits":0,"fixed_boxes_cloned":121603,"fixed_boxes_cloned_max":2023,"fixed_damage_boxes":7841,"fixed_damage_boxes_max":46,"fixed_damage_full":0,"fixed_damage_patches":361,"fixed_damage_rects":368,"fixed_damage_text_bytes":174554,"fixed_damage_text_runs":43786,"fixed_dirty_roots":1281,"fixed_dirty_roots_max":17,"fixed_epoch_ops":3192,"frame_max_ms":39.6,"frame_p50_ms":4.2,"frame_p95_ms":13.9,"frames":200,"full_frame_paints":4,"full_layouts":6,"full_restyle_ms":0,"full_restyles":0,"layout_cpu_ms":329.3,"layout_frames":1052,"layout_ms":129,"load_cpu_ms":60.1,"load_ms":66,"load_wall_ms":66.4,"modules_skipped":0,"nav_to_first_paint_ms":105.5,"paint_area_px":96175937,"paint_area_px_max":4778286,"paint_check_diff":0,"paint_cpu_ms":947.3,"paint_frame_p95_ms":11.9,"paint_ms":860,"paint_overdraw_extra_px":391858,"paint_overdraw_px":372755,"paint_overdraw_px_max":89230,"paint_rects":19894,"paint_rects_max":953,"paints":203,"parse_ms":0,"peak_rss_mb":192.1,"proc_cpu_ms":1950.0,"proc_sys_ms":30.0,"proc_user_ms":1920.0,"rebuilds":399,"restyle_frames":431,"restyled_elements":2404,"restyled_elements_incremental_max":18,"restyled_elements_max":18,"rss_mb":192.1,"script_ms":1,"scripts_run":3,"scroll_check_maxdiff":0,"scroll_check_steps":24,"scroll_cpu_ms":1304.5,"scroll_height":10641.0,"scroll_paint_cpu_ms":871.3,"scroll_wall_ms":1304.6,"settle_ms":6000.1,"settle_probe":"","settle_timeout_ms":90000,"settle_work_cpu_ms":457.8,"settle_work_wall_ms":572.8,"settled":true,"style_cache_hits":0,"style_cpu_ms":42.9,"style_frame_allocs":8,"style_frame_allocs_max":6,"style_map_scans":3674,"style_map_scans_max":1014,"style_ms":7,"style_restyle_roots":3291,"style_restyle_roots_max":23,"subtree_layout_ms":88,"subtree_layouts":393,"subtree_restyle_ms":22,"subtree_restyles":431,"table_append_fallbacks":0,"table_column_reflows":6,"time_to_settled_ms":6066.5,"timer_p95_ms":2.4,"url":"http://127.0.0.1:7013/","viewport":"1024x768","wait_ms":6000,"wait_sleep_ms":5426.0,"wait_wall_ms":6000.1,"waited_cpu_ms":484.8,"waited_proc_cpu_ms":490.0,"wall_ms":1982.9,"work_cpu_ms":1861.5,"work_wall_ms":1982.9}
+=== five watch eval runs ===
+--- watch run 1 ---
+[tasks] microtasks count=17 elapsed=689.747878ms
+[tasks] microtasks count=9 elapsed=344.541754ms
+[tasks] microtasks count=30 elapsed=1.637388186s
+[tasks] microtasks count=180 elapsed=3.02739555s
+[tasks] microtasks count=180 elapsed=3.04967425s
+[tasks] microtasks count=2 elapsed=465.545276ms
+[tasks] microtasks count=6 elapsed=796.076589ms
+[tasks] microtasks count=180 elapsed=913.577893ms
+[tasks] microtasks count=237 elapsed=3.727038891s
+[tasks] microtasks count=442 elapsed=12.66496035s
+[tasks] microtasks count=266 elapsed=4.832591889s
+[tasks] microtasks count=4 elapsed=53.748747ms
+[tasks] microtasks count=180 elapsed=701.161656ms
+[tasks] microtasks count=7 elapsed=34.977638ms
+{"meta":true,"metaText":1247,"recs":4,"elements":3487,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+[tasks] microtasks count=180 elapsed=718.212287ms
+[tasks] microtasks count=180 elapsed=710.435074ms
+[tasks] microtasks count=180 elapsed=685.383058ms
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+run=1 exit=0 wall=90.61
+--- watch run 2 ---
+[tasks] microtasks count=17 elapsed=666.514789ms
+[tasks] microtasks count=9 elapsed=901.283235ms
+[tasks] microtasks count=30 elapsed=2.036600352s
+[tasks] microtasks count=288 elapsed=4.96607816s
+[tasks] microtasks count=36 elapsed=818.925155ms
+[tasks] microtasks count=2 elapsed=486.35682ms
+[tasks] microtasks count=180 elapsed=3.050915854s
+[tasks] microtasks count=6 elapsed=670.919176ms
+[tasks] microtasks count=234 elapsed=3.512507259s
+[tasks] microtasks count=491 elapsed=14.193394969s
+[tasks] microtasks count=266 elapsed=5.103099379s
+[tasks] microtasks count=4 elapsed=70.558453ms
+[tasks] microtasks count=180 elapsed=3.275309592s
+[tasks] microtasks count=7 elapsed=39.014284ms
+[tasks] microtasks count=5 elapsed=53.678057ms
+{"meta":true,"metaText":1247,"recs":4,"elements":3580,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+[tasks] microtasks count=180 elapsed=3.095744489s
+[tasks] microtasks count=180 elapsed=3.156217198s
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+run=2 exit=0 wall=96.35
+--- watch run 3 ---
+[tasks] microtasks count=17 elapsed=818.525458ms
+[tasks] microtasks count=9 elapsed=1.337825689s
+[tasks] microtasks count=30 elapsed=2.938198449s
+[tasks] microtasks count=252 elapsed=4.468768205s
+[tasks] microtasks count=7 elapsed=984.139292ms
+[tasks] microtasks count=180 elapsed=3.160302462s
+[tasks] microtasks count=2 elapsed=518.051788ms
+[tasks] microtasks count=6 elapsed=678.855158ms
+[tasks] microtasks count=274 elapsed=5.509032918s
+[tasks] microtasks count=442 elapsed=15.109108346s
+[tasks] microtasks count=189 elapsed=3.74254373s
+[tasks] microtasks count=266 elapsed=4.830686901s
+[tasks] microtasks count=205 elapsed=3.044544617s
+[tasks] microtasks count=4 elapsed=73.498416ms
+[tasks] microtasks count=180 elapsed=3.059894927s
+[tasks] microtasks count=180 elapsed=3.065080992s
+{"meta":true,"metaText":1247,"recs":4,"elements":3389,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+[tasks] microtasks count=180 elapsed=3.073605014s
+[tasks] microtasks count=180 elapsed=3.24995089s
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+run=3 exit=0 wall=116.63
+--- watch run 4 ---
+[tasks] microtasks count=17 elapsed=740.441106ms
+[tasks] microtasks count=9 elapsed=394.577952ms
+[tasks] microtasks count=30 elapsed=1.845513753s
+[tasks] microtasks count=180 elapsed=3.061285265s
+[tasks] microtasks count=30 elapsed=909.706395ms
+[tasks] microtasks count=2 elapsed=396.587759ms
+[tasks] microtasks count=180 elapsed=3.032669537s
+[tasks] microtasks count=11 elapsed=530.694963ms
+[tasks] microtasks count=234 elapsed=3.721413831s
+[tasks] microtasks count=491 elapsed=13.329465005s
+[tasks] microtasks count=266 elapsed=5.099096603s
+[tasks] microtasks count=4 elapsed=53.298193ms
+[tasks] microtasks count=180 elapsed=3.211804564s
+[tasks] microtasks count=7 elapsed=41.848384ms
+{"meta":true,"metaText":1247,"recs":4,"elements":3580,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+[tasks] microtasks count=324 elapsed=5.642197102s
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+run=4 exit=0 wall=94.71
+--- watch run 5 ---
+[tasks] microtasks count=17 elapsed=589.141401ms
+[tasks] microtasks count=9 elapsed=369.983766ms
+[tasks] microtasks count=30 elapsed=1.813741755s
+[tasks] microtasks count=180 elapsed=3.072016033s
+[tasks] microtasks count=180 elapsed=3.056352525s
+[tasks] microtasks count=7 elapsed=705.168876ms
+[tasks] microtasks count=2 elapsed=319.435272ms
+[tasks] microtasks count=234 elapsed=3.359648856s
+[tasks] microtasks count=491 elapsed=11.433306253s
+[tasks] microtasks count=266 elapsed=4.204735254s
+[tasks] microtasks count=4 elapsed=59.845681ms
+[tasks] microtasks count=297 elapsed=5.787553386s
+[tasks] microtasks count=7 elapsed=40.527047ms
+{"meta":true,"metaText":1247,"recs":4,"elements":3580,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+[tasks] microtasks count=180 elapsed=3.278263337s
+[tasks] microtasks count=180 elapsed=3.090482488s
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+run=5 exit=0 wall=84.77
+GATES2_DONE

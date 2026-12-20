@@ -3389,7 +3389,6 @@ impl Page {
             veyra_layout::layout::reset_box_path_stats();
             if !s.layout_full
                 && !dirty.is_empty()
-                && !transition_frame
                 && !s.styles.uses_anchor_positioning()
                 && std::env::var_os("VEYRA_NO_INCREMENTAL").is_none()
             {
@@ -3406,10 +3405,13 @@ impl Page {
                 }
             } else if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
                 eprintln!(
-                    "[incremental] not attempted: layout_full={} dirty={} no_tree={}",
+                    "[incremental] not attempted: layout_full={} dirty={} no_tree={} transition_frame={} anchor={} disabled={}",
                     s.layout_full,
                     dirty.len(),
-                    self.layout.is_none()
+                    self.layout.is_none(),
+                    transition_frame,
+                    s.styles.uses_anchor_positioning(),
+                    std::env::var_os("VEYRA_NO_INCREMENTAL").is_some()
                 );
             }
         }
@@ -3866,6 +3868,8 @@ impl Page {
                 .unwrap_or_default();
             self.layout_epoch = s.geom_epoch;
             s.boxes_epoch = s.geom_epoch;
+            s.flush_tree = None;
+            s.flush_dirty.clear();
             s.paint_patch.clear();
             s.layout_full = false;
             fixed_epoch_ops += 5;
@@ -4221,11 +4225,15 @@ impl Page {
         // it would still measure as a zero-sized box. The same path a paint-time
         // restyle uses, so a `<style>` the script just inserted (or edited) is
         // part of the cascade by the time the geometry read happens.
+        let flush_t0 = std::time::Instant::now();
+        let mut flush_style = std::time::Duration::ZERO;
         {
             let mut s = state.borrow_mut();
             if s.styles_seq != s.mutation_seq {
+                let st = std::time::Instant::now();
                 s.styles.set_viewport(viewport.w, viewport.h);
                 s.restyle_dirty();
+                flush_style += st.elapsed();
             }
             // Nothing that moves a box changed since the last layout (a class
             // that only recolors, an aria attribute): the geometry stands.
@@ -4238,20 +4246,90 @@ impl Page {
                 return;
             }
         }
-        if std::env::var_os("VEYRA_DEBUG_FLUSH").is_some() {
-            eprintln!("FLUSH layout seq={}", state.borrow().mutation_seq);
-        }
-        let tree = {
-            let s = state.borrow();
-            layout_document_at(
-                &s.doc,
-                &s.styles,
-                &*fonts,
-                &EngineImages(&s.images),
-                viewport,
-                s.scroll,
-            )
+        let layout_started = std::time::Instant::now();
+        let dirty: Vec<NodeId> = {
+            let mut s = state.borrow_mut();
+            let mut dirty: Vec<NodeId> = s.flush_dirty.drain().collect();
+            if dirty.len() > 1 {
+                let all: HashSet<NodeId> = dirty.iter().copied().collect();
+                dirty.retain(|n| {
+                    let mut cur = s.doc.parent(*n);
+                    while let Some(p) = cur {
+                        if all.contains(&p) {
+                            return false;
+                        }
+                        cur = s.doc.parent(p);
+                    }
+                    true
+                });
+            }
+            dirty
         };
+        let cached = {
+            let mut s = state.borrow_mut();
+            let try_cache = !s.styles.uses_anchor_positioning()
+                && !dirty.is_empty()
+                && std::env::var_os("VEYRA_NO_INCREMENTAL").is_none();
+            if try_cache {
+                if let Some((_, mut tree)) = s.flush_tree.take() {
+                    if tree.viewport == viewport {
+                        let DomState { doc, styles, images, .. } = &mut *s;
+                        if veyra_layout::relayout_subtree(
+                            doc,
+                            styles,
+                            &*fonts,
+                            &EngineImages(images),
+                            viewport,
+                            &mut tree,
+                            &dirty,
+                        ) {
+                            Some(tree)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        let used_incremental = cached.is_some();
+        let tree = match cached {
+            Some(tree) => tree,
+            None => {
+                let s = state.borrow();
+                layout_document_at(
+                    &s.doc,
+                    &s.styles,
+                    &*fonts,
+                    &EngineImages(&s.images),
+                    viewport,
+                    s.scroll,
+                )
+            }
+        };
+        let flush_layout_time = layout_started.elapsed();
+        if std::env::var_os("VEYRA_DEBUG_FLUSH").is_some() {
+            eprintln!(
+                "FLUSH {} seq={} dirty={}",
+                if used_incremental { "incremental" } else { "full" },
+                state.borrow().mutation_seq,
+                dirty.len()
+            );
+        }
+        if std::env::var_os("VEYRA_DEBUG_FLUSH").is_some() {
+            eprintln!(
+                "FLUSH layout seq={} total_ms={:.1} style_ms={:.1} layout_ms={:.1}",
+                state.borrow().mutation_seq,
+                flush_t0.elapsed().as_secs_f64() * 1000.0,
+                flush_style.as_secs_f64() * 1000.0,
+                flush_layout_time.as_secs_f64() * 1000.0
+            );
+        }
         let mut s = state.borrow_mut();
         let mut boxes = std::mem::take(&mut s.boxes);
         boxes.clear();
@@ -4271,6 +4349,7 @@ impl Page {
         s.content_size = tree.content_size;
         s.layout_key = Some((s.mutation_seq, s.styles_seq));
         s.boxes_epoch = s.geom_epoch;
+        s.flush_tree = Some((s.mutation_seq, tree));
         drop(s);
         if state.borrow().styles.has_scroll_timeline_animations() {
             update_timeline_env_from_state(state, viewport);
