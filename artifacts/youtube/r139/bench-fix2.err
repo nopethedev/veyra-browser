@@ -1,0 +1,351 @@
+FLUSH full seq=6104 dirty=3
+FLUSH layout seq=6104 total_ms=168.3 style_ms=0.1 layout_ms=168.2
+[tasks] microtasks count=1 elapsed=169.13131ms jobs=1 job_ms=169.1 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 719.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6109 dirty=3
+FLUSH layout seq=6109 total_ms=175.2 style_ms=0.1 layout_ms=175.1
+[tasks] microtasks count=1 elapsed=176.024077ms jobs=1 job_ms=176.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH full seq=6113 dirty=3
+FLUSH layout seq=6113 total_ms=157.0 style_ms=0.4 layout_ms=156.6
+[tasks] microtasks count=1 elapsed=157.745231ms jobs=1 job_ms=157.7 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 907.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6118 dirty=3
+FLUSH layout seq=6118 total_ms=201.2 style_ms=0.1 layout_ms=201.2
+[tasks] microtasks count=1 elapsed=202.35229ms jobs=1 job_ms=202.3 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH full seq=6122 dirty=3
+FLUSH layout seq=6122 total_ms=191.6 style_ms=0.2 layout_ms=191.3
+[tasks] microtasks count=1 elapsed=192.486745ms jobs=1 job_ms=192.5 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1093.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6127 dirty=3
+FLUSH layout seq=6127 total_ms=168.0 style_ms=0.0 layout_ms=167.9
+[tasks] microtasks count=1 elapsed=169.31872ms jobs=1 job_ms=169.3 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH full seq=6131 dirty=3
+FLUSH layout seq=6131 total_ms=177.3 style_ms=0.5 layout_ms=176.8
+[tasks] microtasks count=1 elapsed=178.073312ms jobs=1 job_ms=178.1 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1281.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6136 dirty=3
+FLUSH layout seq=6136 total_ms=181.2 style_ms=0.0 layout_ms=181.2
+[tasks] microtasks count=1 elapsed=183.073453ms jobs=1 job_ms=183.1 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH full seq=6140 dirty=3
+FLUSH layout seq=6140 total_ms=184.5 style_ms=0.5 layout_ms=184.0
+[tasks] microtasks count=1 elapsed=185.380147ms jobs=1 job_ms=185.4 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1467.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6146 dirty=4
+FLUSH layout seq=6146 total_ms=171.1 style_ms=1.5 layout_ms=169.6
+[tasks] microtasks count=1 elapsed=172.868742ms jobs=1 job_ms=172.9 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=4 h 768.0->768.0 delta=0.0
+FLUSH full seq=6150 dirty=3
+FLUSH layout seq=6150 total_ms=186.2 style_ms=0.6 layout_ms=185.6
+[tasks] microtasks count=1 elapsed=187.175579ms jobs=1 job_ms=187.2 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1655.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6155 dirty=3
+FLUSH layout seq=6155 total_ms=182.3 style_ms=0.0 layout_ms=182.2
+[tasks] microtasks count=1 elapsed=184.036307ms jobs=1 job_ms=184.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH full seq=6159 dirty=3
+FLUSH layout seq=6159 total_ms=172.0 style_ms=0.7 layout_ms=171.2
+[tasks] microtasks count=1 elapsed=172.946706ms jobs=1 job_ms=172.9 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1841.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6164 dirty=3
+FLUSH layout seq=6164 total_ms=168.4 style_ms=0.1 layout_ms=168.3
+[tasks] microtasks count=1 elapsed=169.744493ms jobs=1 job_ms=169.7 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH full seq=6168 dirty=3
+FLUSH layout seq=6168 total_ms=167.2 style_ms=0.1 layout_ms=167.1
+[tasks] microtasks count=1 elapsed=168.038711ms jobs=1 job_ms=168.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 2029.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6173 dirty=3
+FLUSH layout seq=6173 total_ms=173.2 style_ms=0.0 layout_ms=173.2
+[tasks] microtasks count=1 elapsed=174.438078ms jobs=1 job_ms=174.4 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH full seq=6177 dirty=3
+FLUSH layout seq=6177 total_ms=172.4 style_ms=0.1 layout_ms=172.2
+[tasks] microtasks count=1 elapsed=173.719391ms jobs=1 job_ms=173.7 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 2215.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6182 dirty=3
+FLUSH layout seq=6182 total_ms=181.6 style_ms=0.0 layout_ms=181.6
+[tasks] microtasks count=1 elapsed=182.658828ms jobs=1 job_ms=182.7 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH full seq=6186 dirty=3
+FLUSH layout seq=6186 total_ms=175.5 style_ms=0.1 layout_ms=175.5
+[tasks] microtasks count=1 elapsed=176.577523ms jobs=1 job_ms=176.6 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 2403.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6192 dirty=4
+FLUSH layout seq=6192 total_ms=162.8 style_ms=1.0 layout_ms=161.8
+[tasks] microtasks count=1 elapsed=163.96972ms jobs=1 job_ms=164.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=4 h 768.0->768.0 delta=0.0
+FLUSH full seq=6196 dirty=3
+FLUSH layout seq=6196 total_ms=178.2 style_ms=0.1 layout_ms=178.1
+[tasks] microtasks count=1 elapsed=179.341596ms jobs=1 job_ms=179.3 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 2589.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6201 dirty=3
+FLUSH layout seq=6201 total_ms=188.2 style_ms=0.0 layout_ms=188.1
+[tasks] microtasks count=1 elapsed=189.326346ms jobs=1 job_ms=189.3 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH full seq=6205 dirty=3
+FLUSH layout seq=6205 total_ms=198.8 style_ms=0.1 layout_ms=198.7
+[tasks] microtasks count=1 elapsed=199.912732ms jobs=1 job_ms=199.9 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 2777.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6210 dirty=3
+FLUSH layout seq=6210 total_ms=325.8 style_ms=0.0 layout_ms=325.7
+[tasks] microtasks count=1 elapsed=327.137461ms jobs=1 job_ms=327.1 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH full seq=6214 dirty=3
+FLUSH layout seq=6214 total_ms=221.1 style_ms=0.1 layout_ms=221.0
+[tasks] microtasks count=1 elapsed=222.279508ms jobs=1 job_ms=222.3 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 2963.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6219 dirty=3
+FLUSH layout seq=6219 total_ms=186.4 style_ms=0.0 layout_ms=186.3
+[tasks] microtasks count=1 elapsed=187.545922ms jobs=1 job_ms=187.5 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH full seq=6223 dirty=3
+FLUSH layout seq=6223 total_ms=180.3 style_ms=0.1 layout_ms=180.2
+[tasks] microtasks count=1 elapsed=181.197342ms jobs=1 job_ms=181.2 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 3151.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6228 dirty=3
+FLUSH layout seq=6228 total_ms=184.3 style_ms=0.0 layout_ms=184.2
+[tasks] microtasks count=1 elapsed=185.487039ms jobs=1 job_ms=185.5 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH full seq=6232 dirty=3
+FLUSH layout seq=6232 total_ms=187.4 style_ms=0.1 layout_ms=187.3
+[tasks] microtasks count=1 elapsed=188.531974ms jobs=1 job_ms=188.5 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 3337.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6238 dirty=4
+FLUSH layout seq=6238 total_ms=208.4 style_ms=1.0 layout_ms=207.4
+[tasks] microtasks count=1 elapsed=209.835673ms jobs=1 job_ms=209.8 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=4 h 768.0->768.0 delta=0.0
+FLUSH full seq=6242 dirty=3
+FLUSH layout seq=6242 total_ms=207.0 style_ms=0.1 layout_ms=207.0
+[tasks] microtasks count=1 elapsed=208.007032ms jobs=1 job_ms=208.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 3525.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH full seq=6247 dirty=3
+FLUSH layout seq=6247 total_ms=267.8 style_ms=0.0 layout_ms=267.7
+[tasks] microtasks count=1 elapsed=268.943134ms jobs=1 job_ms=268.9 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH full seq=6251 dirty=3
+FLUSH layout seq=6251 total_ms=326.5 style_ms=0.1 layout_ms=326.3
+[tasks] microtasks count=1 elapsed=327.813574ms jobs=1 job_ms=327.8 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta") class=None path=[0, 1, 0, 1]
+[incremental] pick <div> id=Some("meta") class=None kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 424.0, w: 696.0, h: 185.0 }
+[incremental] candidate <div> id=Some("meta") w 696.0->696.0 h 185.0->185.0 delta=0.0 boxes=43
+[incremental] accepted: <div> id=Some("meta") nodes=1 h 185.0->185.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=Some("meta-row") class=Some("row") path=[0, 1, 0, 1, 1]
+[incremental] pick <div> id=Some("meta-row") class=Some("row") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 696.0, h: 152.0 }
+[incremental] candidate <div> id=Some("meta-row") w 696.0->696.0 h 152.0->152.0 delta=0.0 boxes=41
+[incremental] accepted: <div> id=Some("meta-row") nodes=1 h 152.0->152.0 delta=0.0
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 3711.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0

@@ -4,7 +4,9 @@
 //! the next load: the JavaScript sandbox stops page scripts, and user scripts
 //! are read from the folder and matched by `@match`.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use veyra_common::Size;
@@ -19,11 +21,32 @@ fn eval(page: &mut Page, script: &str) -> String {
     }
 }
 
+/// Serializes HOME changes: the tests in this binary run in parallel, and
+/// every one of them must start with HOME pointing at its own scratch tree so
+/// Browser::new never reads or writes the real ~/.veyra/settings.tsv.
+static HOME_LOCK: Mutex<()> = Mutex::new(());
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("veyra-settings-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// Point HOME at `dir` until the returned guard is dropped, restoring the old
+/// value afterwards. Keep the guard alive for the whole test.
+fn temp_home(dir: &Path) -> (std::sync::MutexGuard<'static, ()>, Option<OsString>) {
+    let guard = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = std::env::var_os("HOME");
+    std::env::set_var("HOME", dir);
+    (guard, previous)
+}
+
+fn restore_home(previous: Option<OsString>) {
+    match previous {
+        Some(value) => std::env::set_var("HOME", value),
+        None => std::env::remove_var("HOME"),
+    }
 }
 
 fn settle(browser: &mut Browser) {
@@ -47,6 +70,7 @@ fn load(mut browser: Browser, url: &str) -> Browser {
 #[test]
 fn the_settings_page_lists_toggles_and_removes_a_live_extension() {
     let dir = scratch("extensions");
+    let (_home, previous_home) = temp_home(&dir);
     let mut browser = Browser::new(Size::new(1000.0, 700.0));
     browser.profile = Some(dir.join("profile.tsv"));
     browser.load_profile();
@@ -102,6 +126,8 @@ fn the_settings_page_lists_toggles_and_removes_a_live_extension() {
     assert_eq!(eval(page, &format!("veyra.uninstallExtension('{id}')")), "true");
     assert_eq!(eval(page, "veyra.listExtensions().length"), "0");
     assert!(browser.extensions().is_empty(), "the extension is gone from the host");
+    drop(_home);
+    restore_home(previous_home);
 }
 
 #[test]
@@ -114,7 +140,11 @@ fn the_javascript_sandbox_stops_page_scripts_for_the_next_load() {
     )]);
     let url = server.url("/page");
 
-    let browser = Browser::new(Size::new(800.0, 600.0));
+    let dir = scratch("sandbox");
+    let (_home, previous_home) = temp_home(&dir);
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    browser.load_profile();
     let mut browser = load(browser, &url);
     assert_eq!(eval(browser.active_page_mut().unwrap(), "window.__ran"), "1");
 
@@ -136,6 +166,8 @@ fn the_javascript_sandbox_stops_page_scripts_for_the_next_load() {
     browser.settings.borrow_mut().block_scripts = false;
     let mut browser = load(browser, &url);
     assert_eq!(eval(browser.active_page_mut().unwrap(), "window.__ran"), "1");
+    drop(_home);
+    restore_home(previous_home);
 }
 
 #[test]
@@ -161,7 +193,10 @@ fn user_scripts_run_before_page_scripts_and_respect_their_match() {
     )]);
     let url = server.url("/page");
 
-    let browser = Browser::new(Size::new(800.0, 600.0));
+    let (_home, previous_home) = temp_home(&dir);
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    browser.load_profile();
     browser.settings.borrow_mut().user_scripts_dir = dir.join("user-scripts");
     let mut browser = load(browser, &url);
     let page = browser.active_page_mut().unwrap();
@@ -175,6 +210,8 @@ fn user_scripts_run_before_page_scripts_and_respect_their_match() {
     let mut browser = load(browser, &url);
     assert_eq!(eval(browser.active_page_mut().unwrap(), "window.__userScript"), "undefined");
     assert!(dir.join("user-scripts/marker.user.js").exists());
+    drop(_home);
+    restore_home(previous_home);
 }
 
 /// Copies the MV3 probe fixture into `dir` so a picker can load it.
@@ -205,6 +242,7 @@ fn the_folder_browser_lists_folders_and_loads_a_folder_with_keys() {
     std::fs::create_dir_all(home.join(".hidden")).unwrap();
     let start = home.display().to_string();
 
+    let (_home, previous_home) = temp_home(&home);
     let mut browser = Browser::new(Size::new(1000.0, 700.0));
     browser.profile = Some(dir.join("profile.tsv"));
     browser.load_profile();
@@ -250,10 +288,8 @@ fn the_folder_browser_lists_folders_and_loads_a_folder_with_keys() {
     assert!(missing.starts_with("false|cannot read"), "missing: {missing}");
     assert!(missing.contains("not there"), "missing: {missing}");
 
-    // The pane's Browse button starts at home, so point HOME at the test tree
-    // for the length of this synchronous sequence and put it back after.
-    let saved_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
+    // The pane's Browse button starts at home, which temp_home() already
+    // points at the test tree for the whole test.
     eval(page, "document.getElementById('extBrowse').click()");
     let first = eval(
         page,
@@ -286,9 +322,7 @@ fn the_folder_browser_lists_folders_and_loads_a_folder_with_keys() {
     key(page, "Escape");
     let closed = eval(page, "String(document.getElementById('extBrowser').hidden)");
     assert_eq!(closed, "true");
-    match saved_home {
-        Some(value) => std::env::set_var("HOME", value),
-        None => std::env::remove_var("HOME"),
-    }
+    drop(_home);
+    restore_home(previous_home);
     let _ = std::fs::remove_dir_all(&dir);
 }

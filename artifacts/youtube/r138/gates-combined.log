@@ -1,0 +1,7 @@
+build_bin_exit=0
+cargo_test_exit=0
+layout_conformance_exit=0
+testsite_check_exit=0
+testsite_perf_exit=0
+clean_evals=3 attempts=3
+COMBINED_GATES_DONE

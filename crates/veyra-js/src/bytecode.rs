@@ -1372,6 +1372,8 @@ mod profile {
         times: [Duration; 37],
         funcs: HashMap<String, (u64, Duration)>,
         cur: String,
+        /// Source line from the last `Op::Line` executed in this thread.
+        cur_line: u32,
         /// Nesting of `run` calls; a timer or a script is depth 1.
         depth: u32,
         ops: u64,
@@ -1393,6 +1395,7 @@ mod profile {
                 times: [Duration::ZERO; 37],
                 funcs: HashMap::new(),
                 cur: String::new(),
+                cur_line: 0,
                 depth: 0,
                 ops: 0,
                 win: 0,
@@ -1407,6 +1410,10 @@ mod profile {
 
     thread_local! {
         static PROF: RefCell<Prof> = RefCell::new(Prof::default());
+        /// Time spent in native (host) calls, keyed by the API name. Only
+        /// filled when the profiler is on, so a normal run pays one flag test
+        /// per native call and nothing else.
+        static NATIVES: RefCell<HashMap<String, (u64, Duration)>> = RefCell::new(HashMap::new());
     }
 
     /// Per-opcode counters. One relaxed `fetch_add` per dispatch keeps the
@@ -1432,6 +1439,9 @@ mod profile {
     /// instructions.
     #[inline]
     pub(super) fn note(op: &Op) {
+        if let Op::Line(line) = op {
+            let _ = PROF.try_with(|cell| cell.borrow_mut().cur_line = *line);
+        }
         let i = idx(op);
         COUNTS[i].fetch_add(1, Ordering::Relaxed);
         let n = OPS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1452,7 +1462,11 @@ mod profile {
                 let at = p.last_idx;
                 p.times[at] += dt;
                 p.ticks += 1;
-                let cur = p.cur.clone();
+                let cur = if p.cur_line > 0 {
+                    format!("{}:{}", p.cur, p.cur_line)
+                } else {
+                    p.cur.clone()
+                };
                 match p.funcs.get_mut(&cur) {
                     Some(e) => e.1 += dt,
                     None => {
@@ -1502,6 +1516,17 @@ mod profile {
                 }
             });
         }
+    }
+
+    /// Add one native call to the opt-in report. The caller has already
+    /// checked `native_on()`.
+    pub fn note_native(name: &str, elapsed: Duration) {
+        let _ = NATIVES.try_with(|cell| {
+            let mut m = cell.borrow_mut();
+            let e = m.entry(name.to_string()).or_insert((0, Duration::ZERO));
+            e.0 += 1;
+            e.1 += elapsed;
+        });
     }
 
     /// `None` when profiling was off. Sorted by time, then by count.
@@ -1558,6 +1583,22 @@ mod profile {
                     name
                 ));
             }
+            let mut natives: Vec<(String, (u64, Duration))> = NATIVES
+                .try_with(|cell| cell.borrow().iter().map(|(k, v)| (k.clone(), *v)).collect())
+                .unwrap_or_default();
+            natives.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+            if !natives.is_empty() {
+                out.push_str("@native call time (sampled)\n");
+                for (name, (ncalls, time)) in natives.iter().take(30) {
+                    out.push_str(&format!(
+                        "  {:>8.3} s  {:>10} calls  {:>9.1} us/call\t{}\n",
+                        time.as_secs_f64(),
+                        ncalls,
+                        time.as_secs_f64() * 1e6 / (*ncalls).max(1) as f64,
+                        name
+                    ));
+                }
+            }
             Some(out)
         })
         .ok()
@@ -1568,6 +1609,14 @@ mod profile {
 /// Print the VM profile collected so far, when `VEYRA_PROFILE_JS` is set.
 pub fn profile_report() -> Option<String> {
     profile::report()
+}
+
+pub(crate) fn native_profile_on() -> bool {
+    profile::on()
+}
+
+pub(crate) fn native_profile_add(name: &str, elapsed: std::time::Duration) {
+    profile::note_native(name, elapsed);
 }
 
 struct ProfScope(Option<String>);

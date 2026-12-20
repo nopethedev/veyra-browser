@@ -1,0 +1,167 @@
+=== combined run 1 ===
+nproc=4
+load_before=1.02 1.10 1.32 1/116 30267
+[tasks] microtasks count=17 elapsed=580.470441ms jobs=17 job_ms=580.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=997.296117ms jobs=9 job_ms=997.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=330.917138ms jobs=30 job_ms=330.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=760.071072ms jobs=180 job_ms=760.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=36 elapsed=850.818183ms jobs=36 job_ms=850.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=828.045178ms jobs=180 job_ms=828.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=293.003119ms jobs=2 job_ms=293.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=6 elapsed=517.979562ms jobs=6 job_ms=518.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=181 elapsed=3.146562046s jobs=181 job_ms=3146.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=442 elapsed=5.990733339s jobs=442 job_ms=5990.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=2.072104184s jobs=266 job_ms=2072.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=51.707559ms jobs=4 job_ms=51.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=827.260565ms jobs=180 job_ms=827.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=743.498821ms jobs=180 job_ms=743.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=821.125598ms jobs=180 job_ms=821.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=807.989219ms jobs=180 job_ms=807.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=813.805783ms jobs=180 job_ms=813.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=783.838406ms jobs=180 job_ms=783.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=35 elapsed=97.274532ms jobs=35 job_ms=97.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=809.182227ms jobs=180 job_ms=809.1 hooks=1 hook_true=0 hook_ms=0.0
+PERF {"alloc_kb_load":0,"alloc_kb_scroll":0,"allocs_load":0,"allocs_scroll":0,"allocs_settle":0,"band_cleared":10,"band_fallbacks":0,"band_invalidated":32,"band_n":0,"band_p50_ms":0.0,"band_p95_ms":0.0,"band_rasterised":44,"band_reused":0,"boxes_laid":5884,"boxes_laid_max":1141,"cpu_load_ms":9117.9,"cpu_scroll_ms":57877.4,"cpu_settle_ms":27833.0,"cpu_total_ms":84739.2,"damage_only_paints":0,"damage_paints":0,"dcl_ms":3359,"dcl_total_ms":3623,"dirty_roots_collected":176,"dirty_roots_max":24,"document_height":768.0,"elements":4366,"error_sample":[],"errors":0,"evloop_ms":48023,"fetch_ms":264,"finish_tree_box_passes":61,"finish_tree_boxes":44618,"finish_tree_calls":61,"finish_tree_cpu_ms":26.6,"finish_tree_incremental_calls":0,"finish_tree_incremental_overflow_passes":0,"finish_tree_skipped":10,"finish_tree_text_passes":61,"finish_tree_texts":8720,"first_paint_cpu_ms":283.3,"first_paint_ms":283.7,"fixed_borrows":399,"fixed_borrows_max":14,"fixed_box_path_calls":1119,"fixed_box_path_visits":0,"fixed_boxes_cloned":46562,"fixed_boxes_cloned_max":2578,"fixed_damage_boxes":32199,"fixed_damage_boxes_max":2578,"fixed_damage_full":16,"fixed_damage_patches":104,"fixed_damage_rects":32,"fixed_damage_text_bytes":25788,"fixed_damage_text_runs":6571,"fixed_dirty_roots":436,"fixed_dirty_roots_max":223,"fixed_epoch_ops":288,"frame_max_ms":4971.7,"frame_p50_ms":2690.6,"frame_p95_ms":4187.1,"frames":20,"full_frame_paints":21,"full_layouts":25,"full_restyle_ms":470,"full_restyles":4,"layout_cpu_ms":41343.3,"layout_frames":36,"layout_ms":41323,"load_cpu_ms":9117.9,"load_ms":9934,"load_wall_ms":9934.9,"modules_skipped":0,"nav_to_first_paint_ms":10218.6,"paint_area_px":70791077,"paint_area_px_max":3435013,"paint_check_diff":0,"paint_cpu_ms":2956.4,"paint_frame_p95_ms":813.1,"paint_ms":2946,"paint_overdraw_extra_px":2829355,"paint_overdraw_px":1738583,"paint_overdraw_px_max":591703,"paint_rects":13737,"paint_rects_max":667,"paints":21,"parse_ms":4,"peak_rss_mb":2169.7,"proc_cpu_ms":70060.0,"proc_sys_ms":760.0,"proc_user_ms":69300.0,"rebuilds":36,"restyle_frames":272,"restyled_elements":58534,"restyled_elements_incremental_max":1884,"restyled_elements_max":1903,"rss_mb":2169.7,"script_ms":4165,"scripts_run":58,"scroll_check_maxdiff":0,"scroll_check_steps":0,"scroll_cpu_ms":57877.4,"scroll_height":0.0,"scroll_paint_cpu_ms":2673.0,"scroll_wall_ms":59027.2,"settle_ms":29067.9,"settle_probe":"{\"settled\":true,\"watch\":true,\"meta\":true,\"metaText\":1247,\"recs\":4,\"elements\":3393}","settle_timeout_ms":90000,"settle_work_cpu_ms":17460.2,"settle_work_wall_ms":17985.3,"settled":true,"style_cache_hits":0,"style_cpu_ms":1172.2,"style_frame_allocs":30,"style_frame_allocs_max":10,"style_map_scans":45762,"style_map_scans_max":8076,"style_ms":1713,"style_restyle_roots":1380,"style_restyle_roots_max":90,"subtree_layout_ms":1892,"subtree_layouts":11,"subtree_restyle_ms":3107,"subtree_restyles":268,"table_append_fallbacks":0,"table_column_reflows":0,"time_to_settled_ms":39002.8,"timer_p95_ms":4114.5,"url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","viewport":"1024x768","wait_ms":6000,"wait_sleep_ms":8.3,"wait_wall_ms":29067.9,"waited_cpu_ms":27833.0,"waited_proc_cpu_ms":29090.0,"wall_ms":87231.1,"work_cpu_ms":84739.2,"work_wall_ms":87231.1}
+exit=0
+load_after=0.92 1.04 1.27 1/116 30425
+=== combined run 2 ===
+nproc=4
+load_before=0.92 1.04 1.27 1/116 30428
+[tasks] microtasks count=17 elapsed=515.039041ms jobs=17 job_ms=515.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=893.049858ms jobs=9 job_ms=893.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=341.194671ms jobs=30 job_ms=341.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=686.413862ms jobs=180 job_ms=686.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=7 elapsed=794.01565ms jobs=7 job_ms=794.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=691.96874ms jobs=180 job_ms=691.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=354.118673ms jobs=2 job_ms=354.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=274 elapsed=3.016253322s jobs=274 job_ms=3016.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=491 elapsed=6.311279297s jobs=491 job_ms=6311.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=696.702918ms jobs=180 job_ms=696.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=2.028316192s jobs=266 job_ms=2028.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=95.664773ms jobs=4 job_ms=95.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=698.521765ms jobs=180 job_ms=698.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=749.977544ms jobs=180 job_ms=749.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=36 elapsed=68.789636ms jobs=36 job_ms=68.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=61 elapsed=60.140316ms jobs=61 job_ms=60.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=691.635399ms jobs=180 job_ms=691.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=56.125558ms jobs=20 job_ms=56.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=47.235375ms jobs=20 job_ms=47.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=667.309221ms jobs=180 job_ms=667.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=60.978762ms jobs=20 job_ms=61.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=85.542069ms jobs=20 job_ms=85.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=741.244011ms jobs=180 job_ms=741.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=57.684939ms jobs=20 job_ms=57.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=68.728527ms jobs=20 job_ms=68.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=84.353746ms jobs=20 job_ms=84.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=746.910492ms jobs=180 job_ms=746.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=85.535775ms jobs=20 job_ms=85.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=79.138751ms jobs=20 job_ms=79.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=863.134331ms jobs=180 job_ms=863.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=144.45714ms jobs=20 job_ms=144.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=79.163057ms jobs=20 job_ms=79.2 hooks=1 hook_true=0 hook_ms=0.0
+PERF {"alloc_kb_load":0,"alloc_kb_scroll":0,"allocs_load":0,"allocs_scroll":0,"allocs_settle":0,"band_cleared":13,"band_fallbacks":0,"band_invalidated":33,"band_n":0,"band_p50_ms":0.0,"band_p95_ms":0.0,"band_rasterised":48,"band_reused":13,"boxes_laid":8042,"boxes_laid_max":1036,"cpu_load_ms":8407.0,"cpu_scroll_ms":61815.8,"cpu_settle_ms":33770.1,"cpu_total_ms":79835.1,"damage_only_paints":7,"damage_paints":7,"dcl_ms":3249,"dcl_total_ms":4026,"dirty_roots_collected":193,"dirty_roots_max":38,"document_height":852.0,"elements":4393,"error_sample":[],"errors":0,"evloop_ms":53717,"fetch_ms":777,"finish_tree_box_passes":65,"finish_tree_boxes":49470,"finish_tree_calls":65,"finish_tree_cpu_ms":28.3,"finish_tree_incremental_calls":0,"finish_tree_incremental_overflow_passes":0,"finish_tree_skipped":12,"finish_tree_text_passes":65,"finish_tree_texts":10063,"first_paint_cpu_ms":602.3,"first_paint_ms":606.2,"fixed_borrows":416,"fixed_borrows_max":14,"fixed_box_path_calls":1138,"fixed_box_path_visits":0,"fixed_boxes_cloned":47856,"fixed_boxes_cloned_max":2554,"fixed_damage_boxes":32895,"fixed_damage_boxes_max":2554,"fixed_damage_full":15,"fixed_damage_patches":107,"fixed_damage_rects":32,"fixed_damage_text_bytes":26922,"fixed_damage_text_runs":7427,"fixed_dirty_roots":465,"fixed_dirty_roots_max":241,"fixed_epoch_ops":304,"frame_max_ms":4279.2,"frame_p50_ms":3635.9,"frame_p95_ms":4135.7,"frames":20,"full_frame_paints":14,"full_layouts":25,"full_restyle_ms":476,"full_restyles":4,"layout_cpu_ms":42447.6,"layout_frames":39,"layout_ms":42432,"load_cpu_ms":8407.0,"load_ms":9607,"load_wall_ms":9607.4,"modules_skipped":0,"nav_to_first_paint_ms":10213.6,"paint_area_px":71851591,"paint_area_px_max":3998430,"paint_check_diff":0,"paint_cpu_ms":3238.7,"paint_frame_p95_ms":795.7,"paint_ms":3230,"paint_overdraw_extra_px":2438581,"paint_overdraw_px":1526112,"paint_overdraw_px_max":593656,"paint_rects":16302,"paint_rects_max":959,"paints":21,"parse_ms":3,"peak_rss_mb":2259.2,"proc_cpu_ms":73340.0,"proc_sys_ms":820.0,"proc_user_ms":72520.0,"rebuilds":38,"restyle_frames":291,"restyled_elements":65465,"restyled_elements_incremental_max":2000,"restyled_elements_max":2000,"rss_mb":2259.2,"script_ms":4008,"scripts_run":58,"scroll_check_maxdiff":0,"scroll_check_steps":0,"scroll_cpu_ms":61815.8,"scroll_height":84.0,"scroll_paint_cpu_ms":2636.4,"scroll_wall_ms":62456.9,"settle_ms":34818.2,"settle_probe":"{\"settled\":true,\"watch\":true,\"meta\":true,\"metaText\":1247,\"recs\":4,\"elements\":3599}","settle_timeout_ms":90000,"settle_work_cpu_ms":9009.5,"settle_work_wall_ms":9709.7,"settled":true,"style_cache_hits":0,"style_cpu_ms":1370.8,"style_frame_allocs":30,"style_frame_allocs_max":10,"style_map_scans":51769,"style_map_scans_max":8434,"style_ms":1742,"style_restyle_roots":1471,"style_restyle_roots_max":90,"subtree_layout_ms":3193,"subtree_layouts":13,"subtree_restyle_ms":3372,"subtree_restyles":287,"table_append_fallbacks":0,"table_column_reflows":0,"time_to_settled_ms":44425.6,"timer_p95_ms":3931.6,"url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","viewport":"1024x768","wait_ms":6000,"wait_sleep_ms":12.5,"wait_wall_ms":34818.2,"waited_cpu_ms":33770.1,"waited_proc_cpu_ms":35320.0,"wall_ms":82380.2,"work_cpu_ms":79835.1,"work_wall_ms":82380.2}
+exit=0
+load_after=1.00 1.03 1.24 1/116 30541
+=== combined run 3 ===
+nproc=4
+load_before=1.00 1.03 1.24 1/116 30544
+[tasks] microtasks count=17 elapsed=498.77631ms jobs=17 job_ms=498.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=337.897251ms jobs=9 job_ms=337.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=389.282945ms jobs=30 job_ms=389.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=783.166776ms jobs=180 job_ms=783.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=36 elapsed=787.909056ms jobs=36 job_ms=787.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=436.750218ms jobs=2 job_ms=436.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=767.203272ms jobs=180 job_ms=767.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=234 elapsed=3.213613522s jobs=234 job_ms=3213.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=442 elapsed=6.562256489s jobs=442 job_ms=6562.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=785.547665ms jobs=180 job_ms=785.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=2.53497542s jobs=266 job_ms=2534.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=205 elapsed=787.172646ms jobs=205 job_ms=787.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=56.26688ms jobs=4 job_ms=56.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=809.665198ms jobs=180 job_ms=809.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=821.545887ms jobs=180 job_ms=821.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=5 elapsed=38.81625ms jobs=5 job_ms=38.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=769.055057ms jobs=180 job_ms=769.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=5 elapsed=38.104693ms jobs=5 job_ms=38.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=794.795609ms jobs=180 job_ms=794.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=35 elapsed=100.969158ms jobs=35 job_ms=101.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=774.126591ms jobs=180 job_ms=774.1 hooks=1 hook_true=0 hook_ms=0.0
+PERF {"alloc_kb_load":0,"alloc_kb_scroll":0,"allocs_load":0,"allocs_scroll":0,"allocs_settle":0,"band_cleared":10,"band_fallbacks":0,"band_invalidated":32,"band_n":0,"band_p50_ms":0.0,"band_p95_ms":0.0,"band_rasterised":44,"band_reused":0,"boxes_laid":5663,"boxes_laid_max":1150,"cpu_load_ms":8640.9,"cpu_scroll_ms":45138.4,"cpu_settle_ms":31250.7,"cpu_total_ms":78048.4,"damage_only_paints":0,"damage_paints":0,"dcl_ms":3310,"dcl_total_ms":3701,"dirty_roots_collected":180,"dirty_roots_max":30,"document_height":768.0,"elements":4376,"error_sample":[],"errors":0,"evloop_ms":47504,"fetch_ms":391,"finish_tree_box_passes":60,"finish_tree_boxes":44651,"finish_tree_calls":60,"finish_tree_cpu_ms":25.1,"finish_tree_incremental_calls":0,"finish_tree_incremental_overflow_passes":0,"finish_tree_skipped":9,"finish_tree_text_passes":60,"finish_tree_texts":9231,"first_paint_cpu_ms":325.8,"first_paint_ms":326.2,"fixed_borrows":357,"fixed_borrows_max":12,"fixed_box_path_calls":1099,"fixed_box_path_visits":0,"fixed_boxes_cloned":45130,"fixed_boxes_cloned_max":2596,"fixed_damage_boxes":31525,"fixed_damage_boxes_max":2596,"fixed_damage_full":15,"fixed_damage_patches":102,"fixed_damage_rects":32,"fixed_damage_text_bytes":26325,"fixed_damage_text_runs":6965,"fixed_dirty_roots":441,"fixed_dirty_roots_max":223,"fixed_epoch_ops":280,"frame_max_ms":4151.0,"frame_p50_ms":1924.3,"frame_p95_ms":3548.0,"frames":20,"full_frame_paints":21,"full_layouts":25,"full_restyle_ms":531,"full_restyles":4,"layout_cpu_ms":30542.1,"layout_frames":34,"layout_ms":30526,"load_cpu_ms":8640.9,"load_ms":9456,"load_wall_ms":9456.5,"modules_skipped":0,"nav_to_first_paint_ms":9782.7,"paint_area_px":70787057,"paint_area_px_max":3435810,"paint_check_diff":0,"paint_cpu_ms":3341.5,"paint_frame_p95_ms":874.0,"paint_ms":3328,"paint_overdraw_extra_px":2829090,"paint_overdraw_px":1740133,"paint_overdraw_px_max":593253,"paint_rects":12625,"paint_rects_max":617,"paints":21,"parse_ms":3,"peak_rss_mb":2215.0,"proc_cpu_ms":56580.0,"proc_sys_ms":780.0,"proc_user_ms":55800.0,"rebuilds":35,"restyle_frames":268,"restyled_elements":57495,"restyled_elements_incremental_max":1912,"restyled_elements_max":1912,"rss_mb":2215.0,"script_ms":4355,"scripts_run":58,"scroll_check_maxdiff":0,"scroll_check_steps":0,"scroll_cpu_ms":45138.4,"scroll_height":0.0,"scroll_paint_cpu_ms":3015.7,"scroll_wall_ms":45999.7,"settle_ms":32508.1,"settle_probe":"{\"settled\":true,\"watch\":true,\"meta\":true,\"metaText\":1247,\"recs\":4,\"elements\":3403}","settle_timeout_ms":90000,"settle_work_cpu_ms":23943.0,"settle_work_wall_ms":25044.1,"settled":true,"style_cache_hits":0,"style_cpu_ms":955.0,"style_frame_allocs":30,"style_frame_allocs_max":10,"style_map_scans":45832,"style_map_scans_max":8096,"style_ms":1315,"style_restyle_roots":1368,"style_restyle_roots_max":90,"subtree_layout_ms":1932,"subtree_layouts":10,"subtree_restyle_ms":2819,"subtree_restyles":264,"table_append_fallbacks":0,"table_column_reflows":0,"time_to_settled_ms":41964.6,"timer_p95_ms":3523.2,"url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","viewport":"1024x768","wait_ms":6000,"wait_sleep_ms":6.3,"wait_wall_ms":32508.1,"waited_cpu_ms":31250.7,"waited_proc_cpu_ms":32770.0,"wall_ms":80826.6,"work_cpu_ms":78048.4,"work_wall_ms":80826.6}
+exit=0
+load_after=0.95 1.02 1.22 1/116 30662
+=== combined run 4 ===
+nproc=4
+load_before=0.95 1.02 1.22 1/116 30665
+[tasks] microtasks count=17 elapsed=659.946024ms jobs=17 job_ms=659.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=933.94349ms jobs=9 job_ms=933.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=344.83807ms jobs=30 job_ms=344.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=687.522588ms jobs=180 job_ms=687.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=299.185858ms jobs=2 job_ms=299.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=6 elapsed=735.262466ms jobs=6 job_ms=735.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=693.436379ms jobs=180 job_ms=693.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=234 elapsed=2.972406243s jobs=234 job_ms=2972.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=491 elapsed=6.33077904s jobs=491 job_ms=6330.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=730.269417ms jobs=180 job_ms=730.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=1.957853415s jobs=266 job_ms=1957.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=105.5796ms jobs=4 job_ms=105.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=866.537346ms jobs=180 job_ms=866.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=36 elapsed=41.226894ms jobs=36 job_ms=41.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=693.303173ms jobs=180 job_ms=693.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=48.319919ms jobs=20 job_ms=48.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=5 elapsed=33.761369ms jobs=5 job_ms=33.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=52.735664ms jobs=20 job_ms=52.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=74.798487ms jobs=20 job_ms=74.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=670.202934ms jobs=180 job_ms=670.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=54.48544ms jobs=20 job_ms=54.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=55.621063ms jobs=20 job_ms=55.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=5 elapsed=36.255413ms jobs=5 job_ms=36.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=64.939955ms jobs=20 job_ms=64.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=676.498315ms jobs=180 job_ms=676.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=58.434243ms jobs=20 job_ms=58.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=62.012028ms jobs=20 job_ms=62.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=66.927141ms jobs=20 job_ms=66.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=98.013087ms jobs=20 job_ms=98.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=693.885002ms jobs=180 job_ms=693.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=75.497571ms jobs=20 job_ms=75.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=83.432402ms jobs=20 job_ms=83.4 hooks=1 hook_true=0 hook_ms=0.0
+PERF {"alloc_kb_load":0,"alloc_kb_scroll":0,"allocs_load":0,"allocs_scroll":0,"allocs_settle":0,"band_cleared":15,"band_fallbacks":0,"band_invalidated":32,"band_n":0,"band_p50_ms":0.0,"band_p95_ms":0.0,"band_rasterised":49,"band_reused":11,"boxes_laid":6870,"boxes_laid_max":775,"cpu_load_ms":8781.1,"cpu_scroll_ms":41069.8,"cpu_settle_ms":29380.5,"cpu_total_ms":69240.1,"damage_only_paints":6,"damage_paints":6,"dcl_ms":3426,"dcl_total_ms":4161,"dirty_roots_collected":172,"dirty_roots_max":30,"document_height":852.0,"elements":4333,"error_sample":[],"errors":0,"evloop_ms":48789,"fetch_ms":735,"finish_tree_box_passes":61,"finish_tree_boxes":44380,"finish_tree_calls":61,"finish_tree_cpu_ms":24.8,"finish_tree_incremental_calls":0,"finish_tree_incremental_overflow_passes":0,"finish_tree_skipped":11,"finish_tree_text_passes":61,"finish_tree_texts":9443,"first_paint_cpu_ms":274.9,"first_paint_ms":275.3,"fixed_borrows":375,"fixed_borrows_max":12,"fixed_box_path_calls":1057,"fixed_box_path_visits":0,"fixed_boxes_cloned":48184,"fixed_boxes_cloned_max":2488,"fixed_damage_boxes":32522,"fixed_damage_boxes_max":2445,"fixed_damage_full":17,"fixed_damage_patches":104,"fixed_damage_rects":30,"fixed_damage_text_bytes":25457,"fixed_damage_text_runs":7181,"fixed_dirty_roots":440,"fixed_dirty_roots_max":241,"fixed_epoch_ops":296,"frame_max_ms":3182.0,"frame_p50_ms":2120.8,"frame_p95_ms":2830.8,"frames":20,"full_frame_paints":15,"full_layouts":24,"full_restyle_ms":466,"full_restyles":4,"layout_cpu_ms":22897.4,"layout_frames":36,"layout_ms":22877,"load_cpu_ms":8781.1,"load_ms":9967,"load_wall_ms":9967.9,"modules_skipped":0,"nav_to_first_paint_ms":10243.2,"paint_area_px":70266107,"paint_area_px_max":3780855,"paint_check_diff":0,"paint_cpu_ms":3175.6,"paint_frame_p95_ms":747.8,"paint_ms":3165,"paint_overdraw_extra_px":2491341,"paint_overdraw_px":1555380,"paint_overdraw_px_max":592292,"paint_rects":14619,"paint_rects_max":842,"paints":21,"parse_ms":3,"peak_rss_mb":2175.9,"proc_cpu_ms":52450.0,"proc_sys_ms":750.0,"proc_user_ms":51700.0,"rebuilds":37,"restyle_frames":286,"restyled_elements":62012,"restyled_elements_incremental_max":1983,"restyled_elements_max":1983,"rss_mb":2175.9,"script_ms":4063,"scripts_run":58,"scroll_check_maxdiff":0,"scroll_check_steps":0,"scroll_cpu_ms":41069.8,"scroll_height":84.0,"scroll_paint_cpu_ms":2900.7,"scroll_wall_ms":41522.4,"settle_ms":30154.2,"settle_probe":"{\"settled\":true,\"watch\":true,\"meta\":true,\"metaText\":1247,\"recs\":4,\"elements\":3501}","settle_timeout_ms":90000,"settle_work_cpu_ms":19113.9,"settle_work_wall_ms":19561.7,"settled":true,"style_cache_hits":0,"style_cpu_ms":1252.7,"style_frame_allocs":30,"style_frame_allocs_max":10,"style_map_scans":49130,"style_map_scans_max":8450,"style_ms":1372,"style_restyle_roots":1424,"style_restyle_roots_max":90,"subtree_layout_ms":2547,"subtree_layouts":13,"subtree_restyle_ms":3205,"subtree_restyles":282,"table_append_fallbacks":0,"table_column_reflows":0,"time_to_settled_ms":40122.1,"timer_p95_ms":2778.9,"url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","viewport":"1024x768","wait_ms":6000,"wait_sleep_ms":8.4,"wait_wall_ms":30154.2,"waited_cpu_ms":29380.5,"waited_proc_cpu_ms":30850.0,"wall_ms":71327.4,"work_cpu_ms":69240.1,"work_wall_ms":71327.4}
+exit=0
+load_after=1.55 1.17 1.25 1/116 30758
+=== combined run 5 ===
+nproc=4
+load_before=1.55 1.17 1.25 1/116 30761
+[tasks] microtasks count=17 elapsed=511.228259ms jobs=17 job_ms=511.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=357.154753ms jobs=9 job_ms=357.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=329.069402ms jobs=30 job_ms=329.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=171 elapsed=765.830712ms jobs=171 job_ms=765.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=768.726925ms jobs=180 job_ms=768.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=7 elapsed=668.208973ms jobs=7 job_ms=668.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=370.339327ms jobs=2 job_ms=370.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=234 elapsed=2.999758299s jobs=234 job_ms=2999.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=491 elapsed=6.231532447s jobs=491 job_ms=6231.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=702.722668ms jobs=180 job_ms=702.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=1.853202595s jobs=266 job_ms=1853.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=205 elapsed=767.9971ms jobs=205 job_ms=768.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=49.487903ms jobs=4 job_ms=49.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=5 elapsed=47.849235ms jobs=5 job_ms=47.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=36 elapsed=46.664122ms jobs=36 job_ms=46.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=753.012022ms jobs=180 job_ms=753.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=47.342877ms jobs=20 job_ms=47.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=50.926595ms jobs=20 job_ms=50.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=55.04546ms jobs=20 job_ms=55.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=762.955271ms jobs=180 job_ms=762.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=84.214832ms jobs=20 job_ms=84.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=786.390429ms jobs=180 job_ms=786.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=57.48225ms jobs=20 job_ms=57.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=75.721727ms jobs=20 job_ms=75.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=106.185238ms jobs=20 job_ms=106.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=876.268146ms jobs=180 job_ms=876.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=57.316653ms jobs=20 job_ms=57.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=68.369256ms jobs=20 job_ms=68.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=5 elapsed=42.044044ms jobs=5 job_ms=42.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=73.411676ms jobs=20 job_ms=73.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=708.836808ms jobs=180 job_ms=708.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=20 elapsed=69.450647ms jobs=20 job_ms=69.4 hooks=1 hook_true=0 hook_ms=0.0
+PERF {"alloc_kb_load":0,"alloc_kb_scroll":0,"allocs_load":0,"allocs_scroll":0,"allocs_settle":0,"band_cleared":15,"band_fallbacks":0,"band_invalidated":32,"band_n":0,"band_p50_ms":0.0,"band_p95_ms":0.0,"band_rasterised":49,"band_reused":11,"boxes_laid":8482,"boxes_laid_max":951,"cpu_load_ms":7848.0,"cpu_scroll_ms":51586.8,"cpu_settle_ms":27324.0,"cpu_total_ms":80376.4,"damage_only_paints":6,"damage_paints":6,"dcl_ms":3045,"dcl_total_ms":3743,"dirty_roots_collected":174,"dirty_roots_max":30,"document_height":852.0,"elements":4225,"error_sample":[],"errors":0,"evloop_ms":46025,"fetch_ms":698,"finish_tree_box_passes":62,"finish_tree_boxes":43576,"finish_tree_calls":62,"finish_tree_cpu_ms":23.4,"finish_tree_incremental_calls":0,"finish_tree_incremental_overflow_passes":0,"finish_tree_skipped":14,"finish_tree_text_passes":62,"finish_tree_texts":9135,"first_paint_cpu_ms":286.2,"first_paint_ms":286.6,"fixed_borrows":399,"fixed_borrows_max":14,"fixed_box_path_calls":1091,"fixed_box_path_visits":0,"fixed_boxes_cloned":43026,"fixed_boxes_cloned_max":2310,"fixed_damage_boxes":29442,"fixed_damage_boxes_max":2310,"fixed_damage_full":15,"fixed_damage_patches":102,"fixed_damage_rects":30,"fixed_damage_text_bytes":25518,"fixed_damage_text_runs":6818,"fixed_dirty_roots":454,"fixed_dirty_roots_max":241,"fixed_epoch_ops":296,"frame_max_ms":4130.8,"frame_p50_ms":2903.9,"frame_p95_ms":4008.1,"frames":20,"full_frame_paints":15,"full_layouts":22,"full_restyle_ms":470,"full_restyles":4,"layout_cpu_ms":32389.9,"layout_frames":39,"layout_ms":32371,"load_cpu_ms":7848.0,"load_ms":9021,"load_wall_ms":9021.7,"modules_skipped":0,"nav_to_first_paint_ms":9308.3,"paint_area_px":70370098,"paint_area_px_max":3802075,"paint_check_diff":0,"paint_cpu_ms":3079.3,"paint_frame_p95_ms":671.4,"paint_ms":3069,"paint_overdraw_extra_px":2494795,"paint_overdraw_px":1558525,"paint_overdraw_px_max":595437,"paint_rects":16743,"paint_rects_max":974,"paints":21,"parse_ms":3,"peak_rss_mb":2157.6,"proc_cpu_ms":62230.0,"proc_sys_ms":740.0,"proc_user_ms":61490.0,"rebuilds":37,"restyle_frames":288,"restyled_elements":59160,"restyled_elements_incremental_max":1979,"restyled_elements_max":1979,"rss_mb":2157.6,"script_ms":3956,"scripts_run":58,"scroll_check_maxdiff":0,"scroll_check_steps":0,"scroll_cpu_ms":51586.8,"scroll_height":84.0,"scroll_paint_cpu_ms":2793.0,"scroll_wall_ms":52420.4,"settle_ms":28640.2,"settle_probe":"{\"settled\":true,\"watch\":true,\"meta\":true,\"metaText\":1247,\"recs\":4,\"elements\":3497}","settle_timeout_ms":90000,"settle_work_cpu_ms":20655.0,"settle_work_wall_ms":21608.3,"settled":true,"style_cache_hits":0,"style_cpu_ms":1121.1,"style_frame_allocs":30,"style_frame_allocs_max":10,"style_map_scans":43672,"style_map_scans_max":8442,"style_ms":1472,"style_restyle_roots":1426,"style_restyle_roots_max":90,"subtree_layout_ms":3623,"subtree_layouts":15,"subtree_restyle_ms":3034,"subtree_restyles":284,"table_append_fallbacks":0,"table_column_reflows":0,"time_to_settled_ms":37661.9,"timer_p95_ms":3984.9,"url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","viewport":"1024x768","wait_ms":6000,"wait_sleep_ms":8.4,"wait_wall_ms":28640.2,"waited_cpu_ms":27324.0,"waited_proc_cpu_ms":28780.0,"wall_ms":83336.9,"work_cpu_ms":80376.4,"work_wall_ms":83336.9}
+exit=0
+load_after=1.50 1.27 1.28 1/116 30858

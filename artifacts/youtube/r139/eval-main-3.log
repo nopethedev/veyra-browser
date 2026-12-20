@@ -1,0 +1,22 @@
+[tasks] microtasks count=17 elapsed=1.395959108s jobs=17 job_ms=1395.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=2.513683103s jobs=9 job_ms=2513.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=4.435907298s jobs=180 job_ms=4435.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=923.925365ms jobs=30 job_ms=923.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=2.713695242s jobs=180 job_ms=2713.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=6 elapsed=1.212657346s jobs=6 job_ms=1212.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=986.477463ms jobs=2 job_ms=986.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=274 elapsed=9.053388491s jobs=274 job_ms=9053.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=2.139849184s jobs=180 job_ms=2139.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=491 elapsed=21.195268149s jobs=491 job_ms=21195.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=2.066304945s jobs=180 job_ms=2065.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=13.030406122s jobs=266 job_ms=13030.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=214 elapsed=1.792384597s jobs=214 job_ms=1792.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=210.446569ms jobs=4 job_ms=210.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=1.970284524s jobs=180 job_ms=1970.2 hooks=1 hook_true=0 hook_ms=0.0
+{"meta":true,"metaText":1247,"recs":4,"elements":3495,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+[tasks] microtasks count=180 elapsed=1.728315635s jobs=180 job_ms=1728.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=850.689445ms jobs=180 job_ms=850.6 hooks=1 hook_true=0 hook_ms=0.0
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]

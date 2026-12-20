@@ -1,0 +1,5 @@
+flex-only variant eval-flex.log
+attempts_recorded=6
+metadata_clean=6 (exit 0, meta=true, metaText=1247, title present, zero timer/step/promise/uncaught errors)
+recs=0 on all attempts; same recs=0 observed on combined binary at the same time (YouTube did not serve shelf items)
+combined eval-combined.log earlier: 3 attempts, 3 clean, recs=4

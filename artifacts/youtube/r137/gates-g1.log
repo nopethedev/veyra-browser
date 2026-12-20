@@ -1,0 +1,6 @@
+cargo_test_exit=0
+layout_conformance_exit=0
+testsite_check_exit=0
+testsite_perf_exit=0
+clean_evals=6 attempts=7
+G1_GATES_DONE

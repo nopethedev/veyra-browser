@@ -1,0 +1,560 @@
+warning: unused import: `TimelineAxis`
+    --> crates/veyra-css/src/cascade.rs:1735:67
+     |
+1735 |         use crate::style::{AnimationTimelineSpec, ScrollScroller, TimelineAxis};
+     |                                                                   ^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `angle_set` is never read
+    --> crates/veyra-css/src/values.rs:2374:25
+     |
+2374 |                         angle_set = true;
+     |                         ^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `run_fired` is never read
+    --> crates/veyra-css/src/cascade.rs:1033:5
+     |
+1021 | struct ActiveTransition {
+     |        ---------------- field in this struct
+...
+1033 |     run_fired: bool,
+     |     ^^^^^^^^^
+     |
+     = note: `ActiveTransition` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `style_for_lookup` is never used
+    --> crates/veyra-css/src/cascade.rs:1685:8
+     |
+1295 | impl StyleEngine {
+     | ---------------- method in this implementation
+...
+1685 |     fn style_for_lookup(&self, node: NodeId, self_node: NodeId, self_style: &ComputedStyle) -> Option<Rc<ComputedStyle>> {
+     |        ^^^^^^^^^^^^^^^^
+
+warning: function `parse_range_edges` is never used
+    --> crates/veyra-css/src/style.rs:3974:4
+     |
+3974 | fn parse_range_edges(v: &str, end: bool) -> Vec<AnimationRangeEdge> {
+     |    ^^^^^^^^^^^^^^^^^
+
+warning: `veyra-css` (lib) generated 5 warnings (run `cargo fix --lib -p veyra-css` to apply 1 suggestion)
+warning: unused variable: `n`
+    --> crates/veyra-layout/src/layout.rs:4064:22
+     |
+4064 |             any.map(|n| String::new()).unwrap_or_default(),
+     |                      ^ help: if this is intentional, prefix it with an underscore: `_n`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates/veyra-layout/src/layout.rs:4529:9
+     |
+4529 |     let mut shift = |b: &mut LayoutBox, dx: f32, dy: f32| {
+     |         ----^^^^^
+     |         |
+     |         help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+     --> crates/veyra-layout/src/layout.rs:13995:13
+      |
+13995 |         let mut add = |col: NodeId, widths: &mut Vec<Option<f32>>, idx: &mut usize| {
+      |             ----^^^
+      |             |
+      |             help: remove this `mut`
+
+warning: field `node` is never read
+   --> crates/veyra-layout/src/layout.rs:548:5
+    |
+547 | struct ColumnRowPlan {
+    |        ------------- field in this struct
+548 |     node: NodeId,
+    |     ^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `fill_paint_bounds` is never used
+    --> crates/veyra-layout/src/layout.rs:2004:4
+     |
+2004 | fn fill_paint_bounds(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
+     |    ^^^^^^^^^^^^^^^^^
+
+warning: fields `table_node` and `heights` are never read
+    --> crates/veyra-layout/src/layout.rs:2524:5
+     |
+2522 | struct TableAppendFast {
+     |        --------------- fields in this struct
+2523 |     table_path: Vec<usize>,
+2524 |     table_node: NodeId,
+     |     ^^^^^^^^^^
+...
+2528 |     heights: Vec<Vec<usize>>,
+     |     ^^^^^^^
+
+warning: field `x` is never read
+    --> crates/veyra-layout/src/layout.rs:3490:21
+     |
+3488 |                 struct RawCell {
+     |                        ------- field in this struct
+3489 |                     pos: TableCellPos,
+3490 |                     x: f32,
+     |                     ^
+
+warning: function `collect_metrics` is never used
+    --> crates/veyra-layout/src/layout.rs:4986:4
+     |
+4986 | fn collect_metrics(
+     |    ^^^^^^^^^^^^^^^
+
+warning: function `collect_boxes` is never used
+    --> crates/veyra-layout/src/layout.rs:5092:4
+     |
+5092 | fn collect_boxes(
+     |    ^^^^^^^^^^^^^
+
+warning: function `collect_boxes_xf` is never used
+    --> crates/veyra-layout/src/layout.rs:5104:4
+     |
+5104 | fn collect_boxes_xf(
+     |    ^^^^^^^^^^^^^^^^
+
+warning: method `min_content_width_uncached` is never used
+     --> crates/veyra-layout/src/layout.rs:10102:8
+      |
+ 5653 | impl<'a> Engine<'a> {
+      | ------------------- method in this implementation
+...
+10102 |     fn min_content_width_uncached(&mut self, node: NodeId, style: &ComputedStyle, depth: u32) -> f32 {
+      |        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `width` is never read
+     --> crates/veyra-layout/src/layout.rs:14701:11
+      |
+14701 |     Box { width: f32, height: f32, skip_start: f32, skip_end: f32 },
+      |     ---   ^^^^^
+      |     |
+      |     field in this variant
+      |
+      = note: `TokenKind` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: method `is_zero` is never used
+     --> crates/veyra-layout/src/layout.rs:15053:8
+      |
+15032 | impl MarginStrut {
+      | ---------------- method in this implementation
+...
+15053 |     fn is_zero(&self) -> bool {
+      |        ^^^^^^^
+
+warning: `veyra-layout` (lib) generated 13 warnings (run `cargo fix --lib -p veyra-layout` to apply 3 suggestions)
+   Compiling veyra-paint v0.2.0-alpha.3 (/workspace/chats/6e9f74fe4042b710d4da3954/crates/veyra-paint)
+warning: unused variable: `id`
+  --> crates/veyra-ext/src/store.rs:13:17
+   |
+13 | fn update_query(id: &str) -> String {
+   |                 ^^ help: if this is intentional, prefix it with an underscore: `_id`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `0` is never read
+   --> crates/veyra-ext/src/crx.rs:374:12
+    |
+374 |     Varint(u64),
+    |     ------ ^^^
+    |     |
+    |     field in this variant
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+374 -     Varint(u64),
+374 +     Varint(()),
+    |
+
+warning: `veyra-ext` (lib) generated 2 warnings (run `cargo fix --lib -p veyra-ext` to apply 1 suggestion)
+warning: unused variable: `adapted`
+    --> crates/veyra-js/src/runtime.rs:1366:22
+     |
+1366 |                 let (adapted, data) = self.new_promise();
+     |                      ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_adapted`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `adapted`
+    --> crates/veyra-js/src/runtime.rs:2107:22
+     |
+2107 |                 let (adapted, adata) = self.new_promise();
+     |                      ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_adapted`
+
+warning: field `ops` is never read
+    --> crates/veyra-js/src/bytecode.rs:1377:9
+     |
+1371 |     struct Prof {
+     |            ---- field in this struct
+...
+1377 |         ops: u64,
+     |         ^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `base64_decode` is never used
+    --> crates/veyra-js/src/builtins.rs:5272:4
+     |
+5272 | fn base64_decode(s: &str) -> Option<Vec<u8>> {
+     |    ^^^^^^^^^^^^^
+
+warning: field `module_mode` is never read
+   --> crates/veyra-js/src/parser.rs:108:5
+    |
+ 98 | pub struct Parser {
+    |            ------ field in this struct
+...
+108 |     module_mode: bool,
+    |     ^^^^^^^^^^^
+
+warning: variant `Failed` is never constructed
+  --> crates/veyra-js/src/runtime.rs:79:5
+   |
+75 | enum ModuleAwaitAction {
+   |      ----------------- variant in this enum
+...
+79 |     Failed(JsError),
+   |     ^^^^^^
+
+warning: method `targets` is never used
+   --> crates/veyra-js/src/runtime.rs:147:8
+    |
+144 | impl Completion {
+    | --------------- method in this implementation
+...
+147 |     fn targets(&self, label: Option<&str>) -> bool {
+    |        ^^^^^^^
+
+warning: methods `resume_async`, `resume_user_body`, and `resume_user_body_inner` are never used
+    --> crates/veyra-js/src/runtime.rs:2186:8
+     |
+ 348 | impl Interp {
+     | ----------- methods in this implementation
+...
+2186 |     fn resume_async(
+     |        ^^^^^^^^^^^^
+...
+2282 |     fn resume_user_body(
+     |        ^^^^^^^^^^^^^^^^
+...
+2295 |     fn resume_user_body_inner(
+     |        ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `promise_data_of` is never used
+    --> crates/veyra-js/src/runtime.rs:7485:4
+     |
+7485 | fn promise_data_of(obj: &ObjRef) -> Option<Rc<RefCell<PromiseData>>> {
+     |    ^^^^^^^^^^^^^^^
+
+warning: `veyra-js` (lib) generated 9 warnings (run `cargo fix --lib -p veyra-js` to apply 2 suggestions)
+warning: field `base_url` is never read
+   --> crates/veyra-html/src/parser.rs:124:5
+    |
+122 | struct TreeBuilder<'a> {
+    |        ----------- field in this struct
+123 |     doc: &'a mut Document,
+124 |     base_url: Url,
+    |     ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `veyra-html` (lib) generated 1 warning
+   Compiling veyra-gpu v0.2.0-alpha.3 (/workspace/chats/6e9f74fe4042b710d4da3954/crates/veyra-gpu)
+warning: fields `vertex_wgsl` and `fragment_wgsl` are never read
+   --> crates/veyra-gpu/src/webgl/mod.rs:406:5
+    |
+396 | struct ProgramVariant {
+    |        -------------- fields in this struct
+...
+406 |     vertex_wgsl: String,
+    |     ^^^^^^^^^^^
+407 |     fragment_wgsl: String,
+    |     ^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `split_type_and_names` is never used
+    --> crates/veyra-gpu/src/webgl/glsl.rs:1065:4
+     |
+1065 | fn split_type_and_names(rest: &str) -> Option<(&str, Vec<(String, usize)>)> {
+     |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `round_up` is never used
+   --> crates/veyra-gpu/src/webgl/draw.rs:599:4
+    |
+599 | fn round_up(value: usize, align: usize) -> usize {
+    |    ^^^^^^^^
+
+   Compiling veyra-engine v0.2.0-alpha.3 (/workspace/chats/6e9f74fe4042b710d4da3954/crates/veyra-engine)
+warning: unused import: `PathBuf`
+  --> crates/veyra-engine/src/file_system.rs:11:23
+   |
+11 | use std::path::{Path, PathBuf};
+   |                       ^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `define_accessor` and `define`
+  --> crates/veyra-engine/src/media_api.rs:18:23
+   |
+18 | use veyra_js::value::{define, define_accessor};
+   |                       ^^^^^^  ^^^^^^^^^^^^^^^
+
+warning: unused imports: `Interp`, `JsError`, `ObjRef`, and `Value`
+  --> crates/veyra-engine/src/media_api.rs:19:16
+   |
+19 | use veyra_js::{Interp, JsError, ObjRef, Value};
+   |                ^^^^^^  ^^^^^^^  ^^^^^^  ^^^^^
+
+warning: unused imports: `arg` and `node_of`
+  --> crates/veyra-engine/src/media_api.rs:26:23
+   |
+26 | use crate::bindings::{arg, node_of};
+   |                       ^^^  ^^^^^^^
+
+warning: unused import: `crate::state::DomState`
+  --> crates/veyra-engine/src/media_api.rs:27:5
+   |
+27 | use crate::state::DomState;
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `layout_document`
+  --> crates/veyra-engine/src/page.rs:20:5
+   |
+20 |     layout_document, layout_document_at, FontSpec, FormControlKind, LayoutBox, LayoutTree, TextMeasure,
+   |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `ObjRef`
+  --> crates/veyra-engine/src/service_worker.rs:15:48
+   |
+15 | use veyra_js::{FetchResponse, Interp, JsError, ObjRef, Value};
+   |                                                ^^^^^^
+
+warning: unused import: `origin_string`
+  --> crates/veyra-engine/src/service_worker.rs:21:65
+   |
+21 |     decode_wire, encode_for_hub, install_worker_common_natives, origin_string, resolve_against,
+   |                                                                 ^^^^^^^^^^^^^
+
+warning: unused imports: `AnimationTimelineSpec`, `ScrollScroller`, and `TimelineInset`
+  --> crates/veyra-engine/src/waapi_api.rs:12:24
+   |
+12 | use veyra_css::style::{AnimationTimelineSpec, CompositeOperation, ScrollScroller, TimelineAxis, TimelineInset};
+   |                        ^^^^^^^^^^^^^^^^^^^^^                      ^^^^^^^^^^^^^^                ^^^^^^^^^^^^^
+
+warning: use of deprecated method `indexmap::map::IndexMap::<K, V, S>::remove`: `remove` disrupts the map order -- use `swap_remove` or `shift_remove` for explicit behavior.
+    --> crates/veyra-engine/src/bindings.rs:2898:38
+     |
+2898 |             if let Some(p) = o.props.remove(&k) {
+     |                                      ^^^^^^
+     |
+     = note: `#[warn(deprecated)]` on by default
+
+warning: `veyra-gpu` (lib) generated 3 warnings
+warning: variable does not need to be mutable
+   --> crates/veyra-engine/src/devtools.rs:499:13
+    |
+499 |         let mut line = |canvas: &mut Canvas, text: &str, color: Color, bold: bool, y: &mut f32| {
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `it`
+    --> crates/veyra-engine/src/dom_api.rs:2338:55
+     |
+2338 |             define(&o, name, it.native(name, 2, move |it, _, args| {
+     |                                                       ^^ help: if this is intentional, prefix it with an underscore: `_it`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `value`
+   --> crates/veyra-engine/src/downloads.rs:354:42
+    |
+354 |                 if let Some((start, end, value)) = attr_value(&lower, name_end, j, "srcset") {
+    |                                          ^^^^^ help: if this is intentional, prefix it with an underscore: `_value`
+
+warning: variable does not need to be mutable
+   --> crates/veyra-engine/src/media_js.rs:492:17
+    |
+492 |             let mut s = st.borrow_mut();
+    |                 ----^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates/veyra-engine/src/page.rs:673:13
+    |
+673 |         let mut current_origin = document_origin.clone();
+    |             ----^^^^^^^^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates/veyra-engine/src/page.rs:3146:13
+     |
+3146 |         let mut page_style_allocs = 0u64;
+     |             ----^^^^^^^^^^^^^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates/veyra-engine/src/page.rs:3558:20
+     |
+3558 |             (Some((mut old_boxes, mut old_texts)), Some(tree)) => {
+     |                    ----^^^^^^^^^
+     |                    |
+     |                    help: remove this `mut`
+
+warning: value assigned to `fixed_dirty_roots` is never read
+    --> crates/veyra-engine/src/page.rs:3100:37
+     |
+3100 |         let mut fixed_dirty_roots = 0u64;
+     |                                     ^^^^ this value is reassigned later and never used
+...
+3388 |             fixed_dirty_roots = dirty.len() as u64;
+     |             -------------------------------------- `fixed_dirty_roots` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `box_path_calls` is never read
+    --> crates/veyra-engine/src/page.rs:3102:34
+     |
+3102 |         let mut box_path_calls = 0u64;
+     |                                  ^^^^ this value is reassigned later and never used
+...
+3420 |             box_path_calls = stats.0;
+     |             ------------------------ `box_path_calls` is overwritten here before the previous value is read
+
+warning: value assigned to `box_path_visits` is never read
+    --> crates/veyra-engine/src/page.rs:3103:35
+     |
+3103 |         let mut box_path_visits = 0u64;
+     |                                   ^^^^ this value is reassigned later and never used
+...
+3421 |             box_path_visits = stats.1;
+     |             ------------------------- `box_path_visits` is overwritten here before the previous value is read
+
+warning: variable does not need to be mutable
+    --> crates/veyra-engine/src/page.rs:5003:9
+     |
+5003 |         mut regions: Vec<Rect>,
+     |         ----^^^^^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: unused variable: `node`
+    --> crates/veyra-engine/src/page.rs:5941:18
+     |
+5941 |         let Some(node) = focusable else {
+     |                  ^^^^ help: if this is intentional, prefix it with an underscore: `_node`
+
+warning: variable does not need to be mutable
+    --> crates/veyra-engine/src/page.rs:7587:18
+     |
+7587 |         let Some(mut fetcher) = self.image_fetcher.take() else { return };
+     |                  ----^^^^^^^
+     |                  |
+     |                  help: remove this `mut`
+
+warning: function `acc_set` is never used
+   --> crates/veyra-engine/src/media_js.rs:104:4
+    |
+104 | fn acc_set<F>(it: &mut Interp, proto: &ObjRef, name: &str, state: &Rc<RefCell<DomState>>, f: F)
+    |    ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `keep_x` is never read
+    --> crates/veyra-engine/src/page.rs:1192:12
+     |
+1192 |     Page { keep_x: Option<f32> },
+     |     ----   ^^^^^^
+     |     |
+     |     field in this variant
+     |
+     = note: `DragState` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: field `multiline` is never read
+    --> crates/veyra-engine/src/page.rs:1193:38
+     |
+1193 |     Field { node: veyra_dom::NodeId, multiline: bool },
+     |     ----- field in this variant      ^^^^^^^^^
+     |
+     = note: `DragState` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+   Compiling veyra-shell v0.2.0-alpha.3 (/workspace/chats/6e9f74fe4042b710d4da3954/crates/veyra-shell)
+warning: value assigned to `reload` is never read
+    --> crates/veyra-shell/src/lib.rs:1464:38
+     |
+1464 |             let (mut nav, mut blank, mut reload) = (None, None, false);
+     |                                      ^^^^^^^^^^ this value is reassigned later and never used
+...
+1468 |                 reload = page.reload_requested();
+     |                 -------------------------------- `reload` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `find_query`, `bookmark_button`, and `history_button` are never used
+    --> crates/veyra-shell/src/lib.rs:963:19
+     |
+ 860 | impl Shell {
+     | ---------- methods in this implementation
+...
+ 963 |     pub(crate) fn find_query(&self) -> Option<String> {
+     |                   ^^^^^^^^^^
+...
+1632 |     fn bookmark_button(&self, w: usize) -> Rect {
+     |        ^^^^^^^^^^^^^^^
+...
+1636 |     fn history_button(&self, w: usize) -> Rect {
+     |        ^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `divided` is never used
+  --> crates/veyra-shell/src/menu.rs:84:12
+   |
+42 | impl MenuItem {
+   | ------------- method in this implementation
+...
+84 |     pub fn divided(mut self) -> MenuItem {
+   |            ^^^^^^^
+
+warning: method `missing_reasons` is never used
+   --> crates/veyra-shell/src/menu.rs:304:12
+    |
+115 | impl Menu {
+    | --------- method in this implementation
+...
+304 |     pub fn missing_reasons(&self) -> Vec<&'static str> {
+    |            ^^^^^^^^^^^^^^^
+
+warning: methods `is_empty` and `ids` are never used
+  --> crates/veyra-shell/src/windows.rs:58:19
+   |
+35 | impl Windows {
+   | ------------ methods in this implementation
+...
+58 |     pub(crate) fn is_empty(&self) -> bool {
+   |                   ^^^^^^^^
+...
+67 |     pub(crate) fn ids(&self) -> Vec<u64> {
+   |                   ^^^
+
+warning: `veyra-shell` (lib) generated 5 warnings
+warning: `veyra-engine` (lib) generated 26 warnings (run `cargo fix --lib -p veyra-engine` to apply 19 suggestions)
+   Compiling veyra v0.2.0-alpha.3 (/workspace/chats/6e9f74fe4042b710d4da3954)
+    Finished `release` profile [optimized] target(s) in 28.18s

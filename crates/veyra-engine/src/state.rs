@@ -237,6 +237,13 @@ pub struct DomState {
     /// Dirty roots handled by incremental restyle passes per rebuild.
     pub style_restyle_roots: u64,
     pub style_restyle_roots_max: u64,
+    /// Geometry-read flushes (`clientWidth`, `scrollTop`, ...): active
+    /// calls, how many needed a full layout, and their style/layout times.
+    pub flush_layout_calls: u64,
+    pub flush_layout_full: u64,
+    pub flush_layout_ns: u64,
+    pub flush_style_ns: u64,
+    pub flush_layout_only_ns: u64,
     /// Reused buffers for the incremental restyle loop, so a frame that
     /// touches a few nodes does not allocate fresh containers each time.
     restyle_nodes_buf: Vec<NodeId>,
@@ -453,6 +460,11 @@ impl DomState {
             style_map_scans_max: 0,
             style_restyle_roots: 0,
             style_restyle_roots_max: 0,
+            flush_layout_calls: 0,
+            flush_layout_full: 0,
+            flush_layout_ns: 0,
+            flush_style_ns: 0,
+            flush_layout_only_ns: 0,
             restyle_nodes_buf: Vec::new(),
             restyle_patched_buf: Vec::new(),
             restyle_patch_buf: Vec::new(),
@@ -1578,6 +1590,14 @@ impl DomState {
             }).unwrap_or(false);
         if !style_only {
             self.geom_epoch += 1;
+            // Non-style attributes can move boxes without changing computed
+            // style (an image's width, an input's size). Queue their target
+            // for the incremental reflow so the geometry-read flush can try a
+            // subtree reflow instead of a full document layout when no style
+            // snapshot points at the dirty box.
+            if m.kind == "attributes" && self.doc.is_element(m.target) {
+                self.flush_dirty.insert(m.target);
+            }
         }
         // The style/layout generation: geometry reads re-run layout only
         // when this moved, so inert mutations above leave it alone.

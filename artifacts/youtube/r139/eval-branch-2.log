@@ -1,0 +1,21 @@
+[tasks] microtasks count=17 elapsed=1.345398311s jobs=17 job_ms=1345.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=2.042362557s jobs=30 job_ms=2042.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=2.052398677s jobs=9 job_ms=2052.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=3.786015404s jobs=180 job_ms=3785.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=1.27699936s jobs=30 job_ms=1277.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=6 elapsed=1.0936436s jobs=6 job_ms=1093.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=42 elapsed=36.086389ms jobs=42 job_ms=36.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=1.591800816s jobs=180 job_ms=1591.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=1.198056863s jobs=2 job_ms=1198.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=6 elapsed=1.361268628s jobs=6 job_ms=1361.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=2.418712363s jobs=180 job_ms=2418.6 hooks=1 hook_true=0 hook_ms=0.0
+{"meta":false,"metaText":0,"recs":0,"elements":1689,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+[tasks] microtasks count=275 elapsed=8.527067876s jobs=275 job_ms=8527.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=491 elapsed=21.233363478s jobs=491 job_ms=21233.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=5.512209492s jobs=266 job_ms=5512.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=195.358785ms jobs=4 job_ms=195.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=234 elapsed=2.748527148s jobs=234 job_ms=2748.4 hooks=1 hook_true=0 hook_ms=0.0
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
