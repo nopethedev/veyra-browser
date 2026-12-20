@@ -1,0 +1,279 @@
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 719.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6104 dirty=3
+FLUSH layout seq=6104 total_ms=3.2 style_ms=0.1 layout_ms=3.1
+FLUSHCOST seq=6104 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:3 attr:0 style:0 other:0] roots=[span#(unknown),div#(unknown),h1#title(unknown)] style_ms=0.1 collect_ms=0.0 select_ms=0.0 layout_ms=0.1 finish_ms=0.1 import_ms=0.4 total_ms=3.6 sub_boxes=1 sub_nodes=1 tree_boxes=3941 tree_nodes=3941 cand_tag=div cand_id=#141 cand_class=avatar
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 719.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH incremental seq=6109 dirty=3
+FLUSH layout seq=6109 total_ms=125.9 style_ms=0.1 layout_ms=125.8
+FLUSHCOST seq=6109 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:2 attr:1 style:0 other:0] roots=[div#(unknown),span#(unknown),h1#title(unknown)] style_ms=0.1 collect_ms=0.0 select_ms=0.0 layout_ms=119.3 finish_ms=2.1 import_ms=0.5 total_ms=126.4 sub_boxes=3941 sub_nodes=3941 tree_boxes=3941 tree_nodes=3941 cand_tag=html cand_id=#1 cand_class=
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 907.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6113 dirty=3
+FLUSH layout seq=6113 total_ms=3.4 style_ms=0.4 layout_ms=3.0
+FLUSHCOST seq=6113 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:1 attr:2 style:0 other:0] roots=[div#(unknown),span#(unknown),h1#title(unknown)] style_ms=0.4 collect_ms=0.0 select_ms=0.0 layout_ms=0.2 finish_ms=0.0 import_ms=0.6 total_ms=4.0 sub_boxes=1 sub_nodes=1 tree_boxes=3941 tree_nodes=3941 cand_tag=div cand_id=#163 cand_class=avatar
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 907.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH incremental seq=6118 dirty=3
+FLUSH layout seq=6118 total_ms=132.0 style_ms=0.1 layout_ms=131.9
+FLUSHCOST seq=6118 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:2 attr:1 style:0 other:0] roots=[div#(unknown),span#(unknown),h1#title(unknown)] style_ms=0.1 collect_ms=0.0 select_ms=0.0 layout_ms=125.2 finish_ms=2.2 import_ms=0.6 total_ms=132.6 sub_boxes=3941 sub_nodes=3941 tree_boxes=3941 tree_nodes=3941 cand_tag=html cand_id=#1 cand_class=
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1093.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6122 dirty=3
+FLUSH layout seq=6122 total_ms=2.8 style_ms=0.4 layout_ms=2.5
+FLUSHCOST seq=6122 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:1 attr:2 style:0 other:0] roots=[span#(unknown),div#(unknown),h1#title(unknown)] style_ms=0.4 collect_ms=0.0 select_ms=0.0 layout_ms=0.1 finish_ms=0.0 import_ms=0.7 total_ms=3.5 sub_boxes=1 sub_nodes=1 tree_boxes=3941 tree_nodes=3941 cand_tag=div cand_id=#185 cand_class=avatar
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1093.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH incremental seq=6127 dirty=3
+FLUSH layout seq=6127 total_ms=127.3 style_ms=0.0 layout_ms=127.3
+FLUSHCOST seq=6127 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:2 attr:1 style:0 other:0] roots=[div#(unknown),span#(unknown),h1#title(unknown)] style_ms=0.0 collect_ms=0.0 select_ms=0.0 layout_ms=120.9 finish_ms=2.0 import_ms=0.6 total_ms=128.0 sub_boxes=3941 sub_nodes=3941 tree_boxes=3941 tree_nodes=3941 cand_tag=html cand_id=#1 cand_class=
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1281.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6131 dirty=3
+FLUSH layout seq=6131 total_ms=2.7 style_ms=0.4 layout_ms=2.3
+FLUSHCOST seq=6131 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:1 attr:2 style:0 other:0] roots=[div#(unknown),span#(unknown),h1#title(unknown)] style_ms=0.4 collect_ms=0.0 select_ms=0.0 layout_ms=0.1 finish_ms=0.0 import_ms=0.6 total_ms=3.3 sub_boxes=1 sub_nodes=1 tree_boxes=3941 tree_nodes=3941 cand_tag=div cand_id=#207 cand_class=avatar
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1281.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH incremental seq=6136 dirty=3
+FLUSH layout seq=6136 total_ms=127.5 style_ms=0.0 layout_ms=127.5
+FLUSHCOST seq=6136 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:2 attr:1 style:0 other:0] roots=[span#(unknown),div#(unknown),h1#title(unknown)] style_ms=0.0 collect_ms=0.0 select_ms=0.0 layout_ms=120.9 finish_ms=2.1 import_ms=0.6 total_ms=128.2 sub_boxes=3941 sub_nodes=3941 tree_boxes=3941 tree_nodes=3941 cand_tag=html cand_id=#1 cand_class=
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1467.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6140 dirty=3
+FLUSH layout seq=6140 total_ms=2.9 style_ms=0.4 layout_ms=2.5
+FLUSHCOST seq=6140 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:1 attr:2 style:0 other:0] roots=[div#(unknown),span#(unknown),h1#title(unknown)] style_ms=0.4 collect_ms=0.0 select_ms=0.0 layout_ms=0.1 finish_ms=0.0 import_ms=0.6 total_ms=3.5 sub_boxes=1 sub_nodes=1 tree_boxes=3941 tree_nodes=3941 cand_tag=div cand_id=#229 cand_class=avatar
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 63.0, h: 24.0 }
+[incremental] candidate <span> id=None w 63.0->63.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1467.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH incremental seq=6145 dirty=3
+FLUSH layout seq=6145 total_ms=126.1 style_ms=0.0 layout_ms=126.1
+FLUSHCOST seq=6145 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:2 attr:1 style:0 other:0] roots=[div#(unknown),span#(unknown),h1#title(unknown)] style_ms=0.0 collect_ms=0.0 select_ms=0.0 layout_ms=119.0 finish_ms=2.5 import_ms=0.8 total_ms=126.9 sub_boxes=3941 sub_nodes=3941 tree_boxes=3941 tree_nodes=3941 cand_tag=html cand_id=#1 cand_class=
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1655.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6149 dirty=3
+FLUSH layout seq=6149 total_ms=2.9 style_ms=0.5 layout_ms=2.4
+FLUSHCOST seq=6149 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:1 attr:2 style:0 other:0] roots=[span#(unknown),div#(unknown),h1#title(unknown)] style_ms=0.5 collect_ms=0.0 select_ms=0.0 layout_ms=0.1 finish_ms=0.0 import_ms=0.7 total_ms=3.5 sub_boxes=1 sub_nodes=1 tree_boxes=3941 tree_nodes=3941 cand_tag=div cand_id=#251 cand_class=avatar
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1655.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH incremental seq=6154 dirty=3
+FLUSH layout seq=6154 total_ms=129.7 style_ms=0.0 layout_ms=129.6
+FLUSHCOST seq=6154 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:2 attr:1 style:0 other:0] roots=[span#(unknown),div#(unknown),h1#title(unknown)] style_ms=0.0 collect_ms=0.0 select_ms=0.0 layout_ms=123.1 finish_ms=2.1 import_ms=0.7 total_ms=130.3 sub_boxes=3941 sub_nodes=3941 tree_boxes=3941 tree_nodes=3941 cand_tag=html cand_id=#1 cand_class=
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1841.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6158 dirty=3
+FLUSH layout seq=6158 total_ms=2.6 style_ms=0.4 layout_ms=2.2
+FLUSHCOST seq=6158 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:1 attr:2 style:0 other:0] roots=[span#(unknown),div#(unknown),h1#title(unknown)] style_ms=0.4 collect_ms=0.0 select_ms=0.0 layout_ms=0.1 finish_ms=0.0 import_ms=0.5 total_ms=3.1 sub_boxes=1 sub_nodes=1 tree_boxes=3941 tree_nodes=3941 cand_tag=div cand_id=#273 cand_class=avatar
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 1841.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+FLUSH incremental seq=6163 dirty=3
+FLUSH layout seq=6163 total_ms=126.6 style_ms=0.0 layout_ms=126.5
+FLUSHCOST seq=6163 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:2 attr:1 style:0 other:0] roots=[span#(unknown),div#(unknown),h1#title(unknown)] style_ms=0.0 collect_ms=0.0 select_ms=0.0 layout_ms=118.0 finish_ms=2.9 import_ms=0.7 total_ms=127.3 sub_boxes=3941 sub_nodes=3941 tree_boxes=3941 tree_nodes=3941 cand_tag=html cand_id=#1 cand_class=
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=3 h 768.0->768.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 2029.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
+FLUSH incremental seq=6167 dirty=3
+FLUSH layout seq=6167 total_ms=3.3 style_ms=0.7 layout_ms=2.6
+FLUSHCOST seq=6167 getter=clientWidth kind=incremental raw_dirty=3 dirty=3 top_root=h1#title. top_cause=childList causes=[childList:1 attr:2 style:0 other:0] roots=[div#(unknown),span#(unknown),h1#title(unknown)] style_ms=0.7 collect_ms=0.0 select_ms=0.0 layout_ms=0.1 finish_ms=0.0 import_ms=0.8 total_ms=4.1 sub_boxes=1 sub_nodes=1 tree_boxes=3941 tree_nodes=3941 cand_tag=div cand_id=#295 cand_class=avatar
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <h1> id=Some("title") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 16.0, y: 428.0, w: 696.0, h: 21.0 }
+[incremental] candidate <h1> id=Some("title") w 696.0->696.0 h 21.0->21.0 delta=0.0 boxes=1
+[incremental] accepted: <h1> id=Some("title") nodes=1 h 21.0->21.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <span> id=None class=Some("chip") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 16.0, y: 453.0, w: 72.0, h: 24.0 }
+[incremental] candidate <span> id=None w 72.0->72.0 h 24.0->24.0 delta=0.0 boxes=1
+[incremental] accepted: <span> id=None nodes=1 h 24.0->24.0 delta=0.0
+[incremental] flex-reject <body> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("avatar") kind=Block pos=Static float=None h_auto=false old_h=Px(32.0) new_h=Some("Px(32.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 22.0, y: 2029.0, w: 32.0, h: 32.0 }
+[incremental] candidate <div> id=None w 32.0->32.0 h 32.0->32.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 32.0->32.0 delta=0.0
