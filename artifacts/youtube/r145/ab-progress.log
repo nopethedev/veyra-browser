@@ -1,0 +1,37 @@
+START 19:33:50 nproc=4 load=0.34 1.41 1.50 1/121 1412
+START pos=1 side=base idx=1 attempt=1 nproc=4 load_before="0.34 1.41 1.50 1/121 1415" time=19:33:50
+END pos=1 side=base idx=1 attempt=1 rc=0 nproc=4 load_after="0.70 1.21 1.41 1/120 1555" time=19:35:47
+START pos=2 side=branch idx=1 attempt=1 nproc=4 load_before="0.70 1.21 1.41 1/120 1561" time=19:35:47
+END pos=2 side=branch idx=1 attempt=1 rc=0 nproc=4 load_after="0.92 1.11 1.34 1/110 1704" time=19:38:13
+INVALID pos=2 side=branch idx=1 attempt=1
+START pos=2 side=branch idx=1 attempt=2 nproc=4 load_before="0.93 1.11 1.34 1/110 1710" time=19:38:13
+END pos=2 side=branch idx=1 attempt=2 rc=0 nproc=4 load_after="0.98 1.08 1.31 1/117 1846" time=19:39:33
+START pos=3 side=base idx=2 attempt=1 nproc=4 load_before="0.98 1.08 1.31 1/117 1852" time=19:39:33
+END pos=3 side=base idx=2 attempt=1 rc=0 nproc=4 load_after="0.97 1.05 1.28 1/117 1934" time=19:40:42
+START pos=4 side=branch idx=2 attempt=1 nproc=4 load_before="0.97 1.05 1.28 1/117 1940" time=19:40:42
+END pos=4 side=branch idx=2 attempt=1 rc=0 nproc=4 load_after="1.00 1.03 1.25 1/117 2038" time=19:42:05
+START pos=5 side=base idx=3 attempt=1 nproc=4 load_before="1.00 1.03 1.25 1/117 2044" time=19:42:05
+END pos=5 side=base idx=3 attempt=1 rc=0 nproc=4 load_after="0.96 1.01 1.22 1/117 2148" time=19:43:23
+START pos=6 side=branch idx=3 attempt=1 nproc=4 load_before="0.96 1.01 1.22 1/117 2154" time=19:43:23
+END pos=6 side=branch idx=3 attempt=1 rc=0 nproc=4 load_after="0.97 1.00 1.19 1/117 2252" time=19:44:47
+START pos=7 side=base idx=4 attempt=1 nproc=4 load_before="0.97 1.00 1.19 1/117 2258" time=19:44:47
+END pos=7 side=base idx=4 attempt=1 rc=0 nproc=4 load_after="0.96 1.00 1.17 1/117 2348" time=19:46:06
+START pos=8 side=branch idx=4 attempt=1 nproc=4 load_before="0.96 1.00 1.17 1/117 2354" time=19:46:06
+END pos=8 side=branch idx=4 attempt=1 rc=0 nproc=4 load_after="0.87 0.97 1.14 1/117 2474" time=19:47:41
+START pos=9 side=base idx=5 attempt=1 nproc=4 load_before="0.87 0.97 1.14 1/117 2480" time=19:47:41
+END pos=9 side=base idx=5 attempt=1 rc=0 nproc=4 load_after="0.99 0.99 1.14 2/117 2558" time=19:48:48
+START pos=10 side=branch idx=5 attempt=1 nproc=4 load_before="0.99 0.99 1.14 1/117 2564" time=19:48:48
+END pos=10 side=branch idx=5 attempt=1 rc=0 nproc=4 load_after="0.91 0.97 1.11 1/117 2659" time=19:50:11
+START pos=11 side=base idx=6 attempt=1 nproc=4 load_before="0.91 0.97 1.11 1/117 2665" time=19:50:11
+END pos=11 side=base idx=6 attempt=1 rc=0 nproc=4 load_after="0.80 0.92 1.07 1/118 2801" time=19:51:52
+START pos=12 side=branch idx=6 attempt=1 nproc=4 load_before="0.80 0.92 1.07 1/118 2807" time=19:51:53
+END pos=12 side=branch idx=6 attempt=1 rc=0 nproc=4 load_after="0.91 0.93 1.06 1/118 2898" time=19:53:11
+START pos=13 side=base idx=7 attempt=1 nproc=4 load_before="0.91 0.93 1.06 1/118 2904" time=19:53:11
+END pos=13 side=base idx=7 attempt=1 rc=0 nproc=4 load_after="0.98 0.95 1.05 1/118 2994" time=19:54:32
+START pos=14 side=branch idx=7 attempt=1 nproc=4 load_before="0.98 0.95 1.05 1/118 3000" time=19:54:32
+END pos=14 side=branch idx=7 attempt=1 rc=0 nproc=4 load_after="1.00 0.96 1.04 1/118 3108" time=19:55:52
+START pos=15 side=base idx=8 attempt=1 nproc=4 load_before="1.00 0.96 1.04 1/118 3114" time=19:55:52
+END pos=15 side=base idx=8 attempt=1 rc=0 nproc=4 load_after="1.00 0.98 1.03 1/117 3225" time=19:57:39
+START pos=16 side=branch idx=8 attempt=1 nproc=4 load_before="1.00 0.98 1.03 1/117 3231" time=19:57:39
+END pos=16 side=branch idx=8 attempt=1 rc=0 nproc=4 load_after="1.08 1.01 1.04 1/117 3329" time=19:59:06
+DONE 19:59:06

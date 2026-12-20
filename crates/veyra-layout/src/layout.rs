@@ -2439,6 +2439,12 @@ pub fn relayout_subtree(
             groups.push((candidate_path, vec![*n]));
         }
     }
+    if groups.is_empty() && !append_handled {
+        // Every dirty root was detached from the document, so no layout box can
+        // change. Keep the cached tree instead of falling back to a full pass.
+        tree.last_single_unchanged = true;
+        return true;
+    }
     groups.sort_by(|a, b| a.0.cmp(&b.0));
     let mut merged: Vec<(Vec<usize>, Vec<NodeId>)> = Vec::new();
     for (cp, nodes) in groups {

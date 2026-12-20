@@ -4307,7 +4307,7 @@ impl Page {
     /// paint pass. A browser flushes layout on these reads; pages rely on it to
     /// size themselves (they measure a node right after inserting it).
     pub fn flush_layout(state: &Rc<RefCell<DomState>>) {
-        let (fonts, viewport, old_styles, pending_before_restyle, full_restyles_before) = {
+        let (fonts, viewport) = {
             let s = state.borrow();
             let key = (s.mutation_seq, s.styles_seq);
             if s.layout_key == Some(key) {
@@ -4323,19 +4323,7 @@ impl Page {
                 Some(f) => f.clone(),
                 None => return,
             };
-            let restyle_pending = s.styles_seq != s.mutation_seq;
-            // A full restyle replaces the whole style map and clears the
-            // layout dirty sets. Keep the previous style pointers and the
-            // pending dirty roots so a geometry read that triggered that full
-            // restyle can still diff what actually changed and reflow only
-            // those roots instead of doing a whole-document layout.
-            let old_styles = if restyle_pending { Some(s.styles.styles.clone()) } else { None };
-            let pending = if restyle_pending {
-                s.flush_dirty.iter().chain(s.layout_dirty.iter()).copied().collect::<Vec<_>>()
-            } else {
-                Vec::new()
-            };
-            (fonts, s.viewport, old_styles, pending, s.full_restyles)
+            (fonts, s.viewport)
         };
         // Styles before layout: a node added since the last full pass has no
         // computed style yet, and an unstyled node is dropped from layout, so
@@ -4364,29 +4352,10 @@ impl Page {
             }
         }
         let layout_started = std::time::Instant::now();
-        let mut full_restyle_geometry_current = false;
+        let mut geometry_current_without_layout = false;
         let dirty: Vec<NodeId> = {
             let mut s = state.borrow_mut();
-            let full_restyle_happened = s.full_restyles != full_restyles_before;
             let mut dirty: Vec<NodeId> = s.flush_dirty.drain().collect();
-            if full_restyle_happened {
-                dirty.extend(pending_before_restyle.iter().copied());
-                if let Some(old) = &old_styles {
-                    for (n, old_style) in old.iter() {
-                        match s.styles.styles.get(n) {
-                            Some(new_style)
-                                if Rc::ptr_eq(old_style, new_style) || **old_style == **new_style => {}
-                            Some(new_style) if old_style.same_layout(new_style) => {}
-                            _ => dirty.push(*n),
-                        }
-                    }
-                    for n in s.styles.styles.keys() {
-                        if !old.contains_key(n) {
-                            dirty.push(*n);
-                        }
-                    }
-                }
-            }
             if dirty.len() > 1 {
                 let mut seen = HashSet::new();
                 dirty.retain(|n| seen.insert(*n));
@@ -4402,16 +4371,27 @@ impl Page {
                     true
                 });
             }
-            if full_restyle_happened && dirty.is_empty() {
-                // The full restyle only changed paint-level properties; the
-                // existing boxes are still exact.
+            // Detached dirty roots have no box in the layout tree. When no
+            // connected root remains and the cached tree is current, the
+            // geometry boxes are still exact: return them without layout.
+            let no_layout_roots = dirty.iter().all(|n| !s.doc.is_in_document(*n));
+            let tree_current = s
+                .flush_tree
+                .as_ref()
+                .map(|(_, tree)| tree.viewport == viewport)
+                .unwrap_or(false);
+            if no_layout_roots
+                && tree_current
+                && !s.layout_full
+                && !s.styles.uses_anchor_positioning()
+            {
                 s.layout_key = Some((s.mutation_seq, s.styles_seq));
                 s.boxes_epoch = s.geom_epoch;
-                full_restyle_geometry_current = true;
+                geometry_current_without_layout = true;
             }
             dirty
         };
-        if full_restyle_geometry_current {
+        if geometry_current_without_layout {
             if state.borrow().styles.has_scroll_timeline_animations() {
                 update_timeline_env_from_state(state, viewport);
             }
@@ -4467,11 +4447,10 @@ impl Page {
         let flush_layout_time = layout_started.elapsed();
         if std::env::var_os("VEYRA_DEBUG_FLUSH").is_some() {
             eprintln!(
-                "FLUSH {} seq={} dirty={} restyle_diff={}",
+                "FLUSH {} seq={} dirty={}",
                 if used_incremental { "incremental" } else { "full" },
                 state.borrow().mutation_seq,
-                dirty.len(),
-                old_styles.is_some()
+                dirty.len()
             );
         }
         if std::env::var_os("VEYRA_DEBUG_FLUSH").is_some() {

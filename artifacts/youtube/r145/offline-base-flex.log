@@ -1,0 +1,18 @@
+run 1: load_before="1.14 1.93 1.65" load_after="0.96 1.86 1.64" wall_ms=1898.1 layout_ms=736 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=640.7 dirty_roots_collected=15 boxes_laid=45060 paint_ms=214 paint_check_diff=0 errors=0 elements=5515
+run 2: load_before="0.96 1.86 1.64" load_after="0.97 1.85 1.63" wall_ms=2242.5 layout_ms=854 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=826.7 dirty_roots_collected=15 boxes_laid=45060 paint_ms=192 paint_check_diff=0 errors=0 elements=5515
+run 3: load_before="0.97 1.85 1.63" load_after="0.89 1.81 1.62" wall_ms=2355 layout_ms=856 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=842.4 dirty_roots_collected=15 boxes_laid=45060 paint_ms=291 paint_check_diff=0 errors=0 elements=5515
+run 4: load_before="0.89 1.81 1.62" load_after="0.91 1.78 1.61" wall_ms=2218.6 layout_ms=841 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=777.1 dirty_roots_collected=15 boxes_laid=45060 paint_ms=248 paint_check_diff=0 errors=0 elements=5515
+run 5: load_before="0.91 1.78 1.61" load_after="0.77 1.72 1.60" wall_ms=2012.8 layout_ms=758 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=693.4 dirty_roots_collected=15 boxes_laid=45060 paint_ms=248 paint_check_diff=0 errors=0 elements=5515
+key,min,median,spread
+wall_ms,1898.1,2218.6,456.9000000000001
+layout_ms,736,841,120
+flush_layout_ms,640.7,777.1,201.69999999999993
+paint_ms,192,248,99
+flush_layout_calls,15,15,0
+full_layouts,1,1,0
+subtree_layouts,15,15,0
+flush_layout_full,0,0,0
+dirty_roots_collected,15,15,0
+boxes_laid,45060,45060,0
+paint_check_diff,0,0,0
+errors,0,0,0
