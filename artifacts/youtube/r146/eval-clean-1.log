@@ -1,0 +1,30 @@
+[tasks] microtasks count=17 elapsed=400.340256ms jobs=17 job_ms=400.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=279.14915ms jobs=9 job_ms=279.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=360.706555ms jobs=30 job_ms=360.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=853.701464ms jobs=180 job_ms=853.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=7 elapsed=830.822778ms jobs=7 job_ms=830.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=347.099674ms jobs=2 job_ms=347.1 hooks=1 hook_true=0 hook_ms=0.0
+undefined
+[tasks] microtasks count=180 elapsed=790.468715ms jobs=180 job_ms=790.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=263 elapsed=3.124097334s jobs=263 job_ms=3124.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=491 elapsed=5.694340419s jobs=491 job_ms=5694.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=264 elapsed=831.822087ms jobs=264 job_ms=831.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=53.363605ms jobs=4 job_ms=53.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=119 elapsed=7.930324794s jobs=119 job_ms=7930.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=19 elapsed=94.123237ms jobs=19 job_ms=94.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=1.08160426s jobs=180 job_ms=1081.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=746.197127ms jobs=180 job_ms=746.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=983.05931ms jobs=180 job_ms=983.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=35 elapsed=146.483826ms jobs=35 job_ms=146.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=812.381005ms jobs=180 job_ms=812.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=5 elapsed=32.807157ms jobs=5 job_ms=32.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=910.851946ms jobs=180 job_ms=910.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=35 elapsed=576.821642ms jobs=35 job_ms=576.8 hooks=1 hook_true=0 hook_ms=0.0
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+console: info: WATCH_PROBE {"meta":true,"metaText":1247,"recs":4,"elements":3580,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+console: error: Uncaught (in promise) Error: Bj
+Error: Bj
+    at line 2403

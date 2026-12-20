@@ -238,9 +238,18 @@ Layout is lower in all 8 pairs (median -7.7 s), flush lower in 5/8, full passes 
 
 ### Gates on `main` after merge
 
-<!--GATES-->
+Merge commit on `main`: `b63dde1` (`r146-incremental-flush` commit `b8d0f59`, rebased onto latest `main` `bcc00e2` before the merge; `r145` evidence kept). All gates ran on `main` after the merge (`gates-progress.log`, logs in `artifacts/youtube/r146/`):
+
+- `cargo test --workspace` run 1: rc 0; run 2: rc 0. Both logs have 96 `test result: ok` lines and no failed test.
+- Layout conformance: `TOTAL 155/155 cases match Chromium (tolerance 1.5px)`, rc 0.
+- Testsite check: `veyra: 164/164 pass, 0 fail`, `chromium: 164/164 pass, 0 fail`, `RESULT: OK (164/164 in both engines)`, rc 0.
+- Testsite perf (`--rowmut=1 --boxcheck=1 --bottomcheck=1 --scrollcheck=24`, 200 frames): rc 0. ROWCHECK insert/remove/settle `boxes_diff=0 table_diff=0 metrics_diff=0 text_diff=0 image_diff=0 content_diff=0 exact_diff=0 max_delta=0.0000`; `BOTTOMCHECK differing_bytes=0`; `paint_check_diff=0`; `scroll_check_maxdiff=0`. The single `errors=1` entry is the testsite's intentional `boom-test` timer error, same as r145.
+- Clean-HOME watch evals: `eval-clean-2.log`, `eval-clean-3.log` and rerun `eval-clean-1b.log` each rc 0 with `WATCH_PROBE` `meta=true recs=4 metaText=1247` and no console errors. The first `eval-clean-1.log` also exited 0 with the same probe but logged one page-script `Uncaught (in promise) Error: Bj`; it was replaced by the clean rerun `eval-clean-1b.log` and the log is kept for transparency.
+- Paint runs 1–3: all rc 0, settled true, meta true, metaText 1247, recs 4, `paint_check_diff=0`, `errors=0` (flush-full 6/6/7, full passes 5/4/4).
+
 
 
 ## 8. Disk and cleanup
 
-<!--DISK-->
+Removed `$HOME/target-r146` (34G) and `$HOME/target-r146-base` (1.1G) and all temporary clean-HOME directories after the gates; also removed untracked intermediate profiles not referenced here. End state: `df -h /workspace` -> `/dev/vdc 99G 7.7G 91G 8% /workspace` (91G free). Only pre-existing untracked `veyra-android-v0.2.0-alpha.4.apk` remains outside the committed evidence; the working tree is otherwise clean on `main` at the merge plus evidence commits.
+
