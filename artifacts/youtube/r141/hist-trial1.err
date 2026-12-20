@@ -1,0 +1,1319 @@
+[incremental] skip detached <div> id=Some("player-placeholder")
+[incremental] skip detached <div> id=Some("movie_player")
+[incremental] skip detached <div> id=None
+[incremental] root-meet dirty#0 <script> id=None class=None path=[]
+[incremental] root-meet dirty#1 <div> id=Some("player-api") class=Some("round ") path=[0, 1, 0]
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=44
+[incremental] accepted: <html> id=None nodes=2 h 768.0->768.0 delta=0.0
+[incremental] pick <div> id=None class=Some("html5-video-container") kind=Block pos=Relative float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 154.29688 }
+[incremental] candidate <div> id=None w 550.0->550.0 h 154.3->0.0 delta=-154.3 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 154.3->0.0 delta=-154.3
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=3
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=3
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+[incremental] root-meet dirty#0 <script> id=None class=None path=[]
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=44
+[incremental] accepted: <html> id=None nodes=1 h 768.0->768.0 delta=0.0
+[incremental] root-meet dirty#0 <script> id=None class=None path=[]
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=44
+[incremental] accepted: <html> id=None nodes=1 h 768.0->768.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=3
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+[incremental] pick <div> id=None class=Some("html5-video-container") kind=Block pos=Relative float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 0.0 }
+[incremental] candidate <div> id=None w 550.0->550.0 h 0.0->0.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 0.0->0.0 delta=0.0
+[incremental] skip detached <div> id=None
+[incremental] pick <div> id=None class=Some("html5-video-container") kind=Block pos=Relative float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 0.0 }
+[incremental] candidate <div> id=None w 550.0->550.0 h 0.0->0.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 0.0->0.0 delta=0.0
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=16
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 309.4->309.4 delta=0.0
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <button> id=None
+[incremental] skip detached <div> id=None
+[incremental] pick <div> id=None class=Some("ytp-spinner-rotator") kind=Block pos=Absolute float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 267.0, y: 202.6875, w: 64.0, h: 64.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] skip detached <button> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <a> id=None
+[incremental] skip detached <button> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=47
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 309.4->309.4 delta=0.0
+[incremental] skip detached <svg> id=None
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 24.0, y: 333.375, w: 550.0, h: 56.0 }
+[incremental] fixed-box-change old=(24.0, 333.375, 550.0, 56.0) new=(24.0, 333.375, 550.0, 59.0) delta=3.00 dx=0.00 dy=0.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <div> id=None
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 24.0, y: 333.375, w: 550.0, h: 56.0 }
+[incremental] fixed-box-change old=(24.0, 333.375, 550.0, 56.0) new=(24.0, 333.375, 550.0, 59.0) delta=3.00 dx=0.00 dy=0.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] skip detached <div> id=None
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 24.0, y: 333.375, w: 550.0, h: 56.0 }
+[incremental] fixed-box-change old=(24.0, 333.375, 550.0, 56.0) new=(24.0, 333.375, 550.0, 59.0) delta=3.00 dx=0.00 dy=0.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] skip detached <div> id=None
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 24.0, y: 333.375, w: 550.0, h: 56.0 }
+[incremental] fixed-box-change old=(24.0, 333.375, 550.0, 56.0) new=(24.0, 333.375, 550.0, 59.0) delta=3.00 dx=0.00 dy=0.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] skip detached <div> id=None
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 24.0, y: 333.375, w: 550.0, h: 56.0 }
+[incremental] fixed-box-change old=(24.0, 333.375, 550.0, 56.0) new=(24.0, 333.375, 550.0, 59.0) delta=3.00 dx=0.00 dy=0.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <button> id=None
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 24.0, y: 333.375, w: 550.0, h: 56.0 }
+[incremental] fixed-box-change old=(24.0, 333.375, 550.0, 56.0) new=(24.0, 333.375, 550.0, 59.0) delta=3.00 dx=0.00 dy=0.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] skip detached <button> id=None
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 24.0, y: 333.375, w: 550.0, h: 56.0 }
+[incremental] fixed-box-change old=(24.0, 333.375, 550.0, 56.0) new=(24.0, 333.375, 550.0, 59.0) delta=3.00 dx=0.00 dy=0.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 24.0, y: 333.375, w: 550.0, h: 56.0 }
+[incremental] fixed-box-change old=(24.0, 333.375, 550.0, 56.0) new=(24.0, 333.375, 550.0, 59.0) delta=3.00 dx=0.00 dy=0.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 24.0, y: 333.375, w: 550.0, h: 56.0 }
+[incremental] declined: the candidate width inputs changed
+[incremental] skip detached <button> id=None
+[incremental] skip detached <div> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=79
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+[incremental] skip detached <button> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=84
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <button> id=None
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <button> id=None
+[incremental] skip detached <button> id=None
+[incremental] skip detached <button> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=84
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+[incremental] skip detached <div> id=None
+[incremental] skip detached <text> id=None
+[incremental] pick <div> id=None class=Some("ytp-overlay-top-right") kind=Block pos=Absolute float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 36.0, y: 88.0, w: 526.0, h: 0.0 }
+[incremental] candidate <div> id=None w 526.0->526.0 h 0.0->0.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 0.0->0.0 delta=0.0
+[incremental] pick <div> id=None class=Some("ytp-overlay-bottom-left") kind=Block pos=Absolute float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 36.0, y: 309.375, w: 526.0, h: 0.0 }
+[incremental] candidate <div> id=None w 526.0->526.0 h 0.0->0.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 0.0->0.0 delta=0.0
+[incremental] pick <div> id=None class=Some("ytp-hover-progress") kind=Block pos=Absolute float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 36.0, y: 327.375, w: 526.0, h: 6.0 }
+[incremental] declined: the candidate block is translucent
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible playing-mode buffering-mode unstarted-mode ytp-hide-info-bar") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=80
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <button> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible playing-mode buffering-mode unstarted-mode ytp-hide-info-bar") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=82
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 309.4->309.4 delta=0.0
+[incremental] skip detached <svg> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible playing-mode buffering-mode unstarted-mode ytp-hide-info-bar ytp-disable-bottom-gradient") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=85
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+[incremental] pick <div> id=None class=Some("html5-video-container") kind=Block pos=Relative float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 0.0 }
+[incremental] candidate <div> id=None w 550.0->550.0 h 0.0->0.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 0.0->0.0 delta=0.0
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 36.0, y: 333.375, w: 526.0, h: 56.0 }
+[incremental] fixed-box-change old=(36.0, 333.375, 526.0, 56.0) new=(36.0, 333.375, 526.0, 59.0) delta=3.00 dx=0.00 dy=0.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible playing-mode buffering-mode unstarted-mode ytp-hide-info-bar ytp-disable-bottom-gradient") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=77
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=77
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+[incremental] pick <div> id=None class=Some("ytp-scrubber-button ytp-swatch-background-color ytp-hide-scrubber-button") kind=Block pos=Static float=None h_auto=false old_h=Px(12.0) new_h=Some("Px(12.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 30.0, y: 324.375, w: 12.0, h: 12.0 }
+[incremental] candidate <div> id=None w 12.0->12.0 h 12.0->12.0 delta=0.0 boxes=9
+[incremental] accepted: <div> id=None nodes=1 h 12.0->12.0 delta=0.0
+[incremental] skip detached <svg> id=None
+[tasks] microtasks count=17 elapsed=540.57645ms jobs=17 job_ms=540.6 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <div> id=Some("player-api") class=Some("round ") kind=Block pos=Static float=None h_auto=false old_h=Px(309.375) new_h=Some("Px(360.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 550.0, h: 309.375 }
+[incremental] declined: the candidate width inputs changed
+[incremental] root-meet dirty#0 <script> id=Some("js-1124342058") class=None path=[]
+[incremental] root-meet dirty#1 <div> id=None class=Some("ytp-spinner-rotator") path=[0, 1, 0, 0, 0]
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=120
+[incremental] accepted: <html> id=None nodes=2 h 768.0->768.0 delta=0.0
+[tasks] microtasks count=9 elapsed=243.782679ms jobs=9 job_ms=243.8 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <script> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <script> id=None
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] root-meet dirty#0 <head> id=None class=None path=[]
+[incremental] root-meet dirty#1 <body> id=None class=None path=[0]
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=124
+[incremental] accepted: <html> id=None nodes=2 h 768.0->768.0 delta=0.0
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <span> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=122
+[incremental] accepted: <div> id=Some("movie_player") nodes=12 h 360.0->360.0 delta=0.0
+[incremental] skip detached <svg> id=None
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("ytp-subtitles-button-icon") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 366.0, y: 403.0, w: 48.0, h: 56.0 }
+[incremental] candidate <div> id=None w 48.0->48.0 h 56.0->64.0 delta=8.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 56.0->64.0 delta=8.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=124
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=4 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <div> id=None class=Some("ytp-overlay-inline-container") path=[0, 1, 0, 0, 0, 3, 3, 0]
+[incremental] pick <div> id=None class=Some("ytp-overlay-inline-container") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 652.0, y: 339.0, w: 0.0, h: 21.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->0 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=8 h 360.0->360.0 delta=0.0
+[incremental] skip detached <svg> id=None
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("ytp-subtitles-button-icon") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 366.0, y: 395.0, w: 48.0, h: 64.0 }
+[incremental] candidate <div> id=None w 48.0->48.0 h 64.0->64.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 64.0->64.0 delta=0.0
+[incremental] skip detached <svg> id=None
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("ytp-subtitles-button-icon") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 366.0, y: 395.0, w: 48.0, h: 64.0 }
+[incremental] candidate <div> id=None w 48.0->48.0 h 64.0->64.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 64.0->64.0 delta=0.0
+[incremental] skip detached <svg> id=None
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <button> id=None class=Some("ytp-subtitles-button ytp-button") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Px(21.0) new_minh=Some("Px(21.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 366.0, y: 395.0, w: 48.0, h: 64.0 }
+[incremental] candidate <button> id=None w 48.0->48.0 h 64.0->64.0 delta=0.0 boxes=4
+[incremental] accepted: <button> id=None nodes=1 h 64.0->64.0 delta=0.0
+[incremental] skip detached <svg> id=None
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("ytp-subtitles-button-icon") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 366.0, y: 395.0, w: 48.0, h: 64.0 }
+[incremental] candidate <div> id=None w 48.0->48.0 h 64.0->64.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 64.0->64.0 delta=0.0
+[tasks] microtasks count=30 elapsed=325.103538ms jobs=30 job_ms=325.1 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <div> id=None class=Some("ytp-overlay-inline-container") path=[0, 1, 0, 0, 0, 3, 3, 0]
+[incremental] pick <div> id=None class=Some("ytp-overlay-inline-container") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 612.0, y: 320.0, w: 40.0, h: 40.0 }
+[incremental] candidate <div> id=None w 40.0->40.0 h 40.0->40.0 delta=0.0 boxes=4
+[incremental] accepted: <div> id=None nodes=1 h 40.0->40.0 delta=0.0
+[tasks] microtasks count=234 elapsed=4.18754411s jobs=234 job_ms=4187.5 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] not attempted: layout_full=true dirty=14 no_tree=true transition_frame=true anchor=false disabled=false
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 360.0->360.0 delta=0.0
+[incremental] pick <div> id=None class=Some("ytp-load-progress") kind=Block pos=Absolute float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 36.0, y: 378.0, w: 526.0, h: 6.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] skip detached <svg> id=None
+[incremental] flex-reject <div> id=None ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("ytp-subtitles-button-icon") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 366.0, y: 395.0, w: 48.0, h: 64.0 }
+[incremental] candidate <div> id=None w 48.0->48.0 h 64.0->64.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 64.0->64.0 delta=0.0
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 36.0, y: 384.0, w: 526.0, h: 56.0 }
+[incremental] declined: the candidate width inputs changed
+[incremental] skip detached <div> id=None
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <svg> id=None
+[incremental] pick <div> id=None class=Some("ytp-overlay-top-right") kind=Block pos=Absolute float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 36.0, y: 88.0, w: 616.0, h: 0.0 }
+[incremental] candidate <div> id=None w 616.0->616.0 h 0.0->0.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 0.0->0.0 delta=0.0
+[incremental] pick <div> id=None class=Some("ytp-load-progress") kind=Block pos=Absolute float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 36.0, y: 378.0, w: 616.0, h: 6.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 36.0, y: 384.0, w: 616.0, h: 56.0 }
+[incremental] fixed-box-change old=(36.0, 384.0, 616.0, 56.0) new=(36.0, 384.0, 616.0, 59.0) delta=3.00 dx=0.00 dy=0.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 36.0, y: 384.0, w: 616.0, h: 56.0 }
+[incremental] fixed-box-change old=(36.0, 384.0, 616.0, 56.0) new=(36.0, 384.0, 616.0, 59.0) delta=3.00 dx=0.00 dy=0.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <svg> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=5 h 360.0->360.0 delta=0.0
+[incremental] pick <body> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Hidden new_ov=Some("Visible")/Some("Hidden") clip=true rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 788.0 }
+[incremental] candidate <body> id=None w 1024.0->1024.0 h 788.0->788.0 delta=0.0 boxes=204
+[incremental] accepted: <body> id=None nodes=2 h 788.0->788.0 delta=0.0
+[tasks] microtasks count=6 elapsed=741.022609ms jobs=6 job_ms=741.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=Some("player-ads")
+[incremental] skip detached <div> id=Some("primary")
+[incremental] skip detached <div> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 360.0->360.0 delta=0.0
+[incremental] pick <ytd-app> id=None class=None kind=Block pos=Absolute float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Percent(100.0) new_minh=Some("Percent(100.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] declined: an absolute candidate is anchored by right or bottom
+[tasks] microtasks count=2 elapsed=562.903946ms jobs=2 job_ms=562.9 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] not attempted: layout_full=true dirty=8 no_tree=false transition_frame=true anchor=false disabled=false
+[incremental] skip detached <div> id=None
+[incremental] pick <ytd-masthead> id=Some("masthead") class=Some("chunked") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 56.0 }
+[incremental] candidate <ytd-masthead> id=Some("masthead") w 1024.0->1024.0 h 56.0->56.0 delta=0.0 boxes=33
+[incremental] accepted: <ytd-masthead> id=Some("masthead") nodes=1 h 56.0->56.0 delta=0.0
+[tasks] microtasks count=180 elapsed=3.295511407s jobs=180 job_ms=3295.5 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <div> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] pick <ytd-masthead> id=Some("masthead") class=Some("chunked") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 56.0 }
+[incremental] candidate <ytd-masthead> id=Some("masthead") w 1024.0->1024.0 h 56.0->56.0 delta=0.0 boxes=33
+[incremental] accepted: <ytd-masthead> id=Some("masthead") nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[tasks] microtasks count=6 elapsed=476.623548ms jobs=6 job_ms=476.6 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] pick <div> id=Some("video-preview") class=Some("style-scope ytd-app") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 112.0, w: 1024.0, h: 0.0 }
+[incremental] candidate <div> id=Some("video-preview") w 1024.0->1024.0 h 0.0->0.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=Some("video-preview") nodes=1 h 0.0->0.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 3, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 561.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 561.0->561.0 delta=0.0 boxes=38
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 561.0->561.0 delta=0.0
+[incremental] skip detached <div> id=None
+[incremental] skip detached <yt-icon> id=Some("trailing-icon")
+[incremental] skip detached <fragment> id=None
+[incremental] pick <body> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Hidden new_ov=Some("Visible")/Some("Hidden") clip=true rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 765.0 }
+[incremental] candidate <body> id=None w 1024.0->1024.0 h 765.0->765.0 delta=0.0 boxes=247
+[incremental] accepted: <body> id=None nodes=2 h 765.0->765.0 delta=0.0
+[incremental] skip detached <div> id=Some("watch-page-skeleton")
+[incremental] skip detached <div> id=None
+[incremental] root-meet dirty#0 <head> id=None class=None path=[]
+[incremental] root-meet dirty#1 <body> id=None class=None path=[0]
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=233
+[incremental] accepted: <html> id=None nodes=2 h 768.0->768.0 delta=0.0
+[tasks] microtasks count=234 elapsed=3.304039692s jobs=234 job_ms=3304.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <svg> id=Some("yt-ringo2-svg")
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <svg> id=Some("yt-ringo2-svg")
+[incremental] skip detached <yt-icon> id=Some("trailing-icon")
+[incremental] skip detached <ytd-topbar-logo-renderer> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=Some("watch-page-skeleton")
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] root-meet dirty#0 <head> id=None class=None path=[]
+[incremental] root-meet dirty#1 <body> id=None class=None path=[0]
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=235
+[incremental] accepted: <html> id=None nodes=2 h 768.0->768.0 delta=0.0
+[incremental] skip detached <div> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-icon> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 393.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 393.0->393.0 delta=0.0 boxes=49
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=6 h 393.0->393.0 delta=0.0
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 393.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 393.0->393.0 delta=0.0 boxes=49
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=2 h 393.0->393.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 393.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 6->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 405.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 405.0->405.0 delta=0.0 boxes=50
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 405.0->405.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 405.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 405.0->405.0 delta=0.0 boxes=50
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 405.0->405.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 405.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 405.0->405.0 delta=0.0 boxes=50
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 405.0->405.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <dom-repeat> id=Some("repeat")
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <dom-if> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <dom-if> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 405.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 405.0->405.0 delta=0.0 boxes=50
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=6 h 405.0->405.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 405.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 405.0->405.0 delta=0.0 boxes=50
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=2 h 405.0->405.0 delta=0.0
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 405.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 405.0->405.0 delta=0.0 boxes=50
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=4 h 405.0->405.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 405.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 405.0->405.0 delta=0.0 boxes=50
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=2 h 405.0->405.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <span> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 405.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 405.0->405.0 delta=0.0 boxes=50
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=7 h 405.0->405.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 405.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 405.0->405.0 delta=0.0 boxes=50
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 405.0->405.0 delta=0.0
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 405.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 405.0->405.0 delta=0.0 boxes=50
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=6 h 405.0->405.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 405.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 405.0->405.0 delta=0.0 boxes=50
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=2 h 405.0->405.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <yt-icon> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 405.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 0->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 405.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 0->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 486.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 486.0->486.0 delta=0.0 boxes=233
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 486.0->486.0 delta=0.0
+[tasks] microtasks count=442 elapsed=6.275430844s jobs=442 job_ms=6275.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=682.670612ms jobs=180 job_ms=682.6 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <div> id=Some("bottom-row")
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=Some("title-row")
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <yt-icon> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 486.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 0->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 511.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 0->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 511.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 0->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 535.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 535.0->535.0 delta=0.0 boxes=382
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=3 h 535.0->535.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 535.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 535.0->535.0 delta=0.0 boxes=382
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 535.0->535.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 535.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 535.0->535.0 delta=0.0 boxes=382
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=7 h 535.0->535.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 535.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 0->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <a> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <a> id=None
+[incremental] skip detached <a> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] root-meet dirty#0 <script> id=None class=None path=[]
+[incremental] root-meet dirty#1 <div> id=Some("bottom-row") class=Some("style-scope ytd-watch-metadata") path=[0, 2, 0, 2, 0, 3, 0, 0, 1, 1, 4, 0, 2]
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=659
+[incremental] accepted: <html> id=None nodes=2 h 768.0->768.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 17->8 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 8->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 587.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->8 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[tasks] microtasks count=266 elapsed=2.510483568s jobs=266 job_ms=2510.4 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=9 h 627.0->627.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=6 h 627.0->627.0 delta=0.0
+[tasks] microtasks count=205 elapsed=713.172378ms jobs=205 job_ms=713.1 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] not attempted: layout_full=true dirty=223 no_tree=false transition_frame=true anchor=false disabled=false
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=414
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[tasks] microtasks count=4 elapsed=59.795804ms jobs=4 job_ms=59.8 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 0->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] pick <ytd-masthead> id=Some("masthead") class=Some("chunked") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 56.0 }
+[incremental] candidate <ytd-masthead> id=Some("masthead") w 1024.0->1024.0 h 56.0->56.0 delta=0.0 boxes=51
+[incremental] accepted: <ytd-masthead> id=Some("masthead") nodes=4 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=416
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=416
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] skip detached <div> id=None
+[incremental] flex-reject <div> id=Some("container") ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("style-scope ytd-topbar-logo-renderer") kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 36.865707, y: 56.0, w: 123.0, h: 56.0 }
+[incremental] candidate <div> id=None w 123.0->123.0 h 56.0->56.0 delta=0.0 boxes=6
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] skip detached <div> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->0 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] not attempted: layout_full=true dirty=20 no_tree=false transition_frame=true anchor=false disabled=false
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=404
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[tasks] microtasks count=180 elapsed=689.031518ms jobs=180 job_ms=689.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=404
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=3 h 627.0->627.0 delta=0.0
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 627.0->627.0 delta=0.0 boxes=451
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 627.0->627.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] flex-reject <ytd-page-manager> id=Some("page-manager") ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("ytThumbnailViewModelImage") kind=Block pos=Absolute float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 688.0, y: 606.25, w: 200.0, h: 112.5 }
+[incremental] declined: the candidate block has a transform
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=false children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=false children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 627.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->6 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] flex-reject <ytd-page-manager> id=Some("page-manager") ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("ytThumbnailViewModelImage") kind=Block pos=Absolute float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 688.0, y: 742.25, w: 200.0, h: 112.5 }
+[incremental] declined: the candidate block has a transform
+[tasks] microtasks count=180 elapsed=735.011841ms jobs=180 job_ms=735.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 742.5 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 6->7 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] flex-reject <ytd-page-manager> id=Some("page-manager") ok=false flex_node=true
+[incremental] pick <div> id=None class=Some("ytThumbnailViewModelImage") kind=Block pos=Absolute float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 688.0, y: 862.75, w: 200.0, h: 112.5 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 863.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 863.0->863.0 delta=0.0 boxes=541
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=3 h 863.0->863.0 delta=0.0
+[tasks] microtasks count=180 elapsed=729.989065ms jobs=180 job_ms=729.9 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 863.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 7->8 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 983.5 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 8->9 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 1104.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 9->10 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[tasks] microtasks count=180 elapsed=705.965518ms jobs=180 job_ms=705.9 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 1224.5 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 10->11 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 1345.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 11->12 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 1481.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 12->13 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[tasks] microtasks count=180 elapsed=713.709791ms jobs=180 job_ms=713.7 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 1601.5 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 13->14 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[tasks] microtasks count=5 elapsed=53.554512ms jobs=5 job_ms=53.6 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 1722.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 14->15 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[tasks] microtasks count=180 elapsed=719.205174ms jobs=180 job_ms=719.2 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 1842.5 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 15->16 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 1963.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 16->17 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 2083.5 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 17->18 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[tasks] microtasks count=180 elapsed=831.383734ms jobs=180 job_ms=831.3 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 2204.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 18->19 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 2324.5 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 19->20 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 2513.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 2513.0->2513.0 delta=0.0 boxes=1153
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=1 h 2513.0->2513.0 delta=0.0
+[tasks] microtasks count=35 elapsed=141.826885ms jobs=35 job_ms=141.8 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 2513.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 2513.0->2513.0 delta=0.0 boxes=1153
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=7 h 2513.0->2513.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 2513.0 }
+[incremental] candidate <ytd-page-manager> id=Some("page-manager") w 1024.0->1024.0 h 2513.0->2513.0 delta=0.0 boxes=1153
+[incremental] accepted: <ytd-page-manager> id=Some("page-manager") nodes=6 h 2513.0->2513.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] pick <div> id=Some("movie_player") class=Some("html5-video-player ytp-transparent ytp-exp-bottom-control-flexbox ytp-modern-caption ytp-exp-ppp-update ytp-livebadge-color ytp-grid-scrollable ytp-delhi-modern ytp-delhi-modern-icons ytp-delhi-horizontal-volume-controls ytp-delhi-modern-compact-controls ad-created ytp-fit-cover-video ytp-fine-scrubbing-exp ytp-cards-teaser-dismissible ytp-hide-info-bar ytp-disable-bottom-gradient paused-mode unstarted-mode ytp-autonav-endscreen-cancelled-state ytp-branding-shown") kind=Block pos=Relative float=None h_auto=false old_h=Percent(100.0) new_h=Some("Percent(100.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 24.0, y: 80.0, w: 640.0, h: 360.0 }
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] promoted flex ancestor <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") path=[0, 2, 0, 2]
+[incremental] pick <ytd-page-manager> id=Some("page-manager") class=Some("style-scope ytd-app") kind=Flex pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 56.0, w: 1024.0, h: 2445.0 }
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 20->21 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 3->3 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 4->4 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 2->2 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 5->5 scroll=(false, false)->(false, false)
+[incremental] flex-subtree-mismatch <> id=None inputs=true children 1->1 scroll=(false, false)->(false, false)
+[incremental] declined: flex inputs, child count or scrollbars changed

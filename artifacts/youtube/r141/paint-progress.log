@@ -1,0 +1,7 @@
+start run1 14:22:53
+end run1 rc=0 14:24:21
+start run2 14:24:21
+end run2 rc=0 14:25:55
+start run3 14:25:55
+end run3 rc=0 14:27:21
+PAINT_DONE

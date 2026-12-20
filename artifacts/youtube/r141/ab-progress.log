@@ -1,0 +1,25 @@
+pos=1 name=base-1 before="0.17 0.41 0.74" start=13:24:40
+pos=1 name=base-1 rc=0 after="0.89 0.61 0.78" end=13:26:43
+pos=2 name=branch-1 before="0.89 0.61 0.78" start=13:26:43
+pos=2 name=branch-1 rc=0 after="0.96 0.70 0.80" end=13:28:13
+pos=3 name=branch-2 before="0.96 0.70 0.80" start=13:28:13
+pos=3 name=branch-2 rc=0 after="0.99 0.78 0.82" end=13:29:35
+pos=4 name=base-2 before="0.99 0.78 0.82" start=13:29:35
+pos=4 name=base-2 rc=0 after="0.98 0.87 0.85" end=13:32:21
+pos=5 name=base-3 before="0.98 0.87 0.85" start=13:32:21
+pos=5 name=base-3 rc=0 after="1.01 0.93 0.88" end=13:34:22
+pos=6 name=branch-3 before="1.01 0.93 0.88" start=13:34:22
+pos=6 name=branch-3 rc=0 after="1.02 0.95 0.90" end=13:35:56
+pos=7 name=branch-4 before="1.02 0.95 0.90" start=13:35:56
+pos=7 name=branch-4 rc=0 after="1.15 1.01 0.92" end=13:37:27
+pos=8 name=base-4 before="1.15 1.01 0.92" start=13:37:27
+pos=8 name=base-4 rc=0 after="1.31 1.14 0.99" end=13:40:11
+pos=9 name=base-5 before="1.31 1.14 0.99" start=13:40:11
+pos=9 name=base-5 rc=0 after="1.18 1.15 1.01" end=13:42:01
+pos=10 name=branch-5 before="1.18 1.15 1.01" start=13:42:01
+pos=10 name=branch-5 rc=0 after="1.08 1.13 1.01" end=13:43:33
+pos=11 name=branch-6 before="1.08 1.13 1.01" start=13:43:33
+pos=11 name=branch-6 rc=0 after="1.06 1.11 1.01" end=13:45:21
+pos=12 name=base-6 before="1.06 1.11 1.01" start=13:45:21
+pos=12 name=base-6 rc=0 after="1.03 1.09 1.01" end=13:46:57
+AB_DONE 13:46:57

@@ -1,0 +1,23 @@
+[tasks] microtasks count=17 elapsed=609.686743ms jobs=17 job_ms=609.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=1.57501463s jobs=9 job_ms=1575.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=346.943472ms jobs=30 job_ms=346.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=888.475849ms jobs=180 job_ms=888.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=792.387756ms jobs=180 job_ms=792.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=6 elapsed=651.161551ms jobs=6 job_ms=651.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=498.628844ms jobs=2 job_ms=498.6 hooks=1 hook_true=0 hook_ms=0.0
+undefined
+[tasks] microtasks count=232 elapsed=4.02132188s jobs=232 job_ms=4021.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=491 elapsed=6.106535085s jobs=491 job_ms=6106.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=962.226731ms jobs=266 job_ms=962.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=74.884849ms jobs=4 job_ms=74.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=834.701485ms jobs=180 job_ms=834.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=803.351329ms jobs=180 job_ms=803.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=856.604798ms jobs=180 job_ms=856.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=926.724046ms jobs=180 job_ms=926.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=35 elapsed=144.608364ms jobs=35 job_ms=144.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=878.116589ms jobs=180 job_ms=878.1 hooks=1 hook_true=0 hook_ms=0.0
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+console: info: WATCH_PROBE {"meta":true,"metaText":1247,"recs":4,"elements":3575,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
