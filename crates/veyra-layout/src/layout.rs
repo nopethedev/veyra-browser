@@ -4076,6 +4076,22 @@ fn relayout_subtree_single(
         candidate_path.pop();
     };
     let Some(node) = candidate.node else { decline!("the candidate block has no node") };
+    let candidate_is_pseudo = candidate.pseudo.is_some();
+    if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+        let ns = styles.styles.get(&node);
+        eprintln!(
+            "[incremental] pick <{}> id={:?} class={:?} kind={:?} pos={:?} float={:?} h_auto={} old_h={:?} new_h={:?} old_minh={:?} new_minh={:?} old_maxh={:?} new_maxh={:?} ov={:?}/{:?} new_ov={:?}/{:?} clip={} rect={:?}",
+            doc.tag_name(node), doc.attr(node, "id"), doc.attr(node, "class"),
+            candidate.kind, candidate.style.position, candidate.style.float,
+            candidate.style.height.is_auto(), candidate.style.height,
+            ns.map(|s| format!("{:?}", s.height)),
+            candidate.style.min_height, ns.map(|s| format!("{:?}", s.min_height)),
+            candidate.style.max_height, ns.map(|s| format!("{:?}", s.max_height)),
+            candidate.style.overflow_x, candidate.style.overflow_y,
+            ns.map(|s| format!("{:?}", s.overflow_x)), ns.map(|s| format!("{:?}", s.overflow_y)),
+            candidate.clip, candidate.rect
+        );
+    }
     // A relatively positioned block is still in normal flow: a height change
     // moves its following siblings and grows auto-height ancestors exactly as
     // a static block does. Only out-of-flow positions (absolute, fixed) and
@@ -4114,15 +4130,33 @@ fn relayout_subtree_single(
     // event) cannot move anything outside it. Its inner content can still be
     // reflowed in place and swapped when its outer box stays the same; the
     // checks below require that and refuse positioned descendants.
-    let scroll_box = !candidate.style.height.is_auto()
-        && (candidate.style.overflow_x != Overflow::Visible
-            || candidate.style.overflow_y != Overflow::Visible);
-    if !candidate.style.height.is_auto() && !scroll_box {
+    let fixed_height = !candidate.style.height.is_auto();
+    let clips_overflow = candidate.style.overflow_x != Overflow::Visible
+        || candidate.style.overflow_y != Overflow::Visible;
+    let scroll_box = fixed_height && clips_overflow;
+    // A fixed-height box whose height inputs did not change keeps the same
+    // outer height; only its contents change, so it can be swapped in place if
+    // its box stays the same (checked after the reflow).
+    let height_inputs_same = styles.styles.get(&node).map_or(false, |new_style| {
+        let old = &candidate.style;
+        old.height == new_style.height
+            && old.min_height == new_style.min_height
+            && old.max_height == new_style.max_height
+    });
+    if fixed_height && !scroll_box && !height_inputs_same {
         decline!("the candidate block has a fixed height");
     }
-    if !scroll_box
-        && (candidate.style.overflow_x != Overflow::Visible || candidate.style.overflow_y != Overflow::Visible)
-    {
+    // An auto-height box that clips its own overflow: the clip boundary is
+    // derived from the box the reflow computes, so it does not feed the
+    // subtree geometry. The height and overflow inputs must be unchanged;
+    // a changed clip or max-height still needs the full pass.
+    let clipping_auto = !scroll_box && clips_overflow
+        && height_inputs_same
+        && styles.styles.get(&node).map_or(false, |new_style| {
+            let old = &candidate.style;
+            old.overflow_x == new_style.overflow_x && old.overflow_y == new_style.overflow_y
+        });
+    if !scroll_box && clips_overflow && !clipping_auto {
         decline!("the candidate block clips its overflow");
     }
     if scroll_box {
@@ -4147,7 +4181,7 @@ fn relayout_subtree_single(
             ));
         }
     }
-    if candidate.clip && !scroll_box {
+    if candidate.clip && !scroll_box && !clipping_auto {
         decline!("the candidate block is clipped by an ancestor");
     }
     if candidate.style.opacity < 0.999 {
@@ -4301,7 +4335,15 @@ fn relayout_subtree_single(
     let same_box = delta.abs() < 0.5
         && (new_box.rect.y - old_y).abs() < 0.5
         && (new_box.rect.w - old_w).abs() < 0.5;
-    if scroll_box && !same_box {
+    if (scroll_box || (fixed_height && !scroll_box)) && !same_box {
+        if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+            eprintln!(
+                "[incremental] fixed-box-change old={:?} new={:?} delta={:.2} dx={:.2} dy={:.2}",
+                (old_x, old_y, old_w, old_h),
+                (new_box.rect.x, new_box.rect.y, new_box.rect.w, new_box.rect.h),
+                delta, dx, dy
+            );
+        }
         decline!("a fixed-height candidate changed its box");
     }
     if absolute_candidate
@@ -4366,13 +4408,57 @@ fn relayout_subtree_single(
                 // against a different container, so nothing above it moves.
                 break;
             }
+            let child_index = *cur.last().unwrap();
             if parent.kind != LayoutKind::Block || parent.style.display != Display::Block {
-                decline!("an ancestor is not a plain block");
+                // A non-block ancestor can absorb a child height change only
+                // when its own box size does not depend on the dirty subtree:
+                // a definite px height, and the candidate is its only child
+                // (so no following sibling needs to move). Inline formatting
+                // context ancestors and definite-height table cells qualify
+                // only if the new child box fits (a table cell grows to fit
+                // even when it clips); an inline box with a definite height
+                // may clip instead.
+                let definite_px = matches!(parent.style.height, veyra_css::Length::Px(_));
+                let single_child = parent.children.len() == 1
+                    && child_index == 0
+                    && !candidate_is_pseudo
+                    && parent.node.map_or(false, |pn| {
+                        let rc = doc.rendered_children_slice(pn);
+                        rc.len() == 1 && rc[0] == node
+                    });
+                let inline_ancestor = parent.kind == LayoutKind::Inline
+                    && matches!(parent.style.display, Display::Inline | Display::InlineBlock);
+                let table_cell = parent.kind == LayoutKind::TableCell
+                    && parent.style.display == Display::TableCell;
+                let mut absorb = definite_px
+                    && single_child
+                    && parent.style.float == Float::None
+                    && (inline_ancestor || table_cell);
+                if absorb {
+                    let pc = parent.content;
+                    let fits = new_box.rect.x >= pc.x - 0.5
+                        && new_box.rect.y >= pc.y - 0.5
+                        && new_box.rect.right() <= pc.right() + 0.5
+                        && new_box.rect.bottom() + new_box.margin.bottom <= pc.bottom() + 0.5;
+                    absorb = if table_cell { fits } else { fits || parent.style.clips_children() };
+                }
+                if !absorb {
+                    if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+                        let pn = parent.node;
+                        eprintln!(
+                            "[incremental] bad-ancestor <{}> id={:?} class={:?} kind={:?} display={:?} pos={:?} float={:?} h_auto={} h={:?} ov={:?}/{:?} rect={:?}",
+                            pn.map(|n| doc.tag_name(n)).unwrap_or("?"), pn.and_then(|n| doc.attr(n, "id")), pn.and_then(|n| doc.attr(n, "class")),
+                            parent.kind, parent.style.display, parent.style.position, parent.style.float,
+                            parent.style.height.is_auto(), parent.style.height,
+                            parent.style.overflow_x, parent.style.overflow_y, parent.rect
+                        );
+                    }
+                    decline!("an ancestor is not a plain block");
+                }
             }
             if parent.style.float != Float::None {
                 decline!("an ancestor floats");
             }
-            let child_index = *cur.last().unwrap();
             levels.push((parent_path.clone(), child_index));
             // The root box is the initial containing block: its height is the
             // viewport's, so content growth does not change it.
