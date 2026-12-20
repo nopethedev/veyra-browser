@@ -1,0 +1,362 @@
+[incremental] not attempted: layout_full=false dirty=0 no_tree=true transition_frame=false anchor=false disabled=false
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] declined: a transform changed
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] declined: a transform changed
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] declined: a transform changed
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] declined: a transform changed
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] declined: a transform changed
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] declined: a transform changed
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] declined: a transform changed
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 59.0->56.0 delta=-3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 59.0->56.0 delta=-3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] accepted: transform-only nodes=1 (styles patched, finish_tree maps refreshed)
+[incremental] pick <div> id=None class=Some("ytp-chrome-bottom") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 94.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=None w 984.0->984.0 h 56.0->56.0 delta=0.0 boxes=3
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+[incremental] pick <div> id=Some("fixed-flow") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 160.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-flow") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-flow") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=None kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] candidate <div> id=Some("fixed-abs") w 160.0->160.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("fixed-abs") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("log") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] candidate <div> id=Some("log") w 984.0->984.0 h 56.0->59.0 delta=3.0 boxes=2
+[incremental] accepted: <div> id=Some("log") nodes=1 h 56.0->59.0 delta=3.0
+[incremental] pick <div> id=Some("transform-box") class=None kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] declined: a transform changed
+ROWCHECK stage=settle boxes=19 boxes_diff=0 table_boxes=0 table_diff=0 metrics_diff=0 text_diff=0 image_diff=0 content_diff=0 exact_diff=0 content=1024.00x814.25 full_content=1024.00x814.25 max_delta=0.0000

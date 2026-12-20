@@ -1,0 +1,26 @@
+START pos=1 side=base idx=1 load_before="0.82 1.44 1.37" time=15:43:33
+END pos=1 side=base idx=1 rc=0 load_after="0.91 1.24 1.30" time=15:45:35
+START pos=2 side=branch idx=1 load_before="0.91 1.24 1.30" time=15:45:35
+START pos=2 side=branch idx=1 load_before="0.20 0.86 1.15" time=15:48:08
+END pos=2 side=branch idx=1 rc=0 load_after="0.82 0.89 1.13" time=15:49:36
+START pos=3 side=branch idx=2 load_before="0.82 0.89 1.13" time=15:49:36
+END pos=3 side=branch idx=2 rc=0 load_after="0.96 0.92 1.10" time=15:51:45
+START pos=4 side=base idx=2 load_before="0.96 0.92 1.10" time=15:51:45
+END pos=4 side=base idx=2 rc=0 load_after="0.97 0.93 1.08" time=15:53:12
+START pos=5 side=base idx=3 load_before="0.97 0.93 1.08" time=15:53:12
+END pos=5 side=base idx=3 rc=0 load_after="0.83 0.90 1.05" time=15:54:59
+START pos=6 side=branch idx=3 load_before="0.83 0.90 1.05" time=15:54:59
+END pos=6 side=branch idx=3 rc=0 load_after="0.94 0.91 1.04" time=15:56:25
+START pos=7 side=branch idx=4 load_before="0.94 0.91 1.04" time=15:56:25
+END pos=7 side=branch idx=4 rc=0 load_after="1.01 0.95 1.04" time=15:57:43
+START pos=8 side=base idx=4 load_before="1.01 0.95 1.04" time=15:57:43
+END pos=8 side=base idx=4 rc=0 load_after="0.97 0.95 1.02" time=15:59:04
+START pos=9 side=base idx=5 load_before="0.97 0.95 1.02" time=15:59:04
+END pos=9 side=base idx=5 rc=0 load_after="1.00 0.97 1.01" time=16:00:31
+START pos=10 side=branch idx=5 load_before="1.00 0.97 1.01" time=16:00:31
+END pos=10 side=branch idx=5 rc=0 load_after="0.98 0.97 1.01" time=16:01:45
+START pos=11 side=branch idx=6 load_before="0.98 0.97 1.01" time=16:01:45
+END pos=11 side=branch idx=6 rc=0 load_after="0.92 0.96 1.00" time=16:03:34
+START pos=12 side=base idx=6 load_before="0.92 0.96 1.00" time=16:03:34
+END pos=12 side=base idx=6 rc=0 load_after="0.93 0.96 1.00" time=16:04:56
+DONE 16:04:56

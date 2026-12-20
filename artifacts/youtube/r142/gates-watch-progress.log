@@ -1,0 +1,18 @@
+START eval 1 load=0.12 1.38 1.44 1/122 24914 time=16:22:51
+END eval 1 rc=0 load=0.91 1.29 1.40 1/121 25157 time=16:24:22
+START eval 2 load=0.91 1.29 1.40 1/121 25162 time=16:24:22
+END eval 2 rc=0 load=0.98 1.21 1.35 1/124 25264 time=16:25:55
+START eval 3 load=0.98 1.21 1.35 1/124 25269 time=16:25:55
+RESTART corrected selector time=16:27:17 load=1.01 1.16 1.32 1/116 25502
+START eval 1 load=1.01 1.16 1.32 1/118 25509 time=16:27:17
+END eval 1 rc=0 load=0.99 1.11 1.29 1/118 25627 time=16:28:49
+START eval 2 load=0.99 1.11 1.29 1/118 25632 time=16:28:49
+END eval 2 rc=0 load=1.00 1.08 1.26 1/110 25763 time=16:30:18
+START eval 3 load=1.00 1.08 1.26 1/110 25768 time=16:30:18
+END eval 3 rc=0 load=0.98 1.07 1.24 2/118 25908 time=16:31:50
+START paint 1 load=0.98 1.07 1.24 1/118 25911 time=16:31:50
+END paint 1 rc=0 load=1.00 1.05 1.21 1/117 26009 time=16:33:12
+START paint 2 load=1.00 1.05 1.21 1/117 26011 time=16:33:12
+END paint 2 rc=0 load=1.00 1.03 1.18 1/117 26188 time=16:34:54
+START paint 3 load=1.00 1.03 1.18 1/117 26190 time=16:34:54
+END paint 3 rc=0 load=0.98 1.00 1.16 1/117 26292 time=16:36:28

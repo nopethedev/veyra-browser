@@ -1,0 +1,205 @@
+[incremental] not attempted: layout_full=false dirty=0 no_tree=true transition_frame=false anchor=false disabled=false
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->429.0 delta=3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->429.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("grow") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("grow") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] fixed-box-change old=(20.0, 363.0, 984.0, 56.0) new=(20.0, 363.0, 984.0, 59.0) delta=3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("moved") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] candidate <div> id=Some("transform-box") w 120.0->120.0 h 30.0->30.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=Some("transform-box") nodes=1 h 30.0->30.0 delta=0.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->432.0 delta=6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->432.0 delta=6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->429.0 delta=-3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->429.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] fixed-box-change old=(20.0, 360.0, 984.0, 59.0) new=(20.0, 360.0, 984.0, 56.0) delta=-3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->426.0 delta=-6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->426.0 delta=-6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->429.0 delta=3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->429.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("grow") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("grow") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] fixed-box-change old=(20.0, 363.0, 984.0, 56.0) new=(20.0, 363.0, 984.0, 59.0) delta=3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("moved") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] candidate <div> id=Some("transform-box") w 120.0->120.0 h 30.0->30.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=Some("transform-box") nodes=1 h 30.0->30.0 delta=0.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->432.0 delta=6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->432.0 delta=6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->429.0 delta=-3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->429.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] fixed-box-change old=(20.0, 360.0, 984.0, 59.0) new=(20.0, 360.0, 984.0, 56.0) delta=-3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->426.0 delta=-6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->426.0 delta=-6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->429.0 delta=3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->429.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("grow") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("grow") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] fixed-box-change old=(20.0, 363.0, 984.0, 56.0) new=(20.0, 363.0, 984.0, 59.0) delta=3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("moved") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] candidate <div> id=Some("transform-box") w 120.0->120.0 h 30.0->30.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=Some("transform-box") nodes=1 h 30.0->30.0 delta=0.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->432.0 delta=6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->432.0 delta=6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->429.0 delta=-3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->429.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] fixed-box-change old=(20.0, 360.0, 984.0, 59.0) new=(20.0, 360.0, 984.0, 56.0) delta=-3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->426.0 delta=-6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->426.0 delta=-6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->429.0 delta=3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->429.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("grow") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("grow") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] fixed-box-change old=(20.0, 363.0, 984.0, 56.0) new=(20.0, 363.0, 984.0, 59.0) delta=3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("moved") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] candidate <div> id=Some("transform-box") w 120.0->120.0 h 30.0->30.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=Some("transform-box") nodes=1 h 30.0->30.0 delta=0.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->432.0 delta=6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->432.0 delta=6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->429.0 delta=-3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->429.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] fixed-box-change old=(20.0, 360.0, 984.0, 59.0) new=(20.0, 360.0, 984.0, 56.0) delta=-3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->426.0 delta=-6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->426.0 delta=-6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->429.0 delta=3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->429.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("grow") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("grow") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] fixed-box-change old=(20.0, 363.0, 984.0, 56.0) new=(20.0, 363.0, 984.0, 59.0) delta=3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("moved") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] candidate <div> id=Some("transform-box") w 120.0->120.0 h 30.0->30.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=Some("transform-box") nodes=1 h 30.0->30.0 delta=0.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->432.0 delta=6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->432.0 delta=6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->429.0 delta=-3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->429.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] fixed-box-change old=(20.0, 360.0, 984.0, 59.0) new=(20.0, 360.0, 984.0, 56.0) delta=-3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->426.0 delta=-6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->426.0 delta=-6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->429.0 delta=3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->429.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("grow") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("grow") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] fixed-box-change old=(20.0, 363.0, 984.0, 56.0) new=(20.0, 363.0, 984.0, 59.0) delta=3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("moved") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] candidate <div> id=Some("transform-box") w 120.0->120.0 h 30.0->30.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=Some("transform-box") nodes=1 h 30.0->30.0 delta=0.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->432.0 delta=6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->432.0 delta=6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->429.0 delta=-3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->429.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] fixed-box-change old=(20.0, 360.0, 984.0, 59.0) new=(20.0, 360.0, 984.0, 56.0) delta=-3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->426.0 delta=-6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->426.0 delta=-6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->429.0 delta=3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->429.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("grow") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("grow") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] fixed-box-change old=(20.0, 363.0, 984.0, 56.0) new=(20.0, 363.0, 984.0, 59.0) delta=3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("moved") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] candidate <div> id=Some("transform-box") w 120.0->120.0 h 30.0->30.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=Some("transform-box") nodes=1 h 30.0->30.0 delta=0.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->432.0 delta=6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->432.0 delta=6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->429.0 delta=-3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->429.0 delta=-3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 284.0, w: 160.0, h: 59.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(59.0) new_minh=Some("Px(56.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 360.0, w: 984.0, h: 59.0 }
+[incremental] fixed-box-change old=(20.0, 360.0, 984.0, 59.0) new=(20.0, 360.0, 984.0, 56.0) delta=-3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 426.0, w: 120.0, h: 30.0 }
+[incremental] declined: the candidate block has a transform
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 432.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 432.0->426.0 delta=-6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 432.0->426.0 delta=-6.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->429.0 delta=3.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->429.0 delta=3.0
+[incremental] pick <div> id=Some("fixed-abs") class=Some("grow") kind=Block pos=Absolute float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Auto new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 834.0, y: 287.0, w: 160.0, h: 56.0 }
+[incremental] declined: the candidate block has a fixed height
+[incremental] pick <div> id=Some("log") class=Some("grow") kind=Block pos=Static float=None h_auto=false old_h=Px(56.0) new_h=Some("Px(56.0)") old_minh=Px(56.0) new_minh=Some("Px(59.0)") old_maxh=Auto new_maxh=Some("Auto") ov=Hidden/Hidden new_ov=Some("Hidden")/Some("Hidden") clip=true rect=Rect { x: 20.0, y: 363.0, w: 984.0, h: 56.0 }
+[incremental] fixed-box-change old=(20.0, 363.0, 984.0, 56.0) new=(20.0, 363.0, 984.0, 59.0) delta=3.00 dx=-20.00 dy=-10.00
+[incremental] declined: a fixed-height candidate changed its box
+[incremental] pick <div> id=Some("transform-box") class=Some("moved") kind=Block pos=Static float=None h_auto=false old_h=Px(30.0) new_h=Some("Px(30.0)") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 20.0, y: 432.0, w: 120.0, h: 30.0 }
+[incremental] candidate <div> id=Some("transform-box") w 120.0->120.0 h 30.0->30.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=Some("transform-box") nodes=1 h 30.0->30.0 delta=0.0
+[incremental] pick <div> id=Some("auto-parent") class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 30.0, w: 1024.0, h: 426.0 }
+[incremental] candidate <div> id=Some("auto-parent") w 1024.0->1024.0 h 426.0->432.0 delta=6.0 boxes=15
+[incremental] accepted: <div> id=Some("auto-parent") nodes=1 h 426.0->432.0 delta=6.0
+ROWCHECK stage=settle boxes=19 boxes_diff=0 table_boxes=0 table_diff=0 metrics_diff=0 text_diff=0 image_diff=0 content_diff=0 content=1024.00x768.00 full_content=1024.00x768.00 max_delta=0.0000
