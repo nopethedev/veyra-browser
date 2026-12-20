@@ -34,6 +34,14 @@
     togglePaint();
     return box.clientWidth;
   };
+  window.__detachedRead = function () {
+    const detached = document.createElement("div");
+    detached.setAttribute("width", "10");
+    return box.clientWidth;
+  };
+  window.__markDirtyRead = function () {
+    return box.clientWidth;
+  };
   window.__mixed = function () {
     togglePaint();
     box.className = "tall";

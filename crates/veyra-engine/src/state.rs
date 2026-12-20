@@ -585,6 +585,8 @@ impl DomState {
     /// for minutes.
     pub fn mark_node_dirty(&mut self, node: NodeId) {
         self.geom_epoch += 1;
+        self.layout_dirty.insert(node);
+        self.flush_dirty.insert(node);
         self.mark_style_dirty(node);
     }
 
@@ -673,8 +675,6 @@ impl DomState {
             eprintln!("[dirty] mark_sheets_dirty from {}", std::panic::Location::caller());
         }
         self.dirty = true;
-        self.geom_epoch += 1;
-        self.layout_full = true;
         self.doc_sheets_dirty = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
     }
@@ -703,8 +703,6 @@ impl DomState {
             eprintln!("[restyle] mark_dirty forces the full cascade");
         }
         self.dirty = true;
-        self.geom_epoch += 1;
-        self.layout_full = true;
         self.full_restyle = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
     }
@@ -967,6 +965,13 @@ impl DomState {
                     nodes.len()
                 );
             }
+            let old_styles = self.styles.styles.clone();
+            let pending: Vec<NodeId> = self
+                .layout_dirty
+                .iter()
+                .chain(self.flush_dirty.iter())
+                .copied()
+                .collect();
             self.refresh_styles();
             self.full_restyles += 1;
             let full_elements = self.doc.elements_in_document_order().len() as u64;
@@ -979,8 +984,38 @@ impl DomState {
             self.layout_dirty.clear();
             self.flush_dirty.clear();
             self.full_restyle = false;
-            self.geom_epoch += 1;
-            self.layout_full = true;
+            // A full restyle replaces the whole style map and clears the
+            // dirty roots. Diff old/new computed styles so only nodes whose
+            // layout inputs actually changed become roots; a paint-only full
+            // restyle keeps boxes current and does not bump the geometry
+            // epoch. Pending text/DOM roots are kept as well.
+            for (n, old_style) in old_styles.iter() {
+                match self.styles.styles.get(n) {
+                    Some(new_style)
+                        if Rc::ptr_eq(old_style, new_style) || **old_style == **new_style => {}
+                    Some(new_style) if old_style.same_layout(new_style) => {}
+                    _ => {
+                        self.layout_dirty.insert(*n);
+                        self.flush_dirty.insert(*n);
+                    }
+                }
+            }
+            for n in self.styles.styles.keys() {
+                if !old_styles.contains_key(n) {
+                    self.layout_dirty.insert(*n);
+                    self.flush_dirty.insert(*n);
+                }
+            }
+            for n in pending {
+                self.layout_dirty.insert(n);
+                self.flush_dirty.insert(n);
+            }
+            if !self.layout_dirty.is_empty() {
+                self.geom_epoch += 1;
+                self.layout_full = true;
+            }
+            self.paint_full = true;
+            self.dirty = true;
             self.restyle_nodes_buf = nodes;
             return;
         }
@@ -1689,6 +1724,22 @@ impl DomState {
             }
         } else {
             self.full_restyle = true;
+            // Text edits do not change computed styles, so the full-restyle
+            // style diff cannot see them. Keep their parent as a layout root.
+            for n in std::iter::once(m.target)
+                .chain(m.added.iter().copied())
+                .chain(m.removed.iter().copied())
+            {
+                if self.doc.is_element(n) {
+                    continue;
+                }
+                if let Some(parent) = self.doc.parent(n) {
+                    if self.doc.is_element(parent) {
+                        self.layout_dirty.insert(parent);
+                        self.flush_dirty.insert(parent);
+                    }
+                }
+            }
         }
         self.garbage_hint = self.garbage_hint.saturating_add(1 + m.removed.len());
         let old_value = self.next_old_value.take();

@@ -86,4 +86,36 @@ fn geometry_read_after_full_restyle_is_exact_and_skips_paint_only_layout() {
         before_paint_only, after_paint_only,
         "paint-only full restyle ran layout on a clientWidth read"
     );
+
+    // A detached dirty root has no layout box; a read must not run layout.
+    let before_detached = {
+        let s = page.state.borrow();
+        (s.flush_layout_calls, s.flush_layout_full)
+    };
+    assert_eq!(eval(&mut page, "String(window.__detachedRead())"), "320");
+    let after_detached = {
+        let s = page.state.borrow();
+        (s.flush_layout_calls, s.flush_layout_full)
+    };
+    assert_eq!(
+        before_detached, after_detached,
+        "detached dirty root ran layout on a clientWidth read"
+    );
+
+    // A full restyle outside the read that changes no layout property must not
+    // run layout when the geometry read arrives.
+    page.state.borrow_mut().mark_dirty();
+    let before_mark = {
+        let s = page.state.borrow();
+        (s.flush_layout_calls, s.flush_layout_full)
+    };
+    assert_eq!(eval(&mut page, "String(window.__markDirtyRead())"), "320");
+    let after_mark = {
+        let s = page.state.borrow();
+        (s.flush_layout_calls, s.flush_layout_full)
+    };
+    assert_eq!(
+        before_mark, after_mark,
+        "paint-only full restyle outside the read ran layout"
+    );
 }
