@@ -3897,7 +3897,12 @@ impl Page {
                 .unwrap_or_default();
             self.layout_epoch = s.geom_epoch;
             s.boxes_epoch = s.geom_epoch;
-            s.flush_tree = None;
+            // Keep a copy of the freshly rebuilt tree for the next synchronous
+            // geometry read. Clearing it made the first clientWidth/offsetHeight
+            // read after every pump rebuild start with no tree and redo a full
+            // document layout; the tree matches the boxes just installed.
+            let flush_seq = s.mutation_seq;
+            s.flush_tree = self.layout.as_ref().map(|t| (flush_seq, t.clone()));
             s.flush_dirty.clear();
             s.paint_patch.clear();
             s.layout_full = false;
