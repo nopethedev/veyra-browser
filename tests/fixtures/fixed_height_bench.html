@@ -1,0 +1,122 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Fixed-height and transform incremental benchmark</title>
+<style>
+  * { box-sizing: content-box; }
+  html, body { margin: 0; padding: 0; font-family: sans-serif; font-size: 14px; line-height: 16px; background: #fff; color: #111; }
+  #guide { height: 20px; background: #eee; }
+  #auto-parent { display: block; }
+  #player { position: relative; height: 120px; margin: 10px 20px; background: #000; }
+  #player .video { position: absolute; inset: 0; background: #181818; }
+  #player .ytp-chrome-bottom {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    height: 56px; padding: 0 12px 3px; display: block;
+    background: #222; color: #fff;
+  }
+  .ytp-chrome-bottom .btn { display: inline-block; width: 36px; height: 20px; background: #555; }
+  #fixed-flow {
+    height: 56px; min-height: 56px; padding: 0 8px;
+    margin: 0 20px; display: block; background: #cde;
+  }
+  #after { height: 24px; margin: 0 20px 10px; background: #9c9; }
+  #abs-host { position: relative; height: 100px; margin: 10px 20px; background: #ddd; }
+  #fixed-abs {
+    position: absolute; right: 10px; bottom: 10px;
+    width: 160px; height: 56px; padding: 0; display: block;
+    background: #fed;
+  }
+  #log {
+    height: 56px; min-height: 56px; overflow: hidden;
+    margin: 10px 20px; padding: 0 8px; display: block;
+    background: #def;
+  }
+  #transform-box {
+    width: 120px; height: 30px; margin: 10px 20px;
+    background: #f9c; transform-origin: 0 0;
+  }
+  #tail { height: 30px; background: #999; }
+</style>
+</head>
+<body>
+<div id="guide">guide</div>
+<div id="auto-parent">
+  <div id="player">
+    <div class="video"></div>
+    <div class="ytp-chrome-bottom"><span class="label">controls 0</span><span class="btn">btn</span></div>
+  </div>
+  <div id="fixed-flow"><span class="label">fixed flow 0</span></div>
+  <div id="after">after fixed-flow</div>
+  <div id="abs-host">
+    <div id="fixed-abs"><span class="label">abs 0</span></div>
+  </div>
+  <div id="log"><span class="label">log 0</span></div>
+  <div id="transform-box">transform</div>
+</div>
+<div id="tail">tail</div>
+<script>
+(function () {
+  var longText = 'row text that wraps onto several lines when it becomes long enough to exceed the column width and make the box taller';
+  var chrome = document.querySelector('.ytp-chrome-bottom');
+  var flow = document.getElementById('fixed-flow');
+  var abs = document.getElementById('fixed-abs');
+  var log = document.getElementById('log');
+  var tf = document.getElementById('transform-box');
+  var btn = chrome.querySelector('.btn');
+  var after = document.getElementById('after');
+  var autoParent = document.getElementById('auto-parent');
+  var tail = document.getElementById('tail');
+  var tick = 0;
+  var RUNS = 15;
+  window.__rounds = 0;
+  window.__done = false;
+  window.__snapshot = function () {
+    function r(el) {
+      var b = el.getBoundingClientRect();
+      return [b.x, b.y, b.width, b.height];
+    }
+    return JSON.stringify({
+      chrome: r(chrome), flow: r(flow), abs: r(abs), log: r(log),
+      transform: r(tf), after: r(after), autoParent: r(autoParent), tail: r(tail),
+      docScrollW: document.documentElement.scrollWidth,
+      docScrollH: document.documentElement.scrollHeight,
+      bodyScrollW: document.body.scrollWidth,
+      bodyScrollH: document.body.scrollHeight
+    });
+  };
+  window.__tick = function () {
+    if (tick >= RUNS) { window.__done = true; return window.__snapshot(); }
+    tick++;
+    var on = (tick % 2) === 1;
+    var text = on ? (' ' + longText + ' ' + longText) : (' ' + tick + ' short');
+    // Each case gets its own geometry read so the incremental pass sees one
+    // candidate subtree at a time, like separate frames of a real page.
+    btn.style.width = on ? '60px' : '36px';
+    btn.style.height = on ? '24px' : '20px';
+    var h = chrome.offsetHeight;
+    flow.style.minHeight = on ? '59px' : '56px';
+    h += flow.offsetHeight;
+    abs.style.minHeight = on ? '59px' : '56px';
+    h += abs.offsetHeight;
+    log.style.minHeight = on ? '59px' : '56px';
+    h += log.offsetHeight;
+    tf.style.transform = on ? 'translate(12px, 340px) scale(1.15)' : 'none';
+    h += tf.getBoundingClientRect().width;
+    h += after.offsetTop + autoParent.offsetHeight + tail.offsetTop;
+    if (h < 0) console.log('impossible');
+    window.__rounds = tick;
+    if (tick >= RUNS) window.__done = true;
+    return h;
+  };
+  if (location.hash !== '#manual') {
+    var step = function () {
+      window.__tick();
+      if (!window.__done) setTimeout(step, 10);
+    };
+    setTimeout(step, 10);
+  }
+})();
+</script>
+</body>
+</html>

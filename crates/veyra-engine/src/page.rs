@@ -3586,7 +3586,7 @@ impl Page {
         self.rebuild_damage = match (damage_source, &self.layout) {
             (Some((mut old_boxes, mut old_texts)), Some(tree)) => {
                 let s = state_ref!();
-                let full = s.layout_full;
+                let full = s.layout_full || s.paint_full;
                 let patch: Vec<veyra_dom::NodeId> = s.paint_patch.iter().copied().collect();
                 drop(s);
                 if full {
@@ -3901,6 +3901,7 @@ impl Page {
             s.flush_dirty.clear();
             s.paint_patch.clear();
             s.layout_full = false;
+            s.paint_full = false;
             fixed_epoch_ops += 5;
             s.styles_seq
         };
@@ -4107,12 +4108,80 @@ impl Page {
         } else {
             0
         };
+        // Exact bit-for-bit comparison next to the 0.01 tolerance counts. The
+        // incremental equality proof requires zero differences here: boxes,
+        // borders, scroll sizes, text runs, images and document size must be
+        // exactly what a fresh full layout produces, not merely within 0.01.
+        let exact_diff = {
+            fn fx(a: f32, b: f32) -> bool { a.to_bits() == b.to_bits() }
+            let rect_same = |a: &veyra_common::Rect, b: &veyra_common::Rect| {
+                fx(a.x, b.x) && fx(a.y, b.y) && fx(a.w, b.w) && fx(a.h, b.h)
+            };
+            let size_same = |a: &veyra_common::Size, b: &veyra_common::Size| {
+                fx(a.w, b.w) && fx(a.h, b.h)
+            };
+            let edges_same = |a: &veyra_common::Edges, b: &veyra_common::Edges| {
+                fx(a.top, b.top) && fx(a.right, b.right) && fx(a.bottom, b.bottom) && fx(a.left, b.left)
+            };
+            let mut n = 0usize;
+            let mut keys: HashSet<veyra_dom::NodeId> = tree.boxes.keys().copied().collect();
+            keys.extend(full.boxes.keys().copied());
+            for k in keys {
+                let same = match (tree.boxes.get(&k), full.boxes.get(&k)) {
+                    (Some(a), Some(b)) => rect_same(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same { n += 1; }
+            }
+            let mut mkeys: HashSet<veyra_dom::NodeId> = tree.metrics.keys().copied().collect();
+            mkeys.extend(full.metrics.keys().copied());
+            for k in mkeys {
+                let same = match (tree.metrics.get(&k), full.metrics.get(&k)) {
+                    (Some(a), Some(b)) => {
+                        rect_same(&a.border_box, &b.border_box)
+                            && edges_same(&a.border, &b.border)
+                            && size_same(&a.scroll, &b.scroll)
+                    }
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same { n += 1; }
+            }
+            if tree.texts.len() != full.texts.len() { n += 1; }
+            for (a, b) in tree.texts.iter().zip(full.texts.iter()) {
+                let same = rect_same(&a.rect, &b.rect)
+                    && fx(a.baseline, b.baseline)
+                    && a.node == b.node
+                    && a.owner == b.owner
+                    && a.text == b.text
+                    && fx(a.opacity, b.opacity)
+                    && a.is_marker == b.is_marker
+                    && a.marker_shape == b.marker_shape
+                    && a.rtl == b.rtl
+                    && fx(a.deco_lead, b.deco_lead);
+                if !same { n += 1; }
+            }
+            if tree.images.len() != full.images.len() { n += 1; }
+            for (a, b) in tree.images.iter().zip(full.images.iter()) {
+                let same = a.node == b.node
+                    && rect_same(&a.rect, &b.rect)
+                    && a.url == b.url
+                    && fx(a.border_radius, b.border_radius);
+                if !same { n += 1; }
+            }
+            if !size_same(&tree.content_size, &full.content_size) { n += 1; }
+            n
+        };
         let total = boxes_diff + metrics_diff + text_diff + image_diff + content_diff;
         if total > 0 && !first.is_empty() {
             eprintln!("BOXCHECK first_diff: {first}");
         }
+        if exact_diff > 0 && first.is_empty() {
+            eprintln!("BOXCHECK exact_diff={exact_diff}");
+        }
         format!(
-            "boxes={} boxes_diff={} table_boxes={} table_diff={} metrics_diff={} text_diff={} image_diff={} content_diff={} content={:.2}x{:.2} full_content={:.2}x{:.2} max_delta={:.4}",
+            "boxes={} boxes_diff={} table_boxes={} table_diff={} metrics_diff={} text_diff={} image_diff={} content_diff={} exact_diff={} content={:.2}x{:.2} full_content={:.2}x{:.2} max_delta={:.4}",
             tree.boxes.len(),
             boxes_diff,
             table_boxes,
@@ -4121,6 +4190,7 @@ impl Page {
             text_diff,
             image_diff,
             content_diff,
+            exact_diff,
             tree.content_size.w,
             tree.content_size.h,
             full.content_size.w,
