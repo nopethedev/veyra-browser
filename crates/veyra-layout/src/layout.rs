@@ -522,6 +522,10 @@ pub struct LayoutTree {
     pub finish_tree_ns: u64,
     pub dirty_roots_collected: u64,
     pub dirty_roots_max: u64,
+    /// Candidate subtree paths already rebuilt from the current document in
+    /// this incremental flush. A later dirty root that resolves to the same
+    /// candidate (or inside it) needs no second rebuild.
+    pub laid_paths_this_flush: Vec<Vec<usize>>,
 }
 
 #[derive(Clone, Debug)]
@@ -2312,14 +2316,15 @@ pub fn relayout_subtree(
     tree.last_damage_full = false;
     tree.last_maps_dirty = false;
     tree.last_maps_full = false;
+    tree.laid_paths_this_flush.clear();
     if try_relayout_transform_only(doc, styles, tree, dirty) {
         return true;
     }
     if tree.root.is_none() {
-        return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
+        return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty, true);
     }
     if dirty.is_empty() || tree.viewport != viewport {
-        return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
+        return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty, true);
     }
     let mut any = false;
     let mut work: Vec<NodeId> = dirty.to_vec();
@@ -2380,7 +2385,7 @@ pub fn relayout_subtree(
     }
     let dirty = &work;
     let Some(root) = tree.root.as_ref() else {
-        return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
+        return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty, true);
     };
     let mut groups: Vec<(Vec<usize>, Vec<NodeId>)> = Vec::new();
     for n in dirty {
@@ -2388,7 +2393,7 @@ pub fn relayout_subtree(
         // so a detached dirty root never walks every box in the tree.
         if !dom_connected(doc, *n) {
             if doc.is_in_shadow(*n) && !doc.is_shadow_root(*n) {
-                return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
+                return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty, true);
             }
             if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
                 eprintln!("[incremental] skip detached <{}> id={:?}", doc.tag_name(*n), doc.attr(*n, "id"));
@@ -2405,7 +2410,7 @@ pub fn relayout_subtree(
             cur = doc.parent(c);
         }
         let Some(path) = found else {
-            return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
+            return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty, true);
         };
         let mut cp = path.clone();
         let candidate_path = loop {
@@ -2429,7 +2434,7 @@ pub fn relayout_subtree(
                 break cp.clone();
             }
             if cp.is_empty() {
-                return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
+                return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty, true);
             }
             cp.pop();
         };
@@ -2456,7 +2461,17 @@ pub fn relayout_subtree(
     }
     let mut groups_unchanged = true;
     for (_, nodes) in merged {
-        if !relayout_subtree_single(doc, styles, fonts, images, viewport, tree, &nodes) {
+        // Prefer the inner candidate when it can be proven exact in place
+        // (same box, or a delta absorbed by a definite-height ancestor). Only
+        // promote to a flex ancestor when the inner layout cannot be accepted;
+        // this keeps zero-height-change updates from reflowing a large flex
+        // container such as YouTube's `ytd-page-manager`.
+        let accepted = if relayout_subtree_single(doc, styles, fonts, images, viewport, tree, &nodes, false) {
+            true
+        } else {
+            relayout_subtree_single(doc, styles, fonts, images, viewport, tree, &nodes, true)
+        };
+        if !accepted {
             return false;
         }
         groups_unchanged &= tree.last_single_unchanged;
@@ -4185,6 +4200,7 @@ fn relayout_subtree_single(
     viewport: Size,
     tree: &mut LayoutTree,
     dirty: &[NodeId],
+    allow_flex_promotion: bool,
 ) -> bool {
     // `VEYRA_DEBUG_INCREMENTAL=1` names the guard that declined, so a page
     // that never takes this path says which rule to look at first.
@@ -4283,7 +4299,7 @@ fn relayout_subtree_single(
     // and the flex ancestor is itself a safe auto-height candidate. The
     // reflowed flex box is then checked for exact equal used px below.
     let mut promoted_flex = false;
-    if !root_meet {
+    if allow_flex_promotion && !root_meet {
     if let Some(fp) = flex_ancestor_path(root, &candidate_path) {
         let flex_box = box_at(root, &fp).unwrap();
         let inner = candidate;
@@ -4407,8 +4423,18 @@ fn relayout_subtree_single(
         }
     }
     }
+    // A candidate subtree rebuilt earlier in this same flush was laid out from
+    // the current document and styles, which already include every mutation
+    // of this flush. A later group that resolves to the same candidate (for
+    // example two dirty flex items that both promote to the same flex
+    // ancestor) or to a descendant of it is already exact.
+    if tree.laid_paths_this_flush.iter().any(|p| candidate_path.starts_with(p)) {
+        tree.last_single_unchanged = true;
+        return true;
+    }
     let Some(node) = candidate.node else { decline!("the candidate block has no node") };
     let candidate_is_pseudo = candidate.pseudo.is_some();
+    let transformed_candidate = candidate.style.transform.is_some();
     if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
         let ns = styles.styles.get(&node);
         eprintln!(
@@ -4440,8 +4466,19 @@ fn relayout_subtree_single(
     if candidate.style.float != Float::None {
         decline!("the candidate block floats");
     }
-    if candidate.style.transform.is_some() {
-        decline!("the candidate block has a transform");
+    if transformed_candidate {
+        // An unchanged transform does not change layout: the box and its
+        // children lay out in local coordinates and the transform applies at
+        // paint. Allow an in-place subtree reflow only when the transform and
+        // its origin are unchanged; mark the damage pass full below so paint
+        // refreshes the transformed bounds.
+        let transform_same = styles.styles.get(&node).map_or(false, |ns| {
+            ns.transform == candidate.style.transform
+                && ns.transform_origin == candidate.style.transform_origin
+        });
+        if !transform_same {
+            decline!("a transform changed");
+        }
     }
     // The candidate is rebuilt with `forced_w = old_w`; a width input change
     // needs the full layout pass to compute the new used width.
@@ -5118,6 +5155,10 @@ fn relayout_subtree_single(
     tree.boxes_laid += boxes_built;
     tree.boxes_laid_max = tree.boxes_laid_max.max(boxes_built);
     tree.layout_frames += 1;
+    tree.laid_paths_this_flush.push(candidate_path.clone());
+    if transformed_candidate {
+        tree.last_damage_full = true;
+    }
     let mut incremental_ok = false;
     if root_geom_ok
         && !finish_unchanged
