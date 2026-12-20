@@ -1,0 +1,873 @@
+FLUSH full seq=8 dirty=0
+FLUSH layout seq=8 total_ms=108.2 style_ms=100.2 layout_ms=8.0
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=Some("player-placeholder")
+[incremental] skip detached <div> id=Some("movie_player")
+FLUSH full seq=65 dirty=3
+FLUSH layout seq=65 total_ms=9.8 style_ms=1.5 layout_ms=8.3
+[incremental] declined: dirty roots meet only at the root
+FLUSH full seq=68 dirty=2
+FLUSH layout seq=68 total_ms=10.4 style_ms=1.5 layout_ms=8.8
+[incremental] candidate <div> id=None w 550.0->550.0 h 154.3->0.0 delta=-154.3 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 154.3->0.0 delta=-154.3
+FLUSH incremental seq=77 dirty=1
+FLUSH layout seq=77 total_ms=0.2 style_ms=0.1 layout_ms=0.1
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=3
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=86 dirty=1
+FLUSH layout seq=86 total_ms=1.0 style_ms=0.9 layout_ms=0.1
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=3
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=88 dirty=1
+FLUSH layout seq=88 total_ms=0.5 style_ms=0.4 layout_ms=0.1
+[incremental] declined: dirty roots meet only at the root
+FLUSH full seq=92 dirty=1
+FLUSH layout seq=92 total_ms=8.8 style_ms=0.8 layout_ms=8.0
+[incremental] declined: dirty roots meet only at the root
+FLUSH full seq=93 dirty=1
+FLUSH layout seq=93 total_ms=9.3 style_ms=1.0 layout_ms=8.2
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=3
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=106 dirty=1
+FLUSH layout seq=106 total_ms=2.9 style_ms=2.8 layout_ms=0.1
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=3
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=107 dirty=1
+FLUSH layout seq=107 total_ms=1.3 style_ms=1.2 layout_ms=0.1
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=3
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=114 dirty=1
+FLUSH layout seq=114 total_ms=3.2 style_ms=3.1 layout_ms=0.1
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=3
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=120 dirty=1
+FLUSH layout seq=120 total_ms=2.7 style_ms=2.6 layout_ms=0.1
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=3
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=127 dirty=1
+FLUSH layout seq=127 total_ms=3.0 style_ms=2.9 layout_ms=0.1
+[incremental] skip detached <div> id=None
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=3
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=130 dirty=2
+FLUSH layout seq=130 total_ms=1.3 style_ms=1.2 layout_ms=0.1
+[incremental] skip detached <div> id=None
+FLUSH full seq=131 dirty=1
+FLUSH layout seq=131 total_ms=8.2 style_ms=0.4 layout_ms=7.8
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=16
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=205 dirty=5
+FLUSH layout seq=205 total_ms=5.1 style_ms=4.8 layout_ms=0.2
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <button> id=None
+[incremental] declined: the candidate block has a transform
+FLUSH full seq=315 dirty=7
+FLUSH layout seq=315 total_ms=14.8 style_ms=6.6 layout_ms=8.2
+[incremental] skip detached <span> id=None
+[incremental] skip detached <a> id=None
+[incremental] skip detached <button> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <button> id=None
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=47
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=341 dirty=7
+FLUSH layout seq=341 total_ms=11.6 style_ms=6.3 layout_ms=5.2
+[incremental] skip detached <svg> id=None
+[incremental] declined: the candidate block has a fixed height
+FLUSH full seq=346 dirty=2
+FLUSH layout seq=346 total_ms=13.4 style_ms=0.4 layout_ms=12.9
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <div> id=None
+[incremental] declined: the candidate block has a fixed height
+FLUSH full seq=356 dirty=3
+FLUSH layout seq=356 total_ms=14.8 style_ms=0.7 layout_ms=14.1
+[incremental] skip detached <div> id=None
+[incremental] declined: the candidate block has a fixed height
+FLUSH full seq=361 dirty=2
+FLUSH layout seq=361 total_ms=38.8 style_ms=0.5 layout_ms=38.3
+[incremental] skip detached <div> id=None
+[incremental] declined: the candidate block has a fixed height
+FLUSH full seq=371 dirty=2
+FLUSH layout seq=371 total_ms=39.3 style_ms=1.2 layout_ms=38.0
+[incremental] skip detached <div> id=None
+[incremental] declined: the candidate block has a fixed height
+FLUSH full seq=383 dirty=2
+FLUSH layout seq=383 total_ms=39.4 style_ms=1.4 layout_ms=37.9
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <button> id=None
+[incremental] declined: the candidate block has a fixed height
+FLUSH full seq=400 dirty=3
+FLUSH layout seq=400 total_ms=40.6 style_ms=1.6 layout_ms=38.9
+[incremental] skip detached <button> id=None
+[incremental] declined: the candidate block has a fixed height
+FLUSH full seq=403 dirty=2
+FLUSH layout seq=403 total_ms=44.4 style_ms=0.4 layout_ms=44.0
+[incremental] declined: the candidate block has a fixed height
+FLUSH full seq=410 dirty=2
+FLUSH layout seq=410 total_ms=54.8 style_ms=1.1 layout_ms=53.7
+[incremental] declined: the candidate width inputs changed
+FLUSH full seq=426 dirty=1
+FLUSH layout seq=426 total_ms=60.3 style_ms=7.8 layout_ms=52.5
+[incremental] skip detached <div> id=None
+[incremental] skip detached <button> id=None
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=79
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=454 dirty=3
+FLUSH layout seq=454 total_ms=60.8 style_ms=15.5 layout_ms=45.3
+[incremental] skip detached <button> id=None
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=84
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=483 dirty=2
+FLUSH layout seq=483 total_ms=62.1 style_ms=17.6 layout_ms=44.5
+[incremental] skip detached <button> id=None
+[incremental] skip detached <svg> id=None
+FLUSH full seq=489 dirty=2
+FLUSH layout seq=489 total_ms=53.8 style_ms=0.2 layout_ms=53.6
+[incremental] skip detached <svg> id=None
+FLUSH full seq=492 dirty=1
+FLUSH layout seq=492 total_ms=52.1 style_ms=0.1 layout_ms=52.0
+[incremental] skip detached <button> id=None
+FLUSH full seq=493 dirty=1
+FLUSH layout seq=493 total_ms=51.6 style_ms=0.2 layout_ms=51.3
+[incremental] skip detached <button> id=None
+FLUSH full seq=499 dirty=1
+FLUSH layout seq=499 total_ms=51.3 style_ms=0.2 layout_ms=51.1
+[incremental] skip detached <button> id=None
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=84
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=526 dirty=2
+FLUSH layout seq=526 total_ms=64.0 style_ms=18.9 layout_ms=45.1
+[incremental] skip detached <text> id=None
+[incremental] skip detached <div> id=None
+[incremental] candidate <div> id=None w 526.0->526.0 h 0.0->0.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 0.0->0.0 delta=0.0
+[incremental] candidate <div> id=None w 526.0->526.0 h 0.0->0.0 delta=0.0 boxes=1
+[incremental] accepted: <div> id=None nodes=1 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=583 dirty=4
+FLUSH layout seq=583 total_ms=3.4 style_ms=3.2 layout_ms=0.3
+[incremental] declined: the candidate block has a fixed height
+FLUSH full seq=601 dirty=1
+FLUSH layout seq=601 total_ms=60.1 style_ms=1.3 layout_ms=58.8
+FLUSH full seq=609 dirty=0
+FLUSH layout seq=609 total_ms=56.6 style_ms=1.4 layout_ms=55.2
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=80
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=614 dirty=1
+FLUSH layout seq=614 total_ms=88.0 style_ms=23.8 layout_ms=64.2
+FLUSH full seq=622 dirty=0
+FLUSH layout seq=622 total_ms=54.2 style_ms=0.4 layout_ms=53.8
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <button> id=None
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=82
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=639 dirty=4
+FLUSH layout seq=639 total_ms=72.1 style_ms=23.9 layout_ms=48.1
+[incremental] skip detached <svg> id=None
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=85
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=660 dirty=2
+FLUSH layout seq=660 total_ms=60.6 style_ms=9.2 layout_ms=51.4
+[incremental] candidate <div> id=None w 550.0->550.0 h 0.0->0.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=665 dirty=1
+FLUSH layout seq=665 total_ms=1.1 style_ms=0.8 layout_ms=0.2
+[incremental] declined: the candidate block has a fixed height
+FLUSH full seq=672 dirty=1
+FLUSH layout seq=672 total_ms=92.0 style_ms=30.1 layout_ms=61.9
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=77
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=693 dirty=1
+FLUSH layout seq=693 total_ms=97.3 style_ms=31.7 layout_ms=65.6
+FLUSH full seq=701 dirty=0
+FLUSH layout seq=701 total_ms=56.0 style_ms=1.3 layout_ms=54.6
+[incremental] candidate <div> id=Some("movie_player") w 550.0->550.0 h 309.4->309.4 delta=0.0 boxes=77
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 309.4->309.4 delta=0.0
+FLUSH incremental seq=707 dirty=1
+FLUSH layout seq=707 total_ms=87.5 style_ms=26.7 layout_ms=60.8
+[incremental] declined: the candidate block has a fixed height
+FLUSH full seq=708 dirty=1
+FLUSH layout seq=708 total_ms=66.5 style_ms=0.9 layout_ms=65.6
+FLUSH full seq=711 dirty=0
+FLUSH layout seq=711 total_ms=63.1 style_ms=1.9 layout_ms=61.2
+[incremental] skip detached <svg> id=None
+FLUSH full seq=715 dirty=1
+FLUSH layout seq=715 total_ms=63.4 style_ms=0.2 layout_ms=63.2
+[tasks] microtasks count=17 elapsed=613.982845ms jobs=17 job_ms=614.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] declined: the candidate width inputs changed
+FLUSH full seq=736 dirty=1
+FLUSH layout seq=736 total_ms=106.0 style_ms=44.7 layout_ms=61.3
+[incremental] declined: dirty roots meet only at the root
+FLUSH full seq=740 dirty=2
+FLUSH layout seq=740 total_ms=89.9 style_ms=30.4 layout_ms=59.4
+[tasks] microtasks count=9 elapsed=1.205700988s jobs=9 job_ms=1205.7 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <script> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <script> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] declined: dirty roots meet only at the root
+FLUSH full seq=877 dirty=24
+FLUSH layout seq=877 total_ms=370.0 style_ms=45.1 layout_ms=324.9
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+FLUSH full seq=910 dirty=2
+FLUSH layout seq=910 total_ms=364.0 style_ms=0.8 layout_ms=363.2
+[incremental] skip detached <span> id=None
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=122
+[incremental] accepted: <div> id=Some("movie_player") nodes=12 h 360.0->360.0 delta=0.0
+FLUSH incremental seq=985 dirty=13
+FLUSH layout seq=985 total_ms=114.7 style_ms=38.1 layout_ms=76.6
+[incremental] skip detached <svg> id=None
+FLUSH full seq=1020 dirty=1
+FLUSH layout seq=1020 total_ms=336.3 style_ms=17.0 layout_ms=319.3
+[incremental] candidate <div> id=None w 48.0->48.0 h 56.0->64.0 delta=8.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 56.0->64.0 delta=8.0
+FLUSH incremental seq=1026 dirty=1
+FLUSH layout seq=1026 total_ms=52.4 style_ms=44.9 layout_ms=7.5
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=124
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+FLUSH incremental seq=1037 dirty=2
+FLUSH layout seq=1037 total_ms=69.6 style_ms=0.6 layout_ms=68.9
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=4 h 360.0->360.0 delta=0.0
+FLUSH incremental seq=1042 dirty=4
+FLUSH layout seq=1042 total_ms=59.6 style_ms=0.1 layout_ms=59.6
+[incremental] candidate <div> id=None w 0.0->0.0 h 21.0->0.0 delta=-21.0 boxes=2
+[incremental] declined: an ancestor is not a plain block
+FLUSH full seq=1047 dirty=1
+FLUSH layout seq=1047 total_ms=321.3 style_ms=0.1 layout_ms=321.1
+FLUSH full seq=1068 dirty=0
+FLUSH layout seq=1068 total_ms=455.8 style_ms=127.3 layout_ms=328.6
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=6 h 360.0->360.0 delta=0.0
+FLUSH incremental seq=1070 dirty=6
+FLUSH layout seq=1070 total_ms=72.2 style_ms=4.6 layout_ms=67.6
+[incremental] skip detached <svg> id=None
+[incremental] candidate <div> id=None w 48.0->48.0 h 64.0->64.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 64.0->64.0 delta=0.0
+FLUSH incremental seq=1073 dirty=2
+FLUSH layout seq=1073 total_ms=11.5 style_ms=0.1 layout_ms=11.4
+[incremental] skip detached <svg> id=None
+[incremental] candidate <div> id=None w 48.0->48.0 h 64.0->64.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 64.0->64.0 delta=0.0
+FLUSH incremental seq=1076 dirty=2
+FLUSH layout seq=1076 total_ms=16.9 style_ms=0.1 layout_ms=16.7
+[incremental] skip detached <svg> id=None
+[incremental] candidate <button> id=None w 48.0->48.0 h 64.0->64.0 delta=0.0 boxes=4
+[incremental] accepted: <button> id=None nodes=1 h 64.0->64.0 delta=0.0
+FLUSH incremental seq=1080 dirty=2
+FLUSH layout seq=1080 total_ms=10.5 style_ms=0.3 layout_ms=10.3
+[incremental] skip detached <svg> id=None
+[incremental] candidate <div> id=None w 48.0->48.0 h 64.0->64.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 64.0->64.0 delta=0.0
+FLUSH incremental seq=1083 dirty=2
+FLUSH layout seq=1083 total_ms=9.8 style_ms=0.1 layout_ms=9.6
+[tasks] microtasks count=30 elapsed=520.817625ms jobs=30 job_ms=520.8 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] candidate <div> id=None w 40.0->40.0 h 40.0->0.0 delta=-40.0 boxes=3
+[incremental] declined: an ancestor is not a plain block
+FLUSH full seq=1085 dirty=1
+FLUSH layout seq=1085 total_ms=437.1 style_ms=0.1 layout_ms=437.0
+[tasks] microtasks count=180 elapsed=1.14942916s jobs=180 job_ms=1149.4 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] not attempted: layout_full=true dirty=12 no_tree=true transition_frame=true anchor=false disabled=false
+FLUSH full seq=1088 dirty=1
+FLUSH layout seq=1088 total_ms=387.2 style_ms=1.6 layout_ms=385.5
+[incremental] candidate <div> id=None w 640.0->640.0 h 0.0->0.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=1093 dirty=1
+FLUSH layout seq=1093 total_ms=0.6 style_ms=0.2 layout_ms=0.4
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=1 h 360.0->360.0 delta=0.0
+FLUSH incremental seq=1100 dirty=1
+FLUSH layout seq=1100 total_ms=152.8 style_ms=81.4 layout_ms=71.4
+[incremental] declined: the candidate block has a transform
+FLUSH full seq=1118 dirty=1
+FLUSH layout seq=1118 total_ms=438.6 style_ms=1.9 layout_ms=436.7
+FLUSH full seq=1119 dirty=0
+FLUSH layout seq=1119 total_ms=332.8 style_ms=0.6 layout_ms=332.2
+FLUSH full seq=1120 dirty=0
+FLUSH layout seq=1120 total_ms=360.6 style_ms=0.3 layout_ms=360.3
+[incremental] skip detached <svg> id=None
+[incremental] candidate <div> id=None w 48.0->48.0 h 64.0->64.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 64.0->64.0 delta=0.0
+FLUSH incremental seq=1123 dirty=2
+FLUSH layout seq=1123 total_ms=5.2 style_ms=0.1 layout_ms=5.1
+[incremental] declined: the candidate width inputs changed
+FLUSH full seq=1137 dirty=1
+FLUSH layout seq=1137 total_ms=366.0 style_ms=5.6 layout_ms=360.4
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <div> id=None
+FLUSH full seq=1141 dirty=2
+FLUSH layout seq=1141 total_ms=338.3 style_ms=0.2 layout_ms=338.0
+[incremental] skip detached <svg> id=None
+[incremental] candidate <div> id=None w 616.0->616.0 h 0.0->0.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=1 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=1145 dirty=2
+FLUSH layout seq=1145 total_ms=0.5 style_ms=0.2 layout_ms=0.3
+[incremental] declined: the candidate block has a transform
+FLUSH full seq=1153 dirty=1
+FLUSH layout seq=1153 total_ms=377.1 style_ms=1.6 layout_ms=375.6
+[incremental] declined: the candidate block has a fixed height
+FLUSH full seq=1154 dirty=1
+FLUSH layout seq=1154 total_ms=412.4 style_ms=0.4 layout_ms=412.0
+[incremental] declined: the candidate block has a fixed height
+FLUSH full seq=1155 dirty=1
+FLUSH layout seq=1155 total_ms=434.7 style_ms=0.5 layout_ms=434.2
+[tasks] microtasks count=180 elapsed=769.683435ms jobs=180 job_ms=769.6 hooks=1 hook_true=0 hook_ms=0.0
+FLUSH full seq=1525 dirty=0
+FLUSH layout seq=1525 total_ms=595.0 style_ms=158.9 layout_ms=436.0
+[incremental] declined: the candidate block clips its overflow
+FLUSH full seq=1545 dirty=2
+FLUSH layout seq=1545 total_ms=501.5 style_ms=61.2 layout_ms=440.3
+[incremental] declined: an absolute candidate is anchored by right or bottom
+FLUSH full seq=1579 dirty=2
+FLUSH layout seq=1579 total_ms=485.1 style_ms=69.4 layout_ms=415.7
+[tasks] microtasks count=2 elapsed=487.946841ms jobs=2 job_ms=487.9 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] not attempted: layout_full=true dirty=4 no_tree=false transition_frame=true anchor=false disabled=false
+FLUSH full seq=1582 dirty=1
+FLUSH layout seq=1582 total_ms=660.1 style_ms=0.2 layout_ms=659.9
+[incremental] skip detached <div> id=None
+[incremental] candidate <ytd-masthead> id=Some("masthead") w 1024.0->1024.0 h 56.0->56.0 delta=0.0 boxes=33
+[incremental] accepted: <ytd-masthead> id=Some("masthead") nodes=1 h 56.0->56.0 delta=0.0
+FLUSH incremental seq=1583 dirty=2
+FLUSH layout seq=1583 total_ms=1.1 style_ms=0.3 layout_ms=0.8
+[tasks] microtasks count=6 elapsed=1.211578636s jobs=6 job_ms=1211.6 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=Some("primary")
+[incremental] skip detached <div> id=Some("player-ads")
+[incremental] skip detached <button> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] declined: the candidate block clips its overflow
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("video-preview") w 1024.0->1024.0 h 0.0->0.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=Some("video-preview") nodes=1 h 0.0->0.0 delta=0.0
+[incremental] skip detached <svg> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <svg> id=Some("yt-ringo2-svg")
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <svg> id=Some("yt-ringo2-svg")
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <ytd-masthead> id=Some("masthead") w 1024.0->1024.0 h 56.0->56.0 delta=0.0 boxes=35
+[incremental] accepted: <ytd-masthead> id=Some("masthead") nodes=3 h 56.0->56.0 delta=0.0
+FLUSH full seq=1787 dirty=10
+FLUSH layout seq=1787 total_ms=492.8 style_ms=61.2 layout_ms=431.6
+[incremental] skip detached <fragment> id=None
+FLUSH full seq=1788 dirty=1
+FLUSH layout seq=1788 total_ms=386.0 style_ms=1.2 layout_ms=384.8
+[incremental] skip detached <fragment> id=None
+[incremental] candidate <ytd-watch-flexy> id=None w 1024.0->1024.0 h 561.0->561.0 delta=0.0 boxes=37
+[incremental] accepted: <ytd-watch-flexy> id=None nodes=1 h 561.0->561.0 delta=0.0
+FLUSH incremental seq=1822 dirty=2
+FLUSH layout seq=1822 total_ms=2.6 style_ms=2.2 layout_ms=0.4
+[incremental] skip detached <yt-icon> id=Some("trailing-icon")
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] declined: the candidate block clips its overflow
+FLUSH full seq=1911 dirty=5
+FLUSH layout seq=1911 total_ms=444.7 style_ms=72.4 layout_ms=372.2
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=Some("watch-page-skeleton")
+[incremental] declined: dirty roots meet only at the root
+FLUSH full seq=1955 dirty=4
+FLUSH layout seq=1955 total_ms=491.4 style_ms=74.3 layout_ms=417.0
+[tasks] microtasks count=146 elapsed=3.769021993s jobs=146 job_ms=3769.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <ytd-topbar-logo-renderer> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-icon> id=Some("trailing-icon")
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=Some("watch-page-skeleton")
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] declined: dirty roots meet only at the root
+FLUSH full seq=2078 dirty=0
+FLUSH layout seq=2078 total_ms=720.8 style_ms=206.3 layout_ms=514.5
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-icon> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] candidate <div> id=None w 656.0->656.0 h 0.0->0.0 delta=0.0 boxes=7
+[incremental] accepted: <div> id=None nodes=6 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=2282 dirty=18
+FLUSH layout seq=2282 total_ms=4.2 style_ms=3.8 layout_ms=0.4
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] candidate <div> id=None w 656.0->656.0 h 0.0->0.0 delta=0.0 boxes=7
+[incremental] accepted: <div> id=None nodes=2 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=2365 dirty=4
+FLUSH layout seq=2365 total_ms=2.1 style_ms=1.8 layout_ms=0.3
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <yt-icon> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <yt-icon> id=None
+[incremental] candidate <div> id=None w 656.0->656.0 h 0.0->133.0 delta=133.0 boxes=30
+[incremental] declined: an ancestor is not a plain block
+FLUSH full seq=2714 dirty=36
+FLUSH layout seq=2714 total_ms=482.1 style_ms=56.1 layout_ms=425.9
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 0.0->0.0 delta=0.0 boxes=10
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=2715 dirty=1
+FLUSH layout seq=2715 total_ms=2.3 style_ms=2.0 layout_ms=0.3
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 0.0->0.0 delta=0.0 boxes=10
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=2745 dirty=3
+FLUSH layout seq=2745 total_ms=3.5 style_ms=3.2 layout_ms=0.3
+[incremental] skip detached <fragment> id=None
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 0.0->0.0 delta=0.0 boxes=10
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=2789 dirty=2
+FLUSH layout seq=2789 total_ms=3.8 style_ms=3.5 layout_ms=0.3
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <dom-if> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <dom-repeat> id=Some("repeat")
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <dom-if> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 0.0->0.0 delta=0.0 boxes=10
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=6 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=3355 dirty=51
+FLUSH layout seq=3355 total_ms=17.5 style_ms=17.0 layout_ms=0.5
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 0.0->0.0 delta=0.0 boxes=10
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=2 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=3386 dirty=2
+FLUSH layout seq=3386 total_ms=2.9 style_ms=2.6 layout_ms=0.4
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 0.0->0.0 delta=0.0 boxes=10
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=4 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=3462 dirty=8
+FLUSH layout seq=3462 total_ms=93.2 style_ms=4.5 layout_ms=88.7
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 0.0->0.0 delta=0.0 boxes=10
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=2 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=3494 dirty=2
+FLUSH layout seq=3494 total_ms=1.8 style_ms=1.4 layout_ms=0.4
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 0.0->0.0 delta=0.0 boxes=10
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=7 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=3563 dirty=10
+FLUSH layout seq=3563 total_ms=2.0 style_ms=1.5 layout_ms=0.6
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 0.0->0.0 delta=0.0 boxes=10
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=3706 dirty=1
+FLUSH layout seq=3706 total_ms=1.7 style_ms=1.3 layout_ms=0.4
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 0.0->0.0 delta=0.0 boxes=10
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=8 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=3840 dirty=16
+FLUSH layout seq=3840 total_ms=5.6 style_ms=5.2 layout_ms=0.4
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 0.0->0.0 delta=0.0 boxes=10
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=10 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=4194 dirty=13
+FLUSH layout seq=4194 total_ms=25.8 style_ms=25.4 layout_ms=0.4
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <yt-icon> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <span> id=None
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 0.0->0.0 delta=0.0 boxes=15
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=2 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=4343 dirty=10
+FLUSH layout seq=4343 total_ms=9.8 style_ms=9.2 layout_ms=0.6
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] candidate <div> id=None w 656.0->656.0 h 133.0->153.0 delta=20.0 boxes=69
+[incremental] declined: an ancestor is not a plain block
+FLUSH full seq=4864 dirty=11
+FLUSH layout seq=4864 total_ms=586.4 style_ms=153.3 layout_ms=433.0
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] candidate <a> id=Some("event-0") w 83.0->83.0 h 20.0->20.5 delta=0.5 boxes=3
+[incremental] declined: an ancestor is not a plain block
+FLUSH full seq=5017 dirty=5
+FLUSH layout seq=5017 total_ms=432.7 style_ms=3.7 layout_ms=428.9
+[tasks] microtasks count=491 elapsed=7.447104203s jobs=491 job_ms=7447.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=1.34354071s jobs=180 job_ms=1343.5 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <span> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <div> id=Some("bottom-row")
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=Some("title-row")
+[incremental] skip detached <yt-icon> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <div> id=None
+[incremental] candidate <div> id=None w 656.0->656.0 h 153.0->271.0 delta=118.0 boxes=134
+[incremental] declined: an ancestor is not a plain block
+FLUSH full seq=5372 dirty=23
+FLUSH layout seq=5372 total_ms=446.6 style_ms=27.9 layout_ms=418.7
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] candidate <div> id=Some("menu") w 543.4->543.4 h 52.0->52.0 delta=0.0 boxes=68
+[incremental] accepted: <div> id=Some("menu") nodes=2 h 52.0->52.0 delta=0.0
+FLUSH incremental seq=5455 dirty=4
+FLUSH layout seq=5455 total_ms=2.6 style_ms=1.5 layout_ms=1.1
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] candidate <div> id=Some("above-the-fold") w 656.0->656.0 h 94.0->118.0 delta=24.0 boxes=146
+[incremental] declined: an ancestor is not a plain block
+FLUSH full seq=5674 dirty=10
+FLUSH layout seq=5674 total_ms=457.2 style_ms=5.6 layout_ms=451.6
+[incremental] skip detached <div> id=None
+[incremental] skip detached <div> id=None
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=None w 632.0->632.0 h 0.0->0.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=3 h 0.0->0.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 474.0->474.0 delta=0.0 boxes=194
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 474.0->474.0 delta=0.0
+FLUSH incremental seq=5750 dirty=8
+FLUSH layout seq=5750 total_ms=102.5 style_ms=3.1 layout_ms=99.4
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <div> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] candidate <div> id=None w 632.0->632.0 h 0.0->0.0 delta=0.0 boxes=2
+[incremental] accepted: <div> id=None nodes=9 h 0.0->0.0 delta=0.0
+FLUSH incremental seq=5881 dirty=14
+FLUSH layout seq=5881 total_ms=4.9 style_ms=4.4 layout_ms=0.5
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] declined: the candidate block clips its overflow
+FLUSH full seq=6232 dirty=17
+FLUSH layout seq=6232 total_ms=432.7 style_ms=12.0 layout_ms=420.7
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <a> id=None
+[incremental] skip detached <yt-attributed-string> id=None
+[incremental] skip detached <a> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <span> id=None
+[incremental] skip detached <a> id=None
+[incremental] declined: dirty roots meet only at the root
+FLUSH full seq=6609 dirty=19
+FLUSH layout seq=6609 total_ms=489.4 style_ms=33.8 layout_ms=455.6
+[incremental] candidate <div> id=Some("description-inner") w 632.0->632.0 h 80.0->80.0 delta=0.0 boxes=45
+[incremental] accepted: <div> id=Some("description-inner") nodes=7 h 80.0->80.0 delta=0.0
+FLUSH incremental seq=6644 dirty=7
+FLUSH layout seq=6644 total_ms=5.2 style_ms=3.7 layout_ms=1.5
+[incremental] declined: the candidate block clips its overflow
+FLUSH full seq=6649 dirty=1
+FLUSH layout seq=6649 total_ms=459.3 style_ms=0.1 layout_ms=459.2
+[incremental] declined: the candidate block clips its overflow
+FLUSH full seq=6653 dirty=1
+FLUSH layout seq=6653 total_ms=374.0 style_ms=0.1 layout_ms=373.9
+[incremental] declined: the candidate block clips its overflow
+FLUSH full seq=6657 dirty=1
+FLUSH layout seq=6657 total_ms=349.1 style_ms=0.1 layout_ms=349.0
+[incremental] declined: the candidate block clips its overflow
+FLUSH full seq=6661 dirty=1
+FLUSH layout seq=6661 total_ms=453.8 style_ms=0.1 layout_ms=453.7
+[incremental] declined: the candidate block clips its overflow
+FLUSH full seq=6665 dirty=1
+FLUSH layout seq=6665 total_ms=438.6 style_ms=0.1 layout_ms=438.5
+[incremental] declined: the candidate block clips its overflow
+FLUSH full seq=6669 dirty=1
+FLUSH layout seq=6669 total_ms=515.3 style_ms=0.1 layout_ms=515.1
+[incremental] declined: the candidate block clips its overflow
+FLUSH full seq=6673 dirty=1
+FLUSH layout seq=6673 total_ms=357.7 style_ms=0.1 layout_ms=357.6
+[incremental] declined: the candidate block clips its overflow
+FLUSH full seq=6677 dirty=1
+FLUSH layout seq=6677 total_ms=342.1 style_ms=0.1 layout_ms=342.0
+[incremental] declined: the candidate block clips its overflow
+FLUSH full seq=6681 dirty=1
+FLUSH layout seq=6681 total_ms=336.4 style_ms=0.1 layout_ms=336.2
+[tasks] microtasks count=266 elapsed=4.543463376s jobs=266 job_ms=4541.6 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] candidate <div> id=Some("flexible-item-buttons") w 48.0->48.0 h 40.0->40.0 delta=0.0 boxes=13
+[incremental] accepted: <div> id=Some("flexible-item-buttons") nodes=1 h 40.0->40.0 delta=0.0
+[incremental] declined: the candidate block clips its overflow
+FLUSH full seq=6727 dirty=2
+FLUSH layout seq=6727 total_ms=367.0 style_ms=28.4 layout_ms=338.5
+[tasks] microtasks count=205 elapsed=1.146702142s jobs=205 job_ms=1146.7 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] not attempted: layout_full=true dirty=241 no_tree=false transition_frame=true anchor=false disabled=false
+FLUSH full seq=6729 dirty=1
+FLUSH layout seq=6729 total_ms=436.3 style_ms=6.2 layout_ms=430.1
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 474.0->474.0 delta=0.0 boxes=194
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 474.0->474.0 delta=0.0
+FLUSH incremental seq=6738 dirty=3
+FLUSH layout seq=6738 total_ms=89.9 style_ms=0.0 layout_ms=89.9
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 474.0->474.0 delta=0.0 boxes=194
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 474.0->474.0 delta=0.0
+FLUSH incremental seq=6741 dirty=3
+FLUSH layout seq=6741 total_ms=82.4 style_ms=0.0 layout_ms=82.4
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 474.0->474.0 delta=0.0 boxes=194
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 474.0->474.0 delta=0.0
+FLUSH incremental seq=6746 dirty=3
+FLUSH layout seq=6746 total_ms=86.3 style_ms=0.0 layout_ms=86.3
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 474.0->474.0 delta=0.0 boxes=194
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 474.0->474.0 delta=0.0
+FLUSH incremental seq=6752 dirty=3
+FLUSH layout seq=6752 total_ms=79.0 style_ms=0.0 layout_ms=79.0
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 474.0->474.0 delta=0.0 boxes=194
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 474.0->474.0 delta=0.0
+FLUSH incremental seq=6759 dirty=3
+FLUSH layout seq=6759 total_ms=91.4 style_ms=0.0 layout_ms=91.4
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 474.0->474.0 delta=0.0 boxes=194
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 474.0->474.0 delta=0.0
+FLUSH incremental seq=6766 dirty=3
+FLUSH layout seq=6766 total_ms=85.3 style_ms=0.0 layout_ms=85.3
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 474.0->474.0 delta=0.0 boxes=194
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 474.0->474.0 delta=0.0
+FLUSH incremental seq=6775 dirty=3
+FLUSH layout seq=6775 total_ms=81.5 style_ms=0.0 layout_ms=81.5
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 474.0->474.0 delta=0.0 boxes=194
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 474.0->474.0 delta=0.0
+FLUSH incremental seq=6784 dirty=3
+FLUSH layout seq=6784 total_ms=91.4 style_ms=0.0 layout_ms=91.4
+[tasks] microtasks count=4 elapsed=70.958906ms jobs=4 job_ms=71.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] not attempted: layout_full=true dirty=10 no_tree=false transition_frame=true anchor=false disabled=false
+FLUSH full seq=6969 dirty=1
+FLUSH layout seq=6969 total_ms=697.4 style_ms=4.5 layout_ms=692.9
+[tasks] microtasks count=7 elapsed=33.994174ms jobs=7 job_ms=34.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] skip detached <fragment> id=None
+[incremental] skip detached <fragment> id=None
+[incremental] candidate <ytd-masthead> id=Some("masthead") w 1024.0->1024.0 h 56.0->56.0 delta=0.0 boxes=51
+[incremental] accepted: <ytd-masthead> id=Some("masthead") nodes=3 h 56.0->56.0 delta=0.0
+FLUSH incremental seq=7026 dirty=5
+FLUSH layout seq=7026 total_ms=100.3 style_ms=1.9 layout_ms=98.4
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 474.0->474.0 delta=0.0 boxes=194
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 474.0->474.0 delta=0.0
+FLUSH incremental seq=7028 dirty=3
+FLUSH layout seq=7028 total_ms=82.2 style_ms=0.0 layout_ms=82.2
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 474.0->474.0 delta=0.0 boxes=194
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 474.0->474.0 delta=0.0
+FLUSH incremental seq=7030 dirty=3
+FLUSH layout seq=7030 total_ms=80.4 style_ms=0.0 layout_ms=80.4
+[incremental] skip detached <div> id=None
+[incremental] candidate <div> id=None w 123.0->123.0 h 56.0->56.0 delta=0.0 boxes=6
+[incremental] accepted: <div> id=None nodes=1 h 56.0->56.0 delta=0.0
+FLUSH incremental seq=7034 dirty=2
+FLUSH layout seq=7034 total_ms=76.9 style_ms=0.4 layout_ms=76.5
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 474.0->474.0 delta=0.0 boxes=194
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 474.0->474.0 delta=0.0
+FLUSH incremental seq=7035 dirty=1
+FLUSH layout seq=7035 total_ms=12.2 style_ms=6.4 layout_ms=5.8
+[incremental] skip detached <div> id=None
+[incremental] candidate <div> id=Some("flexible-item-buttons") w 48.0->48.0 h 40.0->0.0 delta=-40.0 boxes=1
+[incremental] declined: an ancestor is not a plain block
+FLUSH full seq=7045 dirty=4
+FLUSH layout seq=7045 total_ms=742.2 style_ms=2.6 layout_ms=739.6
+[incremental] not attempted: layout_full=true dirty=0 no_tree=false transition_frame=true anchor=false disabled=false
+FLUSH full seq=7131 dirty=3
+FLUSH layout seq=7131 total_ms=834.2 style_ms=0.0 layout_ms=834.2
+[incremental] skip detached <fragment> id=None
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <a> id=None w 40.0->40.0 h 58.0->40.0 delta=-18.0 boxes=3
+[incremental] declined: an ancestor is not a plain block
+FLUSH full seq=7249 dirty=6
+FLUSH layout seq=7249 total_ms=1013.6 style_ms=0.0 layout_ms=1013.6
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 594.5->594.5 delta=0.0 boxes=239
+[incremental] accepted: <div> id=Some("secondary-inner") nodes=1 h 594.5->594.5 delta=0.0
+FLUSH incremental seq=7251 dirty=3
+FLUSH layout seq=7251 total_ms=90.4 style_ms=0.0 layout_ms=90.4
+[tasks] microtasks count=180 elapsed=1.56361413s jobs=180 job_ms=1563.6 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] candidate <div> id=Some("menu") w 529.0->529.0 h 52.0->40.0 delta=-12.0 boxes=56
+[incremental] declined: an ancestor is not a plain block
+FLUSH full seq=7253 dirty=1
+FLUSH layout seq=7253 total_ms=873.2 style_ms=6.5 layout_ms=866.7
+[incremental] skip detached <fragment> id=None
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <a> id=None w 40.0->40.0 h 58.0->40.0 delta=-18.0 boxes=3
+[incremental] declined: an ancestor is not a plain block
+[incremental] declined: the candidate block has a transform
+FLUSH full seq=7438 dirty=2
+FLUSH layout seq=7438 total_ms=944.7 style_ms=16.5 layout_ms=928.1
+[incremental] skip detached <fragment> id=None
+[incremental] candidate <div> id=Some("movie_player") w 640.0->640.0 h 360.0->360.0 delta=0.0 boxes=125
+[incremental] accepted: <div> id=Some("movie_player") nodes=2 h 360.0->360.0 delta=0.0
+[incremental] candidate <div> id=Some("secondary-inner") w 320.0->320.0 h 594.5->715.0 delta=120.5 boxes=284
+[incremental] declined: an ancestor is not a plain block
+[incremental] declined: the candidate block has a transform

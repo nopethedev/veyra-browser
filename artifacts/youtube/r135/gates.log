@@ -1,0 +1,21 @@
+=== cargo test ===
+cargo_test_exit=0
+=== layout conformance ===
+layout_conformance_exit=0
+color: 4/4
+anchor: 11/11
+TOTAL 155/155 cases match Chromium (tolerance 1.5px)
+=== testsite check ===
+testsite_check_exit=0
+fonts: /workspace/chats/6e9f74fe4042b710d4da3954/artifacts/fonts.conf
+vulkan ICD: /workspace/homes/6e9f74fe4042b710d4da3954/veyra-tools/lvp_icd.json
+libs: /workspace/homes/6e9f74fe4042b710d4da3954/veyra-tools/prefix/lib:/workspace/chats/6e9f74fe4042b710d4da3954/artifacts/gpu-sysroot/usr/lib/x86_64-linux-gnu:/workspace/chats/6e9f74fe4042b710d4da3954/artifacts/sysroot/usr/lib/x86_64-linux-gnu
+starting the testsite on 7088
+Skipping host requirements validation logic because `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS` env variable is set.
+veyra: 164/164 pass, 0 fail
+chromium: 164/164 pass, 0 fail
+RESULT: OK (164/164 in both engines)
+=== testsite perf ===
+testsite_perf_exit=0
+PERF {"alloc_kb_load":0,"alloc_kb_scroll":0,"allocs_load":0,"allocs_scroll":0,"allocs_settle":0,"band_cleared":108,"band_fallbacks":23,"band_invalidated":17,"band_n":0,"band_p50_ms":0.0,"band_p95_ms":0.0,"band_rasterised":137,"band_reused":230,"boxes_laid":10812,"boxes_laid_max":153,"cpu_load_ms":54.9,"cpu_scroll_ms":1214.1,"cpu_settle_ms":478.9,"cpu_total_ms":1760.8,"damage_only_paints":199,"damage_paints":199,"dcl_ms":41,"dcl_total_ms":45,"dirty_roots_collected":1283,"dirty_roots_max":10,"document_height":11409.0,"elements":1212,"error_sample":["uncaught timer: Uncaught Error: boom-test [line 2] [stack: at anonymous:2[]]"],"errors":1,"evloop_ms":210,"fetch_ms":4,"finish_tree_box_passes":5,"finish_tree_boxes":4224,"finish_tree_calls":5,"finish_tree_cpu_ms":1.4,"finish_tree_incremental_calls":389,"finish_tree_incremental_overflow_passes":389,"finish_tree_skipped":262,"finish_tree_text_passes":5,"finish_tree_texts":5963,"first_paint_cpu_ms":37.0,"first_paint_ms":37.1,"fixed_borrows":3806,"fixed_borrows_max":11,"fixed_box_path_calls":2485,"fixed_box_path_visits":0,"fixed_boxes_cloned":120896,"fixed_boxes_cloned_max":2023,"fixed_damage_boxes":7841,"fixed_damage_boxes_max":46,"fixed_damage_full":0,"fixed_damage_patches":361,"fixed_damage_rects":368,"fixed_damage_text_bytes":174554,"fixed_damage_text_runs":43786,"fixed_dirty_roots":1278,"fixed_dirty_roots_max":17,"fixed_epoch_ops":3200,"frame_max_ms":39.0,"frame_p50_ms":3.9,"frame_p95_ms":13.7,"frames":200,"full_frame_paints":4,"full_layouts":5,"full_restyle_ms":0,"full_restyles":0,"layout_cpu_ms":319.5,"layout_frames":1055,"layout_ms":122,"load_cpu_ms":54.9,"load_ms":61,"load_wall_ms":62.0,"modules_skipped":0,"nav_to_first_paint_ms":99.1,"paint_area_px":96149107,"paint_area_px_max":4778297,"paint_check_diff":0,"paint_cpu_ms":894.2,"paint_frame_p95_ms":11.7,"paint_ms":766,"paint_overdraw_extra_px":390118,"paint_overdraw_px":371015,"paint_overdraw_px_max":89219,"paint_rects":19882,"paint_rects_max":953,"paints":203,"parse_ms":0,"peak_rss_mb":192.4,"proc_cpu_ms":1790.0,"proc_sys_ms":20.0,"proc_user_ms":1770.0,"rebuilds":400,"restyle_frames":432,"restyled_elements":2403,"restyled_elements_incremental_max":18,"restyled_elements_max":18,"rss_mb":192.4,"script_ms":1,"scripts_run":3,"scroll_check_maxdiff":0,"scroll_check_steps":24,"scroll_cpu_ms":1214.1,"scroll_height":10641.0,"scroll_paint_cpu_ms":825.2,"scroll_wall_ms":1214.2,"settle_ms":6000.1,"settle_probe":"","settle_timeout_ms":90000,"settle_work_cpu_ms":454.7,"settle_work_wall_ms":565.1,"settled":true,"style_cache_hits":0,"style_cpu_ms":42.7,"style_frame_allocs":8,"style_frame_allocs_max":6,"style_map_scans":3675,"style_map_scans_max":1014,"style_ms":10,"style_restyle_roots":3288,"style_restyle_roots_max":23,"subtree_layout_ms":87,"subtree_layouts":395,"subtree_restyle_ms":21,"subtree_restyles":432,"table_append_fallbacks":0,"table_column_reflows":6,"time_to_settled_ms":6062.1,"timer_p95_ms":2.2,"url":"http://127.0.0.1:7013/","viewport":"1024x768","wait_ms":6000,"wait_sleep_ms":5433.9,"wait_wall_ms":6000.1,"waited_cpu_ms":478.9,"waited_proc_cpu_ms":490.0,"wall_ms":1878.4,"work_cpu_ms":1760.8,"work_wall_ms":1878.4}
+GATES_DONE
