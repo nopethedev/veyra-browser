@@ -199,6 +199,10 @@ pub struct DomState {
     /// new stylesheet): the next repaint has to cover the viewport. This is a
     /// paint fact only; it does not by itself mean the box tree is stale.
     pub layout_full: bool,
+    /// A style change (transform, stacking, clip, opacity, pseudo box) whose
+    /// pixels cannot be described by the changed boxes: the next repaint must
+    /// cover the viewport. Cleared by the rebuild that consumes it.
+    pub paint_full: bool,
     /// A transition frame changed geometry: the incremental width-preserving
     /// subtree path must be skipped for this rebuild so animated widths and
     /// heights reach the box tree.
@@ -439,6 +443,7 @@ impl DomState {
             paint_patch: HashSet::new(),
             layout_dirty: HashSet::new(),
             layout_full: false,
+            paint_full: false,
             transition_layout_frame: false,
             style_objects: HashMap::new(),
             full_restyle: true,
@@ -1175,6 +1180,9 @@ impl DomState {
                     t.elapsed()
                 );
             }
+        }
+        if full {
+            self.paint_full = true;
         }
         if geom {
             self.geom_epoch += 1;

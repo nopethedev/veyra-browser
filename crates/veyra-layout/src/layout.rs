@@ -2312,6 +2312,9 @@ pub fn relayout_subtree(
     tree.last_damage_full = false;
     tree.last_maps_dirty = false;
     tree.last_maps_full = false;
+    if try_relayout_transform_only(doc, styles, tree, dirty) {
+        return true;
+    }
     if tree.root.is_none() {
         return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty);
     }
@@ -4085,6 +4088,89 @@ fn flex_subtree_ok(old: &LayoutBox, new: &LayoutBox) -> bool {
     ok
 }
 
+/// Transform-only changes need no document reflow: in this layout engine a
+/// transform changes only the derived box bounds, hit-test rectangles, scroll
+/// overflow and paint bounds, all of which `finish_tree` recomputes from the
+/// unchanged layout boxes. Accept only when every dirty node is an element
+/// whose computed style changed in nothing except `transform` and
+/// `transform-origin`; any mixed style change falls back to normal layout.
+fn try_relayout_transform_only(
+    doc: &Document,
+    styles: &StyleEngine,
+    tree: &mut LayoutTree,
+    dirty: &[NodeId],
+) -> bool {
+    if dirty.is_empty() {
+        return false;
+    }
+    let Some(root) = tree.root.as_ref() else { return false };
+    fn find_box<'a>(b: &'a LayoutBox, node: NodeId) -> Option<&'a LayoutBox> {
+        if b.node == Some(node) && b.pseudo.is_none() {
+            return Some(b);
+        }
+        for c in &b.children {
+            if let Some(found) = find_box(c, node) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    let mut changed: HashMap<NodeId, Rc<ComputedStyle>> = HashMap::new();
+    for &n in dirty {
+        if !dom_connected(doc, n) || !doc.is_element(n) {
+            return false;
+        }
+        let Some(ns) = styles.styles.get(&n) else { return false };
+        let Some(old_box) = find_box(root, n) else { return false };
+        let old = &old_box.style;
+        if old.transform == ns.transform && old.transform_origin == ns.transform_origin {
+            return false;
+        }
+        let mut normalized = (**old).clone();
+        normalized.transform = ns.transform;
+        normalized.transform_functions = ns.transform_functions.clone();
+        normalized.transform_origin = ns.transform_origin;
+        if normalized != **ns {
+            return false;
+        }
+        changed.insert(n, ns.clone());
+    }
+    if changed.is_empty() {
+        return false;
+    }
+    fn patch(b: &mut LayoutBox, changed: &HashMap<NodeId, Rc<ComputedStyle>>) {
+        if b.pseudo.is_none() {
+            if let Some(n) = b.node {
+                if let Some(ns) = changed.get(&n) {
+                    b.style = ns.clone();
+                }
+            }
+        }
+        for c in &mut b.children {
+            patch(c, changed);
+        }
+    }
+    patch(tree.root.as_mut().unwrap(), &changed);
+    // Row/cell caches hold old style copies; clear them so later appends see
+    // the new transform. They are rebuilt lazily, and the layout boxes above
+    // are unchanged by a transform.
+    tree.row_layouts.clear();
+    tree.cell_widths.clear();
+    tree.table_geometry.clear();
+    tree.last_changed_boxes.extend(changed.keys().copied());
+    tree.last_damage_full = true;
+    finish_tree(tree, doc);
+    tree.last_maps_full = true;
+    tree.layout_frames += 1;
+    if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+        eprintln!(
+            "[incremental] accepted: transform-only nodes={} (styles patched, finish_tree maps refreshed)",
+            changed.len()
+        );
+    }
+    true
+}
+
 fn relayout_subtree_single(
     doc: &Document,
     styles: &StyleEngine,
@@ -4364,6 +4450,14 @@ fn relayout_subtree_single(
         {
             decline!("the candidate width inputs changed");
         }
+        if old.position != new_style.position {
+            decline!("the candidate position changed");
+        }
+        if old.transform != new_style.transform
+            || old.transform_origin != new_style.transform_origin
+        {
+            decline!("a transform changed");
+        }
     }
     // A fixed-height scroll container (`overflow: auto|scroll|hidden` with a
     // set height, like testsite's `#log` that receives a line per scroll
@@ -4383,9 +4477,10 @@ fn relayout_subtree_single(
             && old.min_height == new_style.min_height
             && old.max_height == new_style.max_height
     });
-    if fixed_height && !scroll_box && !height_inputs_same {
-        decline!("the candidate block has a fixed height");
-    }
+    // A fixed-height box may change its used height in place (for example a
+    // changed min-height or a padding/border-box difference): the box and its
+    // descendants are laid out again, then only a height-only change is
+    // accepted and its delta propagates like any other in-flow height change.
     // An auto-height box that clips its own overflow: the clip boundary is
     // derived from the box the reflow computes, so it does not feed the
     // subtree geometry. The height and overflow inputs must be unchanged;
@@ -4512,22 +4607,50 @@ fn relayout_subtree_single(
             definite.then_some(parent.content.h)
         })
     };
-    let mut new_box = engine.layout_element(
-        node,
-        pseudo,
-        old_x,
-        old_y,
-        old_w,
-        parent_cb_height,
-        if root_meet { None } else { Some(old_w) },
-        None,
-        kind,
-        0,
-    );
-    if root_meet && new_box.rect.h < viewport.h {
-        new_box.rect.h = viewport.h;
-        new_box.content.h = (viewport.h - new_box.padding.vertical() - new_box.border.vertical()).max(0.0);
-    }
+    // An absolute candidate must use the same placement code as a full
+    // layout (`layout_absolute` passes a forced height as a border-box size).
+    // Calling `layout_element` directly treated a content-box height plus
+    // padding as content and produced 59px instead of 56px for
+    // `.ytp-chrome-bottom`. Its placement may only be re-run when it does not
+    // depend on the static-position cursor.
+    let mut new_box = if absolute_candidate {
+        let Some(new_style) = styles.styles.get(&node) else {
+            decline!("the absolute candidate has no style");
+        };
+        if new_style.position != Position::Absolute {
+            decline!("the candidate position changed");
+        }
+        let Some(cb) = candidate.abs_cb else {
+            decline!("the absolute candidate has no containing block");
+        };
+        let parent_content = if candidate_path.is_empty() {
+            Rect::new(0.0, 0.0, viewport.w, viewport.h)
+        } else {
+            box_at(root, &candidate_path[..candidate_path.len() - 1])
+                .map(|p| p.content)
+                .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.w, viewport.h))
+        };
+        let mut cursor = old_y - candidate.margin.top;
+        engine.layout_absolute(node, pseudo, new_style, cb, &mut cursor, parent_content, 0)
+    } else {
+        let mut b = engine.layout_element(
+            node,
+            pseudo,
+            old_x,
+            old_y,
+            old_w,
+            parent_cb_height,
+            if root_meet { None } else { Some(old_w) },
+            None,
+            kind,
+            0,
+        );
+        if root_meet && b.rect.h < viewport.h {
+            b.rect.h = viewport.h;
+            b.content.h = (viewport.h - b.padding.vertical() - b.border.vertical()).max(0.0);
+        }
+        b
+    };
     let boxes_built = count_layout_boxes(&new_box);
     let mut hidden_added = Vec::new();
     collect_hidden_box_nodes(&new_box, inherited_clip, &mut hidden_added);
@@ -4536,8 +4659,14 @@ fn relayout_subtree_single(
     // margins. Translate the whole new subtree so its border box sits exactly
     // where the old one did (the default `ul` margin moved every line 14 px
     // down when this was not done).
-    let dx = old_x - new_box.rect.x;
-    let dy = old_y - new_box.rect.y;
+    // An absolute box was already placed at its final page coordinates by
+    // `layout_absolute`; a bottom-anchored box legitimately moves when its
+    // height changes, so it must not be translated back to the old origin.
+    let (dx, dy) = if absolute_candidate {
+        (0.0, 0.0)
+    } else {
+        (old_x - new_box.rect.x, old_y - new_box.rect.y)
+    };
     let mut shift = |b: &mut LayoutBox, dx: f32, dy: f32| {
         fn go(b: &mut LayoutBox, dx: f32, dy: f32) {
             b.rect.x += dx;
@@ -4629,23 +4758,53 @@ fn relayout_subtree_single(
             decline!("the shared ancestor box changed");
         }
     }
-    if (scroll_box || (fixed_height && !scroll_box)) && !same_box {
-        if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
-            eprintln!(
-                "[incremental] fixed-box-change old={:?} new={:?} delta={:.2} dx={:.2} dy={:.2}",
-                (old_x, old_y, old_w, old_h),
-                (new_box.rect.x, new_box.rect.y, new_box.rect.w, new_box.rect.h),
-                delta, dx, dy
-            );
+    let scrollbars_same = box_scrollbars(&new_box) == box_scrollbars(candidate);
+    if absolute_candidate {
+        // Out of flow: the box may change height and (for bottom anchoring)
+        // y, but its x, width and scrollbar state must stay exact.
+        if !new_box.rect.x.is_finite()
+            || !new_box.rect.y.is_finite()
+            || !new_box.rect.w.is_finite()
+            || !new_box.rect.h.is_finite()
+            || new_box.rect.h < 0.0
+            || (new_box.rect.x - old_x).abs() >= 0.5
+            || (new_box.rect.w - old_w).abs() >= 0.5
+            || !scrollbars_same
+        {
+            if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+                eprintln!(
+                    "[incremental] abs-box-change old=({:.4},{:.4},{:.4},{:.4}) new=({:.4},{:.4},{:.4},{:.4}) scroll_old={:?} scroll_new={:?}",
+                    old_x, old_y, old_w, old_h,
+                    new_box.rect.x, new_box.rect.y, new_box.rect.w, new_box.rect.h,
+                    box_scrollbars(candidate), box_scrollbars(&new_box)
+                );
+            }
+            decline!("an absolute candidate changed width, x or scrollbars");
         }
-        decline!("a fixed-height candidate changed its box");
-    }
-    if absolute_candidate
-        && !same_box
-        && (!matches!(candidate.style.right, veyra_css::Length::Auto)
-            || !matches!(candidate.style.bottom, veyra_css::Length::Auto))
-    {
-        decline!("an absolute candidate is anchored by right or bottom");
+    } else if fixed_height {
+        // In flow: only the used height may change in place; the origin,
+        // width and scrollbar state must stay exact. The height delta below
+        // shifts following siblings and grows auto-height ancestors.
+        if !new_box.rect.x.is_finite()
+            || !new_box.rect.y.is_finite()
+            || !new_box.rect.w.is_finite()
+            || !new_box.rect.h.is_finite()
+            || new_box.rect.h < 0.0
+            || (new_box.rect.x - old_x).abs() >= 0.5
+            || (new_box.rect.y - old_y).abs() >= 0.5
+            || (new_box.rect.w - old_w).abs() >= 0.5
+            || !scrollbars_same
+        {
+            if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+                eprintln!(
+                    "[incremental] fixed-box-change old={:?} new={:?} delta={:.2} dx={:.2} dy={:.2} scroll_old={:?} scroll_new={:?}",
+                    (old_x, old_y, old_w, old_h),
+                    (new_box.rect.x, new_box.rect.y, new_box.rect.w, new_box.rect.h),
+                    delta, dx, dy, box_scrollbars(candidate), box_scrollbars(&new_box)
+                );
+            }
+            decline!("a fixed-height candidate changed more than its height");
+        }
     }
     // A reflow with the same box still replaces the subtree: the text or
     // content inside it can differ (testsite's `#frames` counter changes
