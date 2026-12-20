@@ -10,8 +10,8 @@ android {
         applicationId = "org.veyra.browser"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "0.2.0-alpha.3"
+        versionCode = 8
+        versionName = "0.2.0-alpha.4"
     }
 
     signingConfigs {

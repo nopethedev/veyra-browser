@@ -1973,7 +1973,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "veyra-android"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -1986,11 +1986,11 @@ dependencies = [
 
 [[package]]
 name = "veyra-common"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 
 [[package]]
 name = "veyra-css"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "veyra-common",
  "veyra-dom",
@@ -1998,14 +1998,14 @@ dependencies = [
 
 [[package]]
 name = "veyra-dom"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "veyra-common",
 ]
 
 [[package]]
 name = "veyra-engine"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "veyra-common",
  "veyra-css",
@@ -2022,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-ext"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "miniz_oxide 0.9.1",
  "rsa",
@@ -2032,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-gpu"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "naga",
  "pollster",
@@ -2044,7 +2044,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-html"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "veyra-common",
  "veyra-dom",
@@ -2052,7 +2052,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-js"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "indexmap",
  "regress",
@@ -2063,7 +2063,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-layout"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "veyra-common",
  "veyra-css",
@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-media"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "openh264",
  "symphonia",
@@ -2082,7 +2082,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-net"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "flate2",
  "rustls",
@@ -2092,7 +2092,7 @@ dependencies = [
 
 [[package]]
 name = "veyra-paint"
-version = "0.2.0-alpha.3"
+version = "0.2.0-alpha.4"
 dependencies = [
  "freetype-sys",
  "harfbuzz-sys",
