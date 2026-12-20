@@ -1,0 +1,23 @@
+name: Attach alpha APK temporary
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch the built alpha.3 APK
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/veyra-android-v0.2.0-alpha.3.apk \
+            https://raw.githubusercontent.com/nopethedev/veyra-browser/tmp-alpha3-apk/dist/veyra-android-v0.2.0-alpha.3.apk
+          stat -c '%s bytes' /tmp/veyra-android-v0.2.0-alpha.3.apk
+          sha256sum /tmp/veyra-android-v0.2.0-alpha.3.apk
+      - name: Attach APK to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload v0.2.0-alpha.3 /tmp/veyra-android-v0.2.0-alpha.3.apk \
+            --repo nopethedev/veyra-browser --clobber
