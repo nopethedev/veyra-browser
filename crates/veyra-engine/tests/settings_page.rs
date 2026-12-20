@@ -114,7 +114,10 @@ fn the_javascript_sandbox_stops_page_scripts_for_the_next_load() {
     )]);
     let url = server.url("/page");
 
-    let browser = Browser::new(Size::new(800.0, 600.0));
+    let dir = scratch("sandbox");
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    browser.load_profile();
     let mut browser = load(browser, &url);
     assert_eq!(eval(browser.active_page_mut().unwrap(), "window.__ran"), "1");
 
@@ -161,7 +164,9 @@ fn user_scripts_run_before_page_scripts_and_respect_their_match() {
     )]);
     let url = server.url("/page");
 
-    let browser = Browser::new(Size::new(800.0, 600.0));
+    let mut browser = Browser::new(Size::new(800.0, 600.0));
+    browser.profile = Some(dir.join("profile.tsv"));
+    browser.load_profile();
     browser.settings.borrow_mut().user_scripts_dir = dir.join("user-scripts");
     let mut browser = load(browser, &url);
     let page = browser.active_page_mut().unwrap();

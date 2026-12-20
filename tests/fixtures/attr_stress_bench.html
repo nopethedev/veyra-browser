@@ -1,0 +1,65 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Veyra attribute dirty-root stress benchmark</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+  #player { position: fixed; left: 0; right: 0; bottom: 0; height: 56px; background: #111; }
+  #scroll { position: absolute; left: 0; top: 0; right: 0; bottom: 56px; overflow-y: scroll; }
+  #app { display: flex; flex-direction: column; gap: 2px; padding: 8px; }
+  .sub { display: flex; flex-direction: row; gap: 2px; height: 22px; flex: 0 0 auto; }
+  .cell { display: block; width: 8px; height: 20px; background: #444; flex: 0 0 auto; }
+</style>
+</head>
+<body>
+<div id="scroll"><main id="app"></main></div>
+<div id="player" class="ytp-chrome-bottom"></div>
+<script>
+(function () {
+  var app = document.getElementById('app');
+  var i, j;
+  for (i = 0; i < 200; i++) {
+    var s = document.createElement('section');
+    s.className = 'sub';
+    s.setAttribute('data-sub', String(i));
+    for (j = 0; j < 150; j++) {
+      var c = document.createElement('div');
+      c.className = 'cell';
+      c.setAttribute('data-cell', String(j));
+      s.appendChild(c);
+    }
+    app.appendChild(s);
+  }
+  var subs = Array.prototype.slice.call(document.querySelectorAll('.sub'));
+  var cells = subs.map(function (s) { return s.firstElementChild; });
+  var round = 0;
+  var total = 0;
+  window.__rounds = 0;
+  function step() {
+    if (round >= 20) {
+      window.__done = true;
+      return;
+    }
+    // 100 non-style attribute mutations on 100 distinct subtrees per round:
+    // 2,000 mutations across 200 subtrees, 20 interleaved geometry reads.
+    for (var k = 0; k < 100; k++) {
+      var idx = (round * 100 + k) % 200;
+      cells[idx].setAttribute('alt', String(round * 100 + k));
+    }
+    var acc = 0;
+    for (var t = 0; t < subs.length; t++) {
+      acc += subs[t].offsetHeight + subs[t].getBoundingClientRect().height;
+    }
+    total += acc;
+    window.__total = total;
+    round++;
+    window.__rounds = round;
+    setTimeout(step, 10);
+  }
+  setTimeout(step, 10);
+})();
+</script>
+</body>
+</html>

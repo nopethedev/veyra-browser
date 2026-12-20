@@ -16,7 +16,8 @@ if (!existsSync(bin)) {
 const runs = Number(process.env.RUNS || 5);
 const wait = process.env.WAIT || '8000';
 const frames = process.env.FRAMES || '20';
-const fixture = pathToFileURL(resolve(root, 'tests/fixtures/watch_like_bench.html')).href;
+const fixturePath = process.env.FIXTURE || 'tests/fixtures/watch_like_bench.html';
+const fixture = pathToFileURL(resolve(root, fixturePath)).href;
 const load = () => readFileSync('/proc/loadavg', 'utf8').trim().split(' ').slice(0, 3).join(' ');
 const rows = [];
 for (let i = 1; i <= runs; i++) {
@@ -41,7 +42,7 @@ for (let i = 1; i <= runs; i++) {
   d.load_before = loadBefore;
   d.load_after = loadAfter;
   rows.push(d);
-  console.log(`run ${i}: load_before="${loadBefore}" load_after="${loadAfter}" wall_ms=${d.wall_ms} layout_ms=${d.layout_ms} layout_count=${(d.full_layouts || 0) + (d.subtree_layouts || 0)} full_layouts=${d.full_layouts} subtree_layouts=${d.subtree_layouts} flush_layout_ms=${d.flush_layout_ms ?? 'n/a'} paint_ms=${d.paint_ms} paint_check_diff=${d.paint_check_diff} errors=${d.errors} elements=${d.elements}`);
+  console.log(`run ${i}: load_before="${loadBefore}" load_after="${loadAfter}" wall_ms=${d.wall_ms} layout_ms=${d.layout_ms} layout_count=${(d.full_layouts || 0) + (d.subtree_layouts || 0)} full_layouts=${d.full_layouts} subtree_layouts=${d.subtree_layouts} flush_layout_ms=${d.flush_layout_ms ?? 'n/a'} dirty_roots_collected=${d.dirty_roots_collected ?? 'n/a'} boxes_laid=${d.boxes_laid ?? 'n/a'} paint_ms=${d.paint_ms} paint_check_diff=${d.paint_check_diff} errors=${d.errors} elements=${d.elements}`);
   if (d.paint_check_diff !== 0 || d.errors !== 0) {
     console.error(`run ${i} failed checks: paint_check_diff=${d.paint_check_diff} errors=${d.errors}`);
     process.exit(1);
@@ -52,7 +53,7 @@ function stats(key) {
   const median = v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2;
   return { min: v[0], median, spread: v[v.length - 1] - v[0], max: v[v.length - 1] };
 }
-const keys = ['wall_ms', 'layout_ms', 'flush_layout_ms', 'paint_ms', 'flush_layout_calls', 'full_layouts', 'subtree_layouts', 'flush_layout_full', 'paint_check_diff', 'errors'];
+const keys = ['wall_ms', 'layout_ms', 'flush_layout_ms', 'paint_ms', 'flush_layout_calls', 'full_layouts', 'subtree_layouts', 'flush_layout_full', 'dirty_roots_collected', 'boxes_laid', 'paint_check_diff', 'errors'];
 console.log('key,min,median,spread');
 for (const k of keys) {
   const s = stats(k);
