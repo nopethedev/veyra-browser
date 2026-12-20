@@ -1,0 +1,444 @@
+[restyle] full (flag=true nodes=2 subtrees=0)
+RESTYLE total=13.392579ms snapshot=55.175µs restyle=11.791048ms compare=1.545501ms elements=240 geom=true full=true
+RESTYLE total=16.15171ms snapshot=70.458µs restyle=14.581538ms compare=1.498823ms elements=271 geom=true full=true
+RESTYLE total=20.16761ms snapshot=90.043µs restyle=18.441578ms compare=1.635255ms elements=310 geom=true full=true
+RESTYLE total=21.426551ms snapshot=66.261µs restyle=19.831948ms compare=1.52725ms elements=345 geom=true full=true
+RESTYLE total=21.311468ms snapshot=89.377µs restyle=19.715889ms compare=1.504742ms elements=358 geom=true full=true
+RESTYLE total=26.722397ms snapshot=76.466µs restyle=25.123608ms compare=1.521681ms elements=367 geom=true full=true
+RESTYLE total=23.013636ms snapshot=68.493µs restyle=20.598956ms compare=2.345302ms elements=367 geom=true full=true
+RESTYLE total=22.883573ms snapshot=68.284µs restyle=20.881825ms compare=1.932898ms elements=367 geom=true full=true
+[tasks] microtasks count=17 elapsed=606.959918ms
+RESTYLE total=27.812041ms snapshot=149.635µs restyle=26.619252ms compare=1.04218ms elements=716 geom=true full=true
+RESTYLE total=24.916681ms snapshot=70.033µs restyle=22.443428ms compare=2.402332ms elements=505 geom=true full=true
+LOAD stage=scripts-complete ms=0 script_ms=4290
+FINISH dcl ms=8 steps=1420 rss_mb=440
+RESTYLE total=36.861451ms snapshot=144.626µs restyle=35.343719ms compare=1.3706ms elements=1541 geom=true full=true
+[tasks] microtasks count=9 elapsed=607.062289ms
+RESTYLE total=40.189513ms snapshot=236.234µs restyle=37.317396ms compare=2.633136ms elements=1214 geom=true full=true
+RESTYLE total=31.215841ms snapshot=132.98µs restyle=27.822811ms compare=3.258556ms elements=457 geom=true full=true
+RESTYLE total=30.594336ms snapshot=116.555µs restyle=28.911168ms compare=1.566104ms elements=460 geom=true full=true
+[restyle] document sheet change needs the full cascade
+[restyle] full (flag=true nodes=6 subtrees=0)
+PUMP total=5.139072081s drain=240ns js=5.091927798s links=33ns images=15.855994ms scroll_ev=99ns refresh=30.829498ms
+FINISH pump1 ms=5139 steps=0 rss_mb=923
+FINISH load ms=6 steps=0 rss_mb=924
+FINISH css ms=2 styles=6 rss_mb=924
+[tasks] microtasks count=30 elapsed=1.977340621s
+[tasks] microtasks count=180 elapsed=2.060456952s
+PUMP total=4.560891929s drain=283ns js=2.004258145s links=37ns images=67ns scroll_ev=219ns refresh=2.556415603s
+FINISH pump2 ms=4560 steps=0 rss_mb=1038
+REBUILD compute ms=0 elements=1745 matched=2850 candidates=45922 rss_mb=1038
+REBUILD styles ms=0 sheets=24 rss_mb=1038
+REBUILD fonts ms=81 loaded=8
+[incremental] not attempted: layout_full=true dirty=12 no_tree=true
+REBUILD layout ms=307 rss_mb=1039
+REBUILD #1 ms=392 cumulative_ms=392
+REBUILD tail damage=15.371µs since_start=392.286783ms
+FINISH rebuild ms=392 steps=0 rss_mb=1039
+LOAD stage=done ms=10110 total=14520 script_ms=4290 rss_mb=1039
+RESTYLE total=46.551952ms snapshot=107.696µs restyle=43.411227ms compare=3.032286ms elements=463 geom=true full=true
+[restyle] document sheet change needs the full cascade
+[restyle] full (flag=true nodes=89 subtrees=0)
+RESTYLE total=54.908223ms snapshot=172.252µs restyle=52.847677ms compare=1.887652ms elements=885 geom=true full=true
+RESTYLE total=59.834946ms snapshot=153µs restyle=55.590876ms compare=4.090322ms elements=885 geom=true full=true
+RESTYLE total=63.794359ms snapshot=139.759µs restyle=61.067465ms compare=2.586195ms elements=886 geom=true full=true
+RESTYLE total=63.570179ms snapshot=140.104µs restyle=58.437993ms compare=4.991167ms elements=880 geom=true full=true
+[tasks] microtasks count=7 elapsed=724.95764ms
+RESTYLE total=64.397166ms snapshot=165.715µs restyle=59.401475ms compare=4.828625ms elements=879 geom=true full=true
+RESTYLE total=59.405022ms snapshot=152.092µs restyle=56.841562ms compare=2.410588ms elements=895 geom=true full=true
+[tasks] microtasks count=2 elapsed=339.967128ms
+[tasks] microtasks count=180 elapsed=677.874366ms
+REBUILD compute ms=0 elements=6996 matched=16695 candidates=200906 rss_mb=1145
+REBUILD styles ms=0 sheets=25 rss_mb=1145
+REBUILD fonts ms=0 loaded=8
+[incremental] not attempted: layout_full=true dirty=7 no_tree=false
+REBUILD layout ms=266 rss_mb=1145
+REBUILD #2 ms=270 cumulative_ms=662
+REBUILD tail damage=18.429µs since_start=271.106623ms
+REFRESH patch=89ns patched=false rebuild=271.12583ms
+PUMP total=8.085822009s drain=187ns js=6.279426417s links=40ns images=73.734µs scroll_ev=57ns refresh=1.804634428s
+REBUILD compute ms=0 elements=7009 matched=16763 candidates=201454 rss_mb=1145
+REBUILD styles ms=0 sheets=25 rss_mb=1145
+REBUILD fonts ms=0 loaded=8
+[incremental] not attempted: layout_full=false dirty=4 no_tree=false
+REBUILD layout ms=280 rss_mb=1145
+REBUILD #3 ms=281 cumulative_ms=943
+REBUILD tail damage=15.267µs since_start=281.980017ms
+REFRESH patch=49ns patched=false rebuild=281.98935ms
+PUMP total=294.296873ms drain=179ns js=3.660033ms links=48ns images=128ns scroll_ev=48ns refresh=290.635974ms
+REBUILD compute ms=0 elements=7019 matched=16807 candidates=201834 rss_mb=1145
+REBUILD styles ms=0 sheets=25 rss_mb=1145
+REBUILD fonts ms=0 loaded=8
+[incremental] not attempted: layout_full=false dirty=2 no_tree=false
+REBUILD layout ms=272 rss_mb=1145
+REBUILD #4 ms=272 cumulative_ms=1215
+REBUILD tail damage=17.109µs since_start=272.721165ms
+REFRESH patch=576.709µs patched=false rebuild=272.730739ms
+PUMP total=276.053749ms drain=241ns js=2.693345ms links=43ns images=59ns scroll_ev=41ns refresh=273.359498ms
+REBUILD compute ms=0 elements=7029 matched=16851 candidates=202214 rss_mb=1145
+REBUILD styles ms=0 sheets=25 rss_mb=1145
+REBUILD fonts ms=0 loaded=8
+[incremental] not attempted: layout_full=false dirty=2 no_tree=false
+REBUILD layout ms=263 rss_mb=1145
+REBUILD #5 ms=264 cumulative_ms=1479
+REBUILD tail damage=16.205µs since_start=264.338121ms
+REFRESH patch=568.329µs patched=false rebuild=264.347217ms
+PUMP total=267.759287ms drain=186ns js=2.771584ms links=35ns images=57ns scroll_ev=49ns refresh=264.986898ms
+REBUILD compute ms=0 elements=7039 matched=16895 candidates=202594 rss_mb=1145
+REBUILD styles ms=0 sheets=25 rss_mb=1145
+REBUILD fonts ms=0 loaded=8
+[incremental] not attempted: layout_full=false dirty=2 no_tree=false
+REBUILD layout ms=275 rss_mb=1145
+REBUILD #6 ms=275 cumulative_ms=1754
+REBUILD tail damage=16.135µs since_start=276.00916ms
+REFRESH patch=525.734µs patched=false rebuild=276.018333ms
+PUMP total=283.147201ms drain=146ns js=2.848561ms links=34ns images=54ns scroll_ev=46ns refresh=280.297828ms
+REBUILD compute ms=0 elements=7109 matched=17203 candidates=205254 rss_mb=1149
+REBUILD styles ms=0 sheets=25 rss_mb=1149
+REBUILD fonts ms=0 loaded=8
+[incremental] not attempted: layout_full=false dirty=2 no_tree=false
+REBUILD layout ms=288 rss_mb=1169
+REBUILD #7 ms=290 cumulative_ms=2044
+REBUILD tail damage=15.913µs since_start=290.61041ms
+REFRESH patch=149ns patched=false rebuild=290.62057ms
+PUMP total=346.016411ms drain=170ns js=55.266787ms links=48ns images=128ns scroll_ev=112ns refresh=290.748702ms
+REBUILD compute ms=1 elements=7132 matched=17290 candidates=206194 rss_mb=1170
+REBUILD styles ms=1 sheets=25 rss_mb=1170
+REBUILD fonts ms=0 loaded=8
+[incremental] not attempted: layout_full=false dirty=4 no_tree=false
+REBUILD layout ms=355 rss_mb=1170
+REBUILD #8 ms=357 cumulative_ms=2401
+REBUILD tail damage=18.514µs since_start=357.484104ms
+REFRESH patch=41ns patched=false rebuild=357.495807ms
+PUMP total=382.822856ms drain=157ns js=24.369145ms links=49ns images=115ns scroll_ev=43ns refresh=357.606754ms
+RESTYLE total=57.1423ms snapshot=196.579µs restyle=55.31552ms compare=1.627675ms elements=1112 geom=true full=true
+RESTYLE total=65.830705ms snapshot=217.504µs restyle=64.027358ms compare=1.584724ms elements=1058 geom=true full=true
+RESTYLE total=86.377315ms snapshot=329.53µs restyle=81.529034ms compare=4.516959ms elements=1844 geom=true full=true
+[tasks] microtasks count=234 elapsed=4.120730976s
+RESTYLE total=93.53837ms snapshot=341.119µs restyle=89.692372ms compare=3.50171ms elements=1912 geom=true full=true
+REBUILD compute ms=94 elements=13090 matched=29153 candidates=381954 rss_mb=1199
+REBUILD styles ms=94 sheets=25 rss_mb=1199
+REBUILD fonts ms=312 loaded=10
+[incremental] not attempted: layout_full=false dirty=30 no_tree=false
+REBUILD layout ms=386 rss_mb=1202
+REBUILD #9 ms=801 cumulative_ms=3202
+REBUILD tail damage=18.706µs since_start=801.936893ms
+REFRESH patch=39ns patched=false rebuild=801.947816ms
+PUMP total=4.982308732s drain=328ns js=4.175915986s links=134.082µs images=141ns scroll_ev=39ns refresh=803.556071ms
+[restyle] document sheet change needs the full cascade
+[restyle] full (flag=true nodes=78 subtrees=0)
+RESTYLE total=43.685874ms snapshot=150.861µs restyle=42.169814ms compare=1.357516ms elements=591 geom=true full=true
+RESTYLE total=15.919693ms snapshot=231.399µs restyle=15.303074ms compare=370.704µs elements=444 geom=true full=true
+RESTYLE total=28.436236ms snapshot=356.872µs restyle=27.713495ms compare=363.57µs elements=343 geom=true full=true
+RESTYLE total=123.062537ms snapshot=1.310543ms restyle=119.554372ms compare=2.195879ms elements=1302 geom=true full=true
+[tasks] microtasks count=491 elapsed=13.512266787s
+[tasks] microtasks count=180 elapsed=712.578165ms
+RESTYLE total=28.19861ms snapshot=205.898µs restyle=27.088316ms compare=896.491µs elements=408 geom=true full=true
+RESTYLE total=13.667663ms snapshot=157.395µs restyle=13.248745ms compare=260.128µs elements=263 geom=true full=true
+RESTYLE total=37.534882ms snapshot=438.463µs restyle=36.394428ms compare=697.405µs elements=1219 geom=true full=false
+[tasks] microtasks count=266 elapsed=5.435554369s
+RESTYLE total=28.344757ms snapshot=588.501µs restyle=26.495117ms compare=1.256049ms elements=313 geom=true full=false
+[tasks] microtasks count=205 elapsed=782.694689ms
+REBUILD compute ms=1 elements=8004 matched=19621 candidates=285653 rss_mb=1779
+REBUILD styles ms=1 sheets=26 rss_mb=1779
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=true dirty=241 no_tree=false
+REBUILD layout ms=1036 rss_mb=1779
+REBUILD #10 ms=1049 cumulative_ms=4251
+REBUILD tail damage=1.922642ms since_start=1.053866269s
+REFRESH patch=91ns patched=false rebuild=1.053892914s
+PUMP total=31.149035224s drain=253ns js=24.571558505s links=36ns images=108ns scroll_ev=31ns refresh=6.566577068s
+[tasks] microtasks count=4 elapsed=63.658403ms
+RESTYLE total=14.178136ms snapshot=157.171µs restyle=13.916473ms compare=99.845µs elements=393 geom=true full=true
+[tasks] microtasks count=180 elapsed=797.529567ms
+REBUILD compute ms=1 elements=5925 matched=19274 candidates=208223 rss_mb=1813
+REBUILD styles ms=1 sheets=26 rss_mb=1813
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=true dirty=10 no_tree=false
+REBUILD layout ms=722 rss_mb=1813
+REBUILD #11 ms=726 cumulative_ms=4977
+REBUILD tail damage=87.493µs since_start=727.268514ms
+REFRESH patch=101ns patched=false rebuild=727.285406ms
+PUMP total=2.504738881s drain=226ns js=249.99809ms links=38ns images=3.074264ms scroll_ev=106ns refresh=2.250582449s
+RESTYLE total=72.211602ms snapshot=1.234113ms restyle=70.490639ms compare=485.831µs elements=1931 geom=true full=true
+RESTYLE total=47.375929ms snapshot=171.655µs restyle=43.293977ms compare=3.905092ms elements=400 geom=true full=true
+REBUILD compute ms=47 elements=8530 matched=27464 candidates=304201 rss_mb=1813
+REBUILD styles ms=47 sheets=26 rss_mb=1813
+REBUILD fonts ms=0 loaded=10
+[incremental] not attempted: layout_full=false dirty=10 no_tree=false
+REBUILD layout ms=753 rss_mb=1813
+REBUILD #12 ms=819 cumulative_ms=5796
+REBUILD tail damage=1.255257ms since_start=824.660922ms
+REFRESH patch=115ns patched=false rebuild=824.68714ms
+PUMP total=7.306170354s drain=292ns js=5.743833111s links=36ns images=107ns scroll_ev=48ns refresh=1.561424065s
+[tasks] microtasks count=5 elapsed=44.546679ms
+RESTYLE total=19.024975ms snapshot=79.595µs restyle=18.868325ms compare=75.696µs elements=297 geom=true full=true
+[tasks] microtasks count=180 elapsed=703.138741ms
+RESTYLE total=37.66324ms snapshot=157.115µs restyle=36.10376ms compare=1.398066ms elements=382 geom=true full=true
+REBUILD compute ms=37 elements=9569 matched=31669 candidates=340498 rss_mb=1853
+REBUILD styles ms=37 sheets=26 rss_mb=1853
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=8 no_tree=false
+REBUILD layout ms=1373 rss_mb=1853
+REBUILD #13 ms=1416 cumulative_ms=7212
+REBUILD tail damage=3.41892ms since_start=1.425763045s
+REFRESH patch=88ns patched=false rebuild=1.42579365s
+PUMP total=4.485509151s drain=153ns js=3.027859762s links=39ns images=114ns scroll_ev=47ns refresh=1.45689146s
+REBUILD compute ms=0 elements=3655 matched=8302 candidates=116401 rss_mb=1853
+REBUILD styles ms=0 sheets=26 rss_mb=1853
+REBUILD fonts ms=1 loaded=10
+[incremental] declined: the candidate block is positioned
+REBUILD layout ms=629 rss_mb=1863
+REBUILD #14 ms=631 cumulative_ms=7843
+REBUILD tail damage=118.032µs since_start=631.814924ms
+REFRESH patch=98ns patched=false rebuild=631.828627ms
+RESTYLE total=14.787724ms snapshot=104.341µs restyle=14.622923ms compare=59.396µs elements=312 geom=true full=true
+RESTYLE total=30.652503ms snapshot=115.659µs restyle=29.639561ms compare=893.118µs elements=432 geom=true full=true
+REBUILD compute ms=30 elements=4381 matched=10917 candidates=139191 rss_mb=1863
+REBUILD styles ms=30 sheets=26 rss_mb=1863
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=1705 rss_mb=1863
+REBUILD #15 ms=1738 cumulative_ms=9581
+REBUILD tail damage=7.018993ms since_start=1.751110562s
+REFRESH patch=39ns patched=false rebuild=1.751158064s
+PUMP total=2.650201424s drain=1.278514ms js=893.988571ms links=40ns images=121ns scroll_ev=32ns refresh=1.75428269s
+REBUILD compute ms=0 elements=3705 matched=8482 candidates=117819 rss_mb=1863
+REBUILD styles ms=0 sheets=26 rss_mb=1863
+REBUILD fonts ms=1 loaded=10
+[incremental] declined: the candidate block is positioned
+REBUILD layout ms=713 rss_mb=1863
+REBUILD #16 ms=715 cumulative_ms=10296
+REBUILD tail damage=67.291µs since_start=715.646003ms
+REFRESH patch=40ns patched=false rebuild=715.655874ms
+RESTYLE total=22.245502ms snapshot=119.933µs restyle=22.041139ms compare=81.455µs elements=399 geom=true full=true
+RESTYLE total=128.044464ms snapshot=557.453µs restyle=127.485872ms compare=114ns elements=2000 geom=true full=true
+[tasks] microtasks count=36 elapsed=58.20534ms
+REBUILD compute ms=2 elements=6153 matched=16118 candidates=207148 rss_mb=1879
+REBUILD styles ms=2 sheets=26 rss_mb=1879
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=5 no_tree=false
+REBUILD layout ms=809 rss_mb=1879
+REBUILD #17 ms=818 cumulative_ms=11114
+REBUILD tail damage=508.208µs since_start=820.310088ms
+REFRESH patch=94ns patched=false rebuild=820.329202ms
+PUMP total=3.326478843s drain=1.313391ms js=749.318404ms links=46ns images=117ns scroll_ev=1.695427817s refresh=879.590727ms
+RESTYLE total=18.225631ms snapshot=173.567µs restyle=17.977627ms compare=73.626µs elements=364 geom=true full=true
+[tasks] microtasks count=180 elapsed=758.667295ms
+RESTYLE total=63.571545ms snapshot=175.568µs restyle=61.393208ms compare=1.998033ms elements=464 geom=true full=true
+REBUILD compute ms=3 elements=7007 matched=19177 candidates=234350 rss_mb=1951
+REBUILD styles ms=3 sheets=26 rss_mb=1951
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=7 no_tree=false
+REBUILD layout ms=2081 rss_mb=1951
+REBUILD #18 ms=2089 cumulative_ms=13203
+REBUILD tail damage=106.669µs since_start=2.101336859s
+REFRESH patch=91ns patched=false rebuild=2.101389308s
+PUMP total=5.195368774s drain=1.156µs js=3.080089567s links=64ns images=118ns scroll_ev=1.077742ms refresh=2.113522897s
+REBUILD compute ms=0 elements=3769 matched=8701 candidates=119983 rss_mb=1951
+REBUILD styles ms=0 sheets=26 rss_mb=1951
+REBUILD fonts ms=1 loaded=10
+[incremental] declined: the candidate block is positioned
+REBUILD layout ms=955 rss_mb=1951
+REBUILD #19 ms=958 cumulative_ms=14161
+REBUILD tail damage=101.088µs since_start=958.617964ms
+REFRESH patch=92ns patched=false rebuild=958.648304ms
+RESTYLE total=28.09255ms snapshot=159.414µs restyle=27.815324ms compare=113.693µs elements=484 geom=true full=true
+REBUILD compute ms=28 elements=4237 matched=10403 candidates=135410 rss_mb=1951
+REBUILD styles ms=28 sheets=26 rss_mb=1951
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=5 no_tree=false
+REBUILD layout ms=944 rss_mb=1951
+REBUILD #20 ms=974 cumulative_ms=15135
+REBUILD tail damage=300.296µs since_start=975.085015ms
+REFRESH patch=39ns patched=false rebuild=975.098556ms
+PUMP total=1.970413369s drain=1.21189ms js=991.068739ms links=42ns images=160ns scroll_ev=1.037282ms refresh=976.290152ms
+[tasks] microtasks count=20 elapsed=52.637242ms
+RESTYLE total=22.848585ms snapshot=130.985µs restyle=22.625914ms compare=90.862µs elements=416 geom=true full=true
+[tasks] microtasks count=180 elapsed=752.969898ms
+RESTYLE total=52.669853ms snapshot=177.567µs restyle=50.282013ms compare=2.206184ms elements=536 geom=true full=true
+REBUILD compute ms=52 elements=5171 matched=13762 candidates=164064 rss_mb=1980
+REBUILD styles ms=52 sheets=26 rss_mb=1980
+REBUILD fonts ms=0 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=1835 rss_mb=1980
+REBUILD #21 ms=1892 cumulative_ms=17027
+REBUILD tail damage=1.146865ms since_start=1.907126301s
+REFRESH patch=29ns patched=false rebuild=1.907193258s
+PUMP total=3.945933551s drain=736ns js=2.026139792s links=42ns images=131ns scroll_ev=1.225578ms refresh=1.917684032s
+[tasks] microtasks count=20 elapsed=55.938703ms
+RESTYLE total=34.571765ms snapshot=176.641µs restyle=34.248707ms compare=142.132µs elements=597 geom=true full=true
+REBUILD compute ms=34 elements=4401 matched=10958 candidates=139950 rss_mb=1980
+REBUILD styles ms=34 sheets=26 rss_mb=1980
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=1787 rss_mb=1989
+REBUILD #22 ms=1827 cumulative_ms=18854
+REBUILD tail damage=121.472µs since_start=1.838036943s
+REFRESH patch=42ns patched=false rebuild=1.838096289s
+PUMP total=2.164978594s drain=670ns js=322.679477ms links=42ns images=106ns scroll_ev=1.060211ms refresh=1.840524188s
+REBUILD compute ms=0 elements=3881 matched=9091 candidates=123123 rss_mb=1989
+REBUILD styles ms=0 sheets=26 rss_mb=1989
+REBUILD fonts ms=0 loaded=10
+[incremental] declined: the candidate block is positioned
+REBUILD layout ms=873 rss_mb=1989
+REBUILD #23 ms=874 cumulative_ms=19728
+REBUILD tail damage=101.077µs since_start=875.242065ms
+REFRESH patch=49ns patched=false rebuild=875.272651ms
+RESTYLE total=36.206908ms snapshot=182.218µs restyle=35.878356ms compare=142.014µs elements=596 geom=true full=true
+REBUILD compute ms=36 elements=4461 matched=11183 candidates=141690 rss_mb=1996
+REBUILD styles ms=36 sheets=26 rss_mb=1996
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=5 no_tree=false
+REBUILD layout ms=913 rss_mb=1996
+REBUILD #24 ms=952 cumulative_ms=20680
+REBUILD tail damage=650.192µs since_start=954.0072ms
+REFRESH patch=94ns patched=false rebuild=954.029013ms
+PUMP total=1.833416434s drain=1.123509ms js=875.13456ms links=40ns images=113ns scroll_ev=1.030445ms refresh=955.162307ms
+[tasks] microtasks count=20 elapsed=69.215918ms
+RESTYLE total=26.278892ms snapshot=162.904µs restyle=26.000266ms compare=114.861µs elements=528 geom=true full=true
+[tasks] microtasks count=180 elapsed=823.12709ms
+RESTYLE total=50.285514ms snapshot=263.716µs restyle=48.901639ms compare=1.11585ms elements=648 geom=true full=true
+REBUILD compute ms=50 elements=5619 matched=15322 candidates=176624 rss_mb=2044
+REBUILD styles ms=50 sheets=26 rss_mb=2044
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=2023 rss_mb=2045
+REBUILD #25 ms=2077 cumulative_ms=22757
+REBUILD tail damage=150.25µs since_start=2.094650984s
+REFRESH patch=89ns patched=false rebuild=2.094729575s
+PUMP total=4.137546004s drain=1.129µs js=2.030603384s links=41ns images=122ns scroll_ev=1.137802ms refresh=2.104807986s
+[tasks] microtasks count=20 elapsed=67.683986ms
+RESTYLE total=33.868394ms snapshot=197.201µs restyle=33.509572ms compare=157.6µs elements=701 geom=true full=true
+REBUILD compute ms=34 elements=4617 matched=11719 candidates=146021 rss_mb=2045
+REBUILD styles ms=34 sheets=26 rss_mb=2045
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=2123 rss_mb=2046
+REBUILD #26 ms=2162 cumulative_ms=24919
+REBUILD tail damage=157.041µs since_start=2.171634636s
+REFRESH patch=43ns patched=false rebuild=2.171697823s
+PUMP total=2.477172651s drain=769ns js=302.419029ms links=43ns images=120ns scroll_ev=1.076212ms refresh=2.172757993s
+[tasks] microtasks count=20 elapsed=67.564274ms
+RESTYLE total=42.176423ms snapshot=362.944µs restyle=41.580348ms compare=227.34µs elements=749 geom=true full=true
+REBUILD compute ms=42 elements=4717 matched=12078 candidates=148853 rss_mb=2055
+REBUILD styles ms=42 sheets=26 rss_mb=2055
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=2054 rss_mb=2064
+REBUILD #27 ms=2103 cumulative_ms=27022
+REBUILD tail damage=169.746µs since_start=2.114167256s
+REFRESH patch=97ns patched=false rebuild=2.114257583s
+PUMP total=2.419539316s drain=893ns js=301.637278ms links=42ns images=116ns scroll_ev=1.280977ms refresh=2.115614159s
+[tasks] microtasks count=20 elapsed=79.377762ms
+RESTYLE total=39.906443ms snapshot=226.801µs restyle=39.507443ms compare=168.102µs elements=801 geom=true full=true
+REBUILD compute ms=39 elements=4817 matched=12437 candidates=151685 rss_mb=2080
+REBUILD styles ms=40 sheets=26 rss_mb=2080
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=2108 rss_mb=2098
+REBUILD #28 ms=2151 cumulative_ms=29173
+REBUILD tail damage=164.435µs since_start=2.165969764s
+REFRESH patch=44ns patched=false rebuild=2.166066132s
+PUMP total=2.450022082s drain=840ns js=280.814496ms links=42ns images=106ns scroll_ev=1.059389ms refresh=2.167186126s
+[tasks] microtasks count=20 elapsed=107.629601ms
+RESTYLE total=43.794308ms snapshot=303.301µs restyle=43.290681ms compare=195.509µs elements=853 geom=true full=true
+REBUILD compute ms=44 elements=4921 matched=12807 candidates=154615 rss_mb=2102
+REBUILD styles ms=44 sheets=26 rss_mb=2102
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=2194 rss_mb=2110
+REBUILD #29 ms=2243 cumulative_ms=31416
+REBUILD tail damage=160.572µs since_start=2.252777051s
+REFRESH patch=99ns patched=false rebuild=2.252841236s
+PUMP total=2.574301514s drain=785ns js=317.834743ms links=43ns images=119ns scroll_ev=1.361778ms refresh=2.254241102s
+[tasks] microtasks count=180 elapsed=787.114026ms
+RESTYLE total=43.919299ms snapshot=282.363µs restyle=43.409793ms compare=222.781µs elements=852 geom=true full=true
+REBUILD compute ms=44 elements=4973 matched=12992 candidates=156059 rss_mb=2153
+REBUILD styles ms=44 sheets=26 rss_mb=2153
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=5 no_tree=false
+REBUILD layout ms=978 rss_mb=2153
+REBUILD #30 ms=1025 cumulative_ms=32441
+REBUILD tail damage=113.173µs since_start=1.026602015s
+REFRESH patch=89ns patched=false rebuild=1.026638786s
+PUMP total=1.861857806s drain=1.164µs js=822.218352ms links=42ns images=120ns scroll_ev=1.228045ms refresh=1.037519834s
+[tasks] microtasks count=20 elapsed=75.213601ms
+RESTYLE total=53.539613ms snapshot=304.622µs restyle=52.980114ms compare=249.451µs elements=905 geom=true full=true
+REBUILD compute ms=53 elements=5861 matched=16169 candidates=183281 rss_mb=2153
+REBUILD styles ms=53 sheets=26 rss_mb=2153
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=1953 rss_mb=2153
+REBUILD #31 ms=2014 cumulative_ms=34455
+REBUILD tail damage=162.398µs since_start=2.027446367s
+REFRESH patch=99ns patched=false rebuild=2.027513422s
+PUMP total=2.332155635s drain=1.039µs js=301.249227ms links=44ns images=159ns scroll_ev=1.37205ms refresh=2.028626525s
+[tasks] microtasks count=20 elapsed=78.918993ms
+RESTYLE total=47.182998ms snapshot=262.542µs restyle=46.740534ms compare=175.284µs elements=953 geom=true full=true
+REBUILD compute ms=47 elements=5125 matched=13536 candidates=160377 rss_mb=2162
+REBUILD styles ms=47 sheets=26 rss_mb=2162
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=1935 rss_mb=2182
+REBUILD #32 ms=1986 cumulative_ms=36441
+REBUILD tail damage=171.826µs since_start=2.003766657s
+REFRESH patch=93ns patched=false rebuild=2.003844991s
+PUMP total=2.299798041s drain=788ns js=292.71888ms links=40ns images=100ns scroll_ev=1.102932ms refresh=2.004972664s
+[tasks] microtasks count=20 elapsed=111.004264ms
+RESTYLE total=41.201789ms snapshot=259.493µs restyle=40.783249ms compare=158.044µs elements=882 geom=true full=true
+[tasks] microtasks count=180 elapsed=732.640606ms
+RESTYLE total=105.557227ms snapshot=354.214µs restyle=100.240903ms compare=4.95768ms elements=1002 geom=true full=true
+REBUILD compute ms=105 elements=6103 matched=17034 candidates=188115 rss_mb=2230
+REBUILD styles ms=105 sheets=26 rss_mb=2230
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=2160 rss_mb=2230
+REBUILD #33 ms=2270 cumulative_ms=38711
+REBUILD tail damage=171.33µs since_start=2.285733665s
+REFRESH patch=91ns patched=false rebuild=2.285810733s
+PUMP total=4.271297329s drain=861ns js=1.972496048s links=41ns images=100ns scroll_ev=1.12199ms refresh=2.296640476s
+[tasks] microtasks count=20 elapsed=86.17649ms
+RESTYLE total=73.371639ms snapshot=299.073µs restyle=72.868452ms compare=199.545µs elements=1055 geom=true full=true
+REBUILD compute ms=73 elements=5325 matched=14255 candidates=166047 rss_mb=2231
+REBUILD styles ms=73 sheets=26 rss_mb=2231
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=2138 rss_mb=2234
+REBUILD #34 ms=2218 cumulative_ms=40929
+REBUILD tail damage=249.186µs since_start=2.233749695s
+REFRESH patch=115ns patched=false rebuild=2.23384402s
+PUMP total=2.549883756s drain=751ns js=312.400905ms links=41ns images=122ns scroll_ev=1.210952ms refresh=2.235205034s
+[tasks] microtasks count=20 elapsed=97.987413ms
+RESTYLE total=53.393513ms snapshot=343.946µs restyle=52.816178ms compare=228.905µs elements=1107 geom=true full=true
+REBUILD compute ms=53 elements=5429 matched=14625 candidates=168977 rss_mb=2241
+REBUILD styles ms=53 sheets=26 rss_mb=2241
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=2164 rss_mb=2264
+REBUILD #35 ms=2222 cumulative_ms=43151
+REBUILD tail damage=201.542µs since_start=2.243727693s
+REFRESH patch=78ns patched=false rebuild=2.243812761s
+PUMP total=2.550091778s drain=866ns js=302.661635ms links=41ns images=104ns scroll_ev=1.27108ms refresh=2.245118599s
+[tasks] microtasks count=20 elapsed=129.447818ms
+RESTYLE total=55.795449ms snapshot=329.761µs restyle=55.212191ms compare=248.957µs elements=1157 geom=true full=true
+REBUILD compute ms=55 elements=5531 matched=14989 candidates=171855 rss_mb=2275
+REBUILD styles ms=56 sheets=26 rss_mb=2275
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=6 no_tree=false
+REBUILD layout ms=2047 rss_mb=2275
+REBUILD #36 ms=2109 cumulative_ms=45260
+REBUILD tail damage=193.478µs since_start=2.122423352s
+REFRESH patch=93ns patched=false rebuild=2.122500284s
+PUMP total=2.454651863s drain=910ns js=328.732689ms links=41ns images=114ns scroll_ev=1.180858ms refresh=2.123749187s
+[tasks] microtasks count=180 elapsed=941.99654ms
+RESTYLE total=65.562628ms snapshot=418.253µs restyle=64.851274ms compare=288.04µs elements=1156 geom=true full=true
+REBUILD compute ms=65 elements=5581 matched=15168 candidates=173247 rss_mb=2316
+REBUILD styles ms=66 sheets=26 rss_mb=2316
+REBUILD fonts ms=1 loaded=10
+[incremental] not attempted: layout_full=false dirty=5 no_tree=false
+REBUILD layout ms=989 rss_mb=2316
+REBUILD #37 ms=1059 cumulative_ms=46319
+REBUILD tail damage=128.544µs since_start=1.060718719s
+REFRESH patch=90ns patched=false rebuild=1.060765688s
+PUMP total=2.089627027s drain=952ns js=1.012981395s links=40ns images=121ns scroll_ev=1.408148ms refresh=1.074220336s

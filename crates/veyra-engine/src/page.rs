@@ -3389,7 +3389,6 @@ impl Page {
             veyra_layout::layout::reset_box_path_stats();
             if !s.layout_full
                 && !dirty.is_empty()
-                && !transition_frame
                 && !s.styles.uses_anchor_positioning()
                 && std::env::var_os("VEYRA_NO_INCREMENTAL").is_none()
             {
@@ -3406,10 +3405,13 @@ impl Page {
                 }
             } else if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
                 eprintln!(
-                    "[incremental] not attempted: layout_full={} dirty={} no_tree={}",
+                    "[incremental] not attempted: layout_full={} dirty={} no_tree={} transition_frame={} anchor={} disabled={}",
                     s.layout_full,
                     dirty.len(),
-                    self.layout.is_none()
+                    self.layout.is_none(),
+                    transition_frame,
+                    s.styles.uses_anchor_positioning(),
+                    std::env::var_os("VEYRA_NO_INCREMENTAL").is_some()
                 );
             }
         }
