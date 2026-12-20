@@ -61,22 +61,29 @@ passes.
 
 ### After diagnostic (same one-run setup)
 
-| Metric | Before | After |
+| Metric | Before | After (final code) |
 |---|---:|---:|
-| Geometry flushes / full | 151 / 26 | 146 / 7 |
-| Flush layout ms | 23,467.8 | 16,340.4 |
-| Full flush layout ms | 6,366.8 (26) | 2,324.1 (7) |
-| `clientWidth` flushes / full / ms | 107 / 26 / 17,631.5 | 101 / 7 / 10,499.9 |
+| Geometry flushes / full | 151 / 26 | 166 / 16 |
+| Flush layout ms | 23,467.8 | 36,392.5 |
+| Full flush layout ms | 6,366.8 (26) | 9,098.8 (16) |
+| `clientWidth` flushes / full / ms | 107 / 26 / 17,631.5 | 101 / 9 / 13,615.1 |
 | Full flushes with `dirty=0` | 6 | **0** |
-| Detached-only reads returned cached | 0 | **11** |
-| `movie_player` full flushes | 20 | **4** |
+| Detached-only reads returned cached | 0 | **9** |
+| `movie_player` full flushes | 20 | **5** |
 
-Remaining 7 full flushes: 3 `the candidate width inputs changed`,
-3 `the candidate block has a transform` (two reached through the promoted
-`ytd-page-manager` flex ancestor), and 1 other. On `movie_player`, the remaining
-4 are 2 width-input declines, 1 candidate-transform decline and 1
-flex-ancestor/transform decline. Transform and width-input declines were left
-unchanged as requested.
+The before run settled with recs=4/metaText=1226; the after diagnostic settled
+on a different watch variant (recs=3/metaText=1247, more elements), so single-
+run time and flush totals are not like-for-like. The category counts are: zero
+empty-dirty full flushes, zero detached-only full flushes, 9 detached-only reads
+returned from cache, and fewer `movie_player` full flushes (20 → 5).
+
+Remaining 16 full flushes on final code: 3 `the candidate width inputs
+changed`, 11 transform declines (10 reached through the promoted
+`ytd-page-manager` flex ancestor, 1 `the candidate block has a transform`),
+1 `a following sibling cannot be shifted rigidly`, 1 other. On `movie_player`,
+the remaining 5 are 2 width-input declines, 1 candidate-transform decline,
+1 flex-ancestor/transform decline and 1 following-sibling decline. Transform
+and width-input declines were left unchanged as requested.
 
 ## 2. Offline — `scripts/offline_bench.mjs`, 5 runs each
 
@@ -85,99 +92,104 @@ unchanged as requested.
 
 | Fixture | Side | wall ms | layout ms | flush layout ms | full | flush full | boxes laid | paint diff / errors |
 |---|---|---|---:|---:|---:|---:|---:|---:|---|
-| watch-like | base | 2215.2 / 2539.0 / 852.2 | 990 / 1084 / 448 | 903.2 / 1028.4 / 329.8 | 1 | 0 | 27,611 | 0 / 0 |
-| watch-like | branch | 2213.5 / 2966.4 / 1209.4 | 992 / 1358 / 582 | 869.7 / 1164.4 / 568.0 | 1 | 0 | 27,611 | 0 / 0 |
-| flex | base | 1898.1 / 2218.6 / 456.9 | 736 / 841 / 120 | 640.7 / 777.1 / 201.7 | 1 | 0 | 45,060 | 0 / 0 |
-| flex | branch | 1833.1 / 2010.9 / 625.1 | 686 / 734 / 235 | 649.0 / 700.6 / 232.2 | 1 | 0 | 45,060 | 0 / 0 |
+| watch-like | base | 2164.2 / 2237.2 / 115.4 | 971 / 1010 / 78 | 877.8 / 905.9 / 34.0 | 1 | 0 | 27,611 | 0 / 0 |
+| watch-like | branch | 2274.9 / 2395.3 / 401.9 | 1016 / 1073 / 174 | 931.6 / 973.7 / 165.2 | 1 | 0 | 27,611 | 0 / 0 |
+| flex | base | 1741.3 / 1813.1 / 154.7 | 649 / 696 / 96 | 596.9 / 646.1 / 97.3 | 1 | 0 | 45,060 | 0 / 0 |
+| flex | branch | 1758.5 / 1815.3 / 135.5 | 653 / 693 / 87 | 621.3 / 660.4 / 81.6 | 1 | 0 | 45,060 | 0 / 0 |
 
 Both fixtures already had 15 flush calls and 0 full flushes; the r145 paths are
 not exercised there. Structural counts and boxes laid are identical and paint
-diff/errors are 0. The watch-like branch median is higher but inside the larger
-spread (1209.4 vs difference 427.4 ms); flex branch median is lower (difference
-207.7 ms inside larger spread 625.1 ms). Offline is neutral, with noisy runs;
-no regression beyond spread.
+diff/errors are 0. Watch-like branch wall median is higher by 158.1 ms but
+inside the larger spread (401.9 ms); flex wall differs by 2.2 ms inside spread
+(154.7 ms). Offline is neutral, with noisy runs; no regression beyond spread.
 
 ## 3. Live interleaved A/B — 8 base + 8 branch, strict alternating
 
 Command: `perf_page 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
 --width=1024 --height=768 --wait=6000 --frames=20 --paintcheck=1`. Loadavg and
 `nproc` (4) are logged before/after every attempt in `ab-progress.log`; loadavg
-was about 0.3–1.4 through the sequence. Valid runs are pos 1..16 in strict
-alternation `B A B A B A B A B A B A B A B A`. Branch pos 2 attempt 1 settled
-with recs=3 (wall 123.3 s) and was rejected; attempt 2 was valid. All 16 valid
-runs had settled true, meta true, metaText 1226, recs 4, paint diff 0, errors 0.
+was about 0.35–1.0 through the sequence. Valid runs are pos 1..16 in strict
+alternation `B A B A B A B A B A B A B A B A`. Branch pos 2 attempt 1 was
+rejected (invalid attempt log kept); attempt 2 was valid. All 16 valid runs had
+settled true, meta true, metaText 1247, recs 4, paint diff 0, errors 0.
 
 | Pos | Run | wall s | layout s | flush s / full | full | subtree | load s | worst stall s | flush calls | recs | paint / errors |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 1 | base-1 | 98.7 | 31.2 | 31.6 / 24 | 6 | 31 | 10.9 | 9.6 | 148 | 4 | 0 / 0 |
-| 2 | branch-1 | 61.6 | 21.7 | 21.7 / 8 | 9 | 30 | 12.3 | 6.2 | 148 | 4 | 0 / 0 |
-| 3 | base-2 | 58.6 | 17.8 | 19.9 / 26 | 6 | 28 | 13.4 | 4.1 | 149 | 4 | 0 / 0 |
-| 4 | branch-2 | 61.8 | 22.2 | 26.2 / 7 | 9 | 30 | 9.1 | 5.0 | 158 | 4 | 0 / 0 |
-| 5 | base-3 | 68.9 | 20.5 | 23.7 / 24 | 7 | 29 | 12.3 | 4.4 | 157 | 4 | 0 / 0 |
-| 6 | branch-3 | 61.7 | 24.6 | 22.5 / 7 | 8 | 28 | 10.3 | 7.0 | 154 | 4 | 0 / 0 |
-| 7 | base-4 | 67.3 | 22.4 | 22.5 / 25 | 7 | 28 | 10.9 | 8.2 | 149 | 4 | 0 / 0 |
-| 8 | branch-4 | 85.7 | 21.5 | 20.2 / 9 | 7 | 31 | 9.5 | 8.5 | 147 | 4 | 0 / 0 |
-| 9 | base-5 | 59.8 | 19.1 | 17.1 / 24 | 7 | 29 | 11.4 | 3.8 | 127 | 4 | 0 / 0 |
-| 10 | branch-5 | 73.4 | 23.0 | 20.9 / 7 | 7 | 29 | 9.2 | 5.5 | 146 | 4 | 0 / 0 |
-| 11 | base-6 | 89.8 | 25.9 | 23.3 / 25 | 8 | 29 | 9.8 | 8.2 | 152 | 4 | 0 / 0 |
-| 12 | branch-6 | 69.8 | 26.3 | 18.2 / 9 | 8 | 29 | 8.1 | 6.0 | 146 | 4 | 0 / 0 |
-| 13 | base-7 | 67.0 | 22.5 | 26.4 / 24 | 5 | 31 | 11.0 | 4.5 | 148 | 4 | 0 / 0 |
-| 14 | branch-7 | 72.3 | 27.3 | 18.6 / 9 | 8 | 29 | 9.7 | 4.9 | 165 | 4 | 0 / 0 |
-| 15 | base-8 | 80.2 | 28.8 | 31.2 / 23 | 6 | 30 | 14.5 | 6.7 | 153 | 4 | 0 / 0 |
-| 16 | branch-8 | 63.2 | 26.1 | 21.2 / 8 | 8 | 31 | 10.8 | 5.5 | 144 | 4 | 0 / 0 |
+| 1 | base-1 | 60.9 | 20.1 | 21.1 / 24 | 7 | 31 | 8.4 | 3.7 | 147 | 4 | 0 / 0 |
+| 2 | branch-1 | 63.6 | 15.9 | 19.3 / 9 | 8 | 29 | 11.5 | 4.1 | 156 | 4 | 0 / 0 |
+| 3 | base-2 | 63.6 | 21.2 | 21.1 / 24 | 7 | 29 | 8.4 | 3.2 | 150 | 4 | 0 / 0 |
+| 4 | branch-2 | 70.4 | 21.2 | 23.3 / 9 | 6 | 30 | 9.3 | 5.7 | 153 | 4 | 0 / 0 |
+| 5 | base-3 | 55.8 | 16.6 | 18.3 / 25 | 8 | 27 | 9.8 | 2.4 | 153 | 4 | 0 / 0 |
+| 6 | branch-3 | 48.0 | 18.5 | 17.8 / 9 | 8 | 29 | 7.4 | 3.7 | 148 | 4 | 0 / 0 |
+| 7 | base-4 | 65.9 | 23.8 | 19.8 / 26 | 8 | 29 | 10.2 | 5.3 | 150 | 4 | 0 / 0 |
+| 8 | branch-4 | 65.0 | 18.2 | 23.1 / 11 | 7 | 31 | 9.4 | 3.0 | 156 | 4 | 0 / 0 |
+| 9 | base-5 | 62.7 | 17.9 | 19.7 / 23 | 7 | 29 | 8.3 | 4.6 | 149 | 4 | 0 / 0 |
+| 10 | branch-5 | 48.7 | 13.2 | 17.7 / 5 | 7 | 27 | 5.7 | 3.2 | 117 | 4 | 0 / 0 |
+| 11 | base-6 | 74.7 | 23.5 | 24.0 / 24 | 7 | 30 | 9.8 | 6.9 | 155 | 4 | 0 / 0 |
+| 12 | branch-6 | 67.3 | 22.1 | 22.7 / 9 | 6 | 30 | 7.7 | 3.9 | 155 | 4 | 0 / 0 |
+| 13 | base-7 | 75.2 | 18.9 | 23.3 / 26 | 8 | 28 | 8.7 | 5.4 | 155 | 4 | 0 / 0 |
+| 14 | branch-7 | 62.5 | 22.3 | 19.5 / 9 | 8 | 29 | 8.3 | 4.6 | 150 | 4 | 0 / 0 |
+| 15 | base-8 | 63.8 | 19.7 | 23.1 / 24 | 7 | 31 | 9.9 | 3.7 | 149 | 4 | 0 / 0 |
+| 16 | branch-8 | 109.5 | 24.9 | 21.6 / 8 | 8 | 28 | 8.1 | 42.4 | 153 | 4 | 0 / 0 |
 
 Summary valid runs (min / median / spread):
 
 | Metric | Base | Branch | Median difference | Larger spread | Separated? |
 |---|---|---|---:|---:|---|
-| wall s | 58.56 / 68.09 / 40.14 | 61.60 / 66.53 / 24.08 | 1.56 | 40.14 | no |
-| layout s | 17.77 / 22.43 / 13.44 | 21.48 / 23.77 / 5.79 | 1.34 | 13.44 | no |
-| flush s | 17.12 / 23.53 / 14.47 | 18.19 / 21.09 / 7.99 | 2.44 | 14.47 | no |
-| flush full passes | 23.0 / 24.0 / 3.0 | 7.0 / 8.0 / 2.0 | 16.0 | 3.0 | **yes** |
-| full passes | 5.0 / 6.5 / 3.0 | 7.0 / 8.0 / 2.0 | 1.5 | 3.0 | no |
-| subtree passes | 28.0 / 29.0 / 3.0 | 28.0 / 29.5 / 3.0 | 0.5 | 3.0 | no |
-| load s | 9.81 / 11.17 / 4.73 | 8.14 / 9.59 / 4.20 | 1.58 | 4.73 | no |
-| worst frame stall s | 3.81 / 5.62 / 5.78 | 4.91 / 5.72 / 3.61 | 0.10 | 5.78 | no |
-| flush calls | 127 / 149 / 30 | 144 / 147.5 / 21 | 1.5 | 30 | no |
+| wall s | 55.84 / 63.70 / 19.33 | 48.00 / 64.31 / 61.49 | 0.60 | 61.49 | no |
+| layout s | 16.56 / 19.90 / 7.29 | 13.16 / 19.87 / 11.76 | 0.03 | 11.76 | no |
+| flush s | 18.33 / 21.11 / 5.69 | 17.67 / 20.55 / 5.63 | 0.56 | 5.69 | no |
+| flush full passes | 23.0 / 24.0 / 3.0 | 5.0 / 9.0 / 6.0 | 15.0 | 6.0 | **yes** |
+| full passes | 6.0 / 7.0 / 1.0 | 6.0 / 7.5 / 2.0 | 0.5 | 2.0 | no |
+| subtree passes | 27.0 / 29.0 / 4.0 | 27.0 / 29.0 / 4.0 | 0.0 | 4.0 | no |
+| load (1 min) | 0.35 / 0.96 / 0.67 | 0.81 / 0.99 / 0.20 | 0.03 | 0.67 | no |
+| worst stall s | 2.42 / 4.15 / 4.50 | 2.98 / 3.97 / 39.44 | 0.18 | 39.44 | no |
+| flush calls | 147 / 150 / 8 | 117 / 153 / 39 | 3.0 | 39.0 | no |
 
-**Flush-full separate strongly** (median 24 → 8, difference 16 > larger spread
-3; all 8 pairs lower by 15–19). Wall, layout, flush, full-pass, load and stall
-medians do not separate. Wall and layout medians are slightly higher but inside
-the spread, so the branch is not slower beyond spread. Full passes are higher
-in every pair (sum +12, median +1.5, inside spread) — report this plainly: the
-change reduces full geometry flushes but does not lower full page rebuilds.
+**Flush-full separate strongly** (median 24 → 9, difference 15 > larger spread
+6; all 8 pairs lower by 15–18). Wall, layout, flush, full-pass, load, stall and
+flush-call medians do not separate. Wall, layout, flush and full-pass medians
+are within spread, so the branch is not slower beyond spread. Full passes are
+slightly higher in median (7 → 7.5, inside spread) — the change reduces full
+geometry flushes, not full page rebuilds.
 
 ### Per-pair deltas (branch − base), secondary check
 
 | Pair | wall s | layout s | flush s | flush full | full passes | flush calls |
 |---|---:|---:|---:|---:|---:|---:|
-| base-1 vs branch-1 | -37.10 | -9.52 | -9.87 | -16 | +3 | 0 |
-| base-2 vs branch-2 | +3.24 | +4.43 | +6.31 | -19 | +3 | +9 |
-| base-3 vs branch-3 | -7.18 | +4.05 | -1.22 | -17 | +1 | -3 |
-| base-4 vs branch-4 | +18.36 | -0.89 | -2.39 | -16 | 0 | -2 |
-| base-5 vs branch-5 | +13.59 | +3.88 | +3.83 | -17 | 0 | +19 |
-| base-6 vs branch-6 | -19.95 | +0.47 | -5.16 | -16 | 0 | -6 |
-| base-7 vs branch-7 | +5.31 | +4.78 | -7.74 | -15 | +3 | +17 |
-| base-8 vs branch-8 | -16.93 | -2.75 | -9.99 | -15 | +2 | -9 |
-| **Sum** | **-40.66** | **+4.45** | **-26.23** | **-131** | **+12** | **+25** |
-| **Mean** | **-5.08** | **+0.56** | **-3.28** | **-16.38** | **+1.50** | **+3.13** |
-| **Median** | **+3.24** | **+3.88** | **-2.39** | **-16** | **+1.5** | **+1.5** |
-| **Branch lower count** | **4/8** | **3/8** | **6/8** | **8/8** | **0/8** | **4/8** |
+| base-1 vs branch-1 | +2.70 | -4.21 | -1.86 | -15 | +1 | +9 |
+| base-2 vs branch-2 | +6.80 | +0.04 | +2.22 | -15 | -1 | +3 |
+| base-3 vs branch-3 | -7.84 | +1.99 | -0.50 | -16 | 0 | -5 |
+| base-4 vs branch-4 | -0.83 | -5.68 | +3.35 | -15 | -1 | +6 |
+| base-5 vs branch-5 | -13.99 | -4.70 | -2.03 | -18 | 0 | -32 |
+| base-6 vs branch-6 | -7.34 | -1.34 | -1.35 | -15 | -1 | 0 |
+| base-7 vs branch-7 | -12.67 | +3.48 | -3.87 | -17 | 0 | -5 |
+| base-8 vs branch-8 | +45.66 | +5.21 | -1.47 | -16 | +1 | +4 |
+| **Sum** | **+12.50** | **-5.22** | **-5.52** | **-127** | **-1** | **-20** |
+| **Mean** | **+1.56** | **-0.65** | **-0.69** | **-15.88** | **-0.13** | **-2.5** |
+| **Median** | **-4.09** | **-0.65** | **-1.41** | **-15.5** | **0.0** | **+1.5** |
+| **Branch lower count** | **5/8** | **4/8** | **6/8** | **8/8** | **3/8** | **3/8** |
 
-Per pairs, wall is a wash (sum −40.7 s, mean −5.1 s, median +3.2 s, 4/8
-wins); flush is lower in 6/8 (median −2.4 s) and flush-full is lower in 8/8
-(median −16); layout is slightly higher (median +3.9 s, 3/8 wins) and full
-passes are higher in all 8. No wall or layout speed claim is made.
+Per pairs, wall is a wash (sum +12.5 s driven by one branch outlier at pos 16,
+median −4.1 s, 5/8 wins); flush is lower in 6/8 (median −1.4 s, sum −5.5 s);
+flush-full is lower in 8/8 (median −15.5); layout is a wash (sum −5.2 s, 4/8
+wins). No wall or layout speed claim is made.
 
 ## 4. Merge, release, gates
 
 **Merge: yes** — offline is neutral (structural counts identical, differences
-inside spread) and live is not slower beyond spread; merge commit is on `main`.
-The live win is the strong flush-full reduction (24 → 8 median, 8/8 pairs lower);
-wall and layout medians do not separate and full passes are higher.
+inside spread) and live is not slower beyond spread; the first merge commit is
+`cc037ef`. A test gate then caught a child-removal regression from the new
+detached-root fast path (`layout_flush::removing_a_box_reflows_before_the_next_read`
+expected 30, got 0): removing an element made only the now-detached removed
+node a layout root. The follow-up fix in `state.rs` adds the surviving parent as
+a layout root on `childList` removals in both queue paths; the test passes, and
+the offline and live A/B numbers above were re-run with the fixed binary. The
+follow-up fix is merged into `main` in a second real merge commit (hash in the
+gates section).
 
 **Release `0.2.0-alpha.5`: no.** Neither wall nor layout median separates by
-more than the larger spread (wall 1.56 < 40.14; layout 1.34 < 13.44), so no
+more than the larger spread (wall 0.60 < 61.49; layout 0.03 < 11.76), so no
 version bump or release was cut. `0.2.0-alpha.4` remains latest.
 
 ### Gates on `main` after merge
