@@ -171,6 +171,10 @@ pub struct PageTimings {
     pub subtree_layouts: u64,
     /// Time inside the subtree reflow path, included in `layout_ms`.
     pub subtree_layout_ms: u64,
+    /// Rebuilds and time triggered from inside JavaScript (a layout read or
+    /// a DOM call while a task was running), included in `layout_ms`.
+    pub forced_layouts: u64,
+    pub forced_layout_ms: u64,
     pub paints: u64,
     /// Paints that repaired only a rebuild's damage rectangles instead of
     /// rasterising the whole viewport.
@@ -363,6 +367,21 @@ struct PageHost {
     es: veyra_net::EventSourceManager,
     service_workers: Option<std::sync::Arc<crate::service_worker::ServiceWorkerRegistry>>,
     sw_client_id: u64,
+    /// (calls, nanoseconds) spent inside synchronous `fetch` from page code.
+    net_fetch: Rc<RefCell<(u64, u64)>>,
+}
+
+struct NetFetchGuard {
+    stat: Rc<RefCell<(u64, u64)>>,
+    start: Instant,
+}
+
+impl Drop for NetFetchGuard {
+    fn drop(&mut self) {
+        let mut s = self.stat.borrow_mut();
+        s.0 += 1;
+        s.1 += self.start.elapsed().as_nanos() as u64;
+    }
 }
 
 const CORS_SAFELISTED_RESPONSE_HEADERS: &[&str] = &[
@@ -571,6 +590,7 @@ impl Host for PageHost {
         mode: &str,
         credentials: &str,
     ) -> Result<FetchResponse, String> {
+        let _net_guard = NetFetchGuard { stat: self.net_fetch.clone(), start: Instant::now() };
         let url = resolve_against(&self.base, url);
         let document_origin = origin_of(&self.base);
         let document_url = Url::parse(&self.base);
@@ -1271,6 +1291,8 @@ pub struct Page {
     pub load_ms: u64,
     /// Phase timings filled in by the load, rebuild and paint paths.
     pub timings: PageTimings,
+    /// (calls, nanoseconds) spent inside synchronous `fetch` from page code.
+    pub net_fetch: Rc<RefCell<(u64, u64)>>,
     pub started: Instant,
     css_seen: HashSet<String>,
     /// Faces already registered, keyed by family, weight, style and source.
@@ -2660,6 +2682,7 @@ impl Page {
             state.borrow_mut().dirty = true;
         }
         let logs = Rc::new(RefCell::new(Vec::new()));
+        let net_fetch: Rc<RefCell<(u64, u64)>> = Rc::new(RefCell::new((0, 0)));
         let host = PageHost {
             client: client.clone(),
             blobs: state.borrow().blob_urls.clone(),
@@ -2674,6 +2697,7 @@ impl Page {
             es: veyra_net::EventSourceManager::new(client.clone()),
             service_workers: Some(sw_registry.clone()),
             sw_client_id,
+            net_fetch: net_fetch.clone(),
         };
         let mut js = Interp::new(Box::new(host));
         js.set_now(0.0);
@@ -2734,6 +2758,7 @@ impl Page {
             modules_skipped: 0,
             load_ms: 0,
             timings: PageTimings { parse_ms: stats.parse_ms, ..PageTimings::default() },
+            net_fetch,
             started,
             css_seen: HashSet::new(),
             faces_registered: HashSet::new(),
@@ -3481,6 +3506,10 @@ impl Page {
         self.timings.style_cpu_ns += cpu_style_end.saturating_sub(cpu_style_start);
         self.timings.layout_cpu_ns += cpu_layout_end.saturating_sub(cpu_style_end);
         self.timings.rebuilds += 1;
+        if self.js.task_depth > 0 || self.js.timer_depth > 0 {
+            self.timings.forced_layouts += 1;
+            self.timings.forced_layout_ms += layout_ms;
+        }
         if incremental {
             self.timings.subtree_layouts += 1;
             self.timings.subtree_layout_ms += subtree_layout_started.elapsed().as_millis() as u64;
@@ -4350,6 +4379,13 @@ impl Page {
         s.layout_key = Some((s.mutation_seq, s.styles_seq));
         s.boxes_epoch = s.geom_epoch;
         s.flush_tree = Some((s.mutation_seq, tree));
+        s.flush_layout_calls += 1;
+        if !used_incremental {
+            s.flush_layout_full += 1;
+        }
+        s.flush_layout_ns += flush_t0.elapsed().as_nanos() as u64;
+        s.flush_style_ns += flush_style.as_nanos() as u64;
+        s.flush_layout_only_ns += flush_layout_time.as_nanos() as u64;
         drop(s);
         if state.borrow().styles.has_scroll_timeline_animations() {
             update_timeline_env_from_state(state, viewport);

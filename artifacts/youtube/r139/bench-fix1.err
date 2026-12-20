@@ -1,0 +1,168 @@
+FLUSH full seq=6108 dirty=6
+FLUSH layout seq=6108 total_ms=165.3 style_ms=0.1 layout_ms=165.1
+[tasks] microtasks count=1 elapsed=166.143403ms jobs=1 job_ms=166.1 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6116 dirty=6
+FLUSH layout seq=6116 total_ms=169.7 style_ms=0.1 layout_ms=169.6
+[tasks] microtasks count=1 elapsed=170.836235ms jobs=1 job_ms=170.8 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6125 dirty=5
+FLUSH layout seq=6125 total_ms=162.5 style_ms=1.0 layout_ms=161.4
+[tasks] microtasks count=1 elapsed=163.648363ms jobs=1 job_ms=163.6 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=5 h 768.0->768.0 delta=0.0
+FLUSH full seq=6133 dirty=6
+FLUSH layout seq=6133 total_ms=186.7 style_ms=0.1 layout_ms=186.6
+[tasks] microtasks count=1 elapsed=188.171201ms jobs=1 job_ms=188.2 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6141 dirty=6
+FLUSH layout seq=6141 total_ms=166.3 style_ms=0.1 layout_ms=166.2
+[tasks] microtasks count=1 elapsed=168.086111ms jobs=1 job_ms=168.1 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6150 dirty=5
+FLUSH layout seq=6150 total_ms=164.7 style_ms=1.0 layout_ms=163.7
+[tasks] microtasks count=1 elapsed=166.446697ms jobs=1 job_ms=166.4 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=5 h 768.0->768.0 delta=0.0
+FLUSH full seq=6158 dirty=6
+FLUSH layout seq=6158 total_ms=161.8 style_ms=0.1 layout_ms=161.7
+[tasks] microtasks count=1 elapsed=163.721562ms jobs=1 job_ms=163.7 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6166 dirty=6
+FLUSH layout seq=6166 total_ms=180.7 style_ms=0.1 layout_ms=180.5
+[tasks] microtasks count=1 elapsed=181.940053ms jobs=1 job_ms=181.9 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6175 dirty=5
+FLUSH layout seq=6175 total_ms=171.4 style_ms=1.0 layout_ms=170.3
+[tasks] microtasks count=1 elapsed=172.416455ms jobs=1 job_ms=172.4 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=5 h 768.0->768.0 delta=0.0
+FLUSH full seq=6183 dirty=6
+FLUSH layout seq=6183 total_ms=195.5 style_ms=0.1 layout_ms=195.3
+[tasks] microtasks count=1 elapsed=196.484031ms jobs=1 job_ms=196.5 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6191 dirty=6
+FLUSH layout seq=6191 total_ms=177.8 style_ms=0.1 layout_ms=177.7
+[tasks] microtasks count=1 elapsed=178.797768ms jobs=1 job_ms=178.8 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6200 dirty=5
+FLUSH layout seq=6200 total_ms=167.3 style_ms=1.2 layout_ms=166.1
+[tasks] microtasks count=1 elapsed=168.394412ms jobs=1 job_ms=168.4 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=5 h 768.0->768.0 delta=0.0
+FLUSH full seq=6208 dirty=6
+FLUSH layout seq=6208 total_ms=170.7 style_ms=0.1 layout_ms=170.6
+[tasks] microtasks count=1 elapsed=171.68776ms jobs=1 job_ms=171.7 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6216 dirty=6
+FLUSH layout seq=6216 total_ms=171.3 style_ms=0.1 layout_ms=171.1
+[tasks] microtasks count=1 elapsed=172.350527ms jobs=1 job_ms=172.3 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6225 dirty=5
+FLUSH layout seq=6225 total_ms=200.6 style_ms=1.1 layout_ms=199.4
+[tasks] microtasks count=1 elapsed=201.565791ms jobs=1 job_ms=201.6 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=5 h 768.0->768.0 delta=0.0
+FLUSH full seq=6233 dirty=6
+FLUSH layout seq=6233 total_ms=191.7 style_ms=0.1 layout_ms=191.6
+[tasks] microtasks count=1 elapsed=192.830991ms jobs=1 job_ms=192.8 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6241 dirty=6
+FLUSH layout seq=6241 total_ms=168.5 style_ms=0.1 layout_ms=168.4
+[tasks] microtasks count=1 elapsed=169.548407ms jobs=1 job_ms=169.5 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6250 dirty=5
+FLUSH layout seq=6250 total_ms=169.8 style_ms=1.1 layout_ms=168.7
+[tasks] microtasks count=1 elapsed=171.051911ms jobs=1 job_ms=171.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=5 h 768.0->768.0 delta=0.0
+FLUSH full seq=6258 dirty=6
+FLUSH layout seq=6258 total_ms=207.9 style_ms=0.1 layout_ms=207.8
+[tasks] microtasks count=1 elapsed=208.883464ms jobs=1 job_ms=208.9 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6266 dirty=6
+FLUSH layout seq=6266 total_ms=170.2 style_ms=0.1 layout_ms=170.0
+[tasks] microtasks count=1 elapsed=171.235138ms jobs=1 job_ms=171.2 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6275 dirty=5
+FLUSH layout seq=6275 total_ms=184.4 style_ms=1.0 layout_ms=183.4
+[tasks] microtasks count=1 elapsed=185.53311ms jobs=1 job_ms=185.5 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=5 h 768.0->768.0 delta=0.0
+FLUSH full seq=6283 dirty=6
+FLUSH layout seq=6283 total_ms=180.6 style_ms=0.1 layout_ms=180.5
+[tasks] microtasks count=1 elapsed=181.609293ms jobs=1 job_ms=181.6 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6291 dirty=6
+FLUSH layout seq=6291 total_ms=182.4 style_ms=3.2 layout_ms=179.2
+[tasks] microtasks count=1 elapsed=183.560806ms jobs=1 job_ms=183.6 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6300 dirty=5
+FLUSH layout seq=6300 total_ms=170.6 style_ms=0.9 layout_ms=169.6
+[tasks] microtasks count=1 elapsed=171.68315ms jobs=1 job_ms=171.7 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=5 h 768.0->768.0 delta=0.0
+FLUSH full seq=6308 dirty=6
+FLUSH layout seq=6308 total_ms=173.8 style_ms=0.1 layout_ms=173.7
+[tasks] microtasks count=1 elapsed=174.983492ms jobs=1 job_ms=175.0 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6316 dirty=6
+FLUSH layout seq=6316 total_ms=170.8 style_ms=0.1 layout_ms=170.7
+[tasks] microtasks count=1 elapsed=171.892219ms jobs=1 job_ms=171.9 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0
+FLUSH full seq=6325 dirty=5
+FLUSH layout seq=6325 total_ms=165.1 style_ms=1.1 layout_ms=164.0
+[tasks] microtasks count=1 elapsed=166.22555ms jobs=1 job_ms=166.2 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=5 h 768.0->768.0 delta=0.0
+FLUSH full seq=6333 dirty=6
+FLUSH layout seq=6333 total_ms=173.6 style_ms=0.1 layout_ms=173.5
+[tasks] microtasks count=1 elapsed=174.643635ms jobs=1 job_ms=174.6 hooks=1 hook_true=0 hook_ms=0.0
+[incremental] pick <html> id=None class=None kind=Block pos=Static float=None h_auto=true old_h=Auto new_h=Some("Auto") old_minh=Auto new_minh=Some("Auto") old_maxh=Auto new_maxh=Some("Auto") ov=Visible/Visible new_ov=Some("Visible")/Some("Visible") clip=false rect=Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+[incremental] candidate <html> id=None w 1024.0->1024.0 h 768.0->768.0 delta=0.0 boxes=3941
+[incremental] accepted: <html> id=None nodes=6 h 768.0->768.0 delta=0.0

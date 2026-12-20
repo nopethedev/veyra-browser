@@ -1,0 +1,133 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Watch-like offline layout benchmark</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; font-family: sans-serif; font-size: 14px; }
+  body { display: flex; flex-direction: column; height: 100vh; overflow: hidden; background: #0f0f0f; color: #eee; }
+  #masthead { flex: 0 0 auto; height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 16px; }
+  #page { flex: 1 1 auto; min-height: 0; display: flex; gap: 16px; padding: 0 16px 16px; }
+  #primary { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+  #player { position: relative; flex: 0 0 auto; height: 360px; background: #000; overflow: hidden; }
+  #player .video { position: absolute; inset: 0; background: #181818; }
+  #player .ytp-chrome-bottom { position: absolute; left: 0; right: 0; bottom: 0; height: 56px; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: rgba(0,0,0,.6); }
+  #player .ytp-chrome-bottom .btn { width: 36px; height: 36px; flex: 0 0 auto; }
+  #player .ytp-chrome-bottom .track { flex: 1 1 auto; height: 4px; background: #666; }
+  #meta { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; padding: 4px 0; }
+  #meta h1 { margin: 0; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #meta .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  #meta .chip { flex: 0 0 auto; padding: 4px 10px; border-radius: 12px; background: #272727; }
+  #comments { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+  .comment { flex: 0 0 auto; display: flex; gap: 8px; padding: 6px; }
+  .comment .avatar { width: 32px; height: 32px; flex: 0 0 auto; background: #333; }
+  .comment .body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  #secondary { flex: 0 0 280px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
+  .rec { flex: 0 0 auto; height: 52px; display: flex; gap: 6px; }
+  .rec .thumb { width: 84px; height: 48px; flex: 0 0 auto; background: #333; }
+  .rec .info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .rec .line { height: 10px; background: #444; }
+  .rec .line.short { width: 60%; }
+</style>
+</head>
+<body>
+<header id="masthead"><div class="logo">Veyra</div><div class="search">search</div><div class="spacer" style="flex:1"></div><div class="account">account</div></header>
+<div id="page">
+  <main id="primary">
+    <div id="player">
+      <div class="video"></div>
+      <div class="ytp-chrome-bottom"><div class="btn"></div><div class="track"></div><div class="btn"></div><div class="btn"></div></div>
+    </div>
+    <div id="meta"><h1 id="title">Watch-like offline benchmark</h1><div class="row" id="meta-row"></div></div>
+    <div id="comments"></div>
+  </main>
+  <aside id="secondary"></aside>
+</div>
+<script>
+(() => {
+  const metaRow = document.getElementById('meta-row');
+  for (let i = 0; i < 40; i++) {
+    const c = document.createElement('span');
+    c.className = 'chip';
+    c.textContent = 'chip ' + i;
+    metaRow.appendChild(c);
+  }
+  const comments = document.getElementById('comments');
+  for (let i = 0; i < 400; i++) {
+    const row = document.createElement('div');
+    row.className = 'comment';
+    for (const cls of ['avatar', 'body']) {
+      const d = document.createElement('div');
+      d.className = cls;
+      row.appendChild(d);
+    }
+    const body = row.lastChild;
+    for (let j = 0; j < 4; j++) {
+      const l = document.createElement('div');
+      l.className = 'line' + (j === 3 ? ' short' : '');
+      l.textContent = 'comment line ' + i + ' / ' + j;
+      body.appendChild(l);
+    }
+    comments.appendChild(row);
+  }
+  const secondary = document.getElementById('secondary');
+  for (let i = 0; i < 180; i++) {
+    const rec = document.createElement('div');
+    rec.className = 'rec';
+    const thumb = document.createElement('div');
+    thumb.className = 'thumb';
+    const info = document.createElement('div');
+    info.className = 'info';
+    for (let j = 0; j < 3; j++) {
+      const l = document.createElement('div');
+      l.className = 'line' + (j === 2 ? ' short' : '');
+      l.textContent = 'recommended ' + i + ' ' + j;
+      info.appendChild(l);
+    }
+    rec.appendChild(thumb);
+    rec.appendChild(info);
+    secondary.appendChild(rec);
+  }
+  const player = document.getElementById('player');
+  const chrome = player.querySelector('.ytp-chrome-bottom');
+  const title = document.getElementById('title');
+  const recs = Array.from(secondary.children);
+  const commentEls = Array.from(comments.children);
+  let tick = 0;
+  const RUNS = 15;
+  const update = () => {
+    tick++;
+    // Playback-style update loop: layout read, text/style mutation, flex changes.
+    const w = player.clientWidth;
+    const top = comments.scrollTop;
+    title.textContent = 'Watch-like offline benchmark ' + tick + ' width ' + w + ' top ' + Math.round(top);
+    metaRow.firstChild.className = tick % 2 ? 'chip' : 'chip alt';
+    metaRow.firstChild.textContent = 'chip ' + tick;
+    // A flex item in one comment row changes height/text, then an attribute
+    // that does not affect style changes on the same row.
+    const c = commentEls[tick % commentEls.length];
+    if (tick % 2 === 0) {
+      c.querySelector('.line').textContent = 'updated ' + tick;
+      c.querySelector('.line').style.height = (tick % 4) ? '12px' : '10px';
+    } else {
+      c.querySelector('.avatar').setAttribute('alt', 'avatar ' + tick);
+    }
+    // Force a geometry flush from the update loop after the mutations.
+    const after = player.clientWidth + metaRow.offsetTop + comments.scrollHeight;
+    const box = document.getElementById('meta').getBoundingClientRect();
+    if (after < 0 || box.width < 0) console.log('impossible');
+    // A small promise chain each tick exercises the microtask checkpoint path.
+    Promise.resolve().then(() => Promise.resolve()).then(() => {});
+  };
+  // A fixed number of ticks keeps the benchmark deterministic: each tick runs
+  // after the previous one finishes, then the page stays idle.
+  const step = () => {
+    update();
+    if (tick < RUNS) setTimeout(step, 10);
+  };
+  setTimeout(step, 10);
+})();
+</script>
+</body>
+</html>

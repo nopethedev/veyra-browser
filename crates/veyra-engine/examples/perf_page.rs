@@ -557,6 +557,39 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
             )
         })
         .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+    let (
+        microtask_batches,
+        microtask_batch_ns,
+        microtask_jobs,
+        microtask_job_ns,
+        timer_batches,
+        timer_batch_ns,
+        timer_callbacks,
+        timer_callback_ns,
+        timer_micro_ns,
+    ) = (
+        page.js.microtask_batches,
+        page.js.microtask_batch_ns,
+        page.js.microtask_jobs,
+        page.js.microtask_job_ns,
+        page.js.timer_batches,
+        page.js.timer_batch_ns,
+        page.js.timer_callbacks,
+        page.js.timer_callback_ns,
+        page.js.timer_micro_ns,
+    );
+    let js_profile = veyra_js::profile_report();
+    let (net_fetch_calls, net_fetch_ns) = *page.net_fetch.borrow();
+    let (flush_layout_calls, flush_layout_full, flush_layout_ns, flush_style_ns, flush_layout_only_ns) = {
+        let s = page.state.borrow();
+        (
+            s.flush_layout_calls,
+            s.flush_layout_full,
+            s.flush_layout_ns,
+            s.flush_style_ns,
+            s.flush_layout_only_ns,
+        )
+    };
     let document_height = (scroll_max.y + viewport.h).round();
     let style_cache_hits = {
         let s = page.state.borrow();
@@ -617,6 +650,25 @@ fn probe(url: &str, viewport: Size, wait_ms: u64, frames: usize) -> String {
         "parse_ms": timings.parse_ms,
         "script_ms": timings.script_ms,
         "evloop_ms": timings.evloop_ms,
+        "net_fetch_calls": net_fetch_calls,
+        "net_fetch_ms": ns_ms(net_fetch_ns),
+        "forced_layouts": timings.forced_layouts,
+        "forced_layout_ms": timings.forced_layout_ms,
+        "flush_layout_calls": flush_layout_calls,
+        "flush_layout_full": flush_layout_full,
+        "flush_layout_ms": ns_ms(flush_layout_ns),
+        "flush_style_ms": ns_ms(flush_style_ns),
+        "flush_layout_only_ms": ns_ms(flush_layout_only_ns),
+        "microtask_batches": microtask_batches,
+        "microtask_ms": ns_ms(microtask_batch_ns),
+        "microtask_jobs": microtask_jobs,
+        "microtask_job_ms": ns_ms(microtask_job_ns),
+        "timer_batches": timer_batches,
+        "timer_ms": ns_ms(timer_batch_ns),
+        "timer_callbacks": timer_callbacks,
+        "timer_callback_ms": ns_ms(timer_callback_ns),
+        "timer_micro_ms": ns_ms(timer_micro_ns),
+        "js_profile": js_profile,
         "allocs_load": allocs_load,
         "alloc_kb_load": bytes_load / 1024,
         "allocs_settle": allocs_settle.saturating_sub(allocs_load),

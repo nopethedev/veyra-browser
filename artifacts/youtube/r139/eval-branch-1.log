@@ -1,0 +1,22 @@
+[tasks] microtasks count=17 elapsed=1.438643622s jobs=17 job_ms=1438.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=2.940597072s jobs=9 job_ms=2940.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=4.426403633s jobs=180 job_ms=4426.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=1.596021865s jobs=30 job_ms=1596.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=7 elapsed=1.677372275s jobs=7 job_ms=1677.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=1.833386987s jobs=180 job_ms=1833.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=755.525433ms jobs=2 job_ms=755.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=6 elapsed=1.110111107s jobs=6 job_ms=1110.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=2.746025734s jobs=180 job_ms=2745.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=274 elapsed=7.836765633s jobs=274 job_ms=7836.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=1.602826046s jobs=180 job_ms=1602.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=498 elapsed=22.384320974s jobs=498 job_ms=22384.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=2.17162384s jobs=180 job_ms=2171.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=266 elapsed=6.765424015s jobs=266 job_ms=6765.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=340 elapsed=3.781716289s jobs=340 job_ms=3781.6 hooks=1 hook_true=0 hook_ms=0.0
+{"meta":true,"metaText":0,"recs":0,"elements":1872,"title":"YouTube"}
+[tasks] microtasks count=4 elapsed=236.79031ms jobs=4 job_ms=236.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=189 elapsed=1.965267255s jobs=189 job_ms=1964.6 hooks=1 hook_true=0 hook_ms=0.0
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]

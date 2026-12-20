@@ -226,6 +226,21 @@ pub struct Interp {
     /// Nesting depth of timer callbacks; an `await` inside a timer must
     /// suspend instead of synchronously driving the timer queue again.
     pub timer_depth: usize,
+    /// Work counters for the phase profile: checkpoint/timer batches and
+    /// the time they took. Each loop already takes a clock reading for its
+    /// trace line, so this adds only an add and a store per batch.
+    pub microtask_batches: u64,
+    pub microtask_batch_ns: u64,
+    pub microtask_jobs: u64,
+    pub microtask_job_ns: u64,
+    pub timer_batches: u64,
+    pub timer_batch_ns: u64,
+    pub timer_callbacks: u64,
+    pub timer_callback_ns: u64,
+    pub timer_micro_ns: u64,
+    /// Sum of elapsed time of native calls nested inside another native call,
+    /// used only when the opt-in profiler is on to compute self time.
+    prof_native_children_ns: u64,
     /// Nesting depth of microtasks/host callbacks; an `await` in a task must
     /// suspend so the page event loop can resume it when the promise settles.
     pub task_depth: usize,
@@ -416,6 +431,16 @@ impl Interp {
             host,
             microtasks: VecDeque::new(),
             timer_depth: 0,
+            microtask_batches: 0,
+            microtask_batch_ns: 0,
+            microtask_jobs: 0,
+            microtask_job_ns: 0,
+            timer_batches: 0,
+            timer_batch_ns: 0,
+            timer_callbacks: 0,
+            timer_callback_ns: 0,
+            timer_micro_ns: 0,
+            prof_native_children_ns: 0,
             task_depth: 0,
             settle_depth: 0,
             checkpoint_hook: None,
@@ -1579,6 +1604,12 @@ impl Interp {
                 return Err(JsError::range_error("microtask loop exceeded limit"));
             }
         }
+        if count > 0 {
+            self.microtask_batches += 1;
+            self.microtask_batch_ns += trace_t0.elapsed().as_nanos() as u64;
+            self.microtask_jobs += count;
+            self.microtask_job_ns += job_ns as u64;
+        }
         if count > 0 && trace_t0.elapsed().as_millis() > 30 {
             eprintln!(
                 "[tasks] microtasks count={count} elapsed={:?} jobs={job_count} job_ms={:.1} hooks={hook_count} hook_true={hook_true} hook_ms={:.1}",
@@ -1715,18 +1746,27 @@ impl Interp {
             self.begin_turn();
             self.timer_depth += 1;
             self.task_depth += 1;
+            let cb_t = std::time::Instant::now();
             let timer_result = match &timer.callback {
                 Value::String(src) => self.eval_script(src),
                 cb => self.call_value(cb, Value::Undefined, timer.args),
             };
+            self.timer_callback_ns += cb_t.elapsed().as_nanos() as u64;
             self.task_depth -= 1;
             self.timer_depth -= 1;
             timer_result?;
+            let micro_t = std::time::Instant::now();
             self.run_microtasks()?;
+            self.timer_micro_ns += micro_t.elapsed().as_nanos() as u64;
             ran += 1;
             if ran > 1000 {
                 break;
             }
+        }
+        if ran > 0 {
+            self.timer_batches += 1;
+            self.timer_batch_ns += t0.elapsed().as_nanos() as u64;
+            self.timer_callbacks += ran as u64;
         }
         if trace_tasks && ran > 0 {
             eprintln!("[tasks] timers done ran={ran} pending={} elapsed={:?}", self.timers.len(), t0.elapsed());
@@ -1903,9 +1943,21 @@ impl Interp {
                         crate::trace::native(&n.name, &this, &args);
                     }
                 }
+                let prof = crate::bytecode::native_profile_on();
+                let nt = prof.then(std::time::Instant::now);
+                let child_before = self.prof_native_children_ns;
                 self.depth += 1;
                 let result = (n.f)(self, this, args);
                 self.depth -= 1;
+                if let Some(nt) = nt {
+                    let elapsed = nt.elapsed().as_nanos() as u64;
+                    let children = self.prof_native_children_ns.saturating_sub(child_before);
+                    self.prof_native_children_ns = self.prof_native_children_ns.saturating_add(elapsed);
+                    crate::bytecode::native_profile_add(
+                        &n.name,
+                        std::time::Duration::from_nanos(elapsed.saturating_sub(children)),
+                    );
+                }
                 result
             }
             Func::User(u) => {
