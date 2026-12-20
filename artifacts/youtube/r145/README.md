@@ -194,4 +194,31 @@ version bump or release was cut. `0.2.0-alpha.4` remains latest.
 
 ### Gates on `main` after merge
 
-_PENDING gates._
+Main after both merges: `67d2a9f` (follow-up merge); first merge `cc037ef`;
+branch fix commit `c7760a8`. All logs are in this folder.
+
+| Gate | Result | Log |
+|---|---|---|
+| `cargo test --workspace` run 1 | rc=0, 920 passed, 0 failed | `gates-cargo-test-run1.log` |
+| `cargo test --workspace` run 2 | rc=0, 920 passed, 0 failed | `gates-cargo-test-run2.log` |
+| Layout conformance | 155/155 cases match Chromium | `gates-layout-conformance.log` |
+| Testsite check | veyra 164/164 pass, chromium 164/164 pass; `RESULT: OK` | `gates-testsite-check.log` |
+| Testsite perf | ROWCHECK insert/remove/settle boxes/table/metrics/text/image/content/exact diff 0; BOTTOMCHECK differing_bytes 0; `paint_check_diff=0`; `scroll_check_maxdiff=0`; `errors=1` (expected `boom-test`) | `gates-testsite-perf.log` |
+| Clean watch eval 1 | rc=0, WATCH_PROBE meta true, metaText 1250, recs 4; no timer/step/promise/Uncaught error line | `eval-clean-1.log` |
+| Clean watch eval 2 | rc=0, meta true, metaText 1247, recs 4; no error line | `eval-clean-2.log` |
+| Clean watch eval 3 | rc=0, meta true, metaText 1247, recs 4; no error line | `eval-clean-3.log` |
+| Paint run 1 | rc=0, paint diff 0, errors 0, settled true, meta true, recs 4 | `paint-run-1.log` |
+| Paint run 2 | rc=0, paint diff 0, errors 0, settled true, meta true, recs 4 | `paint-run-2.log` |
+| Paint run 3 | rc=0, paint diff 0, errors 0, settled true, meta true, recs 4 | `paint-run-3.log` |
+
+The first attempt of clean eval 1 hit the transient YouTube
+`Uncaught (in promise) Error: Bj` (the same flake class as r144). That failed
+log is kept as `eval-clean-1.log.failed-attempt1`; the eval was rerun with a
+fresh HOME and is the clean `eval-clean-1.log` above. The 3 paint runs are
+consecutive and all have `paint_check_diff=0`.
+
+Disk: before gates/cleanup `/workspace` had 42G used, 57G free (42%). Cleanup
+removed `$HOME/target-r145` (33G), `$HOME/target-r145-base` (1.1G), repo
+`target` (28M) and temp eval HOMEs. After cleanup: **7.3G used, 91G free (8%)**.
+Git tree is clean except the pre-existing untracked
+`veyra-android-v0.2.0-alpha.4.apk`.

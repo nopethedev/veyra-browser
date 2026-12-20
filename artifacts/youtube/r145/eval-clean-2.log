@@ -1,0 +1,25 @@
+[tasks] microtasks count=17 elapsed=358.082857ms jobs=17 job_ms=358.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=238.886203ms jobs=9 job_ms=238.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=329.679847ms jobs=30 job_ms=329.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=171 elapsed=695.241272ms jobs=171 job_ms=695.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=741.750258ms jobs=180 job_ms=741.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=36 elapsed=806.625535ms jobs=36 job_ms=806.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=425.072746ms jobs=2 job_ms=425.1 hooks=1 hook_true=0 hook_ms=0.0
+undefined
+[tasks] microtasks count=235 elapsed=2.607876263s jobs=235 job_ms=2607.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=442 elapsed=5.242077386s jobs=442 job_ms=5242.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=264 elapsed=841.632967ms jobs=264 job_ms=841.6 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=65.913672ms jobs=4 job_ms=65.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=342 elapsed=1.498404168s jobs=342 job_ms=1498.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=7 elapsed=44.438599ms jobs=7 job_ms=44.4 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=885.977544ms jobs=180 job_ms=885.9 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=1.021742469s jobs=180 job_ms=1021.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=5 elapsed=64.165735ms jobs=5 job_ms=64.2 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=876.761245ms jobs=180 job_ms=876.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=35 elapsed=140.545846ms jobs=35 job_ms=140.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=799.114545ms jobs=180 job_ms=799.1 hooks=1 hook_true=0 hook_ms=0.0
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+console: info: WATCH_PROBE {"meta":true,"metaText":1247,"recs":4,"elements":3480,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}

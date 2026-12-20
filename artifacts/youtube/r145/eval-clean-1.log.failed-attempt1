@@ -1,0 +1,24 @@
+[tasks] microtasks count=17 elapsed=343.32954ms jobs=17 job_ms=343.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=9 elapsed=228.677143ms jobs=9 job_ms=228.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=30 elapsed=342.084194ms jobs=30 job_ms=342.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=207 elapsed=5.751897681s jobs=207 job_ms=5751.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=36 elapsed=768.815455ms jobs=36 job_ms=768.8 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=2 elapsed=54.459568ms jobs=2 job_ms=54.5 hooks=1 hook_true=0 hook_ms=0.0
+undefined
+[tasks] microtasks count=264 elapsed=3.138348126s jobs=264 job_ms=3138.3 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=442 elapsed=7.011148347s jobs=442 job_ms=7011.1 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=264 elapsed=1.619070291s jobs=264 job_ms=1619.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=4 elapsed=68.693651ms jobs=4 job_ms=68.7 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=333 elapsed=4.869110976s jobs=333 job_ms=4869.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=124 elapsed=19.089573361s jobs=124 job_ms=19089.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=19 elapsed=143.485361ms jobs=19 job_ms=143.5 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=468 elapsed=31.70607618s jobs=468 job_ms=31706.0 hooks=1 hook_true=0 hook_ms=0.0
+[tasks] microtasks count=180 elapsed=7.196669693s jobs=180 job_ms=7196.6 hooks=1 hook_true=0 hook_ms=0.0
+console: info: LegacyDataMixin will be applied to all legacy elements.
+Set `_legacyUndefinedCheck: true` on element class to enable.
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[data]]
+console: warn: Polymer::Attributes: couldn't decode Array as JSON: [[sourceAttributions]]
+console: info: WATCH_PROBE {"meta":true,"metaText":1247,"recs":4,"elements":3478,"title":"Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster) - YouTube"}
+console: error: Uncaught (in promise) Error: Bj
+Error: Bj
+    at line 2403
