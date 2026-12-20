@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>geometry read after a full restyle</title>
+<style>
+  html { line-height: 16px; }
+  body { margin: 0; background: #fff; }
+  #box { position: relative; width: 320px; height: 40px; background: #000; }
+  #box.tall { height: 70px; }
+  .row { display: block; height: 4px; background: #888; }
+  .paint { color: rgb(200, 0, 0); }
+  .paint2 { color: rgb(0, 0, 200); }
+</style>
+<div id="box"></div>
+<div id="cols"></div>
+<script>
+  const rows = [];
+  const cols = document.getElementById("cols");
+  for (let i = 0; i < 300; i++) {
+    const wrap = document.createElement("div");
+    const row = document.createElement("div");
+    row.className = "row";
+    wrap.appendChild(row);
+    cols.appendChild(wrap);
+    rows.push(row);
+  }
+  const box = document.getElementById("box");
+  let phase = 0;
+  function togglePaint() {
+    phase ^= 1;
+    const paint = phase ? "paint" : "paint2";
+    for (const row of rows) row.className = "row " + paint;
+  }
+  window.__paintOnly = function () {
+    togglePaint();
+    return box.clientWidth;
+  };
+  window.__mixed = function () {
+    togglePaint();
+    box.className = "tall";
+    return box.clientHeight;
+  };
+  window.__mixedBack = function () {
+    togglePaint();
+    box.className = "";
+    return box.clientHeight;
+  };
+</script>
