@@ -1,0 +1,8 @@
+fonts: /workspace/chats/c609acea3fea64001559bd81/artifacts/fonts.conf
+vulkan ICD: /workspace/chats/c609acea3fea64001559bd81/artifacts/gpu-sysroot/usr/share/vulkan/icd.d/lvp_local.json
+libs: /workspace/chats/c609acea3fea64001559bd81/artifacts/gpu-sysroot/usr/lib/x86_64-linux-gnu:/workspace/chats/c609acea3fea64001559bd81/artifacts/sysroot/usr/lib/x86_64-linux-gnu
+starting the testsite on 7088
+Skipping host requirements validation logic because `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS` env variable is set.
+veyra: 164/164 pass, 0 fail
+chromium: 164/164 pass, 0 fail
+RESULT: OK (164/164 in both engines)

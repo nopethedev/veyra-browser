@@ -1,0 +1,13 @@
+START site 17:30:07 load=0.87 2.17 1.75 1/118 21096
+START eval 1 17:31:17 load=0.38 1.75 1.63 1/120 21308
+END eval 1 rc=0 17:32:38
+START eval 2 17:32:38 load=0.84 1.57 1.58 1/120 21403
+END eval 2 rc=0 17:34:10
+START eval 3 17:34:10 load=0.97 1.42 1.52 1/120 21533
+END eval 3 rc=0 17:35:32
+START paint 1 17:35:32 load=1.02 1.32 1.47 1/120 21622
+END paint 1 rc=0 17:36:47
+START paint 2 17:36:47 load=1.00 1.25 1.43 1/118 21714
+END paint 2 rc=0 17:37:56
+START paint 3 17:37:56 load=1.03 1.21 1.41 1/118 21839
+END paint 3 rc=0 17:39:16
