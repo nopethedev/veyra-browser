@@ -3998,6 +3998,81 @@ fn try_relayout_table_columns_append(
     result
 }
 
+
+// Flex ancestors can absorb a dirty subtree only when the whole ancestor
+// reflows to exactly its old used box. These helpers keep that proof explicit:
+// flex inputs must not change, the box shape/child count must not change, and
+// no box in the reflowed subtree may gain or lose a scrollbar.
+fn flex_ancestor_path(root: &LayoutBox, path: &[usize]) -> Option<Vec<usize>> {
+    let mut p = path.to_vec();
+    while !p.is_empty() {
+        p.pop();
+        let b = box_at(root, &p)?;
+        if b.kind == LayoutKind::Flex
+            && matches!(b.style.display, Display::Flex | Display::InlineFlex)
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn flex_inputs_equal(a: &ComputedStyle, b: &ComputedStyle) -> bool {
+    a.flex_basis == b.flex_basis
+        && a.flex_grow == b.flex_grow
+        && a.flex_shrink == b.flex_shrink
+        && a.flex_direction == b.flex_direction
+        && a.flex_wrap == b.flex_wrap
+        && a.align_items == b.align_items
+        && a.align_self == b.align_self
+        && a.align_content == b.align_content
+        && a.justify_content == b.justify_content
+        && a.justify_items == b.justify_items
+        && a.justify_self == b.justify_self
+        && a.order == b.order
+        && a.row_gap == b.row_gap
+        && a.column_gap == b.column_gap
+}
+
+fn box_scrollbars(b: &LayoutBox) -> (bool, bool) {
+    let y = match b.style.overflow_y {
+        Overflow::Scroll => true,
+        Overflow::Auto => b.scroll_size.h > b.content.h,
+        _ => false,
+    };
+    let x = match b.style.overflow_x {
+        Overflow::Scroll => true,
+        Overflow::Auto => b.scroll_size.w > b.content.w,
+        _ => false,
+    };
+    (x, y)
+}
+
+fn flex_subtree_ok(old: &LayoutBox, new: &LayoutBox) -> bool {
+    let ok = flex_inputs_equal(&old.style, &new.style)
+        && old.children.len() == new.children.len()
+        && box_scrollbars(old) == box_scrollbars(new)
+        && old
+            .children
+            .iter()
+            .zip(&new.children)
+            .all(|(a, b)| flex_subtree_ok(a, b));
+    if !ok && std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+        let any = old.node.or(new.node);
+        eprintln!(
+            "[incremental] flex-subtree-mismatch <{}> id={:?} inputs={} children {}->{} scroll={:?}->{:?}",
+            any.map(|n| String::new()).unwrap_or_default(),
+            None::<String>,
+            flex_inputs_equal(&old.style, &new.style),
+            old.children.len(),
+            new.children.len(),
+            box_scrollbars(old),
+            box_scrollbars(new)
+        );
+    }
+    ok
+}
+
 fn relayout_subtree_single(
     doc: &Document,
     styles: &StyleEngine,
@@ -4054,8 +4129,24 @@ fn relayout_subtree_single(
         let n = lca.iter().zip(p).take_while(|(a, b)| a == b).count();
         lca.truncate(n);
     }
-    if lca.is_empty() {
-        decline!("dirty roots meet only at the root");
+    let root_meet = lca.is_empty();
+    if root_meet {
+        if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+            for (i, p) in paths.iter().enumerate() {
+                let n = dirty.get(i).copied();
+                eprintln!(
+                    "[incremental] root-meet dirty#{} <{}> id={:?} class={:?} path={:?}",
+                    i,
+                    n.map(|x| doc.tag_name(x)).unwrap_or("?"),
+                    n.and_then(|x| doc.attr(x, "id")),
+                    n.and_then(|x| doc.attr(x, "class")),
+                    p
+                );
+            }
+        }
+        if paths.len() > 4 {
+            decline!("dirty roots meet only at the root");
+        }
     }
     // The dirty box is usually inline: a text run, a span, an inline-block.
     // Its style comes from the inline formatting context of the nearest
@@ -4063,18 +4154,155 @@ fn relayout_subtree_single(
     // smallest box whose height the change can move. Walk up to it instead of
     // declining on the inline box itself.
     let mut candidate_path = lca.clone();
-    let candidate = loop {
-        let b = box_at(root, &candidate_path).unwrap();
-        let is_block = b.kind == LayoutKind::Block && b.style.display == Display::Block;
-        let is_table = b.kind == LayoutKind::Table && b.style.display == Display::Table;
-        if is_block || is_table {
-            break b;
+    let mut candidate = if root_meet {
+        if matches!(root.kind, LayoutKind::Flex | LayoutKind::Grid) {
+            decline!("the shared ancestor is a flex or grid item");
         }
-        if candidate_path.is_empty() {
-            decline!("no block container above the dirty box");
+        root
+    } else {
+        loop {
+            let b = box_at(root, &candidate_path).unwrap();
+            let is_block = b.kind == LayoutKind::Block && b.style.display == Display::Block;
+            let is_table = b.kind == LayoutKind::Table && b.style.display == Display::Table;
+            if is_block || is_table {
+                break b;
+            }
+            if candidate_path.is_empty() {
+                decline!("no block container above the dirty box");
+            }
+            candidate_path.pop();
         }
-        candidate_path.pop();
     };
+    let Some(inner_node) = candidate.node else { decline!("the candidate block has no node") };
+    // Flex auto-height ancestors: promote the candidate to the nearest flex
+    // ancestor only when the inner candidate would pass every existing guard
+    // and the flex ancestor is itself a safe auto-height candidate. The
+    // reflowed flex box is then checked for exact equal used px below.
+    let mut promoted_flex = false;
+    if !root_meet {
+    if let Some(fp) = flex_ancestor_path(root, &candidate_path) {
+        let flex_box = box_at(root, &fp).unwrap();
+        let inner = candidate;
+        let mut ok = matches!(inner.style.position, Position::Static | Position::Relative)
+            && inner.style.float == Float::None
+            && inner.style.transform.is_none()
+            && inner.style.opacity >= 0.999
+            && inner.style.height.is_auto();
+        if ok {
+            if let Some(ns) = styles.styles.get(&inner_node) {
+                let old = &inner.style;
+                if old.width != ns.width
+                    || old.min_width != ns.min_width
+                    || old.max_width != ns.max_width
+                    || old.padding != ns.padding
+                    || old.border_width != ns.border_width
+                    || old.box_sizing != ns.box_sizing
+                {
+                    ok = false;
+                }
+                let clips = old.overflow_x != Overflow::Visible
+                    || old.overflow_y != Overflow::Visible;
+                let hsame = old.height == ns.height
+                    && old.min_height == ns.min_height
+                    && old.max_height == ns.max_height;
+                let clip_auto = clips
+                    && hsame
+                    && old.overflow_x == ns.overflow_x
+                    && old.overflow_y == ns.overflow_y;
+                if clips && !clip_auto {
+                    ok = false;
+                }
+                if inner.clip && !clip_auto {
+                    ok = false;
+                }
+            } else {
+                ok = false;
+            }
+        }
+        let flex_ok = ok
+            && flex_box.node.is_some()
+            && matches!(flex_box.style.position, Position::Static | Position::Relative)
+            && flex_box.style.float == Float::None
+            && flex_box.style.transform.is_none()
+            && flex_box.style.opacity >= 0.999
+            && flex_box.style.height.is_auto()
+            && !fp.is_empty()
+            && flex_box.node.map_or(false, |fn_node| {
+                styles.styles.get(&fn_node).map_or(false, |fs| {
+                    let old = &flex_box.style;
+                    let width_same = old.width == fs.width
+                        && old.min_width == fs.min_width
+                        && old.max_width == fs.max_width
+                        && old.padding == fs.padding
+                        && old.border_width == fs.border_width
+                        && old.box_sizing == fs.box_sizing;
+                    let hsame = old.height == fs.height
+                        && old.min_height == fs.min_height
+                        && old.max_height == fs.max_height;
+                    let clips = old.overflow_x != Overflow::Visible
+                        || old.overflow_y != Overflow::Visible;
+                    let clip_auto = clips
+                        && hsame
+                        && old.overflow_x == fs.overflow_x
+                        && old.overflow_y == fs.overflow_y;
+                    width_same
+                        && hsame
+                        && flex_inputs_equal(old, fs)
+                        && (!clips || clip_auto)
+                })
+            });
+        let mut above_ok = flex_ok;
+        if above_ok {
+            let mut ap = fp.clone();
+            while !ap.is_empty() {
+                ap.pop();
+                let a = box_at(root, &ap).unwrap();
+                // An ancestor whose own overflow property changed could gain
+                // or lose a scrollbar; keep that conservative. Its geometry is
+                // checked through the flex box's exact scroll size below.
+                let overflow_changed = a.node.map_or(false, |an| {
+                    styles.styles.get(&an).map_or(true, |ns| {
+                        ns.overflow_x != a.style.overflow_x || ns.overflow_y != a.style.overflow_y
+                    })
+                });
+                if overflow_changed {
+                    above_ok = false;
+                    if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+                        eprintln!(
+                            "[incremental] flex-reject ancestor-overflow <{}> id={:?}",
+                            a.node.map(|n| doc.tag_name(n)).unwrap_or("?"),
+                            a.node.and_then(|n| doc.attr(n, "id"))
+                        );
+                    }
+                    break;
+                }
+            }
+        }
+        if !above_ok && std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+            eprintln!(
+                "[incremental] flex-reject <{}> id={:?} ok={} flex_node={}",
+                flex_box.node.map(|n| doc.tag_name(n)).unwrap_or("?"),
+                flex_box.node.and_then(|n| doc.attr(n, "id")),
+                flex_ok,
+                flex_box.node.is_some()
+            );
+        }
+        if above_ok {
+            candidate_path = fp;
+            candidate = box_at(root, &candidate_path).unwrap();
+            promoted_flex = true;
+            if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+                eprintln!(
+                    "[incremental] promoted flex ancestor <{}> id={:?} class={:?} path={:?}",
+                    candidate.node.map(|n| doc.tag_name(n)).unwrap_or("?"),
+                    candidate.node.and_then(|n| doc.attr(n, "id")),
+                    candidate.node.and_then(|n| doc.attr(n, "class")),
+                    candidate_path
+                );
+            }
+        }
+    }
+    }
     let Some(node) = candidate.node else { decline!("the candidate block has no node") };
     let candidate_is_pseudo = candidate.pseudo.is_some();
     if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
@@ -4261,7 +4489,7 @@ fn relayout_subtree_single(
     // layout computes the same box instead of collapsing (YouTube's
     // #movie_player is height:100% of a 360 px parent).
     let parent_cb_height = if candidate_path.is_empty() {
-        None
+        if root_meet { Some(viewport.h) } else { None }
     } else {
         let parent_path = &candidate_path[..candidate_path.len() - 1];
         box_at(root, parent_path).and_then(|parent| {
@@ -4279,11 +4507,15 @@ fn relayout_subtree_single(
         old_y,
         old_w,
         parent_cb_height,
-        Some(old_w),
+        if root_meet { None } else { Some(old_w) },
         None,
         kind,
         0,
     );
+    if root_meet && new_box.rect.h < viewport.h {
+        new_box.rect.h = viewport.h;
+        new_box.content.h = (viewport.h - new_box.padding.vertical() - new_box.border.vertical()).max(0.0);
+    }
     let boxes_built = count_layout_boxes(&new_box);
     let mut hidden_added = Vec::new();
     collect_hidden_box_nodes(&new_box, inherited_clip, &mut hidden_added);
@@ -4335,6 +4567,46 @@ fn relayout_subtree_single(
     let same_box = delta.abs() < 0.5
         && (new_box.rect.y - old_y).abs() < 0.5
         && (new_box.rect.w - old_w).abs() < 0.5;
+    if promoted_flex {
+        if new_box.rect.x != old_x
+            || new_box.rect.y != old_y
+            || new_box.rect.w != old_w
+            || new_box.rect.h != old_h
+        {
+            if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+                eprintln!(
+                    "[incremental] flex-box-change old=({:.4},{:.4},{:.4},{:.4}) new=({:.4},{:.4},{:.4},{:.4})",
+                    old_x, old_y, old_w, old_h,
+                    new_box.rect.x, new_box.rect.y, new_box.rect.w, new_box.rect.h
+                );
+            }
+            decline!("a flex ancestor box changed");
+        }
+        if new_box.scroll_size != candidate.scroll_size || new_box.content != candidate.content {
+            decline!("a flex ancestor scroll size changed");
+        }
+        if !flex_subtree_ok(candidate, &new_box) {
+            decline!("flex inputs, child count or scrollbars changed");
+        }
+    }
+    if root_meet {
+        if new_box.rect.x != old_x
+            || new_box.rect.y != old_y
+            || new_box.rect.w != old_w
+            || new_box.rect.h != old_h
+            || box_scrollbars(&new_box) != box_scrollbars(candidate)
+        {
+            if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
+                eprintln!(
+                    "[incremental] root-box-change old=({:.4},{:.4},{:.4},{:.4}) new=({:.4},{:.4},{:.4},{:.4}) scroll_old={:?} scroll_new={:?}",
+                    old_x, old_y, old_w, old_h,
+                    new_box.rect.x, new_box.rect.y, new_box.rect.w, new_box.rect.h,
+                    candidate.scroll_size, new_box.scroll_size
+                );
+            }
+            decline!("the shared ancestor box changed");
+        }
+    }
     if (scroll_box || (fixed_height && !scroll_box)) && !same_box {
         if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
             eprintln!(
@@ -4677,7 +4949,10 @@ fn relayout_subtree_single(
             incremental_ok = true;
         }
     }
-    tree.last_single_unchanged = finish_unchanged || incremental_ok;
+    // A combined root reflow always refreshes the full post-order maps
+    // (scroll sizes, metrics, document size) in the caller; only the layout
+    // pass itself was shared.
+    tree.last_single_unchanged = if root_meet { false } else { finish_unchanged || incremental_ok };
     let _ = (cell_hits, cell_misses, row_hits, row_misses);
     tree.cell_widths = cell_widths;
     tree.row_layouts = row_layouts;
