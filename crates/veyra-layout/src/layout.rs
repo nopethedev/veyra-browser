@@ -4320,6 +4320,277 @@ fn try_relayout_transform_only(
     true
 }
 
+fn translate_box_subtree_y(b: &mut LayoutBox, dy: f32) {
+    if dy.abs() < 1e-6 {
+        return;
+    }
+    b.rect.y += dy;
+    b.content.y += dy;
+    if b.paint_bounds.w > 0.0 || b.paint_bounds.h > 0.0 {
+        b.paint_bounds.y += dy;
+    }
+    if let Some(cb) = b.abs_cb.as_mut() {
+        cb.y += dy;
+    }
+    for c in &mut b.children {
+        translate_box_subtree_y(c, dy);
+    }
+}
+
+/// Narrow incremental relayout for a simple fixed-height block container whose
+/// own style did not change: reuse the mirror boxes of unchanged children,
+/// lay out only dirty/new children, and shift the rest in flow order. This
+/// covers childList removal/reinsert and many fixed-height children changing
+/// in one flush without rebuilding the whole container subtree.
+/// Returns the patched container box and the number of freshly laid boxes, or
+/// None so the caller falls back to the existing whole-candidate reflow.
+fn try_patch_block_children(
+    doc: &Document,
+    styles: &StyleEngine,
+    candidate: &LayoutBox,
+    candidate_path: &[usize],
+    dirty: &[NodeId],
+    engine: &mut Engine,
+    old_texts: &[TextFragment],
+    old_images: &[ImagePlacement],
+) -> Option<(LayoutBox, u64)> {
+    let text_len = engine.texts.len();
+    let img_len = engine.images_out.len();
+    let saved_text_index = engine.text_index.clone();
+    let saved_depth = engine.depth;
+    let res = (|| -> Option<(LayoutBox, u64)> {
+        let node = candidate.node?;
+        if candidate.pseudo.is_some()
+            || candidate.kind != LayoutKind::Block
+            || candidate.style.display != Display::Block
+            || !matches!(candidate.style.position, Position::Static | Position::Relative)
+            || candidate.style.float != Float::None
+            || candidate.style.transform.is_some()
+            || candidate.style.opacity < 0.999
+            || candidate.style.height.is_auto()
+        {
+            return None;
+        }
+        let new_style = styles.styles.get(&node)?;
+        // Only a container whose own computed style is already current. A
+        // padding/border/width/height change still takes the full reflow.
+        if candidate.style.as_ref() != new_style.as_ref() {
+            return None;
+        }
+        let align = candidate
+            .style
+            .text_align
+            .resolve(candidate.style.direction == Direction::Rtl);
+        if !matches!(align, TextAlign::Start | TextAlign::Left) {
+            return None;
+        }
+        for p in [PseudoElement::Before, PseudoElement::After] {
+            if let Some(ps) = styles.pseudo_style_rc(node, p) {
+                if ps.content.is_some() && ps.display != Display::None {
+                    return None;
+                }
+            }
+        }
+        if candidate.children.is_empty() || candidate_path.is_empty() {
+            return None;
+        }
+        let content = candidate.content;
+        let mut old_by_node: HashMap<NodeId, usize> = HashMap::with_capacity(candidate.children.len());
+        for (i, ch) in candidate.children.iter().enumerate() {
+            let cn = ch.node?;
+            if old_by_node.insert(cn, i).is_some() {
+                return None;
+            }
+            if ch.kind != LayoutKind::Block
+                || ch.style.display != Display::Block
+                || ch.style.position != Position::Static
+                || ch.style.float != Float::None
+                || ch.style.clear != Clear::None
+                || ch.style.transform.is_some()
+                || ch.style.opacity < 0.999
+                || ch.style.overflow_x != Overflow::Visible
+                || ch.style.overflow_y != Overflow::Visible
+                || ch.margin != Edges::ZERO
+                || ch.collapsed_top.abs() > 0.001
+                || ch.collapsed_bottom.abs() > 0.001
+                || (ch.rect.x - content.x).abs() > 0.01
+                || (ch.rect.w - content.w).abs() > 0.01
+            {
+                return None;
+            }
+        }
+        let rendered = doc.rendered_children_slice(node);
+        if rendered.is_empty() {
+            return None;
+        }
+        for cn in rendered {
+            if !doc.is_element(*cn) {
+                return None;
+            }
+        }
+        // Map every old fragment to the direct old child that owns it so
+        // reused children carry their text/image runs into the engine output
+        // in paint order.
+        let mut owner_to_old: HashMap<NodeId, usize> = HashMap::new();
+        for (i, ch) in candidate.children.iter().enumerate() {
+            let cn = ch.node?;
+            let mut nodes = HashSet::new();
+            collect_dom_subtree(doc, cn, &mut nodes);
+            for n in nodes {
+                owner_to_old.insert(n, i);
+            }
+        }
+        let mut old_text_groups: Vec<Vec<TextFragment>> = vec![Vec::new(); candidate.children.len()];
+        for t in old_texts {
+            let idx = t
+                .node
+                .and_then(|n| owner_to_old.get(&n))
+                .or_else(|| t.owner.and_then(|n| owner_to_old.get(&n)));
+            if let Some(i) = idx {
+                old_text_groups[*i].push(t.clone());
+            }
+        }
+        let mut old_image_groups: Vec<Vec<ImagePlacement>> = vec![Vec::new(); candidate.children.len()];
+        for im in old_images {
+            if let Some(i) = owner_to_old.get(&im.node) {
+                old_image_groups[*i].push(im.clone());
+            }
+        }
+        let child_is_dirty = |child: NodeId| -> bool {
+            for d in dirty {
+                if *d == node {
+                    continue;
+                }
+                if *d == child {
+                    return true;
+                }
+                let mut cur = Some(*d);
+                while let Some(c) = cur {
+                    if c == child {
+                        return true;
+                    }
+                    if c == node {
+                        break;
+                    }
+                    cur = doc.parent(c);
+                }
+            }
+            false
+        };
+        let mut new_children: Vec<LayoutBox> = Vec::with_capacity(rendered.len());
+        let mut cursor_y = content.y;
+        let mut fresh_boxes = 0u64;
+        for cn in rendered {
+            let cn = *cn;
+            let old_idx = old_by_node.get(&cn).copied();
+            let mut reuse = false;
+            if let Some(i) = old_idx {
+                let old_ch = &candidate.children[i];
+                let style_same = styles
+                    .styles
+                    .get(&cn)
+                    .is_some_and(|cs| old_ch.style.as_ref() == cs.as_ref());
+                reuse = style_same && !child_is_dirty(cn);
+            }
+            if reuse {
+                let i = old_idx.unwrap();
+                let old_ch = &candidate.children[i];
+                let dy = cursor_y - old_ch.rect.y;
+                let mut b = old_ch.clone();
+                translate_box_subtree_y(&mut b, dy);
+                let mut texts = std::mem::take(&mut old_text_groups[i]);
+                if dy.abs() > 1e-6 {
+                    for t in &mut texts {
+                        t.rect.y += dy;
+                        t.baseline += dy;
+                    }
+                }
+                engine.texts.extend(texts);
+                let mut imgs = std::mem::take(&mut old_image_groups[i]);
+                if dy.abs() > 1e-6 {
+                    for im in &mut imgs {
+                        im.rect.y += dy;
+                    }
+                }
+                engine.images_out.extend(imgs);
+                cursor_y = b.rect.bottom() + b.margin.bottom;
+                new_children.push(b);
+            } else {
+                let cs = styles.styles.get(&cn)?;
+                if cs.display != Display::Block
+                    || cs.position != Position::Static
+                    || cs.float != Float::None
+                    || cs.clear != Clear::None
+                    || cs.transform.is_some()
+                    || cs.opacity < 0.999
+                {
+                    return None;
+                }
+                for p in [PseudoElement::Before, PseudoElement::After] {
+                    if let Some(ps) = styles.pseudo_style_rc(cn, p) {
+                        if ps.content.is_some() && ps.display != Display::None {
+                            return None;
+                        }
+                    }
+                }
+                let tstart = engine.texts.len();
+                let istart = engine.images_out.len();
+                let mut b = engine.layout_element(
+                    cn,
+                    None,
+                    content.x,
+                    cursor_y,
+                    content.w,
+                    Some(content.h),
+                    None,
+                    None,
+                    LayoutKind::Block,
+                    1,
+                );
+                if b.kind != LayoutKind::Block
+                    || b.margin != Edges::ZERO
+                    || b.collapsed_top.abs() > 0.001
+                    || b.collapsed_bottom.abs() > 0.001
+                    || (b.rect.x - content.x).abs() > 0.01
+                    || (b.rect.w - content.w).abs() > 0.01
+                {
+                    return None;
+                }
+                let dy = cursor_y - b.rect.y;
+                if dy.abs() > 1e-6 {
+                    translate_box_subtree_y(&mut b, dy);
+                    for t in &mut engine.texts[tstart..] {
+                        t.rect.y += dy;
+                        t.baseline += dy;
+                    }
+                    for im in &mut engine.images_out[istart..] {
+                        im.rect.y += dy;
+                    }
+                }
+                cursor_y = b.rect.bottom() + b.margin.bottom;
+                fresh_boxes += count_layout_boxes(&b);
+                new_children.push(b);
+            }
+        }
+        let mut new_box = candidate.clone();
+        new_box.children = new_children;
+        new_box.scroll_size = Size::new(content.w, content.h);
+        for c in &new_box.children {
+            new_box.scroll_size.h =
+                new_box.scroll_size.h.max(c.rect.bottom() + c.margin.bottom - content.y);
+        }
+        new_box.scroll_size.h = new_box.scroll_size.h.max(content.h);
+        Some((new_box, fresh_boxes))
+    })();
+    if res.is_none() {
+        engine.texts.truncate(text_len);
+        engine.images_out.truncate(img_len);
+        engine.text_index = saved_text_index;
+        engine.depth = saved_depth;
+    }
+    res
+}
+
 fn relayout_subtree_single(
     doc: &Document,
     styles: &StyleEngine,
@@ -4785,6 +5056,7 @@ fn relayout_subtree_single(
     // padding as content and produced 59px instead of 56px for
     // `.ytp-chrome-bottom`. Its placement may only be re-run when it does not
     // depend on the static-position cursor.
+    let mut patched_boxes: Option<u64> = None;
     let mut new_box = if absolute_candidate {
         let Some(new_style) = styles.styles.get(&node) else {
             decline!("the absolute candidate has no style");
@@ -4804,6 +5076,18 @@ fn relayout_subtree_single(
         };
         let mut cursor = old_y - candidate.margin.top;
         engine.layout_absolute(node, pseudo, new_style, cb, &mut cursor, parent_content, 0)
+    } else if let Some((patched, fresh)) = try_patch_block_children(
+        doc,
+        styles,
+        candidate,
+        &candidate_path,
+        dirty,
+        &mut engine,
+        &tree.texts,
+        &tree.images,
+    ) {
+        patched_boxes = Some(fresh);
+        patched
     } else {
         let mut b = engine.layout_element(
             node,
@@ -4823,7 +5107,7 @@ fn relayout_subtree_single(
         }
         b
     };
-    let boxes_built = count_layout_boxes(&new_box);
+    let boxes_built = patched_boxes.unwrap_or_else(|| count_layout_boxes(&new_box));
     let mut hidden_added = Vec::new();
     collect_hidden_box_nodes(&new_box, inherited_clip, &mut hidden_added);
     // `layout_element` takes the containing block's origin and adds the box's
