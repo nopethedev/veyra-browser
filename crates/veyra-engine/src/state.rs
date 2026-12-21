@@ -1270,7 +1270,21 @@ impl DomState {
         self.style_map_scans_max = self.style_map_scans_max.max(frame_scans);
         self.style_restyle_roots += frame_roots;
         self.style_restyle_roots_max = self.style_restyle_roots_max.max(frame_roots);
-        self.subtree_restyle_ns += restyle_started.elapsed().as_nanos() as u64;
+        let restyle_total = restyle_started.elapsed();
+        let restyle_total_ns = restyle_total.as_nanos() as u64;
+        if veyra_layout::layout::profile_on() {
+            eprintln!(
+                "PROF restyle_dirty total_ns={} snapshot_ns={} recalc_ns={} compare_ns={} elements={} full={} geom={}",
+                restyle_total_ns,
+                t_snap.as_nanos() as u64,
+                t_restyle.as_nanos() as u64,
+                t_cmp.as_nanos() as u64,
+                restyled_elements,
+                full,
+                geom
+            );
+        }
+        self.subtree_restyle_ns += restyle_total_ns;
     }
 
     /// Styles of `node` alone, for an element-only restyle that never walks

@@ -10,8 +10,9 @@
   .row { height: 24px; line-height: 24px; padding: 0 6px; }
   #stage { position: relative; width: 640px; height: 120px; margin-top: 8px; background: #eee; }
   #mover { position: absolute; left: 20px; top: 20px; width: 80px; height: 40px; background: #88a; }
-  #target { position: absolute; left: 140px; top: 20px; width: 100px; height: 40px; background: #8a8; }
+  #target { position: absolute; left: 140px; top: 20px; width: 100px; height: 40px; background: #8a8a; }
   #paint { width: 100px; height: 40px; background: #a88; }
+  #wrap { height: 24px; }
   .alt { background: #28a; color: #fff; }
 </style>
 </head>
@@ -32,8 +33,19 @@
     row.textContent = 'row ' + i;
     sc.appendChild(row);
   }
+  const rows = Array.from(sc.children);
+  // Keep the first row inside a wrapper so the subtree-detach tick removes
+  // real rows from the scroll container.
+  const wrap = document.createElement('div');
+  wrap.id = 'wrap';
+  const firstRow = rows[0];
+  sc.replaceChild(wrap, firstRow);
+  wrap.appendChild(firstRow);
+
   let hash = 2166136261 >>> 0;
   let reads = 0;
+  let scrollReads = 0;
+  let readMs = 0;
   const mix = (v) => {
     reads++;
     const s = Number.isFinite(v) ? v.toFixed(4) : 'NaN';
@@ -42,21 +54,27 @@
       hash = Math.imul(hash, 16777619) >>> 0;
     }
   };
-  const rect = (el) => {
-    const r = el.getBoundingClientRect();
+  const readBlock = () => {
+    // Live shape: scrollHeight reads dominate, interleaved with the other
+    // geometry reads, in the same task right after a small mutation.
+    const t0 = performance.now();
+    const sh1 = sc.scrollHeight;
+    const sh2 = sc.scrollHeight;
+    const oh = sc.offsetHeight;
+    const ch = sc.clientHeight;
+    const r = target.getBoundingClientRect();
+    const m = mover.getBoundingClientRect();
+    const t1 = performance.now();
+    readMs += t1 - t0;
+    scrollReads += 2;
+    mix(sh1); mix(sh2); mix(oh); mix(ch);
     mix(r.x); mix(r.y); mix(r.width); mix(r.height);
+    mix(m.x); mix(m.y); mix(m.width); mix(m.height);
   };
-  const readAll = () => {
-    // Geometry reads that the old flush path handled separately.
-    mix(sc.scrollHeight);
-    mix(sc.offsetHeight);
-    mix(sc.clientHeight);
-    mix(paint.offsetHeight);
-    rect(target);
-  };
-  const rows = Array.from(sc.children);
-  // Fixed count so the checksum and mutation sequence are deterministic.
-  for (let i = 0; i < 80; i++) {
+  const TICKS = 450;
+  // Fixed count so the checksum and mutation sequence are deterministic:
+  // 450 ticks x 2 scrollHeight reads = 900 scrollHeight reads.
+  for (let i = 0; i < TICKS; i++) {
     const mode = i & 7;
     if (mode === 0) {
       // Paint-only style change: no layout change.
@@ -65,49 +83,60 @@
       // Paint-only class change: selector changes color/background only.
       paint.className = (i & 8) ? 'alt' : '';
     } else if (mode === 2) {
-      // Transform-only change on an independent sibling box; every other
-      // visit adds a paint-only background change in the same style edit.
+      // Transform-only on an independent sibling box; every other visit adds
+      // a paint-only background change in the same style edit.
       mover.style.transform = 'translateX(' + ((i * 3) % 25) + 'px)';
       if (i & 8) mover.style.backgroundColor = (i & 16) ? 'rgb(1, 2, 3)' : 'rgb(4, 5, 6)';
-      rect(mover);
     } else if (mode === 3) {
       // Inert attribute writes: title, data-* and aria-* do not affect layout.
       target.setAttribute('data-tick', String(i));
       target.setAttribute('aria-label', 'target ' + i);
       target.setAttribute('title', 'tip ' + i);
     } else if (mode === 4) {
-      // Real layout change: row height changes, scrollHeight must follow.
-      const row = rows[(i * 7) % rows.length];
-      row.style.height = (i & 16) ? '28px' : '24px';
+      // Real layout change: a row height changes, scrollHeight must follow.
+      // Every 90th tick changes 59 different rows in one read to cover the
+      // live max-case flush (many dirty roots in one task).
+      if (i % 90 === 44) {
+        const manyHeight = (Math.floor(i / 90) & 1) ? '33px' : '31px';
+        for (let k = 1; k <= 59; k++) {
+          rows[k].style.height = manyHeight;
+        }
+      } else {
+        const row = rows[1 + ((i * 7) % (rows.length - 1))];
+        row.style.height = (i & 16) ? '28px' : '24px';
+      }
     } else if (mode === 5) {
-      // Real childList change: remove a row, read immediately, then add one.
-      const row = rows[(i * 11) % rows.length];
+      // Real childList change: remove a row, read immediately, then reinsert.
+      const row = rows[1 + ((i * 11) % (rows.length - 1))];
       const parent = row.parentNode;
       const next = row.nextSibling;
       parent.removeChild(row);
-      readAll();
+      readBlock();
       parent.insertBefore(row, next);
+      continue;
     } else if (mode === 6) {
-      // Real subtree detach: remove a whole wrapper and read immediately.
-      const wrap = document.createElement('div');
-      const inner = rows[(i * 13) % rows.length];
-      wrap.appendChild(inner);
-      sc.removeChild(inner);
-      readAll();
-      sc.insertBefore(inner, rows[0]);
+      // Real subtree detach: remove the wrapper and its row, read, reinsert.
+      sc.removeChild(wrap);
+      readBlock();
+      sc.insertBefore(wrap, rows[1]);
+      continue;
     } else {
-      // Real ancestor style change: padding on the measured container.
+      // Real ancestor style change: padding on the measured container plus a
+      // sibling width change that can force a full flush.
       sc.style.paddingTop = (i & 24) ? '6px' : '0px';
       stage.style.width = (i & 16) ? '660px' : '640px';
     }
-    // Immediate reads in the same task, four in a row. One flush must serve
-    // all of them until the next layout-affecting mutation.
-    readAll();
-    readAll();
-    readAll();
-    readAll();
+    // Immediate geometry reads in the same task after the mutation.
+    readBlock();
   }
-  window.__geom_result = { checksum: hash >>> 0, reads, rows: rows.length };
+  window.__geom_result = {
+    checksum: hash >>> 0,
+    reads,
+    rows: rows.length,
+    ticks: TICKS,
+    scroll_reads: scrollReads,
+    read_ms: readMs
+  };
 })();
 </script>
 </body>

@@ -453,6 +453,34 @@ fn next_paint_tree_id() -> u64 {
     NEXT_PAINT_TREE_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Opt-in flush cost profiling (`VEYRA_PROFILE_FLUSH=1`). Disabled by
+/// default; `OnceLock` keeps production checks to one branch.
+pub fn profile_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VEYRA_PROFILE_FLUSH").is_some())
+}
+
+pub struct ProfGuard {
+    name: &'static str,
+    start: Instant,
+}
+
+impl ProfGuard {
+    pub fn new(name: &'static str) -> Self {
+        Self { name, start: Instant::now() }
+    }
+}
+
+impl Drop for ProfGuard {
+    fn drop(&mut self) {
+        eprintln!("PROF {} total_ns={}", self.name, self.start.elapsed().as_nanos());
+    }
+}
+
+pub fn profile_guard(name: &'static str) -> Option<ProfGuard> {
+    profile_on().then(|| ProfGuard::new(name))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LayoutTree {
     pub root: Option<LayoutBox>,
@@ -916,6 +944,7 @@ pub fn layout_document_at(
     viewport: Size,
     scroll: Point,
 ) -> LayoutTree {
+    let _prof = profile_guard("layout_document_at");
     let two_pass = styles.uses_anchor_positioning();
     let mut anchors: HashMap<String, Rect> = HashMap::new();
     let mut tree = layout_document_pass(doc, styles, fonts, images, viewport, scroll, &anchors);
@@ -1864,6 +1893,7 @@ fn finish_tree_table_append(
 }
 
 fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
+    let _prof = profile_guard("finish_tree");
     let finish_started = Instant::now();
     // One post-order walk does the four full-tree jobs together: scrollable
     // overflow bounds, transformed per-node boxes, script-visible metrics,
@@ -2404,6 +2434,7 @@ pub fn relayout_subtree(
     tree: &mut LayoutTree,
     dirty: &[NodeId],
 ) -> bool {
+    let _prof = profile_guard("relayout_subtree");
     tree.dirty_roots_collected += dirty.len() as u64;
     tree.dirty_roots_max = tree.dirty_roots_max.max(dirty.len() as u64);
     tree.last_changed_boxes.clear();
@@ -4217,6 +4248,7 @@ fn try_relayout_transform_only(
     tree: &mut LayoutTree,
     dirty: &[NodeId],
 ) -> bool {
+    let _prof = profile_guard("try_relayout_transform_only");
     if dirty.is_empty() {
         return false;
     }
@@ -4298,6 +4330,7 @@ fn relayout_subtree_single(
     dirty: &[NodeId],
     allow_flex_promotion: bool,
 ) -> bool {
+    let _prof = profile_guard("relayout_subtree_single");
     // `VEYRA_DEBUG_INCREMENTAL=1` names the guard that declined, so a page
     // that never takes this path says which rule to look at first.
     macro_rules! decline {

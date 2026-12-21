@@ -4358,13 +4358,19 @@ impl Page {
         let flush_t0 = std::time::Instant::now();
         let flush_cpu_t0 = thread_cpu_ns();
         let mut flush_style = std::time::Duration::ZERO;
+        let prof = veyra_layout::layout::profile_on();
+        let mut prof_style_ns: u64 = 0;
+        let mut prof_layout_ns: u64 = 0;
+        let mut prof_copy_ns: u64 = 0;
         {
             let mut s = state.borrow_mut();
             if s.styles_seq != s.mutation_seq {
                 let st = std::time::Instant::now();
                 s.styles.set_viewport(viewport.w, viewport.h);
                 s.restyle_dirty();
-                flush_style += st.elapsed();
+                let elapsed = st.elapsed();
+                flush_style += elapsed;
+                prof_style_ns += elapsed.as_nanos() as u64;
             }
             // Nothing that moves a box changed since the last layout (a class
             // that only recolors, an aria attribute): the geometry stands.
@@ -4429,6 +4435,7 @@ impl Page {
             .as_ref()
             .map(|t| t.1.boxes_laid)
             .unwrap_or(0);
+        let prof_layout_started = prof.then(std::time::Instant::now);
         let cached = {
             let mut s = state.borrow_mut();
             let try_cache = !s.styles.uses_anchor_positioning()
@@ -4473,7 +4480,10 @@ impl Page {
         };
         let used_incremental = cached.is_some();
         let tree = match cached {
-            Some(tree) => tree,
+            Some(tree) => {
+                if let Some(t) = prof_layout_started { prof_layout_ns = t.elapsed().as_nanos() as u64; }
+                tree
+            }
             None => {
                 let s = state.borrow();
                 layout_document_at(
@@ -4486,6 +4496,9 @@ impl Page {
                 )
             }
         };
+        if !used_incremental {
+            if let Some(t) = prof_layout_started { prof_layout_ns = t.elapsed().as_nanos() as u64; }
+        }
         let laid_this_flush = if used_incremental {
             tree.boxes_laid.saturating_sub(prev_laid)
         } else {
@@ -4509,6 +4522,7 @@ impl Page {
                 flush_layout_time.as_secs_f64() * 1000.0
             );
         }
+        let prof_copy_started = prof.then(std::time::Instant::now);
         let mut s = state.borrow_mut();
         let mut boxes = std::mem::take(&mut s.boxes);
         boxes.clear();
@@ -4539,6 +4553,25 @@ impl Page {
         s.flush_layout_cpu_ns += thread_cpu_ns().saturating_sub(flush_cpu_t0);
         s.flush_style_ns += flush_style.as_nanos() as u64;
         s.flush_layout_only_ns += flush_layout_time.as_nanos() as u64;
+        let flush_total_ns = flush_t0.elapsed().as_nanos() as u64;
+        if let Some(t) = prof_copy_started { prof_copy_ns = t.elapsed().as_nanos() as u64; }
+        if prof {
+            let other_ns = flush_total_ns
+                .saturating_sub(prof_style_ns)
+                .saturating_sub(prof_layout_ns)
+                .saturating_sub(prof_copy_ns);
+            eprintln!(
+                "PROF_FLUSH total_ns={} style_ns={} layout_ns={} copy_ns={} other_ns={} dirty_roots={} incremental={} full={}",
+                flush_total_ns,
+                prof_style_ns,
+                prof_layout_ns,
+                prof_copy_ns,
+                other_ns,
+                dirty.len(),
+                if used_incremental { 1 } else { 0 },
+                if used_incremental { 0 } else { 1 }
+            );
+        }
         drop(s);
         if state.borrow().styles.has_scroll_timeline_animations() {
             update_timeline_env_from_state(state, viewport);
