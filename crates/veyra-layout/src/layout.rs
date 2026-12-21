@@ -932,6 +932,102 @@ pub fn layout_document_at(
     tree
 }
 
+/// Like the `boxes` map built by `finish_tree`, but reads transform values
+/// from the current computed styles instead of the layout boxes' cached style
+/// copies. Geometry reads after a transform-only restyle use this lazily
+/// without replacing the layout tree.
+pub fn transformed_rect_with_styles(
+    styles: &veyra_css::StyleEngine,
+    tree: &LayoutTree,
+    node: NodeId,
+) -> Option<Rect> {
+    fn find<'a>(b: &'a LayoutBox, node: NodeId, path: &mut Vec<&'a LayoutBox>) -> bool {
+        if b.node == Some(node) && b.pseudo.is_none() {
+            path.push(b);
+            return true;
+        }
+        path.push(b);
+        for c in &b.children {
+            if find(c, node, path) {
+                return true;
+            }
+        }
+        path.pop();
+        false
+    }
+    fn tf_for(b: &LayoutBox, style: &veyra_css::ComputedStyle) -> Option<veyra_css::style::Transform2D> {
+        let t = style.transform?.resolve(b.rect.w, b.rect.h);
+        if t.is_identity() {
+            return None;
+        }
+        let ox = b.rect.x + style.transform_origin.0.resolve(b.rect.w).unwrap_or(b.rect.w / 2.0);
+        let oy = b.rect.y + style.transform_origin.1.resolve(b.rect.h).unwrap_or(b.rect.h / 2.0);
+        Some(veyra_css::style::Transform2D::translate(ox, oy).multiply(&t).multiply(&veyra_css::style::Transform2D::translate(-ox, -oy)))
+    }
+    let root = tree.root.as_ref()?;
+    let mut path = Vec::new();
+    if !find(root, node, &mut path) {
+        return None;
+    }
+    let mut xf: Option<veyra_css::style::Transform2D> = None;
+    for b in &path {
+        let style = b
+            .node
+            .filter(|_| b.pseudo.is_none())
+            .and_then(|n| styles.styles.get(&n))
+            .map(|s| s.as_ref())
+            .unwrap_or(&b.style);
+        let local = tf_for(b, style);
+        xf = match (xf, local) {
+            (Some(p), Some(l)) => Some(p.multiply(&l)),
+            (p, l) => l.or(p),
+        };
+    }
+    let target = path.last()?;
+    Some(match &xf {
+        Some(t) => transform_rect(target.rect, t),
+        None => target.rect,
+    })
+}
+
+/// Refresh the cached style copies on layout boxes for nodes whose computed
+/// style changed only in transform/transform-origin. The layout boxes
+/// themselves stay exact; the next `finish_tree` refreshes derived maps.
+pub fn patch_box_transform_styles(
+    tree: &mut LayoutTree,
+    styles: &veyra_css::StyleEngine,
+    nodes: &[NodeId],
+) {
+    if nodes.is_empty() {
+        return;
+    }
+    fn patch(b: &mut LayoutBox, styles: &veyra_css::StyleEngine, nodes: &[NodeId]) {
+        if b.pseudo.is_none() {
+            if let Some(n) = b.node {
+                if nodes.contains(&n) {
+                    if let Some(ns) = styles.styles.get(&n) {
+                        b.style = ns.clone();
+                    }
+                }
+            }
+        }
+        for c in &mut b.children {
+            patch(c, styles, nodes);
+        }
+    }
+    if let Some(root) = tree.root.as_mut() {
+        patch(root, styles, nodes);
+    }
+}
+
+/// Number of layout boxes in a laid-out tree.
+pub fn layout_box_count(tree: &LayoutTree) -> u64 {
+    fn count(b: &LayoutBox) -> u64 {
+        1 + b.children.iter().map(count).sum::<u64>()
+    }
+    tree.root.as_ref().map(count).unwrap_or(0)
+}
+
 fn collect_anchor_rects(
     root: Option<&LayoutBox>,
     scroll: Point,
@@ -5301,7 +5397,7 @@ fn box_transform(b: &LayoutBox) -> Option<veyra_css::style::Transform2D> {
     }
     let ox = b.rect.x + b.style.transform_origin.0.resolve(b.rect.w).unwrap_or(b.rect.w / 2.0);
     let oy = b.rect.y + b.style.transform_origin.1.resolve(b.rect.h).unwrap_or(b.rect.h / 2.0);
-    Some(Transform2D::translate(ox, oy).multiply(&t).multiply(&Transform2D::translate(-ox, -oy)))
+    Some(veyra_css::style::Transform2D::translate(ox, oy).multiply(&t).multiply(&veyra_css::style::Transform2D::translate(-ox, -oy)))
 }
 
 /// Axis-aligned bounds of `r` mapped through `t`.

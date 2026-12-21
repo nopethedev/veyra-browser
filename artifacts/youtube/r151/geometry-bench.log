@@ -1,0 +1,27 @@
+base-1 checksum=1204684085 reads=2760 flush_calls=62 full_flush_calls=11 boxes_laid=21313 flush_ms=86.915 flush_cpu_ms=86.936 layout_only_ms=81.461 full_layouts=1 subtree_layouts=0 errors=0
+branch-1 checksum=1204684085 reads=2760 flush_calls=52 full_flush_calls=6 boxes_laid=19278 flush_ms=77.881 flush_cpu_ms=77.897 layout_only_ms=73.097 full_layouts=1 subtree_layouts=0 errors=0
+base-2 checksum=1204684085 reads=2760 flush_calls=62 full_flush_calls=11 boxes_laid=21313 flush_ms=90.523 flush_cpu_ms=90.555 layout_only_ms=84.846 full_layouts=1 subtree_layouts=0 errors=0
+branch-2 checksum=1204684085 reads=2760 flush_calls=52 full_flush_calls=6 boxes_laid=19278 flush_ms=75.988 flush_cpu_ms=76.003 layout_only_ms=71.484 full_layouts=1 subtree_layouts=0 errors=0
+base-3 checksum=1204684085 reads=2760 flush_calls=62 full_flush_calls=11 boxes_laid=21313 flush_ms=87.685 flush_cpu_ms=87.713 layout_only_ms=82.233 full_layouts=1 subtree_layouts=0 errors=0
+branch-3 checksum=1204684085 reads=2760 flush_calls=52 full_flush_calls=6 boxes_laid=19278 flush_ms=77.218 flush_cpu_ms=77.233 layout_only_ms=72.608 full_layouts=1 subtree_layouts=0 errors=0
+base-4 checksum=1204684085 reads=2760 flush_calls=62 full_flush_calls=11 boxes_laid=21313 flush_ms=91.44 flush_cpu_ms=91.46 layout_only_ms=85.715 full_layouts=1 subtree_layouts=0 errors=0
+branch-4 checksum=1204684085 reads=2760 flush_calls=52 full_flush_calls=6 boxes_laid=19278 flush_ms=77.532 flush_cpu_ms=77.535 layout_only_ms=72.76 full_layouts=1 subtree_layouts=0 errors=0
+base-5 checksum=1204684085 reads=2760 flush_calls=62 full_flush_calls=11 boxes_laid=21313 flush_ms=88.772 flush_cpu_ms=88.794 layout_only_ms=83.182 full_layouts=1 subtree_layouts=0 errors=0
+branch-5 checksum=1204684085 reads=2760 flush_calls=52 full_flush_calls=6 boxes_laid=19278 flush_ms=83.84 flush_cpu_ms=83.873 layout_only_ms=78.627 full_layouts=1 subtree_layouts=0 errors=0
+base-6 checksum=1204684085 reads=2760 flush_calls=62 full_flush_calls=11 boxes_laid=21313 flush_ms=85.451 flush_cpu_ms=85.473 layout_only_ms=80.404 full_layouts=1 subtree_layouts=0 errors=0
+branch-6 checksum=1204684085 reads=2760 flush_calls=52 full_flush_calls=6 boxes_laid=19278 flush_ms=80.392 flush_cpu_ms=80.417 layout_only_ms=75.381 full_layouts=1 subtree_layouts=0 errors=0
+base-7 checksum=1204684085 reads=2760 flush_calls=62 full_flush_calls=11 boxes_laid=21313 flush_ms=85.757 flush_cpu_ms=85.775 layout_only_ms=80.523 full_layouts=1 subtree_layouts=0 errors=0
+branch-7 checksum=1204684085 reads=2760 flush_calls=52 full_flush_calls=6 boxes_laid=19278 flush_ms=76.493 flush_cpu_ms=76.51 layout_only_ms=71.821 full_layouts=1 subtree_layouts=0 errors=0
+base-8 checksum=1204684085 reads=2760 flush_calls=62 full_flush_calls=11 boxes_laid=21313 flush_ms=85.977 flush_cpu_ms=86.006 layout_only_ms=80.744 full_layouts=1 subtree_layouts=0 errors=0
+branch-8 checksum=1204684085 reads=2760 flush_calls=52 full_flush_calls=6 boxes_laid=19278 flush_ms=79.792 flush_cpu_ms=79.805 layout_only_ms=74.916 full_layouts=1 subtree_layouts=0 errors=0
+base-9 checksum=1204684085 reads=2760 flush_calls=62 full_flush_calls=11 boxes_laid=21313 flush_ms=87.949 flush_cpu_ms=87.969 layout_only_ms=82.56 full_layouts=1 subtree_layouts=0 errors=0
+branch-9 checksum=1204684085 reads=2760 flush_calls=52 full_flush_calls=6 boxes_laid=19278 flush_ms=77.336 flush_cpu_ms=77.355 layout_only_ms=72.619 full_layouts=1 subtree_layouts=0 errors=0
+CHECKSUMS base=[1204684085] branch=[1204684085] equal=true
+SUMMARY flush_calls: base min=62 med=62 max=62 spread=0 | branch min=52 med=52 max=52 spread=0 | delta_med=-10.0000 larger_spread=0.0000 separated=true
+SUMMARY full_flush_calls: base min=11 med=11 max=11 spread=0 | branch min=6 med=6 max=6 spread=0 | delta_med=-5.0000 larger_spread=0.0000 separated=true
+SUMMARY boxes_laid: base min=21313 med=21313 max=21313 spread=0 | branch min=19278 med=19278 max=19278 spread=0 | delta_med=-2035.0000 larger_spread=0.0000 separated=true
+SUMMARY flush_ms: base min=85.451 med=87.685 max=91.44 spread=5.989000000000004 | branch min=75.988 med=77.532 max=83.84 spread=7.852000000000004 | delta_med=-10.1530 larger_spread=7.8520 separated=true
+SUMMARY flush_cpu_ms: base min=85.473 med=87.713 max=91.46 spread=5.986999999999995 | branch min=76.003 med=77.535 max=83.873 spread=7.8700000000000045 | delta_med=-10.1780 larger_spread=7.8700 separated=true
+SUMMARY flush_layout_only_ms: base min=80.404 med=82.233 max=85.715 spread=5.311000000000007 | branch min=71.484 med=72.76 max=78.627 spread=7.143000000000001 | delta_med=-9.4730 larger_spread=7.1430 separated=true
+SUMMARY full_layouts: base min=1 med=1 max=1 spread=0 | branch min=1 med=1 max=1 spread=0 | delta_med=0.0000 larger_spread=0.0000 separated=false
+SUMMARY subtree_layouts: base min=0 med=0 max=0 spread=0 | branch min=0 med=0 max=0 spread=0 | delta_med=0.0000 larger_spread=0.0000 separated=false

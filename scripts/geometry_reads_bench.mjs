@@ -1,0 +1,56 @@
+#!/usr/bin/env node
+// Runs the geometry-read flush fixture with alternating base/branch binaries
+// and reports flush counts, boxes laid out, flush time and the exact read
+// checksum for each side.
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+
+const root = resolve(new URL('..', import.meta.url).pathname);
+const base = process.env.BASE_BIN;
+const branch = process.env.BRANCH_BIN;
+if (!base || !branch || !existsSync(base) || !existsSync(branch)) {
+  console.error('set BASE_BIN and BRANCH_BIN to geometry_bench binaries');
+  process.exit(2);
+}
+const runs = Number(process.env.RUNS || 9);
+const fixture = pathToFileURL(resolve(root, 'tests/fixtures/geometry_reads_bench.html')).href;
+const rows = [];
+function runOne(side, bin, idx) {
+  const res = spawnSync(bin, [fixture], { cwd: root, encoding: 'utf8', timeout: 60000, maxBuffer: 16 * 1024 * 1024 });
+  const line = (res.stdout || '').split('\n').find(l => l.startsWith('GEOM '));
+  if (res.status !== 0 || !line) {
+    console.error(`${side}-${idx} failed: exit=${res.status} stderr=${(res.stderr || '').slice(0, 400)}`);
+    process.exit(1);
+  }
+  const d = JSON.parse(line.slice(5));
+  if (!d.result || d.errors !== 0) {
+    console.error(`${side}-${idx} invalid: ${line}`);
+    process.exit(1);
+  }
+  rows.push({ side, idx, ...d });
+  console.log(`${side}-${idx} checksum=${d.result.checksum} reads=${d.result.reads} flush_calls=${d.flush_calls} full_flush_calls=${d.full_flush_calls} boxes_laid=${d.boxes_laid} flush_ms=${d.flush_ms} flush_cpu_ms=${d.flush_cpu_ms} layout_only_ms=${d.flush_layout_only_ms} full_layouts=${d.full_layouts} subtree_layouts=${d.subtree_layouts} errors=${d.errors}`);
+}
+for (let pos = 1; pos <= runs * 2; pos++) {
+  if (pos % 2 === 1) runOne('base', base, (pos + 1) / 2);
+  else runOne('branch', branch, pos / 2);
+}
+function stats(side, key) {
+  const v = rows.filter(r => r.side === side).map(r => Number(key === 'checksum' ? r.result.checksum : r[key] || 0)).sort((a, b) => a - b);
+  const n = v.length;
+  const median = n % 2 ? v[(n - 1) / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
+  return { min: v[0], median, max: v[n - 1], spread: v[n - 1] - v[0] };
+}
+const baseChecksums = [...new Set(rows.filter(r => r.side === 'base').map(r => r.result.checksum))];
+const branchChecksums = [...new Set(rows.filter(r => r.side === 'branch').map(r => r.result.checksum))];
+console.log(`CHECKSUMS base=${JSON.stringify(baseChecksums)} branch=${JSON.stringify(branchChecksums)} equal=${baseChecksums.length === 1 && branchChecksums.length === 1 && baseChecksums[0] === branchChecksums[0]}`);
+for (const key of ['flush_calls', 'full_flush_calls', 'boxes_laid', 'flush_ms', 'flush_cpu_ms', 'flush_layout_only_ms', 'full_layouts', 'subtree_layouts']) {
+  const b = stats('base', key), c = stats('branch', key);
+  const delta = c.median - b.median, larger = Math.max(b.spread, c.spread);
+  console.log(`SUMMARY ${key}: base min=${b.min} med=${b.median} max=${b.max} spread=${b.spread} | branch min=${c.min} med=${c.median} max=${c.max} spread=${c.spread} | delta_med=${delta.toFixed(4)} larger_spread=${larger.toFixed(4)} separated=${Math.abs(delta) > larger}`);
+}
+if (baseChecksums.length !== 1 || branchChecksums.length !== 1 || baseChecksums[0] !== branchChecksums[0]) {
+  console.error('checksum mismatch');
+  process.exit(1);
+}
