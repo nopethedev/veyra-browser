@@ -52,7 +52,7 @@ function stats(side, key) {
   return { min: v[0], median, max: v[n - 1], spread: v[n - 1] - v[0] };
 }
 const checksums = [...new Set(rows.map(r => r.checksum))];
-for (const key of ['ns_per_call', 'ms', 'calls']) {
+for (const key of ['ns_per_call', 'ms', 'calls', 'let_ms', 'loop_ms', 'callback_ms', 'callback_count']) {
   const b = stats('base', key);
   const c = stats('branch', key);
   const delta = c.median - b.median;

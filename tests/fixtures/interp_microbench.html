@@ -69,6 +69,69 @@
     }
     return s;
   }
+  // Slot-only loop: local loads, stores, compare/jump and increment.
+  function slotLoop(n) {
+    var s = 0;
+    var t = 1;
+    for (var i = 0; i < n; i++) {
+      s += i + t;
+      t = s - i;
+      if (s > 50) s = s - 50;
+    }
+    return s;
+  }
+  // Static property get/set inside a loop.
+  function propLoop(o, n) {
+    var s = 0;
+    var i = 0;
+    while (i < n) {
+      s += o.a + o.b;
+      o.c = s & 7;
+      i = i + 1;
+    }
+    return s;
+  }
+  // Block-scoped loop body that is not captured by any closure. This keeps
+  // the tree-walker path for lexical loop bindings in the measured workload.
+  function blockLetLoop(n) {
+    var s = 0;
+    for (let i = 0; i < n; i++) {
+      let t = i + 1;
+      s += t;
+    }
+    return s;
+  }
+
+  // Per-callback entry cost: many tiny promise reactions and timers.
+  function microBench(n, done) {
+    var t0 = performance.now();
+    var count = 0;
+    function step() {
+      count++;
+      if (count < n) {
+        Promise.resolve().then(step);
+      } else {
+        done(performance.now() - t0, count);
+      }
+    }
+    Promise.resolve().then(step);
+  }
+  function timerBench(n, done) {
+    var t0 = performance.now();
+    var count = 0;
+    function tick() {
+      count++;
+      if (count < n) {
+        setTimeout(tick, 0);
+      } else {
+        done(performance.now() - t0, count);
+      }
+    }
+    setTimeout(tick, 0);
+  }
+
+  var letMs = 0;
+  var loopMs = 0;
 
   function batch(iters) {
     var t0 = performance.now();
@@ -84,14 +147,23 @@
       local += getter(obj);
       local += setter(obj, j);
       local += compare(j, i & 15);
-      if ((i & 15) === 0) local += smallLoop(4);
+      if ((i & 7) === 0) {
+        var l0 = performance.now();
+        local += smallLoop(4);
+        local += slotLoop(6);
+        local += propLoop(obj, 6);
+        var b0 = performance.now();
+        local += blockLetLoop(10);
+        letMs += performance.now() - b0;
+        loopMs += performance.now() - l0;
+      }
     }
-    calls += (iters * 8) + (iters >> 4);
+    calls += (iters * 8) + ((iters >> 3) * 4);
     activeMs += performance.now() - t0;
     checksum = (checksum + local + obj.a + obj.b) % 1000000007;
   }
 
-  // 400000 iterations: about 3.6 million calls. Split across microtasks and
+  // 400000 iterations: about 3.4 million calls. Split across microtasks and
   // timers so both callback paths are timed.
   var total = 400000;
   var step = total / 8;
@@ -109,15 +181,25 @@
             batch(step);
             setTimeout(() => {
               batch(step);
-              var ns = (activeMs * 1000000) / calls;
-              window.__interp_result = {
-                ms: Math.round(activeMs * 1000) / 1000,
-                calls: calls,
-                ns_per_call: Math.round(ns * 1000) / 1000,
-                checksum: checksum,
-                batches: 8
-              };
-              document.getElementById('status').textContent = JSON.stringify(window.__interp_result);
+              var microStart = performance.now();
+              microBench(20000, (microMs, microCount) => {
+                timerBench(500, (timerMs, timerCount) => {
+                  var cbMs = performance.now() - microStart;
+                  var ns = (activeMs * 1000000) / calls;
+                  window.__interp_result = {
+                    ms: Math.round(activeMs * 1000) / 1000,
+                    calls: calls,
+                    ns_per_call: Math.round(ns * 1000) / 1000,
+                    checksum: checksum,
+                    batches: 8,
+                    let_ms: Math.round(letMs * 1000) / 1000,
+                    loop_ms: Math.round(loopMs * 1000) / 1000,
+                    callback_ms: Math.round(cbMs * 1000) / 1000,
+                    callback_count: microCount + timerCount
+                  };
+                  document.getElementById('status').textContent = JSON.stringify(window.__interp_result);
+                });
+              });
             }, 0);
           }, 0);
         }, 0);
