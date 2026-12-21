@@ -287,6 +287,8 @@ pub struct Interp {
     pub bytecode_enabled: bool,
     /// How many chunks have run, for tests and diagnostics.
     pub bytecode_runs: u64,
+    /// Calls that took the direct-slot compiled fast path.
+    pub bytecode_fast_calls: u64,
     pub stack: Vec<Rc<str>>,
     /// The user functions being executed, innermost last: `import()` in a
     /// function resolves against the script that defined it.
@@ -492,6 +494,7 @@ impl Interp {
             // cannot compile falls back to the tree-walker automatically.
             bytecode_enabled: std::env::var_os("VEYRA_NO_BYTECODE").is_none(),
             bytecode_runs: 0,
+            bytecode_fast_calls: 0,
             member_cache_enabled: std::env::var_os("VEYRA_NO_MEMBER_CACHE").is_none(),
             extension_csp: false,
             member_get_cache: (0..MEMBER_CACHE_SIZE).map(|_| None).collect(),
@@ -2572,9 +2575,47 @@ impl Interp {
         args: Vec<Value>,
         self_value: Value,
     ) -> Result<Value, JsError> {
-        let env = self.bind_env(f, this_arg, args, self_value)?;
         if self.bytecode_enabled {
             if let Some(chunk) = self.compiled_for(&f.node) {
+                // Direct-slot call path: a leaf function whose parameters and
+                // `var`s are all VM slots cannot expose its environment, so
+                // skip binding parameters, hoisting the body and looking the
+                // slots back up on every call. Globals and `this` still use
+                // the fresh child environment.
+                if chunk.slot_plan_ok
+                    && !chunk.slot_names.is_empty()
+                    && !f.node.self_bind
+                    && !f.is_class_ctor
+                    && !f.derived
+                    && f.home.is_none()
+                    && f.parent_ctor.is_none()
+                    && f.super_proto.is_none()
+                    && f.fields.is_empty()
+                {
+                    let this = if f.node.is_arrow {
+                        env_this(&f.closure)
+                    } else if this_arg.is_nullish() {
+                        Value::Object(self.global.clone())
+                    } else {
+                        this_arg
+                    };
+                    let env = Env::new(Some(f.closure.clone()), this, true);
+                    let mut locals = Vec::with_capacity(chunk.slot_names.len());
+                    for i in 0..chunk.slot_names.len() {
+                        let value = if i < chunk.param_count {
+                            args.get(i).cloned().unwrap_or(Value::Undefined)
+                        } else {
+                            Value::Undefined
+                        };
+                        locals.push(value);
+                    }
+                    self.bytecode_fast_calls += 1;
+                    return match crate::bytecode::run_with_locals(self, &chunk, &env, false, locals)? {
+                        Some(value) => Ok(value),
+                        None => Ok(Value::Undefined),
+                    };
+                }
+                let env = self.bind_env(f, this_arg, args, self_value)?;
                 // A compiled body runs once, start to finish. Falling off its
                 // end is not a `return`: a constructor still needs `this`.
                 return match crate::bytecode::run(self, &chunk, &env, false)? {
@@ -2584,6 +2625,7 @@ impl Interp {
                 };
             }
         }
+        let env = self.bind_env(f, this_arg, args, self_value)?;
         // Hold the node behind its `Rc` so the body can be borrowed while
         // `exec_stmt` takes `&mut self`; cloning the statement list here copied
         // the function's whole AST on every single call.

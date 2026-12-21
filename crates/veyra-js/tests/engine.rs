@@ -94,6 +94,36 @@ fn bytecode_matches_the_tree_walker() {
 }
 
 #[test]
+fn bytecode_direct_slots_match_tree_walker_for_nested_vars() {
+    let src = r#"
+        function f(a, b) {
+            var out = a;
+            if (a > 0) { var inner = b + a; out += inner; }
+            for (var i = 0; i < 2; i++) { out += i; }
+            return out + ':' + inner;
+        }
+        function zero(u, v) { var x; { var y = u + v; } return [x, y, arguments.length].join(','); }
+        function withArgs(a) { return arguments[0] + a; }
+        function shadow(a) { { var a = a + 1; } return a; }
+        function recur(n) { var t = 0; for (var k = n; k > 0; k--) { t += k; } return n <= 1 ? t : t + recur(n - 1); }
+        function hoisted() { return [late, count].join('-'); var late = 5; var count = 2; }
+        result = [f(2, 3), zero(4, 5), withArgs(7), shadow(10), recur(4), hoisted()].join('|');
+    "#;
+    let (interpreted, _) = run_mode(src, false);
+    let (compiled, _) = run_mode(src, true);
+    assert_eq!(compiled, interpreted);
+    assert_eq!(compiled, "8:5|,9,2|14|11|20|-");
+
+    let mut it = Interp::new(Box::new(NullHost::default()));
+    it.eval_script(r#"
+        function f(a) { if (a) { var x = a * 2; } return x + 1; }
+        result = f(5) + f(0);
+    "#).unwrap();
+    assert_eq!(it.bytecode_fast_calls, 2, "both calls should take the direct-slot path");
+    assert_eq!(it.get_global("result").map(|v| it.to_string(&v).unwrap()).as_deref(), Some("NaN"));
+}
+
+#[test]
 fn member_cache_matches_uncached_lookup() {
     let src = r#"
         var out = [];

@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ast::{
-    BinOp, Expr, FnBody, FnNode, Pattern, PropKey, PropKind, Stmt, UnOp, VarKind,
+    BinOp, Expr, FnBody, FnNode, ForLeft, Pattern, PropKey, PropKind, Stmt, UnOp, VarKind,
 };
 use crate::runtime::{assign_to_bin, Interp};
 use crate::value::{
@@ -44,7 +44,12 @@ pub(crate) struct Chunk {
     /// Function locals that live in the VM's own slot vector instead of the
     /// environment. Empty for scripts and for bodies that need the environment
     /// (closures, `arguments`, `eval`).
-    slot_names: Vec<String>,
+    pub(crate) slot_names: Vec<String>,
+    /// True when all parameters and `var` names were planned as slots, so a
+    /// call can seed the slot vector directly and skip binding/hoisting the
+    /// environment. The first `param_count` slots are the parameters.
+    pub(crate) slot_plan_ok: bool,
+    pub(crate) param_count: usize,
 }
 
 #[derive(Debug)]
@@ -116,7 +121,7 @@ pub(crate) fn compile_function(node: &Rc<FnNode>) -> Option<Rc<Chunk>> {
     if node.is_async || node.is_generator {
         return None;
     }
-            let mut c = Compiler::new();
+        let mut c = Compiler::new();
         c.name = match &node.name {
             Some(n) => n.clone(),
             None => "(anonymous)".to_string(),
@@ -151,9 +156,11 @@ struct Compiler {
     /// (break jumps, continue jumps) for each enclosing loop.
     loops: Vec<(Vec<usize>, Vec<usize>)>,
     /// Names resolved to VM slots, and their names in slot order.
-    slot_ids: HashMap<String, u32>,
-    slot_names: Vec<String>,
-    /// Last source line emitted as an `Op::Line`, so a run of statements on
+            slot_ids: HashMap<String, u32>,
+        slot_names: Vec<String>,
+        slot_plan_ok: bool,
+        param_count: usize,
+        /// Last source line emitted as an `Op::Line`, so a run of statements on
     /// one line costs one dispatch instead of one per statement. Minified
     /// bundles put a whole hot loop on one line, where the duplicate `Line`
     /// instructions were 13 % of all instructions executed.
@@ -172,6 +179,8 @@ impl Compiler {
             loops: Vec::new(),
             slot_ids: HashMap::new(),
             slot_names: Vec::new(),
+            slot_plan_ok: false,
+            param_count: 0,
             last_line: 0,
         }
     }
@@ -185,24 +194,83 @@ impl Compiler {
     /// closure, direct `eval`) rejects the plan, because a slot is not the
     /// binding those features read.
     fn plan_slots(&mut self, node: &FnNode) {
+        let FnBody::Block(stmts) = &node.body else {
+            return;
+        };
         for param in &node.params {
             let Pattern::Ident(name) = param else {
                 return;
             };
+            // `arguments` aliases parameters, and duplicate parameter names
+            // resolve to the last argument; neither maps to one slot per
+            // argument position.
+            if name == "arguments" || self.slot_ids.contains_key(name) {
+                return;
+            }
             self.add_slot(name);
         }
-        let FnBody::Block(stmts) = &node.body else {
+        if !self.plan_var_slots(stmts) {
             return;
-        };
+        }
+        self.param_count = node.params.len();
+        self.slot_plan_ok = true;
+    }
+
+    /// Collect every function-scoped `var` (also inside blocks and loops) so
+    /// a compiled call needs no per-call environment hoist. Returns false for
+    /// a destructuring or `arguments` declaration, which keeps the normal
+    /// environment path.
+    fn plan_var_slots(&mut self, stmts: &[Stmt]) -> bool {
         for stmt in stmts {
-            if let Stmt::Var { kind: VarKind::Var, decls } = unwrap_located(stmt) {
-                for (pattern, _) in decls {
-                    if let Pattern::Ident(name) = pattern {
+            let ok = match unwrap_located(stmt) {
+                Stmt::Var { kind: VarKind::Var, decls } => {
+                    let mut ok = true;
+                    for (pattern, _) in decls {
+                        let Pattern::Ident(name) = pattern else {
+                            ok = false;
+                            break;
+                        };
+                        if name == "arguments" {
+                            ok = false;
+                            break;
+                        }
                         self.add_slot(name);
                     }
+                    ok
                 }
+                Stmt::Block(body) => self.plan_var_slots(body),
+                Stmt::If { cons, alt, .. } => {
+                    self.plan_var_slots(std::slice::from_ref(cons))
+                        && alt
+                            .as_deref()
+                            .map(|a| self.plan_var_slots(std::slice::from_ref(a)))
+                            .unwrap_or(true)
+                }
+                Stmt::While { body, .. } => self.plan_var_slots(std::slice::from_ref(body)),
+                Stmt::For { init, body, .. } => {
+                    init.as_deref()
+                        .map(|i| self.plan_var_slots(std::slice::from_ref(i)))
+                        .unwrap_or(true)
+                        && self.plan_var_slots(std::slice::from_ref(body))
+                }
+                Stmt::ForIn { left: ForLeft::Var(VarKind::Var, pat), body, .. } => {
+                    let Pattern::Ident(name) = pat else {
+                        return false;
+                    };
+                    if name == "arguments" {
+                        return false;
+                    }
+                    self.add_slot(name);
+                    self.plan_var_slots(std::slice::from_ref(body))
+                }
+                Stmt::ForIn { body, .. } => self.plan_var_slots(std::slice::from_ref(body)),
+                _ => true,
+            };
+            if !ok {
+                return false;
             }
         }
+        true
     }
 
     fn add_slot(&mut self, name: &str) {
@@ -224,6 +292,8 @@ impl Compiler {
             fns: self.fns,
             names: self.names,
             slot_names: self.slot_names,
+            slot_plan_ok: self.slot_plan_ok,
+            param_count: self.param_count,
         }
     }
 
@@ -413,6 +483,11 @@ impl Compiler {
         let Expr::Number(value) = right.as_ref() else {
             return None;
         };
+        // A slotted local lives in the VM's slot vector, not the environment;
+        // the fused name test would read the wrong binding.
+        if self.slot(name).is_some() {
+            return None;
+        }
         let name = self.name(name);
         let constant = self.constant(Value::Number(*value));
         Some(self.jump(Op::JumpIfNameConstFalse(name, constant, *op, usize::MAX)))
@@ -967,16 +1042,30 @@ pub(crate) fn run(
     env: &EnvRef,
     keep_last: bool,
 ) -> Result<Option<Value>, JsError> {
-    it.bytecode_runs += 1;
-    let _prof = ProfScope(profile::enter(&chunk.name));
-    let mut stack: Vec<Value> = Vec::with_capacity(16);
     // Seed slots from the environment once: parameters and hoisted `var`s are
     // already bound there before the body starts.
-    let mut locals: Vec<Value> = chunk
+    let locals: Vec<Value> = chunk
         .slot_names
         .iter()
         .map(|name| lookup(env, name).unwrap_or(Value::Undefined))
         .collect();
+    run_with_locals(it, chunk, env, keep_last, locals)
+}
+
+/// Run a function chunk whose slots are already seeded from the call's
+/// arguments (parameters) and `undefined` (hoisted `var`s). Used by the
+/// direct-slot call path, which skips binding and hoisting the environment.
+pub(crate) fn run_with_locals(
+    it: &mut Interp,
+    chunk: &Chunk,
+    env: &EnvRef,
+    keep_last: bool,
+    locals: Vec<Value>,
+) -> Result<Option<Value>, JsError> {
+    it.bytecode_runs += 1;
+    let _prof = ProfScope(profile::enter(&chunk.name));
+    let mut stack: Vec<Value> = Vec::with_capacity(16);
+    let mut locals = locals;
     let mut pc = 0usize;
     while pc < chunk.ops.len() {
         // Step accounting happens at back-edges and calls, not on every
