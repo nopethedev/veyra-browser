@@ -403,3 +403,196 @@ fn block_child_patch_matches_full_layout_and_still_flushes() {
     assert_eq!(flushes(&page).0, before_tall.0 + 1, "same-task height change still flushes");
     assert_boxes_exact(&mut page, "same-task height change");
 }
+
+#[test]
+fn r153_padding_width_fast_paths_exact_and_hard_cases_still_full_flush() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let initial = eval(
+        &mut page,
+        r#"
+        (function () {
+          let rows = '';
+          for (let i = 0; i < 40; i++) rows += '<div class="big-row" style="height:10px"></div>';
+          document.body.innerHTML =
+            '<div id="pad" style="box-sizing:border-box;width:200px;height:100px;padding:0;line-height:20px">' +
+              '<div id="c1" style="height:30px"></div>' +
+              '<div id="c2" style="height:30px"></div>' +
+            '</div>' +
+            '<div id="small" style="position:relative;width:120px;height:60px;margin-top:4px;line-height:20px">' +
+              '<div id="m" style="position:absolute;left:5px;top:5px;width:20px;height:20px"></div>' +
+            '</div>' +
+            '<div id="big" style="width:200px">' + rows + '</div>' +
+            '<div id="cx" style="box-sizing:content-box;width:100px;height:50px;padding:0"></div>';
+          const r = (id) => document.getElementById(id).getBoundingClientRect();
+          window.__r153 = { c2: r('c2').y, m: r('m').y };
+          document.body.getBoundingClientRect();
+          return JSON.stringify({ padH: r('pad').height, smallW: r('small').width, cxH: r('cx').height });
+        })();
+        "#,
+    );
+    assert_eq!(initial, r#"{"padH":100,"smallW":120,"cxH":50}"#, "r153 initial");
+    assert_boxes_exact(&mut page, "r153 initial");
+
+    // Vertical padding-only change on a fixed border-box block: incremental
+    // path, following child moves by the padding delta, outer box unchanged.
+    let before = flushes(&page);
+    let pad_out = eval(
+        &mut page,
+        r#"
+        (function () {
+          const pad = document.getElementById('pad');
+          pad.style.paddingTop = '14px';
+          const r = pad.getBoundingClientRect();
+          return JSON.stringify({
+            h: r.height,
+            ch: pad.clientHeight,
+            dy: document.getElementById('c2').getBoundingClientRect().y - window.__r153.c2
+          });
+        })();
+        "#,
+    );
+    assert_eq!(pad_out, r#"{"h":100,"ch":100,"dy":14}"#, "r153 vertical padding read");
+    assert_eq!(flushes(&page).0, before.0 + 1, "r153 vertical padding flushes once");
+    assert_eq!(flushes(&page).1, before.1, "r153 vertical padding stays incremental");
+    assert_boxes_exact(&mut page, "r153 vertical padding");
+
+    // Width-only change on a small fixed-height block: incremental path.
+    let before_w = flushes(&page);
+    let small_out = eval(
+        &mut page,
+        r#"
+        (function () {
+          const small = document.getElementById('small');
+          small.style.width = '140px';
+          const m = document.getElementById('m').getBoundingClientRect();
+          return JSON.stringify({
+            w: small.getBoundingClientRect().width,
+            mh: m.height
+          });
+        })();
+        "#,
+    );
+    assert_eq!(small_out, r#"{"w":140,"mh":20}"#, "r153 small width read");
+    assert_eq!(flushes(&page).0, before_w.0 + 1, "r153 small width flushes once");
+    assert_eq!(flushes(&page).1, before_w.1, "r153 small width stays incremental");
+    assert_boxes_exact(&mut page, "r153 small width");
+
+    // Horizontal padding changes the content width: must still take the full
+    // layout pass.
+    let before_h = flushes(&page);
+    let hp = eval(
+        &mut page,
+        r#"
+        (function () {
+          const pad = document.getElementById('pad');
+          pad.style.paddingLeft = '10px';
+          return String(pad.getBoundingClientRect().height);
+        })();
+        "#,
+    );
+    assert_eq!(hp, "100", "r153 horizontal padding box");
+    assert_eq!(flushes(&page).0, before_h.0 + 1, "r153 horizontal padding flushes once");
+    assert_eq!(flushes(&page).1, before_h.1 + 1, "r153 horizontal padding takes the full pass");
+    assert_boxes_exact(&mut page, "r153 horizontal padding");
+
+    // Content-box vertical padding changes the outer height: full pass.
+    let before_cx = flushes(&page);
+    let cx = eval(
+        &mut page,
+        r#"
+        (function () {
+          const cx = document.getElementById('cx');
+          cx.style.paddingTop = '8px';
+          return String(cx.getBoundingClientRect().height);
+        })();
+        "#,
+    );
+    assert_eq!(cx, "58", "r153 content-box padding height");
+    assert_eq!(flushes(&page).1, before_cx.1 + 1, "r153 content-box padding takes the full pass");
+    assert_boxes_exact(&mut page, "r153 content-box padding");
+
+    // Width change on a large subtree (40 rows): full pass.
+    let before_big = flushes(&page);
+    let big = eval(
+        &mut page,
+        r#"
+        (function () {
+          const big = document.getElementById('big');
+          big.style.width = '240px';
+          const rows = big.children;
+          return JSON.stringify({
+            w: big.getBoundingClientRect().width,
+            lastW: rows[rows.length - 1].getBoundingClientRect().width
+          });
+        })();
+        "#,
+    );
+    assert_eq!(big, r#"{"w":240,"lastW":240}"#, "r153 wide block read");
+    assert_eq!(flushes(&page).1, before_big.1 + 1, "r153 large width change takes the full pass");
+    assert_boxes_exact(&mut page, "r153 large width change");
+
+    // Width and padding change together on the small block: full pass.
+    let before_combo = flushes(&page);
+    let combo = eval(
+        &mut page,
+        r#"
+        (function () {
+          const small = document.getElementById('small');
+          small.style.width = '150px';
+          small.style.paddingTop = '2px';
+          return String(small.getBoundingClientRect().width);
+        })();
+        "#,
+    );
+    assert_eq!(combo, "150", "r153 combined width and padding");
+    assert_eq!(flushes(&page).1, before_combo.1 + 1, "r153 combined change takes the full pass");
+    assert_boxes_exact(&mut page, "r153 combined change");
+}
+
+#[test]
+fn r153_changed_child_still_forces_block_patch_rebuild() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let initial = eval(
+        &mut page,
+        r#"
+        (function () {
+          const sc = document.createElement('div');
+          sc.id = 'r153-sc';
+          sc.setAttribute('style', 'box-sizing:border-box;width:200px;height:100px;overflow:auto;padding:0');
+          document.body.appendChild(sc);
+          for (let i = 0; i < 20; i++) {
+            const row = document.createElement('div');
+            row.textContent = 'row ' + i;
+            row.style.cssText = 'height:20px;line-height:20px';
+            sc.appendChild(row);
+          }
+          window.__r153sc = sc;
+          document.body.getBoundingClientRect();
+          return String(sc.scrollHeight);
+        })();
+        "#,
+    );
+    assert_eq!(initial, "400", "r153 changed-child initial");
+    assert_boxes_exact(&mut page, "r153 changed-child initial");
+
+    let before = flushes(&page);
+    let laid_before = page.state.borrow().flush_boxes_laid;
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+          const sc = window.__r153sc;
+          sc.children[7].style.height = '32px';
+          return String(sc.scrollHeight);
+        })();
+        "#,
+    );
+    assert_eq!(out, "412", "r153 changed child scrollHeight");
+    assert_eq!(flushes(&page).0, before.0 + 1, "r153 changed child flushes once");
+    assert_eq!(flushes(&page).1, before.1, "r153 changed child stays incremental");
+    assert!(
+        page.state.borrow().flush_boxes_laid > laid_before,
+        "a changed child must lay out at least one fresh box"
+    );
+    assert_boxes_exact(&mut page, "r153 changed child");
+}

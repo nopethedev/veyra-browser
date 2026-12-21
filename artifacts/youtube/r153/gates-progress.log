@@ -1,0 +1,18 @@
+08:18:03 START cargo test 1 load=1.90 2.02 1.65 4/124 6729
+08:23:05 END cargo test 1 rc=0 load=3.31 4.02 2.72 1/130 15292
+08:24:12 END cargo test 2 rc=0 load=1.53 3.34 2.57 1/131 17141
+08:24:12 START conformance load=1.53 3.34 2.57 1/131 17145
+08:24:28 END conformance rc=0 load=1.67 3.25 2.56 1/131 19169
+08:24:28 START testsite check load=1.67 3.25 2.56 2/131 19171
+08:25:30 END testsite check rc=0 load=0.61 2.66 2.39 1/123 19430
+08:25:30 START testsite perf load=0.61 2.66 2.39 1/123 19432
+08:25:39 END testsite perf rc=0 load=0.60 2.59 2.37 1/123 19473
+08:25:39 START scroll_repaint load=0.60 2.59 2.37 1/123 19475
+08:25:42 END scroll_repaint rc=0 load=0.60 2.59 2.37 1/123 19534
+08:25:42 START paint 1 load=0.60 2.59 2.37 1/123 19536
+08:26:55 END paint 1 rc=0 load=0.82 2.21 2.26 1/121 19636
+08:26:55 START paint 2 load=0.82 2.21 2.26 1/121 19638
+08:27:57 END paint 2 rc=0 load=0.97 2.00 2.18 1/121 19729
+08:27:57 START paint 3 load=0.97 2.00 2.18 1/121 19731
+08:28:58 END paint 3 rc=0 load=0.96 1.79 2.09 1/121 19821
+08:28:58 DONE load=0.96 1.79 2.09 1/121 19823

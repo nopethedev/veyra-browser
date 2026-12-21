@@ -1132,3 +1132,40 @@ passes.
 Still 0x0: an empty inline element that sits on a line with other content
 (Chromium gives it a zero-width box as tall as the font), and any box that only
 shadow DOM would create (`fullstory-capture`, `active-global-banners`).
+
+
+## r153 incremental flush cuts (2026-12-21)
+
+Two exact incremental paths reduce geometry flushes; both are restricted to
+fixed-height block containers and fall back to full layout outside the proven
+subset:
+- Vertical-only padding change on a fixed border-box block patches padding,
+  content box and child positions in place. In the deterministic geometry
+  fixture this removes all 14 padding full flushes (full flushes 15 -> 1; the
+  initial layout remains).
+- Width-only change on a small fixed-height block (<= 32 layout boxes, no auto
+  margins, unchanged min/max/border/box-sizing) relays out only that block.
+  The fixture's 3-box `#stage` width change no longer rebuilds `<body>` (~407
+  boxes).
+The block child patch now uses a shallow candidate clone and DOM parent climbs
+for text/image ownership instead of per-child subtree HashSets.
+
+**Proven:** deterministic geometry fixture 9+9 checksum `-1171028155` identical,
+full flushes 15 -> 1, boxes laid 17,292 -> 754, flush ms 165.792 -> 115.276
+(spreads 8.929/8.853), read ms 171.654 -> 120.746 (spreads 9.558/9.504),
+flush calls equal 202/202. Tests prove horizontal padding, content-box vertical
+padding, large-subtree width changes, combined width+padding and changed
+children still take the full pass/rebuild exact boxes. Composite gates: cargo
+test workspace x2 (930 passed, 0 failed), conformance 155/155, testsite
+164/164 both engines, testsite perf box diffs 0 (`errors=1` boom fixture only),
+paint x3 diff 0, scroll_repaint 9/9, offline 9 runs watch/flex boxes stable
+(27,611 / 24,039) and diff 0, live 6+6 12/12 valid.
+
+**Unproven / left:** live wall did not separate (base median 53.19 s vs branch
+64.21 s, spreads 24.40/24.13 s; no metric separated by larger spread), so no
+live speed claim and no v0.2.0-alpha.5 cut. The per-flush mirror clone of ~400
+children on child-set changes/padding and prefix traversal remain; an in-place
+buffer-reuse attempt changed cached transform boxes and was not merged.
+Approximation boundary: the fast paths only cover the block shapes listed above;
+other shapes use full layout. Live and deterministic gains are not claimed
+outside the measured fixtures.

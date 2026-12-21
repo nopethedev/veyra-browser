@@ -6351,3 +6351,30 @@ its time limit` at `base.js` 1814/1811/2246. After load the `<video>` reports
 readyState 3, duration 213, videoWidth 0, buffered 0; the player area paints
 black with a play button. Evidence: `artifacts/youtube/watch-media.log`,
 `watch-media-shot.log`, `watch-media.png`.
+
+
+## r153 flush cuts (2026-12-21, branch `r153-flush-cuts`)
+
+- Vertical padding-only incremental patch for fixed border-box blocks; small
+  width-only incremental patch for fixed-height blocks <=32 boxes; block child
+  patch shallow clone + DOM parent ownership mapping.
+- Deterministic 9+9: checksum `-1171028155` identical; flush calls 202/202
+  (equal); full flushes 15 -> 1; boxes 17,292 -> 754; flush ms 165.792 ->
+  115.276 (spread 8.929 -> 8.853); read ms 171.654 -> 120.746 (spread 9.558 ->
+  9.504). All three non-count metrics separated by larger spread.
+- Gates: `cargo test --workspace` twice 930 passed/0 failed; conformance
+  155/155; testsite 164/164 Veyra and Chromium; testsite perf row box diffs 0
+  (`errors=1` boom fixture only), bottom bytes 0; paint x3 `paint_check_diff=0`;
+  `scroll_repaint` 9/9; offline 9 runs watch boxes 27,611 and flex 24,039 stable
+  on branch, `paint_check_diff=0` (base flex had one high-load outlier 21,035);
+  live 6+6 12/12 valid.
+- Live 6+6: wall median 53,190 (spread 24,400) base vs 64,210 (spread 24,130)
+  branch, not separated by larger spread; layout 14,480 vs 17,800 ms (spread
+  10,400/6,920) not separated; flush 12,980 vs 14,890 ms (spread 11,140/18,110)
+  not separated; flush_layout_full 5.5 vs 5 (spread 3/0) not separated. No live
+  claim; **no v0.2.0-alpha.5**.
+- Left/unproven: per-flush mirror clone/prefix traversal for ~400 children on
+  child-set changes and padding remains; in-place buffer reuse attempt failed
+  deterministic checksum (cached transform boxes) and was dropped. Fast paths
+  are limited to the fixed-height block shapes; everything else falls back to
+  full layout. Evidence in `artifacts/youtube/r153/`.

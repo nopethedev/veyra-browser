@@ -1,0 +1,28 @@
+base-1 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=15 boxes_laid=17292 flush_ms=172.604 flush_cpu_ms=172.664 read_ms=178.77677799999984 layout_only_ms=148.002 full_layouts=1 subtree_layouts=0 errors=0
+branch-1 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=1 boxes_laid=754 flush_ms=115.049 flush_cpu_ms=115.086 read_ms=120.66409600000017 layout_only_ms=92.468 full_layouts=1 subtree_layouts=0 errors=0
+base-2 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=15 boxes_laid=17292 flush_ms=163.762 flush_cpu_ms=163.825 read_ms=169.3221700000002 layout_only_ms=140.884 full_layouts=1 subtree_layouts=0 errors=0
+branch-2 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=1 boxes_laid=754 flush_ms=116.563 flush_cpu_ms=116.641 read_ms=122.05080900000056 layout_only_ms=93.018 full_layouts=1 subtree_layouts=0 errors=0
+base-3 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=15 boxes_laid=17292 flush_ms=166.794 flush_cpu_ms=166.851 read_ms=172.62752100000026 layout_only_ms=143.566 full_layouts=1 subtree_layouts=0 errors=0
+branch-3 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=1 boxes_laid=754 flush_ms=116.285 flush_cpu_ms=116.319 read_ms=121.78624800000004 layout_only_ms=92.944 full_layouts=1 subtree_layouts=0 errors=0
+base-4 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=15 boxes_laid=17292 flush_ms=164.752 flush_cpu_ms=164.804 read_ms=170.46348899999975 layout_only_ms=141.618 full_layouts=1 subtree_layouts=0 errors=0
+branch-4 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=1 boxes_laid=754 flush_ms=114.808 flush_cpu_ms=114.838 read_ms=120.11958799999965 layout_only_ms=91.976 full_layouts=1 subtree_layouts=0 errors=0
+base-5 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=15 boxes_laid=17292 flush_ms=163.798 flush_cpu_ms=163.838 read_ms=169.40265299999973 layout_only_ms=141.114 full_layouts=1 subtree_layouts=0 errors=0
+branch-5 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=1 boxes_laid=754 flush_ms=115.276 flush_cpu_ms=115.326 read_ms=120.7457179999997 layout_only_ms=92.26 full_layouts=1 subtree_layouts=0 errors=0
+base-6 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=15 boxes_laid=17292 flush_ms=165.843 flush_cpu_ms=165.909 read_ms=171.6785059999996 layout_only_ms=143.118 full_layouts=1 subtree_layouts=0 errors=0
+branch-6 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=1 boxes_laid=754 flush_ms=115.626 flush_cpu_ms=115.686 read_ms=121.11365300000001 layout_only_ms=92.396 full_layouts=1 subtree_layouts=0 errors=0
+base-7 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=15 boxes_laid=17292 flush_ms=165.792 flush_cpu_ms=165.864 read_ms=171.6536059999997 layout_only_ms=142.541 full_layouts=1 subtree_layouts=0 errors=0
+branch-7 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=1 boxes_laid=754 flush_ms=114.468 flush_cpu_ms=114.52 read_ms=119.86668399999971 layout_only_ms=91.974 full_layouts=1 subtree_layouts=0 errors=0
+base-8 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=15 boxes_laid=17292 flush_ms=166.745 flush_cpu_ms=166.818 read_ms=172.61048300000016 layout_only_ms=143.634 full_layouts=1 subtree_layouts=0 errors=0
+branch-8 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=1 boxes_laid=754 flush_ms=123.035 flush_cpu_ms=123.094 read_ms=129.05626800000024 layout_only_ms=97.99 full_layouts=1 subtree_layouts=0 errors=0
+base-9 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=15 boxes_laid=17292 flush_ms=163.675 flush_cpu_ms=163.695 read_ms=169.21849199999997 layout_only_ms=140.868 full_layouts=1 subtree_layouts=0 errors=0
+branch-9 checksum=-1171028155 reads=5400 flush_calls=202 full_flush_calls=1 boxes_laid=754 flush_ms=114.182 flush_cpu_ms=114.212 read_ms=119.55181200000048 layout_only_ms=91.584 full_layouts=1 subtree_layouts=0 errors=0
+CHECKSUMS base=[-1171028155] branch=[-1171028155] equal=true
+SUMMARY flush_calls: base min=202 med=202 max=202 spread=0 | branch min=202 med=202 max=202 spread=0 | delta_med=0.0000 larger_spread=0.0000 separated=false
+SUMMARY full_flush_calls: base min=15 med=15 max=15 spread=0 | branch min=1 med=1 max=1 spread=0 | delta_med=-14.0000 larger_spread=0.0000 separated=true
+SUMMARY boxes_laid: base min=17292 med=17292 max=17292 spread=0 | branch min=754 med=754 max=754 spread=0 | delta_med=-16538.0000 larger_spread=0.0000 separated=true
+SUMMARY flush_ms: base min=163.675 med=165.792 max=172.604 spread=8.929000000000002 | branch min=114.182 med=115.276 max=123.035 spread=8.852999999999994 | delta_med=-50.5160 larger_spread=8.9290 separated=true
+SUMMARY flush_cpu_ms: base min=163.695 med=165.864 max=172.664 spread=8.968999999999994 | branch min=114.212 med=115.326 max=123.094 spread=8.88199999999999 | delta_med=-50.5380 larger_spread=8.9690 separated=true
+SUMMARY read_ms: base min=169.21849199999997 med=171.6536059999997 max=178.77677799999984 spread=9.558285999999867 | branch min=119.55181200000048 med=120.7457179999997 max=129.05626800000024 spread=9.504455999999763 | delta_med=-50.9079 larger_spread=9.5583 separated=true
+SUMMARY flush_layout_only_ms: base min=140.868 med=142.541 max=148.002 spread=7.1340000000000146 | branch min=91.584 med=92.396 max=97.99 spread=6.405999999999992 | delta_med=-50.1450 larger_spread=7.1340 separated=true
+SUMMARY full_layouts: base min=1 med=1 max=1 spread=0 | branch min=1 med=1 max=1 spread=0 | delta_med=0.0000 larger_spread=0.0000 separated=false
+SUMMARY subtree_layouts: base min=0 med=0 max=0 spread=0 | branch min=0 med=0 max=0 spread=0 | delta_med=0.0000 larger_spread=0.0000 separated=false
