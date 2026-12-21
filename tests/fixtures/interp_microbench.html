@@ -1,0 +1,129 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Interpreter microbenchmark</title>
+</head>
+<body>
+<div id="status">running</div>
+<script>
+(() => {
+  // Deterministic interpreter workload shaped like the hot YouTube module:
+  // millions of tiny calls, 0-3 arguments, slotted locals and arguments,
+  // static property gets/sets, comparisons and short loops. Half runs in a
+  // microtask drain and half in timer callbacks. No DOM/layout reads are in
+  // the timed section, so the result is interpreter work only.
+  var checksum = 0;
+  var calls = 0;
+  var activeMs = 0;
+  var obj = { a: 1, b: 2, c: 3 };
+
+  function f0() {
+    var x = 1;
+    return x + 1;
+  }
+  function f1(a) {
+    var x = a;
+    return x + 2;
+  }
+  function f2(a, b) {
+    var x = a;
+    var y = b;
+    return x + y;
+  }
+  function f3(a, b, c) {
+    var t = a;
+    if (b > 0) { var inner = b + a; t += inner; }
+    for (var i = 0; i < 2; i++) { t += i; }
+    return t + c;
+  }
+  function prog1(a, b, c) {
+    var x = a + b;
+    if (c > 0) { var y = x + c; x = y; }
+    for (var i = 0; i < 2; i++) { x += i; }
+    return x > 5 ? x - 5 : x + 1;
+  }
+  function getter(o) {
+    return o.a + o.b;
+  }
+  function setter(o, v) {
+    o.a = v;
+    o.b = v + 1;
+    return o.a + o.b;
+  }
+  function compare(a, b) {
+    var t = 0;
+    if (a < b) t += 1;
+    if (a <= b) t += 2;
+    if (a > b) t += 4;
+    if (a >= b) t += 8;
+    if (a === b) t += 16;
+    if (a !== b) t += 32;
+    return t;
+  }
+  function smallLoop(n) {
+    var s = 0;
+    for (var i = 0; i < n; i++) {
+      s += i;
+      if (s > 100000) s -= 100000;
+    }
+    return s;
+  }
+
+  function batch(iters) {
+    var t0 = performance.now();
+    var local = 0;
+    var c0 = calls;
+    for (var i = 0; i < iters; i++) {
+      var j = i & 7;
+      local += f0();
+      local += f1(j);
+      local += f2(j, i & 15);
+      local += f3(j, i & 3, i & 1);
+      local += prog1(j, i & 3, i & 1);
+      local += getter(obj);
+      local += setter(obj, j);
+      local += compare(j, i & 15);
+      if ((i & 15) === 0) local += smallLoop(4);
+    }
+    calls += (iters * 8) + (iters >> 4);
+    activeMs += performance.now() - t0;
+    checksum = (checksum + local + obj.a + obj.b) % 1000000007;
+  }
+
+  // 400000 iterations: about 3.6 million calls. Split across microtasks and
+  // timers so both callback paths are timed.
+  var total = 400000;
+  var step = total / 8;
+  Promise.resolve()
+    .then(() => { batch(step); return Promise.resolve(); })
+    .then(() => { batch(step); return Promise.resolve(); })
+    .then(() => { batch(step); return Promise.resolve(); })
+    .then(() => { batch(step); })
+    .then(() => {
+      setTimeout(() => {
+        batch(step);
+        setTimeout(() => {
+          batch(step);
+          setTimeout(() => {
+            batch(step);
+            setTimeout(() => {
+              batch(step);
+              var ns = (activeMs * 1000000) / calls;
+              window.__interp_result = {
+                ms: Math.round(activeMs * 1000) / 1000,
+                calls: calls,
+                ns_per_call: Math.round(ns * 1000) / 1000,
+                checksum: checksum,
+                batches: 8
+              };
+              document.getElementById('status').textContent = JSON.stringify(window.__interp_result);
+            }, 0);
+          }, 0);
+        }, 0);
+      }, 0);
+    });
+})();
+</script>
+</body>
+</html>
