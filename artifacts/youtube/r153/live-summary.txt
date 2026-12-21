@@ -1,0 +1,13 @@
+valid 12 / 12 total 6 6
+SUMMARY wall_ms: base med=5.319e+04 spread=2.44e+04 min=5.043e+04 max=7.482e+04 | branch med=6.421e+04 spread=2.413e+04 min=5.3e+04 max=7.713e+04 | delta=1.102e+04 larger_spread=2.44e+04 slower_beyond_spread=False
+SUMMARY layout_ms: base med=1.448e+04 spread=1.04e+04 min=1.027e+04 max=2.068e+04 | branch med=1.78e+04 spread=6920 min=1.521e+04 max=2.213e+04 | delta=3316 larger_spread=1.04e+04 slower_beyond_spread=False
+SUMMARY flush_layout_ms: base med=1.298e+04 spread=1.114e+04 min=9738 max=2.088e+04 | branch med=1.489e+04 spread=1.811e+04 min=9842 max=2.795e+04 | delta=1911 larger_spread=1.811e+04 slower_beyond_spread=False
+SUMMARY script_ms: base med=4259 spread=1022 min=3593 max=4615 | branch med=4307 spread=2467 min=3490 max=5957 | delta=48 larger_spread=2467 slower_beyond_spread=False
+SUMMARY timer_callback_ms: base med=8268 spread=1.055e+04 min=7090 max=1.764e+04 | branch med=1.055e+04 spread=4947 min=7868 max=1.282e+04 | delta=2281 larger_spread=1.055e+04 slower_beyond_spread=False
+SUMMARY microtask_job_ms: base med=1.9e+04 spread=9405 min=1.632e+04 max=2.572e+04 | branch med=2.026e+04 spread=7165 min=1.843e+04 max=2.56e+04 | delta=1265 larger_spread=9405 slower_beyond_spread=False
+SUMMARY frame_max_ms: base med=2514 spread=1184 min=1916 max=3100 | branch med=3206 spread=5504 min=2011 max=7515 | delta=692 larger_spread=5504 slower_beyond_spread=False
+SUMMARY paint_ms: base med=667 spread=233 min=615 max=848 | branch med=716.5 spread=299 min=625 max=924 | delta=49.5 larger_spread=299 slower_beyond_spread=False
+SUMMARY flush_layout_calls: base med=130.5 spread=27 min=118 max=145 | branch med=140 spread=29 min=130 max=159 | delta=9.5 larger_spread=29 slower_beyond_spread=False
+SUMMARY flush_layout_full: base med=5.5 spread=3 min=3 max=6 | branch med=5 spread=0 min=5 max=5 | delta=-0.5 larger_spread=3 slower_beyond_spread=False
+SUMMARY boxes_laid: base med=1.891e+04 spread=3154 min=1.74e+04 max=2.056e+04 | branch med=1.914e+04 spread=2377 min=1.754e+04 max=1.992e+04 | delta=230.5 larger_spread=3154 slower_beyond_spread=False
+SUMMARY dirty_roots_max: base med=35 spread=200 min=30 max=230 | branch med=31 spread=8 min=30 max=38 | delta=-4 larger_spread=200 slower_beyond_spread=False

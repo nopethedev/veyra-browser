@@ -1,0 +1,36 @@
+flushes=1010 incremental=1005 full=5
+CALL finish_tree count=370 total_ms=35.300 median_ms=0.0833 max_ms=2.570
+CALL layout_document_at count=10 total_ms=17.765 median_ms=1.8246 max_ms=2.186
+CALL restyle_dirty count=1965 total_ms=111.716 median_ms=0.0144 max_ms=2.587
+CALL try_relayout_transform_only count=1005 total_ms=1.619 median_ms=0.0002 max_ms=0.775
+CALL relayout_subtree_single count=1140 total_ms=469.994 median_ms=0.4771 max_ms=3.647
+CALL relayout_subtree count=1005 total_ms=516.857 median_ms=0.5078 max_ms=3.664
+TOP_CALLSITES
+  relayout_subtree: calls=1005 total_ms=516.857 median_ms=0.5078 max_ms=3.664
+  relayout_subtree_single: calls=1140 total_ms=469.994 median_ms=0.4771 max_ms=3.647
+  restyle_dirty: calls=1965 total_ms=111.716 median_ms=0.0144 max_ms=2.587
+  finish_tree: calls=370 total_ms=35.300 median_ms=0.0833 max_ms=2.570
+  layout_document_at: calls=10 total_ms=17.765 median_ms=1.8246 max_ms=2.186
+BREAKDOWN all calls=1010 total_ms=682.952 style_ms=110.953 layout_ms=534.522 copy_ms=35.646 other_ms=1.831
+  layout_subtree_ms=516.857 transform_only_ms=1.619 single_ms=469.994 finish_tree_ms=35.215 full_layout_ms=16.161
+  restyle_dirty_ms=111.704 style_diff_ms=10.569 style_recalc_ms=99.139 compare_ms=5.432 snapshot_ms=5.137 restyle_calls=1963
+BREAKDOWN incremental calls=1005 total_ms=670.278 style_ms=108.319 layout_ms=524.798 copy_ms=35.453 other_ms=1.708
+  layout_subtree_ms=516.857 transform_only_ms=1.619 single_ms=469.994 finish_tree_ms=34.322 full_layout_ms=0.000
+  restyle_dirty_ms=111.658 style_diff_ms=10.555 style_recalc_ms=99.117 compare_ms=5.419 snapshot_ms=5.136 restyle_calls=1955
+BREAKDOWN full calls=5 total_ms=12.675 style_ms=2.634 layout_ms=9.724 copy_ms=0.194 other_ms=0.123
+  layout_subtree_ms=0.000 transform_only_ms=0.000 single_ms=0.000 finish_tree_ms=0.893 full_layout_ms=16.161
+  restyle_dirty_ms=0.046 style_diff_ms=0.014 style_recalc_ms=0.022 compare_ms=0.013 snapshot_ms=0.001 restyle_calls=8
+DIRTY_ROOTS median=2.0 max=59
+MAX_DIRTY_ROOT_FLUSH dirty_roots=59 total_ms=1.111 style_ms=0.147 layout_ms=0.924 copy_ms=0.033 other_ms=0.008 incremental=1 full=0
+  restyle_dirty 0.007ms
+  restyle_dirty 0.003ms
+  restyle_dirty 0.020ms
+  restyle_dirty 0.135ms
+  try_relayout_transform_only 0.000ms
+  relayout_subtree_single 0.895ms
+  relayout_subtree 0.914ms
+MAX_TIME_FLUSH total_ms=3.752 dirty_roots=2 style_ms=0.031 layout_ms=3.670 copy_ms=0.050 incremental=1 full=0
+  restyle_dirty 0.022ms
+  try_relayout_transform_only 0.000ms
+  relayout_subtree_single 3.647ms
+  relayout_subtree 3.664ms
