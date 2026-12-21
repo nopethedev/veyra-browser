@@ -1,0 +1,1 @@
+GEOM {"result":{"checksum":-1171028155,"reads":5400,"rows":400,"ticks":450,"scroll_reads":900,"read_ms":363.6476499999994},"flush_calls":202,"full_flush_calls":15,"boxes_laid":17292,"flush_ms":341.494,"flush_cpu_ms":341.721,"flush_layout_only_ms":282.708,"full_layouts":1,"subtree_layouts":0,"flush_style_ms":38.929,"errors":0}

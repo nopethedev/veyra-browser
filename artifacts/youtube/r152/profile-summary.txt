@@ -1,0 +1,74 @@
+=== BASE (5 fixture runs aggregated; totals/calls per run shown = /5, median per call) ===
+flushes=1010 incremental=935 full=75
+CALL finish_tree count=370 total_ms=66.042 median_ms=0.1232 max_ms=3.234
+CALL layout_document_at count=80 total_ms=234.862 median_ms=2.5891 max_ms=6.381
+CALL restyle_dirty count=1965 total_ms=242.725 median_ms=0.0362 max_ms=6.143
+CALL try_relayout_transform_only count=1005 total_ms=2.111 median_ms=0.0005 max_ms=0.391
+CALL relayout_subtree_single count=1075 total_ms=2755.088 median_ms=2.5775 max_ms=16.133
+CALL relayout_subtree count=1005 total_ms=2815.530 median_ms=2.7449 max_ms=16.165
+TOP_CALLSITES
+  relayout_subtree: calls=1005 total_ms=2815.530 median_ms=2.7449 max_ms=16.165
+  relayout_subtree_single: calls=1075 total_ms=2755.088 median_ms=2.5775 max_ms=16.133
+  restyle_dirty: calls=1965 total_ms=242.725 median_ms=0.0362 max_ms=6.143
+  layout_document_at: calls=80 total_ms=234.862 median_ms=2.5891 max_ms=6.381
+  finish_tree: calls=370 total_ms=66.042 median_ms=0.1232 max_ms=3.234
+BREAKDOWN all calls=1010 total_ms=3401.820 style_ms=236.140 layout_ms=3073.688 copy_ms=86.611 other_ms=5.380
+  layout_subtree_ms=2815.530 transform_only_ms=2.111 single_ms=2755.088 finish_tree_ms=65.926 full_layout_ms=232.471
+  restyle_dirty_ms=242.694 style_diff_ms=24.908 style_recalc_ms=212.913 compare_ms=16.078 snapshot_ms=8.830 restyle_calls=1963
+BREAKDOWN incremental calls=935 total_ms=3100.620 style_ms=188.837 layout_ms=2826.811 copy_ms=80.180 other_ms=4.792
+  layout_subtree_ms=2814.168 transform_only_ms=2.044 single_ms=2754.762 finish_tree_ms=48.470 full_layout_ms=0.000
+  restyle_dirty_ms=202.402 style_diff_ms=20.674 style_recalc_ms=177.130 compare_ms=13.755 snapshot_ms=6.919 restyle_calls=1885
+BREAKDOWN full calls=75 total_ms=301.200 style_ms=47.304 layout_ms=246.877 copy_ms=6.431 other_ms=0.588
+  layout_subtree_ms=1.363 transform_only_ms=0.066 single_ms=0.325 finish_tree_ms=17.457 full_layout_ms=232.471
+  restyle_dirty_ms=40.292 style_diff_ms=4.234 style_recalc_ms=35.783 compare_ms=2.323 snapshot_ms=1.911 restyle_calls=78
+DIRTY_ROOTS median=2.0 max=59
+MAX_DIRTY_ROOT_FLUSH dirty_roots=59 total_ms=5.152 style_ms=0.636 layout_ms=4.463 copy_ms=0.042 other_ms=0.011 incremental=1 full=0
+  restyle_dirty 0.023ms
+  restyle_dirty 0.429ms
+  restyle_dirty 0.490ms
+  restyle_dirty 0.611ms
+  try_relayout_transform_only 0.001ms
+  relayout_subtree_single 4.400ms
+  relayout_subtree 4.443ms
+MAX_TIME_FLUSH total_ms=16.295 dirty_roots=2 style_ms=0.065 layout_ms=16.173 copy_ms=0.054 incremental=1 full=0
+  restyle_dirty 0.054ms
+  try_relayout_transform_only 0.000ms
+  relayout_subtree_single 16.133ms
+  relayout_subtree 16.165ms
+=== BRANCH ===
+flushes=1010 incremental=935 full=75
+CALL finish_tree count=370 total_ms=60.925 median_ms=0.1212 max_ms=1.573
+CALL layout_document_at count=80 total_ms=266.342 median_ms=2.7997 max_ms=9.059
+CALL restyle_dirty count=1965 total_ms=242.673 median_ms=0.0361 max_ms=4.220
+CALL try_relayout_transform_only count=1005 total_ms=2.507 median_ms=0.0006 max_ms=0.708
+CALL relayout_subtree_single count=1075 total_ms=1348.073 median_ms=0.8944 max_ms=18.601
+CALL relayout_subtree count=1005 total_ms=1402.788 median_ms=0.9728 max_ms=18.663
+TOP_CALLSITES
+  relayout_subtree: calls=1005 total_ms=1402.788 median_ms=0.9728 max_ms=18.663
+  relayout_subtree_single: calls=1075 total_ms=1348.073 median_ms=0.8944 max_ms=18.601
+  layout_document_at: calls=80 total_ms=266.342 median_ms=2.7997 max_ms=9.059
+  restyle_dirty: calls=1965 total_ms=242.673 median_ms=0.0361 max_ms=4.220
+  finish_tree: calls=370 total_ms=60.925 median_ms=0.1212 max_ms=1.573
+BREAKDOWN all calls=1010 total_ms=2011.411 style_ms=234.225 layout_ms=1688.221 copy_ms=84.502 other_ms=4.463
+  layout_subtree_ms=1402.788 transform_only_ms=2.507 single_ms=1348.073 finish_tree_ms=60.802 full_layout_ms=264.067
+  restyle_dirty_ms=242.641 style_diff_ms=24.164 style_recalc_ms=210.276 compare_ms=15.010 snapshot_ms=9.154 restyle_calls=1963
+BREAKDOWN incremental calls=935 total_ms=1681.500 style_ms=182.361 layout_ms=1416.845 copy_ms=78.382 other_ms=3.913
+  layout_subtree_ms=1401.532 transform_only_ms=2.434 single_ms=1347.847 finish_tree_ms=48.883 full_layout_ms=0.000
+  restyle_dirty_ms=196.782 style_diff_ms=21.093 style_recalc_ms=169.768 compare_ms=14.011 snapshot_ms=7.082 restyle_calls=1885
+BREAKDOWN full calls=75 total_ms=329.911 style_ms=51.864 layout_ms=271.376 copy_ms=6.120 other_ms=0.550
+  layout_subtree_ms=1.256 transform_only_ms=0.073 single_ms=0.226 finish_tree_ms=11.919 full_layout_ms=264.067
+  restyle_dirty_ms=45.860 style_diff_ms=3.071 style_recalc_ms=40.509 compare_ms=0.999 snapshot_ms=2.072 restyle_calls=78
+DIRTY_ROOTS median=2.0 max=59
+MAX_DIRTY_ROOT_FLUSH dirty_roots=59 total_ms=3.465 style_ms=0.317 layout_ms=3.066 copy_ms=0.068 other_ms=0.013 incremental=1 full=0
+  restyle_dirty 0.016ms
+  restyle_dirty 0.006ms
+  restyle_dirty 0.057ms
+  restyle_dirty 0.291ms
+  try_relayout_transform_only 0.001ms
+  relayout_subtree_single 2.996ms
+  relayout_subtree 3.045ms
+MAX_TIME_FLUSH total_ms=19.156 dirty_roots=2 style_ms=0.069 layout_ms=18.698 copy_ms=0.386 incremental=1 full=0
+  restyle_dirty 0.060ms
+  try_relayout_transform_only 0.000ms
+  relayout_subtree_single 18.601ms
+  relayout_subtree 18.663ms
