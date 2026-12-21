@@ -121,13 +121,11 @@
     var count = 0;
     function tick() {
       count++;
-      if (count < n) {
-        setTimeout(tick, 0);
-      } else {
+      if (count === n) {
         done(performance.now() - t0, count);
       }
     }
-    setTimeout(tick, 0);
+    for (var i = 0; i < n; i++) setTimeout(tick, 0);
   }
 
   var letMs = 0;
@@ -181,10 +179,10 @@
             batch(step);
             setTimeout(() => {
               batch(step);
-              var microStart = performance.now();
               microBench(20000, (microMs, microCount) => {
+                var timerStart = performance.now();
                 timerBench(500, (timerMs, timerCount) => {
-                  var cbMs = performance.now() - microStart;
+                  var timerWallMs = performance.now() - timerStart;
                   var ns = (activeMs * 1000000) / calls;
                   window.__interp_result = {
                     ms: Math.round(activeMs * 1000) / 1000,
@@ -194,7 +192,9 @@
                     batches: 8,
                     let_ms: Math.round(letMs * 1000) / 1000,
                     loop_ms: Math.round(loopMs * 1000) / 1000,
-                    callback_ms: Math.round(cbMs * 1000) / 1000,
+                    callback_ms: Math.round((microMs + timerWallMs) * 1000) / 1000,
+                    micro_cb_ms: Math.round(microMs * 1000) / 1000,
+                    timer_cb_ms: Math.round(timerWallMs * 1000) / 1000,
                     callback_count: microCount + timerCount
                   };
                   document.getElementById('status').textContent = JSON.stringify(window.__interp_result);
