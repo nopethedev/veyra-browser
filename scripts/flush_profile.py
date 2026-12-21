@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Aggregate VEYRA_PROFILE_FLUSH=1 PROF lines from geometry_bench stderr."""
+import re, sys, statistics
+
+lines = [l.strip() for l in open(sys.argv[1], errors='replace') if l.startswith(('PROF ', 'PROF_FLUSH '))]
+def kv(s):
+    out = {}
+    for tok in s.split()[1:]:
+        if '=' in tok:
+            k, v = tok.split('=', 1)
+            out[k] = v
+    return out
+
+calls = {}
+flushes = []
+restyles = []
+pending = []
+for l in lines:
+    if l.startswith('PROF_FLUSH '):
+        d = {k: int(v) for k, v in kv(l).items()}
+        d['events'] = pending
+        flushes.append(d)
+        pending = []
+    elif l.startswith('PROF restyle_dirty '):
+        d = {k: int(v) for k, v in kv(l).items() if k not in ('full', 'geom')}
+        d['full'] = kv(l).get('full') == 'true'
+        d['geom'] = kv(l).get('geom') == 'true'
+        restyles.append(d)
+        d['name'] = 'restyle_dirty'
+        calls.setdefault('restyle_dirty', []).append(d['total_ns'])
+        pending.append(d)
+    elif l.startswith('PROF '):
+        parts = l.split()
+        if len(parts) >= 3:
+            name = parts[1]
+            d = kv(l)
+            ns = int(d.get('total_ns', 0))
+            calls.setdefault(name, []).append(ns)
+            pending.append({'name': name, 'total_ns': ns})
+
+def ms(ns):
+    return ns / 1e6
+
+def med(v):
+    return statistics.median(v) if v else 0.0
+
+print(f"flushes={len(flushes)} incremental={sum(1 for f in flushes if f.get('incremental'))} full={sum(1 for f in flushes if f.get('full'))}")
+for name, v in calls.items():
+    print(f"CALL {name} count={len(v)} total_ms={ms(sum(v)):.3f} median_ms={ms(med(v)):.4f} max_ms={ms(max(v)):.3f}")
+print("TOP_CALLSITES")
+for name, v in sorted(calls.items(), key=lambda kv: -sum(kv[1]))[:5]:
+    print(f"  {name}: calls={len(v)} total_ms={ms(sum(v)):.3f} median_ms={ms(med(v)):.4f} max_ms={ms(max(v)):.3f}")
+for label, subset in [('all', flushes),
+                      ('incremental', [f for f in flushes if f.get('incremental')]),
+                      ('full', [f for f in flushes if f.get('full')])]:
+    if not subset:
+        continue
+    sums = {k: sum(f.get(k, 0) for f in subset) for k in ('total_ns', 'style_ns', 'layout_ns', 'copy_ns', 'other_ns')}
+    # Split layout into transform-only vs other, and single vs finish, using events
+    ev_sum = {}
+    for f in subset:
+        for e in f['events']:
+            ev_sum[e['name']] = ev_sum.get(e['name'], 0) + e['total_ns']
+    print(f"BREAKDOWN {label} calls={len(subset)} total_ms={ms(sums['total_ns']):.3f} style_ms={ms(sums['style_ns']):.3f} layout_ms={ms(sums['layout_ns']):.3f} copy_ms={ms(sums['copy_ns']):.3f} other_ms={ms(sums['other_ns']):.3f}")
+    print(f"  layout_subtree_ms={ms(ev_sum.get('relayout_subtree', 0)):.3f} transform_only_ms={ms(ev_sum.get('try_relayout_transform_only', 0)):.3f} single_ms={ms(ev_sum.get('relayout_subtree_single', 0)):.3f} finish_tree_ms={ms(ev_sum.get('finish_tree', 0)):.3f} full_layout_ms={ms(ev_sum.get('layout_document_at', 0)):.3f}")
+    r = [x for x in restyles]
+    # restyle events are included in pending; derive from events
+    rs = [e for f in subset for e in f['events'] if e['name'] == 'restyle_dirty']
+    print(f"  restyle_dirty_ms={ms(sum(x['total_ns'] for x in rs)):.3f} style_diff_ms={ms(sum(x.get('snapshot_ns',0)+x.get('compare_ns',0) for x in rs)):.3f} style_recalc_ms={ms(sum(x.get('recalc_ns',0) for x in rs)):.3f} compare_ms={ms(sum(x.get('compare_ns',0) for x in rs)):.3f} snapshot_ms={ms(sum(x.get('snapshot_ns',0) for x in rs)):.3f} restyle_calls={len(rs)}")
+dirty = [f.get('dirty_roots', 0) for f in flushes]
+print(f"DIRTY_ROOTS median={med(dirty)} max={max(dirty) if dirty else 0}")
+if flushes:
+    worst_dirty = max(flushes, key=lambda f: f.get('dirty_roots', 0))
+    print(f"MAX_DIRTY_ROOT_FLUSH dirty_roots={worst_dirty.get('dirty_roots')} total_ms={ms(worst_dirty['total_ns']):.3f} style_ms={ms(worst_dirty['style_ns']):.3f} layout_ms={ms(worst_dirty['layout_ns']):.3f} copy_ms={ms(worst_dirty['copy_ns']):.3f} other_ms={ms(worst_dirty['other_ns']):.3f} incremental={worst_dirty.get('incremental')} full={worst_dirty.get('full')}")
+    for e in worst_dirty['events']:
+        print(f"  {e['name']} {ms(e['total_ns']):.3f}ms")
+    worst = max(flushes, key=lambda f: f['total_ns'])
+    print(f"MAX_TIME_FLUSH total_ms={ms(worst['total_ns']):.3f} dirty_roots={worst.get('dirty_roots')} style_ms={ms(worst['style_ns']):.3f} layout_ms={ms(worst['layout_ns']):.3f} copy_ms={ms(worst['copy_ns']):.3f} incremental={worst.get('incremental')} full={worst.get('full')}")
+    for e in worst['events']:
+        print(f"  {e['name']} {ms(e['total_ns']):.3f}ms")
