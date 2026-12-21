@@ -11,6 +11,7 @@ use veyra_common::Size;
 use veyra_engine::{LoadOptions, Page};
 
 fn run_once(url: &str) -> (String, String) {
+    veyra_layout::layout::reset_mirror_copy_counters();
     let mut page = Page::load(
         url,
         LoadOptions {
@@ -29,8 +30,10 @@ fn run_once(url: &str) -> (String, String) {
     let flush_ms = s.flush_layout_ns as f64 / 1_000_000.0;
     let flush_cpu_ms = s.flush_layout_cpu_ns as f64 / 1_000_000.0;
     let layout_only_ms = s.flush_layout_only_ns as f64 / 1_000_000.0;
+    let mirror_copies = veyra_layout::layout::mirror_box_copy_count();
+    let mirror_text_copies = veyra_layout::layout::mirror_text_copy_count();
     let line = format!(
-        "GEOM {{\"result\":{},\"flush_calls\":{},\"full_flush_calls\":{},\"boxes_laid\":{},\"flush_ms\":{:.3},\"flush_cpu_ms\":{:.3},\"flush_layout_only_ms\":{:.3},\"full_layouts\":{},\"subtree_layouts\":{},\"flush_style_ms\":{:.3},\"errors\":{}}}",
+        "GEOM {{\"result\":{},\"flush_calls\":{},\"full_flush_calls\":{},\"boxes_laid\":{},\"flush_ms\":{:.3},\"flush_cpu_ms\":{:.3},\"flush_layout_only_ms\":{:.3},\"full_layouts\":{},\"subtree_layouts\":{},\"flush_style_ms\":{:.3},\"mirror_copies\":{},\"mirror_text_copies\":{},\"errors\":{}}}",
         result,
         s.flush_layout_calls,
         full_flush_calls,
@@ -41,6 +44,8 @@ fn run_once(url: &str) -> (String, String) {
         full_layouts,
         subtree_layouts,
         s.flush_style_ns as f64 / 1_000_000.0,
+        mirror_copies,
+        mirror_text_copies,
         errors
     );
     (line, s.flush_layout_cpu_ns.to_string())

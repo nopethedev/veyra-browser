@@ -6406,3 +6406,70 @@ black with a play button. Evidence: `artifacts/youtube/watch-media.log`,
   layout 13,220 vs 15,320 ms (spread 2,629/5,105), flush 19,210 vs 16,590 ms
   (spread 13,130/10,760), full flushes 5 vs 5, boxes 19,710 vs 19,270: none
   separated. No live claim; **no v0.2.0-alpha.5**.
+
+
+## r155 child-side mirror cost, COW sharing and auto-height exactness
+
+Branch `r155-child-cost` from r154 merge `429e9e0`. Pull check: fetched
+`origin/main`; remote is at `cf641f3`, an ancestor of local `main`; no remote
+work overwritten, push hold kept.
+
+- **Shared child/text mirror storage (COW).** `LayoutBox.children` is
+  `Vec<ChildBox>` with `ChildBox(Rc<LayoutBox>)`; `LayoutTree.texts` and
+  `Engine.texts` are `Vec<Rc<TextFragment>>`. Clone shares the `Rc`; deref-mut
+  uses `Rc::make_mut`, so copies happen only for a shared box/text that actually
+  changes. `try_patch_block_children` reuses child boxes and text runs by `Rc`
+  clone; fresh children are wrapped once. `copy_paint_bounds` skips identical
+  `Rc` children recursively.
+- **Deferred shifts.** Reused children get y-shifts and text runs get shifts
+  applied after the old candidate is dropped, so shared entries that are still
+  unique after the swap mutate in place with no copy. Zero shifts are skipped.
+  `finish_root_geometry_eq` decides equality when deferred shifts exist, so
+  cached transform-bearing sibling metrics stay exact (r154 transform test
+  passes).
+- **Mirror copy counters** (`mirror_copies`, `mirror_text_copies`) are printed
+  by `geometry_bench` and summarized by `geometry_reads_bench.mjs`. Deterministic
+  counts: r154 base 41,500 box / 83,016 text copies per fixture run; branch
+  **0 / 0**.
+- **Auto-height ancestor shrink.** Failing test added first:
+  removing a row from an auto-height block shrinks its ancestors below the
+  `min-height:100vh` viewport clamp (outer 800->780, full body stays 800, below
+  moves 60->40); incremental algebra produced stale bodyH 780. The incremental
+  path now declines a shrink through auto-height ancestors that crosses the
+  viewport clamp and takes the full pass. Narrowed to the clamp case so
+  existing transform/flex incremental shrink tests stay incremental and exact.
+- **Profile of the 136 flushes before the cut (r154 base, temporary probes):**
+  patch 37.0ms/run: text group+clone 10.15, mirror clone+shift 8.45 (together
+  18.60, 50% of patch, biggest single piece), style diff 11.10, fresh 1.25,
+  setup 1.05, dirty 0.75, rest 4.25; copy-back ~4-5ms clean, finish_tree ~6-8ms,
+  style recalc inside flush ~0.6ms. Cut only mirror/text cloning. After cut,
+  clean instrumented per-incremental-flush avg total 0.745->0.578ms; style diff
+  ~11.1ms/run remains the biggest measured internal piece.
+- **Deterministic 9+9** (`geometry-bench.log`): checksum `-1171028155` equal;
+  flush calls 136->136, boxes 655->655; mirror copies 41,500->0, text copies
+  83,016->0; flush ms 64.942 (spread 7.721) -> 52.538 (spread 4.052), delta
+  -12.404 > larger spread 7.721; read ms 97.669 (spread 11.962) -> 82.382
+  (spread 7.091), delta -15.287 > 11.962; layout-only 59.894 (7.025) -> 47.694
+  (3.452), delta -12.200 > 7.025. Full flushes 1->1. Base timing is clean r154;
+  base copy counts from deterministic instrumented r154 build.
+- **Gates (all rc=0):** cargo test --workspace twice **936 passed, 0 failed**
+  each; conformance **155/155**; testsite **164/164 Veyra and Chromium**; testsite
+  perf row box/table/exact/metrics/content diffs 0, bottom bytes 0,
+  `paint_check_diff=0`, `errors=1` boom only; paint x3 clean
+  (`paint_check_diff=0`, errors 0); scroll_repaint **9/9**; offline 9 runs boxes
+  identical (27,611 watch, 24,039 flex) both sides, paint checks clean.
+- Live 10+10: Live 10+10 (20/20 valid, alternating base/branch; per-pair deltas in
+  `live-summary.txt`): wall median base 58,120 ms (spread 30,590) vs branch
+  50,800 ms (spread 23,030), delta -7,320 ms; pair delta median -3,693 ms, range
+  -21,300..+12,360 ms (p1 -2,916, p2 +8,501, p3 -21,300, p4 -4,469, p5 +12,360,
+  p6 -15,350, p7 -13,480, p8 -963, p9 -6,329, p10 +7,582). Delta is NOT larger
+  than the larger spread (30,590), so there is **no live wall claim**. Other
+  medians (spreads): layout 15,000 (5,582) vs 15,260 (5,836); flush layout 17,820
+  (15,680) vs 10,160 (13,730); script 3,375 (205) vs 3,435 (548); frame max 2,706
+  (6,278) vs 2,442 (1,855); paint 666.5 (181) vs 680 (153); flush_layout_calls
+  148.5 (33) vs 138 (29); boxes_laid 19,260 (3,795) vs 19,370 (2,280); full
+  flushes 5 (1) vs 6 (1). None separates by the larger spread. **No v0.2.0-alpha.5
+  cut; no live claim.**
+- Left: style diff inside block patch (~11.1ms/run) is now largest; path/map/text
+  splice bookkeeping and copy-back remain; auto-height guard covers the viewport
+  clamp only. No push; no alpha.5 unless live wall median separates.

@@ -1203,3 +1203,44 @@ on child-set changes/padding and prefix text grouping remains; transform-bearing
 children still take the whole candidate path. Live 6+6 result is recorded in
 `docs/HANDOFF.md` and `artifacts/youtube/r154/live-summary.txt`; no live claim
 unless wall separates by larger spread; no v0.2.0-alpha.5 on that basis.
+
+
+## r155: shared child/text mirror storage
+
+- **Shared immutable prefix / copy-on-write children and text runs.**
+  `LayoutBox.children` stores `ChildBox(Rc<LayoutBox>)` and `LayoutTree.texts` /
+  `Engine.texts` store `Rc<TextFragment>`. A reused child in the block patch is
+  shared by `Rc` clone; mutating a still-shared box/text goes through
+  `Rc::make_mut` and is counted; `copy_paint_bounds` skips identical `Rc`
+  subtrees. Deferred child/text shifts are applied after the old candidate
+  drops, so reused entries translate in place with no copy. Zero shifts are
+  skipped. Geometry equality uses `finish_root_geometry_eq` when shifts are
+  deferred, keeping cached transformed sibling boxes exact.
+- **Mirror copy counter** in fixture JSON: `mirror_copies` and
+  `mirror_text_copies`. Deterministic 9+9: base 41,500 / 83,016 -> branch
+  **0 / 0**; checksum `-1171028155` identical; flush calls 136 equal, boxes 655
+  equal; flush ms 64.942 (spread 7.721) -> 52.538 (4.052), read ms 97.669
+  (11.962) -> 82.382 (7.091), layout-only 59.894 -> 47.694; all separated by
+  more than the larger spread.
+- **Auto-height ancestor shrink fallback.** A row removal that shrinks an
+  auto-height block below the `min-height:100vh` viewport clamp (outer
+  800->780, body stays 800, below moves 60->40) used to leave stale bodyH 780
+  incrementally. The incremental path now refuses patches where an auto-height
+  ancestor shrink crosses the viewport clamp and falls back to full layout;
+  pinned by `r155_auto_height_ancestor_shrink_matches_full_layout`. Other
+  transform/flex shrink paths remain incremental and exact.
+- **Gates:** workspace tests 936 passed x2, conformance 155/155, testsite
+  164/164 both engines, testsite perf diffs 0 (`errors=1` boom only), paint x3
+  clean, scroll_repaint 9/9, offline 9 runs boxes identical. Live 10+10:
+  Live 10+10 (20/20 valid, alternating base/branch; per-pair deltas in
+  `live-summary.txt`): wall median base 58,120 ms (spread 30,590) vs branch
+  50,800 ms (spread 23,030), delta -7,320 ms; pair delta median -3,693 ms, range
+  -21,300..+12,360 ms (p1 -2,916, p2 +8,501, p3 -21,300, p4 -4,469, p5 +12,360,
+  p6 -15,350, p7 -13,480, p8 -963, p9 -6,329, p10 +7,582). Delta is NOT larger
+  than the larger spread (30,590), so there is **no live wall claim**. Other
+  medians (spreads): layout 15,000 (5,582) vs 15,260 (5,836); flush layout 17,820
+  (15,680) vs 10,160 (13,730); script 3,375 (205) vs 3,435 (548); frame max 2,706
+  (6,278) vs 2,442 (1,855); paint 666.5 (181) vs 680 (153); flush_layout_calls
+  148.5 (33) vs 138 (29); boxes_laid 19,260 (3,795) vs 19,370 (2,280); full
+  flushes 5 (1) vs 6 (1). None separates by the larger spread. **No v0.2.0-alpha.5
+  cut; no live claim.**

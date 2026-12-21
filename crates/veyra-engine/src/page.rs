@@ -1845,7 +1845,7 @@ fn expand_rect(r: Rect, by: f32, bounds: &Rect) -> Rect {
 /// cookie banner; counting its whole rectangle turned every scroll of such a
 /// page (BBC) into a full repaint. The ink of its subtree, the boxes that
 /// draw something plus the text inside, is what scrolling has to redraw.
-fn collect_fixed_rects(b: &LayoutBox, out: &mut Vec<(Rect, f32)>, texts: &[veyra_layout::TextFragment]) {
+fn collect_fixed_rects(b: &LayoutBox, out: &mut Vec<(Rect, f32)>, texts: &[std::rc::Rc<veyra_layout::TextFragment>]) {
     if b.style.position == veyra_css::values::Position::Fixed {
         if b.style.opacity <= 0.001 {
             return;
@@ -4472,6 +4472,7 @@ impl Page {
                     patch(root, &s);
                 }
                 for t in layout.texts.iter_mut() {
+                    let t = veyra_layout::layout::make_text_mut(t);
                     if t.node.is_none() && !t.is_marker {
                         continue;
                     }
@@ -9635,7 +9636,7 @@ impl Page {
 
 fn count_boxes(b: &Option<veyra_layout::LayoutBox>) -> usize {
     fn rec(b: &veyra_layout::LayoutBox) -> usize {
-        1 + b.children.iter().map(rec).sum::<usize>()
+        1 + b.children.iter().map(|c| rec(c)).sum::<usize>()
     }
     b.as_ref().map(rec).unwrap_or(0)
 }

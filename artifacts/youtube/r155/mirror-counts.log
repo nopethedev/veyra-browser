@@ -1,0 +1,4 @@
+base instrumented (r154+counter) counters:
+GEOM {"result":{"checksum":-1171028155,"reads":5400,"rows":400,"ticks":450,"scroll_reads":900,"read_ms":94.94604299999969},"flush_calls":136,"full_flush_calls":1,"boxes_laid":655,"flush_ms":64.544,"flush_cpu_ms":64.527,"flush_layout_only_ms":59.523,"full_layouts":1,"subtree_layouts":0,"flush_style_ms":0.481,"mirror_copies":41500,"mirror_text_copies":83016,"errors":0}
+branch final counters:
+GEOM {"result":{"checksum":-1171028155,"reads":5400,"rows":400,"ticks":450,"scroll_reads":900,"read_ms":83.19022799999975},"flush_calls":136,"full_flush_calls":1,"boxes_laid":655,"flush_ms":53.022,"flush_cpu_ms":52.996,"flush_layout_only_ms":48.135,"full_layouts":1,"subtree_layouts":0,"flush_style_ms":0.489,"mirror_copies":0,"mirror_text_copies":0,"errors":0}

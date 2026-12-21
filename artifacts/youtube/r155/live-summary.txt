@@ -1,0 +1,25 @@
+valid 20 / 20 total 10 10
+SUMMARY wall_ms: base med=5.812e+04 spread=3.059e+04 min=4.032e+04 max=7.091e+04 | branch med=5.08e+04 spread=2.303e+04 min=4.497e+04 max=6.799e+04 | delta=-7320 larger_spread=3.059e+04 slower_beyond_spread=False
+PAIR_DELTAS wall_ms: n=10 median=-3693 min=-2.13e+04 max=1.236e+04 | p1:-2916 p2:+8501 p3:-2.13e+04 p4:-4469 p5:+1.236e+04 p6:-1.535e+04 p7:-1.348e+04 p8:-963.3 p9:-6329 p10:+7582
+SUMMARY layout_ms: base med=1.5e+04 spread=5582 min=1.258e+04 max=1.816e+04 | branch med=1.526e+04 spread=5836 min=1.284e+04 max=1.868e+04 | delta=259 larger_spread=5836 slower_beyond_spread=False
+PAIR_DELTAS layout_ms: n=10 median=46 min=-3392 max=5029 | p1:-3392 p2:-477 p3:-2440 p4:+107 p5:+2634 p6:+172 p7:+5029 p8:-908 p9:+2985 p10:-15
+SUMMARY flush_layout_ms: base med=1.782e+04 spread=1.568e+04 min=7434 max=2.311e+04 | branch med=1.016e+04 spread=1.373e+04 min=9019 max=2.275e+04 | delta=-7656 larger_spread=1.568e+04 slower_beyond_spread=False
+PAIR_DELTAS flush_layout_ms: n=10 median=-4494 min=-1.387e+04 max=7719 | p1:-980.2 p2:+6860 p3:-1.387e+04 p4:-4667 p5:+7719 p6:-1.077e+04 p7:-1.139e+04 p8:-4321 p9:-9459 p10:+1577
+SUMMARY script_ms: base med=3375 spread=205 min=3255 max=3460 | branch med=3435 spread=548 min=3263 max=3811 | delta=60 larger_spread=548 slower_beyond_spread=False
+PAIR_DELTAS script_ms: n=10 median=85 min=-141 max=389 | p1:+389 p2:+154 p3:+16 p4:+155 p5:-27 p6:+5 p7:-114 p8:+206 p9:+342 p10:-141
+SUMMARY timer_callback_ms: base med=1.013e+04 spread=9088 min=6879 max=1.597e+04 | branch med=8688 spread=6920 min=8114 max=1.503e+04 | delta=-1443 larger_spread=9088 slower_beyond_spread=False
+PAIR_DELTAS timer_callback_ms: n=10 median=-1685 min=-5632 max=8155 | p1:-264 p2:-5239 p3:-1526 p4:-5409 p5:+8155 p6:-2141 p7:-1843 p8:-5632 p9:-229.2 p10:+1318
+SUMMARY microtask_job_ms: base med=1.754e+04 spread=4539 min=1.398e+04 max=1.852e+04 | branch med=1.669e+04 spread=6944 min=1.41e+04 max=2.104e+04 | delta=-845.5 larger_spread=6944 slower_beyond_spread=False
+PAIR_DELTAS microtask_job_ms: n=10 median=946.9 min=-3483 max=2700 | p1:+2700 p2:+1074 p3:-3483 p4:-1875 p5:+1972 p6:-988.7 p7:-2502 p8:+819.3 p9:+1615 p10:+1679
+SUMMARY frame_max_ms: base med=2706 spread=6278 min=1685 max=7963 | branch med=2442 spread=1855 min=1906 max=3761 | delta=-263.1 larger_spread=6278 slower_beyond_spread=False
+PAIR_DELTAS frame_max_ms: n=10 median=-393.9 min=-4202 max=1748 | p1:-4202 p2:+1272 p3:-2274 p4:+384.9 p5:-170.5 p6:-2122 p7:-1787 p8:+329.5 p9:-617.4 p10:+1748
+SUMMARY paint_ms: base med=666.5 spread=181 min=605 max=786 | branch med=680 spread=153 min=605 max=758 | delta=13.5 larger_spread=181 slower_beyond_spread=False
+PAIR_DELTAS paint_ms: n=10 median=-1.5 min=-55 max=82 | p1:+58 p2:+15 p3:-47 p4:-55 p5:+73 p6:-18 p7:-24 p8:+82 p9:-28 p10:+72
+SUMMARY flush_layout_calls: base med=148.5 spread=33 min=132 max=165 | branch med=138 spread=29 min=132 max=161 | delta=-10.5 larger_spread=33 slower_beyond_spread=False
+PAIR_DELTAS flush_layout_calls: n=10 median=-8 min=-27 max=13 | p1:+9 p2:+13 p3:-25 p4:-13 p5:+7 p6:-16 p7:-21 p8:-3 p9:-27 p10:+13
+SUMMARY flush_layout_full: base med=5 spread=1 min=5 max=6 | branch med=6 spread=1 min=5 max=6 | delta=1 larger_spread=1 slower_beyond_spread=False
+PAIR_DELTAS flush_layout_full: n=10 median=0.5 min=0 max=1 | p1:+0 p2:+1 p3:+0 p4:+0 p5:+1 p6:+0 p7:+0 p8:+1 p9:+1 p10:+1
+SUMMARY boxes_laid: base med=1.926e+04 spread=3795 min=1.836e+04 max=2.216e+04 | branch med=1.937e+04 spread=2280 min=1.841e+04 max=2.069e+04 | delta=111.5 larger_spread=3795 slower_beyond_spread=False
+PAIR_DELTAS boxes_laid: n=10 median=-117.5 min=-2661 max=2334 | p1:-450 p2:+823 p3:-218 p4:-17 p5:+174 p6:-663 p7:-1205 p8:+2334 p9:-2661 p10:+966
+SUMMARY dirty_roots_max: base med=31 spread=9 min=30 max=39 | branch med=31 spread=8 min=30 max=38 | delta=0 larger_spread=9 slower_beyond_spread=False
+PAIR_DELTAS dirty_roots_max: n=10 median=0 min=-8 max=2 | p1:-8 p2:+0 p3:+1 p4:-1 p5:-1 p6:+1 p7:+0 p8:+2 p9:+0 p10:+1

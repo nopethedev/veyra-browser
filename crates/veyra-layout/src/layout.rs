@@ -325,6 +325,82 @@ pub struct GridTracks {
     pub rows: Vec<f32>,
 }
 
+/// Counters that prove mirror entries and text runs are shared instead of
+/// copied. A copy is counted only when a still-shared `Rc` is mutated and has
+/// to be cloned; fresh layout does not count as a mirror copy.
+thread_local! {
+    static MIRROR_BOX_COPIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static MIRROR_TEXT_COPIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn reset_mirror_copy_counters() {
+    MIRROR_BOX_COPIES.with(|c| c.set(0));
+    MIRROR_TEXT_COPIES.with(|c| c.set(0));
+}
+
+pub fn mirror_box_copy_count() -> u64 {
+    MIRROR_BOX_COPIES.with(|c| c.get())
+}
+
+pub fn mirror_text_copy_count() -> u64 {
+    MIRROR_TEXT_COPIES.with(|c| c.get())
+}
+
+pub fn make_text_mut(t: &mut Rc<TextFragment>) -> &mut TextFragment {
+    if Rc::strong_count(t) > 1 {
+        MIRROR_TEXT_COPIES.with(|c| c.set(c.get() + 1));
+    }
+    Rc::make_mut(t)
+}
+
+/// Copy-on-write child box handle. A reused child is shared with the old
+/// mirror by cloning the `Rc`; only a mutation of a still-shared box makes a
+/// private copy. Fresh layout children are unique from the start.
+pub struct ChildBox(Rc<LayoutBox>);
+
+impl Clone for ChildBox {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl std::fmt::Debug for ChildBox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
+impl ChildBox {
+    pub fn new(b: LayoutBox) -> Self {
+        Self(Rc::new(b))
+    }
+    pub fn make_owned(&mut self) -> &mut LayoutBox {
+        if Rc::strong_count(&self.0) > 1 {
+            MIRROR_BOX_COPIES.with(|c| c.set(c.get() + 1));
+        }
+        Rc::make_mut(&mut self.0)
+    }
+}
+
+impl std::ops::Deref for ChildBox {
+    type Target = LayoutBox;
+    fn deref(&self) -> &LayoutBox {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ChildBox {
+    fn deref_mut(&mut self) -> &mut LayoutBox {
+        self.make_owned()
+    }
+}
+
+impl From<LayoutBox> for ChildBox {
+    fn from(b: LayoutBox) -> Self {
+        ChildBox::new(b)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LayoutBox {
     pub node: Option<NodeId>,
@@ -341,7 +417,7 @@ pub struct LayoutBox {
     pub border: Edges,
     pub padding: Edges,
     pub margin: Edges,
-    pub children: Vec<LayoutBox>,
+    pub children: Vec<ChildBox>,
     /// Collapsed table edges, painted once by the table after its cell
     /// backgrounds. Empty for every other box.
     pub collapsed_edges: Vec<CollapsedEdge>,
@@ -514,7 +590,7 @@ pub fn profile_guard(name: &'static str) -> Option<ProfGuard> {
 #[derive(Debug, Clone, Default)]
 pub struct LayoutTree {
     pub root: Option<LayoutBox>,
-    pub texts: Vec<TextFragment>,
+    pub texts: Vec<Rc<TextFragment>>,
     pub images: Vec<ImagePlacement>,
     pub boxes: HashMap<NodeId, Rect>,
     /// Cached box-tree path for each laid-out DOM node. Kept in step with
@@ -1082,7 +1158,7 @@ pub fn patch_box_transform_styles(
 /// Number of layout boxes in a laid-out tree.
 pub fn layout_box_count(tree: &LayoutTree) -> u64 {
     fn count(b: &LayoutBox) -> u64 {
-        1 + b.children.iter().map(count).sum::<u64>()
+        1 + b.children.iter().map(|c| count(c)).sum::<u64>()
     }
     tree.root.as_ref().map(count).unwrap_or(0)
 }
@@ -1272,9 +1348,17 @@ fn finish_geometry_eq(a: &LayoutBox, b: &LayoutBox) -> bool {
 }
 
 fn copy_paint_bounds(old: &LayoutBox, new: &mut LayoutBox) {
-    new.paint_bounds = old.paint_bounds;
-    for (oc, nc) in old.children.iter().zip(new.children.iter_mut()) {
-        copy_paint_bounds(oc, nc);
+    if new.paint_bounds != old.paint_bounds {
+        new.paint_bounds = old.paint_bounds;
+    }
+    for i in 0..old.children.len().min(new.children.len()) {
+        // A reused child is the very same shared box: its paint bounds are
+        // already the old ones and touching it would copy the mirror entry.
+        if Rc::ptr_eq(&old.children[i].0, &new.children[i].0) {
+            continue;
+        }
+        let oc = &old.children[i];
+        copy_paint_bounds(oc, &mut new.children[i]);
     }
 }
 
@@ -1293,7 +1377,7 @@ fn finish_text_sig(t: &TextFragment) -> (Option<u32>, f32, f32, f32, f32) {
 fn finish_texts_eq(
     tree: &LayoutTree,
     old_nodes: &HashSet<NodeId>,
-    new_texts: &[TextFragment],
+    new_texts: &[Rc<TextFragment>],
 ) -> bool {
     let mut old: Vec<_> = tree
         .texts
@@ -1302,9 +1386,9 @@ fn finish_texts_eq(
             t.node.is_some_and(|n| old_nodes.contains(&n))
                 || t.owner.is_some_and(|n| old_nodes.contains(&n))
         })
-        .map(finish_text_sig)
+        .map(|t| finish_text_sig(t))
         .collect();
-    let mut new: Vec<_> = new_texts.iter().map(finish_text_sig).collect();
+    let mut new: Vec<_> = new_texts.iter().map(|t| finish_text_sig(t)).collect();
     if old.len() != new.len() {
         return false;
     }
@@ -1445,7 +1529,7 @@ fn new_row_box_ok(b: &LayoutBox) -> bool {
     {
         return false;
     }
-    b.children.iter().all(new_row_box_ok)
+    b.children.iter().all(|c| new_row_box_ok(c))
 }
 
 fn collect_subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
@@ -2348,7 +2432,7 @@ fn rigid_shift_ok_inner(b: &LayoutBox) -> bool {
     if b.style.position == Position::Fixed {
         return false;
     }
-    b.children.iter().all(rigid_shift_ok_inner)
+    b.children.iter().all(|c| rigid_shift_ok_inner(c))
 }
 
 fn shift_box_down(b: &mut LayoutBox, dy: f32, movers: &[Rect], grown: &[Rect]) {
@@ -2447,7 +2531,7 @@ fn subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
 /// Number of layout boxes in a box subtree. Counts boxes that came from a
 /// cached row/cell layout too: they are still installed in the new subtree.
 fn count_layout_boxes(b: &LayoutBox) -> u64 {
-    1 + b.children.iter().map(count_layout_boxes).sum::<u64>()
+    1 + b.children.iter().map(|c| count_layout_boxes(c)).sum::<u64>()
 }
 
 /// Reflows the dirty boxes' smallest independent containers in one pass.
@@ -3168,7 +3252,7 @@ fn try_relayout_table_append(
         let table_box_mut = box_at_mut(root_mut, &table_path).unwrap();
         table_box_mut.children.truncate(rows_start);
         for (_, b) in new_boxes {
-            table_box_mut.children.push(b);
+            table_box_mut.children.push(ChildBox::new(b));
         }
         table_box_mut.rect.h = new_h;
         table_box_mut.content.h = new_content_h;
@@ -3225,6 +3309,7 @@ fn try_relayout_table_append(
             let stays = t.node.is_some_and(|n| stay_nodes.contains(&n))
                 || t.owner.is_some_and(|n| stay_nodes.contains(&n));
             if moves && !stays {
+                let t = make_text_mut(t);
                 t.rect.y += delta;
                 t.baseline += delta;
             }
@@ -3514,8 +3599,8 @@ fn try_relayout_table_columns_append(
             .owner
             .and_then(|n| node_to_cell.get(&n).copied())
             .or_else(|| t.node.and_then(|n| node_to_cell.get(&n).copied()))?;
-        cell_old_texts.entry(cell).or_default().push(t.clone());
-        old_table_texts.push(t.clone());
+        cell_old_texts.entry(cell).or_default().push((**t).clone());
+        old_table_texts.push((**t).clone());
     }
     let first_text_index = first_table_text?;
     if old_table_texts.len() != last_table_text? - first_text_index + 1 {
@@ -3795,7 +3880,7 @@ fn try_relayout_table_columns_append(
                             b.rect.h += extra;
                             b.content.h += extra;
                         }
-                        let new_texts = engine.texts[r.ts..r.text_end].to_vec();
+                        let new_texts: Vec<TextFragment> = engine.texts[r.ts..r.text_end].iter().map(|t| (**t).clone()).collect();
                         row_texts.extend(new_texts.iter().cloned());
                         cell_plans.push(ColumnCellPlan {
                             old_node: r.pos.node,
@@ -3874,7 +3959,7 @@ fn try_relayout_table_columns_append(
                 }
                 boxes_built += count_layout_boxes(&b);
                 collect_hidden_box_nodes(&b, inherited_clip, &mut hidden_added);
-                let texts = engine.texts[ts..].to_vec();
+                let texts: Vec<TextFragment> = engine.texts[ts..].iter().map(|t| (**t).clone()).collect();
                 row_tops.push(row_y);
                 row_heights.push(b.rect.h);
                 row_y += b.rect.h + spacing;
@@ -4032,7 +4117,7 @@ fn try_relayout_table_columns_append(
                 row_box.content.h = plan.h;
                 for (ci, cp) in plan.cells.iter_mut().enumerate() {
                     if let Some(new_cell) = cp.replaced.take() {
-                        row_box.children[ci] = new_cell;
+                        row_box.children[ci] = ChildBox::new(new_cell);
                     } else {
                         let cell = &mut row_box.children[ci];
                         translate_subtree(cell, cp.dx, cp.dy);
@@ -4048,7 +4133,7 @@ fn try_relayout_table_columns_append(
                 }
             }
             for b in new_row_boxes {
-                table_box_mut.children.push(b);
+                table_box_mut.children.push(ChildBox::new(b));
             }
             table_box_mut.rect.h = new_h;
             table_box_mut.content.h = new_content_h;
@@ -4079,7 +4164,7 @@ fn try_relayout_table_columns_append(
         let inserted_owners: Vec<Option<NodeId>> = new_table_texts.iter().map(|t| t.owner).collect();
         tree.texts.splice(
             first_text_index..first_text_index + old_table_texts.len(),
-            new_table_texts,
+            new_table_texts.into_iter().map(Rc::new),
         );
         for t in tree.texts.iter_mut() {
             let moves = t.node.is_some_and(|n| shift_nodes.contains(&n))
@@ -4087,6 +4172,7 @@ fn try_relayout_table_columns_append(
             let stays = t.node.is_some_and(|n| stay_nodes.contains(&n))
                 || t.owner.is_some_and(|n| stay_nodes.contains(&n));
             if moves && !stays {
+                let t = make_text_mut(t);
                 t.rect.y += delta;
                 t.baseline += delta;
             }
@@ -4506,14 +4592,14 @@ fn try_patch_block_children(
     candidate_path: &[usize],
     dirty: &[NodeId],
     engine: &mut Engine,
-    old_texts: &[TextFragment],
+    old_texts: &[Rc<TextFragment>],
     old_images: &[ImagePlacement],
-) -> Option<(LayoutBox, u64)> {
+) -> Option<(LayoutBox, u64, Vec<f32>, Vec<(usize, f32)>)> {
     let text_len = engine.texts.len();
     let img_len = engine.images_out.len();
     let saved_text_index = engine.text_index.clone();
     let saved_depth = engine.depth;
-    let res = (|| -> Option<(LayoutBox, u64)> {
+    let res = (|| -> Option<(LayoutBox, u64, Vec<f32>, Vec<(usize, f32)>)> {
         let node = candidate.node?;
         if candidate.pseudo.is_some()
             || candidate.kind != LayoutKind::Block
@@ -4630,14 +4716,14 @@ fn try_patch_block_children(
             }
             None
         };
-        let mut old_text_groups: Vec<Vec<TextFragment>> = vec![Vec::new(); candidate.children.len()];
-        for t in old_texts {
+        let mut old_text_groups: Vec<Vec<usize>> = vec![Vec::new(); candidate.children.len()];
+        for (ti, t) in old_texts.iter().enumerate() {
             let idx = t
                 .node
                 .and_then(direct_child)
                 .or_else(|| t.owner.and_then(direct_child));
             if let Some(i) = idx {
-                old_text_groups[i].push(t.clone());
+                old_text_groups[i].push(ti);
             }
         }
         let mut old_image_groups: Vec<Vec<ImagePlacement>> = vec![Vec::new(); candidate.children.len()];
@@ -4667,7 +4753,9 @@ fn try_patch_block_children(
             }
             false
         };
-        let mut new_children: Vec<LayoutBox> = Vec::with_capacity(rendered.len());
+        let mut new_children: Vec<ChildBox> = Vec::with_capacity(rendered.len());
+        let mut child_shifts: Vec<f32> = Vec::with_capacity(rendered.len());
+        let mut text_shifts: Vec<(usize, f32)> = Vec::new();
         let mut cursor_y = content.y;
         let mut fresh_boxes = 0u64;
         for cn in rendered {
@@ -4686,16 +4774,18 @@ fn try_patch_block_children(
                 let i = old_idx.unwrap();
                 let old_ch = &candidate.children[i];
                 let dy = cursor_y - old_ch.rect.y;
-                let mut b = old_ch.clone();
-                translate_box_subtree_y(&mut b, dy);
-                let mut texts = std::mem::take(&mut old_text_groups[i]);
-                if dy.abs() > 1e-6 {
-                    for t in &mut texts {
-                        t.rect.y += dy;
-                        t.baseline += dy;
+                // Share the child mirror box now; the deferred shift below
+                // touches it only after the old tree drops its `Rc`, so no
+                // private copy is made for an unchanged child.
+                let b = old_ch.clone();
+                child_shifts.push(dy);
+                for ti in std::mem::take(&mut old_text_groups[i]) {
+                    let ei = engine.texts.len();
+                    engine.texts.push(Rc::clone(&old_texts[ti]));
+                    if dy.abs() > 1e-6 {
+                        text_shifts.push((ei, dy));
                     }
                 }
-                engine.texts.extend(texts);
                 let mut imgs = std::mem::take(&mut old_image_groups[i]);
                 if dy.abs() > 1e-6 {
                     for im in &mut imgs {
@@ -4703,7 +4793,7 @@ fn try_patch_block_children(
                     }
                 }
                 engine.images_out.extend(imgs);
-                cursor_y = b.rect.bottom() + b.margin.bottom;
+                cursor_y = b.rect.bottom() + dy + b.margin.bottom;
                 new_children.push(b);
             } else {
                 let cs = styles.styles.get(&cn)?;
@@ -4750,6 +4840,10 @@ fn try_patch_block_children(
                 if dy.abs() > 1e-6 {
                     translate_box_subtree_y(&mut b, dy);
                     for t in &mut engine.texts[tstart..] {
+                        if Rc::strong_count(t) > 1 {
+                            MIRROR_TEXT_COPIES.with(|c| c.set(c.get() + 1));
+                        }
+                        let t = Rc::make_mut(t);
                         t.rect.y += dy;
                         t.baseline += dy;
                     }
@@ -4759,7 +4853,8 @@ fn try_patch_block_children(
                 }
                 cursor_y = b.rect.bottom() + b.margin.bottom;
                 fresh_boxes += count_layout_boxes(&b);
-                new_children.push(b);
+                new_children.push(ChildBox::new(b));
+                child_shifts.push(0.0);
             }
         }
         let mut new_box = candidate.shallow_clone();
@@ -4768,12 +4863,13 @@ fn try_patch_block_children(
         new_box.content = content;
         new_box.children = new_children;
         new_box.scroll_size = Size::new(content.w, content.h);
-        for c in &new_box.children {
+        for (i, c) in new_box.children.iter().enumerate() {
+            let sdy = child_shifts.get(i).copied().unwrap_or(0.0);
             new_box.scroll_size.h =
-                new_box.scroll_size.h.max(c.rect.bottom() + c.margin.bottom - content.y);
+                new_box.scroll_size.h.max(c.rect.bottom() + sdy + c.margin.bottom - content.y);
         }
         new_box.scroll_size.h = new_box.scroll_size.h.max(content.h);
-        Some((new_box, fresh_boxes))
+        Some((new_box, fresh_boxes, child_shifts, text_shifts))
     })();
     if res.is_none() {
         engine.texts.truncate(text_len);
@@ -5273,6 +5369,8 @@ fn relayout_subtree_single(
     // `.ytp-chrome-bottom`. Its placement may only be re-run when it does not
     // depend on the static-position cursor.
     let mut patched_boxes: Option<u64> = None;
+    let mut patched_child_shifts: Option<Vec<f32>> = None;
+    let mut patched_text_shifts: Vec<(usize, f32)> = Vec::new();
     let mut new_box = if absolute_candidate {
         let Some(new_style) = styles.styles.get(&node) else {
             decline!("the absolute candidate has no style");
@@ -5306,7 +5404,7 @@ fn relayout_subtree_single(
             kind,
             0,
         )
-    } else if let Some((patched, fresh)) = try_patch_block_children(
+    } else if let Some((patched, fresh, shifts, text_shifts)) = try_patch_block_children(
         doc,
         styles,
         candidate,
@@ -5317,6 +5415,8 @@ fn relayout_subtree_single(
         &tree.images,
     ) {
         patched_boxes = Some(fresh);
+        patched_child_shifts = Some(shifts);
+        patched_text_shifts = text_shifts;
         patched
     } else {
         let mut b = engine.layout_element(
@@ -5373,7 +5473,9 @@ fn relayout_subtree_single(
         }
         go(b, dx, dy);
     };
-    shift(&mut new_box, dx, dy);
+    if dx.abs() > 1e-6 || dy.abs() > 1e-6 {
+        shift(&mut new_box, dx, dy);
+    }
     if !small_width_patch && (new_box.rect.w - old_w).abs() >= 0.5 {
         decline!("the reflowed width changed");
     }
@@ -5383,14 +5485,17 @@ fn relayout_subtree_single(
     {
         decline!("the auto-height small width candidate changed height");
     }
-    for t in engine.texts.iter_mut() {
-        t.rect.x += dx;
-        t.rect.y += dy;
-        t.baseline += dy;
-    }
-    for im in engine.images_out.iter_mut() {
-        im.rect.x += dx;
-        im.rect.y += dy;
+    if dx.abs() > 1e-6 || dy.abs() > 1e-6 {
+        for t in engine.texts.iter_mut() {
+            let t = make_text_mut(t);
+            t.rect.x += dx;
+            t.rect.y += dy;
+            t.baseline += dy;
+        }
+        for im in engine.images_out.iter_mut() {
+            im.rect.x += dx;
+            im.rect.y += dy;
+        }
     }
     let cell_hits = engine.cell_hits;
     let cell_misses = engine.cell_misses;
@@ -5619,6 +5724,20 @@ fn relayout_subtree_single(
         // Only the document's own flow is left; if its total height grows the
         // root box grows with it, which `finish_tree` records.
     }
+    if delta < -0.5 && !heights.is_empty() {
+        // A shrink through an auto-height ancestor that currently sits at the
+        // viewport clamp (body min-height:100vh) can stop clamping when the
+        // content falls below the viewport. The incremental box algebra does
+        // not model that floor, so refuse the patch and take the full pass.
+        let crosses_viewport_clamp = heights.iter().any(|hp| {
+            box_at(root, hp).is_some_and(|b| {
+                b.rect.h >= tree.viewport.h - 0.5 && b.rect.h + delta < tree.viewport.h - 0.5
+            })
+        });
+        if crosses_viewport_clamp {
+            decline!("an auto-height ancestor shrink crosses the viewport clamp");
+        }
+    }
     // The boxes whose bottom edge moves down by `delta`: the candidate itself
     // and each ancestor the loop above grows.
     if let Some(b) = box_at(root, &candidate_path) {
@@ -5668,13 +5787,25 @@ fn relayout_subtree_single(
             collect_unmoved(doc, b, &movers, &grown, &mut stay_nodes);
         }
     }
+    let has_deferred_shifts = patched_child_shifts
+        .as_ref()
+        .is_some_and(|v| v.iter().any(|d| d.abs() > 1e-6))
+        || patched_text_shifts.iter().any(|(_, d)| d.abs() > 1e-6);
     let (geom_same, root_geom_ok, texts_same) = if same_box {
         let old_box = box_at(tree.root.as_ref().unwrap(), &candidate_path).unwrap();
-        (
-            finish_geometry_eq(old_box, &new_box),
-            finish_root_geometry_eq(old_box, &new_box),
-            finish_texts_eq(tree, &old_nodes, &engine.texts),
-        )
+        let root_ok = finish_root_geometry_eq(old_box, &new_box);
+        if has_deferred_shifts {
+            // Child boxes and text runs are shifted after the swap; the
+            // whole-subtree equality check sees unshifted copies, so skip it
+            // and let finish_tree refresh the candidate maps.
+            (false, root_ok, false)
+        } else {
+            (
+                finish_geometry_eq(old_box, &new_box),
+                root_ok,
+                finish_texts_eq(tree, &old_nodes, &engine.texts),
+            )
+        }
     } else {
         (false, false, false)
     };
@@ -5698,6 +5829,18 @@ fn relayout_subtree_single(
     }
     let root = tree.root.as_mut().unwrap();
     *box_at_mut(root, &candidate_path).unwrap() = new_box;
+    if let Some(shifts) = patched_child_shifts {
+        // The old subtree now dropped its Rc handles, so shifting a reused
+        // child mutates the shared box in place (no mirror copy).
+        let patched = box_at_mut(root, &candidate_path).unwrap();
+        for (i, sdy) in shifts.into_iter().enumerate() {
+            if sdy.abs() > 1e-6 {
+                if let Some(ch) = patched.children.get_mut(i) {
+                    translate_box_subtree_y(ch, sdy);
+                }
+            }
+        }
+    }
     for p in &heights {
         if let Some(b) = box_at_mut(root, p) {
             b.rect.h = (b.rect.h + delta).max(0.0);
@@ -5766,11 +5909,28 @@ fn relayout_subtree_single(
         let stays = t.node.is_some_and(|n| stay_nodes.contains(&n))
             || t.owner.is_some_and(|n| stay_nodes.contains(&n));
         if moves && !stays {
+            let t = make_text_mut(t);
             t.rect.y += delta;
             t.baseline += delta;
         }
     }
     tree.texts = kept;
+    if !patched_text_shifts.is_empty() {
+        // Old text run handles are gone after the splice; shifting a reused
+        // run now touches its shared Rc in place.
+        for (ei, sdy) in patched_text_shifts {
+            if sdy.abs() > 1e-6 {
+                if let Some(t) = tree.texts.get_mut(first_text + ei) {
+                    if Rc::strong_count(t) > 1 {
+                        crate::layout::MIRROR_TEXT_COPIES.with(|c| c.set(c.get() + 1));
+                    }
+                    let t = Rc::make_mut(t);
+                    t.rect.y += sdy;
+                    t.baseline += sdy;
+                }
+            }
+        }
+    }
     if tree.paint_tree_id == 0 {
         tree.paint_tree_id = next_paint_tree_id();
     }
@@ -6112,7 +6272,7 @@ struct Engine<'a> {
     /// strip a `scrollbar-gutter: stable` root reserves. Fixed boxes size
     /// against this, not against the full viewport.
     icb_w: f32,
-    texts: Vec<TextFragment>,
+    texts: Vec<Rc<TextFragment>>,
     /// Indices into `texts` of the fragments each node (text node or owning
     /// element) produced, kept in step by `push_text`/`discard_since`, so a
     /// moved subtree finds its fragments without scanning all of them.
@@ -7336,7 +7496,7 @@ impl<'a> Engine<'a> {
             border: if collapsed_table { Edges::ZERO } else { border },
             padding,
             margin,
-            children,
+            children: children.into_iter().map(ChildBox::new).collect(),
             collapsed_edges: table_edges,
             paint_border,
             clip,
@@ -8917,7 +9077,7 @@ impl<'a> Engine<'a> {
         if let Some(o) = f.owner.filter(|o| Some(*o) != f.node) {
             self.text_index.entry(o).or_default().push(k);
         }
-        self.texts.push(f);
+        self.texts.push(Rc::new(f));
     }
 
     /// Moves a laid-out subtree together with the text fragments and images
@@ -8948,7 +9108,7 @@ impl<'a> Engine<'a> {
         hits.sort_unstable();
         hits.dedup();
         for k in hits {
-            let t = &mut self.texts[k as usize];
+            let t = make_text_mut(&mut self.texts[k as usize]);
             t.rect.x += dx;
             t.rect.y += dy;
             t.baseline += dy;
@@ -11319,7 +11479,7 @@ impl<'a> Engine<'a> {
                 border: Edges::ZERO,
                 padding: Edges::ZERO,
                 margin: Edges::ZERO,
-                children,
+                children: children.into_iter().map(ChildBox::new).collect(),
                 clip: false,
                 collapsed_edges: Vec::new(),
                 paint_border: true,
@@ -14192,7 +14352,7 @@ impl<'a> Engine<'a> {
                             border: Edges::ZERO,
                             padding: Edges::ZERO,
                             margin: Edges::ZERO,
-                            children: kids,
+                            children: kids.into_iter().map(ChildBox::new).collect(),
                             collapsed_edges: Vec::new(),
                             paint_border: true,
                             clip: false,
@@ -14293,7 +14453,7 @@ impl<'a> Engine<'a> {
                         for b in &mut cells_norm {
                             translate_box_all(b, -content.x, -row_y);
                         }
-                        let mut texts_norm: Vec<TextFragment> = self.texts[text_start..].to_vec();
+                        let mut texts_norm: Vec<TextFragment> = self.texts[text_start..].iter().map(|t| (**t).clone()).collect();
                         for t in &mut texts_norm {
                             t.rect.x -= content.x;
                             t.rect.y -= row_y;
@@ -14329,7 +14489,7 @@ impl<'a> Engine<'a> {
                             border: Edges::ZERO,
                             padding: Edges::ZERO,
                             margin: Edges::ZERO,
-                            children: kids,
+                            children: kids.into_iter().map(ChildBox::new).collect(),
                             collapsed_edges: Vec::new(),
                             paint_border: true,
                             clip: false,
@@ -14506,7 +14666,7 @@ impl<'a> Engine<'a> {
                 border: Edges::ZERO,
                 padding: Edges::ZERO,
                 margin: Edges::ZERO,
-                children: row_children,
+                children: row_children.into_iter().map(ChildBox::new).collect(),
                 collapsed_edges: Vec::new(),
                 paint_border: true,
                 clip: false,
@@ -15466,7 +15626,7 @@ impl<'a> Engine<'a> {
             border: Edges::ZERO,
             padding: Edges::ZERO,
             margin: Edges::ZERO,
-            children,
+            children: children.into_iter().map(ChildBox::new).collect(),
             collapsed_edges: Vec::new(),
             paint_border: true,
             clip: false,
