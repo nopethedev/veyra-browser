@@ -1,0 +1,26 @@
+base-1 load="2.27 1.37 1.16" ms=2378.893 calls=3400000 ns_per_call=699.674 checksum=35600108 errors=0
+branch-1 load="2.17 1.37 1.16" ms=2082.821 calls=3400000 ns_per_call=612.594 checksum=35600108 errors=0
+base-2 load="2.00 1.34 1.15" ms=2355.129 calls=3400000 ns_per_call=692.685 checksum=35600108 errors=0
+branch-2 load="2.00 1.34 1.15" ms=2046.288 calls=3400000 ns_per_call=601.849 checksum=35600108 errors=0
+base-3 load="1.92 1.34 1.15" ms=2443.322 calls=3400000 ns_per_call=718.624 checksum=35600108 errors=0
+branch-3 load="1.92 1.34 1.15" ms=2065.044 calls=3400000 ns_per_call=607.366 checksum=35600108 errors=0
+base-4 load="1.84 1.33 1.15" ms=2429.55 calls=3400000 ns_per_call=714.574 checksum=35600108 errors=0
+branch-4 load="1.69 1.31 1.14" ms=2068.239 calls=3400000 ns_per_call=608.306 checksum=35600108 errors=0
+base-5 load="1.69 1.31 1.14" ms=2418.106 calls=3400000 ns_per_call=711.208 checksum=35600108 errors=0
+branch-5 load="1.64 1.31 1.14" ms=2053.295 calls=3400000 ns_per_call=603.91 checksum=35600108 errors=0
+base-6 load="1.64 1.31 1.14" ms=2332.84 calls=3400000 ns_per_call=686.129 checksum=35600108 errors=0
+branch-6 load="1.59 1.30 1.14" ms=2103.157 calls=3400000 ns_per_call=618.576 checksum=35600108 errors=0
+base-7 load="1.54 1.29 1.14" ms=2431.568 calls=3400000 ns_per_call=715.167 checksum=35600108 errors=0
+branch-7 load="1.54 1.29 1.14" ms=2065.138 calls=3400000 ns_per_call=607.394 checksum=35600108 errors=0
+base-8 load="1.50 1.29 1.14" ms=2405.201 calls=3400000 ns_per_call=707.412 checksum=35600108 errors=0
+branch-8 load="1.38 1.27 1.13" ms=2062.215 calls=3400000 ns_per_call=606.534 checksum=35600108 errors=0
+base-9 load="1.38 1.27 1.13" ms=2346.907 calls=3400000 ns_per_call=690.267 checksum=35600108 errors=0
+branch-9 load="1.35 1.26 1.13" ms=2095.592 calls=3400000 ns_per_call=616.35 checksum=35600108 errors=0
+SUMMARY ns_per_call: base min=686.129 med=707.412 max=718.624 spread=32.495000000000005 | branch min=601.849 med=607.394 max=618.576 spread=16.726999999999975 | delta_med=-100.018000 larger_spread=32.495000 separated=true
+SUMMARY ms: base min=2332.84 med=2405.201 max=2443.322 spread=110.48199999999997 | branch min=2046.288 med=2065.138 max=2103.157 spread=56.86900000000014 | delta_med=-340.063000 larger_spread=110.482000 separated=true
+SUMMARY calls: base min=3400000 med=3400000 max=3400000 spread=0 | branch min=3400000 med=3400000 max=3400000 spread=0 | delta_med=0.000000 larger_spread=0.000000 separated=false
+SUMMARY let_ms: base min=372.451 med=388.78 max=401.685 spread=29.23399999999998 | branch min=374.952 med=380.895 max=391.495 spread=16.543000000000006 | delta_med=-7.885000 larger_spread=29.234000 separated=false
+SUMMARY loop_ms: base min=684.291 med=709.422 max=725.613 spread=41.322 | branch min=641.486 med=651.007 max=665.411 spread=23.924999999999955 | delta_med=-58.415000 larger_spread=41.322000 separated=true
+SUMMARY callback_ms: base min=789.979 med=791.772 max=800.174 spread=10.194999999999936 | branch min=791.297 med=792.724 max=811.387 spread=20.089999999999918 | delta_med=0.952000 larger_spread=20.090000 separated=false
+SUMMARY callback_count: base min=20500 med=20500 max=20500 spread=0 | branch min=20500 med=20500 max=20500 spread=0 | delta_med=0.000000 larger_spread=0.000000 separated=false
+CHECKSUMS [35600108]

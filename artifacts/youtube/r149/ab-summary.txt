@@ -1,0 +1,73 @@
+POS RUN wall_s layout_s script_s timer_s micro_s flush_s full flush_full full_layouts subtree load_s worst_s calls recs metaText paint errors loadavg
+1 base-1 62.4 14.6 3.53 10.12 19.28 20.1 6 5 32 8.2 3.8 162 4 1247 0 0 0.16 0.51 1.30 1/118 5237|0.72 0.61 1.27 1/119 5363 nproc=4
+2 branch-1 41.0 16.3 3.49 9.75 15.58 15.2 6 5 32 8.2 2.5 163 4 1247 0 0 0.72 0.61 1.27 1/119 5369|0.90 0.68 1.25 1/119 5463 nproc=4
+3 base-2 62.1 12.8 3.33 8.67 19.06 24.2 6 4 34 7.9 2.6 178 4 1247 0 0 0.90 0.68 1.25 1/119 5469|1.00 0.77 1.24 1/119 5573 nproc=4
+4 branch-2 68.2 17.2 3.69 10.73 17.96 26.2 6 5 32 7.8 5.8 172 4 1247 0 0 1.00 0.77 1.24 1/119 5579|1.00 0.82 1.22 1/119 5694 nproc=4
+5 base-3 51.9 12.7 3.38 12.79 16.35 15.9 6 4 32 7.8 1.6 159 4 1247 0 0 1.00 0.82 1.22 1/119 5700|0.97 0.84 1.20 1/117 5808 nproc=4
+6 branch-3 39.1 16.7 3.36 9.41 17.38 12.5 6 5 30 8.5 2.0 149 4 1247 0 0 0.97 0.84 1.20 1/117 5814|0.96 0.86 1.18 1/117 5912 nproc=4
+7 base-4 49.8 13.4 3.58 9.09 17.18 14.3 6 4 35 8.2 2.5 154 4 1247 0 0 0.96 0.86 1.18 1/117 5918|1.02 0.90 1.17 1/117 6016 nproc=4
+8 branch-4 45.3 12.4 3.40 7.64 15.57 12.0 7 4 32 8.6 2.1 150 4 1247 0 0 1.02 0.90 1.17 1/117 6022|1.01 0.92 1.16 1/117 6105 nproc=4
+9 base-5 44.9 13.8 3.45 8.47 15.11 11.3 6 4 31 8.0 2.2 129 4 357 0 0 1.01 0.92 1.16 1/117 6111|1.04 0.95 1.16 1/118 6195 nproc=4
+10 branch-5 52.2 15.0 3.47 9.55 19.99 24.5 6 5 32 8.6 2.8 170 4 1247 0 0 1.04 0.95 1.16 1/118 6201|1.01 0.96 1.14 1/118 6333 nproc=4
+11 base-6 61.3 14.4 3.30 9.16 17.80 22.2 6 5 32 7.8 4.2 168 4 1247 0 0 1.01 0.96 1.14 1/118 6339|1.03 0.97 1.13 1/118 6444 nproc=4
+12 branch-6 51.7 12.9 3.59 9.26 16.76 13.6 6 5 32 8.4 3.1 155 4 1247 0 0 1.03 0.97 1.13 1/118 6450|1.05 0.99 1.12 1/118 6547 nproc=4
+13 base-7 53.7 12.0 3.39 8.75 16.68 20.6 6 5 32 7.4 3.2 170 4 1247 0 0 1.05 0.99 1.12 1/118 6553|1.01 1.00 1.11 1/118 6651 nproc=4
+14 branch-7 65.1 16.6 3.28 11.47 18.39 27.7 6 4 33 7.6 3.9 168 4 1247 0 0 1.01 1.00 1.11 1/118 6657|1.00 1.00 1.10 1/117 6791 nproc=4
+15 base-8 81.8 13.9 4.28 10.55 39.41 22.9 6 5 31 12.9 5.4 171 4 1247 0 0 1.00 1.00 1.10 1/117 6797|0.79 0.94 1.06 1/117 6929 nproc=4
+16 branch-8 63.0 15.3 3.59 9.94 17.71 26.1 6 4 32 7.9 3.0 169 4 1247 0 0 0.79 0.94 1.06 1/117 6935|0.94 0.95 1.06 1/117 7046 nproc=4
+
+SUMMARY base 8
+wall s: min=44.949 med=57.506 max=81.821 spread=36.872
+layout s: min=12.031 med=13.602 max=14.632 spread=2.601
+script s: min=3.302 med=3.421 max=4.283 spread=0.981
+timers s: min=8.472 med=9.127 max=12.792 spread=4.320
+microtasks s: min=15.113 med=17.489 max=39.413 spread=24.301
+flush s: min=11.290 med=20.344 max=24.228 spread=12.938
+flush-full: min=6.000 med=6.000 max=6.000 spread=0.000
+full passes: min=4.000 med=4.500 max=5.000 spread=1.000
+subtree: min=31.000 med=32.000 max=35.000 spread=4.000
+load s: min=7.375 med=7.944 max=12.944 spread=5.569
+worst stall s: min=1.599 med=2.915 max=5.422 spread=3.823
+flush calls: min=129.000 med=165.000 max=178.000 spread=49.000
+
+SUMMARY branch 8
+wall s: min=39.116 med=51.967 max=68.232 spread=29.115
+layout s: min=12.362 med=15.795 max=17.242 spread=4.880
+script s: min=3.279 med=3.479 max=3.688 spread=0.409
+timers s: min=7.636 med=9.649 max=11.471 spread=3.836
+microtasks s: min=15.566 med=17.543 max=19.991 spread=4.425
+flush s: min=11.974 med=19.824 max=27.746 spread=15.772
+flush-full: min=6.000 med=6.000 max=7.000 spread=1.000
+full passes: min=4.000 med=5.000 max=5.000 spread=1.000
+subtree: min=30.000 med=32.000 max=33.000 spread=3.000
+load s: min=7.616 med=8.305 max=8.585 spread=0.969
+worst stall s: min=1.990 med=2.905 max=5.755 spread=3.766
+flush calls: min=149.000 med=165.500 max=172.000 spread=23.000
+
+PAIRS (branch-base)
+1 wall -21.46 layout 1.69 script -0.04 timers -0.37 micro -3.7 flush -4.91 full 0 passes 0 load -0.02 stall -1.31
+2 wall 6.15 layout 4.45 script 0.35 timers 2.05 micro -1.1 flush 2.01 full 0 passes 1 load -0.05 stall 3.13
+3 wall -12.82 layout 4.08 script -0.01 timers -3.38 micro 1.03 flush -3.34 full 0 passes 1 load 0.79 stall 0.39
+4 wall -4.52 layout -1.02 script -0.18 timers -1.45 micro -1.61 flush -2.31 full 1 passes 0 load 0.38 stall -0.37
+5 wall 7.28 layout 1.15 script 0.02 timers 1.08 micro 4.88 flush 13.19 full 0 passes 1 load 0.58 stall 0.62
+6 wall -9.58 layout -1.57 script 0.29 timers 0.1 micro -1.04 flush -8.64 full 0 passes 0 load 0.61 stall -1.11
+7 wall 11.41 layout 4.53 script -0.11 timers 2.72 micro 1.71 flush 7.13 full 0 passes -1 load 0.24 stall 0.7
+8 wall -18.79 layout 1.33 script -0.69 timers -0.62 micro -21.71 flush 3.22 full 0 passes -1 load -5.08 stall -2.43
+
+SEPARATION
+wall s: base_med=57.506 branch_med=51.967 delta_med=-5.539 larger_spread=36.872 separated=False
+layout s: base_med=13.602 branch_med=15.795 delta_med=+2.193 larger_spread=4.880 separated=False
+script s: base_med=3.421 branch_med=3.479 delta_med=+0.058 larger_spread=0.981 separated=False
+timers s: base_med=9.127 branch_med=9.649 delta_med=+0.522 larger_spread=4.320 separated=False
+microtasks s: base_med=17.489 branch_med=17.543 delta_med=+0.054 larger_spread=24.301 separated=False
+flush s: base_med=20.344 branch_med=19.824 delta_med=-0.520 larger_spread=15.772 separated=False
+flush-full: base_med=6.000 branch_med=6.000 delta_med=+0.000 larger_spread=1.000 separated=False
+full passes: base_med=4.500 branch_med=5.000 delta_med=+0.500 larger_spread=1.000 separated=False
+subtree: base_med=32.000 branch_med=32.000 delta_med=+0.000 larger_spread=4.000 separated=False
+load s: base_med=7.944 branch_med=8.305 delta_med=+0.361 larger_spread=5.569 separated=False
+worst stall s: base_med=2.915 branch_med=2.905 delta_med=-0.010 larger_spread=3.823 separated=False
+flush calls: base_med=165.000 branch_med=165.500 delta_med=+0.500 larger_spread=49.000 separated=False
+
+BAD_RUNS []
+
+VARIANTS [(357, 4, 3149), (1247, 4, 3397), (1247, 4, 3454), (1247, 4, 3493), (1247, 4, 3495), (1247, 4, 3497), (1247, 4, 3501), (1247, 4, 3503), (1247, 4, 3574), (1247, 4, 3584), (1247, 4, 3603)]

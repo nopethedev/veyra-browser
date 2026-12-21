@@ -57,7 +57,7 @@ pub(crate) struct Chunk {
     pub(crate) uses_this: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Op {
     Const(u32),
     Undefined,
@@ -102,6 +102,17 @@ enum Op {
     LoadMemberStore(u32, u32, u32),
     /// `object.key = value` as a statement, static key, identifier value.
     StoreMemberFromName(u32, u32, u32),
+    /// Fused slot operations emitted by the peephole pass. The old opcodes
+    /// remain the canonical forms and still run unchanged.
+    LoadSlot2(u32, u32),
+    BinarySlotConst(u32, u32, BinOp, bool),
+    BinarySlots(u32, u32, BinOp),
+    GetSlot(u32, u32),
+    StoreSlotFromSlot(u32, u32),
+    UpdateSlotPop(u32, bool),
+    JumpIfBinaryFalse(BinOp, usize),
+    JumpIfSlotCmpFalse(u32, u32, BinOp, usize),
+    JumpIfSlotConstCmpFalse(u32, u32, BinOp, bool, usize),
     Line(u32),
     Return,
 }
@@ -308,10 +319,11 @@ impl Compiler {
             )
         });
         let uses_this = self.ops.iter().any(|op| matches!(op, Op::LoadThis));
+        let ops = fuse_ops(self.ops);
         Chunk {
             cache_id: NEXT_CACHE_ID.fetch_add(1, Ordering::Relaxed),
             name: self.name,
-            ops: self.ops,
+            ops,
             consts: self.consts,
             fns: self.fns,
             names: self.names,
@@ -965,6 +977,150 @@ impl Compiler {
     }
 }
 
+fn is_cmp_op(op: &BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne | BinOp::StrictEq | BinOp::StrictNe
+    )
+}
+
+fn jump_target(op: &Op) -> Option<usize> {
+    match op {
+        Op::Jump(t)
+        | Op::JumpIfFalse(t)
+        | Op::JumpIfFalsePeek(t)
+        | Op::JumpIfTruePeek(t)
+        | Op::JumpIfNameConstFalse(_, _, _, t)
+        | Op::JumpIfBinaryFalse(_, t)
+        | Op::JumpIfSlotCmpFalse(_, _, _, t)
+        | Op::JumpIfSlotConstCmpFalse(_, _, _, _, t) => Some(*t),
+        _ => None,
+    }
+}
+
+fn set_jump_target(op: &mut Op, target: usize) {
+    match op {
+        Op::Jump(t)
+        | Op::JumpIfFalse(t)
+        | Op::JumpIfFalsePeek(t)
+        | Op::JumpIfTruePeek(t)
+        | Op::JumpIfNameConstFalse(_, _, _, t)
+        | Op::JumpIfBinaryFalse(_, t)
+        | Op::JumpIfSlotCmpFalse(_, _, _, t)
+        | Op::JumpIfSlotConstCmpFalse(_, _, _, _, t) => *t = target,
+        _ => {}
+    }
+}
+
+/// Fuse adjacent hot opcode pairs into the slot superinstructions. Only
+/// non-jump-target interiors are consumed, and every jump is remapped to
+/// the fused stream. Existing opcodes keep working everywhere else.
+fn fuse_ops(ops: Vec<Op>) -> Vec<Op> {
+    let n = ops.len();
+    let mut targets = vec![false; n + 1];
+    for op in &ops {
+        if let Some(t) = jump_target(op) {
+            if t <= n {
+                targets[t] = true;
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(n);
+    let mut map = vec![0usize; n + 1];
+    let mut i = 0;
+    while i < n {
+        map[i] = out.len();
+        let can1 = i + 1 < n && !targets[i + 1];
+        let can2 = can1 && i + 2 < n && !targets[i + 2];
+        let can3 = can2 && i + 3 < n && !targets[i + 3];
+        let mut fused: Option<Op> = None;
+        let mut take = 0usize;
+        if can3 {
+            if let (Op::LoadSlot(a), Op::LoadSlot(b), Op::Binary(op), Op::JumpIfFalse(t)) =
+                (&ops[i], &ops[i + 1], &ops[i + 2], &ops[i + 3])
+            {
+                if is_cmp_op(op) {
+                    fused = Some(Op::JumpIfSlotCmpFalse(*a, *b, *op, *t));
+                    take = 4;
+                }
+            }
+        }
+        if fused.is_none() && can3 {
+            match (&ops[i], &ops[i + 1], &ops[i + 2], &ops[i + 3]) {
+                (Op::LoadSlot(a), Op::Const(k), Op::Binary(op), Op::JumpIfFalse(t))
+                | (Op::Const(k), Op::LoadSlot(a), Op::Binary(op), Op::JumpIfFalse(t))
+                    if is_cmp_op(op) =>
+                {
+                    // Only the LoadSlot-first shape is emitted by ordinary
+                    // source; the Const-first arm keeps the operand order.
+                    let const_first = matches!(&ops[i], Op::Const(_));
+                    fused = Some(Op::JumpIfSlotConstCmpFalse(*a, *k, *op, const_first, *t));
+                    take = 4;
+                }
+                _ => {}
+            }
+        }
+        if fused.is_none() && can2 {
+            match (&ops[i], &ops[i + 1], &ops[i + 2]) {
+                (Op::LoadSlot(a), Op::LoadSlot(b), Op::Binary(op)) => {
+                    fused = Some(Op::BinarySlots(*a, *b, *op));
+                    take = 3;
+                }
+                (Op::LoadSlot(a), Op::Const(k), Op::Binary(op)) => {
+                    fused = Some(Op::BinarySlotConst(*a, *k, *op, false));
+                    take = 3;
+                }
+                (Op::Const(k), Op::LoadSlot(a), Op::Binary(op)) => {
+                    fused = Some(Op::BinarySlotConst(*a, *k, *op, true));
+                    take = 3;
+                }
+                _ => {}
+            }
+        }
+        if fused.is_none() && can1 {
+            match (&ops[i], &ops[i + 1]) {
+                (Op::LoadSlot(a), Op::LoadSlot(b)) => {
+                    fused = Some(Op::LoadSlot2(*a, *b));
+                    take = 2;
+                }
+                (Op::LoadSlot(a), Op::Get(k)) => {
+                    fused = Some(Op::GetSlot(*a, *k));
+                    take = 2;
+                }
+                (Op::LoadSlot(a), Op::StoreSlot(b)) => {
+                    fused = Some(Op::StoreSlotFromSlot(*b, *a));
+                    take = 2;
+                }
+                (Op::UpdateSlot(a, inc, _), Op::Pop) => {
+                    fused = Some(Op::UpdateSlotPop(*a, *inc));
+                    take = 2;
+                }
+                (Op::Binary(op), Op::JumpIfFalse(t)) if is_cmp_op(op) => {
+                    fused = Some(Op::JumpIfBinaryFalse(*op, *t));
+                    take = 2;
+                }
+                _ => {}
+            }
+        }
+        if let Some(op) = fused {
+            out.push(op);
+            i += take;
+        } else {
+            out.push(ops[i].clone());
+            i += 1;
+        }
+    }
+    map[n] = out.len();
+    for op in &mut out {
+        if let Some(t) = jump_target(op) {
+            if t <= n {
+                set_jump_target(op, map[t]);
+            }
+        }
+    }
+    out
+}
+
 /// Parser statements carry a source-location wrapper; the loop init needs to
 /// see through it to decide whether the loop is `var`-scoped.
 fn unwrap_located(stmt: &Stmt) -> &Stmt {
@@ -1389,6 +1545,71 @@ fn run_chunk(
                 store_name(it, env, name, new.clone())?;
                 stack.push(if *prefix { new } else { old });
             }
+            Op::LoadSlot2(a, b) => {
+                let va = locals.get(*a as usize).cloned().unwrap_or(Value::Undefined);
+                let vb = locals.get(*b as usize).cloned().unwrap_or(Value::Undefined);
+                stack.push(va);
+                stack.push(vb);
+            }
+            Op::BinarySlotConst(a, k, op, const_first) => {
+                let slot = locals.get(*a as usize).cloned().unwrap_or(Value::Undefined);
+                let konst = chunk.consts[*k as usize].clone();
+                let (left, right) = if *const_first { (konst, slot) } else { (slot, konst) };
+                stack.push(it.apply_binary(*op, left, right)?);
+            }
+            Op::BinarySlots(a, b, op) => {
+                let left = locals.get(*a as usize).cloned().unwrap_or(Value::Undefined);
+                let right = locals.get(*b as usize).cloned().unwrap_or(Value::Undefined);
+                stack.push(it.apply_binary(*op, left, right)?);
+            }
+            Op::GetSlot(a, k) => {
+                let base = locals.get(*a as usize).cloned().unwrap_or(Value::Undefined);
+                let site = (chunk.cache_id << 32) | op_index;
+                stack.push(it.get_member_site(base, &chunk.names[*k as usize], site)?);
+            }
+            Op::StoreSlotFromSlot(dst, src) => {
+                let value = locals.get(*src as usize).cloned().unwrap_or(Value::Undefined);
+                if let Some(slot) = locals.get_mut(*dst as usize) {
+                    *slot = value.clone();
+                }
+                stack.push(value);
+            }
+            Op::UpdateSlotPop(id, inc) => {
+                let old = locals.get(*id as usize).cloned().unwrap_or(Value::Undefined);
+                let new = if let Value::BigInt(n) = &old {
+                    let value = if *inc { n.checked_add(1) } else { n.checked_sub(1) }
+                        .ok_or_else(|| JsError::range_error("BigInt overflow"))?;
+                    Value::BigInt(value)
+                } else {
+                    let number = it.to_number_value(&old)?;
+                    Value::Number(if *inc { number + 1.0 } else { number - 1.0 })
+                };
+                if let Some(slot) = locals.get_mut(*id as usize) {
+                    *slot = new;
+                }
+            }
+            Op::JumpIfBinaryFalse(op, target) => {
+                let right = stack.pop().unwrap_or(Value::Undefined);
+                let left = stack.pop().unwrap_or(Value::Undefined);
+                if !it.apply_binary(*op, left, right)?.truthy() {
+                    pc = *target;
+                }
+            }
+            Op::JumpIfSlotCmpFalse(a, b, op, target) => {
+                let left = locals.get(*a as usize).cloned().unwrap_or(Value::Undefined);
+                let right = locals.get(*b as usize).cloned().unwrap_or(Value::Undefined);
+                if !it.apply_binary(*op, left, right)?.truthy() {
+                    pc = *target;
+                }
+            }
+            Op::JumpIfSlotConstCmpFalse(a, k, op, const_first, target) => {
+                let slot = locals.get(*a as usize).cloned().unwrap_or(Value::Undefined);
+                let konst = chunk.consts[*k as usize].clone();
+                let (left, right) = if *const_first { (konst, slot) } else { (slot, konst) };
+                if !it.apply_binary(*op, left, right)?.truthy() {
+                    pc = *target;
+                }
+            }
             Op::Line(line) => it.current_line = *line,
             Op::Return => {
                 return Ok(Some(stack.pop().unwrap_or(Value::Undefined)));
@@ -1447,7 +1668,7 @@ mod profile {
     /// instructions, well under a nanosecond per op.
     const WINDOW: u64 = 64;
 
-    const NAMES: [&str; 37] = [
+    const NAMES: [&str; 46] = [
         "Const",
         "Undefined",
         "LoadThis",
@@ -1483,6 +1704,15 @@ mod profile {
         "UpdatePop",
         "LoadMemberStore",
         "StoreMemberFromName",
+        "LoadSlot2",
+        "BinarySlotConst",
+        "BinarySlots",
+        "GetSlot",
+        "StoreSlotFromSlot",
+        "UpdateSlotPop",
+        "JumpIfBinaryFalse",
+        "JumpIfSlotCmpFalse",
+        "JumpIfSlotConstCmpFalse",
         "Line",
         "Return",
     ];
@@ -1524,13 +1754,22 @@ mod profile {
             Op::UpdatePop(..) => 32,
             Op::LoadMemberStore(..) => 33,
             Op::StoreMemberFromName(..) => 34,
+            Op::LoadSlot2(..) => 37,
+            Op::BinarySlotConst(..) => 38,
+            Op::BinarySlots(..) => 39,
+            Op::GetSlot(..) => 40,
+            Op::StoreSlotFromSlot(..) => 41,
+            Op::UpdateSlotPop(..) => 42,
+            Op::JumpIfBinaryFalse(..) => 43,
+            Op::JumpIfSlotCmpFalse(..) => 44,
+            Op::JumpIfSlotConstCmpFalse(..) => 45,
             Op::Line(_) => 35,
             Op::Return => 36,
         }
     }
 
     struct Prof {
-        times: [Duration; 37],
+        times: [Duration; 46],
         funcs: HashMap<String, (u64, Duration)>,
         cur: String,
         /// Source line from the last `Op::Line` executed in this thread.
@@ -1553,7 +1792,7 @@ mod profile {
     impl Default for Prof {
         fn default() -> Prof {
             Prof {
-                times: [Duration::ZERO; 37],
+                times: [Duration::ZERO; 46],
                 funcs: HashMap::new(),
                 cur: String::new(),
                 cur_line: 0,
@@ -1580,7 +1819,7 @@ mod profile {
     /// Per-opcode counters. One relaxed `fetch_add` per dispatch keeps the
     /// counting under a few nanoseconds; the slower window bookkeeping runs
     /// once every `WINDOW` instructions.
-    static COUNTS: [AtomicU64; 37] = [const { AtomicU64::new(0) }; 37];
+    static COUNTS: [AtomicU64; 46] = [const { AtomicU64::new(0) }; 46];
     static OPS: AtomicU64 = AtomicU64::new(0);
     static ON: AtomicBool = AtomicBool::new(false);
     static CHECKED: AtomicBool = AtomicBool::new(false);
@@ -1699,7 +1938,7 @@ mod profile {
         if ops == 0 {
             return None;
         }
-        let counts: Vec<u64> = (0..37).map(|i| COUNTS[i].load(Ordering::Relaxed)).collect();
+        let counts: Vec<u64> = (0..46).map(|i| COUNTS[i].load(Ordering::Relaxed)).collect();
         PROF.try_with(|cell| {
             let p = cell.borrow();
             let total = p.span.max(Duration::from_nanos(1));
@@ -1716,7 +1955,7 @@ mod profile {
             ));
             out.push_str("@opcode time (self, sampled)\n");
             let mut rows: Vec<(usize, u64, Duration)> =
-                (0..37).map(|i| (i, counts[i], p.times[i])).collect();
+                (0..46).map(|i| (i, counts[i], p.times[i])).collect();
             rows.sort_by(|a, b| b.2.cmp(&a.2));
             for (i, count, time) in rows.iter().take(12) {
                 if *count == 0 {

@@ -5380,6 +5380,165 @@ impl Interp {
         }
     }
 
+    /// True when the expression contains a closure, class or direct `eval`
+    /// shape that could keep a per-iteration lexical binding alive.
+    fn expr_has_capture(expr: &Expr) -> bool {
+        match expr {
+            Expr::Function(_) | Expr::Class(_) => true,
+            Expr::Ident(name) => name == "eval" || name == "Function",
+            Expr::Number(_) | Expr::BigInt(_) | Expr::String(_) | Expr::Bool(_)
+            | Expr::Null | Expr::Undefined | Expr::This | Expr::NewTarget | Expr::Super
+            | Expr::Regex { .. } | Expr::ImportMeta => false,
+            Expr::Array(items) => items.iter().flatten().any(Self::expr_has_capture),
+            Expr::Object(props) => props.iter().any(|p| {
+                matches!(&p.key, PropKey::Computed(e) if Self::expr_has_capture(e))
+                    || p.value.as_ref().map(Self::expr_has_capture).unwrap_or(false)
+            }),
+            Expr::Template { exprs, .. } => exprs.iter().any(Self::expr_has_capture),
+            Expr::TaggedTemplate { tag, exprs, .. } => {
+                Self::expr_has_capture(tag) || exprs.iter().any(Self::expr_has_capture)
+            }
+            Expr::Unary(_, inner) => Self::expr_has_capture(inner),
+            Expr::Update { target, .. } => Self::expr_has_capture(target),
+            Expr::Binary(_, a, b) | Expr::Logical(_, a, b) | Expr::Assign(_, a, b) => {
+                Self::expr_has_capture(a) || Self::expr_has_capture(b)
+            }
+            Expr::Conditional(a, b, c) => {
+                Self::expr_has_capture(a) || Self::expr_has_capture(b) || Self::expr_has_capture(c)
+            }
+            Expr::Member { object, property, .. } => {
+                Self::expr_has_capture(object) || Self::expr_has_capture(property)
+            }
+            Expr::Chain { base, ops } => {
+                Self::expr_has_capture(base)
+                    || ops.iter().any(|op| match op {
+                        ChainOp::Member { property, .. } => Self::expr_has_capture(property),
+                        ChainOp::Call { args, .. } => args.iter().any(Self::expr_has_capture),
+                    })
+            }
+            Expr::Call { callee, args, .. } | Expr::New { callee, args } => {
+                Self::expr_has_capture(callee) || args.iter().any(Self::expr_has_capture)
+            }
+            Expr::Seq(items) => items.iter().any(Self::expr_has_capture),
+            Expr::Spread(inner) => Self::expr_has_capture(inner),
+            Expr::Await(inner, _) => Self::expr_has_capture(inner),
+            Expr::Yield { value, .. } => value.as_ref().map(|v| Self::expr_has_capture(v)).unwrap_or(false),
+            Expr::DynamicImport(inner) => Self::expr_has_capture(inner),
+            Expr::SuperCall(args) => args.iter().any(Self::expr_has_capture),
+        }
+    }
+
+    fn pattern_has_capture(pat: &Pattern) -> bool {
+        match pat {
+            Pattern::Ident(_) => false,
+            Pattern::Array { items, rest } => {
+                items.iter().flatten().any(Self::pattern_has_capture)
+                    || rest.as_ref().map(|r| Self::pattern_has_capture(r)).unwrap_or(false)
+            }
+            Pattern::Object { props, rest } => {
+                props.iter().any(|(key, p, default)| {
+                    matches!(key, PropKey::Computed(e) if Self::expr_has_capture(e))
+                        || p.as_ref().map(Self::pattern_has_capture).unwrap_or(false)
+                        || default.as_ref().map(Self::expr_has_capture).unwrap_or(false)
+                }) || rest.as_ref().map(|r| Self::pattern_has_capture(r)).unwrap_or(false)
+            }
+            Pattern::Default(inner, default) => {
+                Self::pattern_has_capture(inner) || Self::expr_has_capture(default)
+            }
+            Pattern::Rest(inner) => Self::pattern_has_capture(inner),
+        }
+    }
+
+    fn stmt_has_capture(stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::Located { stmt, .. } => Self::stmt_has_capture(stmt),
+            Stmt::Expr(e) | Stmt::Throw(e) => Self::expr_has_capture(e),
+            Stmt::Block(body) => body.iter().any(Self::stmt_has_capture),
+            Stmt::Empty | Stmt::Debugger | Stmt::Break(_) | Stmt::Continue(_) => false,
+            Stmt::Var { decls, .. } => decls.iter().any(|(pat, init)| {
+                Self::pattern_has_capture(pat)
+                    || init.as_ref().map(Self::expr_has_capture).unwrap_or(false)
+            }),
+            Stmt::FuncDecl(_) | Stmt::ClassDecl(_) => true,
+            Stmt::If { test, cons, alt } => {
+                Self::expr_has_capture(test)
+                    || Self::stmt_has_capture(cons)
+                    || alt.as_ref().map(|a| Self::stmt_has_capture(a)).unwrap_or(false)
+            }
+            Stmt::For { init, test, update, body } => {
+                init.as_ref().map(|i| Self::stmt_has_capture(i)).unwrap_or(false)
+                    || test.as_ref().map(Self::expr_has_capture).unwrap_or(false)
+                    || update.as_ref().map(Self::expr_has_capture).unwrap_or(false)
+                    || Self::stmt_has_capture(body)
+            }
+            Stmt::ForIn { left, right, body, .. } => {
+                (match left {
+                    ForLeft::Var(_, pat) | ForLeft::Pat(pat) => Self::pattern_has_capture(pat),
+                }) || Self::expr_has_capture(right)
+                    || Self::stmt_has_capture(body)
+            }
+            Stmt::While { test, body } | Stmt::DoWhile { body, test } => {
+                Self::expr_has_capture(test) || Self::stmt_has_capture(body)
+            }
+            Stmt::Return(value) => value.as_ref().map(Self::expr_has_capture).unwrap_or(false),
+            Stmt::Try { body, catch, finally } => {
+                Self::stmt_has_capture(body)
+                    || catch
+                        .as_ref()
+                        .map(|(pat, stmt)| {
+                            pat.as_ref().map(Self::pattern_has_capture).unwrap_or(false)
+                                || Self::stmt_has_capture(stmt)
+                        })
+                        .unwrap_or(false)
+                    || finally.as_ref().map(|f| Self::stmt_has_capture(f)).unwrap_or(false)
+            }
+            Stmt::Switch { disc, cases } => {
+                Self::expr_has_capture(disc)
+                    || cases.iter().any(|(test, body)| {
+                        test.as_ref().map(Self::expr_has_capture).unwrap_or(false)
+                            || body.iter().any(Self::stmt_has_capture)
+                    })
+            }
+            Stmt::Labeled { body, .. } => Self::stmt_has_capture(body),
+            Stmt::With { object, body } => {
+                Self::expr_has_capture(object) || Self::stmt_has_capture(body)
+            }
+        }
+    }
+
+    fn unwrap_stmt(mut stmt: &Stmt) -> &Stmt {
+        while let Stmt::Located { stmt: inner, .. } = stmt {
+            stmt = inner;
+        }
+        stmt
+    }
+
+    /// A block whose own lexical declarations are not captured can reuse one
+    /// block environment across loop iterations instead of allocating a new
+    /// one each time. Function and class declarations keep the normal path.
+    fn block_reusable_scope(body: &[Stmt]) -> bool {
+        let mut has_let = false;
+        for stmt in body {
+            match Self::unwrap_stmt(stmt) {
+                Stmt::Var { kind: VarKind::Let | VarKind::Const, .. } => has_let = true,
+                Stmt::FuncDecl(_) | Stmt::ClassDecl(_) => return false,
+                _ => {}
+            }
+        }
+        has_let
+    }
+
+    fn exec_reusable_block(&mut self, body: &[Stmt], env: &EnvRef) -> Result<Completion, JsError> {
+        env.borrow_mut().vars.clear();
+        for s in body {
+            match self.exec_stmt(s, env)? {
+                Completion::Normal => {}
+                other => return Ok(other),
+            }
+        }
+        Ok(Completion::Normal)
+    }
+
     pub(crate) fn block_needs_scope(body: &[Stmt]) -> bool {
         body.iter().any(|stmt| {
             let stmt = match stmt {
@@ -5490,24 +5649,48 @@ impl Interp {
             Stmt::For { init, test, update, body } => {
                 let label = self.loop_label.take();
                 let scoped = matches!(init.as_deref(), Some(Stmt::Var { kind: VarKind::Let | VarKind::Const, .. }));
+                let captures = test.as_ref().map(Self::expr_has_capture).unwrap_or(false)
+                    || update.as_ref().map(Self::expr_has_capture).unwrap_or(false)
+                    || Self::stmt_has_capture(body);
+                // No closure/eval in the loop can observe per-iteration
+                // binding identity, so one loop scope can serve every
+                // iteration. A captured loop keeps the fresh env per update.
+                let reuse = scoped && !captures;
                 let mut use_env = if scoped { Env::new_block(env.clone()) } else { env.clone() };
                 if let Some(i) = init {
                     self.exec_stmt(i, &use_env)?;
                 }
+                let reusable: Option<(&[Stmt], EnvRef)> = if reuse {
+                    if let Stmt::Block(stmts) = Self::unwrap_stmt(body) {
+                        if Self::block_reusable_scope(stmts) {
+                            Some((stmts.as_slice(), Env::new_block(use_env.clone())))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 loop {
                     if let Some(t) = test {
                         if !self.eval_expr(t, &use_env)?.truthy() {
                             break;
                         }
                     }
-                    match self.exec_stmt(body, &use_env)? {
+                    let completion = match &reusable {
+                        Some((stmts, benv)) => self.exec_reusable_block(stmts, benv)?,
+                        None => self.exec_stmt(body, &use_env)?,
+                    };
+                    match completion {
                         Completion::Normal => {}
                         Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => break,
                         Completion::Continue(l) if l.is_none() || l.as_deref() == label.as_deref() => {}
                         other => return Ok(other),
                     }
                     if let Some(u) = update {
-                        if scoped {
+                        if scoped && !reuse {
                             // A `let`/`const` loop variable is bound afresh
                             // before the update, so closures created in the
                             // body keep that iteration's value.
@@ -5557,9 +5740,26 @@ impl Interp {
             }
             Stmt::While { test, body } => {
                 let label = self.loop_label.take();
+                let reusable: Option<(&[Stmt], EnvRef)> = if !Self::stmt_has_capture(body) {
+                    if let Stmt::Block(stmts) = Self::unwrap_stmt(body) {
+                        if Self::block_reusable_scope(stmts) {
+                            Some((stmts.as_slice(), Env::new_block(env.clone())))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let mut guard = 0u64;
                 while self.eval_expr(test, env)?.truthy() {
-                    match self.exec_stmt(body, env)? {
+                    let completion = match &reusable {
+                        Some((stmts, benv)) => self.exec_reusable_block(stmts, benv)?,
+                        None => self.exec_stmt(body, env)?,
+                    };
+                    match completion {
                         Completion::Normal => {}
                         Completion::Break(l) if l.is_none() || l.as_deref() == label.as_deref() => break,
                         Completion::Continue(l) if l.is_none() || l.as_deref() == label.as_deref() => {}
