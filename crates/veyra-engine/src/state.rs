@@ -289,6 +289,18 @@ pub struct DomState {
     /// since the last layout flush. Their layout boxes are unchanged; geometry
     /// reads apply the transform lazily unless a scroll extent needs it.
     pub transform_dirty: HashSet<NodeId>,
+    /// Pending geometry mutations since the last real layout are only
+    /// childList changes under these element parents, so a read of a
+    /// fixed-size clipping block container's scroll metrics can be answered
+    /// from the cached tree without a flush. Any style/attribute geometry
+    /// change, text edit or other mutation clears this.
+    pub quick_childlist_ok: bool,
+    pub quick_childlist_roots: HashSet<NodeId>,
+    pub quick_style_pending: bool,
+    /// Geometry epoch for which the quick childList path collapsed pending
+    /// transforms the way a real flush would, so repeated pending childList
+    /// edits clear once and a later transform edit in the same epoch stays.
+    pub quick_cleared_geom_epoch: u64,
     /// Layout boxes built by synchronous geometry flushes (full layouts count
     /// every box; incremental flushes count rebuilt boxes).
     pub flush_boxes_laid: u64,
@@ -496,6 +508,10 @@ impl DomState {
             flush_tree: None,
             flush_dirty: HashSet::new(),
             transform_dirty: HashSet::new(),
+            quick_childlist_ok: true,
+            quick_childlist_roots: HashSet::new(),
+            quick_style_pending: false,
+            quick_cleared_geom_epoch: 0,
             flush_boxes_laid: 0,
             flush_layout_cpu_ns: 0,
             content_size: Size::ZERO,
@@ -597,6 +613,8 @@ impl DomState {
     /// for minutes.
     pub fn mark_node_dirty(&mut self, node: NodeId) {
         self.geom_epoch += 1;
+        self.quick_childlist_ok = false;
+        self.quick_childlist_roots.clear();
         self.layout_dirty.insert(node);
         self.flush_dirty.insert(node);
         self.mark_style_dirty(node);
@@ -623,6 +641,7 @@ impl DomState {
         }
         self.dirty = true;
         self.mutation_seq = self.mutation_seq.wrapping_add(1);
+        self.quick_style_pending = true;
         self.element_only.remove(&node);
         if self.dirty_nodes.len() < DIRTY_QUEUE_MAX {
             self.dirty_nodes.insert(node);
@@ -1233,6 +1252,10 @@ impl DomState {
         }
         if geom {
             self.geom_epoch += 1;
+            if self.quick_style_pending {
+                self.quick_childlist_ok = false;
+                self.quick_childlist_roots.clear();
+            }
             // `full` here means the changed styles need a full repaint (a
             // transform, opacity, stacking, position or pseudo-element change
             // can move pixels outside the changed box). It does not mean the
@@ -1250,6 +1273,7 @@ impl DomState {
         } else {
             self.paint_patch.extend(patched.iter().copied());
         }
+        self.quick_style_pending = false;
         self.restyle_patched_buf = patched;
         self.restyle_snapshots_buf = snapshots;
         self.restyle_stack_buf = stack;
@@ -1687,8 +1711,22 @@ impl DomState {
                     || a.starts_with("aria-")
                     || a.starts_with("data-")
             }).unwrap_or(false);
+        if style_only {
+            self.quick_style_pending = true;
+        }
         if !style_only {
             self.geom_epoch += 1;
+            if m.kind == "childList"
+                && self.doc.is_element(m.target)
+                && m.added.iter().chain(m.removed.iter()).all(|n| self.doc.is_element(*n))
+            {
+                if self.quick_childlist_ok {
+                    self.quick_childlist_roots.insert(m.target);
+                }
+            } else {
+                self.quick_childlist_ok = false;
+                self.quick_childlist_roots.clear();
+            }
             // Non-style attributes can move boxes without changing computed
             // style (an image's width, an input's size). Queue their target
             // for the incremental reflow so the geometry-read flush can try a

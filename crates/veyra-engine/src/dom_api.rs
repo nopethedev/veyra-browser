@@ -1340,6 +1340,9 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             // layout here made every scroll handler read after a DOM edit lay
             // out the page. Sizes and positions still flush below.
             if field <= 7 {
+                if let Some(v) = crate::page::Page::quick_geometry_value(st, n, field) {
+                    return Ok(Value::Number(v));
+                }
                 crate::page::Page::flush_layout(st);
                 if field == 6 || field == 7 {
                     // A pending transform can change a scroll container's
@@ -1895,7 +1898,9 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
         Ok(wrap(it, st, cur))
     });
     method(it, obj, "getBoundingClientRect", 0, state, node, |it, st, n, _| {
-        crate::page::Page::flush_layout(st);
+        if !crate::page::Page::quick_cached_rect_ok(st, n) {
+            crate::page::Page::flush_layout(st);
+        }
         let rect = geometry_of(st, n);
         let obj = it.object();
         if let Some(o) = obj.as_object() {

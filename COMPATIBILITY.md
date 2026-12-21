@@ -1169,3 +1169,37 @@ buffer-reuse attempt changed cached transform boxes and was not merged.
 Approximation boundary: the fast paths only cover the block shapes listed above;
 other shapes use full layout. Live and deterministic gains are not claimed
 outside the measured fixtures.
+
+
+## r154 flush-count cuts and wider block shapes (2026-12-21)
+
+- **Quick cached reads for childList edits in fixed-size clipping block
+  containers.** Pending element childList edits under a fixed-size block with
+  clipped `overflow-y` and simple fixed-height block children are answered for
+  that container's box/scroll metrics and for cached sibling rects without a
+  layout. Any style/attribute layout change, auto-height container, pending
+  transform epoch, text edit, descendant read or other shape still flushes.
+  Pending transforms settle once per geometry epoch exactly as a real flush.
+- **Horizontal padding-only fast path** for fixed border-box blocks; content-box
+  and mixed horizontal+vertical padding still take the full pass.
+- **Auto-height small width fast path**: accepted only when the measured height
+  stays equal; a width change that wraps text and changes height takes the full
+  pass (tested).
+- **Transform cache test added** pinning cached transformed child boxes across
+  padding/childList changes. Block patch still declines transformed children;
+  in-place mirror-buffer reuse / shared-prefix / copy-on-write children were not
+  merged (earlier reuse changed cached transform boxes; no neutral code kept).
+
+**Proven:** deterministic 9+9 checksum `-1171028155` identical. Flush calls
+202 -> 136 (spread 0), boxes 754 -> 655, flush ms 112.515 (spread 4.198) ->
+60.044 (spread 2.525), read ms 117.780 (spread 4.452) -> 87.217 (spread 3.895),
+layout-only ms 90.541 -> 55.464; full flushes 1 -> 1. The 66 removed flushes are
+quick-path childList reads; the 33 real row-height changes, padding/style
+flushes and transform epochs still flush. `flush_layout_full` remains 1
+(initial layout).
+
+**Unproven / left:** per-flush mirror clone/prefix traversal for ~400 children
+on child-set changes/padding and prefix text grouping remains; transform-bearing
+children still take the whole candidate path. Live 6+6 result is recorded in
+`docs/HANDOFF.md` and `artifacts/youtube/r154/live-summary.txt`; no live claim
+unless wall separates by larger spread; no v0.2.0-alpha.5 on that basis.
