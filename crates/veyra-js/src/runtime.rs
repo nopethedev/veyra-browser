@@ -2580,8 +2580,8 @@ impl Interp {
                 // Direct-slot call path: a leaf function whose parameters and
                 // `var`s are all VM slots cannot expose its environment, so
                 // skip binding parameters, hoisting the body and looking the
-                // slots back up on every call. Globals and `this` still use
-                // the fresh child environment.
+                // slots back up on every call. A body that never touches the
+                // environment also skips allocating the child `Env` entirely.
                 if chunk.slot_plan_ok
                     && !chunk.slot_names.is_empty()
                     && !f.node.self_bind
@@ -2592,14 +2592,6 @@ impl Interp {
                     && f.super_proto.is_none()
                     && f.fields.is_empty()
                 {
-                    let this = if f.node.is_arrow {
-                        env_this(&f.closure)
-                    } else if this_arg.is_nullish() {
-                        Value::Object(self.global.clone())
-                    } else {
-                        this_arg
-                    };
-                    let env = Env::new(Some(f.closure.clone()), this, true);
                     let mut locals = Vec::with_capacity(chunk.slot_names.len());
                     for i in 0..chunk.slot_names.len() {
                         let value = if i < chunk.param_count {
@@ -2609,6 +2601,31 @@ impl Interp {
                         };
                         locals.push(value);
                     }
+                    let call_this = |arrow: bool, this_arg: Value, global: &ObjRef| {
+                        if arrow {
+                            env_this(&f.closure)
+                        } else if this_arg.is_nullish() {
+                            Value::Object(global.clone())
+                        } else {
+                            this_arg
+                        }
+                    };
+                    if !chunk.uses_env {
+                        let this = if chunk.uses_this {
+                            call_this(f.node.is_arrow, this_arg, &self.global)
+                        } else {
+                            Value::Undefined
+                        };
+                        self.bytecode_fast_calls += 1;
+                        return match crate::bytecode::run_with_locals_no_env(
+                            self, &chunk, &this, false, locals,
+                        )? {
+                            Some(value) => Ok(value),
+                            None => Ok(Value::Undefined),
+                        };
+                    }
+                    let this = call_this(f.node.is_arrow, this_arg, &self.global);
+                    let env = Env::new(Some(f.closure.clone()), this, true);
                     self.bytecode_fast_calls += 1;
                     return match crate::bytecode::run_with_locals(self, &chunk, &env, false, locals)? {
                         Some(value) => Ok(value),

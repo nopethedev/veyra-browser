@@ -124,6 +124,48 @@ fn bytecode_direct_slots_match_tree_walker_for_nested_vars() {
 }
 
 #[test]
+fn bytecode_direct_slots_odd_cases_match_tree_walker() {
+    let src = r#"
+        function args(a, b) { return [a, b, a + b].join(','); }
+        function thisRead() { return (this.tag === undefined ? 'global' : this.tag) + ':' + (typeof this); }
+        function globalRead(a) { return a + GLOBAL; }
+        function lexical(a) { let x = a + 1; const y = x * 2; return y; }
+        function mutate(a) { var x = a; { var y = x + 1; for (var i = 0; i < 2; i++) { x += i; } } return x + y; }
+        function closure(start) { var n = start; return function () { return ++n; }; }
+        function props(o, v) { var old = o.a; o.a = v; o.b = old + v; return o.a + o.b; }
+        GLOBAL = 10;
+        var obj = { tag: 't', a: 1, b: 2 };
+        var c = closure(5);
+        result = [
+            args(7), args(7, 8, 9), args(),
+            thisRead.call(obj), thisRead(),
+            globalRead(2), lexical(4), mutate(3),
+            c(), c(),
+            props(obj, 4), obj.a, obj.b
+        ].join('|');
+    "#;
+    let (interpreted, _) = run_mode(src, false);
+    let (compiled, _) = run_mode(src, true);
+    assert_eq!(compiled, interpreted);
+    assert_eq!(compiled, "7,,NaN|7,8,15|,,NaN|t:object|global:object|12|10|8|6|7|9|4|5");
+
+    let mut it = Interp::new(Box::new(NullHost::default()));
+    it.eval_script(r#"
+        GLOBAL = 10;
+        function args(a, b) { return [a, b, a + b].join(','); }
+        function thisRead() { return this.tag === undefined ? 'global' : this.tag; }
+        function globalRead(a) { return a + GLOBAL; }
+        function lexical(a) { let x = a + 1; return x; }
+        function closure(start) { var n = start; return function () { return ++n; }; }
+        var obj = { tag: 't' };
+        result = [args(1), thisRead.call(obj), thisRead(), globalRead(2), lexical(4), closure(5)()].join('|');
+    "#).unwrap();
+    assert!(it.bytecode_fast_calls >= 3, "direct-slot path should run the leaf calls, got {}", it.bytecode_fast_calls);
+    let out = it.get_global("result").map(|v| it.to_string(&v).unwrap()).unwrap_or_default();
+    assert_eq!(out, "1,,NaN|t|global|12|5|6");
+}
+
+#[test]
 fn member_cache_matches_uncached_lookup() {
     let src = r#"
         var out = [];

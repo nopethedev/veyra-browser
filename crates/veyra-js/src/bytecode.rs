@@ -50,6 +50,11 @@ pub(crate) struct Chunk {
     /// environment. The first `param_count` slots are the parameters.
     pub(crate) slot_plan_ok: bool,
     pub(crate) param_count: usize,
+    /// True when some instruction reads or writes the environment. A direct
+    /// slot call can skip allocating the child environment when this is false.
+    pub(crate) uses_env: bool,
+    /// True when the body reads `this`.
+    pub(crate) uses_this: bool,
 }
 
 #[derive(Debug)]
@@ -284,6 +289,25 @@ impl Compiler {
 
     fn finish(self) -> Chunk {
         static NEXT_CACHE_ID: AtomicU64 = AtomicU64::new(1);
+        let uses_env = self.ops.iter().any(|op| {
+            matches!(
+                op,
+                Op::Load(_)
+                    | Op::Store(_)
+                    | Op::TypeOfName(_)
+                    | Op::DeclareVar(_)
+                    | Op::DeclareLexical(..)
+                    | Op::Closure(_)
+                    | Op::Update(..)
+                    | Op::LoadBinaryStore(..)
+                    | Op::JumpIfNameConstFalse(..)
+                    | Op::LoadNameConstBinaryStore(..)
+                    | Op::UpdatePop(..)
+                    | Op::LoadMemberStore(..)
+                    | Op::StoreMemberFromName(..)
+            )
+        });
+        let uses_this = self.ops.iter().any(|op| matches!(op, Op::LoadThis));
         Chunk {
             cache_id: NEXT_CACHE_ID.fetch_add(1, Ordering::Relaxed),
             name: self.name,
@@ -294,6 +318,8 @@ impl Compiler {
             slot_names: self.slot_names,
             slot_plan_ok: self.slot_plan_ok,
             param_count: self.param_count,
+            uses_env,
+            uses_this,
         }
     }
 
@@ -1062,6 +1088,36 @@ pub(crate) fn run_with_locals(
     keep_last: bool,
     locals: Vec<Value>,
 ) -> Result<Option<Value>, JsError> {
+    run_chunk(it, chunk, Some(env), None, keep_last, locals)
+}
+
+/// Run a function chunk that never touches the environment (all locals are
+/// slots and the body has no free names or lexical declarations). No child
+/// `Env` is allocated for the call; `this` is passed directly for `LoadThis`.
+pub(crate) fn run_with_locals_no_env(
+    it: &mut Interp,
+    chunk: &Chunk,
+    this: &Value,
+    keep_last: bool,
+    locals: Vec<Value>,
+) -> Result<Option<Value>, JsError> {
+    run_chunk(it, chunk, None, Some(this), keep_last, locals)
+}
+
+fn need_env<'a>(env: Option<&'a EnvRef>) -> Result<&'a EnvRef, JsError> {
+    env.ok_or_else(|| {
+        JsError::type_error("compiled function without an environment ran an environment instruction")
+    })
+}
+
+fn run_chunk(
+    it: &mut Interp,
+    chunk: &Chunk,
+    env: Option<&EnvRef>,
+    this: Option<&Value>,
+    keep_last: bool,
+    locals: Vec<Value>,
+) -> Result<Option<Value>, JsError> {
     it.bytecode_runs += 1;
     let _prof = ProfScope(profile::enter(&chunk.name));
     let mut stack: Vec<Value> = Vec::with_capacity(16);
@@ -1081,18 +1137,24 @@ pub(crate) fn run_with_locals(
         match op {
             Op::Const(id) => stack.push(chunk.consts[*id as usize].clone()),
             Op::Undefined => stack.push(Value::Undefined),
-            Op::LoadThis => stack.push(crate::value::env_this(env)),
+            Op::LoadThis => stack.push(match env {
+                Some(env) => crate::value::env_this(env),
+                None => this.cloned().unwrap_or(Value::Undefined),
+            }),
             Op::Load(id) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 stack.push(load_name(it, env, name)?);
             }
             Op::Store(id) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 let value = stack.pop().unwrap_or(Value::Undefined);
                 store_name(it, env, name, value.clone())?;
                 stack.push(value);
             }
             Op::TypeOfName(id) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 let known = lookup(env, name).is_some()
                     || it
@@ -1111,6 +1173,7 @@ pub(crate) fn run_with_locals(
                 }
             }
             Op::DeclareVar(id) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 let value = stack.pop().unwrap_or(Value::Undefined);
                 // `var` is hoisted before the body runs, so the binding already
@@ -1123,6 +1186,7 @@ pub(crate) fn run_with_locals(
                 }
             }
             Op::DeclareLexical(id, mutable) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 let value = stack.pop().unwrap_or(Value::Undefined);
                 declare_lexical(env, name, value, *mutable);
@@ -1209,11 +1273,13 @@ pub(crate) fn run_with_locals(
             }
             Op::ObjectStart => stack.push(it.object()),
             Op::Closure(id) => {
+                let env = need_env(env)?;
                 let node = chunk.fns[*id as usize].clone();
                 let is_arrow = node.is_arrow;
                 stack.push(it.make_user_function(node, env.clone(), is_arrow, None));
             }
             Op::LoadBinaryStore(target, source, op) => {
+                let env = need_env(env)?;
                 let target = &chunk.names[*target as usize];
                 let source = &chunk.names[*source as usize];
                 let left = load_name(it, env, target)?;
@@ -1223,6 +1289,7 @@ pub(crate) fn run_with_locals(
                 stack.push(value);
             }
             Op::JumpIfNameConstFalse(name, constant, op, target) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*name as usize];
                 let left = load_name(it, env, name)?;
                 let right = chunk.consts[*constant as usize].clone();
@@ -1231,6 +1298,7 @@ pub(crate) fn run_with_locals(
                 }
             }
             Op::LoadNameConstBinaryStore(target, constant, op, const_first) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*target as usize];
                 let left = load_name(it, env, name)?;
                 let right = chunk.consts[*constant as usize].clone();
@@ -1242,6 +1310,7 @@ pub(crate) fn run_with_locals(
                 store_name(it, env, name, value)?;
             }
             Op::UpdatePop(id, inc) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 let old = load_name(it, env, name)?;
                 let new = if let Value::BigInt(n) = &old {
@@ -1255,12 +1324,14 @@ pub(crate) fn run_with_locals(
                 store_name(it, env, name, new)?;
             }
             Op::LoadMemberStore(object, key, target) => {
+                let env = need_env(env)?;
                 let base = load_name(it, env, &chunk.names[*object as usize])?;
                 let site = (chunk.cache_id << 32) | op_index;
                 let value = it.get_member_site(base, &chunk.names[*key as usize], site)?;
                 store_name(it, env, &chunk.names[*target as usize], value)?;
             }
             Op::StoreMemberFromName(object, key, value) => {
+                let env = need_env(env)?;
                 let base = load_name(it, env, &chunk.names[*object as usize])?;
                 let held = load_name(it, env, &chunk.names[*value as usize])?;
                 let site = (chunk.cache_id << 32) | op_index;
@@ -1304,6 +1375,7 @@ pub(crate) fn run_with_locals(
                 stack.push(if *prefix { new } else { old });
             }
             Op::Update(id, inc, prefix) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 let old = load_name(it, env, name)?;
                 let new = if let Value::BigInt(n) = &old {
