@@ -278,7 +278,7 @@ fn resolve_layer_path<'b>(mut b: &'b LayoutBox, path: &[usize]) -> Option<&'b La
 
 fn tree_count_boxes(tree: &LayoutTree) -> usize {
     fn walk(b: &LayoutBox) -> usize {
-        1 + b.children.iter().map(walk).sum::<usize>()
+        1 + b.children.iter().map(|c| walk(c)).sum::<usize>()
     }
     tree.root.as_ref().map(walk).unwrap_or(0)
 }
@@ -581,7 +581,7 @@ struct Painter<'a> {
     offset: Point,
     clip: Vec<Rect>,
     snapshot: Rc<PaintSnapshot>,
-    all_texts: &'a [TextFragment],
+    all_texts: &'a [std::rc::Rc<TextFragment>],
     layer_budget: u32,
     /// Rasterised inline SVG artwork keyed by source identity, pixel size and
     /// colour, so a repeated icon is only drawn once.
@@ -949,7 +949,7 @@ impl<'a> Painter<'a> {
                     .snapshot
                     .texts
                     .get(&Some(node))
-                    .map(|v| v.iter().map(|&i| &all[i as usize]).collect())
+                    .map(|v| v.iter().map(|&i| all[i as usize].as_ref()).collect())
                     .unwrap_or_default();
                 self.paint_clipped_text(b, &frags);
             } else {

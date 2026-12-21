@@ -882,3 +882,141 @@ fn r154_transform_cache_boxes_stay_exact_across_patch_and_padding() {
     assert!(flushes(&page).0 > before_child.0, "child removal flushes");
     assert_boxes_exact(&mut page, "transform cache after child removal");
 }
+
+#[test]
+fn r155_auto_height_ancestor_shrink_matches_full_layout() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let initial = eval(
+        &mut page,
+        r#"
+        (function () {
+          document.body.innerHTML =
+            '<div id="ao" style="width:200px">' +
+              '<div id="aa" style="width:200px;line-height:20px">' +
+                '<div class="ar" style="height:20px"></div>' +
+                '<div class="ar" style="height:20px"></div>' +
+                '<div class="ar" style="height:20px"></div>' +
+              '</div>' +
+              '<div id="abelow" style="height:740px"></div>' +
+            '</div>';
+          window.__ao = { auto: document.getElementById('aa'), below: document.getElementById('abelow') };
+          document.body.getBoundingClientRect();
+          const ao = document.getElementById('ao').getBoundingClientRect();
+          const below = window.__ao.below.getBoundingClientRect();
+          return JSON.stringify({ outerH: ao.height, belowY: below.y });
+        })();
+        "#,
+    );
+    assert_eq!(initial, r#"{"outerH":800,"belowY":60}"#, "r155 auto ancestor initial");
+    assert_boxes_exact(&mut page, "r155 auto ancestor initial");
+
+    // Remove one row from the auto-height block. Its height shrinks by 20px,
+    // which shrinks the auto-height ancestors above and moves the tall block
+    // below the viewport up. The incremental path must not leave stale
+    // ancestor boxes; it must fall back to a full pass when the shrink would
+    // change the read.
+    let before = flushes(&page);
+    let out = eval(
+        &mut page,
+        r#"
+        (function () {
+          const a = window.__ao;
+          a.auto.removeChild(a.auto.lastElementChild);
+          const ao = document.getElementById('ao').getBoundingClientRect();
+          const body = document.body.getBoundingClientRect();
+          const below = a.below.getBoundingClientRect();
+          return JSON.stringify({
+            outerH: ao.height,
+            bodyH: body.height,
+            belowY: below.y,
+            scrollH: document.documentElement.scrollHeight
+          });
+        })();
+        "#,
+    );
+    assert_eq!(
+        out,
+        r#"{"outerH":780,"bodyH":800,"belowY":40,"scrollH":800}"#,
+        "r155 auto ancestor shrink read"
+    );
+    assert!(flushes(&page).0 > before.0, "auto ancestor shrink flushes");
+    assert_boxes_exact(&mut page, "r155 auto ancestor shrink");
+}
+
+#[test]
+fn r155_shared_child_and_text_mirror_entries_are_not_copied() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let initial = eval(
+        &mut page,
+        r#"
+        (function () {
+          const sc = document.createElement('div');
+          sc.id = 'r155-sc';
+          sc.setAttribute('style', 'box-sizing:border-box;width:200px;height:100px;overflow:auto;padding:0');
+          document.body.appendChild(sc);
+          for (let i = 0; i < 80; i++) {
+            const row = document.createElement('div');
+            row.textContent = 'row ' + i;
+            row.style.cssText = 'height:20px;line-height:20px';
+            sc.appendChild(row);
+          }
+          window.__r155sc = sc;
+          document.body.getBoundingClientRect();
+          return String(sc.scrollHeight);
+        })();
+        "#,
+    );
+    assert_eq!(initial, "1600", "r155 shared mirror initial");
+
+    // ChildList removal and padding change reuse the unchanged children and
+    // their text runs; no shared mirror entry may be copied. A descendant
+    // rect read forces the real incremental flush (scrollHeight alone uses
+    // the r154 quick childList read path).
+    veyra_layout::layout::reset_mirror_copy_counters();
+    let removed = eval(
+        &mut page,
+        r#"
+        (function () {
+          const sc = window.__r155sc;
+          sc.children[10].remove();
+          sc.children[0].getBoundingClientRect();
+          return String(sc.scrollHeight);
+        })();
+        "#,
+    );
+    assert_eq!(removed, "1580", "r155 shared mirror removal scrollHeight");
+    assert_eq!(
+        veyra_layout::layout::mirror_box_copy_count(),
+        0,
+        "unchanged child mirror boxes must be shared, not copied"
+    );
+    assert_eq!(
+        veyra_layout::layout::mirror_text_copy_count(),
+        0,
+        "unchanged text runs must be shared, not copied"
+    );
+
+    veyra_layout::layout::reset_mirror_copy_counters();
+    let padded = eval(
+        &mut page,
+        r#"
+        (function () {
+          const sc = window.__r155sc;
+          sc.style.paddingTop = '6px';
+          return String(sc.scrollHeight);
+        })();
+        "#,
+    );
+    assert_eq!(padded, "1586", "r155 shared mirror padding scrollHeight");
+    assert_eq!(
+        veyra_layout::layout::mirror_box_copy_count(),
+        0,
+        "padding patch must share unchanged child mirror boxes"
+    );
+    assert_eq!(
+        veyra_layout::layout::mirror_text_copy_count(),
+        0,
+        "padding patch must share unchanged text runs"
+    );
+    assert_boxes_exact(&mut page, "r155 shared mirror removal and padding");
+}

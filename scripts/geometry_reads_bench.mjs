@@ -30,14 +30,16 @@ function runOne(side, bin, idx) {
     process.exit(1);
   }
   rows.push({ side, idx, ...d });
-  console.log(`${side}-${idx} checksum=${d.result.checksum} reads=${d.result.reads} flush_calls=${d.flush_calls} full_flush_calls=${d.full_flush_calls} boxes_laid=${d.boxes_laid} flush_ms=${d.flush_ms} flush_cpu_ms=${d.flush_cpu_ms} read_ms=${d.result.read_ms} layout_only_ms=${d.flush_layout_only_ms} full_layouts=${d.full_layouts} subtree_layouts=${d.subtree_layouts} errors=${d.errors}`);
+  console.log(`${side}-${idx} checksum=${d.result.checksum} reads=${d.result.reads} flush_calls=${d.flush_calls} full_flush_calls=${d.full_flush_calls} boxes_laid=${d.boxes_laid} mirror_copies=${d.mirror_copies ?? 'n/a'} mirror_text_copies=${d.mirror_text_copies ?? 'n/a'} flush_ms=${d.flush_ms} flush_cpu_ms=${d.flush_cpu_ms} read_ms=${d.result.read_ms} layout_only_ms=${d.flush_layout_only_ms} full_layouts=${d.full_layouts} subtree_layouts=${d.subtree_layouts} errors=${d.errors}`);
 }
 for (let pos = 1; pos <= runs * 2; pos++) {
   if (pos % 2 === 1) runOne('base', base, (pos + 1) / 2);
   else runOne('branch', branch, pos / 2);
 }
 function stats(side, key) {
-  const v = rows.filter(r => r.side === side).map(r => Number(key === 'checksum' ? r.result.checksum : key === 'read_ms' ? r.result.read_ms : r[key] || 0)).sort((a, b) => a - b);
+  const raw = rows.filter(r => r.side === side).map(r => key === 'checksum' ? r.result.checksum : key === 'read_ms' ? r.result.read_ms : r[key]);
+  if (raw.some(x => x === undefined)) return null;
+  const v = raw.map(Number).sort((a, b) => a - b);
   const n = v.length;
   const median = n % 2 ? v[(n - 1) / 2] : (v[n / 2 - 1] + v[n / 2]) / 2;
   return { min: v[0], median, max: v[n - 1], spread: v[n - 1] - v[0] };
@@ -45,8 +47,12 @@ function stats(side, key) {
 const baseChecksums = [...new Set(rows.filter(r => r.side === 'base').map(r => r.result.checksum))];
 const branchChecksums = [...new Set(rows.filter(r => r.side === 'branch').map(r => r.result.checksum))];
 console.log(`CHECKSUMS base=${JSON.stringify(baseChecksums)} branch=${JSON.stringify(branchChecksums)} equal=${baseChecksums.length === 1 && branchChecksums.length === 1 && baseChecksums[0] === branchChecksums[0]}`);
-for (const key of ['flush_calls', 'full_flush_calls', 'boxes_laid', 'flush_ms', 'flush_cpu_ms', 'read_ms', 'flush_layout_only_ms', 'full_layouts', 'subtree_layouts']) {
+for (const key of ['flush_calls', 'full_flush_calls', 'boxes_laid', 'mirror_copies', 'mirror_text_copies', 'flush_ms', 'flush_cpu_ms', 'read_ms', 'flush_layout_only_ms', 'full_layouts', 'subtree_layouts']) {
   const b = stats('base', key), c = stats('branch', key);
+  if (!b || !c) {
+    console.log(`SUMMARY ${key}: base=${b ? `med=${b.median} spread=${b.spread}` : 'not-recorded'} | branch=${c ? `med=${c.median} spread=${c.spread}` : 'not-recorded'}`);
+    continue;
+  }
   const delta = c.median - b.median, larger = Math.max(b.spread, c.spread);
   console.log(`SUMMARY ${key}: base min=${b.min} med=${b.median} max=${b.max} spread=${b.spread} | branch min=${c.min} med=${c.median} max=${c.max} spread=${c.spread} | delta_med=${delta.toFixed(4)} larger_spread=${larger.toFixed(4)} separated=${Math.abs(delta) > larger}`);
 }
