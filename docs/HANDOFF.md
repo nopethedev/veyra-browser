@@ -6378,3 +6378,31 @@ black with a play button. Evidence: `artifacts/youtube/watch-media.log`,
   deterministic checksum (cached transform boxes) and was dropped. Fast paths
   are limited to the fixed-height block shapes; everything else falls back to
   full layout. Evidence in `artifacts/youtube/r153/`.
+
+
+## r154 flush counts and block shapes (2026-12-21, branch `r154-flush-counts`)
+
+- Pull check: `origin/main` fetched, no new remote commits (remote stays
+  `f688639`; local main contains r151-r153 commits; push hold kept).
+- Deterministic 9+9: checksum `-1171028155` equal; flush calls 202 -> 136
+  (spread 0); full flushes 1 -> 1; boxes 754 -> 655; flush ms 112.515
+  (spread 4.198) -> 60.044 (spread 2.525); read ms 117.780 (spread 4.452) ->
+  87.217 (spread 3.895); layout-only ms 90.541 -> 55.464.
+- Profile of base 202: 1 initial full + 201 incremental (33 real row-height
+  changes, 56 row removals, 56 wrap detaches, 56 wrap reinsert/padding/stage
+  ticks). Quick childList read path removes 66; real layout mutations still
+  flush; auto-height and mixed padding hard cases keep full fallback.
+- Test added pinning cached transform boxes exactly; block patch still declines
+  transformed children, so no reuse change was kept. Mirror clone/prefix
+  grouping remains left; shared-prefix/copy-on-write child storage was not
+  implemented.
+- Gates: cargo test --workspace x2 (934 passed, 0 failed each), conformance
+  155/155, testsite 164/164 both engines, testsite perf row box/exact diffs 0
+  (`errors=1` boom fixture only) and bottom bytes 0, paint x3 clean, scroll
+  repaint 9/9, offline 9 runs boxes identical (27,611 watch / 24,039 flex) and
+  diff 0.
+- Live 6+6 (12/12 valid): wall median 59,620 ms (spread 25,710) base vs 60,020
+  ms (spread 16,480) branch, delta +393 ms, not separated by larger spread;
+  layout 13,220 vs 15,320 ms (spread 2,629/5,105), flush 19,210 vs 16,590 ms
+  (spread 13,130/10,760), full flushes 5 vs 5, boxes 19,710 vs 19,270: none
+  separated. No live claim; **no v0.2.0-alpha.5**.

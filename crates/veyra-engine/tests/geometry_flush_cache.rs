@@ -256,6 +256,7 @@ fn block_child_patch_matches_full_layout_and_still_flushes() {
           const row = p.rows[9];
           p.next = row.nextSibling;
           row.parentNode.removeChild(row);
+          p.rows[10].getBoundingClientRect();
           return String(p.sc.scrollHeight);
         })();
         "#,
@@ -270,6 +271,7 @@ fn block_child_patch_matches_full_layout_and_still_flushes() {
         (function () {
           const p = window.__patch;
           p.sc.insertBefore(p.rows[9], p.next);
+          p.rows[10].getBoundingClientRect();
           return String(p.sc.scrollHeight);
         })();
         "#,
@@ -286,6 +288,7 @@ fn block_child_patch_matches_full_layout_and_still_flushes() {
         (function () {
           const p = window.__patch;
           p.sc.removeChild(p.wrap);
+          p.rows[10].getBoundingClientRect();
           return String(p.sc.scrollHeight);
         })();
         "#,
@@ -302,6 +305,7 @@ fn block_child_patch_matches_full_layout_and_still_flushes() {
           p.rows[0].parentNode.removeChild(p.rows[0]);
           p.wrap.appendChild(p.rows[0]);
           p.sc.insertBefore(p.wrap, p.rows[1]);
+          p.rows[10].getBoundingClientRect();
           return String(p.sc.scrollHeight);
         })();
         "#,
@@ -492,7 +496,7 @@ fn r153_padding_width_fast_paths_exact_and_hard_cases_still_full_flush() {
     );
     assert_eq!(hp, "100", "r153 horizontal padding box");
     assert_eq!(flushes(&page).0, before_h.0 + 1, "r153 horizontal padding flushes once");
-    assert_eq!(flushes(&page).1, before_h.1 + 1, "r153 horizontal padding takes the full pass");
+    assert_eq!(flushes(&page).1, before_h.1, "r154 horizontal border-box padding stays incremental");
     assert_boxes_exact(&mut page, "r153 horizontal padding");
 
     // Content-box vertical padding changes the outer height: full pass.
@@ -595,4 +599,286 @@ fn r153_changed_child_still_forces_block_patch_rebuild() {
         "a changed child must lay out at least one fresh box"
     );
     assert_boxes_exact(&mut page, "r153 changed child");
+}
+
+#[test]
+fn r154_quick_childlist_reads_are_exact_and_hard_containers_still_flush() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let initial = eval(
+        &mut page,
+        r#"
+        (function () {
+          document.body.innerHTML =
+            '<div id="qs" style="box-sizing:border-box;width:200px;height:100px;overflow-y:auto">' +
+              '<div class="qr" style="height:20px"></div>' +
+              '<div class="qr" style="height:20px"></div>' +
+              '<div class="qr" style="height:20px"></div>' +
+            '</div>' +
+            '<div id="qs-target" style="height:10px"></div>' +
+            '<div id="qwrap" style="height:200px">' +
+              '<div id="qauto" style="width:200px">' +
+                '<div class="qr" style="height:20px"></div>' +
+                '<div class="qr" style="height:20px"></div>' +
+                '<div class="qr" style="height:20px"></div>' +
+              '</div>' +
+            '</div>';
+          window.__q = { sc: document.getElementById('qs'), auto: document.getElementById('qauto'), target: document.getElementById('qs-target') };
+          return JSON.stringify([window.__q.sc.scrollHeight, window.__q.auto.offsetHeight, window.__q.target.getBoundingClientRect().y]);
+        })();
+        "#,
+    );
+    assert_eq!(initial, "[100,60,100]", "r154 quick initial");
+    assert_boxes_exact(&mut page, "r154 quick initial");
+    let target_y = eval(&mut page, "String(window.__q.target.getBoundingClientRect().y)");
+
+    // Removing a fixed-height child and reading the fixed-size clipping
+    // container's scroll/box metrics and a sibling rect must be exact without
+    // a flush; the pending childList edit stays queued.
+    let before = flushes(&page);
+    let removed = eval(
+        &mut page,
+        r#"
+        (function () {
+          const q = window.__q;
+          q.row = q.sc.children[1];
+          q.next = q.row.nextSibling;
+          q.sc.removeChild(q.row);
+          const r = q.target.getBoundingClientRect();
+          return JSON.stringify([q.sc.scrollHeight, q.sc.offsetHeight, q.sc.clientHeight, r.y]);
+        })();
+        "#,
+    );
+    assert_eq!(removed, format!("[100,100,100,{target_y}]"), "r154 remove read");
+    assert_eq!(flushes(&page), before, "fixed clipping container removal stays on cached read path");
+
+    let reinserted = eval(
+        &mut page,
+        r#"
+        (function () {
+          const q = window.__q;
+          q.sc.insertBefore(q.row, q.next);
+          return String(q.sc.scrollHeight);
+        })();
+        "#,
+    );
+    assert_eq!(reinserted, "100", "r154 reinsert read");
+    assert_eq!(flushes(&page), before, "reinsert read stays on cached read path");
+
+    // Reading a box inside the container must still flush before answering.
+    let child_y = eval(&mut page, "String(window.__q.sc.children[1].getBoundingClientRect().y)");
+    assert!(flushes(&page).0 > before.0, "descendant read must flush");
+    assert_eq!(child_y, "20", "child y after reinsert");
+    assert_boxes_exact(&mut page, "r154 after quick reinsert");
+
+    // An auto-height container cannot use the quick childList path: removing a
+    // row changes its height and must flush before the read.
+    let before_auto = flushes(&page);
+    let auto_out = eval(
+        &mut page,
+        r#"
+        (function () {
+          const q = window.__q;
+          q.auto.removeChild(q.auto.lastElementChild);
+          return JSON.stringify([q.auto.offsetHeight, q.auto.getBoundingClientRect().height]);
+        })();
+        "#,
+    );
+    assert_eq!(auto_out, "[40,40]", "auto-height removal read");
+    assert_eq!(flushes(&page).0, before_auto.0 + 1, "auto-height container must flush");
+    assert_boxes_exact(&mut page, "r154 auto-height removal");
+}
+
+#[test]
+fn r154_auto_height_width_fast_path_and_height_change_full_fallback() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let initial = eval(
+        &mut page,
+        r#"
+        (function () {
+          document.body.innerHTML =
+            '<div id="aw" style="width:200px;line-height:20px">wide text</div>';
+          const aw = document.getElementById('aw');
+          window.__aw = aw;
+          const r = aw.getBoundingClientRect();
+          return JSON.stringify([r.width, r.height]);
+        })();
+        "#,
+    );
+    assert_eq!(initial, r#"[200,20]"#, "auto-height initial");
+    assert_boxes_exact(&mut page, "auto-height initial");
+
+    // Width-only change with the same measured height is an incremental
+    // reflow of the small block, not a full flush.
+    let before = flushes(&page);
+    let same_h = eval(
+        &mut page,
+        r#"
+        (function () {
+          const aw = window.__aw;
+          aw.style.width = '220px';
+          const r = aw.getBoundingClientRect();
+          return JSON.stringify([r.width, r.height]);
+        })();
+        "#,
+    );
+    assert_eq!(same_h, r#"[220,20]"#, "auto-height same-height width read");
+    assert_eq!(flushes(&page).0, before.0 + 1, "auto-height unchanged width change flushes once");
+    assert_eq!(flushes(&page).1, before.1, "auto-height unchanged width change stays incremental");
+    assert_boxes_exact(&mut page, "auto-height same-height width change");
+
+    // Width change that wraps the text and changes the height cannot be
+    // accepted by the cache; it must take the full layout pass.
+    let before_wrap = flushes(&page);
+    let wrapped = eval(
+        &mut page,
+        r#"
+        (function () {
+          const aw = window.__aw;
+          aw.style.width = '24px';
+          const r = aw.getBoundingClientRect();
+          return JSON.stringify([r.width, r.height]);
+        })();
+        "#,
+    );
+    assert_eq!(wrapped, r#"[24,40]"#, "auto-height wrapped width read");
+    assert_eq!(flushes(&page).1, before_wrap.1 + 1, "auto-height height change takes the full pass");
+    assert_boxes_exact(&mut page, "auto-height wrapped width change");
+}
+
+#[test]
+fn r154_horizontal_padding_fast_path_and_hard_cases_still_full() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let initial = eval(
+        &mut page,
+        r#"
+        (function () {
+          document.body.innerHTML =
+            '<div id="hp" style="box-sizing:border-box;width:200px;height:100px;padding:0">' +
+              '<div id="hpc" style="height:20px"></div>' +
+            '</div>' +
+            '<div id="hcx" style="box-sizing:content-box;width:100px;height:40px;padding:0"></div>';
+          const c = document.getElementById('hpc').getBoundingClientRect();
+          return JSON.stringify([c.x, c.width, document.getElementById('hcx').getBoundingClientRect().width]);
+        })();
+        "#,
+    );
+    assert_eq!(initial, r#"[0,200,100]"#, "horizontal padding initial");
+    assert_boxes_exact(&mut page, "horizontal padding initial");
+
+    // Horizontal padding-only on a fixed border-box block: content width and
+    // child x/width change, but the outer box does not, so it reflows in place.
+    let before = flushes(&page);
+    let hp = eval(
+        &mut page,
+        r#"
+        (function () {
+          const hp = document.getElementById('hp');
+          hp.style.paddingLeft = '10px';
+          const c = document.getElementById('hpc').getBoundingClientRect();
+          const p = hp.getBoundingClientRect();
+          return JSON.stringify([p.width, p.height, c.x, c.width]);
+        })();
+        "#,
+    );
+    assert_eq!(hp, r#"[200,100,10,190]"#, "horizontal border-box padding read");
+    assert_eq!(flushes(&page).0, before.0 + 1, "horizontal border-box padding flushes once");
+    assert_eq!(flushes(&page).1, before.1, "horizontal border-box padding stays incremental");
+    assert_boxes_exact(&mut page, "horizontal border-box padding");
+
+    // Combined horizontal and vertical border-box padding is outside the
+    // one-axis fast path; it must take the full pass.
+    let before_both = flushes(&page);
+    let both = eval(
+        &mut page,
+        r#"
+        (function () {
+          const hp = document.getElementById('hp');
+          hp.style.paddingLeft = '12px';
+          hp.style.paddingTop = '6px';
+          return String(document.getElementById('hpc').getBoundingClientRect().y);
+        })();
+        "#,
+    );
+    assert!(both == "6", "combined padding child y: {both}");
+    assert_eq!(flushes(&page).1, before_both.1 + 1, "combined padding takes the full pass");
+    assert_boxes_exact(&mut page, "combined padding");
+
+    // Content-box horizontal padding changes the outer width: full pass.
+    let before_cx = flushes(&page);
+    let cx = eval(
+        &mut page,
+        r#"
+        (function () {
+          const cx = document.getElementById('hcx');
+          cx.style.paddingLeft = '10px';
+          return String(cx.getBoundingClientRect().width);
+        })();
+        "#,
+    );
+    assert_eq!(cx, "110", "content-box horizontal padding width");
+    assert_eq!(flushes(&page).1, before_cx.1 + 1, "content-box horizontal padding takes the full pass");
+    assert_boxes_exact(&mut page, "content-box horizontal padding");
+}
+
+#[test]
+fn r154_transform_cache_boxes_stay_exact_across_patch_and_padding() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let initial = eval(
+        &mut page,
+        r#"
+        (function () {
+          document.body.innerHTML =
+            '<div id="tx" style="box-sizing:border-box;width:200px;height:120px;padding:0">' +
+              '<div id="txa" style="height:20px;transform:translateX(7px)"></div>' +
+              '<div id="txb" style="height:20px"></div>' +
+              '<div id="txc" style="height:20px;transform:translate(3px, 4px)"></div>' +
+            '</div>';
+          const a = document.getElementById('txa').getBoundingClientRect();
+          const c = document.getElementById('txc').getBoundingClientRect();
+          window.__tx = { a: [a.x, a.y, a.width, a.height], c: [c.x, c.y, c.width, c.height] };
+          return JSON.stringify([a.x, a.y, c.x, c.y]);
+        })();
+        "#,
+    );
+    assert_eq!(initial, "[7,0,3,44]", "transform cache initial");
+    assert_boxes_exact(&mut page, "transform cache initial");
+
+    // Vertical padding-only patch shifts the children; the cached transform
+    // boxes must shift with them and keep their exact transform offsets.
+    let before = flushes(&page);
+    let padded = eval(
+        &mut page,
+        r#"
+        (function () {
+          const tx = document.getElementById('tx');
+          tx.style.paddingTop = '5px';
+          const a = document.getElementById('txa').getBoundingClientRect();
+          const c = document.getElementById('txc').getBoundingClientRect();
+          const again = document.getElementById('txa').getBoundingClientRect();
+          return JSON.stringify([a.x, a.y, c.x, c.y, again.x, again.y]);
+        })();
+        "#,
+    );
+    assert_eq!(padded, "[7,5,3,49,7,5]", "transform cache after padding");
+    assert!(flushes(&page).0 > before.0, "padding change flushes");
+    assert_boxes_exact(&mut page, "transform cache after padding");
+
+    // ChildList change in the same container also keeps every transformed
+    // cached box exact after the incremental flush.
+    let before_child = flushes(&page);
+    let removed = eval(
+        &mut page,
+        r#"
+        (function () {
+          const tx = document.getElementById('tx');
+          tx.removeChild(document.getElementById('txb'));
+          const a = document.getElementById('txa').getBoundingClientRect();
+          const c = document.getElementById('txc').getBoundingClientRect();
+          return JSON.stringify([a.x, a.y, c.x, c.y]);
+        })();
+        "#,
+    );
+    assert_eq!(removed, "[7,5,3,29]", "transform cache after child removal");
+    assert!(flushes(&page).0 > before_child.0, "child removal flushes");
+    assert_boxes_exact(&mut page, "transform cache after child removal");
 }

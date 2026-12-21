@@ -4396,6 +4396,12 @@ fn vertical_padding_only_change(
     }
     let mut norm = old.clone();
     norm.padding = new.padding;
+    // `line-height: normal` can re-resolve by a tiny float step across style
+    // snapshots; it is the same computed keyword and same font, so ignore the
+    // resolved number when both styles keep the normal keyword.
+    if old.line_height_normal && new.line_height_normal {
+        norm.line_height = new.line_height;
+    }
     if &norm != new {
         return None;
     }
@@ -4409,7 +4415,40 @@ fn vertical_padding_only_change(
     Some((old_pad, new_pad))
 }
 
-/// Small fixed-height block whose only geometry input change is its width.
+/// Horizontal padding only (vertical padding and every other computed field
+/// stay equal). Returns old and new used padding edges.
+fn horizontal_padding_only_change(
+    old: &ComputedStyle,
+    new: &ComputedStyle,
+    cb_width: f32,
+) -> Option<(Edges, Edges)> {
+    if old.padding == new.padding {
+        return None;
+    }
+    let mut norm = old.clone();
+    norm.padding = new.padding;
+    // `line-height: normal` can re-resolve by a tiny float step across style
+    // snapshots; it is the same computed keyword and same font, so ignore the
+    // resolved number when both styles keep the normal keyword.
+    if old.line_height_normal && new.line_height_normal {
+        norm.line_height = new.line_height;
+    }
+    if &norm != new {
+        return None;
+    }
+    let old_pad = old.padding.to_edges(cb_width);
+    let new_pad = new.padding.to_edges(cb_width);
+    if (old_pad.top - new_pad.top).abs() > 0.001
+        || (old_pad.bottom - new_pad.bottom).abs() > 0.001
+    {
+        return None;
+    }
+    Some((old_pad, new_pad))
+}
+
+/// Small block whose only geometry input change is its width. Fixed-height
+/// blocks are always candidates; an auto-height block is a candidate when the
+/// reflow proves its measured height stays the same (checked after layout).
 /// Re-laying out just this candidate (a few boxes) avoids popping to an
 /// ancestor and rebuilding a large sibling subtree.
 fn small_width_candidate_ok(candidate: &LayoutBox, new_style: &ComputedStyle) -> bool {
@@ -4422,8 +4461,6 @@ fn small_width_candidate_ok(candidate: &LayoutBox, new_style: &ComputedStyle) ->
         && candidate.style.float == Float::None
         && candidate.style.transform.is_none()
         && candidate.style.opacity >= 0.999
-        && !candidate.style.height.is_auto()
-        && !new_style.height.is_auto()
         && candidate.style.height == new_style.height
         && candidate.style.min_height == new_style.min_height
         && candidate.style.max_height == new_style.max_height
@@ -5045,7 +5082,8 @@ fn relayout_subtree_single(
         let old = &candidate.style;
         let padding_ok = old.padding == new_style.padding
             || (old.box_sizing == BoxSizing::BorderBox
-                && vertical_padding_only_change(old, new_style, candidate.rect.w).is_some());
+                && (vertical_padding_only_change(old, new_style, candidate.rect.w).is_some()
+                    || horizontal_padding_only_change(old, new_style, candidate.rect.w).is_some()));
         let width_ok = old.width == new_style.width
             || (padding_ok
                 && old.padding == new_style.padding
@@ -5338,6 +5376,12 @@ fn relayout_subtree_single(
     shift(&mut new_box, dx, dy);
     if !small_width_patch && (new_box.rect.w - old_w).abs() >= 0.5 {
         decline!("the reflowed width changed");
+    }
+    if small_width_patch
+        && candidate.style.height.is_auto()
+        && (new_box.rect.h - old_h).abs() >= 0.5
+    {
+        decline!("the auto-height small width candidate changed height");
     }
     for t in engine.texts.iter_mut() {
         t.rect.x += dx;

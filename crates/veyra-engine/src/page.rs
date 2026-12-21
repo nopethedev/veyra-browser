@@ -3912,6 +3912,10 @@ impl Page {
             let flush_seq = s.mutation_seq;
             s.flush_tree = self.layout.as_ref().map(|t| (flush_seq, t.clone()));
             s.flush_dirty.clear();
+            s.quick_childlist_ok = true;
+            s.quick_childlist_roots.clear();
+            s.quick_style_pending = false;
+            s.quick_cleared_geom_epoch = s.geom_epoch;
             s.paint_patch.clear();
             s.layout_full = false;
             s.paint_full = false;
@@ -4212,6 +4216,194 @@ impl Page {
         )
     }
 
+    /// Box at a cached box-tree path, for the quick childList scroll path.
+    fn quick_box_at<'a>(tree: &'a LayoutTree, path: &[usize]) -> Option<&'a LayoutBox> {
+        let mut b = tree.root.as_ref()?;
+        for &i in path {
+            b = b.children.get(i)?;
+        }
+        Some(b)
+    }
+
+    /// If `node` is a fixed-size clipping block container whose cached boxes
+    /// show only fixed-height, unstyled block children with no margins, returns
+    /// the container's current scroll metrics after applying pending childList
+    /// changes directly to the cached child heights. Returns `(scroll_h, pad_w,
+    /// pad_h, rect_w, rect_h)`.
+    fn quick_container_metrics(s: &DomState, node: NodeId) -> Option<(f32, f32, f32, f32, f32)> {
+        use veyra_css::values::{Float, Overflow};
+        if s.doc.document_element() == Some(node) {
+            return None;
+        }
+        let (_, tree) = s.flush_tree.as_ref()?;
+        if tree.viewport != s.viewport {
+            return None;
+        }
+        let path = tree.box_paths.get(&node)?;
+        let b = Self::quick_box_at(tree, path)?;
+        if b.node != Some(node)
+            || b.pseudo.is_some()
+            || b.kind != veyra_layout::LayoutKind::Block
+            || b.style.display != veyra_css::values::Display::Block
+            || !matches!(b.style.position, Position::Static | Position::Relative)
+            || b.style.transform.is_some()
+            || b.style.opacity < 0.999
+            || b.style.height.is_auto()
+            || b.style.overflow_y == Overflow::Visible
+            || !b.style.clips_children()
+        {
+            return None;
+        }
+        let pad = b.padding_box();
+        if pad.w <= 0.0 || pad.h <= 0.0 || b.rect.w <= 0.0 || b.rect.h <= 0.0 {
+            return None;
+        }
+        let mut cached: HashMap<NodeId, &LayoutBox> = HashMap::with_capacity(b.children.len());
+        for ch in &b.children {
+            let cn = ch.node?;
+            if ch.pseudo.is_some()
+                || ch.kind != veyra_layout::LayoutKind::Block
+                || ch.style.display != veyra_css::values::Display::Block
+                || ch.style.position != Position::Static
+                || ch.style.float != Float::None
+                || ch.style.transform.is_some()
+                || ch.style.opacity < 0.999
+                || ch.style.height.is_auto()
+                || ch.style.overflow_x != Overflow::Visible
+                || ch.style.overflow_y != Overflow::Visible
+                || ch.margin != veyra_common::Edges::ZERO
+                || ch.collapsed_top.abs() > 0.001
+                || ch.collapsed_bottom.abs() > 0.001
+                || (ch.rect.x - b.content.x).abs() > 0.01
+                || (ch.rect.w - b.content.w).abs() > 0.01
+            {
+                return None;
+            }
+            if cached.insert(cn, ch).is_some() {
+                return None;
+            }
+        }
+        for d in &s.transform_dirty {
+            let mut cur = Some(*d);
+            while let Some(c) = cur {
+                if c == node {
+                    return None;
+                }
+                cur = s.doc.parent(c);
+            }
+        }
+        let rendered = s.doc.children(node);
+        let mut sum = 0.0f32;
+        for cn in rendered {
+            if !s.doc.is_element(*cn) {
+                return None;
+            }
+            let ch = cached.get(cn)?;
+            sum += ch.rect.h + ch.margin.top + ch.margin.bottom;
+        }
+        let bottom = b.content.y + sum;
+        let scroll_h = if bottom > pad.bottom() + 0.5 {
+            (bottom - pad.y + b.padding.bottom).max(pad.h)
+        } else {
+            pad.h
+        };
+        Some((scroll_h, pad.w, pad.h, b.rect.w, b.rect.h))
+    }
+
+    /// A real flush clears pending transform edits; the quick path replaces
+    /// that flush for one geometry epoch, so clear once per epoch.
+    fn quick_settle_transforms(s: &mut DomState) {
+        if !s.quick_childlist_roots.is_empty() && s.quick_cleared_geom_epoch != s.geom_epoch {
+            s.transform_dirty.clear();
+            s.quick_cleared_geom_epoch = s.geom_epoch;
+        }
+    }
+
+    /// Answers a box-size or scroll-size getter from the cached tree when the
+    /// only pending geometry mutations are childList edits inside simple
+    /// fixed-size clipping containers. Returns the rounded value as Chromium's
+    /// geometry getters report it.
+    pub fn quick_geometry_value(
+        state: &Rc<RefCell<DomState>>,
+        node: NodeId,
+        field: u8,
+    ) -> Option<f64> {
+        let mut s = state.borrow_mut();
+        if s.styles_seq != s.mutation_seq && !s.styles.styles.is_empty() {
+            let vp = s.viewport;
+            s.styles.set_viewport(vp.w, vp.h);
+            s.restyle_dirty();
+        }
+        if !s.quick_childlist_ok
+            || s.quick_childlist_roots.is_empty()
+            || !s.quick_childlist_roots.contains(&node)
+        {
+            return None;
+        }
+        if !s.transform_dirty.is_empty() && s.quick_cleared_geom_epoch != s.geom_epoch {
+            // A real flush is due in this geometry epoch; let it collapse the
+            // pending transforms exactly as the baseline does.
+            return None;
+        }
+        for r in &s.quick_childlist_roots {
+            Self::quick_container_metrics(&s, *r)?;
+        }
+        let (scroll_h, pad_w, pad_h, rect_w, rect_h) = Self::quick_container_metrics(&s, node)?;
+        Self::quick_settle_transforms(&mut s);
+        let px = |v: f32| v.round() as f64;
+        Some(match field {
+            0 => px(rect_w),
+            1 => px(rect_h),
+            4 => px(pad_w),
+            5 => px(pad_h),
+            6 => px(pad_w),
+            7 => px(scroll_h),
+            _ => return None,
+        })
+    }
+
+    /// True when a cached `getBoundingClientRect` answer is exact for `node`:
+    /// pending geometry changes are only childList edits inside fixed-size
+    /// clipping block containers, and `node` is outside every such container
+    /// and is not one of their ancestors.
+    pub fn quick_cached_rect_ok(state: &Rc<RefCell<DomState>>, node: NodeId) -> bool {
+        let mut s = state.borrow_mut();
+        if s.styles_seq != s.mutation_seq && !s.styles.styles.is_empty() {
+            let vp = s.viewport;
+            s.styles.set_viewport(vp.w, vp.h);
+            s.restyle_dirty();
+        }
+        if !s.quick_childlist_ok || s.quick_childlist_roots.is_empty() {
+            return false;
+        }
+        if !s.transform_dirty.is_empty() && s.quick_cleared_geom_epoch != s.geom_epoch {
+            return false;
+        }
+        for r in &s.quick_childlist_roots {
+            if Self::quick_container_metrics(&s, *r).is_none() {
+                return false;
+            }
+        }
+        Self::quick_settle_transforms(&mut s);
+        for r in &s.quick_childlist_roots {
+            let mut cur = Some(node);
+            while let Some(c) = cur {
+                if c == *r {
+                    return false;
+                }
+                cur = s.doc.parent(c);
+            }
+            let mut cur = Some(*r);
+            while let Some(c) = cur {
+                if c == node {
+                    return false;
+                }
+                cur = s.doc.parent(c);
+            }
+        }
+        true
+    }
+
     pub fn ensure_layout(&mut self) {
         if self.layout.is_none() {
             self.rebuild();
@@ -4298,6 +4490,10 @@ impl Page {
         s.dirty = false;
         s.layout_key = Some((s.mutation_seq, s.styles_seq));
         s.boxes_epoch = s.geom_epoch;
+        s.quick_childlist_ok = true;
+        s.quick_childlist_roots.clear();
+        s.quick_style_pending = false;
+        s.quick_cleared_geom_epoch = s.geom_epoch;
         drop(s);
         // A paint-only restyle can change pixels beyond the element's own box
         // (a shadow, a background that propagates, an inherited decoration),
@@ -4506,11 +4702,17 @@ impl Page {
         };
         let flush_layout_time = layout_started.elapsed();
         if std::env::var_os("VEYRA_DEBUG_FLUSH").is_some() {
+            let sdbg = state.borrow();
+            let names: Vec<String> = dirty
+                .iter()
+                .map(|n| format!("{}#{}", sdbg.doc.tag_name(*n), sdbg.doc.attr(*n, "id").unwrap_or_default()))
+                .collect();
             eprintln!(
-                "FLUSH {} seq={} dirty={}",
+                "FLUSH {} seq={} dirty={} roots={:?}",
                 if used_incremental { "incremental" } else { "full" },
-                state.borrow().mutation_seq,
-                dirty.len()
+                sdbg.mutation_seq,
+                dirty.len(),
+                names
             );
         }
         if std::env::var_os("VEYRA_DEBUG_FLUSH").is_some() {
@@ -4544,6 +4746,9 @@ impl Page {
         s.boxes_epoch = s.geom_epoch;
         s.flush_tree = Some((s.mutation_seq, tree));
         s.transform_dirty.clear();
+        s.quick_childlist_ok = true;
+        s.quick_childlist_roots.clear();
+        s.quick_style_pending = false;
         s.flush_boxes_laid += laid_this_flush;
         s.flush_layout_calls += 1;
         if !used_incremental {
