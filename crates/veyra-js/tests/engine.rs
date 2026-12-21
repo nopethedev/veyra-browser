@@ -166,6 +166,42 @@ fn bytecode_direct_slots_odd_cases_match_tree_walker() {
 }
 
 #[test]
+fn loop_scope_reuse_preserves_captured_bindings() {
+    let src = r#"
+        function noCapture(n) {
+            var s = 0;
+            for (let i = 0; i < n; i++) { let t = i + 1; s += t; }
+            var j = 0;
+            while (j < n) { let u = j * 2; s += u; j++; }
+            var k = 0;
+            while (k < 3) {
+                let v = k;
+                if (v === 1) { k++; continue; }
+                s += v;
+                k++;
+            }
+            return s;
+        }
+        var out = [];
+        for (let i = 0; i < 3; i++) {
+            let t = i * 10;
+            out.push(function () { return i + ':' + t; });
+        }
+        var j = 0;
+        while (j < 3) {
+            let u = j + 100;
+            out.push(function () { return u; });
+            j++;
+        }
+        result = noCapture(4) + '|' + out.map(function (f) { return f(); }).join(',');
+    "#;
+    let (interpreted, _) = run_mode(src, false);
+    let (compiled, _) = run_mode(src, true);
+    assert_eq!(compiled, interpreted);
+    assert_eq!(compiled, "24|0:0,1:10,2:20,100,101,102");
+}
+
+#[test]
 fn bytecode_slot_superinstructions_match_tree_walker() {
     let src = r#"
         function calc(a, b) {
