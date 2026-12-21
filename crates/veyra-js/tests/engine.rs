@@ -166,6 +166,50 @@ fn bytecode_direct_slots_odd_cases_match_tree_walker() {
 }
 
 #[test]
+fn bytecode_slot_superinstructions_match_tree_walker() {
+    let src = r#"
+        function calc(a, b) {
+            var x = a;
+            var y = b;
+            var z = x + y;
+            if (0 < x) z += 1;
+            if (x < b) z += 2; else z -= 1;
+            while (z > 20) z -= 3;
+            var o = { v: x + 1 };
+            for (var i = 0; i < 5; i++) {
+                z += o.v;
+                o.v = z & 7;
+                z = y;
+            }
+            return [z, o.v, x, y].join(',');
+        }
+        function loops(n) {
+            var s = 0;
+            var t = 0;
+            for (var i = 0; i < n; i++) {
+                s += i * 2 + t;
+                t = s - i;
+            }
+            return s + ':' + t;
+        }
+        function mixed(a, b) {
+            var out = 0;
+            if (a < b) out += 1;
+            if (a <= b) out += 2;
+            if (a > b) out += 4;
+            if (0 >= b) out += 8;
+            while (out < 20) out += 9;
+            return out;
+        }
+        result = calc(3, 4) + '|' + calc(10, 2) + '|' + loops(7) + '|' + mixed(2, 5);
+    "#;
+    let (interpreted, _) = run_mode(src, false);
+    let (compiled, runs) = run_mode(src, true);
+    assert_eq!(compiled, interpreted);
+    assert!(runs > 0, "the bytecode path was never entered");
+}
+
+#[test]
 fn member_cache_matches_uncached_lookup() {
     let src = r#"
         var out = [];
