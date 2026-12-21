@@ -1,0 +1,22 @@
+run 1: load_before="0.30 1.15 1.75" load_after="0.25 1.12 1.73" wall_ms=1176.8 layout_ms=381 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=338.4 dirty_roots_collected=15 boxes_laid=24039 paint_ms=194 paint_check_diff=0 errors=0 elements=5515
+run 2: load_before="0.25 1.12 1.73" load_after="0.23 1.10 1.72" wall_ms=1271.9 layout_ms=403 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=365.9 dirty_roots_collected=15 boxes_laid=24039 paint_ms=209 paint_check_diff=0 errors=0 elements=5515
+run 3: load_before="0.23 1.10 1.72" load_after="0.20 1.06 1.70" wall_ms=1182.6 layout_ms=385 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=332.1 dirty_roots_collected=15 boxes_laid=24039 paint_ms=186 paint_check_diff=0 errors=0 elements=5515
+run 4: load_before="0.20 1.06 1.70" load_after="0.17 1.03 1.68" wall_ms=1206.6 layout_ms=397 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=344.1 dirty_roots_collected=15 boxes_laid=24039 paint_ms=195 paint_check_diff=0 errors=0 elements=5515
+run 5: load_before="0.17 1.03 1.68" load_after="0.15 1.01 1.67" wall_ms=1224.7 layout_ms=382 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=336 dirty_roots_collected=15 boxes_laid=24039 paint_ms=229 paint_check_diff=0 errors=0 elements=5515
+run 6: load_before="0.15 1.01 1.67" load_after="0.20 0.99 1.66" wall_ms=1171.3 layout_ms=388 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=349.7 dirty_roots_collected=15 boxes_laid=24039 paint_ms=194 paint_check_diff=0 errors=0 elements=5515
+run 7: load_before="0.20 0.99 1.66" load_after="0.17 0.96 1.64" wall_ms=1191.2 layout_ms=395 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=349.7 dirty_roots_collected=15 boxes_laid=24039 paint_ms=202 paint_check_diff=0 errors=0 elements=5515
+run 8: load_before="0.17 0.96 1.64" load_after="0.24 0.96 1.64" wall_ms=1182 layout_ms=388 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=337.2 dirty_roots_collected=15 boxes_laid=24039 paint_ms=210 paint_check_diff=0 errors=0 elements=5515
+run 9: load_before="0.24 0.96 1.64" load_after="0.27 0.94 1.62" wall_ms=1315.2 layout_ms=433 layout_count=16 full_layouts=1 subtree_layouts=15 flush_layout_ms=366.6 dirty_roots_collected=15 boxes_laid=24039 paint_ms=250 paint_check_diff=0 errors=0 elements=5515
+key,min,median,spread
+wall_ms,1171.3,1191.2,143.9000000000001
+layout_ms,381,388,52
+flush_layout_ms,332.1,344.1,34.5
+paint_ms,186,202,64
+flush_layout_calls,15,15,0
+full_layouts,1,1,0
+subtree_layouts,15,15,0
+flush_layout_full,0,0,0
+dirty_roots_collected,15,15,0
+boxes_laid,24039,24039,0
+paint_check_diff,0,0,0
+errors,0,0,0

@@ -1341,6 +1341,30 @@ pub fn define_node_api(it: &mut Interp, obj: &ObjRef, state: &Rc<RefCell<DomStat
             // out the page. Sizes and positions still flush below.
             if field <= 7 {
                 crate::page::Page::flush_layout(st);
+                if field == 6 || field == 7 {
+                    // A pending transform can change a scroll container's
+                    // overflow extent only when the transformed node is the
+                    // container or inside it. Apply the transform in that
+                    // case; otherwise the cached scroll size is exact.
+                    let affects_scroll = {
+                        let s = st.borrow();
+                        s.transform_dirty.iter().any(|d| {
+                            let mut cur = Some(*d);
+                            let mut inside = false;
+                            while let Some(c) = cur {
+                                if c == n {
+                                    inside = true;
+                                    break;
+                                }
+                                cur = s.doc.parent(c);
+                            }
+                            inside
+                        })
+                    };
+                    if affects_scroll {
+                        crate::page::Page::flush_pending_transforms(st);
+                    }
+                }
             }
             let s = st.borrow();
             let metrics = s.metrics.get(&n).copied().unwrap_or_default();
@@ -3224,7 +3248,19 @@ fn append_child(it: &mut Interp, state: &Rc<RefCell<DomState>>, parent: NodeId, 
 
 /// A node's viewport box: its layout box, or for an element inside an `<svg>`
 /// the geometry measured from the SVG it belongs to.
-fn geometry_of(state: &Rc<RefCell<DomState>>, node: NodeId) -> Rect {
+pub(crate) fn geometry_of(state: &Rc<RefCell<DomState>>, node: NodeId) -> Rect {
+    {
+        let s = state.borrow();
+        if !s.transform_dirty.is_empty() {
+            if let Some((_, tree)) = s.flush_tree.as_ref() {
+                if let Some(rect) =
+                    veyra_layout::layout::transformed_rect_with_styles(&s.styles, tree, node)
+                {
+                    return rect;
+                }
+            }
+        }
+    }
     let hit = state.borrow().boxes.get(&node).copied();
     hit.or_else(|| crate::page::Page::svg_rect_of(state, node))
         .unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))

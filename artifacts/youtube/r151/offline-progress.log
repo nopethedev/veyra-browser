@@ -1,0 +1,8 @@
+START base watch_like_bench load=0.52 1.43 1.88 1/120 2920 05:02:52
+END rc=0 base watch_like_bench load=0.30 1.15 1.75 1/119 3026 05:04:07
+START base flex_ancestor_bench load=0.30 1.15 1.75 1/119 3028 05:04:07
+END rc=0 base flex_ancestor_bench load=0.27 0.94 1.62 1/119 3136 05:05:23
+START branch watch_like_bench load=0.27 0.94 1.62 1/119 3138 05:05:23
+END rc=0 branch watch_like_bench load=0.38 0.83 1.53 1/119 3225 05:06:39
+START branch flex_ancestor_bench load=0.38 0.83 1.53 2/119 3227 05:06:39
+END rc=0 branch flex_ancestor_bench load=0.27 0.69 1.43 1/119 3314 05:07:55

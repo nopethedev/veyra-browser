@@ -1747,7 +1747,10 @@ fn used_dimension(st: &Rc<RefCell<DomState>>, node: NodeId, vertical: bool) -> O
     crate::page::Page::flush_layout(st);
     let s = st.borrow();
     let style = s.styles.style(node);
-    let rect = *s.boxes.get(&node)?;
+    if !s.styles.styles.contains_key(&node) {
+        return None;
+    }
+    let rect = crate::dom_api::geometry_of(st, node);
     let padding = style.padding.to_edges(rect.w);
     let border = style.border_edges_width();
     let extra = if vertical {

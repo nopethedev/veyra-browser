@@ -285,6 +285,15 @@ pub struct DomState {
     pub flush_tree: Option<(u64, veyra_layout::LayoutTree)>,
     /// Layout dirty roots added since the last synchronous geometry flush.
     pub flush_dirty: HashSet<NodeId>,
+    /// Nodes whose computed style changed only in transform/transform-origin
+    /// since the last layout flush. Their layout boxes are unchanged; geometry
+    /// reads apply the transform lazily unless a scroll extent needs it.
+    pub transform_dirty: HashSet<NodeId>,
+    /// Layout boxes built by synchronous geometry flushes (full layouts count
+    /// every box; incremental flushes count rebuilt boxes).
+    pub flush_boxes_laid: u64,
+    /// Thread CPU time spent in synchronous geometry flushes.
+    pub flush_layout_cpu_ns: u64,
     /// Scrollable size of the document (viewport or the overflow bounds).
     pub content_size: Size,
     pub viewport: Size,
@@ -486,6 +495,9 @@ impl DomState {
             layout_key: None,
             flush_tree: None,
             flush_dirty: HashSet::new(),
+            transform_dirty: HashSet::new(),
+            flush_boxes_laid: 0,
+            flush_layout_cpu_ns: 0,
             content_size: Size::ZERO,
             viewport,
             dpr: 1.0,
@@ -1333,7 +1345,7 @@ impl DomState {
     /// True when every restyled element of `snapshot` kept its layout; the
     /// ones whose pixels changed are added to `patched`.
     fn paint_only_change(
-        &self,
+        &mut self,
         snapshot: &[StyleSnap],
         patched: &mut Vec<NodeId>,
         changed: &mut Vec<NodeId>,
@@ -1346,13 +1358,33 @@ impl DomState {
                 _ => false,
             }
         }
+        let mut transform_nodes: Vec<NodeId> = Vec::new();
         for snap in snapshot {
             let new = self.styles.styles.get(&snap.node);
             match (&snap.style, new) {
                 (Some(old), Some(new)) => {
                     if !Rc::ptr_eq(old, new) {
-                        changed.push(snap.node);
                         if !old.same_layout(new) {
+                            // A transform changes only derived geometry: the
+                            // layout boxes are the same, so pending transform
+                            // changes must not force a geometry flush. Keep
+                            // the node in `transform_dirty` and apply it to
+                            // derived boxes lazily on reads (or before paint).
+                            if old.transform != new.transform
+                                || old.transform_origin != new.transform_origin
+                            {
+                                let mut normalized = (**old).clone();
+                                normalized.transform = new.transform.clone();
+                                normalized.transform_functions = new.transform_functions.clone();
+                                normalized.transform_origin = new.transform_origin;
+                                if normalized.same_layout(new) {
+                                    transform_nodes.push(snap.node);
+                                    patched.push(snap.node);
+                                    continue;
+                                }
+                            }
+                            changed.extend(transform_nodes.drain(..));
+                            changed.push(snap.node);
                             if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
                                 eprintln!(
                                     "[damage] layout-affecting change on <{}> id={:?} class={:?} style={:?} -> {:?}",
@@ -1370,6 +1402,7 @@ impl DomState {
                 }
                 (None, None) => {}
                 _ => {
+                    changed.extend(transform_nodes.drain(..));
                     changed.push(snap.node);
                     return false;
                 }
@@ -1394,8 +1427,17 @@ impl DomState {
                         marker_changed,
                     );
                 }
+                changed.extend(transform_nodes.drain(..));
                 changed.push(snap.node);
                 return false;
+            }
+        }
+        if !transform_nodes.is_empty() {
+            // A transform can move pixels outside the box's old rect, so the
+            // paint pass needs the full-damage path even though layout does not.
+            self.paint_full = true;
+            for n in transform_nodes {
+                self.transform_dirty.insert(n);
             }
         }
         true

@@ -3396,6 +3396,14 @@ impl Page {
         {
             let mut s = state_mut!();
             let mut dirty: Vec<NodeId> = s.layout_dirty.drain().collect();
+            // Transform-only restyles skipped the geometry flush; before paint
+            // they are dirty roots for the layout pass (the transform-only
+            // path patches the style and refreshes the derived maps, and a
+            // mixed batch falls back exactly like any other multi-root change).
+            if !s.transform_dirty.is_empty() {
+                let pending: Vec<NodeId> = s.transform_dirty.drain().collect();
+                dirty.extend(pending);
+            }
             let transition_frame = std::mem::replace(&mut s.transition_layout_frame, false);
             if dirty.len() > 1 {
                 let all: HashSet<NodeId> = dirty.iter().copied().collect();
@@ -4306,6 +4314,23 @@ impl Page {
     /// reads geometry sees the current tree instead of the boxes from the last
     /// paint pass. A browser flushes layout on these reads; pages rely on it to
     /// size themselves (they measure a node right after inserting it).
+    /// Apply pending transform-only changes to the derived geometry now.
+    /// Only needed when a read depends on a transform (a getBoundingClientRect
+    /// of the transformed element or a descendant, or a scroll extent that
+    /// contains one); unrelated geometry reads stay on the cached path.
+    pub fn flush_pending_transforms(state: &Rc<RefCell<DomState>>) {
+        let pending = !state.borrow().transform_dirty.is_empty();
+        if !pending {
+            return;
+        }
+        {
+            let mut s = state.borrow_mut();
+            s.geom_epoch += 1;
+            s.layout_key = None;
+        }
+        Self::flush_layout(state);
+    }
+
     pub fn flush_layout(state: &Rc<RefCell<DomState>>) {
         let (fonts, viewport) = {
             let s = state.borrow();
@@ -4331,6 +4356,7 @@ impl Page {
         // restyle uses, so a `<style>` the script just inserted (or edited) is
         // part of the cascade by the time the geometry read happens.
         let flush_t0 = std::time::Instant::now();
+        let flush_cpu_t0 = thread_cpu_ns();
         let mut flush_style = std::time::Duration::ZERO;
         {
             let mut s = state.borrow_mut();
@@ -4397,15 +4423,31 @@ impl Page {
             }
             return;
         }
+        let prev_laid = state
+            .borrow()
+            .flush_tree
+            .as_ref()
+            .map(|t| t.1.boxes_laid)
+            .unwrap_or(0);
         let cached = {
             let mut s = state.borrow_mut();
             let try_cache = !s.styles.uses_anchor_positioning()
                 && !dirty.is_empty()
                 && std::env::var_os("VEYRA_NO_INCREMENTAL").is_none();
             if try_cache {
+                let pending_transforms: Vec<NodeId> = s.transform_dirty.iter().copied().collect();
                 if let Some((_, mut tree)) = s.flush_tree.take() {
                     if tree.viewport == viewport {
                         let DomState { doc, styles, images, .. } = &mut *s;
+                        // Pending transforms do not change layout boxes. Patch
+                        // their cached box styles so this layout's finish_tree
+                        // refreshes the exact derived geometry; do not add them
+                        // as extra dirty roots that could force a full layout.
+                        veyra_layout::layout::patch_box_transform_styles(
+                            &mut tree,
+                            styles,
+                            &pending_transforms,
+                        );
                         if veyra_layout::relayout_subtree(
                             doc,
                             styles,
@@ -4443,6 +4485,11 @@ impl Page {
                     s.scroll,
                 )
             }
+        };
+        let laid_this_flush = if used_incremental {
+            tree.boxes_laid.saturating_sub(prev_laid)
+        } else {
+            veyra_layout::layout::layout_box_count(&tree)
         };
         let flush_layout_time = layout_started.elapsed();
         if std::env::var_os("VEYRA_DEBUG_FLUSH").is_some() {
@@ -4482,11 +4529,14 @@ impl Page {
         s.layout_key = Some((s.mutation_seq, s.styles_seq));
         s.boxes_epoch = s.geom_epoch;
         s.flush_tree = Some((s.mutation_seq, tree));
+        s.transform_dirty.clear();
+        s.flush_boxes_laid += laid_this_flush;
         s.flush_layout_calls += 1;
         if !used_incremental {
             s.flush_layout_full += 1;
         }
         s.flush_layout_ns += flush_t0.elapsed().as_nanos() as u64;
+        s.flush_layout_cpu_ns += thread_cpu_ns().saturating_sub(flush_cpu_t0);
         s.flush_style_ns += flush_style.as_nanos() as u64;
         s.flush_layout_only_ns += flush_layout_time.as_nanos() as u64;
         drop(s);
