@@ -1,0 +1,22 @@
+base-1 load="1.03 3.19 2.41" ms=3355.663 calls=3225000 ns_per_call=1040.516 checksum=31750108 errors=0
+branch-1 load="1.03 3.15 2.41" ms=1923.606 calls=3225000 ns_per_call=596.467 checksum=31750108 errors=0
+base-2 load="1.03 3.15 2.41" ms=3500.39 calls=3225000 ns_per_call=1085.392 checksum=31750108 errors=0
+branch-2 load="1.03 3.11 2.40" ms=1911.023 calls=3225000 ns_per_call=592.565 checksum=31750108 errors=0
+base-3 load="1.03 3.11 2.40" ms=3425.158 calls=3225000 ns_per_call=1062.064 checksum=31750108 errors=0
+branch-3 load="1.03 3.08 2.39" ms=1846.199 calls=3225000 ns_per_call=572.465 checksum=31750108 errors=0
+base-4 load="1.03 3.08 2.39" ms=3379.109 calls=3225000 ns_per_call=1047.786 checksum=31750108 errors=0
+branch-4 load="1.02 3.04 2.38" ms=1897.764 calls=3225000 ns_per_call=588.454 checksum=31750108 errors=0
+base-5 load="1.02 3.04 2.38" ms=3330.443 calls=3225000 ns_per_call=1032.696 checksum=31750108 errors=0
+branch-5 load="1.02 3.01 2.38" ms=1860.8 calls=3225000 ns_per_call=576.992 checksum=31750108 errors=0
+base-6 load="1.02 3.01 2.38" ms=3640.239 calls=3225000 ns_per_call=1128.756 checksum=31750108 errors=0
+branch-6 load="1.02 2.98 2.37" ms=1953.848 calls=3225000 ns_per_call=605.844 checksum=31750108 errors=0
+base-7 load="1.02 2.98 2.37" ms=3336.103 calls=3225000 ns_per_call=1034.451 checksum=31750108 errors=0
+branch-7 load="1.02 2.94 2.36" ms=1846.358 calls=3225000 ns_per_call=572.514 checksum=31750108 errors=0
+base-8 load="1.02 2.94 2.36" ms=3353.032 calls=3225000 ns_per_call=1039.7 checksum=31750108 errors=0
+branch-8 load="1.02 2.91 2.35" ms=1796.213 calls=3225000 ns_per_call=556.965 checksum=31750108 errors=0
+base-9 load="1.01 2.88 2.35" ms=3333.379 calls=3225000 ns_per_call=1033.606 checksum=31750108 errors=0
+branch-9 load="1.01 2.88 2.35" ms=1865.821 calls=3225000 ns_per_call=578.549 checksum=31750108 errors=0
+SUMMARY ns_per_call: base min=1032.696 med=1040.516 max=1128.756 spread=96.06000000000017 | branch min=556.965 med=578.549 max=605.844 spread=48.87900000000002 | delta_med=-461.967000 larger_spread=96.060000 separated=true
+SUMMARY ms: base min=3330.443 med=3355.663 max=3640.239 spread=309.7959999999998 | branch min=1796.213 med=1865.821 max=1953.848 spread=157.635 | delta_med=-1489.842000 larger_spread=309.796000 separated=true
+SUMMARY calls: base min=3225000 med=3225000 max=3225000 spread=0 | branch min=3225000 med=3225000 max=3225000 spread=0 | delta_med=0.000000 larger_spread=0.000000 separated=false
+CHECKSUMS [31750108]

@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ast::{
-    BinOp, Expr, FnBody, FnNode, Pattern, PropKey, PropKind, Stmt, UnOp, VarKind,
+    BinOp, Expr, FnBody, FnNode, ForLeft, Pattern, PropKey, PropKind, Stmt, UnOp, VarKind,
 };
 use crate::runtime::{assign_to_bin, Interp};
 use crate::value::{
@@ -44,7 +44,17 @@ pub(crate) struct Chunk {
     /// Function locals that live in the VM's own slot vector instead of the
     /// environment. Empty for scripts and for bodies that need the environment
     /// (closures, `arguments`, `eval`).
-    slot_names: Vec<String>,
+    pub(crate) slot_names: Vec<String>,
+    /// True when all parameters and `var` names were planned as slots, so a
+    /// call can seed the slot vector directly and skip binding/hoisting the
+    /// environment. The first `param_count` slots are the parameters.
+    pub(crate) slot_plan_ok: bool,
+    pub(crate) param_count: usize,
+    /// True when some instruction reads or writes the environment. A direct
+    /// slot call can skip allocating the child environment when this is false.
+    pub(crate) uses_env: bool,
+    /// True when the body reads `this`.
+    pub(crate) uses_this: bool,
 }
 
 #[derive(Debug)]
@@ -116,7 +126,7 @@ pub(crate) fn compile_function(node: &Rc<FnNode>) -> Option<Rc<Chunk>> {
     if node.is_async || node.is_generator {
         return None;
     }
-            let mut c = Compiler::new();
+        let mut c = Compiler::new();
         c.name = match &node.name {
             Some(n) => n.clone(),
             None => "(anonymous)".to_string(),
@@ -151,9 +161,11 @@ struct Compiler {
     /// (break jumps, continue jumps) for each enclosing loop.
     loops: Vec<(Vec<usize>, Vec<usize>)>,
     /// Names resolved to VM slots, and their names in slot order.
-    slot_ids: HashMap<String, u32>,
-    slot_names: Vec<String>,
-    /// Last source line emitted as an `Op::Line`, so a run of statements on
+            slot_ids: HashMap<String, u32>,
+        slot_names: Vec<String>,
+        slot_plan_ok: bool,
+        param_count: usize,
+        /// Last source line emitted as an `Op::Line`, so a run of statements on
     /// one line costs one dispatch instead of one per statement. Minified
     /// bundles put a whole hot loop on one line, where the duplicate `Line`
     /// instructions were 13 % of all instructions executed.
@@ -172,6 +184,8 @@ impl Compiler {
             loops: Vec::new(),
             slot_ids: HashMap::new(),
             slot_names: Vec::new(),
+            slot_plan_ok: false,
+            param_count: 0,
             last_line: 0,
         }
     }
@@ -185,24 +199,83 @@ impl Compiler {
     /// closure, direct `eval`) rejects the plan, because a slot is not the
     /// binding those features read.
     fn plan_slots(&mut self, node: &FnNode) {
+        let FnBody::Block(stmts) = &node.body else {
+            return;
+        };
         for param in &node.params {
             let Pattern::Ident(name) = param else {
                 return;
             };
+            // `arguments` aliases parameters, and duplicate parameter names
+            // resolve to the last argument; neither maps to one slot per
+            // argument position.
+            if name == "arguments" || self.slot_ids.contains_key(name) {
+                return;
+            }
             self.add_slot(name);
         }
-        let FnBody::Block(stmts) = &node.body else {
+        if !self.plan_var_slots(stmts) {
             return;
-        };
+        }
+        self.param_count = node.params.len();
+        self.slot_plan_ok = true;
+    }
+
+    /// Collect every function-scoped `var` (also inside blocks and loops) so
+    /// a compiled call needs no per-call environment hoist. Returns false for
+    /// a destructuring or `arguments` declaration, which keeps the normal
+    /// environment path.
+    fn plan_var_slots(&mut self, stmts: &[Stmt]) -> bool {
         for stmt in stmts {
-            if let Stmt::Var { kind: VarKind::Var, decls } = unwrap_located(stmt) {
-                for (pattern, _) in decls {
-                    if let Pattern::Ident(name) = pattern {
+            let ok = match unwrap_located(stmt) {
+                Stmt::Var { kind: VarKind::Var, decls } => {
+                    let mut ok = true;
+                    for (pattern, _) in decls {
+                        let Pattern::Ident(name) = pattern else {
+                            ok = false;
+                            break;
+                        };
+                        if name == "arguments" {
+                            ok = false;
+                            break;
+                        }
                         self.add_slot(name);
                     }
+                    ok
                 }
+                Stmt::Block(body) => self.plan_var_slots(body),
+                Stmt::If { cons, alt, .. } => {
+                    self.plan_var_slots(std::slice::from_ref(cons))
+                        && alt
+                            .as_deref()
+                            .map(|a| self.plan_var_slots(std::slice::from_ref(a)))
+                            .unwrap_or(true)
+                }
+                Stmt::While { body, .. } => self.plan_var_slots(std::slice::from_ref(body)),
+                Stmt::For { init, body, .. } => {
+                    init.as_deref()
+                        .map(|i| self.plan_var_slots(std::slice::from_ref(i)))
+                        .unwrap_or(true)
+                        && self.plan_var_slots(std::slice::from_ref(body))
+                }
+                Stmt::ForIn { left: ForLeft::Var(VarKind::Var, pat), body, .. } => {
+                    let Pattern::Ident(name) = pat else {
+                        return false;
+                    };
+                    if name == "arguments" {
+                        return false;
+                    }
+                    self.add_slot(name);
+                    self.plan_var_slots(std::slice::from_ref(body))
+                }
+                Stmt::ForIn { body, .. } => self.plan_var_slots(std::slice::from_ref(body)),
+                _ => true,
+            };
+            if !ok {
+                return false;
             }
         }
+        true
     }
 
     fn add_slot(&mut self, name: &str) {
@@ -216,6 +289,25 @@ impl Compiler {
 
     fn finish(self) -> Chunk {
         static NEXT_CACHE_ID: AtomicU64 = AtomicU64::new(1);
+        let uses_env = self.ops.iter().any(|op| {
+            matches!(
+                op,
+                Op::Load(_)
+                    | Op::Store(_)
+                    | Op::TypeOfName(_)
+                    | Op::DeclareVar(_)
+                    | Op::DeclareLexical(..)
+                    | Op::Closure(_)
+                    | Op::Update(..)
+                    | Op::LoadBinaryStore(..)
+                    | Op::JumpIfNameConstFalse(..)
+                    | Op::LoadNameConstBinaryStore(..)
+                    | Op::UpdatePop(..)
+                    | Op::LoadMemberStore(..)
+                    | Op::StoreMemberFromName(..)
+            )
+        });
+        let uses_this = self.ops.iter().any(|op| matches!(op, Op::LoadThis));
         Chunk {
             cache_id: NEXT_CACHE_ID.fetch_add(1, Ordering::Relaxed),
             name: self.name,
@@ -224,6 +316,10 @@ impl Compiler {
             fns: self.fns,
             names: self.names,
             slot_names: self.slot_names,
+            slot_plan_ok: self.slot_plan_ok,
+            param_count: self.param_count,
+            uses_env,
+            uses_this,
         }
     }
 
@@ -413,6 +509,11 @@ impl Compiler {
         let Expr::Number(value) = right.as_ref() else {
             return None;
         };
+        // A slotted local lives in the VM's slot vector, not the environment;
+        // the fused name test would read the wrong binding.
+        if self.slot(name).is_some() {
+            return None;
+        }
         let name = self.name(name);
         let constant = self.constant(Value::Number(*value));
         Some(self.jump(Op::JumpIfNameConstFalse(name, constant, *op, usize::MAX)))
@@ -967,16 +1068,60 @@ pub(crate) fn run(
     env: &EnvRef,
     keep_last: bool,
 ) -> Result<Option<Value>, JsError> {
-    it.bytecode_runs += 1;
-    let _prof = ProfScope(profile::enter(&chunk.name));
-    let mut stack: Vec<Value> = Vec::with_capacity(16);
     // Seed slots from the environment once: parameters and hoisted `var`s are
     // already bound there before the body starts.
-    let mut locals: Vec<Value> = chunk
+    let locals: Vec<Value> = chunk
         .slot_names
         .iter()
         .map(|name| lookup(env, name).unwrap_or(Value::Undefined))
         .collect();
+    run_with_locals(it, chunk, env, keep_last, locals)
+}
+
+/// Run a function chunk whose slots are already seeded from the call's
+/// arguments (parameters) and `undefined` (hoisted `var`s). Used by the
+/// direct-slot call path, which skips binding and hoisting the environment.
+pub(crate) fn run_with_locals(
+    it: &mut Interp,
+    chunk: &Chunk,
+    env: &EnvRef,
+    keep_last: bool,
+    locals: Vec<Value>,
+) -> Result<Option<Value>, JsError> {
+    run_chunk(it, chunk, Some(env), None, keep_last, locals)
+}
+
+/// Run a function chunk that never touches the environment (all locals are
+/// slots and the body has no free names or lexical declarations). No child
+/// `Env` is allocated for the call; `this` is passed directly for `LoadThis`.
+pub(crate) fn run_with_locals_no_env(
+    it: &mut Interp,
+    chunk: &Chunk,
+    this: &Value,
+    keep_last: bool,
+    locals: Vec<Value>,
+) -> Result<Option<Value>, JsError> {
+    run_chunk(it, chunk, None, Some(this), keep_last, locals)
+}
+
+fn need_env<'a>(env: Option<&'a EnvRef>) -> Result<&'a EnvRef, JsError> {
+    env.ok_or_else(|| {
+        JsError::type_error("compiled function without an environment ran an environment instruction")
+    })
+}
+
+fn run_chunk(
+    it: &mut Interp,
+    chunk: &Chunk,
+    env: Option<&EnvRef>,
+    this: Option<&Value>,
+    keep_last: bool,
+    locals: Vec<Value>,
+) -> Result<Option<Value>, JsError> {
+    it.bytecode_runs += 1;
+    let _prof = ProfScope(profile::enter(&chunk.name));
+    let mut stack: Vec<Value> = Vec::with_capacity(16);
+    let mut locals = locals;
     let mut pc = 0usize;
     while pc < chunk.ops.len() {
         // Step accounting happens at back-edges and calls, not on every
@@ -992,18 +1137,24 @@ pub(crate) fn run(
         match op {
             Op::Const(id) => stack.push(chunk.consts[*id as usize].clone()),
             Op::Undefined => stack.push(Value::Undefined),
-            Op::LoadThis => stack.push(crate::value::env_this(env)),
+            Op::LoadThis => stack.push(match env {
+                Some(env) => crate::value::env_this(env),
+                None => this.cloned().unwrap_or(Value::Undefined),
+            }),
             Op::Load(id) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 stack.push(load_name(it, env, name)?);
             }
             Op::Store(id) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 let value = stack.pop().unwrap_or(Value::Undefined);
                 store_name(it, env, name, value.clone())?;
                 stack.push(value);
             }
             Op::TypeOfName(id) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 let known = lookup(env, name).is_some()
                     || it
@@ -1022,6 +1173,7 @@ pub(crate) fn run(
                 }
             }
             Op::DeclareVar(id) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 let value = stack.pop().unwrap_or(Value::Undefined);
                 // `var` is hoisted before the body runs, so the binding already
@@ -1034,6 +1186,7 @@ pub(crate) fn run(
                 }
             }
             Op::DeclareLexical(id, mutable) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 let value = stack.pop().unwrap_or(Value::Undefined);
                 declare_lexical(env, name, value, *mutable);
@@ -1120,11 +1273,13 @@ pub(crate) fn run(
             }
             Op::ObjectStart => stack.push(it.object()),
             Op::Closure(id) => {
+                let env = need_env(env)?;
                 let node = chunk.fns[*id as usize].clone();
                 let is_arrow = node.is_arrow;
                 stack.push(it.make_user_function(node, env.clone(), is_arrow, None));
             }
             Op::LoadBinaryStore(target, source, op) => {
+                let env = need_env(env)?;
                 let target = &chunk.names[*target as usize];
                 let source = &chunk.names[*source as usize];
                 let left = load_name(it, env, target)?;
@@ -1134,6 +1289,7 @@ pub(crate) fn run(
                 stack.push(value);
             }
             Op::JumpIfNameConstFalse(name, constant, op, target) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*name as usize];
                 let left = load_name(it, env, name)?;
                 let right = chunk.consts[*constant as usize].clone();
@@ -1142,6 +1298,7 @@ pub(crate) fn run(
                 }
             }
             Op::LoadNameConstBinaryStore(target, constant, op, const_first) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*target as usize];
                 let left = load_name(it, env, name)?;
                 let right = chunk.consts[*constant as usize].clone();
@@ -1153,6 +1310,7 @@ pub(crate) fn run(
                 store_name(it, env, name, value)?;
             }
             Op::UpdatePop(id, inc) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 let old = load_name(it, env, name)?;
                 let new = if let Value::BigInt(n) = &old {
@@ -1166,12 +1324,14 @@ pub(crate) fn run(
                 store_name(it, env, name, new)?;
             }
             Op::LoadMemberStore(object, key, target) => {
+                let env = need_env(env)?;
                 let base = load_name(it, env, &chunk.names[*object as usize])?;
                 let site = (chunk.cache_id << 32) | op_index;
                 let value = it.get_member_site(base, &chunk.names[*key as usize], site)?;
                 store_name(it, env, &chunk.names[*target as usize], value)?;
             }
             Op::StoreMemberFromName(object, key, value) => {
+                let env = need_env(env)?;
                 let base = load_name(it, env, &chunk.names[*object as usize])?;
                 let held = load_name(it, env, &chunk.names[*value as usize])?;
                 let site = (chunk.cache_id << 32) | op_index;
@@ -1215,6 +1375,7 @@ pub(crate) fn run(
                 stack.push(if *prefix { new } else { old });
             }
             Op::Update(id, inc, prefix) => {
+                let env = need_env(env)?;
                 let name = &chunk.names[*id as usize];
                 let old = load_name(it, env, name)?;
                 let new = if let Value::BigInt(n) = &old {
