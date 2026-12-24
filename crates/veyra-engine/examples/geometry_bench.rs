@@ -3,7 +3,7 @@
 //! Run with:
 //!   geometry_bench <file-url>
 //!
-//! Loads the fixture twice, runs its synchronous read/mutation loop, and
+//! Loads the fixture five times, runs its synchronous read/mutation loop, and
 //! prints one `GEOM {...}` JSON line for the faster sample (lowest thread CPU
 //! time in the geometry flush path) with the read checksum and engine counters.
 
@@ -33,7 +33,7 @@ fn run_once(url: &str) -> (String, String) {
     let mirror_copies = veyra_layout::layout::mirror_box_copy_count();
     let mirror_text_copies = veyra_layout::layout::mirror_text_copy_count();
     let line = format!(
-        "GEOM {{\"result\":{},\"flush_calls\":{},\"full_flush_calls\":{},\"boxes_laid\":{},\"flush_ms\":{:.3},\"flush_cpu_ms\":{:.3},\"flush_layout_only_ms\":{:.3},\"full_layouts\":{},\"subtree_layouts\":{},\"flush_style_ms\":{:.3},\"mirror_copies\":{},\"mirror_text_copies\":{},\"errors\":{}}}",
+        "GEOM {{\"result\":{},\"flush_calls\":{},\"full_flush_calls\":{},\"boxes_laid\":{},\"flush_ms\":{:.3},\"flush_cpu_ms\":{:.3},\"flush_layout_only_ms\":{:.3},\"full_layouts\":{},\"subtree_layouts\":{},\"flush_style_ms\":{:.3},\"mirror_copies\":{},\"mirror_text_copies\":{},\"style_snapshots\":{},\"style_comparisons\":{},\"restyle_snapshots\":{},\"errors\":{}}}",
         result,
         s.flush_layout_calls,
         full_flush_calls,
@@ -46,6 +46,9 @@ fn run_once(url: &str) -> (String, String) {
         s.flush_style_ns as f64 / 1_000_000.0,
         mirror_copies,
         mirror_text_copies,
+        veyra_layout::layout::style_snapshot_count(),
+        veyra_layout::layout::style_comparison_count(),
+        s.restyle_snapshots,
         errors
     );
     (line, s.flush_layout_cpu_ns.to_string())

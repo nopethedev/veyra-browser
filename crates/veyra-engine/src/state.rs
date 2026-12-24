@@ -227,6 +227,8 @@ pub struct DomState {
     /// single restyle frame. `restyle_frames` counts both full and subtree
     /// restyles.
     pub restyled_elements: u64,
+    /// Old style entries actually saved by full and targeted restyles.
+    pub restyle_snapshots: u64,
     pub restyled_elements_max: u64,
     /// Largest restyle in a rebuild frame (full-document pass excluded).
     pub restyled_elements_incremental_max: u64,
@@ -264,7 +266,7 @@ pub struct DomState {
     /// Used column and row track sizes of each grid container from layout.
     pub grid_tracks: HashMap<NodeId, (Vec<f32>, Vec<f32>)>,
     /// Per-owner text bounds, fragment count and content hash from the last
-    /// layout, so rebuild damage can compare only changed owners.
+    /// rebuild. Synchronous geometry reads leave this damage baseline intact.
     pub text_owner_sigs: HashMap<NodeId, (Rect, usize, u64)>,
     /// Bounding boxes of the elements inside each `<svg>`, in document order,
     /// measured from its markup whenever layout changes.
@@ -477,6 +479,7 @@ impl DomState {
             full_restyle_ns: 0,
             subtree_restyle_ns: 0,
             restyled_elements: 0,
+            restyle_snapshots: 0,
             restyled_elements_max: 0,
             restyled_elements_incremental_max: 0,
             restyle_frames: 0,
@@ -997,6 +1000,7 @@ impl DomState {
                 );
             }
             let old_styles = self.styles.styles.clone();
+            self.restyle_snapshots += old_styles.len() as u64;
             let pending: Vec<NodeId> = self
                 .layout_dirty
                 .iter()
@@ -1128,6 +1132,7 @@ impl DomState {
             };
             t_snap += ts.elapsed();
             restyled_elements += snapshots.len();
+            self.restyle_snapshots += snapshots.len() as u64;
             if !has_snapshot {
                 if std::env::var_os("VEYRA_DEBUG_DAMAGE").is_some() {
                     eprintln!(

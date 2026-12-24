@@ -1,0 +1,2 @@
+Base and scoped candidate: 5400 values, differing values 0, checksum -1171028155
+Rejected identical-write shortcut (read block, field, base, observed): [(228, 8, 23, 24), (229, 8, 23, 24), (230, 8, 23, 24), (292, 8, 40, 41), (293, 8, 40, 41), (294, 8, 40, 41)]

@@ -3145,8 +3145,8 @@ impl Page {
         let damage_source = if self.paint_cache.is_some() {
             match self.layout.as_ref().filter(|l| l.viewport == self.viewport) {
                 Some(_) => {
-                    // `state.boxes` and `state.text_owner_sigs` already hold the
-                    // previous layout; move them out instead of cloning.
+                    // Text signatures belong to the previous painted layout
+                    // even if a synchronous read refreshed the geometry.
                     let mut s = state_mut!();
                     let old_boxes = std::mem::take(&mut s.boxes);
                     let old_texts_map = std::mem::take(&mut s.text_owner_sigs);
@@ -4643,6 +4643,9 @@ impl Page {
                 if let Some((_, mut tree)) = s.flush_tree.take() {
                     if tree.viewport == viewport {
                         let DomState { doc, styles, images, .. } = &mut *s;
+                        // This mirror serves DOM reads only. The page keeps a
+                        // separate layout tree with its own paint history.
+                        tree.discard_paint_history();
                         // Pending transforms do not change layout boxes. Patch
                         // their cached box styles so this layout's finish_tree
                         // refreshes the exact derived geometry; do not add them
@@ -4731,7 +4734,8 @@ impl Page {
         boxes.clear();
         boxes.extend(tree.boxes.iter().map(|(k, v)| (*k, *v)));
         s.boxes = boxes;
-        s.text_owner_sigs = text_owner_rects(&tree).0;
+        // Only rebuild advances the text signatures. The next paint must
+        // compare against the previous frame, even after several DOM reads.
         s.svg_boxes.clear();
         let mut metrics = std::mem::take(&mut s.metrics);
         metrics.clear();

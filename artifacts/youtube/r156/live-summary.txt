@@ -1,0 +1,24 @@
+wall_ms base=45936.650 spread=17143.400 branch=44672.650 spread=22860.500 delta=-1264.000 faster_beyond_spread=False
+  pair_median=-1918.600 range=-10393.200..+6065.300 deltas=+3292.900 -3623.400 -8235.900 -2334.200 -10393.200 +5957.300 +6065.300 -2209.200 +3339.100 -1628.000
+layout_ms base=7118.500 spread=2493.000 branch=7012.000 spread=3588.000 delta=-106.500 faster_beyond_spread=False
+  pair_median=-221.500 range=-1556.000..+1434.000 deltas=-1485.000 -898.000 -362.000 -81.000 +679.000 +129.000 +399.000 -640.000 -1556.000 +1434.000
+flush_layout_ms base=5700.250 spread=6089.100 branch=7269.700 spread=6610.000 delta=+1569.450 faster_beyond_spread=False
+  pair_median=+1076.600 range=-2899.400..+5194.800 deltas=+5194.800 -760.200 -2899.400 -137.500 -2779.500 +2300.600 +4508.900 -1122.300 +2290.700 +2676.800
+script_ms base=3647.000 spread=1583.000 branch=3732.500 spread=2506.000 delta=+85.500 faster_beyond_spread=False
+  pair_median=+31.000 range=-97.000..+915.000 deltas=+915.000 -33.000 -73.000 -20.000 -87.000 +211.000 +82.000 -97.000 +132.000 +103.000
+timer_callback_ms base=8142.050 spread=2847.300 branch=7092.900 spread=3753.300 delta=-1049.150 faster_beyond_spread=False
+  pair_median=-716.850 range=-2797.700..+2681.400 deltas=-2619.600 +199.700 -2420.300 -712.800 -2797.700 +2681.400 -276.600 -720.900 +2191.200 -896.900
+microtask_job_ms base=17674.800 spread=9958.800 branch=18083.550 spread=12088.200 delta=+408.750 faster_beyond_spread=False
+  pair_median=+644.550 range=-6119.200..+2163.400 deltas=+1977.000 -1348.400 -2869.700 -1619.900 -6119.200 +2163.400 +611.500 +824.900 +1669.700 +677.600
+frame_max_ms base=1894.250 spread=1307.800 branch=1871.700 spread=1233.700 delta=-22.550 faster_beyond_spread=False
+  pair_median=+44.850 range=-814.700..+624.000 deltas=-113.000 -69.900 +624.000 +599.200 +586.800 -792.900 +81.900 +7.800 -814.700 +311.600
+paint_ms base=705.500 spread=208.000 branch=688.000 spread=214.000 delta=-17.500 faster_beyond_spread=False
+  pair_median=-28.500 range=-338.000..+83.000 deltas=-160.000 -77.000 +14.000 -23.000 -90.000 -4.000 -34.000 -11.000 +83.000 -338.000
+flush_layout_calls base=137.500 spread=26.000 branch=143.500 spread=43.000 delta=+6.000 faster_beyond_spread=False
+  pair_median=+3.500 range=-31.000..+21.000 deltas=+18.000 -11.000 -11.000 +4.000 -31.000 +3.000 +17.000 -2.000 +8.000 +21.000
+flush_layout_full base=6.000 spread=2.000 branch=6.000 spread=2.000 delta=+0.000 faster_beyond_spread=False
+  pair_median=+0.000 range=-1.000..+1.000 deltas=+1.000 +0.000 -1.000 -1.000 +0.000 +1.000 +0.000 +0.000 +1.000 +0.000
+boxes_laid base=20620.000 spread=3292.000 branch=21009.500 spread=2054.000 delta=+389.500 faster_beyond_spread=False
+  pair_median=-2.000 range=-1127.000..+1502.000 deltas=+998.000 -81.000 -75.000 +1110.000 +799.000 +1502.000 -127.000 -409.000 -1127.000 +71.000
+dirty_roots_max base=31.000 spread=20.000 branch=31.000 spread=12.000 delta=+0.000 faster_beyond_spread=False
+  pair_median=+0.000 range=-20.000..+0.000 deltas=-20.000 +0.000 +0.000 +0.000 -1.000 -7.000 +0.000 +0.000 +0.000 -17.000

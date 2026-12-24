@@ -1,0 +1,1504 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+warning: unused import: `TimelineAxis`
+    --> crates/veyra-css/src/cascade.rs:1735:67
+     |
+1735 |         use crate::style::{AnimationTimelineSpec, ScrollScroller, TimelineAxis};
+     |                                                                   ^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `angle_set` is never read
+    --> crates/veyra-css/src/values.rs:2374:25
+     |
+2374 |                         angle_set = true;
+     |                         ^^^^^^^^^^^^^^^^
+     |
+     = help: maybe it is overwritten before being read?
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `run_fired` is never read
+    --> crates/veyra-css/src/cascade.rs:1033:5
+     |
+1021 | struct ActiveTransition {
+     |        ---------------- field in this struct
+...
+1033 |     run_fired: bool,
+     |     ^^^^^^^^^
+     |
+     = note: `ActiveTransition` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `style_for_lookup` is never used
+    --> crates/veyra-css/src/cascade.rs:1685:8
+     |
+1295 | impl StyleEngine {
+     | ---------------- method in this implementation
+...
+1685 |     fn style_for_lookup(&self, node: NodeId, self_node: NodeId, self_style: &ComputedStyle) -> Option<Rc<ComputedStyle>> {
+     |        ^^^^^^^^^^^^^^^^
+
+warning: function `parse_range_edges` is never used
+    --> crates/veyra-css/src/style.rs:3974:4
+     |
+3974 | fn parse_range_edges(v: &str, end: bool) -> Vec<AnimationRangeEdge> {
+     |    ^^^^^^^^^^^^^^^^^
+
+warning: `veyra-css` (lib) generated 5 warnings (run `cargo fix --lib -p veyra-css` to apply 1 suggestion)
+warning: field `base_url` is never read
+   --> crates/veyra-html/src/parser.rs:124:5
+    |
+122 | struct TreeBuilder<'a> {
+    |        ----------- field in this struct
+123 |     doc: &'a mut Document,
+124 |     base_url: Url,
+    |     ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `veyra-html` (lib) generated 1 warning
+   Compiling veyra-layout v0.2.0-alpha.4 (/workspace/chats/c609acea3fea64001559bd81/crates/veyra-layout)
+warning: unused variable: `adapted`
+    --> crates/veyra-js/src/runtime.rs:1394:22
+     |
+1394 |                 let (adapted, data) = self.new_promise();
+     |                      ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_adapted`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `adapted`
+    --> crates/veyra-js/src/runtime.rs:2162:22
+     |
+2162 |                 let (adapted, adata) = self.new_promise();
+     |                      ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_adapted`
+
+warning: field `ops` is never read
+    --> crates/veyra-js/src/bytecode.rs:1779:9
+     |
+1771 |     struct Prof {
+     |            ---- field in this struct
+...
+1779 |         ops: u64,
+     |         ^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `base64_decode` is never used
+    --> crates/veyra-js/src/builtins.rs:5272:4
+     |
+5272 | fn base64_decode(s: &str) -> Option<Vec<u8>> {
+     |    ^^^^^^^^^^^^^
+
+warning: field `module_mode` is never read
+   --> crates/veyra-js/src/parser.rs:108:5
+    |
+ 98 | pub struct Parser {
+    |            ------ field in this struct
+...
+108 |     module_mode: bool,
+    |     ^^^^^^^^^^^
+
+warning: variant `Failed` is never constructed
+  --> crates/veyra-js/src/runtime.rs:79:5
+   |
+75 | enum ModuleAwaitAction {
+   |      ----------------- variant in this enum
+...
+79 |     Failed(JsError),
+   |     ^^^^^^
+
+warning: method `targets` is never used
+   --> crates/veyra-js/src/runtime.rs:147:8
+    |
+144 | impl Completion {
+    | --------------- method in this implementation
+...
+147 |     fn targets(&self, label: Option<&str>) -> bool {
+    |        ^^^^^^^
+
+warning: methods `resume_async`, `resume_user_body`, and `resume_user_body_inner` are never used
+    --> crates/veyra-js/src/runtime.rs:2241:8
+     |
+ 365 | impl Interp {
+     | ----------- methods in this implementation
+...
+2241 |     fn resume_async(
+     |        ^^^^^^^^^^^^
+...
+2337 |     fn resume_user_body(
+     |        ^^^^^^^^^^^^^^^^
+...
+2350 |     fn resume_user_body_inner(
+     |        ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `promise_data_of` is never used
+    --> crates/veyra-js/src/runtime.rs:7796:4
+     |
+7796 | fn promise_data_of(obj: &ObjRef) -> Option<Rc<RefCell<PromiseData>>> {
+     |    ^^^^^^^^^^^^^^^
+
+warning: `veyra-js` (lib) generated 9 warnings (run `cargo fix --lib -p veyra-js` to apply 2 suggestions)
+warning: unused variable: `id`
+  --> crates/veyra-ext/src/store.rs:13:17
+   |
+13 | fn update_query(id: &str) -> String {
+   |                 ^^ help: if this is intentional, prefix it with an underscore: `_id`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `0` is never read
+   --> crates/veyra-ext/src/crx.rs:374:12
+    |
+374 |     Varint(u64),
+    |     ------ ^^^
+    |     |
+    |     field in this variant
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+374 -     Varint(u64),
+374 +     Varint(()),
+    |
+
+warning: `veyra-ext` (lib) generated 2 warnings (run `cargo fix --lib -p veyra-ext` to apply 1 suggestion)
+warning: variable does not need to be mutable
+  --> crates/veyra-media/tests/playback.rs:32:9
+   |
+32 |     let mut p = MediaPlayer::new();
+   |         ----^
+   |         |
+   |         help: remove this `mut`
+   |
+   = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+  --> crates/veyra-media/tests/playback.rs:85:9
+   |
+85 |     let mut p = MediaPlayer::new();
+   |         ----^
+   |         |
+   |         help: remove this `mut`
+
+warning: `veyra-media` (test "playback") generated 2 warnings (run `cargo fix --test "playback" -p veyra-media` to apply 2 suggestions)
+   Compiling veyra-js v0.2.0-alpha.4 (/workspace/chats/c609acea3fea64001559bd81/crates/veyra-js)
+warning: `veyra-ext` (lib test) generated 2 warnings (2 duplicates)
+warning: `veyra-js` (lib test) generated 9 warnings (9 duplicates)
+warning: `veyra-css` (lib test) generated 5 warnings (5 duplicates)
+warning: `veyra-html` (lib test) generated 1 warning (1 duplicate)
+warning: unused doc comment
+   --> crates/veyra-layout/src/layout.rs:328:1
+    |
+328 | / /// Counters that prove mirror entries and text runs are shared instead of
+329 | | /// copied. A copy is counted only when a still-shared `Rc` is mutated and has
+330 | | /// to be cloned; fresh layout does not count as a mirror copy.
+    | |_--------------------------------------------------------------^
+    |   |
+    |   rustdoc does not generate documentation for macro invocations
+    |
+    = help: to document an item produced by a macro, the macro must produce the documentation as part of its expansion
+    = note: `#[warn(unused_doc_comments)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `veyra_css::style::Transform2D`
+    --> crates/veyra-layout/src/layout.rs:6146:9
+     |
+6146 |     use veyra_css::style::Transform2D;
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `n`
+    --> crates/veyra-layout/src/layout.rs:4382:22
+     |
+4382 |             any.map(|n| String::new()).unwrap_or_default(),
+     |                      ^ help: if this is intentional, prefix it with an underscore: `_n`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates/veyra-layout/src/layout.rs:5487:9
+     |
+5487 |     let mut shift = |b: &mut LayoutBox, dx: f32, dy: f32| {
+     |         ----^^^^^
+     |         |
+     |         help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+     --> crates/veyra-layout/src/layout.rs:15072:13
+      |
+15072 |         let mut add = |col: NodeId, widths: &mut Vec<Option<f32>>, idx: &mut usize| {
+      |             ----^^^
+      |             |
+      |             help: remove this `mut`
+
+warning: field `node` is never read
+   --> crates/veyra-layout/src/layout.rs:702:5
+    |
+701 | struct ColumnRowPlan {
+    |        ------------- field in this struct
+702 |     node: NodeId,
+    |     ^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `fill_paint_bounds` is never used
+    --> crates/veyra-layout/src/layout.rs:2271:4
+     |
+2271 | fn fill_paint_bounds(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
+     |    ^^^^^^^^^^^^^^^^^
+
+warning: fields `table_node` and `heights` are never read
+    --> crates/veyra-layout/src/layout.rs:2829:5
+     |
+2827 | struct TableAppendFast {
+     |        --------------- fields in this struct
+2828 |     table_path: Vec<usize>,
+2829 |     table_node: NodeId,
+     |     ^^^^^^^^^^
+...
+2833 |     heights: Vec<Vec<usize>>,
+     |     ^^^^^^^
+
+warning: field `x` is never read
+    --> crates/veyra-layout/src/layout.rs:3796:21
+     |
+3794 |                 struct RawCell {
+     |                        ------- field in this struct
+3795 |                     pos: TableCellPos,
+3796 |                     x: f32,
+     |                     ^
+
+warning: function `collect_metrics` is never used
+    --> crates/veyra-layout/src/layout.rs:6063:4
+     |
+6063 | fn collect_metrics(
+     |    ^^^^^^^^^^^^^^^
+
+warning: function `collect_boxes` is never used
+    --> crates/veyra-layout/src/layout.rs:6169:4
+     |
+6169 | fn collect_boxes(
+     |    ^^^^^^^^^^^^^
+
+warning: function `collect_boxes_xf` is never used
+    --> crates/veyra-layout/src/layout.rs:6181:4
+     |
+6181 | fn collect_boxes_xf(
+     |    ^^^^^^^^^^^^^^^^
+
+warning: method `min_content_width_uncached` is never used
+     --> crates/veyra-layout/src/layout.rs:11179:8
+      |
+ 6730 | impl<'a> Engine<'a> {
+      | ------------------- method in this implementation
+...
+11179 |     fn min_content_width_uncached(&mut self, node: NodeId, style: &ComputedStyle, depth: u32) -> f32 {
+      |        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: field `width` is never read
+     --> crates/veyra-layout/src/layout.rs:15778:11
+      |
+15778 |     Box { width: f32, height: f32, skip_start: f32, skip_end: f32 },
+      |     ---   ^^^^^
+      |     |
+      |     field in this variant
+      |
+      = note: `TokenKind` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: method `is_zero` is never used
+     --> crates/veyra-layout/src/layout.rs:16130:8
+      |
+16109 | impl MarginStrut {
+      | ---------------- method in this implementation
+...
+16130 |     fn is_zero(&self) -> bool {
+      |        ^^^^^^^
+
+warning: unused variable: `path`
+     --> crates/veyra-layout/src/layout.rs:16425:59
+      |
+16425 |     fn assert_same_layout(a: &LayoutTree, b: &LayoutTree, path: &str) {
+      |                                                           ^^^^ help: if this is intentional, prefix it with an underscore: `_path`
+
+   Compiling veyra-paint v0.2.0-alpha.4 (/workspace/chats/c609acea3fea64001559bd81/crates/veyra-paint)
+   Compiling veyra-gpu v0.2.0-alpha.4 (/workspace/chats/c609acea3fea64001559bd81/crates/veyra-gpu)
+warning: fields `vertex_wgsl` and `fragment_wgsl` are never read
+   --> crates/veyra-gpu/src/webgl/mod.rs:406:5
+    |
+396 | struct ProgramVariant {
+    |        -------------- fields in this struct
+...
+406 |     vertex_wgsl: String,
+    |     ^^^^^^^^^^^
+407 |     fragment_wgsl: String,
+    |     ^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `split_type_and_names` is never used
+    --> crates/veyra-gpu/src/webgl/glsl.rs:1065:4
+     |
+1065 | fn split_type_and_names(rest: &str) -> Option<(&str, Vec<(String, usize)>)> {
+     |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: function `round_up` is never used
+   --> crates/veyra-gpu/src/webgl/draw.rs:599:4
+    |
+599 | fn round_up(value: usize, align: usize) -> usize {
+    |    ^^^^^^^^
+
+   Compiling veyra-engine v0.2.0-alpha.4 (/workspace/chats/c609acea3fea64001559bd81/crates/veyra-engine)
+warning: unused import: `PathBuf`
+  --> crates/veyra-engine/src/file_system.rs:11:23
+   |
+11 | use std::path::{Path, PathBuf};
+   |                       ^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused imports: `define_accessor` and `define`
+  --> crates/veyra-engine/src/media_api.rs:18:23
+   |
+18 | use veyra_js::value::{define, define_accessor};
+   |                       ^^^^^^  ^^^^^^^^^^^^^^^
+
+warning: unused imports: `Interp`, `JsError`, `ObjRef`, and `Value`
+  --> crates/veyra-engine/src/media_api.rs:19:16
+   |
+19 | use veyra_js::{Interp, JsError, ObjRef, Value};
+   |                ^^^^^^  ^^^^^^^  ^^^^^^  ^^^^^
+
+warning: unused imports: `arg` and `node_of`
+  --> crates/veyra-engine/src/media_api.rs:26:23
+   |
+26 | use crate::bindings::{arg, node_of};
+   |                       ^^^  ^^^^^^^
+
+warning: unused import: `crate::state::DomState`
+  --> crates/veyra-engine/src/media_api.rs:27:5
+   |
+27 | use crate::state::DomState;
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `layout_document`
+  --> crates/veyra-engine/src/page.rs:20:5
+   |
+20 |     layout_document, layout_document_at, FontSpec, FormControlKind, LayoutBox, LayoutTree, TextMeasure,
+   |     ^^^^^^^^^^^^^^^
+
+warning: unused import: `ObjRef`
+  --> crates/veyra-engine/src/service_worker.rs:15:48
+   |
+15 | use veyra_js::{FetchResponse, Interp, JsError, ObjRef, Value};
+   |                                                ^^^^^^
+
+warning: unused import: `origin_string`
+  --> crates/veyra-engine/src/service_worker.rs:21:65
+   |
+21 |     decode_wire, encode_for_hub, install_worker_common_natives, origin_string, resolve_against,
+   |                                                                 ^^^^^^^^^^^^^
+
+warning: unused imports: `AnimationTimelineSpec`, `ScrollScroller`, and `TimelineInset`
+  --> crates/veyra-engine/src/waapi_api.rs:12:24
+   |
+12 | use veyra_css::style::{AnimationTimelineSpec, CompositeOperation, ScrollScroller, TimelineAxis, TimelineInset};
+   |                        ^^^^^^^^^^^^^^^^^^^^^                      ^^^^^^^^^^^^^^                ^^^^^^^^^^^^^
+
+warning: use of deprecated method `indexmap::map::IndexMap::<K, V, S>::remove`: `remove` disrupts the map order -- use `swap_remove` or `shift_remove` for explicit behavior.
+    --> crates/veyra-engine/src/bindings.rs:2898:38
+     |
+2898 |             if let Some(p) = o.props.remove(&k) {
+     |                                      ^^^^^^
+     |
+     = note: `#[warn(deprecated)]` on by default
+
+warning: `veyra-gpu` (lib) generated 3 warnings
+warning: `veyra-layout` (lib) generated 15 warnings (run `cargo fix --lib -p veyra-layout` to apply 4 suggestions)
+warning: `veyra-layout` (lib test) generated 16 warnings (15 duplicates) (run `cargo fix --lib -p veyra-layout --tests` to apply 1 suggestion)
+warning: unused variable: `y`
+   --> crates/veyra-paint/examples/shotdiff.rs:178:21
+    |
+178 |             for (x, y) in [(0, 0), (w + gap, 0), ((w + gap) * 2, 0)] {
+    |                     ^ help: if this is intentional, prefix it with an underscore: `_y`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates/veyra-engine/src/devtools.rs:499:13
+    |
+499 |         let mut line = |canvas: &mut Canvas, text: &str, color: Color, bold: bool, y: &mut f32| {
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `it`
+    --> crates/veyra-engine/src/dom_api.rs:2373:55
+     |
+2373 |             define(&o, name, it.native(name, 2, move |it, _, args| {
+     |                                                       ^^ help: if this is intentional, prefix it with an underscore: `_it`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `value`
+   --> crates/veyra-engine/src/downloads.rs:354:42
+    |
+354 |                 if let Some((start, end, value)) = attr_value(&lower, name_end, j, "srcset") {
+    |                                          ^^^^^ help: if this is intentional, prefix it with an underscore: `_value`
+
+warning: variable does not need to be mutable
+   --> crates/veyra-engine/src/media_js.rs:492:17
+    |
+492 |             let mut s = st.borrow_mut();
+    |                 ----^
+    |                 |
+    |                 help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> crates/veyra-engine/src/page.rs:693:13
+    |
+693 |         let mut current_origin = document_origin.clone();
+    |             ----^^^^^^^^^^^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates/veyra-engine/src/page.rs:3171:13
+     |
+3171 |         let mut page_style_allocs = 0u64;
+     |             ----^^^^^^^^^^^^^^^^^
+     |             |
+     |             help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> crates/veyra-engine/src/page.rs:3595:20
+     |
+3595 |             (Some((mut old_boxes, mut old_texts)), Some(tree)) => {
+     |                    ----^^^^^^^^^
+     |                    |
+     |                    help: remove this `mut`
+
+warning: value assigned to `fixed_dirty_roots` is never read
+    --> crates/veyra-engine/src/page.rs:3125:37
+     |
+3125 |         let mut fixed_dirty_roots = 0u64;
+     |                                     ^^^^ this value is reassigned later and never used
+...
+3421 |             fixed_dirty_roots = dirty.len() as u64;
+     |             -------------------------------------- `fixed_dirty_roots` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `box_path_calls` is never read
+    --> crates/veyra-engine/src/page.rs:3127:34
+     |
+3127 |         let mut box_path_calls = 0u64;
+     |                                  ^^^^ this value is reassigned later and never used
+...
+3453 |             box_path_calls = stats.0;
+     |             ------------------------ `box_path_calls` is overwritten here before the previous value is read
+
+warning: value assigned to `box_path_visits` is never read
+    --> crates/veyra-engine/src/page.rs:3128:35
+     |
+3128 |         let mut box_path_visits = 0u64;
+     |                                   ^^^^ this value is reassigned later and never used
+...
+3454 |             box_path_visits = stats.1;
+     |             ------------------------- `box_path_visits` is overwritten here before the previous value is read
+
+warning: variable does not need to be mutable
+    --> crates/veyra-engine/src/page.rs:5435:9
+     |
+5435 |         mut regions: Vec<Rect>,
+     |         ----^^^^^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: unused variable: `node`
+    --> crates/veyra-engine/src/page.rs:6373:18
+     |
+6373 |         let Some(node) = focusable else {
+     |                  ^^^^ help: if this is intentional, prefix it with an underscore: `_node`
+
+warning: variable does not need to be mutable
+    --> crates/veyra-engine/src/page.rs:8019:18
+     |
+8019 |         let Some(mut fetcher) = self.image_fetcher.take() else { return };
+     |                  ----^^^^^^^
+     |                  |
+     |                  help: remove this `mut`
+
+warning: function `acc_set` is never used
+   --> crates/veyra-engine/src/media_js.rs:104:4
+    |
+104 | fn acc_set<F>(it: &mut Interp, proto: &ObjRef, name: &str, state: &Rc<RefCell<DomState>>, f: F)
+    |    ^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `keep_x` is never read
+    --> crates/veyra-engine/src/page.rs:1212:12
+     |
+1212 |     Page { keep_x: Option<f32> },
+     |     ----   ^^^^^^
+     |     |
+     |     field in this variant
+     |
+     = note: `DragState` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: field `multiline` is never read
+    --> crates/veyra-engine/src/page.rs:1213:38
+     |
+1213 |     Field { node: veyra_dom::NodeId, multiline: bool },
+     |     ----- field in this variant      ^^^^^^^^^
+     |
+     = note: `DragState` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: `veyra-paint` (example "shotdiff") generated 1 warning (run `cargo fix --example "shotdiff" -p veyra-paint` to apply 1 suggestion)
+   Compiling veyra-shell v0.2.0-alpha.4 (/workspace/chats/c609acea3fea64001559bd81/crates/veyra-shell)
+warning: value assigned to `reload` is never read
+    --> crates/veyra-shell/src/lib.rs:1464:38
+     |
+1464 |             let (mut nav, mut blank, mut reload) = (None, None, false);
+     |                                      ^^^^^^^^^^ this value is reassigned later and never used
+...
+1468 |                 reload = page.reload_requested();
+     |                 -------------------------------- `reload` is overwritten here before the previous value is read
+     |
+     = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: methods `find_query`, `bookmark_button`, and `history_button` are never used
+    --> crates/veyra-shell/src/lib.rs:963:19
+     |
+ 860 | impl Shell {
+     | ---------- methods in this implementation
+...
+ 963 |     pub(crate) fn find_query(&self) -> Option<String> {
+     |                   ^^^^^^^^^^
+...
+1632 |     fn bookmark_button(&self, w: usize) -> Rect {
+     |        ^^^^^^^^^^^^^^^
+...
+1636 |     fn history_button(&self, w: usize) -> Rect {
+     |        ^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: method `divided` is never used
+  --> crates/veyra-shell/src/menu.rs:84:12
+   |
+42 | impl MenuItem {
+   | ------------- method in this implementation
+...
+84 |     pub fn divided(mut self) -> MenuItem {
+   |            ^^^^^^^
+
+warning: method `missing_reasons` is never used
+   --> crates/veyra-shell/src/menu.rs:304:12
+    |
+115 | impl Menu {
+    | --------- method in this implementation
+...
+304 |     pub fn missing_reasons(&self) -> Vec<&'static str> {
+    |            ^^^^^^^^^^^^^^^
+
+warning: methods `is_empty` and `ids` are never used
+  --> crates/veyra-shell/src/windows.rs:58:19
+   |
+35 | impl Windows {
+   | ------------ methods in this implementation
+...
+58 |     pub(crate) fn is_empty(&self) -> bool {
+   |                   ^^^^^^^^
+...
+67 |     pub(crate) fn ids(&self) -> Vec<u64> {
+   |                   ^^^
+
+warning: `veyra-shell` (lib) generated 5 warnings
+warning: `veyra-engine` (lib) generated 26 warnings (run `cargo fix --lib -p veyra-engine` to apply 19 suggestions)
+warning: `veyra-engine` (lib test) generated 26 warnings (26 duplicates)
+warning: field `routes` is never read
+  --> crates/veyra-engine/tests/service_workers_round112.rs:67:5
+   |
+65 | struct DynamicServer {
+   |        ------------- field in this struct
+66 |     addr: SocketAddr,
+67 |     routes: Arc<Mutex<HashMap<String, RouteData>>>,
+   |     ^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `veyra-engine` (test "service_workers_round112") generated 1 warning
+warning: `veyra-gpu` (lib test) generated 3 warnings (3 duplicates)
+warning: methods `bookmark_button` and `history_button` are never used
+    --> crates/veyra-shell/src/lib.rs:1632:8
+     |
+ 860 | impl Shell {
+     | ---------- methods in this implementation
+...
+1632 |     fn bookmark_button(&self, w: usize) -> Rect {
+     |        ^^^^^^^^^^^^^^^
+...
+1636 |     fn history_button(&self, w: usize) -> Rect {
+     |        ^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+   Compiling veyra v0.2.0-alpha.4 (/workspace/chats/c609acea3fea64001559bd81)
+warning: `veyra-shell` (lib test) generated 3 warnings (2 duplicates)
+warning: unused import: `PathBuf`
+ --> crates/veyra-engine/tests/devtools.rs:4:23
+  |
+4 | use std::path::{Path, PathBuf};
+  |                       ^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `veyra-engine` (test "devtools") generated 1 warning (run `cargo fix --test "devtools" -p veyra-engine` to apply 1 suggestion)
+    Finished `test` profile [optimized] target(s) in 2m 46s
+     Running unittests src/main.rs (.r156-home/target/debug/build/veyra/d218a27967f7841e/out/veyra-d218a27967f7841e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (.r156-home/target/debug/build/veyra-common/4cba903896cbb6dd/out/veyra_common-4cba903896cbb6dd)
+
+running 23 tests
+test color::tests::builtin_profiles_convert_to_reference_srgb ... ok
+test color::tests::composites ... ok
+test color::tests::interpolation_handles_missing_hue_and_premultiplied_alpha ... ok
+test color::tests::mixes_colours_in_supported_spaces ... ok
+test color::tests::device_cmyk_uses_declared_profile_or_naive_fallback ... ok
+test color::tests::modern_spaces_convert_to_reference_srgb ... ok
+test color::tests::contrast_color_picks_black_or_white_at_the_threshold ... ok
+test color::tests::parses_modern_colour_spaces ... ok
+test color::tests::unknown_profiles_are_invalid_and_fall_back ... ok
+test json::tests::roundtrip ... ok
+test textedit::tests::arrows_collapse_selection ... ok
+test textedit::tests::selection_replace_and_unicode ... ok
+test textedit::tests::typing_and_deleting ... ok
+test url::tests::dot_segments ... ok
+test url::tests::origins ... ok
+test url::tests::parses_absolute ... ok
+test url::tests::resolves_relative ... ok
+test util::tests::base64_roundtrip ... ok
+test util::tests::data_urls ... ok
+test util::tests::http_dates ... ok
+test color::tests::rejects_invalid_modern_colours ... ok
+test color::tests::relative_colours_resolve_channels_calc_and_none ... ok
+test color::tests::parses_colours ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (.r156-home/target/debug/build/veyra-css/cc6bd7edd123c734/out/veyra_css-cc6bd7edd123c734)
+
+running 79 tests
+test cascade::style_cache_tests::live_state_and_sibling_selectors_are_not_cacheable ... ok
+test cascade::style_cache_tests::static_selectors_are_cacheable ... ok
+test cascade::style_cache_tests::structural_tests_are_reported_on_the_subject_only ... ok
+test cascade::style_cache_tests::adding_a_stylesheet_drops_the_memo ... ok
+test cascade::style_cache_tests::stored_keys_are_dropped_on_a_change_and_kept_otherwise ... ok
+test cascade::tests::a_layer_outranks_its_own_sub_layers ... ok
+test cascade::tests::absolutely_positioned_inline_is_blockified ... ok
+test cascade::style_cache_tests::viewport_change_drops_the_memo ... ok
+test cascade::tests::color_profiles_drive_contrast_color_and_cmyk_computed_styles ... ok
+test cascade::tests::custom_properties ... ok
+test cascade::tests::hidden_attribute ... ok
+test cascade::style_cache_tests::warm_restyles_match_a_cold_pass ... ok
+test cascade::tests::important_reverses_the_layer_order ... ok
+test cascade::tests::inheritance_and_initial ... ok
+test cascade::tests::container_queries_use_the_measured_size ... ok
+test cascade::tests::has_selector_matches_children ... ok
+test cascade::tests::layer_order_statement_decides_priority ... ok
+test cascade::tests::inline_style_wins ... ok
+test cascade::tests::later_custom_property_override_is_visible_to_every_declaration ... ok
+test cascade::tests::later_stylesheet_overrides_earlier ... ok
+test cascade::tests::lower_ranked_font_shorthand_keeps_the_winning_font_size ... ok
+test cascade::tests::ua_and_author_cascade ... ok
+test cascade::tests::media_queries_apply ... ok
+test cascade::tests::pseudo_elements ... ok
+test cascade::tests::root_custom_properties_inherit ... ok
+test cascade::var_tests::empty_and_initial_custom_properties ... ok
+test parser::tests::container_queries_keep_their_name_and_conditions ... ok
+test parser::tests::declarations_handle_functions_and_important ... ok
+test parser::tests::escaped_braces_do_not_swallow_following_rules ... ok
+test cascade::tests::unlayered_rules_beat_every_layer ... ok
+test parser::tests::layer_blocks_register_prefixes_and_rules ... ok
+test parser::tests::layer_statements_fix_the_order_without_rules ... ok
+test cascade::tests::vars_with_fallback ... ok
+test parser::tests::nested_selector_lists_expand_each_child ... ok
+test parser::tests::nests_selectors_and_conditional_rules ... ok
+test parser::tests::parses_imports ... ok
+test parser::tests::parses_media_range_syntax ... ok
+test parser::tests::parses_rules_and_media ... ok
+test parser::tests::parses_unicode_ranges_and_weight_ranges ... ok
+test parser::tests::skips_unsupported_selectors ... ok
+test parser::tests::supports_keeps_only_supported_features ... ok
+test parser::tests::unlayered_rules_have_no_layer ... ok
+test parser::tests::urls ... ok
+test style::tests::applies_box_and_text ... ok
+test style::tests::auto_repeat_keeps_inner_track_and_fit_flag ... ok
+test style::tests::background_image_longhand_parses_layers ... ok
+test style::tests::background_position_and_origin_take_per_layer_lists ... ok
+test parser::tests::media_range_evaluates_calc_like_chromium ... ok
+test parser::tests::parses_color_profile_rules ... ok
+test parser::tests::parses_font_faces ... ok
+test style::tests::border_shorthand_inherit_copies_all_three_longhands ... ok
+test style::tests::content_escapes_decode ... ok
+test style::tests::display_flow_root_sets_bfc_flag_and_wide_keyword_copies_it ... ok
+test style::tests::flex_and_grid_values ... ok
+test style::tests::font_shorthand_resets_its_longhands ... ok
+test style::tests::inheritance ... ok
+test style::tests::keeps_a_content_run_and_serializes_it ... ok
+test style::tests::light_dark_follows_color_scheme ... ok
+test style::tests::list_style_disclosure_values_and_shorthand_reset ... ok
+test style::tests::medium_monospace_uses_chromes_fixed_default_size ... ok
+test style::tests::background_repeat_and_size_take_per_layer_lists ... ok
+test style::tests::contrast_color_profiles_and_cmyk_work_in_properties_and_gradients ... ok
+test style::tests::two_keyword_repeat_normalizes_like_chromium ... ok
+test style::tests::unitless_calc_line_height_inherits_as_factor ... ok
+test style::tests::unitless_line_height_inherits_as_factor ... ok
+test values::tests::calc_nests_clamp_and_scales_by_a_scalar ... ok
+test values::tests::calc_supports_unary_signs ... ok
+test values::tests::clamp_and_min_max_keep_percentage_terms ... ok
+test values::tests::clamp_with_percentage_bounds_resolves_late ... ok
+test values::tests::four_values ... ok
+test values::tests::gradient_hints_and_absolute_radial_geometry ... ok
+test values::tests::lengths ... ok
+test values::tests::lists ... ok
+test values::tests::logical_axis_shorthands_take_start_then_end ... ok
+test values::tests::markers ... ok
+test values::tests::modern_gradients_parse_and_interpolate ... ok
+test style::tests::modern_colours_apply_to_paint_properties ... ok
+test style::tests::background_shorthand_parses_comma_separated_layers ... ok
+test values::tests::calc_multiplication_and_division ... ok
+
+test result: ok. 79 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src/lib.rs (.r156-home/target/debug/build/veyra-dom/fd8d7e53a54b7487/out/veyra_dom-fd8d7e53a54b7487)
+
+running 10 tests
+test node::tests::serialisation_escapes ... ok
+test node::tests::class_and_query ... ok
+test node::tests::prevents_cycles ... ok
+test node::tests::tree_operations ... ok
+test selector::tests::nth_formulas ... ok
+test selector::tests::parses_compound_and_specificity ... ok
+test selector::tests::parses_has_relative_selectors ... ok
+test selector::tests::parses_pseudo_elements_and_not ... ok
+test selector::tests::part_is_a_pseudo_element ... ok
+test selector::tests::parses_combinators ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (.r156-home/target/debug/build/veyra-engine/eac001d1c9a15971/out/veyra_engine-eac001d1c9a15971)
+
+running 16 tests
+test extensions::dnr_matcher_tests::request_domains_and_url_filters_match_like_chrome ... ok
+test page::font_face_tests::css_harvest_keeps_page_chunks_and_drops_embedded_app_sheets ... ok
+test page::font_face_tests::one_file_may_back_several_faces ... ok
+test settings::settings_tests::a_first_run_gets_clean_defaults ... ok
+test settings::settings_tests::a_site_zoom_equal_to_the_default_drops_the_override ... ok
+test settings::settings_tests::every_search_engine_builds_a_query_url ... ok
+test settings::settings_tests::an_old_file_without_the_new_keys_still_loads ... ok
+test settings::settings_tests::font_size_and_zoom_are_separate_settings ... ok
+test settings::settings_tests::settings_survive_a_save_and_load ... ok
+test page::font_face_tests::the_same_face_collapses ... ok
+test settings::settings_tests::system_theme_follows_the_desktop_and_falls_back_to_light ... ok
+test settings::settings_tests::site_zoom_is_kept_per_origin_and_survives_a_restart ... ok
+test settings::settings_tests::the_settings_page_has_a_sidebar_section_for_each_pane ... ok
+test settings::settings_tests::unknown_keys_and_values_are_rejected_without_touching_the_file ... ok
+test settings::settings_tests::the_zoom_ladder_is_chrome_and_steps_stay_on_it ... ok
+test browser::tests::a_new_navigation_cancels_a_stalled_build_for_the_tab ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running tests/accessor_receiver.rs (.r156-home/target/debug/build/veyra-engine/114101c430c34110/out/accessor_receiver-114101c430c34110)
+
+running 1 test
+test accessor_receivers_are_the_lookup_receiver ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/anonymous_frame_source.rs (.r156-home/target/debug/build/veyra-engine/d69cfd624e84c1a8/out/anonymous_frame_source-d69cfd624e84c1a8)
+
+running 1 test
+test anonymous_frames_carry_their_source_text_while_tracing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/canvas_2d.rs (.r156-home/target/debug/build/veyra-engine/df2ba7f5b6a6bdb6/out/canvas_2d-df2ba7f5b6a6bdb6)
+
+running 28 tests
+test canvas_composites_at_its_layout_position_after_scrolling ... ok
+test arc_to_and_ellipse_add_curves_to_the_current_path ... ok
+test blur_spreads_the_drawing_into_transparent_pixels ... ok
+test alpha_and_linear_gradient_composite_into_the_backing_store ... ok
+test canvas_patterns_repeat_in_x_y_and_not_at_all ... ok
+test composite_modes_change_destination_out_multiply_and_lighter ... ok
+test contrast_saturate_sepia_invert_and_hue_rotate_match_css_matrices ... ok
+test clip_restricts_fill_and_restores_with_the_state_stack ... ok
+test create_image_bitmap_resolves_a_drawable_bitmap ... ok
+test create_image_bitmap_decodes_blob_png_and_rejects_non_images ... ok
+test default_size_and_image_data_round_trip ... ok
+test draw_image_from_an_img_element ... ok
+test draw_image_scales_a_canvas_source ... ok
+test drop_shadow_blur_matches_chromium_within_a_couple_of_levels ... ok
+test line_caps_and_joins_paint_beyond_the_segments ... ok
+test filters_transform_only_the_source_of_each_drawing_call ... ok
+test line_dash_offset_shifts_where_the_gaps_start ... ok
+test drop_shadow_paints_outside_the_drawing_and_chains_with_colour_filters ... ok
+test line_dash_leaves_gaps_at_the_pattern_positions ... ok
+test offscreen_canvas_and_image_bitmap_are_pixel_backed ... ok
+test path_fill_stroke_and_evenodd_holes ... ok
+test pattern_from_an_image_element_tiles ... ok
+test radial_gradients_and_stroke_text_paint ... ok
+test rect_fill_clear_stroke_and_backing_pixels ... ok
+test shadows_paint_offset_and_blurred_color ... ok
+test text_measurement_matches_the_drawn_width ... ok
+test to_data_url_is_a_real_png_of_the_backing_store ... ok
+test transforms_and_the_save_restore_stack ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.26s
+
+     Running tests/class_invalidation.rs (.r156-home/target/debug/build/veyra-engine/76e88a34c39c65a1/out/class_invalidation-76e88a34c39c65a1)
+
+running 7 tests
+test descendant_selector_restyles_the_subtree ... ok
+test class_inside_has_restyles_the_parent ... ok
+test first_class_on_an_element_reaches_not_class_attribute_selectors ... ok
+test class_inside_not_is_tested_on_the_element ... ok
+test subject_class_reaches_descendants_through_inheritance ... ok
+test sibling_combinator_restyles_the_following_sibling ... ok
+test unused_class_changes_nothing_and_later_rules_still_apply ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+
+     Running tests/color_gradients.rs (.r156-home/target/debug/build/veyra-engine/e1cbe4db47b0ed0a/out/color_gradients-e1cbe4db47b0ed0a)
+
+running 4 tests
+test gradient_hints_absolute_radial_and_missing_alpha_interpolate ... ok
+test color_profile_contrast_color_and_cmyk_resolve_in_pages ... ok
+test oklch_and_srgb_gradients_paint_different_midpoints ... ok
+test light_dark_resolves_with_color_scheme_and_media_preference ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+
+     Running tests/computed_values.rs (.r156-home/target/debug/build/veyra-engine/7a671fc32324e864/out/computed_values-7a671fc32324e864)
+
+running 4 tests
+test width_and_height_report_the_used_pixels ... ok
+test border_font_and_cursor_values_serialize_like_chromium ... ok
+test z_index_auto_and_overflow_shorthand_serialize_like_chromium ... ok
+test color_alpha_uses_shortest_round_trip_form ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+     Running tests/cors.rs (.r156-home/target/debug/build/veyra-engine/943002ce571acec3/out/cors-943002ce571acec3)
+
+running 1 test
+test cors_is_enforced_for_fetch_and_xhr ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/css_animations.rs (.r156-home/target/debug/build/veyra-engine/ca7b9e432234716e/out/css_animations-ca7b9e432234716e)
+
+running 5 tests
+test css_animation_composition_adds_to_underlying_style ... ok
+test animation_longhands_shorthand_and_multiple_animations_compute ... ok
+test animation_frames_update_layout_transform_background_and_paint ... ok
+test finite_animation_advances_through_keyframes_and_fires_events ... ok
+test infinite_animation_pauses_resumes_composes_and_cancels ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+
+     Running tests/css_transitions.rs (.r156-home/target/debug/build/veyra-engine/905b1643f65a2c2b/out/css_transitions-905b1643f65a2c2b)
+
+running 5 tests
+test transition_cancels_and_reverses_when_the_target_changes ... ok
+test transition_paints_interpolated_colors_through_the_frame_loop ... ok
+test transition_delay_holds_start_value_until_delay_ends ... ok
+test transition_interpolates_computed_values_and_advances ... ok
+test transition_timing_functions_and_transform_interpolate ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s
+
+     Running tests/css_waapi.rs (.r156-home/target/debug/build/veyra-engine/cbad086643338cec/out/css_waapi-cbad086643338cec)
+
+running 7 tests
+test script_created_animations_and_effects_do_not_crash ... ok
+test waapi_css_animation_objects_expose_live_properties_and_effect ... ok
+test waapi_filling_finished_animation_stays_and_cancel_promise_rejects ... ok
+test waapi_finished_promise_and_infinite_finish_throw ... ok
+test waapi_multiple_animations_same_element_and_css_control_after_pause ... ok
+test waapi_css_transition_object_and_controls ... ok
+test waapi_methods_pause_play_finish_reverse_cancel_animation ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.87s
+
+     Running tests/custom_element_upgrade.rs (.r156-home/target/debug/build/veyra-engine/164bb3fbcf93c09e/out/custom_element_upgrade-164bb3fbcf93c09e)
+
+running 3 tests
+test markup_upgrade_reports_constructor_exception ... ok
+test markup_upgrade_runs_once_with_instance_state ... ok
+test connect_creates_controller_before_connected_notification ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests/devtools.rs (.r156-home/target/debug/build/veyra-engine/bcaeae09ad440f3d/out/devtools-bcaeae09ad440f3d)
+
+running 6 tests
+test dock_height_is_full_height_on_phones_and_clamped_on_desktop ... ok
+test shrinking_the_viewport_relayouts_and_clamps_scroll ... ok
+test picker_selects_the_live_node_with_its_real_box_and_cascade_winner ... ok
+test panel_paints_its_tree_styles_and_console ... ok
+test tree_is_rebuilt_from_the_live_document_after_a_mutation ... ok
+test console_binds_dollar_zero_and_never_leaks_it_to_the_page ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests/dom_contracts.rs (.r156-home/target/debug/build/veyra-engine/61aded2ce40c0530/out/dom_contracts-61aded2ce40c0530)
+
+running 14 tests
+test attributes_expose_named_node_map_lookup ... ok
+test anchor_reflects_url_components ... ok
+test dynamic_import_from_a_classic_script_settles ... ok
+test inserting_a_fragment_moves_its_children_in_order ... ok
+test insert_adjacent_html_element_and_text_place_nodes_in_order ... ok
+test prepend_keeps_order_and_is_a_no_op_for_the_first_child ... ok
+test scoped_queries_never_return_the_scope_element ... ok
+test replace_child_and_legitimate_move_do_not_self_append ... ok
+test mutation_observer_receives_child_list_records ... ok
+test scrolling_element_is_the_root_and_has_scroll_top ... ok
+test shadow_root_inner_html_can_be_replaced_by_a_sink_mount ... ok
+test when_defined_waits_for_definition_and_resolves_with_the_constructor ... ok
+test template_content_is_stable_and_stamps_independently ... ok
+test window_post_message_is_delivered_asynchronously ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+
+     Running tests/downloads.rs (.r156-home/target/debug/build/veyra-engine/e1a02319d4e5d118/out/downloads-e1a02319d4e5d118)
+
+running 12 tests
+test a_nested_import_chain_is_followed_and_a_cycle_stops ... ok
+test a_complete_save_rewrites_same_origin_links_and_leaves_the_rest ... ok
+test find_counts_and_orders_the_matches ... ok
+test a_complete_save_writes_the_page_and_its_assets ... ok
+test find_steps_through_every_match_and_wraps ... ok
+test saving_the_source_writes_the_bytes_the_server_sent ... ok
+test srcset_inline_style_and_iframes_are_rewritten ... ok
+test the_download_list_round_trips_through_its_file ... ok
+test printing_writes_one_png_sheet_per_viewport ... ok
+test the_downloads_page_lists_what_was_saved ... ok
+test the_saved_page_loads_from_disk_and_renders ... ok
+test the_about_and_source_pages_say_what_they_are ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.63s
+
+     Running tests/dpr.rs (.r156-home/target/debug/build/veyra-engine/556ae83dde8e515c/out/dpr-556ae83dde8e515c)
+
+running 2 tests
+test set_dpr_repaints_at_the_new_density ... ok
+test dpr_scales_pixels_but_not_css_layout ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+
+     Running tests/element_metrics.rs (.r156-home/target/debug/build/veyra-engine/0215d9df8d36c5a4/out/element_metrics-0215d9df8d36c5a4)
+
+running 9 tests
+test a_stable_scrollbar_gutter_reserves_the_classic_scrollbar ... ok
+test client_and_scroll_metrics_match_the_box_model ... ok
+test an_empty_flex_or_grid_container_still_lays_out_positioned_children ... ok
+test auto_table_pins_fixed_columns_and_break_all_does_not_eat_the_table ... ok
+test generated_content_alone_makes_a_line_box ... ok
+test computed_style_reads_generated_pseudo_elements ... ok
+test get_animations_reports_no_running_animations ... ok
+test single_line_table_cell_height_matches_the_used_line_box ... ok
+test the_root_client_box_is_the_viewport_and_fixed_boxes_do_not_scroll ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
+
+     Running tests/event_dispatch.rs (.r156-home/target/debug/build/veyra-engine/3ec914a1108f7840/out/event_dispatch-3ec914a1108f7840)
+
+running 4 tests
+test browser_fired_events_reach_handlers ... ok
+test mutation_observers_filter_and_run_as_microtasks ... ok
+test uncaught_errors_reach_window_onerror ... ok
+test click_follows_capture_target_bubble_order ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running tests/eventsource.rs (.r156-home/target/debug/build/veyra-engine/2040a97d7383e898/out/eventsource-2040a97d7383e898)
+
+running 10 tests
+test eventsource_cors_rejects_missing_and_wrong_headers_and_requires_credentials ... ok
+test eventsource_cors_allows_matching_origin_and_honors_credentials_mode ... ok
+test compressed_gzip_and_deflate_event_streams_decode_events ... ok
+test close_from_page_stops_stream_and_closes_socket ... ok
+test id_and_retry_reconnect_with_last_event_id_header ... ok
+test network_failure_closes_without_retry_and_constructor_validation ... ok
+test http_500_closes_with_error_and_does_not_retry ... ok
+test page_teardown_closes_event_stream_socket ... ok
+test simple_multiline_custom_event_stream_with_chunked_body ... ok
+test non_event_stream_content_type_closes_without_retry ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+
+     Running tests/extensions.rs (.r156-home/target/debug/build/veyra-engine/931c76bccb330a49/out/extensions-931c76bccb330a49)
+
+running 27 tests
+test a_crx2_package_is_rejected_with_its_reason ... ok
+test a_crx_install_keeps_its_version_and_folder_and_a_tampered_one_is_rejected ... ok
+test action_popup_and_options_pages_are_real_extension_documents ... ok
+test amo_xpi_installs_and_records_signature_status ... ok
+test a_disabled_extension_injects_nothing_and_stays_disabled_after_a_restart ... ok
+test background_suspends_and_wakes_on_a_message ... ok
+test browser_promise_shim_wraps_callback_apis_and_rejects_missing_ones ... ok
+test content_scripts_run_on_matching_urls_only_and_read_the_page_dom ... ok
+test crx_install_rejects_a_tampered_package_without_writing_anything ... ok
+test crx_install_verifies_signature_and_runs_the_package ... ok
+test extension_csp_blocks_eval_and_new_function ... ok
+test fixture_isolated_dom_and_message_round_trip ... ok
+test extension_pages_load_package_resources_under_extension_csp ... ok
+test manifest_only_page_load_is_unaffected ... ok
+test mv2_event_page_suspends_and_wakes ... ok
+test manager_installs_two_disables_and_uninstalls_without_clobbering ... ok
+test mv2_web_request_cancels_a_script_request ... ok
+test mv2_persistent_background_and_async_response ... ok
+test mv2_web_request_redirects_and_rewrites_headers ... ok
+test scripting_injects_a_function_and_css_into_a_tab ... ok
+test mv3_dnr_blocks_a_stylesheet_request ... ok
+test web_accessible_resources_serve_only_the_listed_paths ... ok
+test tabs_alarms_and_permissions_run_against_the_browser ... ok
+test webstore_install_path_rejects_a_mismatched_id ... ok
+test storage_local_survives_a_browser_restart ... ok
+test webstore_update2_installs_and_updates_a_newer_version ... ok
+test mv3_async_on_connect_registers_a_port_listener ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.40s
+
+     Running tests/fetch_features.rs (.r156-home/target/debug/build/veyra-engine/74f26349b1f24dfd/out/fetch_features-74f26349b1f24dfd)
+
+running 6 tests
+test formdata_serializes_multipart_with_working_accessors ... ok
+test fetch_follows_manual_and_error_redirect_modes ... ok
+test imported_stylesheets_apply_in_source_order ... ok
+test fetch_aborts_after_headers_during_body_read ... ok
+test signal_reason_and_throw_if_aborted ... ok
+test print_stylesheet_with_onload_activates ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+     Running tests/file_system_access.rs (.r156-home/target/debug/build/veyra-engine/6577cafe2754ff73/out/file_system_access-6577cafe2754ff73)
+
+running 4 tests
+test opfs_directories_iteration_order_resolve_and_remove_entry ... ok
+test picker_hooks_drive_real_reads_writes_and_cancel ... ok
+test opfs_writes_are_atomic_abort_discards_and_reads_see_disk_changes ... ok
+test opfs_persists_across_reload_under_profile_storage ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/find_across.rs (.r156-home/target/debug/build/veyra-engine/8a86220c4be5949a/out/find_across-8a86220c4be5949a)
+
+running 5 tests
+test a_query_across_two_inline_elements_is_one_match_with_two_rects ... ok
+test a_narrow_line_wraps_a_spaced_query_into_two_rects ... ok
+test a_spaced_query_finds_every_phrase ... ok
+test matches_are_counted_once_and_stepped_in_page_order ... ok
+test the_fold_is_case_insensitive_and_empty_queries_find_nothing ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.59s
+
+     Running tests/fixed_height_incremental.rs (.r156-home/target/debug/build/veyra-engine/fd7ae86cae49554d/out/fixed_height_incremental-fd7ae86cae49554d)
+
+running 1 test
+test fixed_height_and_transform_ticks_match_full_layout_exactly ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests/flex_multi_dirty_coalesce.rs (.r156-home/target/debug/build/veyra-engine/4aa39349d1d14116/out/flex_multi_dirty_coalesce-4aa39349d1d14116)
+
+running 2 tests
+test unchanged_transform_candidate_lays_out_incrementally_and_matches_full ... ok
+test two_dirty_roots_promoted_to_same_flex_ancestor_lay_out_once_and_match_full ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/function_own_properties.rs (.r156-home/target/debug/build/veyra-engine/abac8e7a3388d1e9/out/function_own_properties-abac8e7a3388d1e9)
+
+running 4 tests
+test class_constructors_stay_constructable ... ok
+test own_property_names_match_chromium ... ok
+test new_on_a_method_matches_chromium ... ok
+test has_own_prototype_matches_chromium ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/geometry_flush_cache.rs (.r156-home/target/debug/build/veyra-engine/75d3cae937f3b4d6/out/geometry_flush_cache-75d3cae937f3b4d6)
+
+running 14 tests
+test r153_changed_child_still_forces_block_patch_rebuild ... ok
+test cached_and_layout_affecting_geometry_reads_still_flush_immediately ... ok
+test r153_padding_width_fast_paths_exact_and_hard_cases_still_full_flush ... ok
+test r154_auto_height_width_fast_path_and_height_change_full_fallback ... ok
+test r154_horizontal_padding_fast_path_and_hard_cases_still_full ... ok
+test r154_transform_cache_boxes_stay_exact_across_patch_and_padding ... ok
+test r154_quick_childlist_reads_are_exact_and_hard_containers_still_flush ... ok
+test r155_auto_height_ancestor_shrink_matches_full_layout ... ok
+test block_child_patch_matches_full_layout_and_still_flushes ... ok
+test r155_shared_child_and_text_mirror_entries_are_not_copied ... ok
+test r156_geometry_reads_preserve_painted_text_for_damage ... ok
+test r156_parent_patch_checks_changed_child_and_shares_untouched_styles ... ok
+test r156_repeated_inline_write_keeps_snapshots_scoped_to_pending_changes ... ok
+test r156_reinsertion_and_repeated_style_writes_keep_transforms_current ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.76s
+
+     Running tests/geometry_flush_full_restyle.rs (.r156-home/target/debug/build/veyra-engine/f62ca7a1ef6fdf88/out/geometry_flush_full_restyle-f62ca7a1ef6fdf88)
+
+running 1 test
+test geometry_read_after_full_restyle_is_exact_and_skips_paint_only_layout ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/image_async.rs (.r156-home/target/debug/build/veyra-engine/5116288ff9e291cb/out/image_async-5116288ff9e291cb)
+
+running 1 test
+test a_windowed_page_loads_images_off_the_main_thread ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/indexed_db.rs (.r156-home/target/debug/build/veyra-engine/66f9ff41a0d5347d/out/indexed_db-66f9ff41a0d5347d)
+
+running 6 tests
+test delete_count_and_key_ranges ... ok
+test getall_uses_the_spec_key_order ... ok
+test duplicate_add_aborts_the_transaction_and_reports_its_error ... ok
+test open_upgrades_from_zero_and_creates_a_store ... ok
+test put_get_round_trips_structured_clone_values ... ok
+test reopening_keeps_data_in_the_page_session ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+
+     Running tests/indexeddb.rs (.r156-home/target/debug/build/veyra-engine/f5fcd8049d5befb0/out/indexeddb-f5fcd8049d5befb0)
+
+running 1 test
+test records_survive_reload_and_cursors_walk_them ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/intersection_observer.rs (.r156-home/target/debug/build/veyra-engine/dea5aa8012090972/out/intersection_observer-dea5aa8012090972)
+
+running 5 tests
+test root_margin_and_thresholds_shape_the_crossings ... ok
+test resize_observer_reports_each_size_change ... ok
+test invalid_threshold_throws ... ok
+test first_entry_then_one_per_crossing ... ok
+test unobserve_and_disconnect_stop_delivery ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests/layout_flush.rs (.r156-home/target/debug/build/veyra-engine/ea5a9db8e7ef970d/out/layout_flush-ea5a9db8e7ef970d)
+
+running 6 tests
+test changing_a_box_reflows_the_siblings_below_it ... ok
+test edited_stylesheet_applies_before_the_next_geometry_read ... ok
+test a_second_read_does_not_lay_out_again ... ok
+test inserted_element_reports_its_box_before_the_next_paint ... ok
+test inserted_stylesheet_applies_before_the_next_geometry_read ... ok
+test removing_a_box_reflows_before_the_next_read ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+     Running tests/layout_regressions.rs (.r156-home/target/debug/build/veyra-engine/1a8fa1c2b27d599e/out/layout_regressions-1a8fa1c2b27d599e)
+
+running 17 tests
+test flow_root_establishes_bfc_and_contains_floats_and_margins ... ok
+test details_summary_disclosure_marker_boxes_styles_and_pixels ... ok
+test flex_automatic_minimum_is_capped_by_max_width ... ok
+test grid_auto_repeat_collapses_fits_bounded_maxima_and_keeps_fr_minimums ... ok
+test grid_leftovers_inline_grid_minmax_spans_and_resolved_tracks ... ok
+test grid_limits_intrinsic_max_keywords_cyclic_rows_and_span_order ... ok
+test grid_spanning_items_use_track_growth_limits ... ok
+test image_width_percentage_attribute_is_resolved_against_the_container ... ok
+test inline_anchor_holding_a_block_child_keeps_its_bottom_margin ... ok
+test inline_svg_without_viewbox_paints_percentage_shapes ... ok
+test legacy_grid_gap_aliases_size_tracks_and_spacing ... ok
+test normal_line_height_uses_integer_font_metrics ... ok
+test nested_svg_viewports_clip_and_size_viewbox_only_images ... ok
+test svg_square_caps_css_d_and_visibility_boxes ... ok
+test svg_presentation_aspect_dashes_opacity_units_and_images ... ok
+test svg_stylesheet_cascaded_presentations_and_geometry ... ok
+test finite_animation_runs_on_the_clock_and_fills_forward ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+
+     Running tests/media_playback.rs (.r156-home/target/debug/build/veyra-engine/c3fc5d472eef57fb/out/media_playback-c3fc5d472eef57fb)
+
+running 4 tests
+test autoplay_requires_muted_or_user_gesture ... ok
+test direct_src_plays_seeks_and_paints ... ok
+test trusted_click_unmutes_playing_video_without_second_click ... ok
+test mse_fmp4_appends_and_plays_to_end ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.80s
+
+     Running tests/media_style.rs (.r156-home/target/debug/build/veyra-engine/a2b7e92ec1f9a393/out/media_style-a2b7e92ec1f9a393)
+
+running 1 test
+test computed_object_fit_and_position_serialize ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/module_top_level_await.rs (.r156-home/target/debug/build/veyra-engine/9112c28b97499f6d/out/module_top_level_await-9112c28b97499f6d)
+
+running 8 tests
+test promise_resolved_by_page_script_resumes_suspended_module ... ok
+test dynamic_import_waits_for_target_top_level_await_and_rejects_on_error ... ok
+test static_import_waits_for_dependency_top_level_await ... ok
+test dynamic_import_from_classic_script_resolves_after_target_await ... ok
+test top_level_await_module_evaluates_once ... ok
+test top_level_await_resumes_in_blocks_loops_try_and_expressions ... ok
+test uncaught_top_level_await_rejection_is_a_module_error ... ok
+test top_level_await_resumes_switch_labeled_loops_and_multi_declarator ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.65s
+
+     Running tests/module_worker_top_level_await.rs (.r156-home/target/debug/build/veyra-engine/d6dfaf75352ee0b7/out/module_worker_top_level_await-d6dfaf75352ee0b7)
+
+running 3 tests
+test module_worker_top_level_await_rejection_reports_error_and_catches_dynamic_import ... ok
+test shared_module_worker_top_level_await_resumes_for_connect_and_later_import ... ok
+test module_worker_top_level_await_waits_on_dependencies_and_supports_later_imports ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.06s
+
+     Running tests/nested_workers.rs (.r156-home/target/debug/build/veyra-engine/376a60c5eac8411d/out/nested_workers-376a60c5eac8411d)
+
+running 3 tests
+test terminating_outer_worker_stops_nested_children ... ok
+test nested_module_worker_resolves_relative_imports ... ok
+test nested_worker_relative_script_scope_forwarding_and_transfers ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.40s
+
+     Running tests/network_tls.rs (.r156-home/target/debug/build/veyra-engine/39d5f9207f9f1e83/out/network_tls-39d5f9207f9f1e83)
+
+running 3 tests
+test eventsource_over_https_loopback ... ok
+test websocket_permessage_deflate_negotiation_and_decoding ... ok
+test websocket_wss_loopback_tls ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/pdf_print.rs (.r156-home/target/debug/build/veyra-engine/3e610131387a1fac/out/pdf_print-3e610131387a1fac)
+
+running 4 tests
+test paper_geometry_controls_the_media_box_and_the_page_count ... ok
+test the_screen_page_is_pixel_identical_after_a_print ... ok
+test forced_breaks_and_avoid_boxes_place_the_page_edges ... ok
+test printing_writes_a_real_pdf_with_pages_text_and_a_link ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+     Running tests/platform_gaps.rs (.r156-home/target/debug/build/veyra-engine/87aa7d21b16b8042/out/platform_gaps-87aa7d21b16b8042)
+
+running 6 tests
+test get_elements_by_class_name_is_live ... ok
+test range_selects_contents_and_reports_geometry ... ok
+test strings_normalize_and_compare ... ok
+test insert_rule_changes_layout_and_is_listed ... ok
+test storage_has_methods_named_properties_and_length ... ok
+test unhandled_rejection_dispatches_a_window_event ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/protocol_marker_hidden.rs (.r156-home/target/debug/build/veyra-engine/ba0abb71b3889aad/out/protocol_marker_hidden-ba0abb71b3889aad)
+
+running 1 test
+test protocol_markers_are_invisible_to_page_code ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/regexp_protocol_cycle.rs (.r156-home/target/debug/build/veyra-engine/65e6065cfe32b9e6/out/regexp_protocol_cycle-65e6065cfe32b9e6)
+
+running 1 test
+test regexp_protocol_survives_a_replaced_string_method ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/rtl_text.rs (.r156-home/target/debug/build/veyra-engine/a189fbff0758f614/out/rtl_text-a189fbff0758f614)
+
+running 1 test
+test right_to_left_words_are_placed_from_the_right ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/script_animations.rs (.r156-home/target/debug/build/veyra-engine/7acd49867cdc7ddf/out/script_animations-7acd49867cdc7ddf)
+
+running 9 tests
+test keyframe_offsets_easing_delay_iterations_and_direction ... ok
+test commit_styles_writes_current_animated_values_to_inline_style ... ok
+test property_indexed_keyframes_and_multiple_script_animations ... ok
+test waapi_composition_fixture_matches_chromium_expectations ... ok
+test waapi_composition_matches_wpt_effect_composition_cases ... ok
+test waapi_persist_and_replace_state_fixture ... ok
+test new_animation_lifecycle_controls_and_timing_updates ... ok
+test element_animate_drives_opacity_color_transform_width_layout_and_paint ... ok
+test script_animation_fill_promises_restyle_and_infinite_finish ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running tests/script_insertion.rs (.r156-home/target/debug/build/veyra-engine/e51d0b6976d08508/out/script_insertion-e51d0b6976d08508)
+
+running 2 tests
+test reflected_attributes_follow_html ... ok
+test inserted_inline_scripts_run_synchronously ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/scroll_repaint.rs (.r156-home/target/debug/build/veyra-engine/adae91346faa03d7/out/scroll_repaint-adae91346faa03d7)
+
+running 9 tests
+test needs_paint_tracks_scrolling_and_document_changes ... ok
+test full_repaint_is_scroll_invariant ... ok
+test paint_only_class_changes_match_a_full_relayout ... ok
+test scroll_damage_uses_each_fixed_boxs_own_shadow_reach ... ok
+test scroll_repaint_matches_a_full_repaint_horizontally ... ok
+test scroll_repaint_matches_a_full_repaint_on_a_data_image ... ok
+test geometry_class_changes_match_a_full_repaint ... ok
+test scroll_repaint_matches_a_full_repaint ... ok
+test scroll_repaint_matches_a_full_repaint_with_shadows_and_fixed_boxes ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.41s
+
+     Running tests/scroll_timelines.rs (.r156-home/target/debug/build/veyra-engine/24e006d9063d19d1/out/scroll_timelines-24e006d9063d19d1)
+
+running 12 tests
+test nested_inline_axis_and_scroll_self ... ok
+test named_scroll_timeline_on_nested_scroller ... ok
+test dynamically_inserted_scroll_animation_applies_on_first_style_read ... ok
+test animation_range_longhands_and_px_ranges ... ok
+test script_scroll_timeline_and_animation_timeline_object ... ok
+test scroll_root_block_animation_progresses_with_scroll ... ok
+test script_view_timeline_and_animation_constructor ... ok
+test scroll_root_inline_axis_uses_horizontal_scroll ... ok
+test timeline_scope_resolves_sibling_view_and_scroll_timelines ... ok
+test scroll_timeline_drives_layout_damage_and_paint ... ok
+test view_timeline_inset_and_contain_range ... ok
+test view_timeline_cover_and_named_ranges ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running tests/service_workers.rs (.r156-home/target/debug/build/veyra-engine/9defbb4b1a6535a4/out/service_workers-9defbb4b1a6535a4)
+
+running 12 tests
+test cache_api_add_put_match_vary_delete_and_storage ... ok
+test cache_add_all_is_atomic_and_serves_entries ... ok
+test sw_client_messaging_both_ways_and_message_port_transfer ... ok
+test sw_intercepts_cached_script_stylesheet_and_image_subresources ... ok
+test sw_register_install_activate_and_intercept_fetch ... ok
+test sw_network_passthrough_without_respond_with ... ok
+test sw_scope_boundary_not_intercepted_and_registration_validation ... ok
+test sw_skip_waiting_and_claim_replaces_controller_with_controllerchange ... ok
+test sw_serves_cached_fetch_and_navigation_offline ... ok
+test sw_unregister_and_fresh_page_loads_without_control ... ok
+test sw_waiting_worker_does_not_control_until_skip_waiting_and_claim ... ok
+test sw_waiting_worker_takes_over_after_controlled_pages_are_gone ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.64s
+
+     Running tests/service_workers_followups.rs (.r156-home/target/debug/build/veyra-engine/1194dc762ec04cfb/out/service_workers_followups-1194dc762ec04cfb)
+
+running 7 tests
+test sw_failed_install_discards_new_worker_and_keeps_old_active ... ok
+test sw_register_runs_update_check_for_changed_script ... ok
+test sw_navigation_preload_state_header_and_disabled_undefined ... ok
+test sw_update_identical_script_has_no_update_or_event ... ok
+test sw_update_script_404_keeps_old_active ... ok
+test sw_background_sync_schedules_once_retries_and_clears_tags ... ok
+test sw_update_changed_script_fires_updatefound_and_waits_then_takes_over ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.69s
+
+     Running tests/service_workers_round112.rs (.r156-home/target/debug/build/veyra-engine/734afcac0410b991/out/service_workers_round112-734afcac0410b991)
+
+running 3 tests
+test sw_in_dedicated_worker_registers_gets_controlled_and_intercepts_page_fetch ... ok
+test permissions_query_background_sync_and_periodic_sync_status_events ... ok
+test sw_periodic_sync_register_tags_min_interval_retry_and_unregister ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.03s
+
+     Running tests/settings_page.rs (.r156-home/target/debug/build/veyra-engine/abcc0748af5c7f02/out/settings_page-abcc0748af5c7f02)
+
+running 4 tests
+test the_settings_page_lists_toggles_and_removes_a_live_extension ... ok
+test the_javascript_sandbox_stops_page_scripts_for_the_next_load ... ok
+test the_folder_browser_lists_folders_and_loads_a_folder_with_keys ... ok
+test user_scripts_run_before_page_scripts_and_respect_their_match ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.39s
+
+     Running tests/shadow_dom.rs (.r156-home/target/debug/build/veyra-engine/4ee1412708280c38/out/shadow_dom-4ee1412708280c38)
+
+running 7 tests
+test layout_uses_the_flattened_tree_inside_shadow_roots ... ok
+test events_retarget_at_the_shadow_boundary ... ok
+test native_removal_keeps_shadydom_logical_parent ... ok
+test closed_roots_and_disallowed_hosts ... ok
+test removing_a_slotted_child_clears_the_slot ... ok
+test shadow_styles_are_scoped_and_host_styles_inherit ... ok
+test slots_distribute_and_redistribute_after_mutations ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+     Running tests/shadow_parts.rs (.r156-home/target/debug/build/veyra-engine/901d7e9762ebb648/out/shadow_parts-901d7e9762ebb648)
+
+running 1 test
+test document_part_rules_cross_the_shadow_boundary ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/shared_node_api.rs (.r156-home/target/debug/build/veyra-engine/8f10179af61cc39e/out/shared_node_api-8f10179af61cc39e)
+
+running 3 tests
+test swapping_a_wrapper_prototype_keeps_the_node_api ... ok
+test upgraded_custom_elements_keep_the_node_api ... ok
+test methods_are_shared_and_act_on_their_receiver ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/shared_workers.rs (.r156-home/target/debug/build/veyra-engine/7ab80be04965784c/out/shared_workers-7ab80be04965784c)
+
+running 7 tests
+test shared_worker_cross_origin_throws_security_error ... ok
+test shared_worker_module_type ... ok
+test shared_worker_from_dedicated_worker_and_relative_url ... FAILED
+test shared_worker_connect_scope_start_gating_and_echo ... ok
+test shared_worker_same_name_shares_instance_and_different_name_isolated ... ok
+test shared_worker_port_transfer_and_close ... ok
+test shared_worker_shared_across_pages_and_survives_page_close_and_navigation ... ok
+
+failures:
+
+---- shared_worker_from_dedicated_worker_and_relative_url stdout ----
+
+thread 'shared_worker_from_dedicated_worker_and_relative_url' (22845) panicked at crates/veyra-engine/tests/shared_workers.rs:288:5:
+page and worker share one instance: [{"kind":"echo","value":"from-page","name":"from-worker","connections":1,"scope":true,"tag":"[object SharedWorkerGlobalScope]","href":"http://127.0.0.1:41439/sub/shared.js"}]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    shared_worker_from_dedicated_worker_and_relative_url
+
+test result: FAILED. 6 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.03s
+
+error: test failed, to rerun pass `-p veyra-engine --test shared_workers`

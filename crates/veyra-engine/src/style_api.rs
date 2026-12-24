@@ -277,8 +277,8 @@ pub fn make_style(it: &mut Interp, state: &Rc<RefCell<DomState>>, node: NodeId) 
 
 fn set_inline_style(state: &Rc<RefCell<DomState>>, node: NodeId, prop: &str, value: &str) {
     let mut s = state.borrow_mut();
-    let attr = s.doc.attr(node, "style").unwrap_or("").to_string();
-    let mut decls = split_declarations(&attr);
+    let attr = s.doc.attr(node, "style");
+    let mut decls = split_declarations(attr.unwrap_or(""));
     if let Some(entry) = decls.iter_mut().find(|(k, _)| k == prop) {
         if value.is_empty() {
             decls.retain(|(k, _)| k != prop);
@@ -288,8 +288,19 @@ fn set_inline_style(state: &Rc<RefCell<DomState>>, node: NodeId, prop: &str, val
     } else if !value.is_empty() {
         decls.push((prop.to_string(), value.to_string()));
     }
-    s.doc.set_attr(node, "style", &serialize_declarations(&decls));
-    s.mark_style_dirty(node);
+    let serialized = serialize_declarations(&decls);
+    // Keep the attribute write, but do not widen an existing element-only
+    // restyle to every descendant for identical CSS. Selectors can distinguish
+    // a missing attribute from an empty one and can match the raw spelling.
+    let changed = attr != Some(serialized.as_str());
+    s.doc.set_attr(node, "style", &serialized);
+    if changed {
+        s.mark_style_dirty(node);
+    } else if s.styles_seq != s.mutation_seq {
+        // A reinserted subtree may still need layout. Keep the pending
+        // style check so a quick child-list read cannot hide that work.
+        s.quick_style_pending = true;
+    }
 }
 
 /// `color: red; margin-top: 3px;`, the way Chromium writes a style

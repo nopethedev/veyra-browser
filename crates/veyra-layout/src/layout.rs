@@ -331,11 +331,17 @@ pub struct GridTracks {
 thread_local! {
     static MIRROR_BOX_COPIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static MIRROR_TEXT_COPIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // A fresh direct child saves its computed style in the new layout box.
+    // Sharing an existing box also shares its saved style.
+    static STYLE_SNAPSHOTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static STYLE_COMPARISONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 pub fn reset_mirror_copy_counters() {
     MIRROR_BOX_COPIES.with(|c| c.set(0));
     MIRROR_TEXT_COPIES.with(|c| c.set(0));
+    STYLE_SNAPSHOTS.with(|c| c.set(0));
+    STYLE_COMPARISONS.with(|c| c.set(0));
 }
 
 pub fn mirror_box_copy_count() -> u64 {
@@ -344,6 +350,16 @@ pub fn mirror_box_copy_count() -> u64 {
 
 pub fn mirror_text_copy_count() -> u64 {
     MIRROR_TEXT_COPIES.with(|c| c.get())
+}
+
+/// Direct child styles saved by block patches, excluding reused boxes.
+pub fn style_snapshot_count() -> u64 {
+    STYLE_SNAPSHOTS.with(|c| c.get())
+}
+
+/// Full computed-style comparisons made when checking child reuse.
+pub fn style_comparison_count() -> u64 {
+    STYLE_COMPARISONS.with(|c| c.get())
 }
 
 pub fn make_text_mut(t: &mut Rc<TextFragment>) -> &mut TextFragment {
@@ -769,6 +785,13 @@ pub struct CellWidthEntry {
 }
 
 impl LayoutTree {
+    /// A synchronous geometry mirror has no paint snapshot to update. A zero
+    /// identity forces a fresh snapshot if this tree is ever painted.
+    pub fn discard_paint_history(&mut self) {
+        self.paint_tree_id = 0;
+        self.paint_edits.clear();
+    }
+
     pub fn hit_test(&self, p: Point) -> Option<NodeId> {
         fn walk(b: &LayoutBox, p: Point, depth: u32, best: &mut Option<(u32, NodeId)>) {
             if b.clip && !b.rect.contains(p) {
@@ -4758,20 +4781,23 @@ fn try_patch_block_children(
         let mut text_shifts: Vec<(usize, f32)> = Vec::new();
         let mut cursor_y = content.y;
         let mut fresh_boxes = 0u64;
-        for cn in rendered {
-            let cn = *cn;
-            let old_idx = old_by_node.get(&cn).copied();
-            let mut reuse = false;
-            if let Some(i) = old_idx {
-                let old_ch = &candidate.children[i];
-                let style_same = styles
-                    .styles
-                    .get(&cn)
-                    .is_some_and(|cs| old_ch.style.as_ref() == cs.as_ref());
-                reuse = style_same && !child_is_dirty(cn);
-            }
-            if reuse {
-                let i = old_idx.unwrap();
+        for &cn in rendered {
+            let cs = styles.styles.get(&cn)?;
+            let reusable = old_by_node.get(&cn).copied().filter(|&i| {
+                if child_is_dirty(cn) {
+                    return false;
+                }
+                // The box keeps the last layout's immutable style. A parent
+                // dirty root can subsume a restyled child, so still check the
+                // value when the cascade supplies a different handle.
+                let saved = &candidate.children[i].style;
+                if Rc::ptr_eq(saved, cs) {
+                    return true;
+                }
+                STYLE_COMPARISONS.with(|c| c.set(c.get() + 1));
+                **saved == **cs
+            });
+            if let Some(i) = reusable {
                 let old_ch = &candidate.children[i];
                 let dy = cursor_y - old_ch.rect.y;
                 // Share the child mirror box now; the deferred shift below
@@ -4796,7 +4822,6 @@ fn try_patch_block_children(
                 cursor_y = b.rect.bottom() + dy + b.margin.bottom;
                 new_children.push(b);
             } else {
-                let cs = styles.styles.get(&cn)?;
                 if cs.display != Display::Block
                     || cs.position != Position::Static
                     || cs.float != Float::None
@@ -4853,6 +4878,7 @@ fn try_patch_block_children(
                 }
                 cursor_y = b.rect.bottom() + b.margin.bottom;
                 fresh_boxes += count_layout_boxes(&b);
+                STYLE_SNAPSHOTS.with(|c| c.set(c.get() + 1));
                 new_children.push(ChildBox::new(b));
                 child_shifts.push(0.0);
             }
@@ -5274,8 +5300,9 @@ fn relayout_subtree_single(
     let old_w = candidate.rect.w;
     let kind = candidate.kind;
     let pseudo = candidate.pseudo;
+    let track_paint = tree.paint_tree_id != 0;
     let mut inherited_clip = false;
-    {
+    if track_paint {
         let mut cur = root;
         for &i in &candidate_path {
             inherited_clip |= cur.style.clip_hidden;
@@ -5283,7 +5310,9 @@ fn relayout_subtree_single(
         }
     }
     let mut hidden_removed = Vec::new();
-    collect_hidden_box_nodes(candidate, inherited_clip, &mut hidden_removed);
+    if track_paint {
+        collect_hidden_box_nodes(candidate, inherited_clip, &mut hidden_removed);
+    }
     let mut old_nodes = HashSet::new();
     subtree_nodes(candidate, &mut old_nodes);
     let mut cell_widths = std::mem::take(&mut tree.cell_widths);
@@ -5439,7 +5468,9 @@ fn relayout_subtree_single(
     };
     let boxes_built = patched_boxes.unwrap_or_else(|| count_layout_boxes(&new_box));
     let mut hidden_added = Vec::new();
-    collect_hidden_box_nodes(&new_box, inherited_clip, &mut hidden_added);
+    if track_paint {
+        collect_hidden_box_nodes(&new_box, inherited_clip, &mut hidden_added);
+    }
     // `layout_element` takes the containing block's origin and adds the box's
     // own margins; the candidate's old border-box origin is already past its
     // margins. Translate the whole new subtree so its border box sits exactly
@@ -5810,15 +5841,31 @@ fn relayout_subtree_single(
         (false, false, false)
     };
     let finish_unchanged = geom_same && texts_same;
-    if finish_unchanged {
+    if track_paint && finish_unchanged {
         let old_box = box_at(tree.root.as_ref().unwrap(), &candidate_path).unwrap();
         copy_paint_bounds(old_box, &mut new_box);
     }
+    let try_incremental_maps = root_geom_ok
+        && !finish_unchanged
+        && delta.abs() < 1e-4
+        && heights.is_empty()
+        && shifted.is_empty()
+        && shift_nodes.is_empty()
+        && !tree.last_maps_dirty;
     let mut new_nodes = HashSet::new();
-    collect_subtree_nodes(&new_box, &mut new_nodes);
-    for n in old_nodes.iter().chain(new_nodes.iter()) {
-        tree.last_changed_boxes.insert(*n);
-        tree.last_changed_texts.insert(*n);
+    if track_paint || try_incremental_maps {
+        collect_subtree_nodes(&new_box, &mut new_nodes);
+    }
+    if track_paint {
+        for n in old_nodes.iter().chain(new_nodes.iter()) {
+            tree.last_changed_boxes.insert(*n);
+            tree.last_changed_texts.insert(*n);
+        }
+    } else {
+        // Geometry readers copy complete maps. No damage or map deltas
+        // are available to a consumer of this mirror.
+        tree.last_damage_full = true;
+        tree.last_maps_full = true;
     }
     for n in &old_nodes {
         tree.box_paths.remove(n);
@@ -5852,11 +5899,11 @@ fn relayout_subtree_single(
             shift_box_down(b, delta, &movers, &grown);
         }
     }
-    for n in &shift_nodes {
-        tree.last_changed_boxes.insert(*n);
-        tree.last_changed_texts.insert(*n);
-    }
-    {
+    if track_paint {
+        for n in &shift_nodes {
+            tree.last_changed_boxes.insert(*n);
+            tree.last_changed_texts.insert(*n);
+        }
         let mut extra = Vec::new();
         if let Some(r) = tree.root.as_ref() {
             for p in &heights {
@@ -5895,12 +5942,26 @@ fn relayout_subtree_single(
             || t.owner.is_some_and(|n| old_nodes.contains(&n));
         if inside {
             first_text = first_text.min(kept.len());
-            removed_owners.push(t.owner);
+            if track_paint {
+                removed_owners.push(t.owner);
+            }
         } else {
             kept.push(t);
         }
     }
-    let inserted_owners: Vec<Option<NodeId>> = engine.texts.iter().map(|t| t.owner).collect();
+    if track_paint {
+        if tree.paint_edits.len() >= 512 {
+            tree.paint_edits.clear();
+            tree.paint_tree_id = next_paint_tree_id();
+        }
+        tree.paint_edits.push(PaintTextEdit {
+            at: first_text,
+            removed_owners,
+            inserted_owners: engine.texts.iter().map(|t| t.owner).collect(),
+            hidden_removed,
+            hidden_added,
+        });
+    }
     kept.splice(first_text..first_text, engine.texts);
     // Text fragments of the boxes that rode down with the growth move too.
     for t in kept.iter_mut() {
@@ -5931,20 +5992,6 @@ fn relayout_subtree_single(
             }
         }
     }
-    if tree.paint_tree_id == 0 {
-        tree.paint_tree_id = next_paint_tree_id();
-    }
-    if tree.paint_edits.len() >= 512 {
-        tree.paint_edits.clear();
-        tree.paint_tree_id = next_paint_tree_id();
-    }
-    tree.paint_edits.push(PaintTextEdit {
-        at: first_text,
-        removed_owners,
-        inserted_owners,
-        hidden_removed,
-        hidden_added,
-    });
     let mut first_image = tree.images.len();
     let mut kept = Vec::with_capacity(tree.images.len());
     for im in tree.images.drain(..) {
@@ -5969,14 +6016,7 @@ fn relayout_subtree_single(
         tree.last_damage_full = true;
     }
     let mut incremental_ok = false;
-    if root_geom_ok
-        && !finish_unchanged
-        && delta.abs() < 1e-4
-        && heights.is_empty()
-        && shifted.is_empty()
-        && shift_nodes.is_empty()
-        && !tree.last_maps_dirty
-    {
+    if try_incremental_maps {
         if finish_tree_text_incremental(tree, &candidate_path, &old_nodes, &new_nodes) {
             incremental_ok = true;
         } else {

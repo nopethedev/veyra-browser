@@ -1,0 +1,11 @@
+finish_tree calls=74 total_ms=8.1610
+layout_document_at calls=2 total_ms=4.4826
+PROBE_COPY calls=136 boxes_ms=0.7262 text_ms=4.3076 metrics_ms=0.7516
+PROF_FLUSH calls=136 total_ms=76.0388 style_ms=0.6404 layout_ms=68.6874 copy_ms=6.4079 other_ms=0.3031 dirty_roots=273 incremental=135 full=1
+restyle_dirty calls=393 total_ms=23.9480 snapshot_ms=0.6163 recalc_ms=21.5810 compare_ms=1.1543 elements=23357
+try_relayout_transform_only calls=135 total_ms=0.0633
+PROBE_PATCH calls=104 total_ms=26.7131 map_ms=0.8774 group_ms=4.8750 lookup_ms=1.6961 compare_ms=12.0078 pairs=41508 same_ptr=39729 fresh_ms=1.0711 box_alloc_ms=0.0191 new_boxes=135
+PROBE_POST calls=162 nodes_ms=3.5862 paths_ms=3.3107 swap_ms=0.8165 splice_ms=6.0529
+relayout_subtree_single calls=162 total_ms=55.9553
+relayout_subtree calls=135 total_ms=65.3458
+GEOM {"result":{"checksum":-1171028155,"reads":5400,"rows":400,"ticks":450,"scroll_reads":900,"read_ms":110.75005100000028},"flush_calls":136,"full_flush_calls":1,"boxes_laid":655,"flush_ms":72.904,"flush_cpu_ms":72.897,"flush_layout_only_ms":66.569,"full_layouts":1,"subtree_layouts":0,"flush_style_ms":0.694,"mirror_copies":0,"mirror_text_copies":0,"style_snapshots":112,"style_comparisons":41508,"restyle_snapshots":23357,"errors":0}
