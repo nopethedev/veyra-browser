@@ -1020,3 +1020,174 @@ fn r155_shared_child_and_text_mirror_entries_are_not_copied() {
     );
     assert_boxes_exact(&mut page, "r155 shared mirror removal and padding");
 }
+
+#[test]
+fn r156_parent_patch_checks_changed_child_and_shares_untouched_styles() {
+    use veyra_layout::layout::{
+        reset_mirror_copy_counters, style_comparison_count, style_snapshot_count,
+    };
+
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let initial = eval(
+        &mut page,
+        r#"
+        (() => {
+          const sc = document.createElement('div');
+          sc.style.cssText = 'box-sizing:border-box;width:200px;height:100px;overflow:auto';
+          document.body.appendChild(sc);
+          for (let i = 0; i < 40; i++) {
+            const row = document.createElement('div');
+            row.style.cssText = 'height:20px;line-height:20px';
+            row.textContent = 'row ' + i;
+            sc.appendChild(row);
+          }
+          window.sc156 = sc;
+          document.body.getBoundingClientRect();
+          return String(sc.scrollHeight);
+        })()
+        "#,
+    );
+    assert_eq!(initial, "800");
+
+    // The parent subsumes the dirty child in the root list. A patch must
+    // still notice the new style, including when the height changes back.
+    for (padding, height, expected) in [(6, 32, "[32,818]"), (2, 20, "[20,802]")] {
+        let before = flushes(&page);
+        reset_mirror_copy_counters();
+        let measured = eval(
+            &mut page,
+            &format!(
+                r#"
+                (() => {{
+                  const sc = window.sc156;
+                  const row = sc.children[7];
+                  row.style.height = '{height}px';
+                  sc.style.paddingTop = '{padding}px';
+                  return JSON.stringify([row.getBoundingClientRect().height, sc.scrollHeight]);
+                }})()
+                "#,
+            ),
+        );
+        assert_eq!(measured, expected);
+        assert_eq!(flushes(&page), (before.0 + 1, before.1));
+        assert_eq!(style_snapshot_count(), 1, "only the changed row is fresh");
+        assert_eq!(style_comparison_count(), 1, "siblings keep their style handles");
+    }
+    assert_boxes_exact(&mut page, "r156 changed row under dirty parent");
+}
+
+#[test]
+fn r156_geometry_reads_preserve_painted_text_for_damage() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    eval(
+        &mut page,
+        r#"
+        document.body.innerHTML = '<div id="label" style="width:160px;height:40px;font:20px monospace">111</div>';
+        "ready"
+        "#,
+    );
+    let initial = page.paint().pixels.clone();
+    let painted = page.state.borrow().text_owner_sigs.clone();
+    assert!(!painted.is_empty());
+    let before = flushes(&page);
+    for text in ["222", "333"] {
+        let width = eval(
+            &mut page,
+            &format!(
+                r#"
+                (() => {{
+                  const label = document.getElementById('label');
+                  label.textContent = '{text}';
+                  return String(label.getBoundingClientRect().width);
+                }})()
+                "#,
+            ),
+        );
+        assert_eq!(width, "160");
+        assert_eq!(page.state.borrow().text_owner_sigs, painted);
+    }
+    assert_eq!(flushes(&page).0, before.0 + 2);
+    let updated = page.paint().pixels.clone();
+    assert_ne!(page.state.borrow().text_owner_sigs, painted);
+    assert!(updated != initial, "the label should have repainted");
+    page.invalidate_paint();
+    assert!(updated == page.paint().pixels, "text damage missed pixels");
+}
+
+#[test]
+fn r156_repeated_inline_write_keeps_snapshots_scoped_to_pending_changes() {
+    let mut page = Page::load("veyra://newtab", LoadOptions::default());
+    let initial = eval(
+        &mut page,
+        r#"
+        (() => {
+          const sc = document.createElement('div');
+          sc.style.height = '100px';
+          sc.style.overflow = 'auto';
+          sc.style.paddingTop = '6px';
+          document.body.appendChild(sc);
+          for (let i = 0; i < 40; i++) {
+            const row = document.createElement('div');
+            row.style.height = '20px';
+            sc.appendChild(row);
+          }
+          window.sc156 = sc;
+          document.body.getBoundingClientRect();
+          return String(sc.scrollHeight);
+        })()
+        "#,
+    );
+    assert_eq!(initial, "806");
+    let before = page.state.borrow().restyle_snapshots;
+    let measured = eval(
+        &mut page,
+        r#"
+        (() => {
+          const sc = window.sc156;
+          sc.children[7].style.height = '32px';
+          sc.style.paddingTop = '6px';
+          return String(sc.scrollHeight);
+        })()
+        "#,
+    );
+    assert_eq!(measured, "818");
+    assert_eq!(page.state.borrow().restyle_snapshots - before, 1);
+
+    // The second assignment must not clear the first one's invalidation.
+    let updated = eval(
+        &mut page,
+        r#"
+        window.sc156.style.paddingTop = '8px';
+        window.sc156.style.paddingTop = '8px';
+        String(window.sc156.scrollHeight)
+        "#,
+    );
+    assert_eq!(updated, "820");
+    assert_boxes_exact(&mut page, "r156 pending child and parent changes");
+}
+
+#[test]
+fn r156_reinsertion_and_repeated_style_writes_keep_transforms_current() {
+    // Ticks 228 and 292 measure the transformed sibling after a reinsert
+    // and repeated inline writes. Losing the pending style check makes the
+    // next three reads in each sequence use the preceding transform.
+    let fixture = concat!(
+        "file://",
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/geometry_reads_bench.html"
+    );
+    let mut page = Page::load(
+        fixture,
+        LoadOptions {
+            viewport: veyra_common::Size::new(1024.0, 768.0),
+            scripts: true,
+            ..LoadOptions::default()
+        },
+    );
+    let measured = eval(
+        &mut page,
+        "JSON.stringify([window.__geom_result.reads, window.__geom_result.checksum])",
+    );
+    assert_eq!(measured, "[5400,-1171028155]");
+    assert!(page.take_errors().is_empty());
+}

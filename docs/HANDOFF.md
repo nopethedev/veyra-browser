@@ -6473,3 +6473,41 @@ work overwritten, push hold kept.
 - Left: style diff inside block patch (~11.1ms/run) is now largest; path/map/text
   splice bookkeeping and copy-back remain; auto-height guard covers the viewport
   clamp only. No push; no alpha.5 unless live wall median separates.
+
+## r156 geometry reads and child style comparisons (2026-12-24)
+
+The [r156 measurements](../artifacts/youtube/r156/README.md) compare
+`r156-style-diff` with the local r155 merge `3352c3f`. The fetched main tip
+`cf641f3` was already an ancestor. The push hold remains in force.
+
+- The r155 profile spent 12.008 ms per fixture comparing direct child styles.
+  `try_patch_block_children` now checks dirtiness and shared style identity
+  before value equality. Different handles still require a comparison, even
+  when only the parent is listed as dirty. Full comparisons fell from 41,508
+  to 1,713. Both versions saved 112 fresh direct child styles.
+- Repeating a serialized inline style keeps the scope of pending restyles.
+  The child-list shortcut still checks pending geometry after reinsertion.
+  Removing that check changed six transform reads. A regression test now
+  exercises the entire fixture. Restyle snapshots fell from 23,357 to 12,049.
+- The geometry mirror discards its paint history, so the subtree swap can
+  skip damage tracking and paint edit records. Rebuild owns the previous
+  frame's text signatures. Cloning the geometry maps, flattening text groups
+  and retaining matching paths failed the timing threshold and were dropped.
+- In the clean 9+9, median flush ms fell from 66.582 (range width 6.859) to
+  46.975 (11.517). Read ms fell from 104.720 (9.701) to 76.083 (15.679).
+  All 5,400 values matched, with checksum `-1171028155`, 136 flushes, one full
+  flush, 655 boxes and zero mirror copies.
+- Workspace passes each had 940 passing, zero failing and one ignored test.
+  Conformance passed 155/155. Testsite passed 164/164 on both engines. All
+  performance differences were zero with the expected boom error. Three
+  paint checks and all nine scroll repaint tests passed. The offline runs
+  matched every box count on both fixtures.
+
+Remaining work includes old fragment grouping, box path maintenance, map
+finishing and the 1,713 fallback comparisons. Profile these again on the
+new baseline before choosing the next optimization.
+
+The [live pairs](../artifacts/youtube/r156/live-summary.txt) yielded a wall
+median of 45,936.65 ms (spread 17,143.40) on base and 44,672.65 (22,860.50)
+on r156. The 1,264 ms improvement is within the spread. Alpha.5 remains
+on hold. Base pair 10 needed a retry for three recommendations.

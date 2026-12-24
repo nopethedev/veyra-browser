@@ -1244,3 +1244,21 @@ unless wall separates by larger spread; no v0.2.0-alpha.5 on that basis.
   148.5 (33) vs 138 (29); boxes_laid 19,260 (3,795) vs 19,370 (2,280); full
   flushes 5 (1) vs 6 (1). None separates by the larger spread. **No v0.2.0-alpha.5
   cut; no live claim.**
+
+## r156 geometry and paint after synchronous reads
+
+The block patch still checks a child with a different computed style when
+a dirty parent covers its own dirty root. Repeating the same inline declaration
+preserves pending subtree work. The geometry mirror no longer advances the
+painted text signatures, so the next repaint can detect text changes even
+after multiple geometry reads.
+
+The [r156 report](artifacts/youtube/r156/README.md) records all 5,400 matching
+geometry values and the 9+9 timing gate. Median flush time fell from 66.582
+to 46.975 ms and read time from 104.720 to 76.083 ms. Both changes exceeded
+the larger range of the two samples. Workspace tests passed twice (940 passed,
+one ignored), conformance matched 155/155, testsite passed 164/164 in both
+engines, and paint, scroll and offline checks passed.
+
+Live watch wall time remained within the measured variability over 10+10.
+The release threshold was not met.
