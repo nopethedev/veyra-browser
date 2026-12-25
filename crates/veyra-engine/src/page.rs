@@ -4729,11 +4729,19 @@ impl Page {
             );
         }
         let prof_copy_started = prof.then(std::time::Instant::now);
+        let mut copy_t = prof_copy_started;
+        let mut copy_boxes_ns: u64 = 0;
+        let mut copy_metrics_ns: u64 = 0;
+        let mut copy_text_ns: u64 = 0;
         let mut s = state.borrow_mut();
         let mut boxes = std::mem::take(&mut s.boxes);
         boxes.clear();
         boxes.extend(tree.boxes.iter().map(|(k, v)| (*k, *v)));
         s.boxes = boxes;
+        if prof {
+            copy_boxes_ns = copy_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+            copy_t = Some(std::time::Instant::now());
+        }
         // Only rebuild advances the text signatures. The next paint must
         // compare against the previous frame, even after several DOM reads.
         s.svg_boxes.clear();
@@ -4741,11 +4749,24 @@ impl Page {
         metrics.clear();
         metrics.extend(tree.metrics.iter().map(|(k, v)| (*k, v.clone())));
         s.metrics = metrics;
+        if prof {
+            copy_metrics_ns = copy_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+            copy_t = Some(std::time::Instant::now());
+        }
         s.grid_tracks = tree
             .grid_tracks
             .iter()
             .map(|(n, gt)| (*n, (gt.columns.clone(), gt.rows.clone())))
             .collect();
+        if prof {
+            copy_text_ns = copy_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        }
+        if prof {
+            eprintln!(
+                "PROBE_COPY boxes_ns={} metrics_ns={} grid_ns={}",
+                copy_boxes_ns, copy_metrics_ns, copy_text_ns
+            );
+        }
         s.content_size = tree.content_size;
         s.layout_key = Some((s.mutation_seq, s.styles_seq));
         s.boxes_epoch = s.geom_epoch;
