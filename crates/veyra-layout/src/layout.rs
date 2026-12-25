@@ -360,6 +360,8 @@ thread_local! {
     static FINISH_TREE_LOOKUPS_SAVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // Hash lookups removed from the incremental and table-append text/ink maps.
     static FINISH_TREE_TEXT_LOOKUPS_SAVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // finish_tree full-walk own-map entries now written straight to boxes.
+    static FINISH_TREE_OWN_MAP_INSERTS_REMOVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // finish_tree full/incremental sub-phase ns for the current flush.
     static PROFILE_FT_SUB_NS: std::cell::Cell<[u64; 14]> = const { std::cell::Cell::new([0; 14]) };
 }
@@ -385,6 +387,7 @@ pub fn reset_mirror_copy_counters() {
     PATCH_TEXT_SHIFT_FRAGMENTS.with(|c| c.set(0));
     FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(0));
     FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(0));
+    FINISH_TREE_OWN_MAP_INSERTS_REMOVED.with(|c| c.set(0));
 }
 
 pub fn patch_group_fragment_count() -> u64 {
@@ -425,6 +428,10 @@ pub fn finish_tree_lookup_save_count() -> u64 {
 
 pub fn finish_tree_text_lookup_save_count() -> u64 {
     FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.get())
+}
+
+pub fn finish_tree_own_map_insert_removed_count() -> u64 {
+    FINISH_TREE_OWN_MAP_INSERTS_REMOVED.with(|c| c.get())
 }
 
 /// Fragment grouping walk time accumulated for the current flush; only
@@ -2323,8 +2330,9 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     fn walk(
         b: &mut LayoutBox,
         text_ink: &HashMap<NodeId, (f32, f32, Rect)>,
-        own: &mut HashMap<NodeId, (Rect, LayoutKind)>,
+        boxes: &mut HashMap<NodeId, Rect>,
         generated: &mut HashMap<NodeId, Rect>,
+        own_inline: &mut HashSet<NodeId>,
         out: &mut HashMap<NodeId, ElementMetrics>,
         detached: &mut Vec<(Rect, f32, f32)>,
         boxes_xf: Option<veyra_css::style::Transform2D>,
@@ -2375,9 +2383,14 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
                             .and_modify(|r| *r = r.union(&rect))
                             .or_insert(rect);
                     } else {
-                        own.entry(node)
-                            .and_modify(|(r, _)| *r = r.union(&rect))
-                            .or_insert((rect, b.kind));
+                        if b.kind == LayoutKind::Inline {
+                            own_inline.insert(node);
+                        }
+                        FINISH_TREE_OWN_MAP_INSERTS_REMOVED.with(|c| c.set(c.get() + 1));
+                        boxes
+                            .entry(node)
+                            .and_modify(|r| *r = r.union(&rect))
+                            .or_insert(rect);
                     }
                 }
             }
@@ -2413,8 +2426,9 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
             let (cr, cb, cpb) = walk(
                 c,
                 text_ink,
-                own,
+                boxes,
                 generated,
+                own_inline,
                 out,
                 detached,
                 next_boxes_xf,
@@ -2493,8 +2507,9 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     drop(g_text);
     let mut content_w = root.rect.right();
     let mut content_h = root.rect.bottom();
-    let mut own: HashMap<NodeId, (Rect, LayoutKind)> = HashMap::new();
+    let mut boxes: HashMap<NodeId, Rect> = HashMap::new();
     let mut generated: HashMap<NodeId, Rect> = HashMap::new();
+    let mut own_inline: HashSet<NodeId> = HashSet::new();
     let mut metrics: HashMap<NodeId, ElementMetrics> = HashMap::new();
     let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
     let mut grid_tracks: HashMap<NodeId, GridTracks> = HashMap::new();
@@ -2502,8 +2517,9 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     walk(
         root,
         &text_ink,
-        &mut own,
+        &mut boxes,
         &mut generated,
+        &mut own_inline,
         &mut metrics,
         &mut detached,
         None,
@@ -2518,23 +2534,27 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     let g_boxes = FtSubGuard::new(ft_prof, 2);
     tree.grid_tracks = grid_tracks;
     tree.content_size = Size::new(content_w.max(tree.viewport.w), content_h.max(tree.viewport.h));
-    let mut boxes = HashMap::new();
     // A host's generated boxes are part of its geometry only when it has
     // no box of its own or when it is an inline, whose fragments contain them.
-    for (node, (rect, kind)) in &own {
-        let r = match (kind, generated.get(node)) {
-            (LayoutKind::Inline, Some(g)) => rect.union(g),
-            _ => *rect,
-        };
-        boxes.insert(*node, r);
-    }
+    let mut generated_only: HashSet<NodeId> = HashSet::new();
     for (node, g) in generated {
-        boxes.entry(node).or_insert(g);
+        if own_inline.contains(&node) {
+            if let Some(r) = boxes.get_mut(&node) {
+                *r = r.union(&g);
+            } else {
+                boxes.insert(node, g);
+            }
+        } else if !boxes.contains_key(&node) {
+            boxes.insert(node, g);
+            generated_only.insert(node);
+        }
     }
     let mut groups: HashMap<NodeId, Rect> = HashMap::new();
     for (node, rect) in &boxes {
         let Some(parent) = doc.parent(*node) else { continue };
-        if matches!(doc.tag_name(parent), "tbody" | "thead" | "tfoot") && !own.contains_key(&parent) {
+        if matches!(doc.tag_name(parent), "tbody" | "thead" | "tfoot")
+            && (!boxes.contains_key(&parent) || generated_only.contains(&parent))
+        {
             groups.entry(parent).and_modify(|r| *r = r.union(rect)).or_insert(*rect);
         }
     }
