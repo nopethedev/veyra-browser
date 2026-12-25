@@ -32,7 +32,7 @@ fn run_once(url: &str) -> (String, String) {
     let layout_only_ms = s.flush_layout_only_ns as f64 / 1_000_000.0;
     let mirror_copies = veyra_layout::layout::mirror_box_copy_count();
     let mirror_text_copies = veyra_layout::layout::mirror_text_copy_count();
-    let (finish_full, finish_inc, finish_skipped, finish_ns) = s
+    let (finish_full, finish_inc, finish_skipped, finish_overflow, finish_ns) = s
         .flush_tree
         .as_ref()
         .map(|(_, t)| {
@@ -40,12 +40,13 @@ fn run_once(url: &str) -> (String, String) {
                 t.finish_tree_calls,
                 t.finish_tree_incremental_calls,
                 t.finish_tree_skipped,
+                t.finish_tree_incremental_overflow_passes,
                 t.finish_tree_ns,
             )
         })
-        .unwrap_or((0, 0, 0, 0));
+        .unwrap_or((0, 0, 0, 0, 0));
     let line = format!(
-        "GEOM {{\"result\":{},\"flush_calls\":{},\"full_flush_calls\":{},\"boxes_laid\":{},\"flush_ms\":{:.3},\"flush_cpu_ms\":{:.3},\"flush_layout_only_ms\":{:.3},\"full_layouts\":{},\"subtree_layouts\":{},\"flush_style_ms\":{:.3},\"mirror_copies\":{},\"mirror_text_copies\":{},\"style_snapshots\":{},\"style_comparisons\":{},\"restyle_snapshots\":{},\"patch_group_fragments\":{},\"patch_group_calls\":{},\"patch_group_vecs\":{},\"patch_path_removes\":{},\"patch_path_inserts\":{},\"patch_text_scanned\":{},\"patch_text_spliced\":{},\"patch_full_finishes\":{},\"patch_incremental_finishes\":{},\"finish_tree_calls\":{},\"finish_tree_incremental_calls\":{},\"finish_tree_skipped\":{},\"finish_tree_ns\":{},\"errors\":{}}}",
+        "GEOM {{\"result\":{},\"flush_calls\":{},\"full_flush_calls\":{},\"boxes_laid\":{},\"flush_ms\":{:.3},\"flush_cpu_ms\":{:.3},\"flush_layout_only_ms\":{:.3},\"full_layouts\":{},\"subtree_layouts\":{},\"flush_style_ms\":{:.3},\"mirror_copies\":{},\"mirror_text_copies\":{},\"style_snapshots\":{},\"style_comparisons\":{},\"restyle_snapshots\":{},\"patch_group_fragments\":{},\"patch_group_calls\":{},\"patch_group_vecs\":{},\"patch_path_removes\":{},\"patch_path_inserts\":{},\"patch_text_scanned\":{},\"patch_text_spliced\":{},\"patch_full_finishes\":{},\"patch_incremental_finishes\":{},\"finish_tree_calls\":{},\"finish_tree_incremental_calls\":{},\"finish_tree_skipped\":{},\"finish_tree_overflow_passes\":{},\"finish_tree_ns\":{},\"errors\":{}}}",
         result,
         s.flush_layout_calls,
         full_flush_calls,
@@ -73,6 +74,7 @@ fn run_once(url: &str) -> (String, String) {
         finish_full,
         finish_inc,
         finish_skipped,
+        finish_overflow,
         finish_ns,
         errors
     );

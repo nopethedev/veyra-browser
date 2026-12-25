@@ -1894,6 +1894,7 @@ fn finish_tree_text_incremental(
             overflow_walk(&root, &mut content_w, &mut content_h, None);
             tree.content_size =
                 Size::new(content_w.max(tree.viewport.w), content_h.max(tree.viewport.h));
+            tree.finish_tree_incremental_overflow_passes += 1;
         }
         true
     })();
@@ -1902,7 +1903,6 @@ fn finish_tree_text_incremental(
         return false;
     }
     tree.finish_tree_incremental_calls += 1;
-    tree.finish_tree_incremental_overflow_passes += 1;
     true
 }
 
@@ -2405,6 +2405,34 @@ fn insert_box_paths(
         insert_box_paths(c, path, cache);
         path.pop();
     }
+}
+
+/// Updates cached box paths only where the path changed or the node is new,
+/// and returns how many entries were written. A reused child that stayed at
+/// the same index keeps its old path without a new Vec allocation.
+fn update_box_paths(
+    b: &LayoutBox,
+    path: &mut Vec<usize>,
+    cache: &mut HashMap<NodeId, Vec<usize>>,
+    seen: &mut HashSet<NodeId>,
+) -> u64 {
+    let mut updated = 0u64;
+    if let Some(n) = b.node {
+        seen.insert(n);
+        let same = cache
+            .get(&n)
+            .is_some_and(|p| p.as_slice() == path.as_slice());
+        if !same {
+            cache.insert(n, path.clone());
+            updated += 1;
+        }
+    }
+    for (i, c) in b.children.iter().enumerate() {
+        path.push(i);
+        updated += update_box_paths(c, path, cache, seen);
+        path.pop();
+    }
+    updated
 }
 
 fn rebuild_box_path_cache(tree: &mut LayoutTree) {
@@ -6023,7 +6051,6 @@ fn relayout_subtree_single(
     let mut post_boxes_ns: u64 = 0;
     let mut post_text_ns: u64 = 0;
     let mut post_image_ns: u64 = 0;
-    let paths_before = tree.box_paths.len();
     let mut new_nodes = HashSet::new();
     if track_paint || try_incremental_maps {
         collect_subtree_nodes(&new_box, &mut new_nodes);
@@ -6039,17 +6066,20 @@ fn relayout_subtree_single(
         tree.last_damage_full = true;
         tree.last_maps_full = true;
     }
-    PATCH_PATH_REMOVES.with(|c| c.set(c.get() + old_nodes.len() as u64));
-    for n in &old_nodes {
-        tree.box_paths.remove(n);
-    }
-    {
+    let mut seen_nodes: HashSet<NodeId> =
+        HashSet::with_capacity(old_nodes.len().max(new_nodes.len()));
+    let inserted_paths = {
         let mut path = candidate_path.clone();
-        insert_box_paths(&new_box, &mut path, &mut tree.box_paths);
+        update_box_paths(&new_box, &mut path, &mut tree.box_paths, &mut seen_nodes)
+    };
+    let mut removed_paths = 0u64;
+    for n in &old_nodes {
+        if !seen_nodes.contains(n) && tree.box_paths.remove(n).is_some() {
+            removed_paths += 1;
+        }
     }
-    PATCH_PATH_INSERTS.with(|c| {
-        c.set(c.get() + (tree.box_paths.len() + old_nodes.len()).saturating_sub(paths_before) as u64)
-    });
+    PATCH_PATH_REMOVES.with(|c| c.set(c.get() + removed_paths));
+    PATCH_PATH_INSERTS.with(|c| c.set(c.get() + inserted_paths));
     let root = tree.root.as_mut().unwrap();
     *box_at_mut(root, &candidate_path).unwrap() = new_box;
     if let Some(shifts) = patched_child_shifts {
@@ -6126,21 +6156,22 @@ fn relayout_subtree_single(
     // among the remaining runs is unchanged.
     let mut first_text = tree.texts.len();
     let mut removed_owners = Vec::new();
-    let mut kept = Vec::with_capacity(tree.texts.len());
-    let mut text_scanned = 0u64;
-    for t in tree.texts.drain(..) {
-        text_scanned += 1;
+    let text_scanned = tree.texts.len() as u64;
+    let mut kept_len = 0usize;
+    tree.texts.retain(|t| {
         let inside = t.node.is_some_and(|n| old_nodes.contains(&n))
             || t.owner.is_some_and(|n| old_nodes.contains(&n));
         if inside {
-            first_text = first_text.min(kept.len());
+            first_text = first_text.min(kept_len);
             if track_paint {
                 removed_owners.push(t.owner);
             }
+            false
         } else {
-            kept.push(t);
+            kept_len += 1;
+            true
         }
-    }
+    });
     if track_paint {
         if tree.paint_edits.len() >= 512 {
             tree.paint_edits.clear();
@@ -6155,9 +6186,9 @@ fn relayout_subtree_single(
         });
     }
     let inserted_texts = engine.texts.len();
-    kept.splice(first_text..first_text, engine.texts);
+    tree.texts.splice(first_text..first_text, engine.texts);
     // Text fragments of the boxes that rode down with the growth move too.
-    for t in kept.iter_mut() {
+    for t in tree.texts.iter_mut() {
         let moves = t.node.is_some_and(|n| shift_nodes.contains(&n))
             || t.owner.is_some_and(|n| shift_nodes.contains(&n));
         let stays = t.node.is_some_and(|n| stay_nodes.contains(&n))
@@ -6170,7 +6201,6 @@ fn relayout_subtree_single(
     }
     PATCH_TEXT_SCANNED.with(|c| c.set(c.get() + text_scanned));
     PATCH_TEXT_SPLICED.with(|c| c.set(c.get() + inserted_texts as u64));
-    tree.texts = kept;
     if !patched_text_shifts.is_empty() {
         // Old text run handles are gone after the splice; shifting a reused
         // run now touches its shared Rc in place.
