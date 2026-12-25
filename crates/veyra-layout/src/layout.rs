@@ -1903,11 +1903,23 @@ impl NodeBitset {
         bits
     }
 
-    fn insert(&mut self, n: NodeId) {
+    /// Zeroed bitset sized for the ids in `set`, ready to collect new members.
+    fn empty_for(set: &HashSet<NodeId>) -> Self {
+        let max = set.iter().map(|n| n.0 as usize).max().map_or(0, |m| m + 1);
+        Self { words: vec![0u64; (max + 63) / 64] }
+    }
+
+    /// Sets the bit and returns true when it was not set before.
+    fn insert(&mut self, n: NodeId) -> bool {
         let i = n.0 as usize;
-        if let Some(w) = self.words.get_mut(i >> 6) {
-            *w |= 1u64 << (i & 63);
+        let w = i >> 6;
+        if w >= self.words.len() {
+            self.words.resize(w + 1, 0);
         }
+        let mask = 1u64 << (i & 63);
+        let was = (self.words[w] & mask) != 0;
+        self.words[w] |= mask;
+        !was
     }
 
     fn contains(&self, n: NodeId) -> bool {
@@ -1927,7 +1939,7 @@ fn walk_new_row(
     detached: &mut Vec<(Rect, f32, f32)>,
     check_shape: bool,
     mut changed: Option<&mut HashSet<NodeId>>,
-    mut walked: Option<&mut HashSet<NodeId>>,
+    mut walked: Option<&mut NodeBitset>,
 ) -> Option<(f32, f32, Rect)> {
     if check_shape {
         if b.style.transform.is_some()
@@ -2190,7 +2202,7 @@ fn finish_tree_text_incremental(
         let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
         drop(g_remove);
         let g_walk = FtSubGuard::new(ft_prof, 6);
-        let mut walked_nodes: HashSet<NodeId> = HashSet::with_capacity(new_nodes.len());
+        let mut walked_nodes = NodeBitset::empty_for(&new_nodes);
         // The shape check is folded into this walk, so the candidate subtree
         // is traversed once instead of once for the precheck and once to walk.
         if walk_new_row(
