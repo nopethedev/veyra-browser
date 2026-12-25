@@ -866,6 +866,53 @@ pub struct FragmentGroupPlan {
     image_next: Vec<usize>,
 }
 
+/// Per-node text ink (`right`, `bottom`, union rect). The incremental pass
+/// builds a dense vector indexed by DOM node id; the full pass keeps the
+/// hashed map it already uses.
+enum TextInk {
+    Dense(Vec<Option<(f32, f32, Rect)>>),
+    Sparse(HashMap<NodeId, (f32, f32, Rect)>),
+}
+
+impl TextInk {
+    fn get(&self, n: &NodeId) -> Option<&(f32, f32, Rect)> {
+        match self {
+            TextInk::Dense(v) => v.get(n.0 as usize).and_then(|x| x.as_ref()),
+            TextInk::Sparse(m) => m.get(n),
+        }
+    }
+}
+
+fn build_text_ink_dense(texts: &[Rc<TextFragment>]) -> TextInk {
+    let mut max = 0usize;
+    for t in texts {
+        if let Some(n) = t.owner.or(t.node) {
+            max = max.max(n.0 as usize);
+        }
+    }
+    let mut dense: Vec<Option<(f32, f32, Rect)>> = vec![None; max + 1];
+    for t in texts {
+        let Some(n) = t.owner.or(t.node) else { continue };
+        let e = dense[n.0 as usize].get_or_insert((t.rect.right(), t.rect.bottom(), t.rect));
+        e.0 = e.0.max(t.rect.right());
+        e.1 = e.1.max(t.rect.bottom());
+        e.2 = e.2.union(&t.rect);
+    }
+    TextInk::Dense(dense)
+}
+
+fn build_text_ink_sparse(texts: &[Rc<TextFragment>]) -> TextInk {
+    let mut map: HashMap<NodeId, (f32, f32, Rect)> = HashMap::with_capacity(texts.len());
+    for t in texts {
+        let Some(n) = t.owner.or(t.node) else { continue };
+        let e = map.entry(n).or_insert((0.0, 0.0, t.rect));
+        e.0 = e.0.max(t.rect.right());
+        e.1 = e.1.max(t.rect.bottom());
+        e.2 = e.2.union(&t.rect);
+    }
+    TextInk::Sparse(map)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LayoutTree {
     pub root: Option<LayoutBox>,
@@ -1722,7 +1769,7 @@ fn metrics_return_extent(b: &LayoutBox, m: &ElementMetrics) -> (f32, f32) {
 
 fn box_metrics_recompute(
     b: &LayoutBox,
-    text_ink: &HashMap<NodeId, (f32, f32, Rect)>,
+    text_ink: &TextInk,
     metrics: &HashMap<NodeId, ElementMetrics>,
 ) -> Option<ElementMetrics> {
     if b.pseudo.is_some() || b.kind == LayoutKind::Text {
@@ -1843,7 +1890,7 @@ fn collect_subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
 #[allow(clippy::too_many_arguments)]
 fn walk_new_row(
     b: &mut LayoutBox,
-    text_ink: &HashMap<NodeId, (f32, f32, Rect)>,
+    text_ink: &TextInk,
     boxes: &mut HashMap<NodeId, Rect>,
     metrics: &mut HashMap<NodeId, ElementMetrics>,
     generated: &mut HashMap<NodeId, Rect>,
@@ -2014,14 +2061,14 @@ fn walk_new_row(
     ))
 }
 
-fn recompute_paint_tree(b: &mut LayoutBox, text_ink: &HashMap<NodeId, (f32, f32, Rect)>) -> Rect {
+fn recompute_paint_tree(b: &mut LayoutBox, text_ink: &TextInk) -> Rect {
     for c in &mut b.children {
         recompute_paint_tree(c, text_ink);
     }
     recompute_paint_box(b, text_ink)
 }
 
-fn recompute_paint_box(b: &mut LayoutBox, text_ink: &HashMap<NodeId, (f32, f32, Rect)>) -> Rect {
+fn recompute_paint_box(b: &mut LayoutBox, text_ink: &TextInk) -> Rect {
     let mut r = b.rect;
     if let Some(n) = b.node {
         if let Some((_, _, t)) = text_ink.get(&n) {
@@ -2081,18 +2128,8 @@ fn finish_tree_text_incremental(
         }
         drop(g_path);
         let g_text = FtSubGuard::new(ft_prof, 4);
-        let cap = new_nodes.len() + path_nodes.len();
-        let mut text_ink: HashMap<NodeId, (f32, f32, Rect)> = HashMap::with_capacity(cap);
-        for t in &tree.texts {
-            let Some(n) = t.owner.or(t.node) else { continue };
-            if new_nodes.contains(&n) || path_nodes.contains(&n) {
-                FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
-                let e = text_ink.entry(n).or_insert((0.0, 0.0, t.rect));
-                e.0 = e.0.max(t.rect.right());
-                e.1 = e.1.max(t.rect.bottom());
-                e.2 = e.2.union(&t.rect);
-            }
-        }
+        let text_ink = build_text_ink_dense(&tree.texts);
+        FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(c.get() + tree.texts.len() as u64));
         drop(g_text);
         let g_remove = FtSubGuard::new(ft_prof, 5);
         let mut dup_skipped = 0u64;
@@ -2274,24 +2311,8 @@ fn finish_tree_table_append(
                 path_nodes.insert(n);
             }
         }
-        let mut targets = new_nodes.clone();
-        targets.extend(path_nodes.iter().copied());
-        for path in &info.shifted {
-            if let Some(b) = box_at(&root, path) {
-                collect_subtree_nodes(b, &mut targets);
-            }
-        }
-        let mut text_ink: HashMap<NodeId, (f32, f32, Rect)> = HashMap::new();
-        for t in &tree.texts {
-            let Some(n) = t.owner.or(t.node) else { continue };
-            if targets.contains(&n) {
-                FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
-                let e = text_ink.entry(n).or_insert((0.0, 0.0, t.rect));
-                e.0 = e.0.max(t.rect.right());
-                e.1 = e.1.max(t.rect.bottom());
-                e.2 = e.2.union(&t.rect);
-            }
-        }
+        let text_ink = build_text_ink_sparse(&tree.texts);
+        FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(c.get() + tree.texts.len() as u64));
         let mut fresh = new_nodes.clone();
         fresh.extend(info.old_removed_nodes.iter().copied());
         for n in &fresh {
@@ -2427,7 +2448,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     #[allow(clippy::too_many_arguments)]
     fn walk(
         b: &mut LayoutBox,
-        text_ink: &HashMap<NodeId, (f32, f32, Rect)>,
+        text_ink: &TextInk,
         boxes: &mut HashMap<NodeId, Rect>,
         generated: &mut HashMap<NodeId, Rect>,
         own_inline: &mut HashSet<NodeId>,
@@ -2593,15 +2614,17 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     }
     let Some(root) = tree.root.as_mut() else { return };
     let g_text = FtSubGuard::new(ft_prof, 0);
-    let mut text_ink: HashMap<NodeId, (f32, f32, Rect)> = HashMap::with_capacity(tree.texts.len());
+    let mut text_ink_map: HashMap<NodeId, (f32, f32, Rect)> =
+        HashMap::with_capacity(tree.texts.len());
     for t in &tree.texts {
         let Some(n) = t.owner.or(t.node) else { continue };
         FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
-        let e = text_ink.entry(n).or_insert((0.0, 0.0, t.rect));
+        let e = text_ink_map.entry(n).or_insert((0.0, 0.0, t.rect));
         e.0 = e.0.max(t.rect.right());
         e.1 = e.1.max(t.rect.bottom());
         e.2 = e.2.union(&t.rect);
     }
+    let text_ink = TextInk::Sparse(text_ink_map);
     drop(g_text);
     let mut content_w = root.rect.right();
     let mut content_h = root.rect.bottom();
