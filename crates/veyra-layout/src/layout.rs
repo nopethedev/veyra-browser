@@ -349,6 +349,9 @@ thread_local! {
     static PATCH_FULL_FINISHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_INCREMENTAL_FINISHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PROFILE_FRAGMENT_GROUP_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_TEXT_SHIFT_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_TEXT_SHIFT_SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_TEXT_SHIFT_FRAGMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 pub fn reset_mirror_copy_counters() {
@@ -367,6 +370,9 @@ pub fn reset_mirror_copy_counters() {
     PATCH_TEXT_SPLICED.with(|c| c.set(0));
     PATCH_FULL_FINISHES.with(|c| c.set(0));
     PATCH_INCREMENTAL_FINISHES.with(|c| c.set(0));
+    PATCH_TEXT_SHIFT_SCANS.with(|c| c.set(0));
+    PATCH_TEXT_SHIFT_SKIPPED.with(|c| c.set(0));
+    PATCH_TEXT_SHIFT_FRAGMENTS.with(|c| c.set(0));
 }
 
 pub fn patch_group_fragment_count() -> u64 {
@@ -387,6 +393,18 @@ pub fn patch_group_skip_count() -> u64 {
 
 pub fn patch_fallback_relayout_count() -> u64 {
     PATCH_FALLBACK_RELAYOUTS.with(|c| c.get())
+}
+
+pub fn patch_text_shift_scan_count() -> u64 {
+    PATCH_TEXT_SHIFT_SCANS.with(|c| c.get())
+}
+
+pub fn patch_text_shift_skip_count() -> u64 {
+    PATCH_TEXT_SHIFT_SKIPPED.with(|c| c.get())
+}
+
+pub fn patch_text_shift_fragment_count() -> u64 {
+    PATCH_TEXT_SHIFT_FRAGMENTS.with(|c| c.get())
 }
 
 /// Fragment grouping walk time accumulated for the current flush; only
@@ -6637,15 +6655,23 @@ fn relayout_subtree_single(
     let inserted_texts = engine.texts.len();
     tree.texts.splice(first_text..first_text, engine.texts);
     // Text fragments of the boxes that rode down with the growth move too.
-    for t in tree.texts.iter_mut() {
-        let moves = t.node.is_some_and(|n| shift_nodes.contains(&n))
-            || t.owner.is_some_and(|n| shift_nodes.contains(&n));
-        let stays = t.node.is_some_and(|n| stay_nodes.contains(&n))
-            || t.owner.is_some_and(|n| stay_nodes.contains(&n));
-        if moves && !stays {
-            let t = make_text_mut(t);
-            t.rect.y += delta;
-            t.baseline += delta;
+    // With no moved nodes or no delta there is nothing to shift, so skip the
+    // full fragment scan.
+    if delta.abs() < 1e-9 || shift_nodes.is_empty() {
+        PATCH_TEXT_SHIFT_SKIPPED.with(|c| c.set(c.get() + 1));
+        PATCH_TEXT_SHIFT_FRAGMENTS.with(|c| c.set(c.get() + tree.texts.len() as u64));
+    } else {
+        PATCH_TEXT_SHIFT_SCANS.with(|c| c.set(c.get() + 1));
+        for t in tree.texts.iter_mut() {
+            let moves = t.node.is_some_and(|n| shift_nodes.contains(&n))
+                || t.owner.is_some_and(|n| shift_nodes.contains(&n));
+            let stays = t.node.is_some_and(|n| stay_nodes.contains(&n))
+                || t.owner.is_some_and(|n| stay_nodes.contains(&n));
+            if moves && !stays {
+                let t = make_text_mut(t);
+                t.rect.y += delta;
+                t.baseline += delta;
+            }
         }
     }
     PATCH_TEXT_SCANNED.with(|c| c.set(c.get() + text_scanned));
