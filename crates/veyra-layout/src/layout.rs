@@ -365,6 +365,8 @@ thread_local! {
     // Incremental finish_tree: duplicate node removals and separate precheck visits removed.
     static FINISH_TREE_REMOVE_DUP_SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static FINISH_TREE_INC_PRECHECK_NODES_REMOVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Incremental finish_tree changed-mark loop passes folded into existing loops.
+    static FINISH_TREE_CHANGED_MARK_PASSES_REMOVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // finish_tree full/incremental sub-phase ns for the current flush.
     static PROFILE_FT_SUB_NS: std::cell::Cell<[u64; 14]> = const { std::cell::Cell::new([0; 14]) };
 }
@@ -393,6 +395,7 @@ pub fn reset_mirror_copy_counters() {
     FINISH_TREE_OWN_MAP_INSERTS_REMOVED.with(|c| c.set(0));
     FINISH_TREE_REMOVE_DUP_SKIPPED.with(|c| c.set(0));
     FINISH_TREE_INC_PRECHECK_NODES_REMOVED.with(|c| c.set(0));
+    FINISH_TREE_CHANGED_MARK_PASSES_REMOVED.with(|c| c.set(0));
 }
 
 pub fn patch_group_fragment_count() -> u64 {
@@ -445,6 +448,10 @@ pub fn finish_tree_remove_dup_skipped_count() -> u64 {
 
 pub fn finish_tree_inc_precheck_nodes_removed_count() -> u64 {
     FINISH_TREE_INC_PRECHECK_NODES_REMOVED.with(|c| c.get())
+}
+
+pub fn finish_tree_changed_mark_passes_removed_count() -> u64 {
+    FINISH_TREE_CHANGED_MARK_PASSES_REMOVED.with(|c| c.get())
 }
 
 /// Fragment grouping walk time accumulated for the current flush; only
@@ -1835,6 +1842,7 @@ fn walk_new_row(
     inline_nodes: &mut HashSet<NodeId>,
     detached: &mut Vec<(Rect, f32, f32)>,
     check_shape: bool,
+    mut changed: Option<&mut HashSet<NodeId>>,
 ) -> Option<(f32, f32, Rect)> {
     if check_shape {
         if b.style.transform.is_some()
@@ -1845,6 +1853,9 @@ fn walk_new_row(
         FINISH_TREE_INC_PRECHECK_NODES_REMOVED.with(|c| c.set(c.get() + 1));
     }
     if let Some(node) = b.node {
+        if let Some(changed) = changed.as_deref_mut() {
+            changed.insert(node);
+        }
         if b.kind != LayoutKind::Text {
             if b.pseudo.is_some() {
                 generated
@@ -1899,6 +1910,7 @@ fn walk_new_row(
             inline_nodes,
             detached,
             check_shape,
+            changed.as_deref_mut(),
         )?;
         match c.abs_cb {
             Some(cb_rect) => detached.push((cb_rect, cr, cb)),
@@ -2041,6 +2053,7 @@ fn finish_tree_text_incremental(
         for n in old_nodes.iter() {
             tree.boxes.remove(n);
             tree.metrics.remove(n);
+            tree.last_changed_metrics.insert(*n);
         }
         for n in new_nodes.iter() {
             if old_nodes.contains(n) {
@@ -2070,6 +2083,7 @@ fn finish_tree_text_incremental(
             &mut inline_nodes,
             &mut detached,
             true,
+            Some(&mut tree.last_changed_metrics),
         )
         .is_none()
         {
@@ -2102,6 +2116,7 @@ fn finish_tree_text_incremental(
             let Some(n) = b.node else { return false };
             tree.metrics.insert(n, m);
             tree.boxes.insert(n, b.rect);
+            tree.last_changed_metrics.insert(n);
         }
         drop(g_metrics);
         let g_paint = FtSubGuard::new(ft_prof, 9);
@@ -2111,18 +2126,7 @@ fn finish_tree_text_incremental(
             }
         }
         drop(g_paint);
-        let g_marks = FtSubGuard::new(ft_prof, 10);
-        for n in new_nodes.iter().chain(old_nodes.iter()) {
-            tree.last_changed_metrics.insert(*n);
-        }
-        for pref in &prefixes {
-            if let Some(b) = box_at(&root, pref) {
-                if let Some(n) = b.node {
-                    tree.last_changed_metrics.insert(n);
-                }
-            }
-        }
-        drop(g_marks);
+        FINISH_TREE_CHANGED_MARK_PASSES_REMOVED.with(|c| c.set(c.get() + 1));
         let g_overflow = FtSubGuard::new(ft_prof, 11);
         // A clipping candidate whose own box did not change and holds no
         // out-of-flow box cannot extend the document's scroll bounds; keep
@@ -2259,6 +2263,7 @@ fn finish_tree_table_append(
                 &mut inline_nodes,
                 &mut detached,
                 false,
+                None,
             );
         }
         for (node, g) in generated {
