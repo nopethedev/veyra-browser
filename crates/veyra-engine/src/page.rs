@@ -4572,6 +4572,7 @@ impl Page {
         }
         let mut prof_style_ns: u64 = 0;
         let mut prof_layout_ns: u64 = 0;
+        let mut prof_full_document_ns: u64 = 0;
         {
             let mut s = state.borrow_mut();
             if s.styles_seq != s.mutation_seq {
@@ -4699,14 +4700,19 @@ impl Page {
             }
             None => {
                 let s = state.borrow();
-                layout_document_at(
+                let doc_t = prof.then(std::time::Instant::now);
+                let tree = layout_document_at(
                     &s.doc,
                     &s.styles,
                     &*fonts,
                     &EngineImages(&s.images),
                     viewport,
                     s.scroll,
-                )
+                );
+                if let Some(t) = doc_t {
+                    prof_full_document_ns = t.elapsed().as_nanos() as u64;
+                }
+                tree
             }
         };
         if !used_incremental {
@@ -4810,8 +4816,13 @@ impl Page {
                     0.0
                 }
             };
+            let layout_subs = veyra_layout::layout::profile_layout_subphases();
+            let layout_full_doc_ns = prof_full_document_ns.min(layout_ns);
+            let layout_sub_sum = layout_full_doc_ns
+                .saturating_add(layout_subs.iter().copied().fold(0u64, u64::saturating_add));
+            let layout_other_ns = layout_ns.saturating_sub(layout_sub_sum);
             eprintln!(
-                "PROF_FLUSH total_ns={} style_ns={} layout_ns={} fragment_group_ns={} copyback_ns={} paint_prep_ns={} other_ns={} dirty_roots={} incremental={} full={} style_ms={:.3} style_share={:.4} layout_ms={:.3} layout_share={:.4} fragment_group_ms={:.3} fragment_group_share={:.4} copyback_ms={:.3} copyback_share={:.4} paint_prep_ms={:.3} paint_prep_share={:.4} other_ms={:.3} other_share={:.4}",
+                "PROF_FLUSH total_ns={} style_ns={} layout_ns={} fragment_group_ns={} copyback_ns={} paint_prep_ns={} other_ns={} dirty_roots={} incremental={} full={} style_ms={:.3} style_share={:.4} layout_ms={:.3} layout_share={:.4} fragment_group_ms={:.3} fragment_group_share={:.4} copyback_ms={:.3} copyback_share={:.4} paint_prep_ms={:.3} paint_prep_share={:.4} other_ms={:.3} other_share={:.4} layout_map_ns={} layout_children_ns={} layout_fixed_h_ns={} layout_abs_w_ns={} layout_table_ns={} layout_transform_ns={} layout_finish_full_ns={} layout_finish_incr_ns={} layout_post_swap_ns={} layout_post_text_ns={} layout_post_image_ns={} layout_prepare_ns={} layout_analysis_ns={} layout_absolute_ns={} layout_full_doc_ns={} layout_other_ns={}",
                 flush_total_ns,
                 prof_style_ns,
                 layout_ns,
@@ -4833,7 +4844,23 @@ impl Page {
                 paint_prep_ns as f64 / 1e6,
                 share(paint_prep_ns),
                 other_ns as f64 / 1e6,
-                share(other_ns)
+                share(other_ns),
+                layout_subs[0],
+                layout_subs[1],
+                layout_subs[2],
+                layout_subs[3],
+                layout_subs[4],
+                layout_subs[5],
+                layout_subs[6],
+                layout_subs[7],
+                layout_subs[8],
+                layout_subs[9],
+                layout_subs[10],
+                layout_subs[11],
+                layout_subs[12],
+                layout_subs[13],
+                layout_full_doc_ns,
+                layout_other_ns
             );
         }
         drop(s);

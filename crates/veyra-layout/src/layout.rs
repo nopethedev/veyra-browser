@@ -349,6 +349,10 @@ thread_local! {
     static PATCH_FULL_FINISHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_INCREMENTAL_FINISHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PROFILE_FRAGMENT_GROUP_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Layout-subphase ns for the current flush. Indices follow LAYOUT_SUB_NAMES.
+    static PROFILE_LAYOUT_SUB_NS: std::cell::Cell<[u64; 14]> = const { std::cell::Cell::new([0; 14]) };
+    // Nonzero while a caller already accounts for the nested finish_tree time.
+    static PROFILE_FINISH_TREE_SUPPRESS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SHIFT_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SHIFT_SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SHIFT_FRAGMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -411,10 +415,24 @@ pub fn patch_text_shift_fragment_count() -> u64 {
 /// updated while `VEYRA_PROFILE_FLUSH=1` is on.
 pub fn reset_profile_fragment_group_ns() {
     PROFILE_FRAGMENT_GROUP_NS.with(|c| c.set(0));
+    PROFILE_LAYOUT_SUB_NS.with(|c| c.set([0; 14]));
+    PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(0));
 }
 
 pub fn profile_fragment_group_ns() -> u64 {
     PROFILE_FRAGMENT_GROUP_NS.with(|c| c.get())
+}
+
+fn add_layout_sub(index: usize, ns: u64) {
+    PROFILE_LAYOUT_SUB_NS.with(|c| {
+        let mut a = c.get();
+        a[index] = a[index].saturating_add(ns);
+        c.set(a);
+    });
+}
+
+pub fn profile_layout_subphases() -> [u64; 14] {
+    PROFILE_LAYOUT_SUB_NS.with(|c| c.get())
 }
 
 pub fn patch_path_remove_count() -> u64 {
@@ -1194,6 +1212,10 @@ pub fn layout_document_at(
     scroll: Point,
 ) -> LayoutTree {
     let _prof = profile_guard("layout_document_at");
+    let prof_sub = profile_on();
+    if prof_sub {
+        PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(c.get() + 1));
+    }
     let two_pass = styles.uses_anchor_positioning();
     let mut anchors: HashMap<String, Rect> = HashMap::new();
     let mut tree = layout_document_pass(doc, styles, fonts, images, viewport, scroll, &anchors);
@@ -1206,6 +1228,9 @@ pub fn layout_document_at(
             anchors = next;
             tree = layout_document_pass(doc, styles, fonts, images, viewport, scroll, &anchors);
         }
+    }
+    if prof_sub {
+        PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(c.get().saturating_sub(1)));
     }
     tree
 }
@@ -2413,7 +2438,11 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     tree.finish_tree_texts += finish_texts;
     tree.finish_tree_box_passes += 1;
     tree.finish_tree_text_passes += 1;
-    tree.finish_tree_ns += finish_started.elapsed().as_nanos() as u64;
+    let finish_elapsed = finish_started.elapsed();
+    tree.finish_tree_ns += finish_elapsed.as_nanos() as u64;
+    if PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.get()) == 0 {
+        add_layout_sub(6, finish_elapsed.as_nanos() as u64);
+    }
 }
 
 fn fill_paint_bounds(b: &mut LayoutBox, ink: &HashMap<NodeId, Rect>) -> Rect {
@@ -2748,6 +2777,7 @@ pub fn relayout_subtree(
     dirty: &[NodeId],
 ) -> bool {
     let _prof = profile_guard("relayout_subtree");
+    let prof_sub = profile_on();
     tree.dirty_roots_collected += dirty.len() as u64;
     tree.dirty_roots_max = tree.dirty_roots_max.max(dirty.len() as u64);
     tree.last_changed_boxes.clear();
@@ -2770,9 +2800,15 @@ pub fn relayout_subtree(
     let mut work: Vec<NodeId> = dirty.to_vec();
     let mut append_handled = false;
     let mut table_fast: Option<TableAppendFast> = None;
-    if let Some((handled, boxes_built, fast)) =
-        try_relayout_table_append(doc, styles, fonts, images, viewport, tree, &work)
-    {
+    let table_t = prof_sub.then(Instant::now);
+    let mut table_res = try_relayout_table_append(doc, styles, fonts, images, viewport, tree, &work);
+    if table_res.is_none() {
+        table_res = try_relayout_table_columns_append(doc, styles, fonts, images, viewport, tree, &work);
+    }
+    if let Some(t) = table_t {
+        add_layout_sub(4, t.elapsed().as_nanos() as u64);
+    }
+    if let Some((handled, boxes_built, fast)) = table_res {
         work.retain(|n| !handled.contains(n));
         tree.boxes_laid += boxes_built;
         tree.boxes_laid_max = tree.boxes_laid_max.max(boxes_built);
@@ -2780,17 +2816,6 @@ pub fn relayout_subtree(
         append_handled = true;
         table_fast = fast;
         any = true;
-    } else if let Some((handled, boxes_built, fast)) =
-        try_relayout_table_columns_append(doc, styles, fonts, images, viewport, tree, &work)
-    {
-        work.retain(|n| !handled.contains(n));
-        tree.boxes_laid += boxes_built;
-        tree.boxes_laid_max = tree.boxes_laid_max.max(boxes_built);
-        tree.layout_frames += 1;
-        append_handled = true;
-        table_fast = fast;
-        any = true;
-        rebuild_box_path_cache(tree);
     }
     let mut append_incremental_done = false;
     if append_handled {
@@ -4581,6 +4606,8 @@ fn try_relayout_transform_only(
     dirty: &[NodeId],
 ) -> bool {
     let _prof = profile_guard("try_relayout_transform_only");
+    let prof_sub = profile_on();
+    let sub_t = prof_sub.then(Instant::now);
     if dirty.is_empty() {
         return false;
     }
@@ -4640,7 +4667,16 @@ fn try_relayout_transform_only(
     tree.table_geometry.clear();
     tree.last_changed_boxes.extend(changed.keys().copied());
     tree.last_damage_full = true;
+    if prof_sub {
+        PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(c.get() + 1));
+    }
     finish_tree(tree, doc);
+    if prof_sub {
+        PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(c.get().saturating_sub(1)));
+        if let Some(t) = sub_t {
+            add_layout_sub(5, t.elapsed().as_nanos() as u64);
+        }
+    }
     tree.last_maps_full = true;
     tree.layout_frames += 1;
     if std::env::var_os("VEYRA_DEBUG_INCREMENTAL").is_some() {
@@ -5524,6 +5560,8 @@ fn try_patch_block_children(
         if prof {
             PROFILE_FRAGMENT_GROUP_NS.with(|c| c.set(c.get().saturating_add(p_group_ns)));
             let fresh_ns = p_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+            add_layout_sub(0, p_map_ns);
+            add_layout_sub(1, fresh_ns);
             eprintln!(
                 "PROBE_PATCH map_ns={} group_ns={} child_ns={} children={} old_texts={} old_images={} grouped={} comparisons={} fresh_boxes={}",
                 p_map_ns,
@@ -5559,6 +5597,8 @@ fn relayout_subtree_single(
     allow_flex_promotion: bool,
 ) -> bool {
     let _prof = profile_guard("relayout_subtree_single");
+    let prof_sub = profile_on();
+    let prep_t = prof_sub.then(Instant::now);
     // `VEYRA_DEBUG_INCREMENTAL=1` names the guard that declined, so a page
     // that never takes this path says which rule to look at first.
     macro_rules! decline {
@@ -6043,6 +6083,9 @@ fn relayout_subtree_single(
     let mut patched_child_shifts: Option<Vec<f32>> = None;
     let mut patched_text_shifts: Vec<(usize, f32)> = Vec::new();
     let mut patched_style_updates: Option<Vec<(usize, Rc<ComputedStyle>)>> = None;
+    if let Some(t) = prep_t {
+        add_layout_sub(11, t.elapsed().as_nanos() as u64);
+    }
     let mut new_box = if absolute_candidate {
         let Some(new_style) = styles.styles.get(&node) else {
             decline!("the absolute candidate has no style");
@@ -6061,16 +6104,33 @@ fn relayout_subtree_single(
                 .unwrap_or_else(|| Rect::new(0.0, 0.0, viewport.w, viewport.h))
         };
         let mut cursor = old_y - candidate.margin.top;
-        engine.layout_absolute(node, pseudo, new_style, cb, &mut cursor, parent_content, 0)
-    } else if let Some(b) = if !small_width_patch {
-        try_patch_empty_block_height(doc, styles, candidate, node, dirty)
-    } else {
-        None
+        let abs_t = prof_sub.then(Instant::now);
+        let abs_box = engine.layout_absolute(node, pseudo, new_style, cb, &mut cursor, parent_content, 0);
+        if let Some(t) = abs_t {
+            add_layout_sub(13, t.elapsed().as_nanos() as u64);
+        }
+        abs_box
+    } else if let Some(b) = {
+        let sub_t = prof_sub.then(Instant::now);
+        let fixed = if !small_width_patch {
+            try_patch_empty_block_height(doc, styles, candidate, node, dirty)
+        } else {
+            None
+        };
+        if let Some(t) = sub_t {
+            add_layout_sub(2, t.elapsed().as_nanos() as u64);
+        }
+        fixed
     } {
         collect_subtree_texts(&tree, &old_nodes, &mut engine.texts);
         b
     } else if small_width_patch {
-        if let Some(b) = try_patch_absolute_children_width(doc, styles, candidate, node, dirty) {
+        let sub_t = prof_sub.then(Instant::now);
+        let abs_b = try_patch_absolute_children_width(doc, styles, candidate, node, dirty);
+        if let Some(t) = sub_t {
+            add_layout_sub(3, t.elapsed().as_nanos() as u64);
+        }
+        if let Some(b) = abs_b {
             collect_subtree_texts(&tree, &old_nodes, &mut engine.texts);
             b
         } else {
@@ -6128,6 +6188,7 @@ fn relayout_subtree_single(
         b
     };
     let boxes_built = patched_boxes.unwrap_or_else(|| count_layout_boxes(&new_box));
+    let analysis_t = prof_sub.then(Instant::now);
     let mut hidden_added = Vec::new();
     if track_paint {
         collect_hidden_box_nodes(&new_box, inherited_clip, &mut hidden_added);
@@ -6513,7 +6574,10 @@ fn relayout_subtree_single(
         && shifted.is_empty()
         && shift_nodes.is_empty()
         && !tree.last_maps_dirty;
-    let prof_post = profile_on();
+    if let Some(t) = analysis_t {
+        add_layout_sub(12, t.elapsed().as_nanos() as u64);
+    }
+    let prof_post = prof_sub;
     let mut post_t = prof_post.then(Instant::now);
     let mut post_boxes_ns: u64 = 0;
     let mut post_text_ns: u64 = 0;
@@ -6726,7 +6790,12 @@ fn relayout_subtree_single(
     let mut incremental_ok = false;
     let mut map_path = 0u8;
     if try_incremental_maps {
-        if finish_tree_text_incremental(tree, &candidate_path, &old_nodes, &new_nodes) {
+        let inc_t = prof_sub.then(Instant::now);
+        let inc_ok = finish_tree_text_incremental(tree, &candidate_path, &old_nodes, &new_nodes);
+        if let Some(t) = inc_t {
+            add_layout_sub(7, t.elapsed().as_nanos() as u64);
+        }
+        if inc_ok {
             PATCH_INCREMENTAL_FINISHES.with(|c| c.set(c.get() + 1));
             map_path = 1;
             incremental_ok = true;
@@ -6740,6 +6809,9 @@ fn relayout_subtree_single(
         }
     }
     if prof_post {
+        add_layout_sub(8, post_boxes_ns);
+        add_layout_sub(9, post_text_ns);
+        add_layout_sub(10, post_image_ns);
         let map_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
         eprintln!(
             "PROBE_POST swap_ns={} text_ns={} image_ns={} map_ns={} map_path={} old_nodes={} new_nodes={} texts_scanned={} texts_inserted={}",

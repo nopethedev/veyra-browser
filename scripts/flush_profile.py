@@ -68,6 +68,28 @@ for label, subset in [('all', flushes),
     print(f"BREAKDOWN {label} calls={len(subset)} total_ms={ms(tot):.3f} " + " ".join(f"{k[:-3]}_ms={ms(sums[k]):.3f} {k[:-3]}_share={share(sums[k]):.4f}" for k in phase_keys))
     for k in phase_keys:
         print(f"PHASE {label} {k[:-3]} total_ms={ms(sums[k]):.3f} share={share(sums[k]):.4f}")
+    layout_sub_keys = (
+        ('layout_map_ns', 'block_patch_map'),
+        ('layout_children_ns', 'block_child_placement'),
+        ('layout_fixed_h_ns', 'fixed_height_block_patch'),
+        ('layout_abs_w_ns', 'absolute_children_width_patch'),
+        ('layout_table_ns', 'table_append'),
+        ('layout_transform_ns', 'transform_only'),
+        ('layout_finish_full_ns', 'finish_tree_full'),
+        ('layout_finish_incr_ns', 'finish_tree_incremental'),
+        ('layout_post_swap_ns', 'post_swap_shift'),
+        ('layout_post_text_ns', 'post_text_splice'),
+        ('layout_post_image_ns', 'post_image_splice'),
+        ('layout_prepare_ns', 'single_patch_prepare'),
+        ('layout_analysis_ns', 'single_patch_analysis'),
+        ('layout_absolute_ns', 'absolute_position_pass'),
+        ('layout_full_doc_ns', 'full_document_layout'),
+        ('layout_other_ns', 'other_layout'),
+    )
+    lsum = sums.get('layout_ns', 0)
+    for key, name in layout_sub_keys:
+        v = sum(f.get(key, 0) for f in subset)
+        print(f"PHASE layout_sub {label} {name} total_ms={ms(v):.3f} share={(v / lsum) if lsum else 0.0:.4f}")
     print(f"  layout_subtree_ms={ms(ev_sum.get('relayout_subtree', 0)):.3f} transform_only_ms={ms(ev_sum.get('try_relayout_transform_only', 0)):.3f} single_ms={ms(ev_sum.get('relayout_subtree_single', 0)):.3f} finish_tree_ms={ms(ev_sum.get('finish_tree', 0)):.3f} full_layout_ms={ms(ev_sum.get('layout_document_at', 0)):.3f}")
     r = [x for x in restyles]
     # restyle events are included in pending; derive from events
