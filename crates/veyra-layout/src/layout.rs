@@ -335,6 +335,16 @@ thread_local! {
     // Sharing an existing box also shares its saved style.
     static STYLE_SNAPSHOTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static STYLE_COMPARISONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Block-patch work counters: fragments grouped per patch, path map edits,
+    // text splice scans and which map finishing path ran after the swap.
+    static PATCH_GROUP_FRAGMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_GROUP_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_PATH_REMOVES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_PATH_INSERTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_TEXT_SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_TEXT_SPLICED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_FULL_FINISHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_INCREMENTAL_FINISHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 pub fn reset_mirror_copy_counters() {
@@ -342,6 +352,46 @@ pub fn reset_mirror_copy_counters() {
     MIRROR_TEXT_COPIES.with(|c| c.set(0));
     STYLE_SNAPSHOTS.with(|c| c.set(0));
     STYLE_COMPARISONS.with(|c| c.set(0));
+    PATCH_GROUP_FRAGMENTS.with(|c| c.set(0));
+    PATCH_GROUP_CALLS.with(|c| c.set(0));
+    PATCH_PATH_REMOVES.with(|c| c.set(0));
+    PATCH_PATH_INSERTS.with(|c| c.set(0));
+    PATCH_TEXT_SCANNED.with(|c| c.set(0));
+    PATCH_TEXT_SPLICED.with(|c| c.set(0));
+    PATCH_FULL_FINISHES.with(|c| c.set(0));
+    PATCH_INCREMENTAL_FINISHES.with(|c| c.set(0));
+}
+
+pub fn patch_group_fragment_count() -> u64 {
+    PATCH_GROUP_FRAGMENTS.with(|c| c.get())
+}
+
+pub fn patch_group_call_count() -> u64 {
+    PATCH_GROUP_CALLS.with(|c| c.get())
+}
+
+pub fn patch_path_remove_count() -> u64 {
+    PATCH_PATH_REMOVES.with(|c| c.get())
+}
+
+pub fn patch_path_insert_count() -> u64 {
+    PATCH_PATH_INSERTS.with(|c| c.get())
+}
+
+pub fn patch_text_scanned_count() -> u64 {
+    PATCH_TEXT_SCANNED.with(|c| c.get())
+}
+
+pub fn patch_text_spliced_count() -> u64 {
+    PATCH_TEXT_SPLICED.with(|c| c.get())
+}
+
+pub fn patch_full_finish_count() -> u64 {
+    PATCH_FULL_FINISHES.with(|c| c.get())
+}
+
+pub fn patch_incremental_finish_count() -> u64 {
+    PATCH_INCREMENTAL_FINISHES.with(|c| c.get())
 }
 
 pub fn mirror_box_copy_count() -> u64 {
@@ -4618,6 +4668,8 @@ fn try_patch_block_children(
     old_texts: &[Rc<TextFragment>],
     old_images: &[ImagePlacement],
 ) -> Option<(LayoutBox, u64, Vec<f32>, Vec<(usize, f32)>)> {
+    let prof = profile_on();
+    let mut p_t = prof.then(Instant::now);
     let text_len = engine.texts.len();
     let img_len = engine.images_out.len();
     let saved_text_index = engine.text_index.clone();
@@ -4717,11 +4769,17 @@ fn try_patch_block_children(
                 return None;
             }
         }
+        let mut p_map_ns: u64 = 0;
+        if prof {
+            p_map_ns = p_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+            p_t = Some(Instant::now());
+        }
         // Map every old fragment to the direct old child that owns it so
         // reused children carry their text/image runs into the engine output
         // in paint order. Climb the DOM parent chain instead of building a
         // HashSet of the whole subtree for every child (400 allocations a
         // flush on a tall scroll container).
+        let mut grouped_fragments = 0u64;
         let direct_child = |mut n: NodeId| -> Option<usize> {
             let mut guard = 0;
             while n != node {
@@ -4747,13 +4805,20 @@ fn try_patch_block_children(
                 .or_else(|| t.owner.and_then(direct_child));
             if let Some(i) = idx {
                 old_text_groups[i].push(ti);
+                grouped_fragments += 1;
             }
         }
         let mut old_image_groups: Vec<Vec<ImagePlacement>> = vec![Vec::new(); candidate.children.len()];
         for im in old_images {
             if let Some(i) = direct_child(im.node) {
                 old_image_groups[i].push(im.clone());
+                grouped_fragments += 1;
             }
+        }
+        let mut p_group_ns: u64 = 0;
+        if prof {
+            p_group_ns = p_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+            p_t = Some(Instant::now());
         }
         let child_is_dirty = |child: NodeId| -> bool {
             for d in dirty {
@@ -4781,6 +4846,7 @@ fn try_patch_block_children(
         let mut text_shifts: Vec<(usize, f32)> = Vec::new();
         let mut cursor_y = content.y;
         let mut fresh_boxes = 0u64;
+        let mut comparisons = 0u64;
         for &cn in rendered {
             let cs = styles.styles.get(&cn)?;
             let reusable = old_by_node.get(&cn).copied().filter(|&i| {
@@ -4795,6 +4861,7 @@ fn try_patch_block_children(
                     return true;
                 }
                 STYLE_COMPARISONS.with(|c| c.set(c.get() + 1));
+                comparisons += 1;
                 **saved == **cs
             });
             if let Some(i) = reusable {
@@ -4895,6 +4962,23 @@ fn try_patch_block_children(
                 new_box.scroll_size.h.max(c.rect.bottom() + sdy + c.margin.bottom - content.y);
         }
         new_box.scroll_size.h = new_box.scroll_size.h.max(content.h);
+        PATCH_GROUP_FRAGMENTS.with(|c| c.set(c.get() + grouped_fragments));
+        PATCH_GROUP_CALLS.with(|c| c.set(c.get() + 1));
+        if prof {
+            let fresh_ns = p_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+            eprintln!(
+                "PROBE_PATCH map_ns={} group_ns={} child_ns={} children={} old_texts={} old_images={} grouped={} comparisons={} fresh_boxes={}",
+                p_map_ns,
+                p_group_ns,
+                fresh_ns,
+                candidate.children.len(),
+                old_texts.len(),
+                old_images.len(),
+                grouped_fragments,
+                comparisons,
+                fresh_boxes
+            );
+        }
         Some((new_box, fresh_boxes, child_shifts, text_shifts))
     })();
     if res.is_none() {
@@ -5852,6 +5936,12 @@ fn relayout_subtree_single(
         && shifted.is_empty()
         && shift_nodes.is_empty()
         && !tree.last_maps_dirty;
+    let prof_post = profile_on();
+    let mut post_t = prof_post.then(Instant::now);
+    let mut post_boxes_ns: u64 = 0;
+    let mut post_text_ns: u64 = 0;
+    let mut post_image_ns: u64 = 0;
+    let paths_before = tree.box_paths.len();
     let mut new_nodes = HashSet::new();
     if track_paint || try_incremental_maps {
         collect_subtree_nodes(&new_box, &mut new_nodes);
@@ -5867,6 +5957,7 @@ fn relayout_subtree_single(
         tree.last_damage_full = true;
         tree.last_maps_full = true;
     }
+    PATCH_PATH_REMOVES.with(|c| c.set(c.get() + old_nodes.len() as u64));
     for n in &old_nodes {
         tree.box_paths.remove(n);
     }
@@ -5874,6 +5965,9 @@ fn relayout_subtree_single(
         let mut path = candidate_path.clone();
         insert_box_paths(&new_box, &mut path, &mut tree.box_paths);
     }
+    PATCH_PATH_INSERTS.with(|c| {
+        c.set(c.get() + (tree.box_paths.len() + old_nodes.len()).saturating_sub(paths_before) as u64)
+    });
     let root = tree.root.as_mut().unwrap();
     *box_at_mut(root, &candidate_path).unwrap() = new_box;
     if let Some(shifts) = patched_child_shifts {
@@ -5932,12 +6026,18 @@ fn relayout_subtree_single(
             }
         }
     }
+    if prof_post {
+        post_boxes_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        post_t = Some(Instant::now());
+    }
     // Replace the old subtree's text and image runs in place, so paint order
     // among the remaining runs is unchanged.
     let mut first_text = tree.texts.len();
     let mut removed_owners = Vec::new();
     let mut kept = Vec::with_capacity(tree.texts.len());
+    let mut text_scanned = 0u64;
     for t in tree.texts.drain(..) {
+        text_scanned += 1;
         let inside = t.node.is_some_and(|n| old_nodes.contains(&n))
             || t.owner.is_some_and(|n| old_nodes.contains(&n));
         if inside {
@@ -5962,6 +6062,7 @@ fn relayout_subtree_single(
             hidden_added,
         });
     }
+    let inserted_texts = engine.texts.len();
     kept.splice(first_text..first_text, engine.texts);
     // Text fragments of the boxes that rode down with the growth move too.
     for t in kept.iter_mut() {
@@ -5975,6 +6076,8 @@ fn relayout_subtree_single(
             t.baseline += delta;
         }
     }
+    PATCH_TEXT_SCANNED.with(|c| c.set(c.get() + text_scanned));
+    PATCH_TEXT_SPLICED.with(|c| c.set(c.get() + inserted_texts as u64));
     tree.texts = kept;
     if !patched_text_shifts.is_empty() {
         // Old text run handles are gone after the splice; shifting a reused
@@ -5992,6 +6095,10 @@ fn relayout_subtree_single(
             }
         }
     }
+    if prof_post {
+        post_text_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        post_t = Some(Instant::now());
+    }
     let mut first_image = tree.images.len();
     let mut kept = Vec::with_capacity(tree.images.len());
     for im in tree.images.drain(..) {
@@ -6008,6 +6115,10 @@ fn relayout_subtree_single(
     }
     kept.splice(first_image..first_image, engine.images_out);
     tree.images = kept;
+    if prof_post {
+        post_image_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        post_t = Some(Instant::now());
+    }
     tree.boxes_laid += boxes_built;
     tree.boxes_laid_max = tree.boxes_laid_max.max(boxes_built);
     tree.layout_frames += 1;
@@ -6016,15 +6127,35 @@ fn relayout_subtree_single(
         tree.last_damage_full = true;
     }
     let mut incremental_ok = false;
+    let mut map_path = 0u8;
     if try_incremental_maps {
         if finish_tree_text_incremental(tree, &candidate_path, &old_nodes, &new_nodes) {
+            PATCH_INCREMENTAL_FINISHES.with(|c| c.set(c.get() + 1));
+            map_path = 1;
             incremental_ok = true;
         } else {
+            PATCH_FULL_FINISHES.with(|c| c.set(c.get() + 1));
             tree.last_maps_full = true;
             finish_tree(tree, doc);
             tree.last_maps_dirty = false;
+            map_path = 2;
             incremental_ok = true;
         }
+    }
+    if prof_post {
+        let map_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        eprintln!(
+            "PROBE_POST swap_ns={} text_ns={} image_ns={} map_ns={} map_path={} old_nodes={} new_nodes={} texts_scanned={} texts_inserted={}",
+            post_boxes_ns,
+            post_text_ns,
+            post_image_ns,
+            map_ns,
+            map_path,
+            old_nodes.len(),
+            new_nodes.len(),
+            text_scanned,
+            inserted_texts
+        );
     }
     // A combined root reflow always refreshes the full post-order maps
     // (scroll sizes, metrics, document size) in the caller; only the layout
