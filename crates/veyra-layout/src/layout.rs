@@ -665,6 +665,26 @@ pub fn profile_guard(name: &'static str) -> Option<ProfGuard> {
     profile_on().then(|| ProfGuard::new(name))
 }
 
+/// Cached mapping of the old text/image fragments under one patched block to
+/// its direct child indices. Keyed by the DOM child epoch, the candidate node,
+/// the direct child node sequence and each fragment's (node, owner) sequence;
+/// a matching key proves the mapping is unchanged, so the grouping walk is
+/// skipped and only the cached index chains are reused.
+#[derive(Debug, Clone, Default)]
+pub struct FragmentGroupPlan {
+    candidate: Option<NodeId>,
+    child_epoch: u64,
+    child_nodes: Vec<NodeId>,
+    text_keys: Vec<(Option<NodeId>, Option<NodeId>)>,
+    image_nodes: Vec<NodeId>,
+    text_child: Vec<u32>,
+    image_child: Vec<u32>,
+    text_head: Vec<usize>,
+    text_next: Vec<usize>,
+    image_head: Vec<usize>,
+    image_next: Vec<usize>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LayoutTree {
     pub root: Option<LayoutBox>,
@@ -738,6 +758,8 @@ pub struct LayoutTree {
     /// this incremental flush. A later dirty root that resolves to the same
     /// candidate (or inside it) needs no second rebuild.
     pub laid_paths_this_flush: Vec<Vec<usize>>,
+    /// Reused fragment grouping plans for recent block-child patches.
+    pub fragment_group_plans: Vec<FragmentGroupPlan>,
 }
 
 #[derive(Clone, Debug)]
@@ -4733,6 +4755,7 @@ fn try_patch_block_children(
     candidate_path: &[usize],
     dirty: &[NodeId],
     engine: &mut Engine,
+    plans: &mut Vec<FragmentGroupPlan>,
     old_texts: &[Rc<TextFragment>],
     old_images: &[ImagePlacement],
 ) -> Option<(LayoutBox, u64, Vec<f32>, Vec<(usize, f32)>, Vec<(usize, Rc<ComputedStyle>)>)> {
@@ -4869,48 +4892,173 @@ fn try_patch_block_children(
         // chains instead of one heap Vec per child (400 allocations a patch
         // on a tall scroll container). Order within each child stays ascending.
         let child_count = candidate.children.len();
-        let mut text_head = vec![usize::MAX; child_count];
-        let mut text_tail = vec![usize::MAX; child_count];
-        let mut text_next = vec![usize::MAX; old_texts.len()];
-        for (ti, t) in old_texts.iter().enumerate() {
-            // A text node is never a direct layout child; start its parent
-            // lookup one step higher to save a hash probe per fragment.
-            let idx = t
-                .node
-                .and_then(|n| {
-                    let start = if doc.is_element(n) { n } else { doc.parent(n)? };
-                    direct_child(start)
-                })
-                .or_else(|| t.owner.and_then(direct_child));
-            if let Some(i) = idx {
-                let tail = text_tail[i];
-                if tail == usize::MAX {
-                    text_head[i] = ti;
-                } else {
-                    text_next[tail] = ti;
+        // Resolve a fragment start node to the direct candidate child that
+        // contains it, using only DOM parent links. The full grouping walk
+        // also hashes each climbed node through `old_by_node`; this cheap
+        // check re-validates a cached assignment before reusing it.
+        let resolve_child_node = |start: NodeId| -> Option<NodeId> {
+            let mut n = start;
+            if n == node {
+                return None;
+            }
+            let mut guard = 0;
+            loop {
+                let p = doc.parent(n)?;
+                if p == node {
+                    return Some(n);
                 }
-                text_tail[i] = ti;
-                grouped_fragments += 1;
+                n = p;
+                guard += 1;
+                if guard > 64 {
+                    return None;
+                }
+            }
+        };
+        let resolve_text_child = |t: &TextFragment| -> Option<NodeId> {
+            let from_node = t.node.and_then(|n| {
+                let start = if doc.is_element(n) { n } else { doc.parent(n)? };
+                resolve_child_node(start)
+            });
+            from_node.or_else(|| t.owner.and_then(resolve_child_node))
+        };
+        let child_epoch = doc.child_epoch();
+        let mut hit_idx: Option<usize> = None;
+        for (pi, plan) in plans.iter().enumerate() {
+            if plan.candidate != Some(node)
+                || plan.child_nodes.len() != child_count
+                || !plan
+                    .child_nodes
+                    .iter()
+                    .zip(candidate.children.iter())
+                    .all(|(n, c)| c.node == Some(*n))
+                || plan.text_keys.len() != old_texts.len()
+                || !plan
+                    .text_keys
+                    .iter()
+                    .zip(old_texts.iter())
+                    .all(|(k, t)| *k == (t.node, t.owner))
+                || plan.image_nodes.len() != old_images.len()
+                || !plan
+                    .image_nodes
+                    .iter()
+                    .zip(old_images.iter())
+                    .all(|(n, im)| *n == im.node)
+            {
+                continue;
+            }
+            let mut valid = true;
+            if plan.child_epoch != child_epoch {
+                for (ti, t) in old_texts.iter().enumerate() {
+                    let cached = plan.text_child[ti];
+                    let same = match resolve_text_child(t) {
+                        Some(cn) => {
+                            cached != u32::MAX
+                                && plan.child_nodes.get(cached as usize) == Some(&cn)
+                        }
+                        None => cached == u32::MAX,
+                    };
+                    if !same {
+                        valid = false;
+                        break;
+                    }
+                }
+                if valid {
+                    for (ii, im) in old_images.iter().enumerate() {
+                        let cached = plan.image_child[ii];
+                        let same = match resolve_child_node(im.node) {
+                            Some(cn) => {
+                                cached != u32::MAX
+                                    && plan.child_nodes.get(cached as usize) == Some(&cn)
+                            }
+                            None => cached == u32::MAX,
+                        };
+                        if !same {
+                            valid = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if valid {
+                hit_idx = Some(pi);
+                break;
             }
         }
-        let mut image_head = vec![usize::MAX; child_count];
-        let mut image_tail = vec![usize::MAX; child_count];
-        let mut image_next = Vec::new();
-        if !old_images.is_empty() {
-            image_next = vec![usize::MAX; old_images.len()];
-            for (ii, im) in old_images.iter().enumerate() {
-                if let Some(i) = direct_child(im.node) {
-                    let tail = image_tail[i];
+        let (text_head, text_next, image_head, image_next) = if let Some(pi) = hit_idx {
+            plans[pi].child_epoch = child_epoch;
+            PATCH_GROUP_SKIPS.with(|c| c.set(c.get() + 1));
+            (
+                plans[pi].text_head.clone(),
+                plans[pi].text_next.clone(),
+                plans[pi].image_head.clone(),
+                plans[pi].image_next.clone(),
+            )
+        } else {
+            let mut text_head = vec![usize::MAX; child_count];
+            let mut text_tail = vec![usize::MAX; child_count];
+            let mut text_next = vec![usize::MAX; old_texts.len()];
+            let mut text_child = vec![u32::MAX; old_texts.len()];
+            for (ti, t) in old_texts.iter().enumerate() {
+                // A text node is never a direct layout child; start its parent
+                // lookup one step higher to save a hash probe per fragment.
+                let idx = t
+                    .node
+                    .and_then(|n| {
+                        let start = if doc.is_element(n) { n } else { doc.parent(n)? };
+                        direct_child(start)
+                    })
+                    .or_else(|| t.owner.and_then(direct_child));
+                if let Some(i) = idx {
+                    let tail = text_tail[i];
                     if tail == usize::MAX {
-                        image_head[i] = ii;
+                        text_head[i] = ti;
                     } else {
-                        image_next[tail] = ii;
+                        text_next[tail] = ti;
                     }
-                    image_tail[i] = ii;
+                    text_tail[i] = ti;
+                    text_child[ti] = i as u32;
                     grouped_fragments += 1;
                 }
             }
-        }
+            let mut image_head = vec![usize::MAX; child_count];
+            let mut image_tail = vec![usize::MAX; child_count];
+            let mut image_next = Vec::new();
+            let mut image_child = vec![u32::MAX; old_images.len()];
+            if !old_images.is_empty() {
+                image_next = vec![usize::MAX; old_images.len()];
+                for (ii, im) in old_images.iter().enumerate() {
+                    if let Some(i) = direct_child(im.node) {
+                        let tail = image_tail[i];
+                        if tail == usize::MAX {
+                            image_head[i] = ii;
+                        } else {
+                            image_next[tail] = ii;
+                        }
+                        image_tail[i] = ii;
+                        image_child[ii] = i as u32;
+                        grouped_fragments += 1;
+                    }
+                }
+            }
+            plans.insert(
+                0,
+                FragmentGroupPlan {
+                    candidate: Some(node),
+                    child_epoch,
+                    child_nodes: candidate.children.iter().map(|c| c.node.unwrap()).collect(),
+                    text_keys: old_texts.iter().map(|t| (t.node, t.owner)).collect(),
+                    image_nodes: old_images.iter().map(|im| im.node).collect(),
+                    text_child,
+                    image_child,
+                    text_head: text_head.clone(),
+                    text_next: text_next.clone(),
+                    image_head: image_head.clone(),
+                    image_next: image_next.clone(),
+                },
+            );
+            plans.truncate(8);
+            (text_head, text_next, image_head, image_next)
+        };
         let mut p_group_ns: u64 = 0;
         if prof {
             p_group_ns = p_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
@@ -5638,6 +5786,7 @@ fn relayout_subtree_single(
             &candidate_path,
             dirty,
             &mut engine,
+            &mut tree.fragment_group_plans,
             &tree.texts,
             &tree.images,
         )
