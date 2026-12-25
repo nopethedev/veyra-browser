@@ -356,6 +356,8 @@ thread_local! {
     static PATCH_TEXT_SHIFT_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SHIFT_SKIPPED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SHIFT_FRAGMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Hash lookups in finish_tree that the merged text/ink pass no longer does.
+    static FINISH_TREE_LOOKUPS_SAVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 pub fn reset_mirror_copy_counters() {
@@ -377,6 +379,7 @@ pub fn reset_mirror_copy_counters() {
     PATCH_TEXT_SHIFT_SCANS.with(|c| c.set(0));
     PATCH_TEXT_SHIFT_SKIPPED.with(|c| c.set(0));
     PATCH_TEXT_SHIFT_FRAGMENTS.with(|c| c.set(0));
+    FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(0));
 }
 
 pub fn patch_group_fragment_count() -> u64 {
@@ -409,6 +412,10 @@ pub fn patch_text_shift_skip_count() -> u64 {
 
 pub fn patch_text_shift_fragment_count() -> u64 {
     PATCH_TEXT_SHIFT_FRAGMENTS.with(|c| c.get())
+}
+
+pub fn finish_tree_lookup_save_count() -> u64 {
+    FINISH_TREE_LOOKUPS_SAVED.with(|c| c.get())
 }
 
 /// Fragment grouping walk time accumulated for the current flush; only
@@ -2211,8 +2218,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     #[allow(clippy::too_many_arguments)]
     fn walk(
         b: &mut LayoutBox,
-        text_bounds: &HashMap<NodeId, (f32, f32)>,
-        ink: &HashMap<NodeId, Rect>,
+        text_ink: &HashMap<NodeId, (f32, f32, Rect)>,
         own: &mut HashMap<NodeId, (Rect, LayoutKind)>,
         generated: &mut HashMap<NodeId, Rect>,
         out: &mut HashMap<NodeId, ElementMetrics>,
@@ -2275,13 +2281,12 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         let pad = b.padding_box();
         let mut right = pad.right();
         let mut bottom = pad.bottom();
-        if let Some((tr, tb)) = b.node.and_then(|n| text_bounds.get(&n)) {
-            right = right.max(*tr);
-            bottom = bottom.max(*tb);
-        }
         let mut paint_r = b.rect;
         if let Some(n) = b.node {
-            if let Some(t) = ink.get(&n) {
+            FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
+            if let Some((tr, tb, t)) = text_ink.get(&n) {
+                right = right.max(*tr);
+                bottom = bottom.max(*tb);
                 paint_r = paint_r.union(t);
             }
         }
@@ -2303,8 +2308,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         for c in &mut b.children {
             let (cr, cb, cpb) = walk(
                 c,
-                text_bounds,
-                ink,
+                text_ink,
                 own,
                 generated,
                 out,
@@ -2372,14 +2376,14 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
         )
     }
     let Some(root) = tree.root.as_mut() else { return };
-    let mut text_bounds: HashMap<NodeId, (f32, f32)> = HashMap::new();
-    let mut ink: HashMap<NodeId, Rect> = HashMap::new();
+    let mut text_ink: HashMap<NodeId, (f32, f32, Rect)> = HashMap::with_capacity(tree.texts.len());
     for t in &tree.texts {
         let Some(n) = t.owner.or(t.node) else { continue };
-        let e = text_bounds.entry(n).or_insert((0.0, 0.0));
+        FINISH_TREE_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
+        let e = text_ink.entry(n).or_insert((0.0, 0.0, t.rect));
         e.0 = e.0.max(t.rect.right());
         e.1 = e.1.max(t.rect.bottom());
-        ink.entry(n).and_modify(|r| *r = r.union(&t.rect)).or_insert(t.rect);
+        e.2 = e.2.union(&t.rect);
     }
     let mut content_w = root.rect.right();
     let mut content_h = root.rect.bottom();
@@ -2390,8 +2394,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     let mut grid_tracks: HashMap<NodeId, GridTracks> = HashMap::new();
     walk(
         root,
-        &text_bounds,
-        &ink,
+        &text_ink,
         &mut own,
         &mut generated,
         &mut metrics,
