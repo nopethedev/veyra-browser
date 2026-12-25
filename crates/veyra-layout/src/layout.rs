@@ -1894,6 +1894,10 @@ struct NodeBitset {
 }
 
 impl NodeBitset {
+    fn new() -> Self {
+        Self { words: Vec::new() }
+    }
+
     fn from_set(set: &HashSet<NodeId>) -> Self {
         let max = set.iter().map(|n| n.0 as usize).max().map_or(0, |m| m + 1);
         let mut bits = Self { words: vec![0u64; (max + 63) / 64] };
@@ -5446,12 +5450,10 @@ fn try_patch_block_children(
         if candidate.children.is_empty() || candidate_path.is_empty() {
             return None;
         }
-        let mut old_by_node: HashMap<NodeId, usize> = HashMap::with_capacity(candidate.children.len());
-        for (i, ch) in candidate.children.iter().enumerate() {
+        let mut max_child_node = 0usize;
+        for ch in candidate.children.iter() {
             let cn = ch.node?;
-            if old_by_node.insert(cn, i).is_some() {
-                return None;
-            }
+            max_child_node = max_child_node.max(cn.0 as usize);
             if ch.kind != LayoutKind::Block
                 || ch.style.display != Display::Block
                 || ch.style.position != Position::Static
@@ -5470,6 +5472,21 @@ fn try_patch_block_children(
                 return None;
             }
         }
+        // Direct old-child lookup by DOM node id is a dense table: this loop
+        // probes it once per rendered child on every block patch.
+        let mut old_by_node: Vec<u32> = vec![u32::MAX; max_child_node + 1];
+        for (i, ch) in candidate.children.iter().enumerate() {
+            let cn = ch.node?;
+            let slot = &mut old_by_node[cn.0 as usize];
+            if *slot != u32::MAX {
+                return None;
+            }
+            *slot = i as u32;
+        }
+        let old_child_index = |n: NodeId| -> Option<usize> {
+            let v = *old_by_node.get(n.0 as usize)?;
+            (v != u32::MAX).then_some(v as usize)
+        };
         let rendered = doc.rendered_children_slice(node);
         if rendered.is_empty() {
             return None;
@@ -5493,7 +5510,7 @@ fn try_patch_block_children(
         let direct_child = |mut n: NodeId| -> Option<usize> {
             let mut guard = 0;
             while n != node {
-                if let Some(&i) = old_by_node.get(&n) {
+                if let Some(i) = old_child_index(n) {
                     let parent = doc.parent(n);
                     if parent == Some(node) {
                         return Some(i);
@@ -5513,7 +5530,7 @@ fn try_patch_block_children(
         let child_count = candidate.children.len();
         // Resolve a fragment start node to the direct candidate child that
         // contains it, using only DOM parent links. The full grouping walk
-        // also hashes each climbed node through `old_by_node`; this cheap
+        // also probes `old_by_node` for each climbed node; this cheap
         // check re-validates a cached assignment before reusing it.
         let resolve_child_node = |start: NodeId| -> Option<NodeId> {
             let mut n = start;
@@ -5704,27 +5721,28 @@ fn try_patch_block_children(
             p_group_ns = p_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
             p_t = Some(Instant::now());
         }
-        let child_is_dirty = |child: NodeId| -> bool {
-            for d in dirty {
-                if *d == node {
-                    continue;
-                }
-                if *d == child {
-                    return true;
-                }
-                let mut cur = Some(*d);
-                while let Some(c) = cur {
-                    if c == child {
-                        return true;
-                    }
-                    if c == node {
-                        break;
-                    }
-                    cur = doc.parent(c);
-                }
+        // Resolve each dirty root to its direct child of this candidate once,
+        // instead of walking the DOM parent chain again for every rendered
+        // child (about 400 children per patch on a tall scroll container).
+        let mut dirty_children = NodeBitset::new();
+        for d in dirty {
+            if *d == node {
+                continue;
             }
-            false
-        };
+            let mut cur = *d;
+            loop {
+                if cur == node {
+                    break;
+                }
+                let Some(p) = doc.parent(cur) else { break };
+                if p == node {
+                    dirty_children.insert(cur);
+                    break;
+                }
+                cur = p;
+            }
+        }
+        let child_is_dirty = |child: NodeId| -> bool { dirty_children.contains(child) };
         let mut new_children: Vec<ChildBox> = Vec::with_capacity(rendered.len());
         let mut child_shifts: Vec<f32> = Vec::with_capacity(rendered.len());
         let mut text_shifts: Vec<(usize, f32)> = Vec::new();
@@ -5734,7 +5752,7 @@ fn try_patch_block_children(
         let mut style_updates: Vec<(usize, Rc<ComputedStyle>)> = Vec::new();
         for &cn in rendered {
             let cs = styles.styles.get(&cn)?;
-            let reusable = old_by_node.get(&cn).copied().filter(|&i| {
+            let reusable = old_child_index(cn).filter(|&i| {
                 if child_is_dirty(cn) {
                     return false;
                 }
