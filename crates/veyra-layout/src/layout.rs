@@ -341,6 +341,7 @@ thread_local! {
     static PATCH_GROUP_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_GROUP_VECS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_GROUP_SKIPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_FALLBACK_RELAYOUTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_PATH_REMOVES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_PATH_INSERTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -358,6 +359,7 @@ pub fn reset_mirror_copy_counters() {
     PATCH_GROUP_CALLS.with(|c| c.set(0));
     PATCH_GROUP_VECS.with(|c| c.set(0));
     PATCH_GROUP_SKIPS.with(|c| c.set(0));
+    PATCH_FALLBACK_RELAYOUTS.with(|c| c.set(0));
     PATCH_PATH_REMOVES.with(|c| c.set(0));
     PATCH_PATH_INSERTS.with(|c| c.set(0));
     PATCH_TEXT_SCANNED.with(|c| c.set(0));
@@ -380,6 +382,10 @@ pub fn patch_group_vec_count() -> u64 {
 
 pub fn patch_group_skip_count() -> u64 {
     PATCH_GROUP_SKIPS.with(|c| c.get())
+}
+
+pub fn patch_fallback_relayout_count() -> u64 {
+    PATCH_FALLBACK_RELAYOUTS.with(|c| c.get())
 }
 
 pub fn patch_path_remove_count() -> u64 {
@@ -4742,6 +4748,246 @@ fn translate_box_subtree_y(b: &mut LayoutBox, dy: f32) {
     }
 }
 
+fn style_height_only_changed(old: &ComputedStyle, new: &ComputedStyle) -> Option<f32> {
+    let Length::Px(old_px) = old.height else { return None };
+    let Length::Px(new_px) = new.height else { return None };
+    if (new_px - old_px).abs() < 0.001 {
+        return None;
+    }
+    let mut probe = new.clone();
+    probe.height = old.height;
+    if &probe != old {
+        return None;
+    }
+    Some(new_px)
+}
+
+fn style_width_only_changed(old: &ComputedStyle, new: &ComputedStyle) -> Option<f32> {
+    let Length::Px(old_px) = old.width else { return None };
+    let Length::Px(new_px) = new.width else { return None };
+    if (new_px - old_px).abs() < 0.001 {
+        return None;
+    }
+    let mut probe = new.clone();
+    probe.width = old.width;
+    if &probe != old {
+        return None;
+    }
+    Some(new_px)
+}
+
+fn collect_subtree_texts(
+    tree: &LayoutTree,
+    nodes: &HashSet<NodeId>,
+    out: &mut Vec<Rc<TextFragment>>,
+) {
+    for t in &tree.texts {
+        let inside = t.node.is_some_and(|n| nodes.contains(&n))
+            || t.owner.is_some_and(|n| nodes.contains(&n));
+        if inside {
+            out.push(Rc::clone(t));
+        }
+    }
+}
+
+/// Fixed-height block with no child boxes whose height alone changed. Its text
+/// runs and line layout are unchanged because width, padding, border and all
+/// other style inputs are the same; only the box height moves.
+fn try_patch_empty_block_height(
+    doc: &Document,
+    styles: &StyleEngine,
+    candidate: &LayoutBox,
+    node: NodeId,
+    dirty: &[NodeId],
+) -> Option<LayoutBox> {
+    if candidate.pseudo.is_some()
+        || candidate.kind != LayoutKind::Block
+        || candidate.style.display != Display::Block
+        || !matches!(candidate.style.position, Position::Static | Position::Relative)
+        || candidate.style.float != Float::None
+        || candidate.style.transform.is_some()
+        || candidate.style.opacity < 0.999
+        || candidate.clip
+        || !candidate.children.is_empty()
+        || candidate.style.height.is_auto()
+    {
+        return None;
+    }
+    if !dirty.iter().all(|d| *d == node) {
+        return None;
+    }
+    let old = &*candidate.style;
+    if !matches!(old.min_height, Length::Auto)
+        || !matches!(old.max_height, Length::Auto)
+        || old.aspect_ratio.is_some()
+    {
+        return None;
+    }
+    let new_style = styles.styles.get(&node)?;
+    let new_px = style_height_only_changed(old, new_style)?;
+    for p in [PseudoElement::Before, PseudoElement::After] {
+        if let Some(ps) = styles.pseudo_style_rc(node, p) {
+            if ps.content.is_some() && ps.display != Display::None {
+                return None;
+            }
+        }
+    }
+    // Only inline text/comment children: no element subtree can reflow.
+    if doc.children(node).iter().any(|c| doc.is_element(*c)) {
+        return None;
+    }
+    let old_px = match old.height {
+        Length::Px(v) => v,
+        _ => return None,
+    };
+    let pad = candidate.padding.vertical();
+    let border = candidate.border.vertical();
+    let old_content = match old.box_sizing {
+        BoxSizing::ContentBox => old_px,
+        BoxSizing::BorderBox => (old_px - pad - border).max(0.0),
+    };
+    let old_h = old_content + pad + border;
+    if (candidate.rect.h - old_h).abs() > 0.05
+        || (candidate.content.h - old_content).abs() > 0.05
+    {
+        return None;
+    }
+    let new_content = match new_style.box_sizing {
+        BoxSizing::ContentBox => new_px,
+        BoxSizing::BorderBox => (new_px - pad - border).max(0.0),
+    };
+    let new_h = new_content + pad + border;
+    if (new_h - candidate.rect.h).abs() < 0.01 {
+        return None;
+    }
+    let mut b = candidate.shallow_clone();
+    b.style = new_style.clone();
+    b.rect.h = new_h;
+    b.content.h = new_content;
+    b.scroll_size.w = b.content.w;
+    b.scroll_size.h = new_content;
+    if (b.paint_bounds.h - candidate.rect.h).abs() < 0.05 {
+        b.paint_bounds.h = new_h;
+    }
+    Some(b)
+}
+
+/// Fixed-height block whose width alone changed and whose only child boxes are
+/// absolute, fixed-size boxes with px left/top and auto right/bottom. Their
+/// boxes and text do not depend on the container width; only the container box
+/// and their cached containing-block width change.
+fn try_patch_absolute_children_width(
+    doc: &Document,
+    styles: &StyleEngine,
+    candidate: &LayoutBox,
+    node: NodeId,
+    dirty: &[NodeId],
+) -> Option<LayoutBox> {
+    if candidate.pseudo.is_some()
+        || candidate.kind != LayoutKind::Block
+        || candidate.style.display != Display::Block
+        || !matches!(candidate.style.position, Position::Static | Position::Relative)
+        || candidate.style.float != Float::None
+        || candidate.style.transform.is_some()
+        || candidate.style.opacity < 0.999
+        || candidate.clip
+        || candidate.children.is_empty()
+        || candidate.style.height.is_auto()
+    {
+        return None;
+    }
+    if !dirty.iter().all(|d| *d == node) {
+        return None;
+    }
+    let old = &*candidate.style;
+    if !matches!(old.min_height, Length::Auto)
+        || !matches!(old.max_height, Length::Auto)
+        || old.aspect_ratio.is_some()
+    {
+        return None;
+    }
+    let new_style = styles.styles.get(&node)?;
+    let new_px = style_width_only_changed(old, new_style)?;
+    for p in [PseudoElement::Before, PseudoElement::After] {
+        if let Some(ps) = styles.pseudo_style_rc(node, p) {
+            if ps.content.is_some() && ps.display != Display::None {
+                return None;
+            }
+        }
+    }
+    let dom_children = doc.children(node);
+    if dom_children.len() != candidate.children.len()
+        || dom_children.iter().any(|c| !doc.is_element(*c))
+    {
+        return None;
+    }
+    for (dom, ch) in dom_children.iter().zip(candidate.children.iter()) {
+        if ch.node != Some(*dom)
+            || ch.kind != LayoutKind::Block
+            || !ch.children.is_empty()
+            || ch.style.position != Position::Absolute
+            || ch.style.float != Float::None
+            || ch.style.opacity < 0.999
+            || !matches!(ch.style.left, Length::Px(_))
+            || !matches!(ch.style.top, Length::Px(_))
+            || !ch.style.right.is_auto()
+            || !ch.style.bottom.is_auto()
+            || !matches!(ch.style.width, Length::Px(_))
+            || !matches!(ch.style.height, Length::Px(_))
+            || ch.style.aspect_ratio.is_some()
+        {
+            return None;
+        }
+        if doc.children(*dom).iter().any(|c| doc.is_element(*c)) {
+            return None;
+        }
+    }
+    let old_px = match old.width {
+        Length::Px(v) => v,
+        _ => return None,
+    };
+    let pad = candidate.padding.horizontal();
+    let border = candidate.border.horizontal();
+    let old_content = match old.box_sizing {
+        BoxSizing::ContentBox => old_px,
+        BoxSizing::BorderBox => (old_px - pad - border).max(0.0),
+    };
+    let old_w = old_content + pad + border;
+    if (candidate.rect.w - old_w).abs() > 0.05
+        || (candidate.content.w - old_content).abs() > 0.05
+    {
+        return None;
+    }
+    let new_content = match new_style.box_sizing {
+        BoxSizing::ContentBox => new_px,
+        BoxSizing::BorderBox => (new_px - pad - border).max(0.0),
+    };
+    let new_w = new_content + pad + border;
+    if (new_w - candidate.rect.w).abs() < 0.01 {
+        return None;
+    }
+    let dw = new_content - old_content;
+    let mut b = candidate.shallow_clone();
+    b.style = new_style.clone();
+    b.rect.w = new_w;
+    b.content.w = new_content;
+    b.children = candidate.children.clone();
+    for ch in &mut b.children {
+        if let Some(cb) = ch.abs_cb.as_mut() {
+            cb.w = (cb.w + dw).max(0.0);
+        }
+    }
+    b.scroll_size.w = if (candidate.scroll_size.w - candidate.content.w).abs() < 0.05 {
+        new_content
+    } else {
+        (candidate.scroll_size.w + dw).max(0.0)
+    };
+    if (b.paint_bounds.w - candidate.rect.w).abs() < 0.05 {
+        b.paint_bounds.w = new_w;
+    }
+    Some(b)
+}
+
 /// Narrow incremental relayout for a simple fixed-height block container whose
 /// own style did not change: reuse the mirror boxes of unchanged children,
 /// lay out only dirty/new children, and shift the rest in flow order. This
@@ -5786,20 +6032,33 @@ fn relayout_subtree_single(
         };
         let mut cursor = old_y - candidate.margin.top;
         engine.layout_absolute(node, pseudo, new_style, cb, &mut cursor, parent_content, 0)
+    } else if let Some(b) = if !small_width_patch {
+        try_patch_empty_block_height(doc, styles, candidate, node, dirty)
+    } else {
+        None
+    } {
+        collect_subtree_texts(&tree, &old_nodes, &mut engine.texts);
+        b
     } else if small_width_patch {
-        let parent_content = width_parent_content.unwrap();
-        engine.layout_element(
-            node,
-            pseudo,
-            old_x,
-            old_y,
-            parent_content.w,
-            parent_cb_height,
-            None,
-            None,
-            kind,
-            0,
-        )
+        if let Some(b) = try_patch_absolute_children_width(doc, styles, candidate, node, dirty) {
+            collect_subtree_texts(&tree, &old_nodes, &mut engine.texts);
+            b
+        } else {
+            PATCH_FALLBACK_RELAYOUTS.with(|c| c.set(c.get() + 1));
+            let parent_content = width_parent_content.unwrap();
+            engine.layout_element(
+                node,
+                pseudo,
+                old_x,
+                old_y,
+                parent_content.w,
+                parent_cb_height,
+                None,
+                None,
+                kind,
+                0,
+            )
+        }
     } else if let Some((patched, fresh, shifts, text_shifts, style_updates)) =
         try_patch_block_children(
             doc,
@@ -5819,6 +6078,7 @@ fn relayout_subtree_single(
         patched_style_updates = Some(style_updates);
         patched
     } else {
+        PATCH_FALLBACK_RELAYOUTS.with(|c| c.set(c.get() + 1));
         let mut b = engine.layout_element(
             node,
             pseudo,
