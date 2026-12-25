@@ -340,6 +340,7 @@ thread_local! {
     static PATCH_GROUP_FRAGMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_GROUP_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_GROUP_VECS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PATCH_GROUP_SKIPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_PATH_REMOVES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_PATH_INSERTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SCANNED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -356,6 +357,7 @@ pub fn reset_mirror_copy_counters() {
     PATCH_GROUP_FRAGMENTS.with(|c| c.set(0));
     PATCH_GROUP_CALLS.with(|c| c.set(0));
     PATCH_GROUP_VECS.with(|c| c.set(0));
+    PATCH_GROUP_SKIPS.with(|c| c.set(0));
     PATCH_PATH_REMOVES.with(|c| c.set(0));
     PATCH_PATH_INSERTS.with(|c| c.set(0));
     PATCH_TEXT_SCANNED.with(|c| c.set(0));
@@ -374,6 +376,10 @@ pub fn patch_group_call_count() -> u64 {
 
 pub fn patch_group_vec_count() -> u64 {
     PATCH_GROUP_VECS.with(|c| c.get())
+}
+
+pub fn patch_group_skip_count() -> u64 {
+    PATCH_GROUP_SKIPS.with(|c| c.get())
 }
 
 pub fn patch_path_remove_count() -> u64 {

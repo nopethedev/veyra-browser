@@ -4734,6 +4734,7 @@ impl Page {
         let mut copy_metrics_ns: u64 = 0;
         let mut copy_text_ns: u64 = 0;
         let mut s = state.borrow_mut();
+        s.flush_copy_box_entries += tree.boxes.len() as u64;
         let mut boxes = std::mem::take(&mut s.boxes);
         boxes.clear();
         boxes.extend(tree.boxes.iter().map(|(k, v)| (*k, *v)));
@@ -4745,6 +4746,7 @@ impl Page {
         // Only rebuild advances the text signatures. The next paint must
         // compare against the previous frame, even after several DOM reads.
         s.svg_boxes.clear();
+        s.flush_copy_metric_entries += tree.metrics.len() as u64;
         let mut metrics = std::mem::take(&mut s.metrics);
         metrics.clear();
         metrics.extend(tree.metrics.iter().map(|(k, v)| (*k, v.clone())));
