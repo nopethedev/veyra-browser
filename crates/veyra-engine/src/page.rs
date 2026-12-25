@@ -4822,7 +4822,7 @@ impl Page {
                 .saturating_add(layout_subs.iter().copied().fold(0u64, u64::saturating_add));
             let layout_other_ns = layout_ns.saturating_sub(layout_sub_sum);
             eprintln!(
-                "PROF_FLUSH total_ns={} style_ns={} layout_ns={} fragment_group_ns={} copyback_ns={} paint_prep_ns={} other_ns={} dirty_roots={} incremental={} full={} style_ms={:.3} style_share={:.4} layout_ms={:.3} layout_share={:.4} fragment_group_ms={:.3} fragment_group_share={:.4} copyback_ms={:.3} copyback_share={:.4} paint_prep_ms={:.3} paint_prep_share={:.4} other_ms={:.3} other_share={:.4} layout_map_ns={} layout_children_ns={} layout_fixed_h_ns={} layout_abs_w_ns={} layout_table_ns={} layout_transform_ns={} layout_finish_full_ns={} layout_finish_incr_ns={} layout_post_swap_ns={} layout_post_text_ns={} layout_post_image_ns={} layout_prepare_ns={} layout_analysis_ns={} layout_absolute_ns={} layout_full_doc_ns={} layout_other_ns={}",
+                "PROF_FLUSH total_ns={} style_ns={} layout_ns={} fragment_group_ns={} copyback_ns={} paint_prep_ns={} other_ns={} dirty_roots={} incremental={} full={} style_ms={:.3} style_share={:.4} layout_ms={:.3} layout_share={:.4} fragment_group_ms={:.3} fragment_group_share={:.4} copyback_ms={:.3} copyback_share={:.4} paint_prep_ms={:.3} paint_prep_share={:.4} other_ms={:.3} other_share={:.4} layout_map_ns={} layout_children_ns={} layout_fixed_h_ns={} layout_abs_w_ns={} layout_table_ns={} layout_transform_ns={} layout_finish_full_ns={} layout_finish_incr_ns={} layout_post_swap_ns={} layout_post_text_ns={} layout_post_image_ns={} layout_prepare_ns={} layout_analysis_ns={} layout_absolute_ns={} layout_rejected_ns={} layout_profiler_output_ns={} layout_dispatch_ns={} layout_tail_ns={} layout_full_doc_ns={} layout_other_ns={}",
                 flush_total_ns,
                 prof_style_ns,
                 layout_ns,
@@ -4859,6 +4859,10 @@ impl Page {
                 layout_subs[11],
                 layout_subs[12],
                 layout_subs[13],
+                layout_subs[14],
+                layout_subs[15],
+                layout_subs[16],
+                layout_subs[17],
                 layout_full_doc_ns,
                 layout_other_ns
             );

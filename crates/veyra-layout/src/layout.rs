@@ -350,7 +350,7 @@ thread_local! {
     static PATCH_INCREMENTAL_FINISHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PROFILE_FRAGMENT_GROUP_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // Layout-subphase ns for the current flush. Indices follow LAYOUT_SUB_NAMES.
-    static PROFILE_LAYOUT_SUB_NS: std::cell::Cell<[u64; 14]> = const { std::cell::Cell::new([0; 14]) };
+    static PROFILE_LAYOUT_SUB_NS: std::cell::Cell<[u64; 18]> = const { std::cell::Cell::new([0; 18]) };
     // Nonzero while a caller already accounts for the nested finish_tree time.
     static PROFILE_FINISH_TREE_SUPPRESS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static PATCH_TEXT_SHIFT_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -422,7 +422,7 @@ pub fn finish_tree_lookup_save_count() -> u64 {
 /// updated while `VEYRA_PROFILE_FLUSH=1` is on.
 pub fn reset_profile_fragment_group_ns() {
     PROFILE_FRAGMENT_GROUP_NS.with(|c| c.set(0));
-    PROFILE_LAYOUT_SUB_NS.with(|c| c.set([0; 14]));
+    PROFILE_LAYOUT_SUB_NS.with(|c| c.set([0; 18]));
     PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.set(0));
 }
 
@@ -438,8 +438,41 @@ fn add_layout_sub(index: usize, ns: u64) {
     });
 }
 
-pub fn profile_layout_subphases() -> [u64; 14] {
+pub fn profile_layout_subphases() -> [u64; 18] {
     PROFILE_LAYOUT_SUB_NS.with(|c| c.get())
+}
+
+/// Times one layout sub-phase. `finish` credits the completed target; an early
+/// return credits the rejected-checks target instead, so declined patches are
+/// not left in the residual.
+struct LayoutSubGuard {
+    start: Option<Instant>,
+    target: usize,
+    rejected: usize,
+}
+
+impl LayoutSubGuard {
+    fn new(prof: bool, target: usize, rejected: usize) -> Self {
+        Self {
+            start: prof.then(Instant::now),
+            target,
+            rejected,
+        }
+    }
+
+    fn finish(mut self) {
+        if let Some(t) = self.start.take() {
+            add_layout_sub(self.target, t.elapsed().as_nanos() as u64);
+        }
+    }
+}
+
+impl Drop for LayoutSubGuard {
+    fn drop(&mut self) {
+        if let Some(t) = self.start.take() {
+            add_layout_sub(self.rejected, t.elapsed().as_nanos() as u64);
+        }
+    }
 }
 
 pub fn patch_path_remove_count() -> u64 {
@@ -717,7 +750,9 @@ impl ProfGuard {
 
 impl Drop for ProfGuard {
     fn drop(&mut self) {
+        let out_t = Instant::now();
         eprintln!("PROF {} total_ns={}", self.name, self.start.elapsed().as_nanos());
+        add_layout_sub(15, out_t.elapsed().as_nanos() as u64);
     }
 }
 
@@ -2855,6 +2890,7 @@ pub fn relayout_subtree(
     let Some(root) = tree.root.as_ref() else {
         return relayout_subtree_single(doc, styles, fonts, images, viewport, tree, dirty, true);
     };
+    let dispatch_guard = LayoutSubGuard::new(prof_sub, 16, 16);
     let mut groups: Vec<(Vec<usize>, Vec<NodeId>)> = Vec::new();
     for n in dirty {
         // A detached node has no box. Check that before searching the box tree,
@@ -2944,6 +2980,7 @@ pub fn relayout_subtree(
             merged.push((cp, nodes));
         }
     }
+    dispatch_guard.finish();
     let mut groups_unchanged = true;
     for (_, nodes) in merged {
         // Prefer the inner candidate when it can be proven exact in place
@@ -5565,6 +5602,7 @@ fn try_patch_block_children(
             let fresh_ns = p_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
             add_layout_sub(0, p_map_ns);
             add_layout_sub(1, fresh_ns);
+            let out_t = Instant::now();
             eprintln!(
                 "PROBE_PATCH map_ns={} group_ns={} child_ns={} children={} old_texts={} old_images={} grouped={} comparisons={} fresh_boxes={}",
                 p_map_ns,
@@ -5577,6 +5615,7 @@ fn try_patch_block_children(
                 comparisons,
                 fresh_boxes
             );
+            add_layout_sub(15, out_t.elapsed().as_nanos() as u64);
         }
         Some((new_box, fresh_boxes, child_shifts, text_shifts, style_updates))
     })();
@@ -5601,7 +5640,7 @@ fn relayout_subtree_single(
 ) -> bool {
     let _prof = profile_guard("relayout_subtree_single");
     let prof_sub = profile_on();
-    let prep_t = prof_sub.then(Instant::now);
+    let prep_guard = LayoutSubGuard::new(prof_sub, 11, 14);
     // `VEYRA_DEBUG_INCREMENTAL=1` names the guard that declined, so a page
     // that never takes this path says which rule to look at first.
     macro_rules! decline {
@@ -6086,9 +6125,7 @@ fn relayout_subtree_single(
     let mut patched_child_shifts: Option<Vec<f32>> = None;
     let mut patched_text_shifts: Vec<(usize, f32)> = Vec::new();
     let mut patched_style_updates: Option<Vec<(usize, Rc<ComputedStyle>)>> = None;
-    if let Some(t) = prep_t {
-        add_layout_sub(11, t.elapsed().as_nanos() as u64);
-    }
+    prep_guard.finish();
     let mut new_box = if absolute_candidate {
         let Some(new_style) = styles.styles.get(&node) else {
             decline!("the absolute candidate has no style");
@@ -6816,6 +6853,7 @@ fn relayout_subtree_single(
         add_layout_sub(9, post_text_ns);
         add_layout_sub(10, post_image_ns);
         let map_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        let out_t = Instant::now();
         eprintln!(
             "PROBE_POST swap_ns={} text_ns={} image_ns={} map_ns={} map_path={} old_nodes={} new_nodes={} texts_scanned={} texts_inserted={}",
             post_boxes_ns,
@@ -6828,10 +6866,12 @@ fn relayout_subtree_single(
             text_scanned,
             inserted_texts
         );
+        add_layout_sub(15, out_t.elapsed().as_nanos() as u64);
     }
     // A combined root reflow always refreshes the full post-order maps
     // (scroll sizes, metrics, document size) in the caller; only the layout
     // pass itself was shared.
+    let tail_t = prof_sub.then(Instant::now);
     tree.last_single_unchanged = if root_meet { false } else { finish_unchanged || incremental_ok };
     let _ = (cell_hits, cell_misses, row_hits, row_misses);
     tree.cell_widths = cell_widths;
@@ -6850,6 +6890,9 @@ fn relayout_subtree_single(
         );
     }
     debug_print_line_cache();
+    if let Some(t) = tail_t {
+        add_layout_sub(17, t.elapsed().as_nanos() as u64);
+    }
     true
 }
 
