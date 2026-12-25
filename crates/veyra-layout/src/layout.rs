@@ -370,6 +370,8 @@ thread_local! {
     // Incremental text ink map scans removed in favour of the maintained cache.
     static FINISH_TREE_INC_TEXT_INK_SCANS_REMOVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static FINISH_TREE_INC_TEXT_INK_FRAGMENTS_AVOIDED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Incremental finish_tree reused nodes that skip remove + reinsert.
+    static FINISH_TREE_REMOVE_REUSED_NODES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // finish_tree full/incremental sub-phase ns for the current flush.
     static PROFILE_FT_SUB_NS: std::cell::Cell<[u64; 14]> = const { std::cell::Cell::new([0; 14]) };
 }
@@ -401,6 +403,7 @@ pub fn reset_mirror_copy_counters() {
     FINISH_TREE_CHANGED_MARK_PASSES_REMOVED.with(|c| c.set(0));
     FINISH_TREE_INC_TEXT_INK_SCANS_REMOVED.with(|c| c.set(0));
     FINISH_TREE_INC_TEXT_INK_FRAGMENTS_AVOIDED.with(|c| c.set(0));
+    FINISH_TREE_REMOVE_REUSED_NODES.with(|c| c.set(0));
 }
 
 pub fn patch_group_fragment_count() -> u64 {
@@ -465,6 +468,10 @@ pub fn finish_tree_inc_text_ink_scans_removed_count() -> u64 {
 
 pub fn finish_tree_inc_text_ink_fragments_avoided_count() -> u64 {
     FINISH_TREE_INC_TEXT_INK_FRAGMENTS_AVOIDED.with(|c| c.get())
+}
+
+pub fn finish_tree_remove_reused_nodes_count() -> u64 {
+    FINISH_TREE_REMOVE_REUSED_NODES.with(|c| c.get())
 }
 
 /// Fragment grouping walk time accumulated for the current flush; only
@@ -1859,6 +1866,7 @@ fn walk_new_row(
     detached: &mut Vec<(Rect, f32, f32)>,
     check_shape: bool,
     mut changed: Option<&mut HashSet<NodeId>>,
+    mut walked: Option<&mut HashSet<NodeId>>,
 ) -> Option<(f32, f32, Rect)> {
     if check_shape {
         if b.style.transform.is_some()
@@ -1868,12 +1876,20 @@ fn walk_new_row(
         }
         FINISH_TREE_INC_PRECHECK_NODES_REMOVED.with(|c| c.set(c.get() + 1));
     }
+    let mut overwrite_node = false;
+    let mut first_visit = false;
     if let Some(node) = b.node {
         if let Some(changed) = changed.as_deref_mut() {
             changed.insert(node);
         }
         if b.kind != LayoutKind::Text {
             if b.pseudo.is_some() {
+                if let Some(w) = walked.as_deref_mut() {
+                    if w.insert(node) {
+                        boxes.remove(&node);
+                        metrics.remove(&node);
+                    }
+                }
                 generated
                     .entry(node)
                     .and_modify(|r| *r = r.union(&b.rect))
@@ -1882,10 +1898,31 @@ fn walk_new_row(
                 if b.kind == LayoutKind::Inline {
                     inline_nodes.insert(node);
                 }
-                boxes
-                    .entry(node)
-                    .and_modify(|r| *r = r.union(&b.rect))
-                    .or_insert(b.rect);
+                match walked.as_deref_mut() {
+                    Some(w) => {
+                        overwrite_node = true;
+                        first_visit = w.insert(node);
+                        if first_visit {
+                            boxes.insert(node, b.rect);
+                        } else {
+                            boxes
+                                .entry(node)
+                                .and_modify(|r| *r = r.union(&b.rect))
+                                .or_insert(b.rect);
+                        }
+                    }
+                    None => {
+                        boxes
+                            .entry(node)
+                            .and_modify(|r| *r = r.union(&b.rect))
+                            .or_insert(b.rect);
+                    }
+                }
+            }
+        } else if let Some(w) = walked.as_deref_mut() {
+            if w.insert(node) {
+                boxes.remove(&node);
+                metrics.remove(&node);
             }
         }
     }
@@ -1927,6 +1964,7 @@ fn walk_new_row(
             detached,
             check_shape,
             changed.as_deref_mut(),
+            walked.as_deref_mut(),
         )?;
         match c.abs_cb {
             Some(cb_rect) => detached.push((cb_rect, cr, cb)),
@@ -1966,14 +2004,21 @@ fn walk_new_row(
                 (right - pad.x + end_r).max(pad.w).max(0.0),
                 (bottom - pad.y + end_b).max(pad.h).max(0.0),
             );
-            metrics
-                .entry(node)
-                .and_modify(|m| {
-                    m.border_box = m.border_box.union(&b.rect);
-                    m.scroll.w = m.scroll.w.max(scroll.w);
-                    m.scroll.h = m.scroll.h.max(scroll.h);
-                })
-                .or_insert(ElementMetrics { border_box: b.rect, border: b.border, scroll });
+            if overwrite_node && first_visit {
+                metrics.insert(
+                    node,
+                    ElementMetrics { border_box: b.rect, border: b.border, scroll },
+                );
+            } else {
+                metrics
+                    .entry(node)
+                    .and_modify(|m| {
+                        m.border_box = m.border_box.union(&b.rect);
+                        m.scroll.w = m.scroll.w.max(scroll.w);
+                        m.scroll.h = m.scroll.h.max(scroll.h);
+                    })
+                    .or_insert(ElementMetrics { border_box: b.rect, border: b.border, scroll });
+            }
         }
     }
     b.paint_bounds = paint_r;
@@ -2064,10 +2109,15 @@ fn finish_tree_text_incremental(
         drop(g_text);
         let g_remove = FtSubGuard::new(ft_prof, 5);
         let mut dup_skipped = 0u64;
+        let mut reused_nodes = 0u64;
         for n in old_nodes.iter() {
+            tree.last_changed_metrics.insert(*n);
+            if new_nodes.contains(n) {
+                reused_nodes += 1;
+                continue;
+            }
             tree.boxes.remove(n);
             tree.metrics.remove(n);
-            tree.last_changed_metrics.insert(*n);
         }
         for n in new_nodes.iter() {
             if old_nodes.contains(n) {
@@ -2078,6 +2128,7 @@ fn finish_tree_text_incremental(
             tree.metrics.remove(n);
         }
         FINISH_TREE_REMOVE_DUP_SKIPPED.with(|c| c.set(c.get() + dup_skipped));
+        FINISH_TREE_REMOVE_REUSED_NODES.with(|c| c.set(c.get() + reused_nodes));
         let Some(candidate) = box_at_mut(&mut root, candidate_path) else {
             return false;
         };
@@ -2086,6 +2137,7 @@ fn finish_tree_text_incremental(
         let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
         drop(g_remove);
         let g_walk = FtSubGuard::new(ft_prof, 6);
+        let mut walked_nodes: HashSet<NodeId> = HashSet::with_capacity(new_nodes.len());
         // The shape check is folded into this walk, so the candidate subtree
         // is traversed once instead of once for the precheck and once to walk.
         if walk_new_row(
@@ -2098,6 +2150,7 @@ fn finish_tree_text_incremental(
             &mut detached,
             true,
             Some(&mut tree.last_changed_metrics),
+            Some(&mut walked_nodes),
         )
         .is_none()
         {
@@ -2277,6 +2330,7 @@ fn finish_tree_table_append(
                 &mut inline_nodes,
                 &mut detached,
                 false,
+                None,
                 None,
             );
         }
