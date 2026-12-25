@@ -367,6 +367,9 @@ thread_local! {
     static FINISH_TREE_INC_PRECHECK_NODES_REMOVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // Incremental finish_tree changed-mark loop passes folded into existing loops.
     static FINISH_TREE_CHANGED_MARK_PASSES_REMOVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Incremental text ink map scans removed in favour of the maintained cache.
+    static FINISH_TREE_INC_TEXT_INK_SCANS_REMOVED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static FINISH_TREE_INC_TEXT_INK_FRAGMENTS_AVOIDED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     // finish_tree full/incremental sub-phase ns for the current flush.
     static PROFILE_FT_SUB_NS: std::cell::Cell<[u64; 14]> = const { std::cell::Cell::new([0; 14]) };
 }
@@ -396,6 +399,8 @@ pub fn reset_mirror_copy_counters() {
     FINISH_TREE_REMOVE_DUP_SKIPPED.with(|c| c.set(0));
     FINISH_TREE_INC_PRECHECK_NODES_REMOVED.with(|c| c.set(0));
     FINISH_TREE_CHANGED_MARK_PASSES_REMOVED.with(|c| c.set(0));
+    FINISH_TREE_INC_TEXT_INK_SCANS_REMOVED.with(|c| c.set(0));
+    FINISH_TREE_INC_TEXT_INK_FRAGMENTS_AVOIDED.with(|c| c.set(0));
 }
 
 pub fn patch_group_fragment_count() -> u64 {
@@ -452,6 +457,14 @@ pub fn finish_tree_inc_precheck_nodes_removed_count() -> u64 {
 
 pub fn finish_tree_changed_mark_passes_removed_count() -> u64 {
     FINISH_TREE_CHANGED_MARK_PASSES_REMOVED.with(|c| c.get())
+}
+
+pub fn finish_tree_inc_text_ink_scans_removed_count() -> u64 {
+    FINISH_TREE_INC_TEXT_INK_SCANS_REMOVED.with(|c| c.get())
+}
+
+pub fn finish_tree_inc_text_ink_fragments_avoided_count() -> u64 {
+    FINISH_TREE_INC_TEXT_INK_FRAGMENTS_AVOIDED.with(|c| c.get())
 }
 
 /// Fragment grouping walk time accumulated for the current flush; only
@@ -862,6 +875,9 @@ pub struct FragmentGroupPlan {
 pub struct LayoutTree {
     pub root: Option<LayoutBox>,
     pub texts: Vec<Rc<TextFragment>>,
+    /// Per-node union of text ink, kept in step with `texts` so incremental
+    /// finish_tree can build its small map from lookups instead of a full scan.
+    pub text_ink: HashMap<NodeId, (f32, f32, Rect)>,
     pub images: Vec<ImagePlacement>,
     pub boxes: HashMap<NodeId, Rect>,
     /// Cached box-tree path for each laid-out DOM node. Kept in step with
@@ -2037,14 +2053,12 @@ fn finish_tree_text_incremental(
         let g_text = FtSubGuard::new(ft_prof, 4);
         let cap = new_nodes.len() + path_nodes.len();
         let mut text_ink: HashMap<NodeId, (f32, f32, Rect)> = HashMap::with_capacity(cap);
-        for t in &tree.texts {
-            let Some(n) = t.owner.or(t.node) else { continue };
-            if new_nodes.contains(&n) || path_nodes.contains(&n) {
-                FINISH_TREE_TEXT_LOOKUPS_SAVED.with(|c| c.set(c.get() + 1));
-                let e = text_ink.entry(n).or_insert((0.0, 0.0, t.rect));
-                e.0 = e.0.max(t.rect.right());
-                e.1 = e.1.max(t.rect.bottom());
-                e.2 = e.2.union(&t.rect);
+        FINISH_TREE_INC_TEXT_INK_SCANS_REMOVED.with(|c| c.set(c.get() + 1));
+        FINISH_TREE_INC_TEXT_INK_FRAGMENTS_AVOIDED
+            .with(|c| c.set(c.get() + tree.texts.len() as u64));
+        for n in new_nodes.iter().chain(path_nodes.iter()) {
+            if let Some(v) = tree.text_ink.get(n) {
+                text_ink.insert(*n, *v);
             }
         }
         drop(g_text);
@@ -2614,6 +2628,7 @@ fn finish_tree(tree: &mut LayoutTree, doc: &Document) {
     tree.finish_tree_texts += finish_texts;
     tree.finish_tree_box_passes += 1;
     tree.finish_tree_text_passes += 1;
+    tree.text_ink = text_ink;
     let finish_elapsed = finish_started.elapsed();
     tree.finish_tree_ns += finish_elapsed.as_nanos() as u64;
     if PROFILE_FINISH_TREE_SUPPRESS.with(|c| c.get()) == 0 {
@@ -6895,7 +6910,18 @@ fn relayout_subtree_single(
         });
     }
     let inserted_texts = engine.texts.len();
+    for n in &old_nodes {
+        tree.text_ink.remove(n);
+    }
+    for t in &engine.texts {
+        let Some(n) = t.owner.or(t.node) else { continue };
+        let e = tree.text_ink.entry(n).or_insert((0.0, 0.0, t.rect));
+        e.0 = e.0.max(t.rect.right());
+        e.1 = e.1.max(t.rect.bottom());
+        e.2 = e.2.union(&t.rect);
+    }
     tree.texts.splice(first_text..first_text, engine.texts);
+    let mut shifted_text_keys: HashSet<NodeId> = HashSet::new();
     // Text fragments of the boxes that rode down with the growth move too.
     // With no moved nodes or no delta there is nothing to shift, so skip the
     // full fragment scan.
@@ -6910,6 +6936,9 @@ fn relayout_subtree_single(
             let stays = t.node.is_some_and(|n| stay_nodes.contains(&n))
                 || t.owner.is_some_and(|n| stay_nodes.contains(&n));
             if moves && !stays {
+                if let Some(k) = t.owner.or(t.node) {
+                    shifted_text_keys.insert(k);
+                }
                 let t = make_text_mut(t);
                 t.rect.y += delta;
                 t.baseline += delta;
@@ -6924,6 +6953,9 @@ fn relayout_subtree_single(
         for (ei, sdy) in patched_text_shifts {
             if sdy.abs() > 1e-6 {
                 if let Some(t) = tree.texts.get_mut(first_text + ei) {
+                    if let Some(k) = t.owner.or(t.node) {
+                        shifted_text_keys.insert(k);
+                    }
                     if Rc::strong_count(t) > 1 {
                         crate::layout::MIRROR_TEXT_COPIES.with(|c| c.set(c.get() + 1));
                     }
@@ -6931,6 +6963,20 @@ fn relayout_subtree_single(
                     t.rect.y += sdy;
                     t.baseline += sdy;
                 }
+            }
+        }
+    }
+    if !shifted_text_keys.is_empty() {
+        for k in &shifted_text_keys {
+            tree.text_ink.remove(k);
+        }
+        for t in &tree.texts {
+            let Some(n) = t.owner.or(t.node) else { continue };
+            if shifted_text_keys.contains(&n) {
+                let e = tree.text_ink.entry(n).or_insert((0.0, 0.0, t.rect));
+                e.0 = e.0.max(t.rect.right());
+                e.1 = e.1.max(t.rect.bottom());
+                e.2 = e.2.union(&t.rect);
             }
         }
     }
