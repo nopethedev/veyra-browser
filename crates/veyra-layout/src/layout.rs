@@ -1887,6 +1887,47 @@ fn collect_subtree_nodes(b: &LayoutBox, out: &mut HashSet<NodeId>) {
     }
 }
 
+/// Dense membership bitset over DOM node ids. Used where a hot loop probes
+/// the same node sets once per text fragment; node ids are small integers.
+struct NodeBitset {
+    words: Vec<u64>,
+}
+
+impl NodeBitset {
+    fn from_set(set: &HashSet<NodeId>) -> Self {
+        let max = set.iter().map(|n| n.0 as usize).max().map_or(0, |m| m + 1);
+        let mut bits = Self { words: vec![0u64; (max + 63) / 64] };
+        for n in set {
+            bits.insert(*n);
+        }
+        bits
+    }
+
+    /// Zeroed bitset sized for the ids in `set`, ready to collect new members.
+    fn empty_for(set: &HashSet<NodeId>) -> Self {
+        let max = set.iter().map(|n| n.0 as usize).max().map_or(0, |m| m + 1);
+        Self { words: vec![0u64; (max + 63) / 64] }
+    }
+
+    /// Sets the bit and returns true when it was not set before.
+    fn insert(&mut self, n: NodeId) -> bool {
+        let i = n.0 as usize;
+        let w = i >> 6;
+        if w >= self.words.len() {
+            self.words.resize(w + 1, 0);
+        }
+        let mask = 1u64 << (i & 63);
+        let was = (self.words[w] & mask) != 0;
+        self.words[w] |= mask;
+        !was
+    }
+
+    fn contains(&self, n: NodeId) -> bool {
+        let i = n.0 as usize;
+        self.words.get(i >> 6).is_some_and(|w| (*w & (1u64 << (i & 63))) != 0)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn walk_new_row(
     b: &mut LayoutBox,
@@ -1898,7 +1939,7 @@ fn walk_new_row(
     detached: &mut Vec<(Rect, f32, f32)>,
     check_shape: bool,
     mut changed: Option<&mut HashSet<NodeId>>,
-    mut walked: Option<&mut HashSet<NodeId>>,
+    mut walked: Option<&mut NodeBitset>,
 ) -> Option<(f32, f32, Rect)> {
     if check_shape {
         if b.style.transform.is_some()
@@ -2161,7 +2202,7 @@ fn finish_tree_text_incremental(
         let mut detached: Vec<(Rect, f32, f32)> = Vec::new();
         drop(g_remove);
         let g_walk = FtSubGuard::new(ft_prof, 6);
-        let mut walked_nodes: HashSet<NodeId> = HashSet::with_capacity(new_nodes.len());
+        let mut walked_nodes = NodeBitset::empty_for(&new_nodes);
         // The shape check is folded into this walk, so the candidate subtree
         // is traversed once instead of once for the precheck and once to walk.
         if walk_new_row(
@@ -6841,6 +6882,10 @@ fn relayout_subtree_single(
     let mut post_boxes_ns: u64 = 0;
     let mut post_text_ns: u64 = 0;
     let mut post_image_ns: u64 = 0;
+    let mut text_retain_ns: u64 = 0;
+    let mut text_splice_ns: u64 = 0;
+    let mut text_shift_ns: u64 = 0;
+    let mut text_patched_ns: u64 = 0;
     let mut new_nodes = HashSet::new();
     if track_paint || try_incremental_maps {
         collect_subtree_nodes(&new_box, &mut new_nodes);
@@ -6947,10 +6992,11 @@ fn relayout_subtree_single(
     let mut first_text = tree.texts.len();
     let mut removed_owners = Vec::new();
     let text_scanned = tree.texts.len() as u64;
+    let old_bits = NodeBitset::from_set(&old_nodes);
     let mut kept_len = 0usize;
     tree.texts.retain(|t| {
-        let inside = t.node.is_some_and(|n| old_nodes.contains(&n))
-            || t.owner.is_some_and(|n| old_nodes.contains(&n));
+        let inside = t.node.is_some_and(|n| old_bits.contains(n))
+            || t.owner.is_some_and(|n| old_bits.contains(n));
         if inside {
             first_text = first_text.min(kept_len);
             if track_paint {
@@ -6962,6 +7008,10 @@ fn relayout_subtree_single(
             true
         }
     });
+    if prof_post {
+        text_retain_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        post_t = Some(Instant::now());
+    }
     if track_paint {
         if tree.paint_edits.len() >= 512 {
             tree.paint_edits.clear();
@@ -6977,6 +7027,10 @@ fn relayout_subtree_single(
     }
     let inserted_texts = engine.texts.len();
     tree.texts.splice(first_text..first_text, engine.texts);
+    if prof_post {
+        text_splice_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        post_t = Some(Instant::now());
+    }
     // Text fragments of the boxes that rode down with the growth move too.
     // With no moved nodes or no delta there is nothing to shift, so skip the
     // full fragment scan.
@@ -6985,17 +7039,23 @@ fn relayout_subtree_single(
         PATCH_TEXT_SHIFT_FRAGMENTS.with(|c| c.set(c.get() + tree.texts.len() as u64));
     } else {
         PATCH_TEXT_SHIFT_SCANS.with(|c| c.set(c.get() + 1));
+        let shift_bits = NodeBitset::from_set(&shift_nodes);
+        let stay_bits = NodeBitset::from_set(&stay_nodes);
         for t in tree.texts.iter_mut() {
-            let moves = t.node.is_some_and(|n| shift_nodes.contains(&n))
-                || t.owner.is_some_and(|n| shift_nodes.contains(&n));
-            let stays = t.node.is_some_and(|n| stay_nodes.contains(&n))
-                || t.owner.is_some_and(|n| stay_nodes.contains(&n));
+            let moves = t.node.is_some_and(|n| shift_bits.contains(n))
+                || t.owner.is_some_and(|n| shift_bits.contains(n));
+            let stays = t.node.is_some_and(|n| stay_bits.contains(n))
+                || t.owner.is_some_and(|n| stay_bits.contains(n));
             if moves && !stays {
                 let t = make_text_mut(t);
                 t.rect.y += delta;
                 t.baseline += delta;
             }
         }
+    }
+    if prof_post {
+        text_shift_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
+        post_t = Some(Instant::now());
     }
     PATCH_TEXT_SCANNED.with(|c| c.set(c.get() + text_scanned));
     PATCH_TEXT_SPLICED.with(|c| c.set(c.get() + inserted_texts as u64));
@@ -7016,6 +7076,7 @@ fn relayout_subtree_single(
         }
     }
     if prof_post {
+        text_patched_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
         post_text_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
         post_t = Some(Instant::now());
     }
@@ -7074,7 +7135,7 @@ fn relayout_subtree_single(
         let map_ns = post_t.as_ref().map_or(0, |t| t.elapsed().as_nanos() as u64);
         let out_t = Instant::now();
         eprintln!(
-            "PROBE_POST swap_ns={} text_ns={} image_ns={} map_ns={} map_path={} old_nodes={} new_nodes={} texts_scanned={} texts_inserted={}",
+            "PROBE_POST swap_ns={} text_ns={} image_ns={} map_ns={} map_path={} old_nodes={} new_nodes={} texts_scanned={} texts_inserted={} retain_ns={} splice_ns={} shift_ns={} patched_ns={}",
             post_boxes_ns,
             post_text_ns,
             post_image_ns,
@@ -7083,7 +7144,11 @@ fn relayout_subtree_single(
             old_nodes.len(),
             new_nodes.len(),
             text_scanned,
-            inserted_texts
+            inserted_texts,
+            text_retain_ns,
+            text_splice_ns,
+            text_shift_ns,
+            text_patched_ns
         );
         add_layout_sub(15, out_t.elapsed().as_nanos() as u64);
     }
